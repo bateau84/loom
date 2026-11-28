@@ -10,6 +10,7 @@ type Options = {
   learning?: Learning; ledgerPath: string; learningPath: string; signal: AbortSignal;
   getConfig: (signal?: AbortSignal) => Promise<ConfigSnapshot>;
   checkedSession: (id: string) => Promise<Record<string, unknown>>;
+  classifySession?: (id: string, signal: AbortSignal) => Promise<void>;
   warn: (error: unknown) => void;
   onIncrement?: (session: string, result: AutomaticResult, signal: AbortSignal) => Promise<void>;
   onCatchUp?: (session: string, signal: AbortSignal) => Promise<void | { retry_at?: number }>;
@@ -54,7 +55,7 @@ function pageNumber(value: unknown, fallback: number, minimum: number, maximum: 
 }
 
 /** Cancellation owns the continuation even when a host RPC has no AbortSignal parameter. */
-async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+export async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) { void work.catch(() => {}); signal.throwIfAborted() }
   let onAbort: () => void = () => {}
   const cancelled = new Promise<never>((_, reject) => {
@@ -132,19 +133,27 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
           retrySessions.delete(opportunity.session_id)
           signal.throwIfAborted()
           let stage = "native-authorization-unavailable"
+          const authorizeProcessing = async () => {
+            stage = "native-authorization-unavailable"
+            await authorize(opportunity.session_id)
+            // Recheck purpose before selection and commit, including startup
+            // recovery. Unknown ancestry must not authorize recursive learning.
+            stage = "learning-purpose-unavailable"
+            if (options.classifySession) {
+              const classificationSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)])
+              await abortable(options.classifySession(opportunity.session_id, classificationSignal), classificationSignal)
+            }
+            stage = "source-processing-unavailable"
+          }
           try {
-            const result = await engine.run(opportunity.session_id, async () => {
-              stage = "native-authorization-unavailable"
-              await authorize(opportunity.session_id)
-              stage = "source-processing-unavailable"
-            }, signal, { incremental, max_sources: maxSources })
+            const result = await engine.run(opportunity.session_id, authorizeProcessing, signal, { incremental, max_sources: maxSources })
             // Optional interpretation failure must not stop deterministic catch-up.
             // The callback owns qualified inference admission, never this scheduler.
             try {
               if (result.state === "complete" && !result.replayed && options.onIncrement)
                 await abortable(options.onIncrement(opportunity.session_id, result, signal), signal)
               if (options.onCatchUp) {
-                await authorize(opportunity.session_id)
+                await authorizeProcessing()
                 const followup = await abortable(options.onCatchUp(opportunity.session_id, signal), signal)
                 if (followup?.retry_at !== undefined && Number.isSafeInteger(followup.retry_at) && followup.retry_at > 0)
                   retrySessions.set(opportunity.session_id, Math.max(Date.now() + 1, followup.retry_at))

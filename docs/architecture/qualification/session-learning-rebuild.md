@@ -12,6 +12,10 @@ This is a fresh reconstruction against merged main `687c0029ccb1f8231765aad271e8
 
 The implementation follows [ARD-018](../design/ard-018-session-evaluation-and-incremental-learning.md), [ARS-015](../spec/ars-015-session-learning.md) and [DS-001](../../design/design-spec/ds-001-session-learning.md). [#227](https://github.com/bateau84/loom/issues/227) remains open. A controlled fixture demonstrates the supported ordinary Session path; an authorized private historical Session and genuine qualified inference remain separate acceptance dependencies.
 
+## Subsequent independent review
+
+The independent review of published head `28fe57b76278eff1b69823efb55d41f0ddc797f8` returned **NO-GO** despite all eight workflows being green. It found a global-review-ceiling/requester-history mismatch, foreground learning ancestry failures suppressing ordinary hooks, and missing production proof for a Researcher dispatched from an ordinary engineering parent. The earlier review and receipts below remain historical evidence for their stated paths; they did not cover these failures. The [remediation record](session-learning-review-remediation.md) tracks the fixes and the explicit remaining purpose-provenance limitation. PR #263 stays a draft and #227 stays open.
+
 ## What the controlled journey exercises
 
 `tests/session-retrospective-browser/generate.ts` uses actual registered Loom callbacks and SQLite owners. Its host registration and permission transport are simulated. The Session has no Action, Plan or authored objective. Six authored records describe the intent, an unsuccessful restart, an unresolved Ethernet concern, a correction, a Wi-Fi check and an abandoned polling alternative.

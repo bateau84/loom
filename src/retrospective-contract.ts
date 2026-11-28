@@ -131,7 +131,8 @@ export function parseRetrospectiveManifest(input: unknown): RetrospectiveManifes
     const namespace = selected.namespace_frontier === undefined ? undefined : evaluationFrontier(selected.namespace_frontier)
     if (namespace && (Object.keys(frontier) as Array<keyof LearningFrontier>).some(key => frontier[key] > namespace[key]))
       throw new Error("Retrospective selection exceeds namespace frontier")
-    if (namespace && target.kind !== "session" && canonical(namespace) !== canonical(frontier)) throw new Error("Retrospective namespace domain mismatch")
+    if (namespace && target.kind !== "session" && (["ledger", "objectives", "objective_links"] as const).some(key => namespace[key] !== frontier[key]))
+      throw new Error("Retrospective namespace domain mismatch")
     let cutoff: EvaluationCutoff
     if (cutoffInput.kind === "point-in-time") { keys(cutoffInput, ["kind"]); cutoff = { kind: "point-in-time" } }
     else if (cutoffInput.kind === "recorded-completion") {
@@ -143,7 +144,7 @@ export function parseRetrospectiveManifest(input: unknown): RetrospectiveManifes
     if (namespace && cutoff.kind === "recorded-completion" && namespace.ledger !== frontier.ledger)
       throw new Error("Retrospective namespace exceeds recorded completion")
     if (frontier.ledger !== common.through || frontier.objective_links !== common.owner_boundary.objective_links
-      || frontier.review_requests !== common.owner_boundary.review_requests || frontier.review_relationships !== common.owner_boundary.review_relationships)
+      || frontier.review_requests < common.owner_boundary.review_requests || frontier.review_relationships < common.owner_boundary.review_relationships)
       throw new Error("Retrospective subject frontier mismatch")
     if ((selected.subject_id === undefined) !== (selected.subject_sha256 === undefined)) throw new Error("Incomplete retrospective subject reference")
     selection = { ...common, mode: "explicit-subject", target, frontier, cutoff,

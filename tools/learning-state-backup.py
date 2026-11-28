@@ -250,7 +250,8 @@ def subject_integrity(db, ledger_store_id, has_execution):
         if "namespace_frontier" in value:
             namespace_frontier = subject_frontier(value["namespace_frontier"])
             require(all(frontier[key] <= namespace_frontier[key] for key in frontier), "Evaluation subject exceeds namespace frontier")
-            require(target["kind"] == "session" or namespace_frontier == frontier, "Evaluation subject namespace domain mismatch")
+            require(target["kind"] == "session" or all(namespace_frontier[key] == frontier[key] for key in ("ledger", "objectives", "objective_links")),
+                    "Evaluation subject namespace domain mismatch")
         subject_cutoff(value["cutoff"], frontier, target)
         require("namespace_frontier" not in value or value["cutoff"]["kind"] != "recorded-completion"
                 or value["namespace_frontier"]["ledger"] == frontier["ledger"], "Evaluation namespace exceeds recorded completion")
@@ -639,7 +640,8 @@ def retrospective_integrity(db, ledger_store_id, subjects):
             if "namespace_frontier" in selected:
                 namespace_frontier = subject_frontier(selected["namespace_frontier"])
                 require(all(frontier[key] <= namespace_frontier[key] for key in frontier), "Retrospective selection exceeds namespace frontier")
-                require(target["kind"] == "session" or namespace_frontier == frontier, "Retrospective namespace domain mismatch")
+                require(target["kind"] == "session" or all(namespace_frontier[key] == frontier[key] for key in ("ledger", "objectives", "objective_links")),
+                        "Retrospective namespace domain mismatch")
             subject_cutoff(selected["cutoff"], frontier, target)
             require("namespace_frontier" not in selected or selected["cutoff"]["kind"] != "recorded-completion"
                     or selected["namespace_frontier"]["ledger"] == frontier["ledger"], "Retrospective namespace exceeds recorded completion")
@@ -657,7 +659,8 @@ def retrospective_integrity(db, ledger_store_id, subjects):
                 and integer(boundary["review_requests"]) and integer(boundary["review_relationships"]),
                 "Invalid retrospective selection boundary")
         if subject_mode:
-            require(frontier["ledger"] == selected["through"] and all(frontier[key] == boundary[key] for key in boundary),
+            require(frontier["ledger"] == selected["through"] and frontier["objective_links"] == boundary["objective_links"]
+                    and all(boundary[key] <= frontier[key] for key in ("review_requests", "review_relationships")),
                     "Retrospective owner frontier mismatch")
         exclusions = selected["exclusions"]
         require(isinstance(exclusions, list) and len(exclusions) <= 20000, "Invalid retrospective exclusions")

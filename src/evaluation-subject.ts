@@ -71,7 +71,8 @@ export function parseEvaluationSubject(input: unknown): EvaluationSubject {
   const namespace = input.namespace_frontier === undefined ? undefined : evaluationFrontier(input.namespace_frontier)
   if (namespace && (Object.keys(through) as Array<keyof LearningFrontier>).some(key => through[key] > namespace[key]))
     throw new Error("Evaluation subject exceeds namespace frontier")
-  if (namespace && target.kind !== "session" && canonical(namespace) !== canonical(through)) throw new Error("Evaluation subject namespace domain mismatch")
+  if (namespace && target.kind !== "session" && (["ledger", "objectives", "objective_links"] as const).some(key => namespace[key] !== through[key]))
+    throw new Error("Evaluation subject namespace domain mismatch")
   const author = { session_id: uid(input.established_by.session_id), agent: bounded(input.established_by.agent, "author", 200) }
   if (author.session_id !== owner) throw new Error("Evaluation subject author mismatch")
   let origin: EvaluationSubjectOrigin, cutoff: EvaluationCutoff
@@ -202,7 +203,7 @@ export class EvaluationSubjects {
   }
 
   propose(actor: Actor, input: EvaluationSubjectInput, origin?: EvaluationInvocation): EvaluationSubjectProposal {
-    const target = evaluationTarget(input.target), captured = this.sources.captureNamespaceFrontier(), through = this.sources.targetFrontier(target, captured)
+    const target = evaluationTarget(input.target), captured = this.sources.captureNamespaceFrontier(), through = this.sources.targetFrontier(target, actor, captured)
     let cutoff: EvaluationCutoff = { kind: "point-in-time" }
     if (input.cutoff?.kind === "recorded-completion") {
       const source = this.sources.recordedCompletion(target, uid(input.cutoff.record_id))
@@ -211,8 +212,12 @@ export class EvaluationSubjects {
     } else if (input.cutoff !== undefined && input.cutoff.kind !== "point-in-time") throw new Error("Invalid evaluation cutoff")
     const author = { session_id: uid(actor.session_id), agent: bounded(actor.agent, "author", 200) }
     if (origin && origin.session_id !== author.session_id) throw new Error("Evaluation invocation actor mismatch")
-    const namespace = target.kind === "session" ? this.sources.namespaceThrough(target.id, through,
-      { ...captured, ...(cutoff.kind === "recorded-completion" ? { ledger: through.ledger } : {}) }) : { ...through }
+    // Manual review fences belong to the requester, who may differ from the
+    // selected Session. Their namespace ceilings remain comparable with the
+    // automatic cursor, which also advances over excluded preparation rows.
+    const comparable = { ...through, review_requests: captured.review_requests, review_relationships: captured.review_relationships }
+    const namespace = target.kind === "session" ? this.sources.namespaceThrough(target.id, comparable,
+      { ...captured, ...(cutoff.kind === "recorded-completion" ? { ledger: through.ledger } : {}) }) : comparable
     return { format: "loom-evaluation-subject/v1", source_store_id: this.sources.namespace, owner_session: author.session_id,
       established_by: author, target, question: bounded(input.question, "question"), cutoff, through, namespace_frontier: namespace,
       origin: origin ? { kind: "native-invocation", invocation: invocation(origin) } : { kind: "explicit-selection" } }
