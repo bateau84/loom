@@ -112,8 +112,9 @@ export default Plugin.define({
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "edit",
             input: JSON.stringify(change) })
         } else if (checkPolicy) {
-          // Two real negative controls: the omitted shell tool must not dispatch, and the
-          // still-advertised native skill tool must honor the switched agent's deny-all policy.
+          // Two real negative controls: both shell and skill must be unavailable
+          // to the switched deny-all agent on 2.4.2. The scoped skill control
+          // separately exercises an advertised tool's resource policy.
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "shell",
             input: JSON.stringify({ command: "printf NATIVE_POLICY_MUST_DENY", description: "Harmless native deny countercheck" }) })
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "skill",

@@ -1,8 +1,8 @@
 """OpenCode 2.3.0 source-modeled request/attempt identity counterexamples.
 
 Five cases are source-modeled, not installed-host tests or billing receipts.
-Two additional checks replay retained native evidence and compare the modeled
-hook fields with the exact installed SDK. No new native host runs here.
+The retained native evidence replay remains pinned to 2.3.0. Current installed
+SDK declaration checks live separately in test_native_request_identity_242.py.
 Hidden _attempt/_account annotations construct two plausible native histories
 with identical public observations. See docs/architecture/qualification/native-attempt-qualification-205.md.
 """
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -127,27 +126,6 @@ class Tagged230AttemptWitnesses(unittest.TestCase):
         self.assertEqual(visible(old), visible(new))
         self.assertNotEqual(old[-1]["_attempt"], new[-1]["_attempt"])
 
-    def test_modeled_hook_fields_match_the_exact_installed_sdk(self):
-        """Check actual declarations, not absence from our own projection table."""
-        sdk = REPOSITORY / "node_modules/@opencode/plugin"
-        self.assertEqual(json.loads((sdk / "package.json").read_text())["version"], "2.3.0")
-        declarations = (sdk / "dist/promise/session.d.ts").read_text()
-        interfaces = {
-            "experimental.model.resolve": "SessionModelResolve",
-            "model.request": "SessionModelRequest",
-            "retry": "SessionRetry",
-            "http.request": "SessionHttpRequest",
-            "http.response": "SessionHttpResponse",
-            "experimental.ws.handshake": "SessionWebSocketHandshake",
-            "experimental.ws.send": "SessionWebSocketSend",
-        }
-        for event, interface in interfaces.items():
-            with self.subTest(event=event):
-                block = re.search(r"export interface " + interface + r" \{(.*?)^\}",
-                                  declarations, re.MULTILINE | re.DOTALL)
-                self.assertIsNotNone(block, interface)
-                fields = re.findall(r"^\s*(?:readonly\s+)?(\w+)\??\s*:", block.group(1), re.MULTILINE)
-                self.assertEqual(set(fields), set(PUBLIC[event]))
 
 
 if __name__ == "__main__":

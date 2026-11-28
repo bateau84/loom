@@ -47,7 +47,7 @@ REQUIRED_INSTALLED_CHECKS = {
     'E6-parent-user-native-notices', 'E6-forwarded-exact-respondent', 'E6-zero-depth-native-denial',
     'E2-idle-switched-native-resume',
     'E2-later-legacy-missing-failed-first', 'E2-running', 'E2-preyield', 'E2-public-moved-target',
-    'E2-recursive-native-relocation',
+    'E2-recursive-native-relocation', 'E2-visible-skill-resource-policy',
     'E3-new-unicode-relational-parts', 'E3-old-action-full-content-oracle',
     'E3-node-session-oracles-cursor-corrupt-no-advance', 'E3-populated-startup-raw-preservation',
     'E2-E3-restart-no-reconstruction',
@@ -548,6 +548,13 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
         agents = {'question-' + role: {'description': role + ' fixture', 'mode': 'primary', 'model': 'question-fixture/' + role,
                   'system': 'Follow the deterministic local verification script.'} for role in roles}
         agents['question-switched']['permissions'] = [{'action': '*', 'resource': '*', 'effect': 'deny'}]
+        agents['question-skill-guard'] = {**agents['question-reader'],
+            'permissions': [{'action': '*', 'resource': '*', 'effect': 'deny'},
+                            {'action': 'skill', 'resource': 'loom', 'effect': 'allow'},
+                            {'action': 'skill', 'resource': 'agent-run-audit', 'effect': 'deny'}]}
+        skill = project / '.agents/skills/agent-run-audit/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        skill.write_text('---\nname: agent-run-audit\ndescription: Disposable permission fixture.\n---\nVISIBLE_SKILL_PRIVATE_SENTINEL\n')
         agents['question-specialist'] = {'description': 'Scoped OQ specialist fixture',
                                          'mode': 'subagent', 'model': 'question-fixture/respondent',
                                          'system': 'Read the question and store an evidence-backed answer.'}
@@ -820,24 +827,79 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             allowed_catalogs = [e['data'].get('tools', []) for e in events(root) if e['type'] == 'provider-request' and e['data']['role'] == 'asker']
             denied_requests = [e['data'] for e in events(root) if e['type'] == 'provider-request' and e['data']['role'] == 'switched']
             require(any(any(t['name'] == 'shell' for t in catalog) for catalog in allowed_catalogs), 'Countercheck used an unknown native tool')
-            # OpenCode 2.4.2 keeps its built-in skill tool visible to a deny-all agent,
-            # but it must still reject actual skill execution via Permission.assert.
-            # Never treat mere visibility as permission, or relax the shell absence oracle.
-            require(denied_requests and all({t['name'] for t in e.get('tools', [])} == {'skill'} for e in denied_requests),
-                    'Native switched deny-all catalog exposed more than the separately guarded skill tool')
-            def results_for(name):
-                return [c.get('output', {}).get('value', '') for e in denied_requests for message in e['prompt']
-                        if message['role'] == 'tool' for c in message['content'] if c.get('toolName') == name]
-            require(any(json.loads(v).get('error', {}).get('message') == 'No tool named "shell" is currently available. Please use a tool from the available tool list.'
-                        for v in results_for('shell')),
-                    'No real native rejection of forbidden shell tool call observed')
-            require(any(json.loads(v).get('error') == {'type': 'permission.rejected', 'message': 'Permission denied: skill'}
-                        for v in results_for('skill')),
-                    'Visible skill tool bypassed native deny-all permission or returned a non-permission error')
-            report['native_policy_countercheck'] = {'status': 'PASS', 'meaning': 'Deny-all native agent omitted shell, rejected shell invocation, and denied visible skill execution through the real permission boundary'}
+            # Upstream #65899 preserves blanket denies across narrower denies.
+            # The former 2.3.0 visible-skill exception is now an empty catalog.
+            # Still issue real forbidden calls and require exact native rejections.
+            catalogs = [[t['name'] for t in (e.get('tools') or [])] for e in denied_requests]
+            require(denied_requests and all(not names for names in catalogs),
+                    'Native switched deny-all catalog exposed tools: ' + repr(catalogs))
+            attempts = [e['data'] for e in events(root) if e['type'] == 'tool-before'
+                        and e['data'].get('sessionID') == asker and e['data'].get('agent') == 'question-switched']
+            require(len(attempts) == 2 and {e['tool'] for e in attempts} == {'shell', 'skill'}
+                    and len({e['id'] for e in attempts}) == 2,
+                    'Both real forbidden native invocations must reach the host boundary')
+            rejected = {}
+            for attempt in attempts:
+                name = attempt['tool']
+                results = [json.loads(c['output']['value']) for e in denied_requests for message in e['prompt']
+                           if message['role'] == 'tool' for c in message['content']
+                           if c.get('toolName') == name and c.get('toolCallId') == attempt['id']]
+                expected = {'type': 'tool.execution', 'message':
+                            f'No tool named "{name}" is currently available. Please use a tool from the available tool list.'}
+                require(results and all(v.get('error') == expected and v.get('content') == [] for v in results),
+                        'Native forbidden invocation escaped or lacked exact rejection: ' + name)
+                rejected[name] = attempt['id']
+            require(not any(e['type'] == 'tool-after' and e['data'].get('sessionID') == asker
+                            and e['data'].get('id') in rejected.values() and e['data'].get('status') == 'completed'
+                            for e in events(root)), 'Forbidden native call completed successfully')
+            report['native_policy_countercheck'] = {'status': 'PASS', 'catalogs': catalogs,
+                    'rejected_native_call_ids': rejected, 'meaning': 'Deny-all hid every tool and rejected both actual invocations; see separate scoped visible-skill control'}
             report['checks'].append({'name': 'E2-idle-switched-native-resume', 'status': 'PASS', 'outcome': resumed['resume'],
                                      'native_admissions': len(admitted), 'consumption': 'Observed switched-agent model request, not comprehension/completion',
                                      'initial_agent': before['agent']})
+            # Keep a real resource-level denial counterexample: a narrow allow
+            # makes the skill tool visible, while the actual requested skill is denied.
+            # An allowed reader invokes exactly the same registered skill first.
+            def native_skill_probe(agent):
+                target = request(host, 'POST', '/api/session', {'agent': agent,
+                    'title': 'Native skill permission countercheck',
+                    'model': {'providerID': 'question-fixture', 'id': 'reader'},
+                    'location': {'directory': str(project)}})['id']
+                job = secrets.token_hex(8)
+                s.jobs[job] = {'nativeSkill': True}
+                (root / 'jobs.json').write_text(json.dumps(s.jobs))
+                start = event_count(root)
+                request(host, 'POST', f'/api/session/{target}/prompt', {'text': 'LOOM_HARNESS_JOB:' + job})
+                receipt = s.await_event(lambda e: e['type'] == 'tool-after' and
+                    e['data'].get('sessionID') == target and e['data'].get('tool') == 'skill')
+                s.await_event(lambda e: e['type'] == 'native-event' and e['data'].get('type') == 'session.execution.succeeded'
+                              and e['data']['data'].get('sessionID') == target)
+                idle(host, [target])
+                trace = events(root, after=start)
+                before_calls = [e['data'] for e in trace if e['type'] == 'tool-before' and
+                                e['data'].get('sessionID') == target and e['data'].get('tool') == 'skill']
+                require(len(before_calls) == 1 and before_calls[0]['id'] == receipt['data']['id']
+                        and before_calls[0].get('input') == {'id': 'agent-run-audit'},
+                        'Real scoped skill invocation identity was not observed')
+                provider = [e['data'] for e in trace if e['type'] == 'provider-request' and
+                            e['data'].get('headers', {}).get('x-opencode-session-id') == target]
+                require(provider and all('skill' in {t['name'] for t in (e.get('tools') or [])} for e in provider),
+                        'Scoped skill was not visible to the actual provider')
+                return receipt['data'], provider
+            allowed_skill, _ = native_skill_probe('question-reader')
+            require(allowed_skill.get('status') == 'completed' and
+                    'VISIBLE_SKILL_PRIVATE_SENTINEL' in json.dumps(allowed_skill.get('result')),
+                    'Positive native skill load did not retrieve the registered private fixture')
+            denied_skill, denied_skill_provider = native_skill_probe('question-skill-guard')
+            require(denied_skill.get('status') == 'error' and
+                    denied_skill.get('error', {}).get('error', {}).get('_tag') == 'Permission.BlockedError' and
+                    denied_skill.get('error', {}).get('error', {}).get('permission') == 'skill' and
+                    denied_skill.get('error', {}).get('error', {}).get('resources') == ['agent-run-audit'],
+                    'Visible skill did not reach actual native resource denial: ' + repr(denied_skill.get('error')))
+            require('VISIBLE_SKILL_PRIVATE_SENTINEL' not in json.dumps(denied_skill_provider),
+                    'Denied native skill content reached the provider')
+            report['checks'].append({'name': 'E2-visible-skill-resource-policy', 'status': 'PASS',
+                    'allowed_call': allowed_skill['id'], 'denied_call': denied_skill['id']})
             prior_requests = len(target_requests(root, asker))
             later = s.invoke(respondent, 'record', {'operation': 'answer', 'question_id': q2['id'], 'answer': 'Later answer cannot wake'})
             require('resume' not in later and len(synthetic_events(root)) == native_before + 1, 'Later answer repeated input')

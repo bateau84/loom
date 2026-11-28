@@ -25,7 +25,7 @@ from installed_questions import Scenario, audit_session, event_count, events, fi
 from native_review_oracle import call_key, dispatch_receipts, source_basis
 
 HOST = "2.4.2"
-SOURCE_REVISION = "a6b15d33daf6ab7d35569f6d711fdb630b9f04e7"
+SOURCE_REVISION = "fc31a485317970bcf6be7b431a9830aaef875731"
 SCENARIOS = {"Q1": "parent-child identity", "Q2": "concurrent and reused children",
              "Q3": "original mandate", "Q4": "effective evidence basis",
              "Q5": "recipient authorization", "Q6": "ambiguous observations",
