@@ -92,9 +92,9 @@ class ReviewScenario(Scenario):
             "title": "Identical qualification title", "model": {"providerID": "question-fixture", "id": "reader"},
             "location": {"directory": str(self.root / "project")}})["id"]
 
-    def dispatch(self, parent, child_job, text="", *, child=None, background=False):
+    def dispatch(self, parent, child_job, text="", *, child=None, background=False, agent="reviewer"):
         start = event_count(self.root)
-        value = {"agent": "reviewer", "description": "Identical review label",
+        value = {"agent": agent, "description": "Identical review label",
                  "prompt": "LOOM_HARNESS_JOB:" + child_job + ("\n" + text if text else "")}
         if child:
             value["sessionID"] = child

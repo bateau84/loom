@@ -5,7 +5,8 @@ import type { EvaluationSourceRef } from "./evaluation-store.js"
 import type { EngineeringHistoryQuery, EngineeringHistoryRecord, EngineeringHistoryRelationship, EngineeringHistoryView } from "./engineering-history.js"
 import type { EngineeringHistoryOwners } from "./engineering-trajectories.js"
 import type { ObjectiveIndex } from "./objectives.js"
-import { evaluationFrontier, evaluationTarget, type EvaluationCutoff, type EvaluationSubject, type EvaluationTarget } from "./evaluation-subject.js"
+import { evaluationFrontier, evaluationParticipation, evaluationTarget, type EvaluationCutoff, type EvaluationParticipation,
+  type EvaluationSubject, type EvaluationTarget } from "./evaluation-subject.js"
 import type { LearningFrontier } from "./learning-sources.js"
 import { parseRetrospectiveManifest, retrospectiveDigest, retrospectiveMemberKey, retrospectiveBudget,
   type RetrospectiveManifest, type RetrospectiveMember, type RetrospectivePopulation, type RetrospectiveSelection } from "./retrospective-contract.js"
@@ -34,7 +35,8 @@ export type RetrospectiveProposal = {
   question: string; exclusions: Array<{ record_id: string; reason: string }>;
   through?: number; owner_boundary?: RetrospectiveSelection["owner_boundary"]; owner_version?: string;
 } & ({ mode: "explicit-objective"; objective_id: string } | { mode: "explicit-subject"; target: EvaluationTarget;
-  subject_id?: string; subject_sha256?: string; frontier?: LearningFrontier; namespace_frontier?: LearningFrontier; cutoff?: EvaluationCutoff })
+  subject_id?: string; subject_sha256?: string; frontier?: LearningFrontier; namespace_frontier?: LearningFrontier;
+  participation?: EvaluationParticipation; cutoff?: EvaluationCutoff })
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const fingerprint = (value: unknown) => digest(value, retrospectiveBudget())
 const copy = (value: unknown): Record<string, unknown> => {
@@ -49,7 +51,7 @@ const pageInteger = (value: unknown, fallback: number, min: number, max: number)
   return result
 }
 export function retrospectiveProposal(raw: unknown): RetrospectiveProposal {
-  if (!object(raw) || Object.keys(raw).some(key => !["mode", "objective_id", "target", "subject_id", "subject_sha256", "frontier", "namespace_frontier", "cutoff", "question", "exclusions", "through", "owner_boundary", "owner_version"].includes(key)))
+  if (!object(raw) || Object.keys(raw).some(key => !["mode", "objective_id", "target", "subject_id", "subject_sha256", "frontier", "namespace_frontier", "participation", "cutoff", "question", "exclusions", "through", "owner_boundary", "owner_version"].includes(key)))
     throw new Error("Invalid retrospective selection")
   const subjectMode = raw.mode === "explicit-subject" || raw.target !== undefined
   if (raw.mode !== undefined && raw.mode !== (subjectMode ? "explicit-subject" : "explicit-objective")) throw new Error("Unsupported retrospective selection policy")
@@ -74,12 +76,13 @@ export function retrospectiveProposal(raw: unknown): RetrospectiveProposal {
     }
     if (raw.frontier !== undefined) proposal.frontier = evaluationFrontier(raw.frontier)
     if (raw.namespace_frontier !== undefined) proposal.namespace_frontier = evaluationFrontier(raw.namespace_frontier)
+    if (raw.participation !== undefined) proposal.participation = evaluationParticipation(raw.participation)
     if (raw.cutoff !== undefined) {
       if (!object(raw.cutoff) || !["point-in-time", "recorded-completion"].includes(String(raw.cutoff.kind))) throw new Error("Invalid retrospective cutoff")
       proposal.cutoff = JSON.parse(canonical(raw.cutoff)) as EvaluationCutoff
     }
   } else {
-    if (["subject_id", "subject_sha256", "frontier", "namespace_frontier", "cutoff"].some(key => raw[key] !== undefined)) throw new Error("Invalid legacy retrospective selection")
+    if (["subject_id", "subject_sha256", "frontier", "namespace_frontier", "participation", "cutoff"].some(key => raw[key] !== undefined)) throw new Error("Invalid legacy retrospective selection")
     proposal = { mode: "explicit-objective", objective_id: uid(raw.objective_id, "objective_id"), question: raw.question, exclusions: selected }
   }
   if (raw.through !== undefined) proposal.through = pageInteger(raw.through, 0, 0, Number.MAX_SAFE_INTEGER)
@@ -100,6 +103,7 @@ export function subjectSelection(subject: EvaluationSubject, ownerVersion = dige
   return { mode: "explicit-subject", target: subject.target, subject_id: subject.subject_id, subject_sha256: subject.sha256,
     question: subject.question, through: subject.through.ledger, frontier: subject.through, cutoff: subject.cutoff,
     ...(subject.namespace_frontier ? { namespace_frontier: subject.namespace_frontier } : {}),
+    ...(subject.participation ? { participation: subject.participation } : {}),
     owner_boundary: { objective_links: subject.through.objective_links, review_requests: subject.through.review_requests,
       review_relationships: subject.through.review_relationships }, owner_version: ownerVersion, exclusions: [] }
 }
@@ -166,9 +170,14 @@ export class RetrospectivePopulations {
       // Preview uses the ceiling captured before shared-history discovery. A
       // legacy or caller-supplied boundary without one is kept conservative.
       const namespace = subject ? subject.namespace_frontier : proposal.namespace_frontier ?? frontier
+      const participation = subject ? subject.participation : proposal.target.kind === "session"
+        ? this.automatic.sources.participation(proposal.target.id, namespace ?? frontier) : undefined
+      if (proposal.participation && canonical(proposal.participation) !== canonical(participation))
+        throw new Error("Retrospective dispatch selection changed; use its established subject")
       selection = { mode: "explicit-subject", target: proposal.target, question: proposal.question, through: history.query.through,
         owner_boundary: owners.boundary, owner_version: owners.version, exclusions: proposal.exclusions, frontier,
         ...(namespace ? { namespace_frontier: namespace } : {}),
+        ...(participation ? { participation } : {}),
         cutoff: subject?.cutoff ?? proposal.cutoff ?? { kind: "point-in-time" },
         ...(subject ? { subject_id: subject.subject_id, subject_sha256: subject.sha256 } : {}) }
     }
@@ -207,9 +216,13 @@ export class RetrospectivePopulations {
     const excludedSessions = new Set((history.excluded_learning_sessions ?? []).map(session => uid(session)))
     const excluded = new Set(selection.exclusions.map(item => item.record_id))
     if (selection.exclusions.some(item => !records.has(item.record_id))) throw new Error("Retrospective exclusion is outside the selected objective")
-    const activityExcluded = new Set([...records.values()].filter(record => excludedSessions.has(record.session_id) || this.automatic.sources.isEvaluation({ kind: "ledger-record",
-      id: record.source.record_id, session_id: record.session_id, revision: String(record.sequence), sha256: record.source.sha256, required: true })).map(record => record.source.record_id))
+    const refFor = (record: EngineeringHistoryRecord): EvaluationSourceRef => ({ kind: "ledger-record", id: record.source.record_id,
+      session_id: record.session_id, revision: String(record.sequence), sha256: record.source.sha256, required: true })
+    const activityExcluded = new Set([...records.values()].filter(record => excludedSessions.has(record.session_id)
+      || this.automatic.sources.isEvaluation(refFor(record))).map(record => record.source.record_id))
+    const purposeExcluded = new Set([...records.values()].filter(record => !this.automatic.sources.isEngineeringEligible(refFor(record))).map(record => record.source.record_id))
     for (const id of activityExcluded) excluded.add(id)
+    for (const id of purposeExcluded) excluded.add(id)
     const includedRefs = new Set([...records.values()].filter(record => !excluded.has(record.source.record_id)).map(record => record.ref))
     const allRefs = new Set([...records.values()].map(record => record.ref))
     for (const [key, relation] of relationships) if (allRefs.has(relation.to))
@@ -310,6 +323,27 @@ export class RetrospectivePopulations {
           ["original relationship attribution retained; requested scope is separate from observed inspection"])
       }
     }
+    const participation = selection.mode === "explicit-subject" ? selection.participation : undefined
+    for (const participant of participation?.participants ?? []) {
+      for (const reference of this.automatic.sources.participantReferences(participant)) {
+        if (!this.automatic.sources.isEngineeringEligible(reference) || excludedSessions.has(participant.session_id))
+          throw new Error("Engineering participant purpose changed during preview")
+        const basis = [{ kind: "owned-engineering-dispatch", dispatch: copy(participant),
+          qualification: "Exact participating dispatch; no shared goal or originating-request independence is inferred." }]
+        if (reference.kind.startsWith("review-") && reference.session_id !== actor.session_id) {
+          add(reference, LOCAL_VIEWS[reference.kind]!, "unsupported", basis, null,
+            ["Requester-owned private review; participation does not grant the investigator another Session's review access."])
+          continue
+        }
+        const resolved = await original(reference.kind, reference.id, participant.session_id, reference)
+        if (resolved.status !== "available") throw new Error("Engineering participant original unavailable during preview")
+        if (this.automatic.sources.isEvaluation(resolved.source)) continue
+        add(resolved.source, LOCAL_VIEWS[reference.kind]!, "available", basis,
+          { participant_session_id: participant.session_id, dispatch_id: participant.dispatch_id,
+            source_boundary: { after: participant.after, through: participant.through } },
+          ["Membership is bounded to this individual dispatch; reused Session history outside the interval is excluded."])
+      }
+    }
     return parseRetrospectiveManifest({ format: proposal.mode === "explicit-objective" ? "loom-retrospective-population/v1" : "loom-retrospective-population/v2", source_store_id: this.automatic.sources.namespace,
       selection, contributors: [...contributors], objective: objective ? copy(objective) : { target: proposal.mode === "explicit-subject" ? proposal.target : null,
         intent: history.view.intent, original_intent: "not-independently-established", historical_objective_membership: "unknown; no objective was created" }, members: [...members.values()],
@@ -323,6 +357,11 @@ export class RetrospectivePopulations {
         exclusions: selection.exclusions, ...(proposal.mode === "explicit-subject" ? { learning_activity_excluded: activityExcluded.size,
           completion: selection.mode === "explicit-subject" ? selection.cutoff : null } : {}),
         ...(excludedSessions.size ? { learning_session_exclusions: [...excludedSessions].sort() } : {}),
+        ...(purposeExcluded.size ? { unestablished_dispatch_sources_excluded: purposeExcluded.size } : {}),
+        ...(participation ? { engineering_participation: participation,
+          participant_sources: [...members.values()].filter(member => member.basis.some(basis => basis.kind === "owned-engineering-dispatch")).length,
+          participating_sessions: [...new Set(participation.participants.map(participant => participant.session_id))].sort(),
+          unresolved_dispatches: participation.unresolved } : {}),
         exclusion_effect: excluded.size ? "explicit supporting-basis gaps; excluded originals are not population members" : "none" },
       qualifications: ["explicit investigator selection; relevance to question is authored, not automatically inferred",
         "frozen membership is not retention or immutability of originals", "original coverage is limited to each selected source-owner view; native full history remains unavailable",
@@ -341,25 +380,30 @@ export class RetrospectivePopulations {
       "review-request": "review_requests", "review-relationship": "review_relationships" }
     for (const ref of refs) {
       const axis = axes[ref.kind], position = Number(ref.revision)
-      if (!axis || !ref.session_id || !Number.isSafeInteger(position) || position < 1 || position > subject.through[axis])
+      const participant = subject.participation?.participants.find(item => item.session_id === ref.session_id
+        && axis && position > item.after[axis] && position <= item.through[axis])
+      if (!axis || !ref.session_id || !Number.isSafeInteger(position) || position < 1
+        || !participant && position > subject.through[axis])
         throw new Error("Increment source exceeds established subject")
       const source = this.automatic.sources.resolve(ref, subject.source_store_id)
       if (!source) throw new Error("Increment original unavailable")
       canonical(source.value, budget)
-      if (subject.target.kind === "session" && ref.session_id !== subject.target.id
+      if (subject.target.kind === "session" && ref.session_id !== subject.target.id && !participant
         || subject.target.kind === "action" && ref.kind === "ledger-record" && source.value.action_id !== subject.target.id)
         throw new Error("Increment source is outside its typed subject")
       const permitted_view = LOCAL_VIEWS[ref.kind]!, key = retrospectiveMemberKey(subject.source_store_id, ref, permitted_view)
       contributors.add(ref.session_id)
       members.set(key, { key, source_store_id: subject.source_store_id, source: ref, permitted_view, availability: "available",
-        basis: [{ kind: "committed-increment-original", subject_id: subject.subject_id }], historical_scope: null,
+        basis: [{ kind: "committed-increment-original", subject_id: subject.subject_id },
+          ...(participant ? [{ kind: "owned-engineering-dispatch", dispatch: copy(participant) }] : [])], historical_scope: null,
         qualifications: ["Exact original retained by the committed increment; not an independently authored objective or verified outcome."] })
     }
     return parseRetrospectiveManifest({ format: "loom-retrospective-population/v2", source_store_id: subject.source_store_id,
       selection: subjectSelection(subject), contributors: [...contributors], objective: { target: subject.target, question: subject.question,
         original_intent: "not-independently-established", historical_objective_membership: "not-inferred" }, members: [...members.values()],
       coverage: { source_records: members.size, complete_selected_membership: true, complete_objective_history: "unknown",
-        selection_basis: "exact successful increment sources; no whole-history rediscovery", completion: subject.cutoff },
+        selection_basis: "exact successful increment sources; no whole-history rediscovery", completion: subject.cutoff,
+        ...(subject.participation ? { engineering_participation: subject.participation, unresolved_dispatches: subject.participation.unresolved } : {}) },
       qualifications: ["Accumulated interpretation is outside the original conversation.", "Idle and checkpoint completion do not imply engineering completion.",
         "Original availability and protected disclosure are rechecked by their existing owners."] })
   }
@@ -367,6 +411,8 @@ export class RetrospectivePopulations {
   async resolve(actor: Actor, member: RetrospectiveMember, resolver: RetrospectiveSourceResolver, purpose: "inspect" | "prepare" | "execute" = "inspect") {
     if (member.source_store_id === this.automatic.sources.namespace && this.automatic.sources.isEvaluation(member.source))
       return { status: "changed" as const, gap: { code: "learning-activity-excluded", detail: "This exact original is now causally identified as learning activity. Historical membership is retained, but dependent interpretation is withheld." } }
+    if (member.source_store_id === this.automatic.sources.namespace && !this.automatic.sources.isEngineeringEligible(member.source))
+      return { status: "changed" as const, gap: { code: "engineering-dispatch-unestablished", detail: "This original is outside an established engineering dispatch interval. Historical membership remains immutable." } }
     if (member.availability !== "available") return { status: member.availability,
       gap: { code: "unresolved-at-freeze", detail: "No original version was selected. A fresh preview and explicit freeze are required to establish a new source identity." } }
     if (purpose === "execute" && ["native-message", "native-call"].includes(member.source.kind)

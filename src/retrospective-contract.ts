@@ -1,6 +1,6 @@
 import { canonical, digest, ProcessingBudget, uid, type Actor } from "./model.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
-import { evaluationFrontier, evaluationTarget, type EvaluationCutoff, type EvaluationTarget } from "./evaluation-subject.js"
+import { evaluationFrontier, evaluationParticipation, evaluationTarget, type EvaluationCutoff, type EvaluationParticipation, type EvaluationTarget } from "./evaluation-subject.js"
 import type { LearningFrontier } from "./learning-sources.js"
 
 export const RETROSPECTIVE_LIMITS = Object.freeze({ members: 20000, contributors: 2000, chars: 33554432, values: 2000000 })
@@ -22,7 +22,7 @@ type SelectionBoundary = {
 export type RetrospectiveSelection = SelectionBoundary & (
   { mode: "explicit-objective"; objective_id: string }
   | { mode: "explicit-subject"; target: EvaluationTarget; subject_id?: string; subject_sha256?: string;
-      frontier: LearningFrontier; namespace_frontier?: LearningFrontier; cutoff: EvaluationCutoff })
+      frontier: LearningFrontier; namespace_frontier?: LearningFrontier; participation?: EvaluationParticipation; cutoff: EvaluationCutoff })
 export type RetrospectiveMember = {
   key: string; source_store_id: string; source: EvaluationSourceRef; permitted_view: string;
   availability: "available" | "missing" | "unresolved" | "unsupported";
@@ -108,7 +108,7 @@ export function parseRetrospectiveManifest(input: unknown): RetrospectiveManifes
   const selected = mapping(value.selection, "selection")
   const subjectMode = value.format === "loom-retrospective-population/v2"
   keys(selected, ["mode", "question", "through", "owner_boundary", "owner_version", "exclusions",
-    ...(subjectMode ? ["target", "frontier", "cutoff"] : ["objective_id"])], subjectMode ? ["subject_id", "subject_sha256", "namespace_frontier"] : [])
+    ...(subjectMode ? ["target", "frontier", "cutoff"] : ["objective_id"])], subjectMode ? ["subject_id", "subject_sha256", "namespace_frontier", "participation"] : [])
   if (selected.mode !== (subjectMode ? "explicit-subject" : "explicit-objective")) throw new Error("Unsupported retrospective selection mode")
   const boundary = mapping(selected.owner_boundary, "owner boundary")
   keys(boundary, ["objective_links", "review_requests", "review_relationships"])
@@ -129,6 +129,9 @@ export function parseRetrospectiveManifest(input: unknown): RetrospectiveManifes
   if (subjectMode) {
     const target = evaluationTarget(selected.target), frontier = evaluationFrontier(selected.frontier), cutoffInput = mapping(selected.cutoff, "cutoff")
     const namespace = selected.namespace_frontier === undefined ? undefined : evaluationFrontier(selected.namespace_frontier)
+    const participation = selected.participation === undefined ? undefined : evaluationParticipation(selected.participation)
+    if (participation && (target.kind !== "session" || participation.source_store_id !== value.source_store_id))
+      throw new Error("Retrospective participant source owner mismatch")
     if (namespace && (Object.keys(frontier) as Array<keyof LearningFrontier>).some(key => frontier[key] > namespace[key]))
       throw new Error("Retrospective selection exceeds namespace frontier")
     if (namespace && target.kind !== "session" && (["ledger", "objectives", "objective_links"] as const).some(key => namespace[key] !== frontier[key]))
@@ -148,7 +151,7 @@ export function parseRetrospectiveManifest(input: unknown): RetrospectiveManifes
       throw new Error("Retrospective subject frontier mismatch")
     if ((selected.subject_id === undefined) !== (selected.subject_sha256 === undefined)) throw new Error("Incomplete retrospective subject reference")
     selection = { ...common, mode: "explicit-subject", target, frontier, cutoff,
-      ...(namespace ? { namespace_frontier: namespace } : {}),
+      ...(namespace ? { namespace_frontier: namespace } : {}), ...(participation ? { participation } : {}),
       ...(selected.subject_id === undefined ? {} : { subject_id: uid(selected.subject_id, "subject_id"), subject_sha256: hash(selected.subject_sha256) }) }
   } else selection = { ...common, mode: "explicit-objective", objective_id: uid(selected.objective_id, "objective_id") }
   if (!Array.isArray(value.contributors) || value.contributors.length > RETROSPECTIVE_LIMITS.contributors) throw new Error("Invalid retrospective contributors")
@@ -201,5 +204,13 @@ export function compatibleRetrospectiveContext(current: RetrospectiveManifest, p
   const priorNamespace = prior.selection.mode === "explicit-subject" ? prior.selection.namespace_frontier : undefined
   const older = currentNamespace && priorNamespace ? priorNamespace : retrospectiveFrontier(prior)
   const newer = currentNamespace && priorNamespace ? currentNamespace : retrospectiveFrontier(current)
-  return (Object.keys(older) as Array<keyof LearningFrontier>).every(key => older[key] <= newer[key])
+  if (!(Object.keys(older) as Array<keyof LearningFrontier>).every(key => older[key] <= newer[key])) return false
+  const participants = current.selection.mode === "explicit-subject" ? current.selection.participation?.participants ?? [] : []
+  for (const previous of prior.selection.mode === "explicit-subject" ? prior.selection.participation?.participants ?? [] : []) {
+    const next = participants.find(item => item.dispatch_id === previous.dispatch_id)
+    if (!next || previous.session_id !== next.session_id || previous.parent_session_id !== next.parent_session_id
+      || previous.parent_dispatch_id !== next.parent_dispatch_id || canonical(previous.after) !== canonical(next.after)
+      || (Object.keys(previous.through) as Array<keyof LearningFrontier>).some(key => previous.through[key] > next.through[key])) return false
+  }
+  return true
 }

@@ -1,0 +1,21 @@
+Independent implementation review — observed commands and results
+
+PASS — focused baseline
+Working directory: /workspace/scratch/39b5d547b991/loom
+Command: /tmp/loom-263-review-tools/node_modules/.bin/bun test tests/isolated-learning-native.test.ts tests/session-learning-public-native.test.ts tests/incremental-learning-native.test.ts tests/incremental-interpretation-native.test.ts tests/learning-hook-isolation-native.test.ts
+Observed runner: bun test v1.4.2 (744846f84)
+Final result: 61 pass, 0 fail, 640 expect() calls; 61 tests across 5 files; 13.13 seconds.
+
+FAIL — independent later-participant recovery reproduction
+Working directory: /workspace/scratch/39b5d547b991/loom
+Command: /tmp/loom-263-review-tools/node_modules/.bin/bun test /tmp/loom-227-review-late-participant.test.ts
+Observed runner: bun test v1.4.2 (744846f84)
+Error: Later source read denied
+  at <anonymous> (/tmp/loom-227-review-late-participant.test.ts:24:105)
+  at runIncrement (/workspace/scratch/39b5d547b991/loom/src/automatic-learning.ts:405:30)
+  at async <anonymous> (/tmp/loom-227-review-late-participant.test.ts:23:37)
+Failed case: later denied child cannot become an authorization dependency of a frozen pending increment
+Final result: 0 pass, 1 fail, 2 expect() calls; 1 test across 1 file; 656.00 milliseconds.
+
+Receipt scope
+This is a manually transcribed summary of observed tool output, not a full raw test log. The preserved .ts.txt is the exact independent test source used in /tmp; its absolute imports intentionally retain that run's provenance. No test was rerun after the stop instruction. Concurrent edits mean these observations are not exact-head final evidence.

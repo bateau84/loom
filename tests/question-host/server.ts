@@ -16,6 +16,7 @@ export default Plugin.define({
     const root = process.env.LOOM_QUESTION_FIXTURE
     if (!root || resolve(ctx.location.directory) !== resolve(join(root, "project"))) throw new Error("Private question fixture location required")
     const audit = (type: string, data: unknown) => appendFileSync(join(root, "audit.ndjson"), JSON.stringify({ type, at: Date.now(), data }) + "\n")
+    const composedLearning = process.env.LOOM_ISOLATED_LEARNING_FIXTURE === root
     const issued = new Set<string>()
     const policyChecks = new Set<string>()
     const stop = new AbortController()
@@ -143,18 +144,20 @@ export default Plugin.define({
     })
     try {
       regs.push(await ctx.provider.transform(editor => {
-        for (const p of editor.list()) editor.remove(p.provider.id)
+        for (const p of editor.list()) if (!composedLearning || p.provider.id !== "evaluator-execution-fixture") editor.remove(p.provider.id)
         editor.add({ info: { id: provider, name: "Private scripted question fixture", activation: "enabled", package: providerPackage } as any,
           models: ["asker", "respondent", "reader", "switched"].map(id => ({ id, modelID: id, providerID: provider, name: id, package: providerPackage,
             capabilities: { tools: true, input: ["text"], output: ["text"] }, variants: [], time: { released: 0 }, cost: [], status: "active", enabled: true, limit: { context: 200000, output: 1000 } })) as any })
       }))
       regs.push(await ctx.aisdk.hook("sdk", event => {
+        if (composedLearning && event.model.providerID === "evaluator-execution-fixture") return
         if (event.model.providerID !== provider) throw new Error("External provider forbidden")
         event.sdk = { languageModel: (id: string) => model(id) }
       }))
       regs.push(await ctx.session.hook("title", event => { event.result = "Private question qualification" }))
       regs.push(await ctx.session.hook("model.request", event => {
-        if (event.model.providerID !== provider) throw new Error("External model request forbidden")
+        if (event.model.providerID !== provider && (!composedLearning || event.model.providerID !== "evaluator-execution-fixture"))
+          throw new Error("External model request forbidden")
         audit("model-request", { ...event, headers: providerIdentity(event.headers) })
       }))
       regs.push(await ctx.session.hook("prompt", event => { audit("prompt", event) }))

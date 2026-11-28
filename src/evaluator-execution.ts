@@ -238,6 +238,9 @@ export class EvaluatorExecution {
       const grant = parseEvaluatorGrant(await authority.prepare(subject, prepared.method_manifest, prepared.request.budget_policy))
       if (!same(grant.subject, subject) || !same(grant.method, prepared.method_manifest)) throw new Error("Evaluator prepared authority changed")
       this.live(grant.expires_at)
+      // Source inspection observes a durably identified learning recipient.
+      // This enrollment grants no input, source or resource authority.
+      this.history.recipients.bindGrant(grant)
       if (subject.source) await this.validatePopulation(actor, pins, grant, signal)
       else await authorize(actor)
       signal.throwIfAborted()

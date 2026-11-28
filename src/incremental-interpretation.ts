@@ -175,7 +175,7 @@ export class IncrementalInterpretation {
     // frontier. A later concurrent append is outside this population forever.
     await this.checked(actor, access, signal)
     const subject = this.automatic.subjects.establishAutomatic(actor.session_id, evaluatorMethod(method), from,
-      lastBody.through, lastBody.namespace_through ?? lastBody.through)
+      lastBody.through, lastBody.namespace_through ?? lastBody.through, lastBody.participation ?? null)
     const budget = parseEvaluatorPolicy(config.budget_policy), refs = [...sources.values()]
     let populationID = "", populationSHA = "", preparedPins: EvaluatorExecutionPins | null = null
     const kind = newCount || lastBody.withdrawn_learning_sources.length ? "interpreted" : "no-eligible-change"
