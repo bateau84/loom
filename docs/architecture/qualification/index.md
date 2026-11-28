@@ -10,6 +10,7 @@ evidence was captured. Use the report links below for current document locations
 - [native-review-qualification-evidence.json](native-review-qualification-evidence.json)
 - [Native review evidence qualification](native-review-qualification.md)
 - [OpenCode 2.3.0 compatibility qualification](opencode-2.3.0.md)
+- [OpenCode 2.4.2 compatibility candidate](opencode-2.4.2.md)
 - [OpenCode 2.1.4 Go subscription eligibility: blocked on supported billing proof](opencode-go-eligibility.md)
 - [OpenCode 2.2.6 Session instruction-variant qualification](session-instruction-qualification.md)
 - [Investigation: account-bound included-billing qualification for model routing](subscription-billing-qualification.md)

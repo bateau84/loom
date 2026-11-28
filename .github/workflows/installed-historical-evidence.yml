@@ -31,8 +31,8 @@ jobs:
           npm pack --json --pack-destination "$RUNNER_TEMP/loom-historical-package" > "$RUNNER_TEMP/loom-historical-package/pack.json"
           ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-historical-package/pack.json")
           npm install --prefix "$RUNNER_TEMP/loom-historical-install" --no-audit --no-fund "$RUNNER_TEMP/loom-historical-package/$ARTIFACT"
-      - name: Install unmodified pinned OpenCode 2.3.0
-        run: npm install --prefix "$RUNNER_TEMP/loom-historical-host" --no-audit --no-fund @opencode/cli@2.3.0
+      - name: Install unmodified pinned OpenCode 2.4.2
+        run: npm install --prefix "$RUNNER_TEMP/loom-historical-host" --no-audit --no-fund @opencode/cli@2.4.2
       - name: Verify installed historical evidence through registered native tools
         run: >-
           python3 tests/installed_historical_evidence.py
