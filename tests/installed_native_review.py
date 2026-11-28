@@ -589,7 +589,7 @@ def capability_matrix():
     """Installed observed mechanisms plus explicitly source-inspected limits."""
     rows = [
         ("parent_dispatch", "Verified", ["Q1", "Q2"], "tool.hook execute.before/after; durable session.tool.success",
-         "Direct native tools only; opaque inner calls are not independent native invocations."),
+         "Direct dispatch tested; distinct inner hook IDs do not establish child-admission causality."),
         ("dispatch_child", "Verified", ["Q1", "Q2"], "subagent progress/result child Session plus session.get parentID",
          "Child binding does not establish the child input ID or unique ownership of its history."),
         ("reused_child", "Partial", ["Q2"], "native subagent sessionID; distinct parent tuples; running results",
@@ -601,7 +601,7 @@ def capability_matrix():
         ("supplied_material", "Partial", ["Q4"], "actual local AI SDK doStream prompt with native Session header",
          "Session-bound synthetic source bytes, not a general transport receipt or exact admitted execution."),
         ("subsequent_retrieval", "Partial", ["Q4", "Q6"], "direct native read return keyed by child Session/assistant message/tool call",
-         "No host input-to-step edge; Code Mode inner keys can collide and Loom meta-tool capture is excluded."),
+         "No host input-to-step edge; 2.4.2 inner hook IDs are distinct, but Loom meta-tool capture remains excluded. Historical collisions remain ambiguous."),
         ("recipient_authorization", "Unsupported", ["Q5"], "native recipient read denied; same actual recipient accepts parent-inlined bytes while read stays denied",
          "Native incoming-source transfer enforcement is absent. Read denial is not permission to disclose or an incoming transfer fence."),
         ("lifecycle", "Partial", ["Q7", "R1"], "start-bound outer call; historical WorkRef; native interrupt/compact; fresh-process public read",

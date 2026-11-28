@@ -36,6 +36,22 @@ def peer_notices(observed, question=None):
         and (question is None or e['data']['data']['item']['payload']['metadata'].get('question_id') == question)]
 
 
+def nested_permission_source(observed, session, agent, tool_names, gate):
+    """The hook has an inner invocation ID; the native permission row has the outer ID."""
+    starts = [e['data'] for e in observed if e['type'] == 'tool-before'
+              and e['data'].get('sessionID') == session]
+    inner = [e for e in starts if e['tool'] in tool_names]
+    outer = [e for e in starts if e['tool'] == 'execute']
+    require(len(inner) == len(outer) == 1 and inner[0].get('agent') == outer[0].get('agent') == agent
+            and inner[0].get('codemode') is True and outer[0].get('codemode') is False
+            and inner[0]['messageID'] == outer[0]['messageID']
+            and inner[0]['id'] != outer[0]['id']
+            and gate.get('sessionID') == session
+            and gate.get('source') == {'type': 'tool', 'messageID': outer[0]['messageID'], 'id': outer[0]['id']},
+            'Permission must bind the actual outer execute row and distinct inner invocation')
+    return {'inner': inner[0]['id'], 'outer': outer[0]['id'], 'message': outer[0]['messageID']}
+
+
 def run(args):
     output = args.report_directory.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -155,14 +171,12 @@ def run(args):
                 and gate.get('metadata') == {'destination_session_id': reader}
                 and 'save' not in gate,
                 'Peer delivery permission did not preserve exact destination/caller or offered a saved grant')
-        native_calls = [e['data'] for e in events(root)[pending_start:] if e['type'] == 'tool-before'
-            and e['data']['tool'] in ('loom_record', 'loom.record')]
-        require(len(native_calls) == 1 and native_calls[0]['sessionID'] == asker
-                and native_calls[0]['agent'] == 'question-asker'
-                and gate.get('source') == {'type': 'tool', 'messageID': native_calls[0]['messageID'],
-                                          'id': native_calls[0]['id']},
-                'Permission source did not bind the actual native calling Session, agent and tool')
-        require(asked['data']['data']['resources'] == gate['resources'], 'Permission event disagrees with pending request')
+        nested = nested_permission_source(events(root)[pending_start:], asker, 'question-asker',
+                                          ('loom_record', 'loom.record'), gate)
+        require(asked['data']['data']['resources'] == gate['resources']
+                and asked['data']['data'].get('source') == gate['source']
+                and asked['data']['data'].get('id') == gate['id'],
+                'Permission event disagrees with pending request')
         require(ledger_snapshot(root) == untouched and not peer_notices(events(root)[pending_start:]),
                 'Pending ASK stored or delivered a peer question before authorization')
         request(host, 'POST', f'/api/session/{asker}/permission/{gate["id"]}/reply',
@@ -172,7 +186,8 @@ def run(args):
         require(ledger_snapshot(root) == untouched and not peer_notices(events(root)[pending_start:]),
                 'Rejected native permission stored or delivered a peer question')
         report['checks'].append({'name': 'native-peer-explicit-ask-rejected', 'status': 'PASS',
-            'caller_session': asker, 'caller_agent': native_calls[0]['agent'], 'target_session': reader,
+            'caller_session': asker, 'caller_agent': 'question-asker', 'target_session': reader,
+            'native_call_identity': nested,
             'action': gate['action'], 'resources': gate['resources'], 'source': gate['source'],
             'rules': ask_rules, 'saved_grant_offered': False, 'ledger_unchanged': True, 'native_notices': 0,
             'qualification': 'Real native pending request and scripted operator rejection; no claim of human consent'})
@@ -190,6 +205,8 @@ def run(args):
         plain_pending = request(host, 'GET', f'/api/session/{plain_asker}/permission')
         require(len(plain_pending) == 1 and plain_pending[0]['resources'] == ['session:' + reader],
                 'Plain rejection did not reach the native exact-target permission boundary')
+        plain_nested = nested_permission_source(events(root)[plain_start:], plain_asker,
+                'question-asker', ('loom_record', 'loom.record'), plain_pending[0])
         request(host, 'POST', f'/api/session/{plain_asker}/permission/{plain_pending[0]["id"]}/reply',
                 {'decision': 'reject'})
         idle(host, [plain_asker])
@@ -208,7 +225,7 @@ def run(args):
         report['checks'].append({'name': 'native-peer-plain-reject-no-delivery', 'status': 'PASS',
             'caller_session': plain_asker, 'target_session': reader,
             'caller_model_requests': len(plain_requests), 'ledger_unchanged': True, 'native_notices': 0,
-            'rejection_propagated': True,
+            'rejection_propagated': True, 'native_call_identity': plain_nested,
             'qualification': 'No write or peer input; caller-step termination is measured separately below'})
 
         ordinary_caller = s.session('asker')
@@ -224,11 +241,8 @@ def run(args):
         ordinary_pending = request(host, 'GET', f'/api/session/{ordinary_caller}/permission')
         require(len(ordinary_pending) == 1 and ordinary_pending[0]['resources'] == [ordinary_resource],
                 'Ordinary native tool did not reach its own permission boundary through Code Mode')
-        ordinary_calls = [e['data'] for e in events(root)[ordinary_start:] if e['type'] == 'tool-before'
-            and e['data']['tool'] == ordinary_action and e['data']['sessionID'] == ordinary_caller]
-        require(len(ordinary_calls) == 1 and ordinary_pending[0]['source'] == {
-            'type': 'tool', 'messageID': ordinary_calls[0]['messageID'], 'id': ordinary_calls[0]['id']},
-            'Ordinary baseline permission source did not match the actual native tool')
+        ordinary_nested = nested_permission_source(events(root)[ordinary_start:], ordinary_caller,
+                'question-asker', (ordinary_action,), ordinary_pending[0])
         request(host, 'POST', f'/api/session/{ordinary_caller}/permission/{ordinary_pending[0]["id"]}/reply',
                 {'decision': 'reject'})
         idle(host, [ordinary_caller])
