@@ -70,7 +70,7 @@ def main(args):
                                   ([{'action': 'read', 'resource': '*ledger.sqlite', 'effect': 'deny'}]
                                    if name == 'restricted' else [])}
             for name in ('general', 'restricted')},
-        'model': 'question-fixture/reader', 'update': 'disable', 'share': 'disabled'}
+        'model': 'question-fixture/reader', 'update': 'disable', 'share': 'disabled', 'automations': False}
     (Path(env['OPENCODE_CONFIG_DIR']) / 'opencode.json').write_text(json.dumps(config))
     capture = project / '.loom.yaml'
     capture.write_text('instructions: {enabled: false}\nledger: {capture: off}\n')

@@ -1,4 +1,4 @@
-"""Qualify Stage 2 request persistence through packed Loom and real OpenCode 2.3.0.
+"""Qualify Stage 2 request persistence through packed Loom and real OpenCode 2.4.2.
 
 Only the external provider is scripted. Production registration, native caller
 identity, permission checks, SQLite persistence and process reopen are real.
@@ -20,7 +20,7 @@ from installed_host_smoke import PrivateHost, installed_plugin_inventory, isolat
 from installed_instruction_variants import verify_host_version
 from installed_questions import Scenario, audit_session, events, final_events, idle, request, result_value
 
-HOST = "2.3.0"
+HOST = "2.4.2"
 REQUIRED_CHECKS = {
     "S2-automatic-review-request-and-canonical-preparation",
     "S2-complete-public-membership",
@@ -102,7 +102,7 @@ def run(args):
                                                      if name == "restricted" else [])}
                     for name, mode in (("general", "primary"), ("reviewer", "subagent"), ("restricted", "primary"))
                 },
-                "model": "question-fixture/reader", "update": "disable", "share": "disabled",
+                "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
             }
             (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(json.dumps(config))
             (project / ".loom.yaml").write_text("instructions: {enabled: false}\nledger: {capture: automatic}\n")

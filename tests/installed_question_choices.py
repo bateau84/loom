@@ -44,13 +44,13 @@ def run(args):
         'status_scope': 'Required Loom delivery authorization, persistence and answer-ownership checks; host control-flow observations are separate.',
         'checks': [], 'host_observations': [], 'limits': [
         'Local scripted provider only; not model reasoning, human consent or spontaneous tool use.',
-        'Native permission behavior retested on OpenCode 2.3.0; operator replies are scripted.',
+        'Native permission behavior retested on OpenCode 2.4.2; operator replies are scripted.',
         'Native admission is not processing or resolution. No automatic delivery retry is promised.']}
     host = None
     scratch = None
     root = None
     try:
-        report['candidate'] = installed_plugin_inventory(artifact, plugin, '2.0.0-alpha.1', '2.3.0')
+        report['candidate'] = installed_plugin_inventory(artifact, plugin, '2.0.0-alpha.1', '2.4.2')
         with tarfile.open(artifact) as archive:
             members = [m for m in archive.getmembers() if m.isfile()]
             for member in members:
@@ -62,7 +62,7 @@ def run(args):
             'tests/installed_question_choices.py', 'tests/installed_questions.py',
             'tests/installed_host_smoke.py', 'tests/question-host/server.ts', 'tests/question-host/provider.mjs')}
         report['host_version'] = subprocess.check_output([args.opencode, '--version'], text=True, timeout=15).strip()
-        require(report['host_version'] in ('2.3.0', 'opencode v2.3.0'), 'Requires pinned host 2.3.0')
+        require(report['host_version'] in ('2.4.2', 'opencode v2.4.2'), 'Requires pinned host 2.4.2')
         scratch = tempfile.TemporaryDirectory(prefix='loom-choice-proof-')
         root = Path(scratch.name).resolve()
         project = root / 'project'
@@ -79,7 +79,7 @@ def run(args):
         agents['question-specialist'] = {'description': 'Isolated choice respondent', 'mode': 'subagent',
             'model': 'question-fixture/respondent', 'system': 'Read the question and answer through Loom.'}
         config = {'plugins': ['*', str(plugin), str(repo / 'tests/question-host')], 'agents': agents,
-            'model': 'question-fixture/asker', 'update': 'disable', 'share': 'disabled'}
+            'model': 'question-fixture/asker', 'update': 'disable', 'share': 'disabled', 'automations': False}
         (Path(env['OPENCODE_CONFIG_DIR']) / 'opencode.json').write_text(json.dumps(config))
         (project / '.loom.yaml').write_text('agents: {question-specialist: {roles: [research]}}\ninstructions: {enabled: false}\nledger: {capture: off}\n')
         (root / 'jobs.json').write_text('{}')
@@ -316,7 +316,7 @@ def run(args):
             'target_session': reader, 'source_session': asker, 'native_notices': len(notices),
             'permission_rule': rules[0], 'restart_before_discovery_and_answer': True,
             'question_unchanged_across_restart': True, 'replayed_notices': 0,
-            'qualification': 'Unmodified OpenCode 2.3.0, real process restart, local scripted model; no human approval claim'})
+            'qualification': 'Unmodified OpenCode 2.4.2, real process restart, local scripted model; no human approval claim'})
 
         choice_start = len(events(root))
         q = s.invoke(asker, 'record', {'operation': 'ask', 'question': 'Which store?',
@@ -326,7 +326,7 @@ def run(args):
         require(dispatch['status'] == 'admission-observed' and dispatch['native_status'] == 'running',
                 'Native background dispatch was not admitted: ' + str(dispatch))
         child = dispatch['target_session_id']
-        # OpenCode 2.3.0 returns a background child handle, not the answer.
+        # OpenCode 2.4.2 returns a background child handle, not the answer.
         # Require the real specialist write and one host-owned synthetic
         # completion notice before claiming the selected choice was delivered.
         s.await_event(lambda e: e['type'] == 'tool-after'

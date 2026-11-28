@@ -1,4 +1,4 @@
-"""Exact installed OpenCode 2.3.0 transform replay and plugin-group lifecycle proof.
+"""Exact installed OpenCode 2.4.2 transform replay and plugin-group lifecycle proof.
 
 Loads the npm-packed Loom server through a fault-injection wrapper inside
 an UNMODIFIED native host. Only isolated local in-memory providers are used.
@@ -62,7 +62,7 @@ def case(mode: str, enabled: bool, cli: Path, plugin: Path,
                                     "mode": "primary", "system": "Return local answer."}},
             # Prove that absent Loom's guard the default is callable, not
             # that this synthetic route is a billable subscription.
-            "model": "route-metered/sol", "update": "disable", "share": "disabled",
+            "model": "route-metered/sol", "update": "disable", "share": "disabled", "automations": False,
         }) + "\n")
 
         host = PrivateHost(str(cli), project, env, output, label)
