@@ -1,0 +1,234 @@
+{
+  "format": "loom-installed-incremental-learning/v1",
+  "status": "PASS",
+  "checks": [
+    {
+      "name": "incremental-default-ordinary-session",
+      "status": "PASS",
+      "batches": 1,
+      "authored_originals": 2,
+      "actions": 0,
+      "plans": 0,
+      "objectives": 0,
+      "legacy_batches": 0
+    },
+    {
+      "name": "native-repeated-idle-reuses-successful-cursor",
+      "status": "PASS",
+      "opportunities": [
+        {
+          "from_generation": 1,
+          "through_generation": 2,
+          "checkpoint_ids": [
+            "fbbb28d8-516d-4981-9c00-9ac679093145"
+          ]
+        },
+        {
+          "from_generation": 2,
+          "through_generation": 3,
+          "checkpoint_ids": [
+            "fbbb28d8-516d-4981-9c00-9ac679093145"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "later-correction-processes-new-evidence-and-retains-context",
+      "status": "PASS",
+      "first_checkpoints": 1,
+      "later_checkpoints": 2,
+      "unique_originals": 9,
+      "retained_concern": "5e991616-b2e6-4496-9cf0-e6c8bfdc8cfe"
+    },
+    {
+      "name": "supported-readback-and-native-evaluation-isolation",
+      "status": "PASS",
+      "public_reads": 7,
+      "exact_original_reads": 1,
+      "failed_original_reads": 1,
+      "classified_native_wrappers": 14,
+      "frozen_members": 9,
+      "original_subject_unchanged": true,
+      "failed_retrieval_is_engineering_finding": false
+    },
+    {
+      "name": "no-recursive-model-execution-or-conversation-injection",
+      "status": "PASS",
+      "planned_jobs": 12,
+      "idle_turns": 2,
+      "planned_model_requests": 22,
+      "automatic_model_requests": 0,
+      "new_learning_sessions": 0,
+      "automatic_conversation_injections": 0,
+      "native_sequence_reconciled": true,
+      "qualification": "Serial scripted driver accounting, not production inference or protected-send authority"
+    }
+  ],
+  "genuine_evaluator": "UNPROVEN",
+  "production_inference": "UNQUALIFIED",
+  "limitations": [
+    "Controlled ordinary Session, not a recovered private historical engineering conversation.",
+    "Scripted external provider drives native tools; it does not supply learning reports or qualify model reasoning.",
+    "Explicit report inspections appear in their requesting driver's context; automatic learning never injects them.",
+    "Read-only database observations establish scheduler state, while public tools establish authorized readback."
+  ],
+  "source_head": "e3bb14541499b64ea46fd0a68a660122473980f1",
+  "candidate": {
+    "name": "loom-plugin",
+    "version": "2.0.0-alpha.1",
+    "sdk_version": "2.3.0",
+    "artifact_sha256": "fc271967f62d424d7734e2d668c4ce3a858e9f031a826c14ab94f174ff0cf3a4",
+    "artifact_filename": "loom-plugin-2.0.0-alpha.1.tgz",
+    "artifact_path": "/tmp/loom-263-remediation-final-package/loom-plugin-2.0.0-alpha.1.tgz",
+    "installed_path": "/tmp/loom-263-remediation-final-install/node_modules/loom-plugin"
+  },
+  "runtime_files_checked": 62,
+  "input_sha256": {
+    "tests/installed_incremental_learning.py": "68c384c49de5d929184201be09b925022d4da34c62876d203699c77512727f49",
+    "tests/installed_learning_stage3.py": "47bbf452ff5ddd37cf651768e5ad982e85ceca777057a93e319a7957c7867b7b",
+    "tests/installed_learning_stage4.py": "f1f07ae674e1d3af6078895c6e842e5e370ad0540e1a07676c7f309e687c7613",
+    "tests/installed_questions.py": "177797f8dfb3ad0a377593b827d9d6583ef686e9b402a685a72c6c893e9e44dd",
+    "tests/installed_host_smoke.py": "c5fb42df694962e0f6a18b0f46dd97e164fdfadb9a9165a666d01a8b98959c06",
+    "tests/question-host/server.ts": "54a7e417b9d5bceb6bbef6e999c8ec51da261364db675c26a918a8cb66e169e8",
+    "tests/question-host/provider.mjs": "8e98dfa238f709d6b89df590a23c7d708e5283f44fc6f3a4b5193c05a81d66b0",
+    "package.json": "a1836769e080f1e2f6688bbaf89eaa861139725f7acdfbce8caa4160fa9b7bcc",
+    "bun.lock": "8ad86da9f7feeaf2de0b78fcc3d53256649a0a7e2be69d975e12761ada8ac576",
+    ".bun-version": "b99b4c7cdf236f59bc9f65d963deaecae3b16a7dad87939cacb9057f7664daee"
+  },
+  "filewatcher": "disabled; watcher behavior unqualified",
+  "host": {
+    "version": "opencode v2.3.0",
+    "sha256": "2e0e4656521ca56e5ba16a00d48429958b8105b3fa6466710a4350e68759381f"
+  },
+  "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+  "audit_sha256": "b57f4e8a3acb20bb315d53623e01da2f1e316c3a27183b6c0c94049424d6d0a9",
+  "audit_bytes": 3792264,
+  "audit_receipts": 346,
+  "readbacks": [
+    {
+      "tool": "review",
+      "operation": "establish-subject",
+      "bytes": 2102,
+      "sha256": "93554e20c70bfd8f5ae8d542cbe9dbf7057bd54603831b587456aa2e26a5cd5f"
+    },
+    {
+      "tool": "history",
+      "operation": "preview-population",
+      "bytes": 34193,
+      "sha256": "e15be42bff747e5a36d67079a9e5b0214acebbd2408f208c6b5e77936fa63e0d"
+    },
+    {
+      "tool": "review",
+      "operation": "freeze-population",
+      "bytes": 26356,
+      "sha256": "857324d09d6b3c086e51a8c45ceea262100a1ff30f2c544ae4a8c4c6bac6a2eb"
+    },
+    {
+      "tool": "insights",
+      "operation": "learning-progress",
+      "bytes": 11309,
+      "sha256": "06274539b05a970a2670717853b0464c106fbab58476fa5f4067be087dd39d75"
+    },
+    {
+      "tool": "insights",
+      "operation": "learning-report",
+      "bytes": 3282,
+      "sha256": "0349f7ef9e532ca095c8a0702ddc17cebd6093ff9b45d337afb75a6793b72a28"
+    },
+    {
+      "tool": "insights",
+      "operation": "learning-source",
+      "bytes": 1403,
+      "sha256": "df1afe0867dd23c0ec02a52e7bf52f5b589ac632d764ae884a32912be11e6f97"
+    },
+    {
+      "tool": "history",
+      "operation": "population",
+      "bytes": 26356,
+      "sha256": "08bd22687aeb2509d9fd19232e6f94cff6d4ddbc72aa0e67b1f2c546227f8b92"
+    }
+  ],
+  "driver_plan": [
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "ef20057a9e105e2c",
+      "code_sha256": "134fbdc0215a3b91d08e677a1daaeffecdedecff64ea4ebfc64e293d69688697",
+      "audit_start": 2
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "4ddd33944879f335",
+      "code_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "audit_start": 35,
+      "idle_only": true
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "4b7ae16f60a84bff",
+      "code_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "audit_start": 49,
+      "idle_only": true
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "300e66ea54a44702",
+      "code_sha256": "c2c972488edab58bdd4de91f917be51f200136e1e28f2e9db334723cadeab139",
+      "audit_start": 63
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "82e7d58f8fe5a822",
+      "code_sha256": "e79163308456fd98dfa536a0d8b6dc27e8a50f21b6bf960d89e8d719991dc392",
+      "audit_start": 96
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "a825d11db5d5b613",
+      "code_sha256": "a82c12753bffe6dfdbee7f54acc262999799ff0ed8ccb90bd711a90ef27f8f4b",
+      "audit_start": 127
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "9cd8e01dca257764",
+      "code_sha256": "a0753355e2fd3ce67764c491beba0e230321fa175be2060df5fae9bff71ec09a",
+      "audit_start": 159
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "c95b8b3f50726d77",
+      "code_sha256": "906226ff0c969ab833e22e28be55367c0f1eab251992d800d4edbe17c60cbeed",
+      "audit_start": 191
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "674a534f0e05e992",
+      "code_sha256": "7af95398314c773b9ffdbb276318985133c6da351fc7371927b2fd9e67b8ba05",
+      "audit_start": 222
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "6e3cfc4ff4b74d88",
+      "code_sha256": "deb4b67cca6a3e9123e2dd60a4b67b09adae7047e1dd7a455a7a4960fd519dc8",
+      "audit_start": 253
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "4d4baf4d1d5fe888",
+      "code_sha256": "3ea379e5814786d60b409e5255ef05c957da724743597c923c7c2258a42ebe9d",
+      "audit_start": 284
+    },
+    {
+      "session_id": "ses_ddc6b88ecffesu2REuAZQGVV8V",
+      "job": "bd5fbae3d531899b",
+      "code_sha256": "641a33a6cc7385cbe05770393cbb5d24de010df355f36cd0fe7f712e74b2a15e",
+      "audit_start": 315
+    }
+  ],
+  "resources": {
+    "elapsed_seconds": 9.9994760149998,
+    "child_user_seconds": 6.545763,
+    "child_system_seconds": 1.293601,
+    "peak_child_rss_kib": 375356,
+    "qualification": "Process-level fixture resource observation; not per-model billing"
+  }
+}

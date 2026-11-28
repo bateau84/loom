@@ -52,6 +52,36 @@ The dedicated installed-host qualifier exercises actual same-role children carry
 
 The first installed attempt at `e3bb14541499b64ea46fd0a68a660122473980f1` stopped at the native default depth-one limit when it attempted the grandchild. Its audit retained two real same-role child dispatches, two failed supported evidence reads and four native parent handbacks. The failed report and audit remain separate evidence. The qualifier now declares the supported depth-two setting only in its disposable host profile, records the entire profile, and reconciles synthetic inbox inputs against each planned child's actual immediate parent. This test setup correction does not grant production execution or establish learning purpose.
 
+The depth-two attempt at `9c9cabce01f2cec5f02c6959e20b4295be31d48f` exercised all three actual dispatches, then exposed an overstrict status oracle. Following the public inspection request starts a new native turn, which may truthfully reopen the opportunity as queued. The corrected oracle accepts only the explicit queued transition and passively waits for a newer blocked generation, with no batches and retained paired originals. It does not dispatch additional model reads to poll settlement. Both failed attempts remain recorded.
+
+## Retained verification
+
+All production runtime and recovery changes are in `8c34d710e5487e62d9eab3eb7512e3c633a94de4`. Later candidate commits correct documentation and the installed qualifier, with byte comparisons preserving the runtime identity.
+
+| Check | Observed result and limit |
+|---|---|
+| Requester boundary and recovery regressions | 57 tests / 464 assertions passed, including the new populated public-tool cases. |
+| Hook isolation, purpose admission and affected runtime paths | 44 tests / 256 assertions passed; the unchanged source-location regression separately passed 1 test / 11 assertions after its error-order correction. |
+| Independent cancellation and fairness check | The real ten-second deadline blocked the unresolved child and allowed an unrelated root to commit and catch up. No late provenance write occurred. |
+| Local typecheck, core and Python gates | Typecheck and 438 core tests passed. The Python suite passed 380 tests before the qualifier gained four additional negative controls; all six final oracle controls were independently rerun and passed. |
+| Complete local native suite | 1,248 passed / 2 failed. The missing document index was fixed and all five unchanged OKF tests passed. The existing 24,000-record test still exceeded its unchanged five-second deadline on a separate candidate retry. |
+| Local timing comparison | The candidate retry timed out at 5,138 ms after two assertions; unchanged baseline `28fe57b7` completed at 4,964 ms with eight assertions. This narrow difference does not establish either a regression or harmless contention. The local gate remains unresolved; no timeout, assertion or call budget was weakened. |
+| Installed root Session journey | Five checks passed at `e3bb1454`: repeated idle reused checkpoints, later evidence retained the earlier concern, failed retrieval was excluded, and the native census found zero automatic model requests, learning Sessions or conversation inputs. |
+| Installed purpose constraint | Five mechanics checks passed at `f4ee9072`; overall status remains **UNQUALIFIED**. Three actual child/grandchild dispatches, two native missing reads, two supported read failures and fourteen parent handbacks were accounted for. All three unknown children settled at newer blocked generations with zero batches; parent work continued. |
+
+The root journey took 10.00 seconds, with 346 audit receipts and 375,356 KiB peak child RSS. The final purpose journey took 6.07 seconds, with 654 audit receipts and 406,936 KiB peak child RSS. These are complete fixture-process measurements including the native host and scripted external provider; they do not measure isolated retrieval memory, model billing or genuine reasoning quality, and are not comparable to the earlier reported crawler.
+
+Both installed journeys used disposable OpenCode profiles with the filewatcher disabled. Their results do not qualify watcher behavior or its interactions with learning opportunities.
+
+Exact-head CI is a separate gate on the published draft. The earlier reconstruction's green workflows are not reused as evidence for this remediation. The retained local result continues to show its timing failure even if a different CI environment passes.
+
+### Receipts and original audits
+
+- [Independent remediation review](session-learning-remediation-review.json) and [local verification, including the unresolved timing gate](session-learning-remediation-local.json).
+- [Installed root incremental journey](session-learning-remediation-native-increment.json) and [final installed purpose constraint](session-learning-remediation-native-purpose.json).
+- Failed attempts: [native depth-one denial](session-learning-remediation-attempt-depth.json) and [overstrict live-state assertion](session-learning-remediation-attempt-live-state.json).
+- [Audit inventory](session-learning-remediation-audits.json) identifies the exact original report hashes and compressed native audits under `tests/qualification-receipts/227-review-remediation/`. Uncompressed bytes match each report's audit digest. These synthetic test archives are excluded from the shipped plugin.
+
 ## Remaining readiness
 
 PR #263 remains a draft. #227 remains open. General mixed-parent purpose discrimination, generic engineering-child eligibility and complete separation of ambiguous parent dispatch observations require a qualified upstream identity/purpose contract. The earlier real historical Session, human walkthrough, protected transfer, resource accounting and genuine interpretation-quality dependencies also remain. Deterministic processing for the qualified root-Session scope continues when inference is unavailable; production inference remains disconnected.

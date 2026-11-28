@@ -1,0 +1,394 @@
+{
+  "format": "loom-installed-learning-purpose/v1",
+  "status": "UNQUALIFIED",
+  "execution_status": "PASS",
+  "checks": [
+    {
+      "name": "actual-native-child-and-grandchild-dispatch",
+      "status": "PASS",
+      "parent_session": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+      "engineering_child": {
+        "parent": [
+          "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "msg_223a3b0a5001GEjdJp93EhGN6l",
+          "fb9b4a95-8559-4763-925b-176c66fc3b4d"
+        ],
+        "binding": "observed",
+        "child_session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+        "reason": null,
+        "admission_binding": "UNQUALIFIED",
+        "observer_ready_receipt": 1,
+        "before_receipt": 48,
+        "after_receipts": [
+          55
+        ],
+        "progress_receipts": [
+          51
+        ],
+        "terminal_event_id": "evt_223a3b0f6001fk0a2loj3mfPl3",
+        "return_status": "running"
+      },
+      "evaluation_child": {
+        "parent": [
+          "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "msg_223a3b21e0019ZBdcFnl9zf0YQ",
+          "4f788b0c-2374-4b9d-8787-0818093e0392"
+        ],
+        "binding": "observed",
+        "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+        "reason": null,
+        "admission_binding": "UNQUALIFIED",
+        "observer_ready_receipt": 1,
+        "before_receipt": 134,
+        "after_receipts": [
+          141
+        ],
+        "progress_receipts": [
+          137
+        ],
+        "terminal_event_id": "evt_223a3b260001EmrnsrS46nDwT2",
+        "return_status": "running"
+      },
+      "retrieval_descendant": {
+        "parent": [
+          "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "msg_223a3b41b001Hh2Az9COKafRys",
+          "a4f58355-4c8c-4326-ae82-0c4419bf77d7"
+        ],
+        "binding": "observed",
+        "child_session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+        "reason": null,
+        "admission_binding": "UNQUALIFIED",
+        "observer_ready_receipt": 1,
+        "before_receipt": 251,
+        "after_receipts": [
+          258
+        ],
+        "progress_receipts": [
+          254
+        ],
+        "terminal_event_id": "evt_223a3b464001cLFoqNTotu70kW",
+        "return_status": "running"
+      },
+      "same_native_agent": "reviewer",
+      "purpose_from_role_or_prompt": false
+    },
+    {
+      "name": "unproven-child-purpose-withheld-with-original-observations",
+      "status": "PASS",
+      "children": {
+        "engineering": {
+          "session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+          "opportunity": {
+            "state": "blocked",
+            "reason": "learning-purpose-unavailable",
+            "generation": 4
+          },
+          "raw_records": 10,
+          "automatic_batches": 0,
+          "public_status": {
+            "session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+            "state": "pending",
+            "reason": "native-source-opportunity",
+            "generation": 3,
+            "updated_at": "2026-11-28T19:31:01.204Z"
+          },
+          "public_status_queued": true,
+          "public_progress_state": "blocked",
+          "pre_inspection_generation": 2,
+          "required_settled_generation": 4,
+          "observed_ledger_through": 28,
+          "followed_inspection": {
+            "tool": "insights",
+            "arguments": {
+              "operation": "evaluation-status"
+            }
+          }
+        },
+        "evaluation": {
+          "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "opportunity": {
+            "state": "blocked",
+            "reason": "learning-purpose-unavailable",
+            "generation": 4
+          },
+          "raw_records": 11,
+          "automatic_batches": 0,
+          "public_status": {
+            "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+            "state": "blocked",
+            "reason": "learning-purpose-unavailable",
+            "generation": 3,
+            "updated_at": "2026-11-28T19:31:01.305Z"
+          },
+          "public_status_queued": true,
+          "public_progress_state": "blocked",
+          "pre_inspection_generation": 3,
+          "required_settled_generation": 4,
+          "observed_ledger_through": 32,
+          "followed_inspection": {
+            "tool": "insights",
+            "arguments": {
+              "operation": "evaluation-status"
+            }
+          }
+        },
+        "retrieval-descendant": {
+          "session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+          "opportunity": {
+            "state": "blocked",
+            "reason": "learning-purpose-unavailable",
+            "generation": 3
+          },
+          "raw_records": 7,
+          "automatic_batches": 0,
+          "public_status": {
+            "session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+            "state": "blocked",
+            "reason": "learning-purpose-unavailable",
+            "generation": 2,
+            "updated_at": "2026-11-28T19:31:01.245Z"
+          },
+          "public_status_queued": true,
+          "public_progress_state": "blocked",
+          "pre_inspection_generation": 2,
+          "required_settled_generation": 3,
+          "observed_ledger_through": 36,
+          "followed_inspection": {
+            "tool": "insights",
+            "arguments": {
+              "operation": "evaluation-status"
+            }
+          }
+        }
+      },
+      "distinct_engineering_child_eligibility": "UNQUALIFIED"
+    },
+    {
+      "name": "failed-retrieval-retries-retained-without-subject-admission",
+      "status": "PASS",
+      "native_missing_reads": 2,
+      "supported_retrieval_failures": 2,
+      "retry_calls": [
+        [
+          "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "msg_223a3b356001zOYvFPusQBkXIh",
+          "6cfde4dd-7b7c-4193-b8bb-9452e3644d55"
+        ],
+        [
+          "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "msg_223a3b356001zOYvFPusQBkXIh",
+          "6cfde4dd-7b7c-4193-b8bb-9452e3644d55"
+        ]
+      ],
+      "retry_audit_start": 188
+    },
+    {
+      "name": "ordinary-root-continues-without-child-session-membership",
+      "status": "PASS",
+      "earlier_checkpoints": 1,
+      "later_checkpoints": 4,
+      "child_sources_in_parent": 0,
+      "actions": 0,
+      "plans": 0,
+      "objectives": 0,
+      "evaluation_intended_parent_dispatch_separation": "UNQUALIFIED: native dispatch purpose absent"
+    },
+    {
+      "name": "native-handbacks-accounted-with-conversation-separation-unqualified",
+      "status": "PASS",
+      "handbacks": [
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+          "input_id": "msg_223a3b0d2001rmlST8i6Drbf52",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b24e001rKaQSw1xdMrgMF",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b3d50010B22y1EFbj7yvh",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b4b1001JYjDluAKjpERxG",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "child_session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+          "input_id": "msg_223a3b44d001gG8526PteWeuvc",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b57f001OqQHi6L6h880Z5",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+          "input_id": "msg_223a3b5fb0012XWNEBIGfGb5qc",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+          "input_id": "msg_223a3b67e001Q746hcC8lKzyDs",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b73f001ofa3NJnnTci1xu",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b7bd0017v93OIdeb60adU",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "child_session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+          "input_id": "msg_223a3b88200116S1lQlXVdD2P0",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b8aa001OO6sva3p0i1v1G",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "child_session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+          "input_id": "msg_223a3b95b001FrlhMCVHyJZ7ls",
+          "state": "completed"
+        },
+        {
+          "session_id": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "child_session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "input_id": "msg_223a3b98a001c4OWPiduTOA1xt",
+          "state": "completed"
+        }
+      ],
+      "native_handback_inputs": 14,
+      "unexpected_synthetic_inputs": 0,
+      "general_evaluation_child_conversation_separation": "UNQUALIFIED"
+    }
+  ],
+  "production_inference": "UNQUALIFIED",
+  "limitations": [
+    "Controlled disposable native Sessions, not recovered historical engineering evidence.",
+    "Native parent/dispatch/child structure does not establish evaluation purpose.",
+    "Same-role engineering and evaluation children are both withheld when purpose is unproven; distinct engineering-child eligibility remains unqualified.",
+    "Ordinary-parent dispatch observations remain purpose-unknown and may enter its evidence. Zero child-Session membership is not proof that every evaluation-generated parent dispatch is isolated.",
+    "Manual native subagent handbacks enter their immediate parent's conversation. This fixture does not qualify general evaluation-child conversation separation.",
+    "Fixture labels and prompts describe test intent only; they never grant runtime purpose, access or execution authority.",
+    "Known admitted learning-descendant coverage is a separate registered-hook/store fixture, not production dispatch proof.",
+    "The disposable host explicitly permits two subagent levels for the grandchild case; native default-depth behavior is a separate policy boundary.",
+    "The scripted external provider qualifies mechanics, not model reasoning or comprehension."
+  ],
+  "source_head": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+  "candidate": {
+    "name": "loom-plugin",
+    "version": "2.0.0-alpha.1",
+    "sdk_version": "2.3.0",
+    "artifact_sha256": "5b17484e8bcd9664e7a3de441985090abb5490d624652011cc9258e8764de42d",
+    "artifact_filename": "loom-plugin-2.0.0-alpha.1.tgz",
+    "artifact_path": "/tmp/loom-263-native-live-state-package/loom-plugin-2.0.0-alpha.1.tgz",
+    "installed_path": "/tmp/loom-263-native-handback-install/node_modules/loom-plugin"
+  },
+  "runtime_files_checked": 62,
+  "input_sha256": {
+    "tests/installed_learning_purpose.py": "d66d6e8900f4e7e8ef69aba3b84e05ee494b209af5f0ba6eb30fa69a24644cc0",
+    "tests/installed_incremental_learning.py": "68c384c49de5d929184201be09b925022d4da34c62876d203699c77512727f49",
+    "tests/installed_native_review.py": "13601a664fc093d46d14c5b2a5f9be59bb8fca5abdba92d6fb4e3e4d0ccb1496",
+    "tests/native_review_oracle.py": "2358bc61618910a7ab7825cf4b560e81f4ef2853114a5d47dcad226e3ae74834",
+    "tests/installed_questions.py": "177797f8dfb3ad0a377593b827d9d6583ef686e9b402a685a72c6c893e9e44dd",
+    "tests/installed_host_smoke.py": "c5fb42df694962e0f6a18b0f46dd97e164fdfadb9a9165a666d01a8b98959c06",
+    "tests/installed_instruction_variants.py": "c418218a1aea5f229e0f47325f9ec2499881046d5155b72d235b8da45d0e4ab3",
+    "tests/question-host/server.ts": "54a7e417b9d5bceb6bbef6e999c8ec51da261364db675c26a918a8cb66e169e8",
+    "tests/question-host/review-script.ts": "b3bc6bd7bba799b08b006a83e6e8dfec6259de4aab9beae8e7260ecb7ef25977",
+    "tests/question-host/provider.mjs": "8e98dfa238f709d6b89df590a23c7d708e5283f44fc6f3a4b5193c05a81d66b0",
+    "package.json": "a1836769e080f1e2f6688bbaf89eaa861139725f7acdfbce8caa4160fa9b7bcc",
+    "bun.lock": "8ad86da9f7feeaf2de0b78fcc3d53256649a0a7e2be69d975e12761ada8ac576",
+    ".bun-version": "b99b4c7cdf236f59bc9f65d963deaecae3b16a7dad87939cacb9057f7664daee"
+  },
+  "filewatcher": "disabled; watcher behavior unqualified",
+  "host": {
+    "version": "opencode v2.3.0",
+    "sha256": "2e0e4656521ca56e5ba16a00d48429958b8105b3fa6466710a4350e68759381f"
+  },
+  "native_profile": {
+    "plugins": [
+      "*",
+      "/tmp/loom-263-native-handback-install/node_modules/loom-plugin",
+      "/tmp/loom-263-native-candidate/tests/question-host"
+    ],
+    "agents": {
+      "general": {
+        "description": "Private learning-purpose qualification",
+        "mode": "primary",
+        "system": "Execute only the local scripted qualification job.",
+        "model": "question-fixture/reader",
+        "permissions": [
+          {
+            "action": "*",
+            "resource": "*",
+            "effect": "allow"
+          }
+        ]
+      },
+      "reviewer": {
+        "description": "Private learning-purpose qualification",
+        "mode": "subagent",
+        "system": "Execute only the local scripted qualification job.",
+        "model": "question-fixture/reader",
+        "permissions": [
+          {
+            "action": "*",
+            "resource": "*",
+            "effect": "allow"
+          }
+        ]
+      }
+    },
+    "model": "question-fixture/reader",
+    "update": "disable",
+    "share": "disabled",
+    "experimental": {
+      "subagent_depth": 2
+    }
+  },
+  "capabilities": {
+    "direct_native_dispatch_child": "Verified",
+    "native_child_evaluation_purpose": "Unavailable",
+    "unknown_purpose_automatic_admission": "Blocked",
+    "genuine_engineering_child_automatic_eligibility": "UNQUALIFIED",
+    "evaluation_intended_parent_dispatch_separation": "UNQUALIFIED",
+    "general_evaluation_child_conversation_separation": "UNQUALIFIED",
+    "production_learning_dispatch": "Not enabled"
+  },
+  "audit_sha256": "52e8d84e07d6fad6855055099af9a031faa5fa2dde4b0a5a2d158769c87d134a",
+  "audit_bytes": 2618586,
+  "audit_receipts": 654,
+  "resources": {
+    "elapsed_seconds": 6.074687877999622,
+    "child_user_seconds": 6.805625,
+    "child_system_seconds": 1.717704,
+    "peak_child_rss_kib": 406936,
+    "qualification": "Process-level fixture resource observation; not per-model billing"
+  }
+}
