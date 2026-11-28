@@ -1,0 +1,19 @@
+{
+  "status": "PARTIAL_REVIEW_NO_GO",
+  "base_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+  "branch": "feat/227-isolated-learning-coverage",
+  "qualification": "Concurrent in-progress working tree; preservation hashes are not an exact tested candidate. Review stopped on user request.",
+  "sha256": {
+    "src/automatic-learning.ts": "e7f6c132973e11ac6e58d3537994af8dcb280d56df1f132413f40c9354250477",
+    "src/engineering-dispatch.ts": "950b04b7ee170c76d8849c03697d3c51b58e4b15e3e406f376219a88bd74ab71",
+    "src/isolated-learning-session.ts": "57196a60e4f617603a1ab9652144f204a3b9288c223622e6901d5dec068f8e32",
+    "src/plugin.ts": "83257decd7935638c8d0b8cb8f668f67c4a6d027710a455ea2ba7c7ecad4a166",
+    "src/learning-sources.ts": "607b83e899f292026cfd540c411b27573205691f991834a4faf7ea9ac6aaef5d",
+    "src/evaluation-subject.ts": "f5b3b74ecb8f18fe29f7f79a0f3ac82af07e27abee3e6456c331428cf4fe9249",
+    "src/retrospective-populations.ts": "312b4f65a637650e16f954cdf0df0f1b53e28158b0dabbdad329ffd673ad74c1",
+    "src/retrospective-contract.ts": "eba9965c83106617583fe6d54a87fa2af4cf46a5d1ae98b0a05919f4d0f8db04",
+    "tools/learning-state-backup.py": "94f391d3194e114dd7f7ec8cfe1108ce8cc57b63ad015ec17181ce5db11c98cf",
+    "tests/engineering-participation-native.test.ts": "881439cfaffe335da0802b821c46b4d270df05ab4331960b5f26b31f38b3f870",
+    "tests/installed_isolated_learning.py": "55bb893e262c62027dfde7be081ade9c4d7063de7a32a5d9459750a3ca920c4a"
+  }
+}

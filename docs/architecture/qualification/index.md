@@ -5,6 +5,10 @@ evidence was captured. Use the report links below for current document locations
 
 - [Session evaluation and incremental learning rebuild](session-learning-rebuild.md)
 - [Session learning independent-review remediation](session-learning-review-remediation.md)
+- [Isolated learning and engineering participation — paused checkpoint](isolated-learning-checkpoint.md)
+- [Isolated learning independent architecture assessment](isolated-learning-architecture-review.md)
+- [Isolated learning partial independent implementation review](isolated-learning-implementation-review.md)
+- [Isolated learning retained installed-development evidence](isolated-learning-installed-checkpoint.md)
 
 - [Cross-session inbox performance qualification](inbox-performance.md)
 - [Initial native model-routing qualification — issue 206](initial-routing-qualification-206.md)

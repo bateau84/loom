@@ -5,6 +5,7 @@ import type { Learning } from "./learning.js"
 import type { EvaluationReport, EvaluationSourceRef } from "./evaluation-store.js"
 import { canonical, ProcessingBudget, ProcessingLimitError, uid } from "./model.js"
 import { EVALUATOR_BLOCK, type AutomaticResult } from "./automatic-learning.js"
+import type { EvaluationParticipation } from "./evaluation-subject.js"
 
 type Options = {
   learning?: Learning; ledgerPath: string; learningPath: string; signal: AbortSignal;
@@ -133,7 +134,7 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
           retrySessions.delete(opportunity.session_id)
           signal.throwIfAborted()
           let stage = "native-authorization-unavailable"
-          const authorizeProcessing = async () => {
+          const authorizeProcessing = async (participation?: EvaluationParticipation) => {
             stage = "native-authorization-unavailable"
             await authorize(opportunity.session_id)
             // Recheck purpose before selection and commit, including startup
@@ -142,6 +143,24 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
             if (options.classifySession) {
               const classificationSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)])
               await abortable(options.classifySession(opportunity.session_id, classificationSignal), classificationSignal)
+            }
+            if (participation) {
+              const sourceSessions = [...new Set([...participation.participants.map(item => item.session_id),
+                ...participation.unresolved.flatMap(item => item.session_id ? [item.session_id] : [])])].sort()
+              const principal = await abortable(options.checkedSession(opportunity.session_id), signal)
+              if (typeof principal.agent !== "string") throw new Error("Native learning principal unavailable")
+              const resources: string[] = []
+              for (const source of sourceSessions) {
+                await abortable(options.checkedSession(source), signal)
+                const scope = "session:" + encodeURIComponent(source)
+                resources.push(`loom:evidence:discover:${scope}`, `loom:evidence:inspect:${scope}:view:engineering-history`,
+                  `loom:evidence:disclose:${scope}:view:engineering-history:recipient:${encodeURIComponent(opportunity.session_id)}`)
+              }
+              if (resources.length) await abortable(ctx.permission.assert({ sessionID: opportunity.session_id,
+                agent: principal.agent, action: "read", resources }), signal)
+              for (const source of sourceSessions) await abortable(options.checkedSession(source), signal)
+              const current = await abortable(options.checkedSession(opportunity.session_id), signal)
+              if (current.agent !== principal.agent) throw new Error("Native learning principal changed")
             }
             stage = "source-processing-unavailable"
           }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { canonical, digest, ProcessingBudget, uid, type Actor } from "./model.js"
 import type { SQL } from "./store.js"
+import { IsolatedLearningSessions } from "./isolated-learning-session.js"
 import { evaluatorMethod, parseEvaluatorMethod, type EvaluatorMethodManifest } from "./evaluator-method.js"
 import { assertEvaluatorReceiptProgress, evaluatorEnrollmentKey, parseEvaluatorAdmission, parseEvaluatorReceipt,
   type EvaluatorExecutionAdmission, type EvaluatorExecutionReceipt } from "./evaluator-execution-contract.js"
@@ -137,7 +138,9 @@ const refs = (input: EvaluationSourceRef[]): EvaluationSourceRef[] => {
 
 /** Derived reports share the existing learning database. This is not a native permission authority. */
 export class EvaluationStore {
+  readonly recipients: IsolatedLearningSessions
   constructor(private readonly db: SQL, private readonly validateSource: (ref: EvaluationSourceRef, sourceStoreID: string) => boolean, private readonly clock: () => number = Date.now) {
+    this.recipients = new IsolatedLearningSessions(db)
     db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON")
     this.transaction(() => {
       const existing = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'learning_evaluation_%'").all() as Array<{ name: string }>

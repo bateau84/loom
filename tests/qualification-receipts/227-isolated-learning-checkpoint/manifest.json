@@ -1,0 +1,79 @@
+{
+  "format": "loom-isolated-learning-development-checkpoint/v1",
+  "qualification": "DEVELOPMENT ONLY; no clean-head, production or genuine-reasoning qualification",
+  "host": "OpenCode 2.3.0",
+  "original_baseline": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+  "attempts": [
+    {
+      "id": "01-native-dispatch",
+      "status": "FAIL",
+      "development_only": true,
+      "checks_passed": 1,
+      "error": "RuntimeError: Scripted Code Mode returned an error; outer completed status is not proof of script success",
+      "report_sha256": "903db990bb6fcd7dee90d578b276728cea98139ea3626a5fea938e741e97a173",
+      "source_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+      "audit_sha256": "936e0cf00f9f0f86700e86ff79a3eeb18e44756655c69bb653fcf3a8d3123a3e",
+      "audit_bytes": 909804,
+      "audit_gzip_sha256": "1d7b4c82f5a07e671f3c358e6b0c870165420561c51b3367d9f5c2f22eb23c03",
+      "original_package_sha256": "1776595d0345bf26d9d6eb84688b4efe23ff04f981a3ca29eaa23ef3cce9f76d",
+      "installed_runtime_archive_sha256": "e52ee7c7f6bddafa7eeb66e63c33dd215587ed3330f297a28d5fb20e94642941",
+      "runtime_files": 65
+    },
+    {
+      "id": "02-stale-package-preflight",
+      "status": "FAIL",
+      "development_only": true,
+      "checks_passed": 0,
+      "error": "RuntimeError: Installed runtime differs from candidate",
+      "report_sha256": "4cea797a11f07af4bbf41db7c87c463b80c28a3f0f6a25575ade369a6a76e109",
+      "source_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db"
+    },
+    {
+      "id": "03-complete-population",
+      "status": "FAIL",
+      "development_only": true,
+      "checks_passed": 5,
+      "error": "RuntimeError: Unexpected fixture driver result: {\"error\":\"Composed native preparation omitted selected sources\",\"ok\":false}",
+      "report_sha256": "84d4491091beebb17ec7ea8f4465df8c9bc47c038cdd6ce1361a6edc089aabd0",
+      "source_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+      "audit_sha256": "b813f4d1ac08239688a5f8378cbba5206693c913a84b01a79d6a49dfcf5849b5",
+      "audit_bytes": 10688485,
+      "audit_gzip_sha256": "4671047ef3a0c065e2a459ea009168d6cf33ac5ccf2193ea4951c7f9569e00e4",
+      "original_package_sha256": "3ca98966807fc8ceaad2abfcf4d917d6971270487f3cd434aa93939bb2fea5d6",
+      "installed_runtime_archive_sha256": "0116326b7c300c051af2ec82cdfeb2da919a6dc7657e3d80a2b8c308d64c958e",
+      "runtime_files": 65
+    },
+    {
+      "id": "04-transport-limit",
+      "status": "FAIL",
+      "development_only": true,
+      "checks_passed": 5,
+      "error": "RuntimeError: Timed out: restricted native completion",
+      "report_sha256": "75052459b68de62207ce0544283528bb3e61a51510aea8a1d049235cf40f96d1",
+      "source_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+      "audit_sha256": "6e1d27c6ff8b43d7be813252fa4265775197fcb6e03f32e34364ea4e2a8a2b53",
+      "audit_bytes": 10757580,
+      "audit_gzip_sha256": "d089fe402fd5c7a8c84e12a0c34537cfab44203ef15b16733e019c60d0a3007a",
+      "original_package_sha256": "4d22fe107e52a5bd7ac609a5aa20e60bb2b16d9aadd21f609bf22ea563b774cc",
+      "installed_runtime_archive_sha256": "1f9ca83ec2bd263242ee5bc54a4f10e55cf707056dffcdc7dc7d41f1ed61316f",
+      "runtime_files": 65
+    },
+    {
+      "id": "05-isolated-delivery",
+      "status": "FAIL",
+      "development_only": true,
+      "checks_passed": 6,
+      "error": "RuntimeError: Learning helper failed retrieval lost separate audit/resource records",
+      "report_sha256": "b089bc9987c1567d4dd9df5a00500d0a32f3086d62bf1569292978132e8b1503",
+      "source_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+      "audit_sha256": "c9a20cd890405b63ec64e90d2ccc5be70de3c16e1c80810efbcf56e5265cf513",
+      "audit_bytes": 12176548,
+      "audit_gzip_sha256": "ad2ef216e29bfd2920caaa1a0e35128f46940408b207883cb1e4606092a7e655",
+      "original_package_sha256": "4d22fe107e52a5bd7ac609a5aa20e60bb2b16d9aadd21f609bf22ea563b774cc",
+      "installed_runtime_archive_sha256": "1f9ca83ec2bd263242ee5bc54a4f10e55cf707056dffcdc7dc7d41f1ed61316f",
+      "runtime_files": 65
+    }
+  ],
+  "retention": "Original report bytes and audits are retained. Runtime archives contain exact tested server/src/package bytes extracted from each original npm artifact. Original full npm archives are represented by their SHA-256; their documentation payload is omitted. Report input_sha256 binds the harness inputs used at each attempt; earlier dirty harness revisions are not reconstructed as clean commits.",
+  "current_harness_state": "Subsequent helper shared-accounting and capability changes were applied but not executed before user requested the preservation checkpoint. Engineering cancellation/off-route/restart and isolated-recipient lost-create-ack installed cases remain unqualified."
+}

@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { Database } from "bun:sqlite"
 import { sqliteConnection } from "./sqlite-connection.js"
 import { createHash, randomUUID } from "node:crypto"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { decodeConfigYaml } from "./config-parser.js"
 import { mkdir, open, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -35,7 +36,7 @@ import { withToolNavigation } from "./tool-navigation.js"
 import { findTraceSource, readSessionExport, traceTimeline } from "./session-trace.js"
 import { nativeEvidenceDigest, nativeEvidenceParts, nativeEvidenceSource, type NativeEvidenceField, type NativeEvidenceMatchField } from "./native-evidence.js"
 import { retrospectiveProposal, subjectPreviewSelection, type RetrospectiveSourceResolver, type RetrospectivePopulationView } from "./retrospective-populations.js"
-import { evaluationTarget, type EvaluationSubjectInput } from "./evaluation-subject.js"
+import { evaluationTarget, type EvaluationSubjectInput, type EvaluationParticipation } from "./evaluation-subject.js"
 import { renderIncrementalLearningHTML, renderIncrementalLearningMarkdown } from "./incremental-learning-view.js"
 import { retrospectiveDigest, retrospectiveBudget, RETROSPECTIVE_ORIGINAL_LIMITS, type RetrospectiveManifest, type RetrospectivePopulation } from "./retrospective-contract.js"
 import { externalOriginalDescriptor, resolveExternalOriginal } from "./external-originals.js"
@@ -180,6 +181,7 @@ const frozenPopulationSelectionInput = { ...populationSelectionInput,
   description: "Copy the complete selection returned by preview-population; do not reconstruct boundaries or versions.",
 }
 const specs = [
+  { name: "dispatch", description: TOOL_HELP.dispatch, input: obj({ agent: str, description: str, prompt: str, session_id: str }, ["agent", "description", "prompt"]) },
   { name: "agents", description: TOOL_HELP.agents, input: obj({}) },
   { name: "history", description: TOOL_HELP.history, input: preserveInput({
     operation: choice("read", "subject", "subject-activities", "preview-population", "preview-source", "population", "population-source"), action_id: str, session_id: str, objective_id: str, related: { type: "boolean" },
@@ -436,6 +438,8 @@ export default Plugin.define({
     // Purpose discovery belongs to learning admission, never foreground
     // instructions or source capture. This read-only walk is also safe for a
     // preview: native parent identity alone cannot prove a child's work purpose.
+    const engineeringInvocation = new AsyncLocalStorage<string>()
+    const awaitingEngineeringPrompt = new Map<string, { dispatch: string; text: string }>()
     const learningSessionPurpose = async (sessionID: string, signal?: AbortSignal) => {
       signal?.throwIfAborted()
       if (!learning) throw new Error("Learning Session purpose unavailable")
@@ -444,6 +448,11 @@ export default Plugin.define({
       let current = sessionID
       const nativeSession = (id: string) => signal ? abortable(checkedSession(id), signal) : checkedSession(id)
       let native = await nativeSession(current)
+      if (learning.automatic.dispatches.isEngineeringSession(sessionID)) {
+        // A Session name or native parent is not the binding. Its eligible
+        // originals are separately restricted to exact owned dispatch ranges.
+        return { purpose: "engineering" as const, descendants: [] }
+      }
       for (let depth = 0; depth < 32; depth++) {
         signal?.throwIfAborted()
         if (visited.has(current)) throw new Error("Learning Session ancestry cycle")
@@ -461,6 +470,25 @@ export default Plugin.define({
       throw new Error("Learning Session ancestry exceeds 32 ancestors")
     }
     const classifyLearningSession = async (sessionID: string, signal: AbortSignal) => {
+      const active = learning?.automatic.dispatches.active(sessionID)
+      if (active) {
+        // Recovery/settlement is worker-admitted and deadline bounded. No new
+        // ancestry or history lookup runs on ordinary foreground instructions.
+        const native = await abortable(checkedSession(sessionID), signal), time = payload(native.time)
+        if (!active.input_message_id || !["succeeded", "failed", "interrupted"].includes(String(native.outcome))
+          || typeof time.busy !== "number" || typeof time.idle !== "number" || time.idle < time.busy
+          || time.idle < Date.parse(active.created_at)) throw new Error("Engineering dispatch has not reached a native terminal boundary")
+        const context = unwrapped(await abortable(ctx.session.context({ sessionID: sessionID as Parameters<typeof ctx.session.context>[0]["sessionID"] }), signal))
+        if (!Array.isArray(context) || context.length > 10000) throw new Error("Engineering dispatch input readback unavailable")
+        const original = context.map(payload).filter(message => message.id === active.input_message_id && message.type === "user")
+        if (original.length !== 1 || typeof original[0]!.text !== "string"
+          || createHash("sha256").update(original[0]!.text as string).digest("hex") !== active.prompt_sha256)
+          throw new Error("Engineering dispatch original input unavailable or changed")
+        signal.throwIfAborted()
+        const settled = learning!.automatic.dispatches.settle(sessionID, active.input_message_id)
+        if (!settled) throw new Error("Engineering descendants remain unresolved")
+        learningRuntime?.notify(settled.parent_session_id)
+      }
       const classification = await learningSessionPurpose(sessionID, signal)
       if (classification.purpose === "unknown") throw new Error("Native child learning purpose is unestablished")
       signal.throwIfAborted()
@@ -490,6 +518,21 @@ export default Plugin.define({
     try {
       const routing = await registerModelRouting(ctx, () => getConfig(), disposers, lifetime.signal)
       routingStatus = routing.status
+      disposers.push(await ctx.session.hook("prompt", async event => {
+        if (!learning) return
+        const pending = awaitingEngineeringPrompt.get(event.sessionID)
+        const active = learning.automatic.dispatches.active(event.sessionID)
+        if (!pending) {
+          if (active) learning.automatic.dispatches.uncertain(active.dispatch_id, "off-route-input-during-dispatch")
+          return
+        }
+        if (engineeringInvocation.getStore() !== pending.dispatch || event.prompt.text !== pending.text) {
+          learning.automatic.dispatches.uncertain(pending.dispatch, "native-input-invocation-unproven")
+          throw new Error("Engineering input does not belong to the exact owned dispatch")
+        }
+        learning.automatic.dispatches.prompt(pending.dispatch, event.sessionID, event.messageID)
+        awaitingEngineeringPrompt.delete(event.sessionID)
+      }))
       // Native subagent owns depth and permission checks. Its prompt hook supplies
       // the exact child identity BEFORE OpenCode can admit that child's input.
       disposers.push(await ctx.session.hook("prompt", async event => {
@@ -670,13 +713,15 @@ export default Plugin.define({
               if (!fresh) sourcePurposes.set(sessionID, purpose)
               return purpose
             }
-            const sourcePurposeGap = async (sessionID: string) => {
+            const sourcePurposeGap = async (sessionID: string, ref?: EvaluationSourceRef) => {
               const purpose = await sourceLearningPurpose(sessionID)
+              if (purpose === "engineering" && ref && !requiredLearning().automatic.sources.isEngineeringEligible(ref))
+                return { code: "engineering-dispatch-unresolved", detail: "The original is outside an exact settled engineering dispatch. Its historical record remains readable." }
               return purpose === "engineering" ? undefined : purpose === "learning"
                 ? { code: "learning-activity-excluded", detail: "Native ancestry identifies this original as learning activity. Historical membership is retained, but dependent interpretation is withheld." }
                 : { code: "learning-purpose-unavailable", detail: "The source Session's engineering purpose is unestablished. Historical membership and raw engineering history remain available, but dependent interpretation is withheld." }
             }
-            const authorizedHistory = async (requested: EngineeringHistoryQuery, retrospective = false) => {
+            const authorizedHistory = async (requested: EngineeringHistoryQuery, retrospective = false, participation?: EvaluationParticipation) => {
               const query = { ...requested }
               engineeringHistoryScope(query)
                 const scope = query.action_id !== undefined
@@ -719,7 +764,9 @@ export default Plugin.define({
                       ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through) : objectives?.ledger_record_ids
                     const reviews = store.reviews.historySources(actor, reviewSelection(requested, recordIDs))
                     const contributors = new Set([...store.engineeringHistory.authorizationSessions(requested, recordIDs),
-                      ...(objectives?.contributors ?? []), ...reviews.contributors, ...(associations?.contributors ?? [])])
+                      ...(objectives?.contributors ?? []), ...reviews.contributors, ...(associations?.contributors ?? []),
+                      ...(participation?.participants.map(item => item.session_id) ?? []),
+                      ...(participation?.unresolved.flatMap(item => item.session_id ? [item.session_id] : []) ?? [])])
                     if (contributors.size > 2000) throw new Error("History contributor bound exceeded")
                     return { contributors: [...contributors].sort(), objectives, reviews, recordIDs, associations }
                   }
@@ -835,7 +882,7 @@ export default Plugin.define({
                 const sourceSignal = originalReadSignal()
                 sourceSignal.throwIfAborted()
                 await evidenceSession(ref.session_id); evidenceSessions.add(ref.session_id)
-                const purposeGap = await sourcePurposeGap(ref.session_id)
+                const purposeGap = await sourcePurposeGap(ref.session_id, ref)
                 if (purposeGap) return { ...request, status: "changed", gap: purposeGap }
                 const response = unwrapped(await ctx.session.context({ sessionID: toolContext.sessionID }))
                 sourceSignal.throwIfAborted()
@@ -857,7 +904,7 @@ export default Plugin.define({
               await evidenceSession(ref.session_id)
               evidenceSessions.add(ref.session_id)
               lifetime.signal.throwIfAborted(); toolContext.signal.throwIfAborted()
-              const purposeGap = await sourcePurposeGap(ref.session_id)
+              const purposeGap = await sourcePurposeGap(ref.session_id, ref)
               if (purposeGap) return { ...request, status: "changed", gap: purposeGap }
               try {
                 const original = requiredLearning().automatic.sources.retrospectiveOriginal(ref.kind, ref.id, ref.session_id, actor.session_id)
@@ -941,6 +988,8 @@ export default Plugin.define({
                 if (selection.frontier && digest(selection.frontier) !== digest(frontier) || selection.through !== undefined && selection.through !== frontier.ledger)
                   throw new Error("Retrospective subject boundary mismatch")
                 const namespace = subject ? subject.namespace_frontier : selection.namespace_frontier ?? proposal?.namespace_frontier ?? frontier
+                const participation = subject ? subject.participation : proposal?.participation
+                  ?? (selection.target.kind === "session" ? owner.sources.participation(selection.target.id, namespace ?? frontier) : undefined)
                 if (subject && selection.namespace_frontier && digest(selection.namespace_frontier) !== digest(subject.namespace_frontier ?? frontier))
                   throw new Error("Retrospective namespace frontier differs from the established subject")
                 // A checkpoint cursor or an older namespace ceiling can include
@@ -954,6 +1003,7 @@ export default Plugin.define({
                   || boundary.review_relationships > frontier.review_relationships) throw new Error("Retrospective source owner boundary mismatch")
                 selection = { ...selection, frontier, through: frontier.ledger, owner_boundary: boundary,
                   ...(namespace ? { namespace_frontier: namespace } : {}),
+                  ...(participation ? { participation } : {}),
                   ...(subject ? { cutoff: subject.cutoff } : proposal ? { cutoff: proposal.cutoff } : {}) }
                 if (!namespace) delete selection.namespace_frontier
                 query = { [selection.target.kind + "_id"]: selection.target.id, through: frontier.ledger, owner_boundary: boundary,
@@ -963,7 +1013,8 @@ export default Plugin.define({
                 query = legacy
               }
               let history: Awaited<ReturnType<typeof authorizedHistory>>
-              try { history = await authorizedHistory({ ...query, limit: 20 }, true) }
+              try { history = await authorizedHistory({ ...query, limit: 20 }, true,
+                selection.mode === "explicit-subject" ? selection.participation : undefined) }
               catch (error) {
                 if (error instanceof Error && error.message === "History relationship sources changed; restart the read")
                   throw new Error("Retrospective preview sources changed or boundaries came from a different view. Start preview with target, question and the same deliberate exclusions, omitting navigation boundaries; then use its returned selection/next/freeze unchanged.")
@@ -999,6 +1050,63 @@ export default Plugin.define({
             }
             let result: unknown
             switch (spec.name) {
+              case "dispatch": {
+                if (!learning || snapshot.errors.length || snapshot.config.ledger.capture !== "automatic")
+                  throw new Error("Engineering dispatch requires available automatic source capture")
+                const signal = AbortSignal.any([lifetime.signal, toolContext.signal])
+                if ((await learningSessionPurpose(actor.session_id, signal)).purpose !== "engineering")
+                  throw new Error("Engineering dispatch requires an established engineering caller")
+                const native = (await ctx.tool.list()).find(info => info.name === "subagent")
+                if (!native) throw new Error("OpenCode native subagent tool unavailable")
+                const prompt = String(input.prompt), agent = uid(input.agent, "native agent")
+                const reused = input.session_id === undefined ? undefined : uid(input.session_id, "native child")
+                if (!prompt.trim() || prompt.length > 131072 || typeof input.description !== "string" || input.description.length > 1000)
+                  throw new Error("Engineering dispatch input exceeds bound")
+                if (reused) {
+                  const child = await checkedSession(reused), time = payload(child.time)
+                  if (child.parentID !== actor.session_id || learning.automatic.sources.isEvaluationSession(reused)
+                    || !learning.automatic.dispatches.isEngineeringSession(reused)
+                    || learning.automatic.dispatches.active(reused)
+                    || (typeof time.busy === "number" && (typeof time.idle !== "number" || time.idle < time.busy)))
+                    throw new Error("Engineering recipient cannot be reused while its ownership or execution is unresolved")
+                }
+                const text = reused ? prompt : "You are a subagent spawned by another session.\n" + prompt
+                const dispatch = learning.automatic.dispatches.begin(actor,
+                  { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id }, agent,
+                  createHash("sha256").update(text).digest("hex"))
+                let childID: string | undefined
+                try {
+                  const nativeResult = await engineeringInvocation.run(dispatch.dispatch_id, () => native.execute({
+                    agent, description: input.description, prompt, ...(reused ? { sessionID: reused } : {}),
+                  }, { ...toolContext, progress: async update => {
+                    signal.throwIfAborted()
+                    const details = payload(update)
+                    if (typeof details.sessionID !== "string") throw new Error("Native dispatch progress has no exact recipient")
+                    if (childID && childID !== details.sessionID) throw new Error("Native dispatch recipient changed")
+                    if (!childID) {
+                      const child = await checkedSession(details.sessionID)
+                      signal.throwIfAborted()
+                      if (learning!.automatic.sources.isEvaluationSession(details.sessionID)) throw new Error("Learning recipient cannot be adopted by engineering")
+                      learning!.automatic.dispatches.bind(dispatch.dispatch_id, { id: details.sessionID,
+                        parentID: String(child.parentID), agent: String(child.agent) })
+                      childID = details.sessionID
+                      awaitingEngineeringPrompt.set(childID, { dispatch: dispatch.dispatch_id, text })
+                    }
+                    await toolContext.progress(update)
+                  } }))
+                  const output = payload(nativeResult.output), bound = learning.automatic.dispatches.read(dispatch.dispatch_id)
+                  if (output.sessionID !== childID || !bound.input_message_id || bound.state === "uncertain")
+                    throw new Error("Native dispatch did not confirm the bound input invocation")
+                  result = { dispatch_id: dispatch.dispatch_id, child_session_id: childID, native: output,
+                    state: bound.state, purpose: "engineering", qualification: "owned-dispatch; completion-and-goal-success-not-inferred" }
+                  learningRuntime?.notify(actor.session_id)
+                  if (childID) learningRuntime?.notify(childID)
+                } catch (error) {
+                  learning.automatic.dispatches.uncertain(dispatch.dispatch_id, signal.aborted ? "dispatch-cancelled" : "native-dispatch-unconfirmed")
+                  throw error
+                } finally { if (childID) awaitingEngineeringPrompt.delete(childID) }
+                break
+              }
               case "history": {
                 if (input.operation === "subject" || input.operation === "subject-activities") {
                   const subject = await readSubject(input.subject_id, input.subject_sha256)
@@ -2094,6 +2202,11 @@ export default Plugin.define({
           if (lifetime.signal.aborted) { observer.captureGap(); return }
           if (snapshot.config.ledger.capture === "automatic") observer.before(event)
           else observer.skip(event)
+          if (learning) {
+            learning.automatic.dispatches.observe(event.sessionID, event.messageID)
+            const active = event.tool === "subagent" ? learning.automatic.dispatches.active(event.sessionID) : null
+            if (active) learning.automatic.dispatches.uncertain(active.dispatch_id, "off-route-child-dispatch")
+          }
         } catch (error) { observer.captureGap(); warn(error) }
       }))
       disposers.push(await ctx.tool.hook("execute.after", async event => {

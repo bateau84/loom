@@ -1,0 +1,132 @@
+{
+  "format": "loom-installed-isolated-learning/v1",
+  "status": "FAIL",
+  "checks": [
+    {
+      "name": "concurrent-owned-engineering-children-and-grandchild",
+      "status": "PASS",
+      "dispatches": [
+        {
+          "dispatch_id": "dispatch-c00bb3de-5da5-49bc-8beb-c1903dead538",
+          "child_session_id": "ses_ddc190beaffeRTdHZlm4O5dlHN",
+          "parent_session_id": "ses_ddc190e03ffeoCjgO1JfesNwul",
+          "message_id": "msg_223e6f3e3001x1jBkPpN9OmQg2",
+          "call_id": "5b893852-efb5-4fe7-af95-b9ba36ef1ce1",
+          "result": {
+            "dispatch_id": "dispatch-c00bb3de-5da5-49bc-8beb-c1903dead538",
+            "child_session_id": "ses_ddc190beaffeRTdHZlm4O5dlHN",
+            "native": {
+              "sessionID": "ses_ddc190beaffeRTdHZlm4O5dlHN",
+              "status": "running",
+              "output": "The subagent is working in the background (sessionID: ses_ddc190beaffeRTdHZlm4O5dlHN). You will receive a <subagent> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+            },
+            "state": "running",
+            "purpose": "engineering",
+            "qualification": "owned-dispatch; completion-and-goal-success-not-inferred"
+          }
+        },
+        {
+          "dispatch_id": "dispatch-0bbf628d-8da9-4378-911b-96dfe2c4dd5b",
+          "child_session_id": "ses_ddc190bdfffe0tTvClr2O9Wvah",
+          "parent_session_id": "ses_ddc190e03ffeoCjgO1JfesNwul",
+          "message_id": "msg_223e6f3e3001x1jBkPpN9OmQg2",
+          "call_id": "5b893852-efb5-4fe7-af95-b9ba36ef1ce1",
+          "result": {
+            "dispatch_id": "dispatch-0bbf628d-8da9-4378-911b-96dfe2c4dd5b",
+            "child_session_id": "ses_ddc190bdfffe0tTvClr2O9Wvah",
+            "native": {
+              "sessionID": "ses_ddc190bdfffe0tTvClr2O9Wvah",
+              "status": "running",
+              "output": "The subagent is working in the background (sessionID: ses_ddc190bdfffe0tTvClr2O9Wvah). You will receive a <subagent> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+            },
+            "state": "running",
+            "purpose": "engineering",
+            "qualification": "owned-dispatch; completion-and-goal-success-not-inferred"
+          }
+        },
+        {
+          "dispatch_id": "dispatch-ef51bb22-cf66-4dd2-863b-5e7b363a4033",
+          "child_session_id": "ses_ddc190b35ffeplAYtHg3D4C7mM",
+          "parent_session_id": "ses_ddc190beaffeRTdHZlm4O5dlHN",
+          "message_id": "msg_223e6f433001cL3NHNvY64164J",
+          "call_id": "8a960ccb-915b-46f9-adf0-91163128a941",
+          "result": {
+            "dispatch_id": "dispatch-ef51bb22-cf66-4dd2-863b-5e7b363a4033",
+            "child_session_id": "ses_ddc190b35ffeplAYtHg3D4C7mM",
+            "native": {
+              "sessionID": "ses_ddc190b35ffeplAYtHg3D4C7mM",
+              "status": "running",
+              "output": "The subagent is working in the background (sessionID: ses_ddc190b35ffeplAYtHg3D4C7mM). You will receive a <subagent> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+            },
+            "state": "running",
+            "purpose": "engineering",
+            "qualification": "owned-dispatch; completion-and-goal-success-not-inferred"
+          }
+        }
+      ],
+      "shared_outer_identity": true,
+      "purpose_from_labels": false
+    }
+  ],
+  "genuine_reasoning": "UNPROVEN",
+  "production_inference": "disabled",
+  "limitations": [
+    "Controlled local provider responses qualify native integration mechanics only.",
+    "The fixture authority controls only these disposable sources and local providers; real account, transfer and spending authority remain unqualified.",
+    "Participating dispatches establish selected evidence ranges, not independent objectives or inferred goal equivalence.",
+    "Raw native historical/off-route children remain unknown; an agent name or prompt label grants no purpose."
+  ],
+  "source_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+  "qualification": "DEVELOPMENT ONLY: dirty source tree; not final candidate evidence",
+  "dirty_source": "M src/automatic-learning.ts\n M src/evaluation-store.ts\n M src/evaluation-subject.ts\n M src/evaluator-execution.ts\n M src/incremental-interpretation.ts\n M src/learning-sources.ts\n M src/plugin.ts\n M src/retrospective-contract.ts\n M src/retrospective-populations.ts\n M src/tool-help.ts\n M tests/evaluator-execution-host/authority.ts\n M tests/evaluator-execution-host/driver.ts\n M tests/evaluator-execution-host/server.ts\n M tests/question-host/server.ts\n?? docs/architecture/qualification/isolated-learning-architecture-review.md\n?? node_modules\n?? src/engineering-dispatch.ts\n?? src/isolated-learning-session.ts\n?? tests/installed_isolated_learning.py\n?? tests/test_installed_isolated_learning.py",
+  "candidate": {
+    "name": "loom-plugin",
+    "version": "2.0.0-alpha.1",
+    "sdk_version": "2.3.0",
+    "artifact_sha256": "1776595d0345bf26d9d6eb84688b4efe23ff04f981a3ca29eaa23ef3cce9f76d",
+    "artifact_filename": "loom-plugin-2.0.0-alpha.1.tgz",
+    "artifact_path": "/tmp/loom-227-isolated-dev-lbzggocw/artifact/loom-plugin-2.0.0-alpha.1.tgz",
+    "installed_path": "/tmp/loom-227-isolated-dev-lbzggocw/install/package"
+  },
+  "runtime_files_checked": 64,
+  "input_sha256": {
+    "tests/installed_isolated_learning.py": "ba1cf473c832fbf00fb4a0e9faab58a8f94a240d2c4cf30a015179e6a2aa7a1a",
+    "tests/installed_incremental_learning.py": "68c384c49de5d929184201be09b925022d4da34c62876d203699c77512727f49",
+    "tests/installed_learning_purpose.py": "d66d6e8900f4e7e8ef69aba3b84e05ee494b209af5f0ba6eb30fa69a24644cc0",
+    "tests/installed_evaluator_execution.py": "791ba7f07a4526ac1281dd7f1ec7e19c6ac0bf820302591f3b1fb8a01bb64ccf",
+    "tests/installed_evaluator_interpretations.py": "cec984eb03f02b217c7d46d4a775488248c664510e41874fa7c85c10e5e871c0",
+    "tests/installed_native_review.py": "13601a664fc093d46d14c5b2a5f9be59bb8fca5abdba92d6fb4e3e4d0ccb1496",
+    "tests/native_review_oracle.py": "2358bc61618910a7ab7825cf4b560e81f4ef2853114a5d47dcad226e3ae74834",
+    "tests/installed_questions.py": "177797f8dfb3ad0a377593b827d9d6583ef686e9b402a685a72c6c893e9e44dd",
+    "tests/installed_host_smoke.py": "c5fb42df694962e0f6a18b0f46dd97e164fdfadb9a9165a666d01a8b98959c06",
+    "tests/installed_instruction_variants.py": "c418218a1aea5f229e0f47325f9ec2499881046d5155b72d235b8da45d0e4ab3",
+    "tests/question-host/server.ts": "0f78f756f4a3a25d0e09ead23e9bd9c3ed4be9f802faef64fbecc7cbd80e7ae1",
+    "tests/question-host/provider.mjs": "8e98dfa238f709d6b89df590a23c7d708e5283f44fc6f3a4b5193c05a81d66b0",
+    "tests/question-host/review-script.ts": "b3bc6bd7bba799b08b006a83e6e8dfec6259de4aab9beae8e7260ecb7ef25977",
+    "package.json": "a1836769e080f1e2f6688bbaf89eaa861139725f7acdfbce8caa4160fa9b7bcc",
+    "bun.lock": "8ad86da9f7feeaf2de0b78fcc3d53256649a0a7e2be69d975e12761ada8ac576",
+    ".bun-version": "b99b4c7cdf236f59bc9f65d963deaecae3b16a7dad87939cacb9057f7664daee",
+    "tests/evaluator-execution-host/authority.ts": "563cd3633610519bda185d0f102213c5d66aa8fd5ec8c1678870ced6c55e0fbe",
+    "tests/evaluator-execution-host/driver.ts": "c7c6eeecdd8a0e3eed88cfcc5cb55d5037466b61a764bb565cd18c401d8e3d5f",
+    "tests/evaluator-execution-host/fixture-store.ts": "3b13b50d996efe277f65171f9e56445e0dd68f9bd1f2775e576d4246d8db263b",
+    "tests/evaluator-execution-host/interpretation.ts": "ba12b811c1fd4653599c00eefff4b32f0f79d163dae2f0a1d87c3d680e58d646",
+    "tests/evaluator-execution-host/server.ts": "b81d6366db44043606e60fdbba27808b5f50e4f8e37ea05ea05f313108166bdc",
+    "tests/evaluator-execution-host/provider.mjs": "d5c1c5fa7c0fa4fc508b342d2a293acea3d852cc5d808077aab1acd3853bfd01"
+  },
+  "host": {
+    "version": "opencode v2.3.0",
+    "sha256": "2e0e4656521ca56e5ba16a00d48429958b8105b3fa6466710a4350e68759381f"
+  },
+  "filewatcher": "disabled; watcher behavior unqualified",
+  "audit_sha256": "936e0cf00f9f0f86700e86ff79a3eeb18e44756655c69bb653fcf3a8d3123a3e",
+  "audit_bytes": 909804,
+  "audit_receipts": 245,
+  "error": "RuntimeError: Scripted Code Mode returned an error; outer completed status is not proof of script success",
+  "resources": {
+    "elapsed_seconds": 4.581643032000102,
+    "child_user_seconds": 5.058525,
+    "child_system_seconds": 1.123652,
+    "peak_child_rss_kib": 375632,
+    "qualification": "Whole fixture process observation; not per-model billing or a resource ceiling"
+  }
+}

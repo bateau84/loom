@@ -20,6 +20,7 @@ export default Plugin.define({
     if (!root || resolve(ctx.location.directory) !== resolve(join(root, "project")))
       throw new Error("Private evaluator execution fixture location required")
     const store = new FixtureStore(root), stop = new AbortController()
+    const composedLearning = process.env.LOOM_ISOLATED_LEARNING_FIXTURE === root
     const retrospective = JSON.parse(readFileSync(join(root, "policy.json"), "utf8")).preparation_source === "retrospective"
     const registrations: Array<{ dispose(): Promise<void> }> = []
     const observer = (async () => {
@@ -42,6 +43,36 @@ export default Plugin.define({
       doStream: async (input: any) => {
         const headers = new Headers(input.headers)
         const session = headers.get("x-opencode-session-id") ?? ""
+        if (composedLearning) {
+          const actualRaw = await ctx.session.get({ sessionID: session as Parameters<typeof ctx.session.get>[0]["sessionID"] })
+          const actual = (actualRaw as any)?.data ?? actualRaw
+          if (typeof actual.parentID === "string" && store.recipient(actual.parentID)) {
+            const admitted = store.claimHelper(session, actual.parentID, actual.agent, id)
+            if (!admitted) throw new Error("Fixture helper provider admission denied")
+            const first = admitted.helper_sends === 0
+            if (!first) {
+              store.event("provider-helper-held", { issue_key: admitted.issue_key, session_id: session })
+              const deadline = Date.now() + 30000
+              while (!existsSync(join(root, "release-helper-" + session))) {
+                if (stop.signal.aborted || input.abortSignal?.aborted) throw new Error("Fixture helper interrupted after admission")
+                if (Date.now() >= deadline) throw new Error("Fixture helper barrier timed out")
+                await new Promise(done => setTimeout(done, 25))
+              }
+            }
+            const events: unknown[] = [{ type: "stream-start", warnings: [] }]
+            if (first) {
+              events.push({ type: "tool-call", toolCallId: "call_missing_" + admitted.issue_key.slice(0, 24),
+                toolName: "read", input: JSON.stringify({ path: "missing.txt" }) })
+              const code = "let failed=0;for(let i=0;i<2;i++){try{await tools.loom.insights({operation:'learning-source',batch_id:'missing-isolated-batch',member_key:'missing-member',source_index:0});}catch(error){failed++;}}if(failed!==2)throw Error('Expected two failed source reads');return failed;"
+              events.push({ type: "tool-call", toolCallId: "call_failed_" + admitted.issue_key.slice(0, 24),
+                toolName: "execute", input: JSON.stringify({ code }) })
+            } else events.push({ type: "text-start", id: "helper" },
+              { type: "text-delta", id: "helper", delta: "SCRIPTED_HELPER_RESULT; missing evidence remains unavailable." }, { type: "text-end", id: "helper" })
+            events.push({ type: "finish", finishReason: { unified: first ? "tool-calls" : "stop", raw: first ? "tool_calls" : "stop" }, usage })
+            store.event("provider-helper-returned", { issue_key: admitted.issue_key, session_id: session, stage: first ? "tools" : "completed" })
+            return { stream: new ReadableStream({ start(controller) { for (const event of events) controller.enqueue(event); controller.close() } }) }
+          }
+        }
         const users = input.prompt.filter((message: any) => message.role === "user")
         const content = users.at(-1)?.content
         const text = typeof content === "string" ? content : Array.isArray(content)
@@ -82,8 +113,14 @@ export default Plugin.define({
           session_id: session, ...(retrieve ? {} : { result_sha256: sha(response),
             ...(sourceText === undefined ? {} : { source_result_sha256: sha(sourceText), source_bytes: Buffer.byteLength(sourceText) }) }) })
         const events: unknown[] = [{ type: "stream-start", warnings: [] }]
-        if (retrieve) events.push({ type: "tool-call", toolCallId: "call_eval_" + admitted.issue_key.slice(0, 32),
-          toolName: SOURCE_TOOL, input: "{}" })
+        if (retrieve) {
+          events.push({ type: "tool-call", toolCallId: "call_eval_" + admitted.issue_key.slice(0, 32),
+            toolName: SOURCE_TOOL, input: "{}" })
+          if (composedLearning && policy.helper_enabled === true)
+            events.push({ type: "tool-call", toolCallId: "call_helper_" + admitted.issue_key.slice(0, 32),
+              toolName: "subagent", input: JSON.stringify({ agent: "reviewer", description: "Local controlled retrieval helper",
+                prompt: "Perform the two controlled unavailable-source checks in this learning context." }) })
+        }
         else events.push({ type: "text-start", id: "result" }, { type: "text-delta", id: "result", delta: response },
           { type: "text-end", id: "result" })
         events.push({ type: "finish", finishReason: { unified: retrieve ? "tool-calls" : "stop",
@@ -95,6 +132,24 @@ export default Plugin.define({
       },
     })
     try {
+      if (composedLearning) registrations.push(await ctx.tool.transform(editor => {
+        editor.update("subagent", tool => {
+          const execute = tool.execute
+          tool.execute = async (input, context) => {
+            const enrollment = store.recipient(context.sessionID)
+            if (!enrollment) return execute(input, context)
+            if (context.id !== "call_helper_" + enrollment.issue_key.slice(0, 32)) throw new Error("Unowned fixture helper invocation")
+            return execute(input, { ...context, progress: async update => {
+              const childID = (update as Record<string, unknown>).sessionID
+              if (typeof childID !== "string") throw new Error("Fixture helper progress has no child identity")
+              const actualRaw = await ctx.session.get({ sessionID: childID as Parameters<typeof ctx.session.get>[0]["sessionID"] })
+              const actual = (actualRaw as any)?.data ?? actualRaw
+              store.bindHelper(context.sessionID, context.id, actual)
+              await context.progress(update)
+            } })
+          }
+        })
+      }))
       if (retrospective) registrations.push(await ctx.tool.transform(editor => {
         editor.add({ name: SOURCE_TOOL, description: "Retrieve this controlled execution's exact permitted frozen evidence.",
           input: { type: "object", properties: {}, additionalProperties: false }, options: { codemode: false },
@@ -123,7 +178,10 @@ export default Plugin.define({
             const response = responses.find(response => response.ok) ?? responses[0]!
             if (!response.ok) throw new Error("Fixture native source read denied")
             const body = await response.text()
-            if (Buffer.byteLength(body) > 180000) throw new Error("Fixture source response exceeded bound")
+            // The composed fixture selects a real multi-Session population.
+            // Its complete envelope has an explicit larger transport budget;
+            // each production source read retains its own unchanged bound.
+            if (Buffer.byteLength(body) > (composedLearning ? 524288 : 180000)) throw new Error("Fixture source response exceeded bound")
             const value = JSON.parse(body)
             if (value.recipient.session_id !== context.sessionID || value.subject.semantic_key !== row.issue_key)
               throw new Error("Fixture native source response binding mismatch")
@@ -144,18 +202,20 @@ export default Plugin.define({
         })
       }))
       registrations.push(await ctx.provider.transform(editor => {
-        for (const item of editor.list()) editor.remove(item.provider.id)
+        for (const item of editor.list()) if (!composedLearning || item.provider.id !== "question-fixture") editor.remove(item.provider.id)
         editor.add({ info: { id: PROVIDER, name: "Local Evaluator execution mechanics", activation: "enabled", package: providerPackage } as any,
           models: [MODEL].map(id => ({ id, modelID: id, providerID: PROVIDER, name: id, package: providerPackage,
             capabilities: { tools: retrospective, input: ["text"], output: ["text"] }, variants: [], time: { released: 0 },
             cost: [], status: "active", enabled: true, limit: { context: 200000, output: 1000 } })) as any })
       }))
       registrations.push(await ctx.aisdk.hook("sdk", event => {
+        if (composedLearning && event.model.providerID === "question-fixture") return
         if (event.model.providerID !== PROVIDER) throw new Error("External provider forbidden in fixture")
         event.sdk = { languageModel: (id: string) => model(id) }
       }))
       registrations.push(await ctx.session.hook("title", event => { event.result = "Restricted execution mechanics" }))
       registrations.push(await ctx.session.hook("model.request", event => {
+        if (composedLearning && event.model.providerID === "question-fixture") return
         if (event.model.providerID !== PROVIDER) throw new Error("External model request forbidden")
         event.headers["x-loom-fixture-agent"] = event.agent
         event.headers["x-loom-fixture-kind"] = event.kind

@@ -95,6 +95,14 @@ SUBJECT_COLUMNS = {
     "learning_subject_activities": {"sequence", "subject_id", "session_id", "message_id", "call_id", "data_json", "sha256"},
     "learning_subject_descendants": {"session_id", "parent_session_id", "data_json", "sha256"},
 }
+DISPATCH_COLUMNS = {
+    "learning_dispatch_schema": {"singleton", "version"},
+    "learning_dispatch_bindings": {"id", "parent_session_id", "parent_dispatch_id", "session_id", "state", "data_json", "sha256"},
+}
+RECIPIENT_COLUMNS = {
+    "learning_recipient_schema": {"singleton", "version"},
+    "learning_recipient_enrollments": {"semantic_key", "session_id", "state", "data_json", "sha256"},
+}
 # Execution records are mirrors in the existing learning database, not a
 # provider authority or spend pool. A retained preparation marker makes loss
 # of this complete optional extension detectable without guessing nonexecution.
@@ -205,6 +213,53 @@ def subject_target(value):
     return value
 
 
+def subject_participation(value, namespace):
+    shape(value, ("source_store_id", "participants", "unresolved"))
+    require(value["source_store_id"] == namespace and isinstance(value["participants"], list)
+            and isinstance(value["unresolved"], list) and len(value["participants"]) + len(value["unresolved"]) <= 64,
+            "Invalid engineering participation")
+    identifier = lambda item: isinstance(item, str) and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}", item))
+    rows = {}
+    for participant in value["participants"]:
+        shape(participant, ("dispatch_id", "parent_dispatch_id", "parent_session_id", "session_id", "after", "through"))
+        after, through = subject_frontier(participant["after"]), subject_frontier(participant["through"])
+        require(all(after[key] <= through[key] for key in after), "Engineering participant interval is reversed")
+    for unresolved in value["unresolved"]:
+        shape(unresolved, ("dispatch_id", "parent_dispatch_id", "parent_session_id", "reason"), ("session_id",))
+        require(isinstance(unresolved["reason"], str) and unresolved["reason"].strip() and len(unresolved["reason"]) <= 2000
+                and not re.search(r"[\x00-\x1f]", unresolved["reason"]), "Invalid engineering dispatch qualification")
+    for row in value["participants"] + value["unresolved"]:
+        require(identifier(row["dispatch_id"]) and identifier(row["parent_session_id"])
+                and (row["parent_dispatch_id"] is None or identifier(row["parent_dispatch_id"]))
+                and ("session_id" not in row or identifier(row["session_id"])) and row["dispatch_id"] not in rows,
+                "Invalid or duplicate engineering dispatch identity")
+        rows[row["dispatch_id"]] = row
+    for row in rows.values():
+        ancestor = rows.get(row["parent_dispatch_id"])
+        require(ancestor is None or "session_id" not in ancestor or ancestor["session_id"] == row["parent_session_id"],
+                "Engineering dispatch parent mismatch")
+        seen, parent = {row["dispatch_id"]}, row["parent_dispatch_id"]
+        while parent is not None:
+            require(parent not in seen, "Engineering dispatch ancestry cycle")
+            seen.add(parent)
+            parent = rows.get(parent, {}).get("parent_dispatch_id")
+    return value
+
+
+def participant_cursors(value, participation):
+    require(isinstance(value, list) and len(value) <= 64, "Invalid engineering participant cursors")
+    participants = participation.get("participants", []) if participation else []
+    require([item.get("dispatch_id") for item in value] == [item["dispatch_id"] for item in participants],
+            "Engineering participant cursor membership mismatch")
+    for cursor, participant in zip(value, participants):
+        shape(cursor, ("dispatch_id", "through", "owner"))
+        through = subject_frontier(cursor["through"])
+        require(type(cursor["owner"]) is int and 0 <= cursor["owner"] <= 4
+                and all(participant["after"][key] <= through[key] <= participant["through"][key] for key in through),
+                "Engineering participant cursor exceeds its dispatch interval")
+    return value
+
+
 def subject_cutoff(value, frontier, target):
     require(isinstance(value, dict), "Invalid evaluation subject cutoff")
     if value.get("kind") == "point-in-time":
@@ -237,16 +292,19 @@ def subject_integrity(db, ledger_store_id, has_execution):
     subjects, invocations = {}, set()
     for identity, owner, namespace, text, fingerprint_value in db.execute(
             "SELECT id,owner_session,source_store_id,data_json,sha256 FROM learning_subject_subjects"):
-        require(isinstance(text, str) and len(text) <= 32768 and sha_text(text) == fingerprint_value,
+        require(isinstance(text, str) and len(text) <= 180000 and sha_text(text) == fingerprint_value,
                 "Evaluation subject integrity mismatch")
         fields, value = raw_object(text), json.loads(text)
-        shape(value, ("format", "source_store_id", "owner_session", "established_by", "target", "question", "cutoff", "through", "origin", "subject_id", "created_at"), ("namespace_frontier",))
+        shape(value, ("format", "source_store_id", "owner_session", "established_by", "target", "question", "cutoff", "through", "origin", "subject_id", "created_at"), ("namespace_frontier", "participation"))
         require(value["format"] == "loom-evaluation-subject/v1" and value["subject_id"] == identity
                 and value["owner_session"] == owner and value["source_store_id"] == namespace == ledger_store_id
                 and identifier(owner) and identifier(namespace) and plain(value["question"]), "Invalid evaluation subject owner")
         shape(value["established_by"], ("session_id", "agent"))
         require(value["established_by"]["session_id"] == owner and plain(value["established_by"]["agent"], 200), "Invalid subject author")
         frontier, target = subject_frontier(value["through"]), subject_target(value["target"])
+        if "participation" in value:
+            require(target["kind"] == "session", "Engineering participation requires a Session subject")
+            subject_participation(value["participation"], namespace)
         if "namespace_frontier" in value:
             namespace_frontier = subject_frontier(value["namespace_frontier"])
             require(all(frontier[key] <= namespace_frontier[key] for key in frontier), "Evaluation subject exceeds namespace frontier")
@@ -299,6 +357,8 @@ def subject_integrity(db, ledger_store_id, has_execution):
         require(value["detail"] is None or plain(value["detail"], 2000), "Invalid evaluation activity detail")
         datetime.fromisoformat(value["recorded_at"].replace("Z", "+00:00"))
     admitted = set()
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='learning_recipient_enrollments'").fetchone():
+        admitted.update(row[0] for row in db.execute("SELECT session_id FROM learning_recipient_enrollments WHERE session_id IS NOT NULL"))
     if has_execution:
         for text, fingerprint_value in db.execute("SELECT data_json,sha256 FROM learning_execution_admissions"):
             require(sha_text(text) == fingerprint_value, "Evaluation admission integrity mismatch")
@@ -403,6 +463,32 @@ def incremental_integrity(db, ledger_store_id, subjects, preparations=None, issu
                 require(integer(boundary.get(count)), "Invalid incremental coverage counter")
             require(boundary["new_sources"] + boundary["excluded_sources"] == boundary["examined_sources"],
                     "Incremental examined evidence accounting mismatch")
+            participation = subject.get("participation")
+            participant_from = participant_through = []
+            if participation is not None:
+                require(isinstance(boundary.get("participant_from"), str) and isinstance(boundary.get("participant_through"), str)
+                        and boundary.get("participation_sha256") == sha_text(encoded(participation)),
+                        "Engineering participant snapshot mismatch")
+                participant_from = participant_cursors(json.loads(boundary["participant_from"]), participation)
+                participant_through = participant_cursors(json.loads(boundary["participant_through"]), participation)
+                previous_cursors = json.loads(previous_boundary.get("participant_through", "[]")) if previous_boundary else []
+                prior = {item["dispatch_id"]: item for item in previous_cursors}
+                require(set(prior) <= {item["dispatch_id"] for item in participation["participants"]},
+                        "Committed engineering participant is no longer established")
+                expected_from = [prior.get(item["dispatch_id"], {"dispatch_id": item["dispatch_id"], "through": item["after"], "owner": 0})
+                                 for item in participation["participants"]]
+                require(participant_from == expected_from and all(all(before["through"][key] <= after["through"][key]
+                        for key in before["through"]) for before, after in zip(participant_from, participant_through)),
+                        "Engineering participant successful cursor mismatch")
+                group_ids = {""} | {item["dispatch_id"] for item in participant_from}
+                require(boundary.get("from_group") in group_ids and boundary.get("through_group") in group_ids
+                        and boundary["from_group"] == (previous_boundary.get("through_group", "") if previous_boundary else "")
+                        and integer(boundary.get("participant_private_reviews_excluded"))
+                        and boundary["participant_private_reviews_excluded"] <= boundary["excluded_sources"],
+                        "Invalid participant scheduling or review coverage")
+            else:
+                require(not any(key in boundary for key in ("participation_sha256", "participant_from", "participant_through",
+                        "from_group", "through_group", "participant_private_reviews_excluded")), "Participant checkpoint has no subject")
         else:
             ranges = {prefix: subject_frontier(json.loads(boundary[prefix + "_frontier"])) for prefix in ("from", "through")}
             require(ranges["from"] == subject["origin"]["after"] and ranges["through"] == subject["through"]
@@ -455,6 +541,15 @@ def incremental_integrity(db, ledger_store_id, subjects, preparations=None, issu
                 last_boundary = json.loads(prefix[-1]["boundary_json"])
                 expected_namespace = subject_frontier(json.loads(last_boundary["namespace_through"])) if "namespace_through" in last_boundary else vector(last_boundary, "through")
                 require(namespace_through == expected_namespace, "Interpretation widened its source namespace checkpoint")
+            last_subject = subjects[json.loads(prefix[-1]["boundary_json"])["subject_id"]]
+            last_participation = last_subject.get("participation")
+            if last_participation is not None:
+                last_cursors = participant_cursors(json.loads(json.loads(prefix[-1]["boundary_json"])["participant_through"]), last_participation)
+                processed_participation = {**last_participation, "participants": [
+                    {**item, "through": cursor["through"]} for item, cursor in zip(last_participation["participants"], last_cursors)]}
+                require(subject.get("participation") == processed_participation, "Interpretation widened its engineering participant checkpoint")
+            else:
+                require("participation" not in subject, "Interpretation added later engineering participants")
             manifest_text = boundary.get("method_manifest")
             method_manifest = json.loads(manifest_text) if isinstance(manifest_text, str) else None
             require(isinstance(method_manifest, dict) and method["id"] == "evaluator/v1/" + sha_text(manifest_text)
@@ -537,6 +632,16 @@ def incremental_integrity(db, ledger_store_id, subjects, preparations=None, issu
                     and body.get("objective_success") == "not-assessed", "Incremental successful cursor binding mismatch")
             require(body.get("namespace_through") == namespace_through, "Incremental report namespace checkpoint mismatch")
             if deterministic:
+                if subject.get("participation") is not None:
+                    processed_participation = {**subject["participation"], "participants": [
+                        {**item, "through": cursor["through"]} for item, cursor in zip(subject["participation"]["participants"], participant_through)]}
+                    require(body.get("participation") == processed_participation and body.get("participant_from") == participant_from
+                            and body.get("participant_through") == participant_through
+                            and body.get("participant_private_reviews_excluded") == boundary["participant_private_reviews_excluded"],
+                            "Engineering participant report checkpoint mismatch")
+                else:
+                    require(not any(key in body for key in ("participation", "participant_from", "participant_through", "participant_private_reviews_excluded")),
+                            "Engineering participant report has no subject")
                 require(body.get("format") == "loom-incremental-learning-report/v1" and body.get("from") == ranges["from"]
                         and body.get("observed") == ranges["observed"] and body.get("method") == method["id"]
                         and body.get("target") == subject["target"], "Invalid deterministic incremental report")
@@ -632,11 +737,14 @@ def retrospective_integrity(db, ledger_store_id, subjects):
         selected = header["selection"]
         shape(selected, ("mode", "question", "through", "owner_boundary", "owner_version", "exclusions")
               + (("target", "frontier", "cutoff", "subject_id", "subject_sha256") if subject_mode else ("objective_id",)),
-              ("namespace_frontier",) if subject_mode else ())
+              ("namespace_frontier", "participation") if subject_mode else ())
         require(selected["mode"] == ("explicit-subject" if subject_mode else "explicit-objective") and plain(selected["question"])
                 and integer(selected["through"]) and fingerprint(selected["owner_version"]), "Invalid retrospective selection")
         if subject_mode:
             target, frontier = subject_target(selected["target"]), subject_frontier(selected["frontier"])
+            if "participation" in selected:
+                require(target["kind"] == "session", "Retrospective participant target mismatch")
+                subject_participation(selected["participation"], namespace)
             if "namespace_frontier" in selected:
                 namespace_frontier = subject_frontier(selected["namespace_frontier"])
                 require(all(frontier[key] <= namespace_frontier[key] for key in frontier), "Retrospective selection exceeds namespace frontier")
@@ -649,6 +757,7 @@ def retrospective_integrity(db, ledger_store_id, subjects):
             require(subject is not None and subject["sha256"] == selected["subject_sha256"] and subject["owner_session"] == owner
                     and subject["target"] == target and subject["through"] == frontier and subject["cutoff"] == selected["cutoff"]
                     and subject.get("namespace_frontier") == selected.get("namespace_frontier")
+                    and subject.get("participation") == selected.get("participation")
                     and subject["question"] == selected["question"], "Retrospective subject boundary mismatch")
         else:
             require(identifier(selected["objective_id"]), "Invalid retrospective objective")
@@ -1298,6 +1407,13 @@ def retrospective_interpretation_integrity(db, prepared, has_execution):
                     and old["namespace"] == population["namespace"] and old["target"] == population["target"],
                     "Prior interpretation provenance mismatch")
             old_selection, selection = old["selection"], population["selection"]
+            current_participants = {item["dispatch_id"]: item for item in selection.get("participation", {}).get("participants", [])}
+            for participant in old_selection.get("participation", {}).get("participants", []):
+                latest = current_participants.get(participant["dispatch_id"])
+                require(latest is not None and all(latest[key] == participant[key] for key in
+                        ("session_id", "parent_session_id", "parent_dispatch_id", "after"))
+                        and all(participant["through"][key] <= latest["through"][key] for key in participant["through"]),
+                        "Prior interpretation exceeds current engineering participant boundary")
             if "namespace_frontier" in old_selection and "namespace_frontier" in selection:
                 require(all(old_selection["namespace_frontier"][key] <= selection["namespace_frontier"][key]
                             for key in selection["namespace_frontier"]), "Prior interpretation exceeds current namespace frontier")
@@ -1354,6 +1470,103 @@ def retrospective_interpretation_integrity(db, prepared, has_execution):
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def owned_execution_integrity(db, namespace, tables, subjects):
+    """Validate identity metadata, including frozen slices, before recovery.
+
+    These records authorize neither source transfer nor model execution. Missing
+    or inconsistent ownership must not make a child implicitly engineering.
+    """
+    identifier = lambda value: isinstance(value, str) and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}", value))
+    fingerprint_value = lambda value: isinstance(value, str) and bool(re.fullmatch(r"[a-f0-9]{64}", value))
+    dispatches = {}
+    if "learning_dispatch_bindings" in tables:
+        require(db.execute("SELECT singleton,version FROM learning_dispatch_schema").fetchall() == [(1, 1)], "Invalid engineering dispatch schema marker")
+        for ident, parent, parent_dispatch, session, state, text, checksum in db.execute("SELECT id,parent_session_id,parent_dispatch_id,session_id,state,data_json,sha256 FROM learning_dispatch_bindings"):
+            require(isinstance(text, str) and len(text) <= 65536 and sha_text(text) == checksum, "Engineering dispatch integrity mismatch")
+            raw_object(text)
+            value = json.loads(text)
+            shape(value, ("format", "dispatch_id", "source_store_id", "parent_session_id", "parent_dispatch_id", "agent", "invocation", "prompt_sha256", "created_at", "state", "session_id", "input_message_id", "after", "through", "observed_message_ids", "reason"))
+            require(value["format"] == "loom-engineering-dispatch/v1" and value["source_store_id"] == namespace
+                    and (value["dispatch_id"], value["parent_session_id"], value["parent_dispatch_id"], value["session_id"], value["state"]) == (ident, parent, parent_dispatch, session, state), "Engineering dispatch identity mismatch")
+            require(identifier(ident) and identifier(parent) and identifier(value["agent"])
+                    and (parent_dispatch is None or identifier(parent_dispatch)) and (session is None or identifier(session))
+                    and session != parent and state in ("preparing", "running", "settled", "uncertain")
+                    and fingerprint_value(value["prompt_sha256"]), "Invalid engineering dispatch binding")
+            shape(value["invocation"], ("session_id", "message_id", "call_id"))
+            require(value["invocation"]["session_id"] == parent and all(identifier(item) for item in value["invocation"].values()), "Invalid engineering dispatch invocation")
+            datetime.fromisoformat(value["created_at"].replace("Z", "+00:00"))
+            after = subject_frontier(value["after"])
+            through = None if value["through"] is None else subject_frontier(value["through"])
+            require(through is None or all(through[key] >= after[key] for key in after), "Engineering dispatch interval reversed")
+            require(value["input_message_id"] is None or identifier(value["input_message_id"]), "Invalid engineering input identity")
+            require(isinstance(value["observed_message_ids"], list) and len(value["observed_message_ids"]) <= 512
+                    and all(identifier(item) for item in value["observed_message_ids"])
+                    and len(set(value["observed_message_ids"])) == len(value["observed_message_ids"]), "Invalid engineering message bindings")
+            require(state != "settled" or session is not None and value["input_message_id"] is not None and through is not None,
+                    "Settled engineering dispatch lacks exact input or boundaries")
+            require(state != "running" or session is not None and value["input_message_id"] is not None,
+                    "Running engineering dispatch lacks exact input")
+            dispatches[ident] = value
+        active_sessions = set()
+        settled_sessions = {}
+        for value in dispatches.values():
+            parent_id = value["parent_dispatch_id"]
+            if parent_id is not None:
+                parent = dispatches.get(parent_id)
+                require(parent is not None and parent["session_id"] == value["parent_session_id"], "Engineering dispatch parent missing or changed")
+                seen = {value["dispatch_id"]}
+                while parent_id is not None:
+                    require(parent_id not in seen and len(seen) < 64 and parent_id in dispatches, "Engineering dispatch ancestry invalid")
+                    seen.add(parent_id)
+                    parent_id = dispatches[parent_id]["parent_dispatch_id"]
+            if value["session_id"] is not None and value["state"] in ("preparing", "running"):
+                require(value["session_id"] not in active_sessions, "Concurrent engineering recipient ownership")
+                active_sessions.add(value["session_id"])
+            if value["state"] == "settled":
+                prior = settled_sessions.setdefault(value["session_id"], [])
+                require(all(all(value["after"][key] >= old["through"][key] for key in value["after"])
+                            or all(old["after"][key] >= value["through"][key] for key in value["after"]) for old in prior),
+                        "Overlapping settled engineering dispatch intervals")
+                prior.append(value)
+    for subject in subjects.values():
+        participation = subject.get("participation")
+        if not participation:
+            continue
+        for part in participation["participants"]:
+            original = dispatches.get(part["dispatch_id"])
+            require(original is not None and original["state"] == "settled"
+                    and all(original[key] == part[key] for key in ("parent_dispatch_id", "parent_session_id", "session_id", "after"))
+                    and all(part["through"][key] <= original["through"][key] for key in part["through"]),
+                    "Frozen engineering participation lost its exact settled binding")
+        for part in participation["unresolved"]:
+            original = dispatches.get(part["dispatch_id"])
+            require(original is not None and original["parent_session_id"] == part["parent_session_id"]
+                    and original["parent_dispatch_id"] == part["parent_dispatch_id"]
+                    and ("session_id" not in part or original["session_id"] == part["session_id"]),
+                    "Frozen unresolved engineering relationship lost its binding")
+    if "learning_recipient_enrollments" in tables:
+        require(db.execute("SELECT singleton,version FROM learning_recipient_schema").fetchall() == [(1, 1)], "Invalid learning recipient schema marker")
+        for key, session, state, text, checksum in db.execute("SELECT semantic_key,session_id,state,data_json,sha256 FROM learning_recipient_enrollments"):
+            require(isinstance(text, str) and len(text) <= 65536 and sha_text(text) == checksum, "Learning recipient integrity mismatch")
+            raw_object(text)
+            value = json.loads(text)
+            shape(value, ("format", "subject", "agent", "creation_id", "state", "session_id", "origin", "grant_sha256", "reason"))
+            require(value["format"] == "loom-isolated-learning-recipient/v1" and value["subject"]["source_store_id"] == namespace
+                    and value["subject"]["semantic_key"] == key and value["session_id"] == session and value["state"] == state
+                    and fingerprint_value(key) and identifier(value["agent"]) and identifier(value["creation_id"])
+                    and state in ("creating", "ready", "uncertain") and (session is None or identifier(session))
+                    and (state != "ready" or session is not None)
+                    and value["origin"] in ("native-fresh-root", "trusted-execution-grant")
+                    and (value["grant_sha256"] is None or fingerprint_value(value["grant_sha256"])), "Invalid learning recipient binding")
+            if value["grant_sha256"] is not None and "learning_execution_admissions" in tables:
+                rows = db.execute("SELECT data_json FROM learning_execution_admissions WHERE semantic_key=?", (key,)).fetchall()
+                for row in rows:
+                    grant = json.loads(row[0])["grant"]
+                    require(grant["subject"] == value["subject"] and grant["recipient"]["session_id"] == session
+                            and grant["recipient"]["agent"] == value["agent"] and sha_text(raw_object(row[0])["grant"]) == value["grant_sha256"],
+                            "Learning recipient differs from original execution grant")
 
 
 def project_scope(project_id, canonical):
@@ -1447,6 +1660,12 @@ def inspect_sql(directory, file_names):
                     table.startswith("learning_retrospective_") for table in tables
                 )
                 has_subject = name == "learning.sqlite" and any(table.startswith("learning_subject_") for table in tables)
+                has_dispatch = name == "learning.sqlite" and any(table.startswith("learning_dispatch_") for table in tables)
+                has_recipient = name == "learning.sqlite" and any(table.startswith("learning_recipient_") for table in tables)
+                if has_dispatch:
+                    required_columns = {**required_columns, **DISPATCH_COLUMNS}
+                if has_recipient:
+                    required_columns = {**required_columns, **RECIPIENT_COLUMNS}
                 if has_evaluation or has_evaluator or has_execution or has_retrospective:
                     required_columns = {**required_columns, **EVALUATION_COLUMNS}
                 if has_evaluator or has_execution:
@@ -1496,6 +1715,8 @@ def inspect_sql(directory, file_names):
                             "Missing required learning_retrospective_ tables for retrospective preparation")
                 if has_subject:
                     subjects = subject_integrity(db, ledger_store_id, has_execution)
+                if name == "learning.sqlite":
+                    owned_execution_integrity(db, ledger_store_id, tables, subjects)
                 if has_evaluation:
                     for owner, namespace, boundary_json in db.execute(
                             "SELECT owner_session,source_store_id,boundary_json FROM learning_evaluation_batches "

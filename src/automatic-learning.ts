@@ -3,7 +3,8 @@ import { canonical, digest, ProcessingBudget, ProcessingLimitError } from "./mod
 import type { SQL, Store } from "./store.js"
 import { EvaluationStore, type EvaluationBatch, type EvaluationMember, type EvaluationReport, type EvaluationSourceRef } from "./evaluation-store.js"
 import { LearningSources, EMPTY_LEARNING_FRONTIER, type LearningFrontier, type LearningSource } from "./learning-sources.js"
-import { EvaluationSubjects, evaluationFrontier, type EvaluationTarget } from "./evaluation-subject.js"
+import { EvaluationSubjects, evaluationFrontier, evaluationParticipation, type EvaluationParticipation, type EvaluationSubject, type EvaluationTarget } from "./evaluation-subject.js"
+import { EngineeringDispatches } from "./engineering-dispatch.js"
 
 const METHOD = "descriptive-source-analysis/v2"
 const INSTRUCTIONS = "Project existing authorized ledger, authored objective links and immutable review sources into observations, not native execution attestations. Keep correction relations and historical reviewed membership distinct; a partial re-review does not clear unreviewed work. Preserve authored versus observed outcomes, source order and scope. Preserve capture-gap flags, missing continuity and bounded attribution separately from processing completeness; count unique source records, never independent gap incidents or complete native history. Deduplicate evidence, not originating goals. Tool completion is not correctness. Skills observed before or after outcomes do not establish causal effect. No model, mutation, experiment or paid dispatch. Missing original sources invalidate dependent reports. Overall completion means all frozen members were processed, never objective success."
@@ -83,9 +84,47 @@ export type IncrementReportBody = {
   format: "loom-incremental-learning-report/v1"; method: string; subject: { subject_id: string; sha256: string }; target: EvaluationTarget;
   previous: { batch_id: string; report_id: string; sha256: string } | null; from: LearningFrontier; through: LearningFrontier; observed: LearningFrontier;
   namespace_through?: LearningFrontier;
+  participation?: EvaluationParticipation;
+  participant_from?: ParticipantCursor[]; participant_through?: ParticipantCursor[];
+  participant_private_reviews_excluded?: number;
   new_sources: number; excluded_sources: number; examined_sources: number; withdrawn_learning_sources: EvaluationSourceRef[];
   earlier_context_sources: number; observations: Record<string, number>; retained: IncrementRetained;
   processing_complete: true; objective_success: "not-assessed"; interpretation: string; qualifications: string[];
+}
+export type ParticipantCursor = { dispatch_id: string; through: LearningFrontier; owner: number }
+export function participantCursors(value: unknown): ParticipantCursor[] {
+  if (!Array.isArray(value) || value.length > 64) throw new Error("Invalid engineering participant cursors")
+  const rows = value.map(raw => {
+    const item = mapping(raw)
+    if (Object.keys(item).sort().join() !== "dispatch_id,owner,through" || typeof item.dispatch_id !== "string"
+      || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$/.test(item.dispatch_id)) throw new Error("Invalid engineering participant cursor")
+    return { dispatch_id: item.dispatch_id, through: evaluationFrontier(item.through), owner: incrementInteger(item.owner, 0, 4, "participant owner cursor") }
+  })
+  if (new Set(rows.map(row => row.dispatch_id)).size !== rows.length) throw new Error("Duplicate engineering participant cursor")
+  return rows
+}
+function cursorBoundary(boundary: Record<string, number | string> | undefined, key: string): ParticipantCursor[] {
+  return boundary?.[key] === undefined ? [] : participantCursors(JSON.parse(String(boundary[key])))
+}
+function checkedParticipantCursors(participation: EvaluationParticipation | undefined, prior: ParticipantCursor[]): ParticipantCursor[] {
+  const participants = participation?.participants ?? []
+  if (prior.some(cursor => !participants.some(item => item.dispatch_id === cursor.dispatch_id)))
+    throw new Error("Committed engineering participant is no longer established")
+  return participants.map(item => {
+    const cursor = prior.find(row => row.dispatch_id === item.dispatch_id) ?? { dispatch_id: item.dispatch_id, through: { ...item.after }, owner: 0 }
+    if ((Object.keys(item.after) as Array<keyof LearningFrontier>).some(key => cursor.through[key] < item.after[key] || cursor.through[key] > item.through[key]))
+      throw new Error("Engineering participant cursor exceeds its exact dispatch interval")
+    return cursor
+  })
+}
+export function processedParticipation(subject: EvaluationSubject, cursors: ParticipantCursor[]): EvaluationParticipation | undefined {
+  if (!subject.participation) {
+    if (cursors.length) throw new Error("Engineering participant cursor has no subject")
+    return undefined
+  }
+  const checked = checkedParticipantCursors(subject.participation, cursors)
+  return { ...subject.participation, participants: subject.participation.participants.map(item => ({ ...item,
+    through: checked.find(cursor => cursor.dispatch_id === item.dispatch_id)!.through })) }
 }
 function incrementInteger(value: unknown, min: number, max: number, name: string): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) throw new Error("Invalid incremental " + name)
@@ -104,6 +143,9 @@ function parseIncrementBody(value: unknown): IncrementReportBody {
     throw new Error("Incremental report body unavailable")
   evaluationFrontier(body.from); evaluationFrontier(body.through); evaluationFrontier(body.observed)
   if (body.namespace_through !== undefined) evaluationFrontier(body.namespace_through)
+  if (body.participation !== undefined) evaluationParticipation(body.participation)
+  if (body.participant_from !== undefined) participantCursors(body.participant_from)
+  if (body.participant_through !== undefined) participantCursors(body.participant_through)
   return value as IncrementReportBody
 }
 function incrementObservation(source: LearningSource, origin: IncrementOrigin): IncrementObservation {
@@ -137,9 +179,12 @@ export class AutomaticLearning {
   readonly sources: LearningSources
   readonly history: EvaluationStore
   readonly subjects: EvaluationSubjects
+  readonly dispatches: EngineeringDispatches
   private readonly worker = randomUUID()
   constructor(db: SQL, store: Store, actionDB: SQL) {
     this.sources = new LearningSources(store, actionDB, db)
+    this.dispatches = new EngineeringDispatches(db, this.sources)
+    this.sources.bindDispatches(this.dispatches)
     this.subjects = new EvaluationSubjects(db, this.sources)
     this.history = new EvaluationStore(db, (ref, namespace) => this.sources.resolve(ref, namespace) !== null)
   }
@@ -153,6 +198,64 @@ export class AutomaticLearning {
     return { method: METHOD, scope: "provisional-session-fragment", observations }
   }
 
+  private selectParticipants(session: string, from: LearningFrontier, subject: EvaluationSubject, limit: number, fromOwner: number,
+    prior: ParticipantCursor[], nextGroup: string) {
+    const cursors = checkedParticipantCursors(subject.participation, prior)
+    if (!subject.participation) return { ...this.sources.selectIncrement(session, from, subject.through, limit, fromOwner),
+      participant_from: [] as ParticipantCursor[], participant_through: [] as ParticipantCursor[], next_group: "" }
+    const groups = [{ id: "", session, through: { ...from }, upper: subject.through, owner: fromOwner },
+      ...subject.participation.participants.map((item, index) => ({ id: item.dispatch_id, session: item.session_id,
+        through: { ...cursors[index]!.through }, upper: item.through, owner: cursors[index]!.owner }))]
+    const refs = new Map<string, EvaluationSourceRef[]>(); let examined = 0, excluded = 0, eligible = 0, excludedPrivateReviews = 0
+    let index = Math.max(0, groups.findIndex(group => group.id === nextGroup))
+    while (examined < limit) {
+      let found = false
+      for (let offset = 0; offset < groups.length; offset++) {
+        const selectedIndex = (index + offset) % groups.length, group = groups[selectedIndex]!
+        if (sameFrontier(group.through, group.upper)) continue
+        const result = this.sources.selectIncrement(group.session, group.through, group.upper, 1, group.owner, group.id !== "")
+        group.through = result.through; group.owner = result.next_owner
+        examined += result.examined; excluded += result.excluded; eligible += result.eligible
+        excludedPrivateReviews += result.excluded_private_reviews
+        const selected = refs.get(group.id) ?? []; selected.push(...result.members.flatMap(member => member.source_refs)); refs.set(group.id, selected)
+        index = (selectedIndex + 1) % groups.length; found = true; break
+      }
+      if (!found) break
+    }
+    const members: EvaluationMember[] = []
+    for (const [group, sources] of refs) for (let start = 0; start < sources.length; start += 32)
+      members.push({ key: "increment:" + (group || session) + ":" + start, kind: "session", source_refs: sources.slice(start, start + 32) })
+    return { members, through: groups[0]!.through, upper: subject.through, next_owner: groups[0]!.owner,
+      eligible, excluded, examined, excluded_private_reviews: excludedPrivateReviews,
+      more: groups.some(group => !sameFrontier(group.through, group.upper)), participant_from: cursors,
+      participant_through: groups.slice(1).map(group => ({ dispatch_id: group.id, through: group.through, owner: group.owner })),
+      next_group: groups[index]!.id }
+  }
+
+  private validateParticipantCheckpoint(subject: EvaluationSubject, boundary: Record<string, number | string>, body?: IncrementReportBody) {
+    if (!subject.participation) {
+      if (["participation_sha256", "participant_from", "participant_through", "from_group", "through_group"].some(key => boundary[key] !== undefined)
+        || body?.participation !== undefined || body?.participant_from !== undefined || body?.participant_through !== undefined)
+        throw new Error("Participant checkpoint has no established subject")
+      return
+    }
+    if (boundary.participation_sha256 !== digest(subject.participation)) throw new Error("Engineering participant snapshot mismatch")
+    const from = cursorBoundary(boundary, "participant_from"), through = cursorBoundary(boundary, "participant_through")
+    if (canonical(checkedParticipantCursors(subject.participation, from)) !== canonical(from)
+      || canonical(checkedParticipantCursors(subject.participation, through)) !== canonical(through)
+      || from.some((cursor, index) => (Object.keys(cursor.through) as Array<keyof LearningFrontier>).some(key => cursor.through[key] > through[index]!.through[key])))
+      throw new Error("Invalid engineering participant checkpoint")
+    for (const key of ["from_group", "through_group"])
+      if (typeof boundary[key] !== "string" || boundary[key] !== "" && !from.some(cursor => cursor.dispatch_id === boundary[key]))
+        throw new Error("Invalid engineering participant scheduling cursor")
+    if (body && (canonical(body.participant_from) !== canonical(from) || canonical(body.participant_through) !== canonical(through)
+      || canonical(body.participation) !== canonical(processedParticipation(subject, through))))
+      throw new Error("Engineering participant report checkpoint mismatch")
+    incrementInteger(boundary.participant_private_reviews_excluded, 0, Number.MAX_SAFE_INTEGER, "private review exclusions")
+    if (body && body.participant_private_reviews_excluded !== boundary.participant_private_reviews_excluded)
+      throw new Error("Engineering private review coverage mismatch")
+  }
+
   /** Internal structural binding for a previously authorized overall report.
    * A report hash cannot substitute for the subject/cursor that was frozen
    * before processing. This performs no original-owner read. */
@@ -162,6 +265,7 @@ export class AutomaticLearning {
       || frozen.published_state !== "complete" || report.batch_id !== batchID || report.member_key !== null)
       throw new Error("Incremental report checkpoint mismatch")
     const subject = this.subjects.read(String(frozen.boundary.subject_id), session, String(frozen.boundary.subject_sha256))
+    this.validateParticipantCheckpoint(subject, frozen.boundary, body)
     const expectedNamespace = typeof frozen.boundary.namespace_through === "string"
       ? evaluationFrontier(JSON.parse(frozen.boundary.namespace_through)) : undefined
     if (canonical(body.subject) !== canonical({ subject_id: subject.subject_id, sha256: subject.sha256 })
@@ -189,7 +293,7 @@ export class AutomaticLearning {
   }
 
   /** One bounded quantum; repeated calls resume durable checkpoints without another idle event. */
-  async run(session: string, authorize: () => Promise<void>, signal: AbortSignal, options?: { incremental?: boolean; max_sources?: number }): Promise<AutomaticResult> {
+  async run(session: string, authorize: (participation?: EvaluationParticipation) => Promise<void>, signal: AbortSignal, options?: { incremental?: boolean; max_sources?: number }): Promise<AutomaticResult> {
     if (options?.incremental) return this.runIncrement(session, authorize, signal, options.max_sources)
     signal.throwIfAborted()
     await authorize()
@@ -286,7 +390,7 @@ export class AutomaticLearning {
   }
   /** Durable, bounded increments share EvaluationStore checkpoints and claims.
    * The legacy run path remains available for v1 complete-population consumers. */
-  async runIncrement(session: string, authorize: () => Promise<void>, signal: AbortSignal, maxSources = 128): Promise<AutomaticResult> {
+  async runIncrement(session: string, authorize: (participation?: EvaluationParticipation) => Promise<void>, signal: AbortSignal, maxSources = 128): Promise<AutomaticResult> {
     const limit = incrementInteger(maxSources, 1, 1000, "source limit")
     signal.throwIfAborted()
     await authorize()
@@ -295,9 +399,19 @@ export class AutomaticLearning {
     const head = this.history.incrementalHead(session, INCREMENTAL_SCOPE)
     const previous = this.history.incrementalHead(session, INCREMENTAL_SCOPE, true)
     const captured = this.sources.captureFrontier(session), classification = this.sources.classificationBoundary(session)
+    const capturedNamespace = this.sources.captureNamespaceFrontier()
+    const subjectNamespace = this.sources.namespaceThrough(session, captured, capturedNamespace)
+    const participation = this.sources.participation(session, capturedNamespace)
+    if (participation) await authorize(participation)
+    signal.throwIfAborted()
+    const priorCursors = cursorBoundary(previous?.boundary, "participant_through")
+    const participantsComplete = checkedParticipantCursors(participation, priorCursors).every(cursor =>
+      sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
+    const participationUnchanged = participation ? head?.boundary.participation_sha256 === digest(participation)
+      : head?.boundary.participation_sha256 === undefined
     if (head?.published_state === "complete" && head.id === previous?.id
       && sameFrontier(frontierFromBoundary(head.boundary, "through"), captured)
-      && head.boundary.classification_sequence === classification)
+      && head.boundary.classification_sequence === classification && participationUnchanged && participantsComplete)
       return { state: "complete", batch_id: head.id, replayed: true }
     let previousReport: EvaluationReport | null = null, withdrawn: EvaluationSourceRef[] = []
     let retained: IncrementRetained = { concerns: [], unfinished: [] }
@@ -315,6 +429,7 @@ export class AutomaticLearning {
     }
     const from = previous ? frontierFromBoundary(previous.boundary, "through") : { ...EMPTY_LEARNING_FRONTIER }
     const fromOwner = incrementInteger(previous?.boundary.through_owner ?? 0, 0, 4, "source owner cursor")
+    const fromGroup = String(previous?.boundary.through_group ?? "")
     let batch: Pick<EvaluationBatch, "id" | "source_store_id" | "boundary" | "method" | "published_state"> | null = head && head.published_state !== "complete" ? head : null
     // A classified wrapper may have been frozen before its inner purpose became
     // known. Keep that failed batch immutable; reselect from the last success
@@ -327,20 +442,24 @@ export class AutomaticLearning {
     }
     if (!batch) {
       const observed = captured
-      if (sameFrontier(from, observed) && withdrawn.length === 0)
+      if (sameFrontier(from, observed) && withdrawn.length === 0 && participationUnchanged && participantsComplete)
         return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
       // Establish a durable exact subject BEFORE selecting or interpreting any
       // originals. A late append can only be considered by the next increment.
-      const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from)
-      const selected = this.sources.selectIncrement(session, from, subject.through, limit, fromOwner)
+      const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from, captured, subjectNamespace, participation ?? null)
+      const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup)
       const namespaceThrough = this.sources.namespaceThrough(session, selected.through, subject.namespace_frontier ?? subject.through)
-      if (sameFrontier(from, selected.through) && !withdrawn.length)
+      if (sameFrontier(from, selected.through) && !selected.examined && !withdrawn.length && participationUnchanged)
         return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
       const boundary: Record<string, number | string> = {
         subject_id: subject.subject_id, subject_sha256: subject.sha256, classification_sequence: classification,
         previous_checkpoint: previous?.id ?? "", new_sources: selected.eligible,
         from_owner: fromOwner, through_owner: selected.next_owner,
         namespace_through: canonical(namespaceThrough),
+        ...(subject.participation ? { participation_sha256: digest(subject.participation),
+          participant_from: canonical(selected.participant_from), participant_through: canonical(selected.participant_through),
+          participant_private_reviews_excluded: selected.excluded_private_reviews,
+          from_group: fromGroup, through_group: selected.next_group } : {}),
         excluded_sources: selected.excluded, examined_sources: selected.examined,
         withdrawn_sha256: digest(withdrawn), ...encodeFrontier("from", from),
         ...encodeFrontier("through", selected.through), ...encodeFrontier("observed", subject.through),
@@ -359,6 +478,12 @@ export class AutomaticLearning {
     if (!batch || batch.source_store_id !== this.sources.namespace || canonical(batch.method) !== canonical(INCREMENTAL_METHOD))
       throw new Error("Incremental method or source owner changed")
     const subject = this.subjects.read(String(batch.boundary.subject_id), session, String(batch.boundary.subject_sha256))
+    if (subject.participation) await authorize(subject.participation)
+    signal.throwIfAborted()
+    this.validateParticipantCheckpoint(subject, batch.boundary)
+    if (subject.participation && canonical(cursorBoundary(batch.boundary, "participant_from"))
+      !== canonical(checkedParticipantCursors(subject.participation, priorCursors)))
+      throw new Error("Engineering participant successful cursor changed")
     if (subject.origin.kind !== "automatic-checkpoint" || canonical(subject.origin.method) !== canonical(INCREMENTAL_METHOD)
       || !sameFrontier(subject.origin.after, frontierFromBoundary(batch.boundary, "from")))
       throw new Error("Incremental subject origin mismatch")
@@ -399,7 +524,7 @@ export class AutomaticLearning {
         return { state: "pending", batch_id: batch.id }
       }
       checkingPermission = true
-      await authorize()
+      await authorize(subject.participation)
       signal.throwIfAborted()
       checkingPermission = false
       const observations: IncrementObservation[] = []
@@ -436,6 +561,10 @@ export class AutomaticLearning {
         previous: previousReport ? { batch_id: previousReport.batch_id, report_id: previousReport.id, sha256: previousReport.sha256 } : null,
         from: frontierFromBoundary(batch.boundary, "from"), through: frontierFromBoundary(batch.boundary, "through"),
         ...(typeof batch.boundary.namespace_through === "string" ? { namespace_through: evaluationFrontier(JSON.parse(batch.boundary.namespace_through)) } : {}),
+        ...(subject.participation ? { participant_from: cursorBoundary(batch.boundary, "participant_from"),
+          participant_through: cursorBoundary(batch.boundary, "participant_through"),
+          participant_private_reviews_excluded: Number(batch.boundary.participant_private_reviews_excluded),
+          participation: processedParticipation(subject, cursorBoundary(batch.boundary, "participant_through")) } : {}),
         observed: frontierFromBoundary(batch.boundary, "observed"), new_sources: Number(batch.boundary.new_sources),
         excluded_sources: Number(batch.boundary.excluded_sources), examined_sources: Number(batch.boundary.examined_sources),
         withdrawn_learning_sources: withdrawn, earlier_context_sources: new Set(context.map(item => canonical(item.source))).size,

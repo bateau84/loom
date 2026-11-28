@@ -3,6 +3,7 @@ import type { SQL } from "./store.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
 import type { LearningFrontier, LearningSources } from "./learning-sources.js"
 import { parseEvaluatorAdmission } from "./evaluator-execution-contract.js"
+import { learningRecipientIdentity } from "./isolated-learning-session.js"
 
 export type EvaluationTarget = { kind: "session" | "action" | "objective"; id: string }
 export type EvaluationInvocation = { session_id: string; message_id: string; call_id: string }
@@ -12,12 +13,19 @@ export type EvaluationSubjectInput = { target: EvaluationTarget; question: strin
 export type EvaluationSubjectOrigin = { kind: "native-invocation"; invocation: EvaluationInvocation }
   | { kind: "automatic-checkpoint"; method: { id: string; instruction_sha256: string }; after: LearningFrontier }
   | { kind: "explicit-selection" }
+export type EvaluationParticipant = { dispatch_id: string; parent_dispatch_id: string | null; parent_session_id: string;
+  session_id: string; after: LearningFrontier; through: LearningFrontier }
+export type EvaluationParticipation = { source_store_id: string; participants: EvaluationParticipant[];
+  unresolved: Array<{ dispatch_id: string; parent_dispatch_id: string | null; parent_session_id: string; session_id?: string; reason: string }> }
 export type EvaluationSubjectProposal = {
   format: "loom-evaluation-subject/v1"; source_store_id: string; owner_session: string; established_by: Actor;
   target: EvaluationTarget; question: string; cutoff: EvaluationCutoff; through: LearningFrontier;
   /** Comparable source-namespace ceilings, distinct from Session work cursors.
    * Omitted only on older immutable subjects; their domain remains conservative. */
   namespace_frontier?: LearningFrontier;
+  /** Trusted dispatch windows, captured before source hydration. Each reused
+   * Session keeps its individual dispatch and source-owner interval. */
+  participation?: EvaluationParticipation;
   origin: EvaluationSubjectOrigin;
 }
 export type EvaluationSubject = EvaluationSubjectProposal & { subject_id: string; sha256: string; created_at: string }
@@ -58,17 +66,53 @@ export function evaluationFrontier(value: unknown): LearningFrontier {
   return { ledger: number(value.ledger), objectives: number(value.objectives), objective_links: number(value.objective_links),
     review_requests: number(value.review_requests), review_relationships: number(value.review_relationships) }
 }
+export function evaluationParticipation(value: unknown, namespace?: LearningFrontier): EvaluationParticipation {
+  if (!object(value) || Object.keys(value).sort().join() !== "participants,source_store_id,unresolved"
+    || !Array.isArray(value.participants) || !Array.isArray(value.unresolved)
+    || value.participants.length + value.unresolved.length > 64) throw new Error("Invalid evaluation participation")
+  const participants = value.participants.map(raw => {
+    if (!object(raw) || Object.keys(raw).sort().join() !== "after,dispatch_id,parent_dispatch_id,parent_session_id,session_id,through")
+      throw new Error("Invalid engineering participant")
+    const after = evaluationFrontier(raw.after), through = evaluationFrontier(raw.through)
+    if ((Object.keys(after) as Array<keyof LearningFrontier>).some(key => after[key] > through[key] || namespace && through[key] > namespace[key]))
+      throw new Error("Engineering participant exceeds source boundary")
+    return { dispatch_id: uid(raw.dispatch_id), parent_dispatch_id: raw.parent_dispatch_id === null ? null : uid(raw.parent_dispatch_id),
+      parent_session_id: uid(raw.parent_session_id), session_id: uid(raw.session_id), after, through }
+  })
+  const unresolved = value.unresolved.map(raw => {
+    if (!object(raw) || Object.keys(raw).filter(key => key !== "session_id").sort().join() !== "dispatch_id,parent_dispatch_id,parent_session_id,reason")
+      throw new Error("Invalid unresolved engineering dispatch")
+    return { dispatch_id: uid(raw.dispatch_id), parent_dispatch_id: raw.parent_dispatch_id === null ? null : uid(raw.parent_dispatch_id),
+      parent_session_id: uid(raw.parent_session_id), ...(raw.session_id === undefined ? {} : { session_id: uid(raw.session_id) }),
+      reason: bounded(raw.reason, "dispatch qualification", 2000) }
+  })
+  const rows = [...participants, ...unresolved], ids = new Map(rows.map(row => [row.dispatch_id, row]))
+  if (ids.size !== rows.length) throw new Error("Duplicate engineering dispatch")
+  for (const row of rows) {
+    const seen = new Set([row.dispatch_id]); let parent = row.parent_dispatch_id
+    while (parent !== null) {
+      if (seen.has(parent)) throw new Error("Engineering dispatch ancestry cycle")
+      seen.add(parent); parent = ids.get(parent)?.parent_dispatch_id ?? null
+    }
+    const ancestor = row.parent_dispatch_id === null ? undefined : ids.get(row.parent_dispatch_id)
+    if (ancestor?.session_id && ancestor.session_id !== row.parent_session_id) throw new Error("Engineering dispatch parent mismatch")
+  }
+  return { source_store_id: uid(value.source_store_id), participants, unresolved }
+}
 function invocation(value: EvaluationInvocation): EvaluationInvocation {
   if (!object(value) || Object.keys(value).sort().join() !== "call_id,message_id,session_id") throw new Error("Invalid evaluation invocation")
   return { session_id: uid(value.session_id), message_id: uid(value.message_id), call_id: uid(value.call_id) }
 }
 export function parseEvaluationSubject(input: unknown): EvaluationSubject {
-  if (!object(input) || Object.keys(input).filter(key => key !== "namespace_frontier").sort().join() !== "created_at,cutoff,established_by,format,origin,owner_session,question,sha256,source_store_id,subject_id,target,through"
+  if (!object(input) || Object.keys(input).filter(key => key !== "namespace_frontier" && key !== "participation").sort().join() !== "created_at,cutoff,established_by,format,origin,owner_session,question,sha256,source_store_id,subject_id,target,through"
     || input.format !== "loom-evaluation-subject/v1" || !object(input.established_by)
     || Object.keys(input.established_by).sort().join() !== "agent,session_id" || !object(input.origin) || !object(input.cutoff))
     throw new Error("Invalid evaluation subject")
   const owner = uid(input.owner_session), target = evaluationTarget(input.target), through = evaluationFrontier(input.through)
   const namespace = input.namespace_frontier === undefined ? undefined : evaluationFrontier(input.namespace_frontier)
+  const participation = input.participation === undefined ? undefined : evaluationParticipation(input.participation)
+  if (participation && (target.kind !== "session" || participation.source_store_id !== input.source_store_id))
+    throw new Error("Evaluation participant source owner mismatch")
   if (namespace && (Object.keys(through) as Array<keyof LearningFrontier>).some(key => through[key] > namespace[key]))
     throw new Error("Evaluation subject exceeds namespace frontier")
   if (namespace && target.kind !== "session" && (["ledger", "objectives", "objective_links"] as const).some(key => namespace[key] !== through[key]))
@@ -102,7 +146,7 @@ export function parseEvaluationSubject(input: unknown): EvaluationSubject {
     throw new Error("Evaluation namespace exceeds recorded completion")
   const proposal: EvaluationSubjectProposal = { format: "loom-evaluation-subject/v1", source_store_id: uid(input.source_store_id), owner_session: owner,
     established_by: author, target, question: bounded(input.question, "question"), cutoff, through, origin,
-    ...(namespace ? { namespace_frontier: namespace } : {}) }
+    ...(namespace ? { namespace_frontier: namespace } : {}), ...(participation ? { participation } : {}) }
   const subject_id = uid(input.subject_id), created_at = bounded(input.created_at, "creation time", 64)
   if (!Number.isFinite(Date.parse(created_at)) || subject_id !== "subject-" + digest(proposal)) throw new Error("Evaluation subject identity mismatch")
   const value = { ...proposal, subject_id, created_at }, sha256 = hash(input.sha256)
@@ -110,8 +154,8 @@ export function parseEvaluationSubject(input: unknown): EvaluationSubject {
   return { ...value, sha256 }
 }
 function exists(db: SQL, name: string) { return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name) }
-function stored(value: unknown, expected: string): Record<string, unknown> {
-  if (typeof value !== "string" || value.length > 32768) throw new Error("Evaluation activity is unavailable")
+function stored(value: unknown, expected: string, max = 32768): Record<string, unknown> {
+  if (typeof value !== "string" || value.length > max) throw new Error("Evaluation activity is unavailable")
   const parsed: unknown = JSON.parse(value)
   if (!object(parsed) || digest(parsed) !== expected) throw new Error("Evaluation activity integrity mismatch")
   return parsed
@@ -137,7 +181,7 @@ export function evaluationInvocationActivity(db: SQL, input: EvaluationInvocatio
         AND json_extract(data_json,'$.origin.invocation.message_id')=?
         AND json_extract(data_json,'$.origin.invocation.call_id')=? LIMIT 1`).get(call.session_id, call.message_id, call.call_id) as { data_json: string; sha256: string } | undefined
     if (boundary) {
-      const value = stored(boundary.data_json, boundary.sha256)
+      const value = stored(boundary.data_json, boundary.sha256, 180000)
       if (!object(value.origin) || value.origin.kind !== "native-invocation" || canonical(value.origin.invocation) !== canonical(call)) throw new Error("Evaluation origin integrity mismatch")
       return true
     }
@@ -153,6 +197,7 @@ export function evaluationInvocationActivity(db: SQL, input: EvaluationInvocatio
 }
 export function evaluationSessionActivity(db: SQL, session: string, seen = new Set<string>()): boolean {
   uid(session)
+  if (learningRecipientIdentity(db, session)) return true
   if (admittedSession(db, session)) return true
   if (!exists(db, "learning_subject_descendants")) return false
   if (seen.has(session) || seen.size >= 64) throw new Error("Evaluation ancestry unavailable")
@@ -218,12 +263,15 @@ export class EvaluationSubjects {
     const comparable = { ...through, review_requests: captured.review_requests, review_relationships: captured.review_relationships }
     const namespace = target.kind === "session" ? this.sources.namespaceThrough(target.id, comparable,
       { ...captured, ...(cutoff.kind === "recorded-completion" ? { ledger: through.ledger } : {}) }) : comparable
+    const participation = target.kind === "session" ? this.sources.participation(target.id, namespace) : undefined
     return { format: "loom-evaluation-subject/v1", source_store_id: this.sources.namespace, owner_session: author.session_id,
       established_by: author, target, question: bounded(input.question, "question"), cutoff, through, namespace_frontier: namespace,
+      ...(participation ? { participation } : {}),
       origin: origin ? { kind: "native-invocation", invocation: invocation(origin) } : { kind: "explicit-selection" } }
   }
 
   private save(proposal: EvaluationSubjectProposal): EvaluationSubject {
+    canonical(proposal, new ProcessingBudget(160000))
     const subject_id = "subject-" + digest(proposal)
     this.db.exec("BEGIN IMMEDIATE")
     try {
@@ -246,7 +294,7 @@ export class EvaluationSubjects {
   }
 
   establishAutomatic(session: string, method: { id: string; instruction_sha256: string }, after: LearningFrontier, through?: LearningFrontier,
-    namespaceFrontier?: LearningFrontier): EvaluationSubject {
+    namespaceFrontier?: LearningFrontier, participationInput?: EvaluationParticipation | null): EvaluationSubject {
     uid(session, "learning Session")
     const current = this.sources.captureFrontier(session)
     const processed = through === undefined ? current : evaluationFrontier(through)
@@ -257,10 +305,12 @@ export class EvaluationSubjects {
     const namespace = this.sources.namespaceThrough(session, processed, captured)
     if (namespaceFrontier !== undefined && canonical(namespace) !== canonical(captured))
       throw new Error("Pinned namespace frontier includes unprocessed Session evidence")
+    const participation = participationInput === null ? undefined : participationInput === undefined ? this.sources.participation(session, namespace)
+      : evaluationParticipation(participationInput, currentNamespace)
     const proposal: EvaluationSubjectProposal = { format: "loom-evaluation-subject/v1", source_store_id: this.sources.namespace, owner_session: session,
       established_by: { session_id: session, agent: "automatic-learning" }, target: { kind: "session", id: session },
       question: "Describe new eligible engineering evidence while retaining unresolved earlier work.", cutoff: { kind: "point-in-time" },
-      through: processed, namespace_frontier: namespace,
+      through: processed, namespace_frontier: namespace, ...(participation ? { participation } : {}),
       origin: { kind: "automatic-checkpoint", method: { id: bounded(method.id, "method", 200), instruction_sha256: hash(method.instruction_sha256) },
         after: evaluationFrontier(after) } }
     for (const key of Object.keys(after) as Array<keyof LearningFrontier>)
@@ -274,7 +324,7 @@ export class EvaluationSubjects {
     const row = this.db.prepare("SELECT owner_session,source_store_id,data_json,sha256 FROM learning_subject_subjects WHERE id=? AND owner_session=?")
       .get(id, owner) as { owner_session: string; source_store_id: string; data_json: string; sha256: string } | undefined
     if (!row || row.source_store_id !== this.sources.namespace) throw new Error("Evaluation subject unavailable")
-    const value = stored(row.data_json, row.sha256) as unknown as Omit<EvaluationSubject, "sha256">
+    const value = stored(row.data_json, row.sha256, 180000) as unknown as Omit<EvaluationSubject, "sha256">
     if (expectedSHA !== undefined && hash(expectedSHA) !== row.sha256 || value.subject_id !== id || value.owner_session !== owner
       || value.source_store_id !== row.source_store_id || value.format !== "loom-evaluation-subject/v1" || !Number.isFinite(Date.parse(value.created_at)))
       throw new Error("Evaluation subject integrity mismatch")

@@ -1,7 +1,8 @@
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
-import { evaluationFrontier, evaluationInvocationActivity, evaluationSessionActivity, evaluationTarget, type EvaluationTarget } from "./evaluation-subject.js"
+import { evaluationFrontier, evaluationInvocationActivity, evaluationParticipation, evaluationSessionActivity, evaluationTarget,
+  type EvaluationParticipant, type EvaluationParticipation, type EvaluationTarget } from "./evaluation-subject.js"
 
 export type LearningSource = { ref: EvaluationSourceRef; value: Record<string, unknown>; sequence: number }
 export type LearningFrontier = { ledger: number; objectives: number; objective_links: number; review_requests: number; review_relationships: number }
@@ -15,7 +16,24 @@ const engineeringReview = (column: string) => `CASE WHEN typeof(${column})='text
 
 /** Read originals, never copies in the derived store. The caller supplies native read authority. */
 export class LearningSources {
+  private dispatches?: { snapshot(session: string, namespace: LearningFrontier): EvaluationParticipation;
+    isEngineeringSession(session: string): boolean; sourceEligible(ref: EvaluationSourceRef): boolean;
+    settledFrontier(session: string): LearningFrontier | null }
   constructor(private readonly store: Store, private readonly actionDB: SQL, private readonly learningDB: SQL) {}
+  bindDispatches(owner: NonNullable<LearningSources["dispatches"]>): void {
+    if (this.dispatches && this.dispatches !== owner) throw new Error("Engineering dispatch owner already bound")
+    this.dispatches = owner
+  }
+  participation(session: string, namespace: LearningFrontier): EvaluationParticipation | undefined {
+    const value = this.dispatches?.snapshot(uid(session), evaluationFrontier(namespace))
+    if (!value || !value.participants.length && !value.unresolved.length) return undefined
+    const checked = evaluationParticipation(value, namespace)
+    if (checked.source_store_id !== this.namespace) throw new Error("Engineering dispatch source owner changed")
+    return checked
+  }
+  isEngineeringEligible(ref: EvaluationSourceRef): boolean {
+    return !ref.session_id || !this.dispatches?.isEngineeringSession(ref.session_id) || this.dispatches.sourceEligible(ref)
+  }
   get namespace() { return this.store.reviews.storeID }
   isEvaluationSession(session: string): boolean { return evaluationSessionActivity(this.learningDB, uid(session)) }
   classificationBoundary(session: string): number {
@@ -33,11 +51,13 @@ export class LearningSources {
   captureFrontier(session: string): LearningFrontier {
     uid(session, "learning Session")
     const max = (db: SQL, sql: string) => (db.prepare(sql).get(session) as { n: number }).n
-    return { ledger: max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE session_id=?"),
+    const current = { ledger: max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE session_id=?"),
       objectives: max(this.learningDB, "SELECT COALESCE(MAX(rowid),0) AS n FROM learning_objectives WHERE author_session=?"),
       objective_links: max(this.learningDB, "SELECT COALESCE(MAX(l.sequence),0) AS n FROM learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id WHERE l.author_session=? AND l.author_session=o.author_session"),
       review_requests: max(this.actionDB, "SELECT COALESCE(MAX(rowid),0) AS n FROM review_requests WHERE requester_session=?"),
       review_relationships: max(this.actionDB, "SELECT COALESCE(MAX(r.sequence),0) AS n FROM review_relationships r JOIN review_requests q ON q.request_id=r.request_id WHERE q.requester_session=?") }
+    const settled = this.dispatches?.settledFrontier(session)
+    return settled ? Object.fromEntries((Object.keys(current) as Array<keyof LearningFrontier>).map(key => [key, Math.min(current[key], settled[key])])) as LearningFrontier : current
   }
 
   /** Comparable insertion ceilings for the source namespace. Session progress
@@ -146,7 +166,7 @@ export class LearningSources {
   /** Select only new original-owner positions. At most limit owner rows are
    * examined; exclusions still advance their owner's processed position. Owner
    * interleaving prevents one busy source family from starving the others. */
-  selectIncrement(session: string, afterInput: LearningFrontier, upperInput: LearningFrontier, limit = 128, startOwner = 0) {
+  selectIncrement(session: string, afterInput: LearningFrontier, upperInput: LearningFrontier, limit = 128, startOwner = 0, excludePrivateReviews = false) {
     uid(session); const after = evaluationFrontier(afterInput), upper = evaluationFrontier(upperInput), through = { ...after }
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("Invalid incremental source limit")
     if (!Number.isSafeInteger(startOwner) || startOwner < 0 || startOwner > 4) throw new Error("Invalid incremental owner cursor")
@@ -160,7 +180,7 @@ export class LearningSources {
       review_relationships: this.actionDB.prepare(`SELECT r.id,r.sequence,'review-relationship' AS kind,NOT (${engineeringReview("q.data")}) AS excluded FROM review_relationships r JOIN review_requests q ON q.request_id=r.request_id WHERE q.requester_session=? AND r.sequence>? AND r.sequence<=? ORDER BY r.sequence LIMIT ?`).all(session, after.review_relationships, upper.review_relationships, limit + 1) as Candidate[],
     }
     const positions: LearningFrontier = { ...EMPTY_LEARNING_FRONTIER }, selected: EvaluationSourceRef[] = [], budget = snapshotBudget()
-    let examined = 0, excluded = 0, nextOwner = startOwner
+    let examined = 0, excluded = 0, excludedPrivateReviews = 0, nextOwner = startOwner
     const keys = Object.keys(queues) as Array<keyof LearningFrontier>
     while (examined < limit) {
       let advanced = false
@@ -170,12 +190,13 @@ export class LearningSources {
         if (!candidate) continue
         positions[key]++; examined++; advanced = true; through[key] = candidate.sequence
         nextOwner = (ownerIndex + 1) % keys.length
+        if (excludePrivateReviews && candidate.kind.startsWith("review-")) { excluded++; excludedPrivateReviews++; break }
         if (candidate.excluded || evaluationSessionActivity(this.learningDB, session)) { excluded++; break }
         const source = candidate.kind === "ledger-record" ? this.ledger(session, candidate.id)
           : candidate.kind === "objective" || candidate.kind === "objective-link" ? this.objectiveSource(session, candidate.kind, candidate.id)
           : this.reviewSource(session, candidate.kind as "review-request" | "review-relationship", candidate.id)
         if (!source) throw new Error("Increment original unavailable")
-        if (this.isEvaluation(source.ref)) { excluded++; break }
+        if (this.isEvaluation(source.ref) || !this.isEngineeringEligible(source.ref)) { excluded++; break }
         canonical(source.value, budget); selected.push(source.ref)
         break
       }
@@ -184,7 +205,26 @@ export class LearningSources {
     for (const key of keys) if (positions[key] >= queues[key].length) through[key] = upper[key]
     const members: EvaluationMember[] = []
     for (let start = 0; start < selected.length; start += 32) members.push({ key: "increment:" + session + ":" + start, kind: "session", source_refs: selected.slice(start, start + 32) })
-    return { members, through, upper, eligible: selected.length, excluded, examined, next_owner: nextOwner, more: keys.some(key => through[key] < upper[key]) }
+    return { members, through, upper, eligible: selected.length, excluded, examined, excluded_private_reviews: excludedPrivateReviews,
+      next_owner: nextOwner, more: keys.some(key => through[key] < upper[key]) }
+  }
+
+  /** Routing metadata only. Source owners still authorize and resolve every
+   * original. A settled dispatch is an interval, never the child's whole history. */
+  participantReferences(participant: EvaluationParticipant): EvaluationSourceRef[] {
+    const { session_id: session, after, through } = participant
+    const query = (db: SQL, sql: string, axis: keyof LearningFrontier, kind: string) =>
+      (db.prepare(sql).all(session, after[axis], through[axis], SOURCE_LIMIT + 1) as Array<{ id: string; sequence: number }>).map(row => ({
+        kind, id: row.id, session_id: session, revision: String(row.sequence), required: true }))
+    const refs = [
+      ...query(this.actionDB, "SELECT id,seq AS sequence FROM ledger WHERE session_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?", "ledger", "ledger-record"),
+      ...query(this.learningDB, "SELECT id,rowid AS sequence FROM learning_objectives WHERE author_session=? AND rowid>? AND rowid<=? ORDER BY rowid LIMIT ?", "objectives", "objective"),
+      ...query(this.learningDB, "SELECT CAST(l.sequence AS TEXT) AS id,l.sequence FROM learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id WHERE l.author_session=? AND l.author_session=o.author_session AND l.sequence>? AND l.sequence<=? ORDER BY l.sequence LIMIT ?", "objective_links", "objective-link"),
+      ...query(this.actionDB, `SELECT request_id AS id,rowid AS sequence FROM review_requests WHERE requester_session=? AND rowid>? AND rowid<=? AND ${engineeringReview("data")} ORDER BY rowid LIMIT ?`, "review_requests", "review-request"),
+      ...query(this.actionDB, `SELECT r.id,r.sequence FROM review_relationships r JOIN review_requests q ON q.request_id=r.request_id WHERE q.requester_session=? AND r.sequence>? AND r.sequence<=? AND ${engineeringReview("q.data")} ORDER BY r.sequence LIMIT ?`, "review_relationships", "review-relationship"),
+    ]
+    if (refs.length > SOURCE_LIMIT) throw new Error("Engineering participant exceeds source limit; no prefix was selected")
+    return refs
   }
 
   /** Enumeration is queue metadata, not permission to inspect another Session's sources. */
@@ -214,7 +254,8 @@ export class LearningSources {
     const source = ref.kind === "ledger-record" ? this.ledger(ref.session_id, ref.id)
       : ref.kind === "objective" || ref.kind === "objective-link" ? this.objectiveSource(ref.session_id, ref.kind, ref.id)
       : ref.kind === "review-request" || ref.kind === "review-relationship" ? this.reviewSource(ref.session_id, ref.kind, ref.id) : null
-    return source && source.ref.sha256 === ref.sha256 && source.ref.revision === ref.revision && !this.isEvaluation(ref) ? source : null
+    return source && source.ref.sha256 === ref.sha256 && source.ref.revision === ref.revision && !this.isEvaluation(ref)
+      && this.isEngineeringEligible(ref) ? source : null
   }
 
   /** Original-owner lookup for an already authorized retrospective selection.
@@ -316,7 +357,7 @@ export class LearningSources {
         group("review:" + review.request_id, "session", refs)
       }
       for (const db of opened.reverse()) db.exec("COMMIT")
-      const eligible = members.map(member => ({ ...member, source_refs: member.source_refs.filter(ref => !this.isEvaluation(ref)) })).filter(member => member.source_refs.length)
+      const eligible = members.map(member => ({ ...member, source_refs: member.source_refs.filter(ref => !this.isEvaluation(ref) && this.isEngineeringEligible(ref)) })).filter(member => member.source_refs.length)
       return { members: eligible, boundary: { ledger: rows.at(-1)?.seq ?? 0, objectives: objectives.at(-1)?.sequence ?? 0, objective_links: linkBoundary, review_requests: reviews.at(-1)?.sequence ?? 0, review_relationships: relationshipBoundary } }
     } catch (error) { for (const db of opened.reverse()) { try { db.exec("ROLLBACK") } catch {} } throw error }
   }

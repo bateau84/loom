@@ -1,5 +1,6 @@
 /** Registered discovery help. No guide-file read or extra tool call is required. */
 export const TOOL_EXAMPLES = {
+  dispatch: [{ agent: "reviewer", description: "Review the implementation", prompt: "Inspect the current change and report evidence-backed findings." }],
   agents: [{}],
   history: [
     { operation: "read", action_id: "ACTION_ID" },
@@ -113,6 +114,12 @@ export const TOOL_EXAMPLES = {
 export type LoomToolName = keyof typeof TOOL_EXAMPLES
 
 const entries: Record<LoomToolName, { summary: string; usage: string; returns: string; caution: string }> = {
+  dispatch: {
+    summary: "Delegate engineering work through a precisely bound native subagent dispatch.",
+    usage: "Supply native agent, description and prompt. Optional session_id reuses an already settled owned engineering child of this Session. Native permission, agent and depth checks still apply. Use this route for participating engineering work; no Action, Plan or registered objective is needed.",
+    returns: "dispatch_id, child_session_id, native dispatch response and current binding state. Completion is established later from native terminal state and exact input readback; read learning progress/history through existing readers.",
+    caution: "Engineering purpose belongs to this fixed operation, not an agent name or prompt label. Raw/off-route subagent calls remain unknown. Learning executes in its separate enrolled root and cannot use this engineering route. Concurrent reuse, missing acknowledgements and incomplete source attribution remain unresolved; do not infer successful execution or retry an uncertain dispatch.",
+  },
   history: {
     summary: "Discover history, trajectories, populations and frozen originals.",
     usage: "Always supply operation. read: one action_id/session_id/objective_id; limit 1-50. Search with literal match (1-200 chars), record_kinds/verdict/source_session_id/node_id/plan_revision/has_gaps. Known record: loom_record query; connections: record_id+related:true. Copy returned trajectory/expand/details/navigation with all boundaries. Changed versions require fresh read.\npreview-population: selection:{target:{kind:session|action|objective,id},question,exclusions?:[{record_id,reason}]}; legacy objective_id works. Omit boundaries initially. History boundary versions are not preview versions. No Action/Plan/objective creation. Evaluation starts with review establish-subject; copy its preview. Read-only unestablished previews return establish instead of freeze. Inspect every page and member.inspect (preview-source), then send approved freeze unchanged to review.\npopulation: population_id+manifest_sha256; population-source adds member_key. Prefer returned requests. Population/source/read views accept json(default)/markdown/html. Source fragments use source_offset/source_limit (2-32768 UTF-16 units); concatenate content_json via navigation.next. subject/subject-activities require subject_id+subject_sha256.",
