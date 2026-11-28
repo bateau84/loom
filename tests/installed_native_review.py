@@ -422,7 +422,7 @@ def run(args) -> dict:
                          and e["data"].get("tool") in ("loom_context", "loom.context")]
                 inner_keys = {call_key(e) for e in inner}
                 require(len(inner_before) == len(inner) == len(inner_keys) == 2
-                        and all(all(key) for key in inner_keys)
+                        and None not in inner_keys
                         and {call_key(e) for e in inner_before} == inner_keys
                         and all(e.get("codemode") is True for e in inner_before + inner),
                         "Expected two distinct, correctly paired native inner Code Mode invocations")
@@ -431,7 +431,7 @@ def run(args) -> dict:
                 outer_after = [e["data"] for e in trace if e["type"] == "tool-after"
                                and e["data"].get("tool") == "execute"]
                 require(len(outer_before) == len(outer_after) == 1
-                        and all(call_key(outer_before[0]))
+                        and call_key(outer_before[0]) is not None
                         and call_key(outer_before[0]) == call_key(outer_after[0])
                         and call_key(outer_after[0]) not in inner_keys,
                         "Expected one separately paired native outer execute")

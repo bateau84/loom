@@ -20,6 +20,20 @@ export default Plugin.define({
         audit("forbidden-model-request")
         throw new Error("Host trust probe forbids all model requests")
       }))
+      // A pre-aborted Promise API must reject before starting a mutation.
+      // The owning Python probe independently checks the native Session list.
+      const controller = new AbortController()
+      const reason = new Error("host-trust pre-aborted mutation")
+      controller.abort(reason)
+      let rejected = false
+      try {
+        await ctx.session.create({ title: "Loom forbidden pre-aborted Session" }, { signal: controller.signal })
+      } catch (error) {
+        if (error !== reason) throw error
+        rejected = true
+      }
+      if (!rejected) throw new Error("Pre-aborted native create succeeded")
+      audit("preaborted-session-create-rejected")
       audit("fixture-ready")
     } catch (error) {
       await Promise.allSettled(disposers.map(disposer => disposer.dispose()))

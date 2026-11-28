@@ -47,6 +47,7 @@ REQUIRED_INSTALLED_CHECKS = {
     'E6-parent-user-native-notices', 'E6-forwarded-exact-respondent', 'E6-zero-depth-native-denial',
     'E2-idle-switched-native-resume',
     'E2-later-legacy-missing-failed-first', 'E2-running', 'E2-preyield', 'E2-public-moved-target',
+    'E2-recursive-native-relocation',
     'E3-new-unicode-relational-parts', 'E3-old-action-full-content-oracle',
     'E3-node-session-oracles-cursor-corrupt-no-advance', 'E3-populated-startup-raw-preservation',
     'E2-E3-restart-no-reconstruction',
@@ -897,7 +898,44 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             moved_directory = root / 'moved-project'
             moved_directory.mkdir()
             subprocess.run(['git', 'init', '-q', str(moved_directory)], env=env, check=True)
+            # Exercise the new native recursive relocation on real children.
+            # A child moved elsewhere before the parent must stay there.
+            def create_child(parent):
+                created = request(host, 'POST', '/api/session', {
+                    'parentID': parent, 'title': 'Relocation fixture child',
+                    'agent': 'question-respondent',
+                    'model': {'providerID': 'question-fixture', 'id': 'scripted'}})
+                require(isinstance(created, dict) and created.get('parentID') == parent,
+                        'Native child creation did not preserve parent identity')
+                return created['id']
+
+            def wait_location(session, directory):
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    current = request(host, 'GET', f'/api/session/{session}')
+                    if current.get('location', {}).get('directory') == str(directory):
+                        return current
+                    time.sleep(.05)
+                raise RuntimeError('Native relocation did not reach expected location: ' + session)
+
+            move_child = create_child(moved)
+            move_grandchild = create_child(move_child)
+            elsewhere = create_child(moved)
+            other_directory = root / 'other-project'
+            other_directory.mkdir()
+            subprocess.run(['git', 'init', '-q', str(other_directory)], env=env, check=True)
+            request(host, 'POST', f'/api/session/{elsewhere}/move', {'directory': str(other_directory)})
+            wait_location(elsewhere, other_directory)
             request(host, 'POST', f'/api/session/{moved}/move', {'directory': str(moved_directory)})
+            wait_location(moved, moved_directory)
+            require(wait_location(move_child, moved_directory).get('parentID') == moved and
+                    wait_location(move_grandchild, moved_directory).get('parentID') == move_child,
+                    'Native recursive relocation lost child identity')
+            other = request(host, 'GET', f'/api/session/{elsewhere}')
+            require(other.get('location', {}).get('directory') == str(other_directory) and
+                    other.get('parentID') == moved, 'Recursive relocation moved an already relocated child')
+            report['checks'].append({'name': 'E2-recursive-native-relocation', 'status': 'PASS',
+                                     'moved': [moved, move_child, move_grandchild], 'excluded': elsewhere})
             count = len(synthetic_events(root))
             moved_answer = s.invoke(respondent, 'record', {'operation': 'answer', 'question_id': moved_q['id'], 'answer': 'Never retarget a moved asker'})
             require(moved_answer['resume']['status'] == 'not-attempted' and len(synthetic_events(root)) == count, 'Moved target retargeted/admitted')

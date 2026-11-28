@@ -109,6 +109,8 @@ def run(args) -> dict:
                     raise
 
             host = start("initial")
+            require(request(host, "GET", "/api/session") == [],
+                    "Pre-aborted native create left a Session before the probe created any")
 
             def create(parent: str | None = None) -> str:
                 info = request(host, "POST", "/api/session", {
@@ -206,8 +208,12 @@ def run(args) -> dict:
                 require(request(host, "GET", "/api/experimental/session/" + session +
                                 "/instructions/entries") == [], "Probe wrote native instruction entries")
             events = [json.loads(line) for line in (root / "host-trust-events.ndjson").read_text().splitlines()]
-            require(events and all(event.get("type") == "fixture-ready" for event in events),
-                    "Probe attempted forbidden model inference")
+            types = [event.get("type") for event in events]
+            require(types == ["preaborted-session-create-rejected", "fixture-ready"] * 2,
+                    "Probe did not reject both pre-aborted mutations or attempted forbidden model inference")
+            require({item["id"] for item in request(host, "GET", "/api/session")} ==
+                    {parent, child, continuation}, "Pre-aborted native create left an unexpected Session after restart")
+            report["checks"].append("promise-preaborted-create-rejects-without-native-mutation")
             report["checks"].append("no-inference-no-treatment-entry")
             report["model_requests"] = 0
             report["native_ids"] = {"parent": parent, "child": child, "continuation": continuation,
