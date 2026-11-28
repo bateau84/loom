@@ -4,6 +4,7 @@ Retained evidence manifests preserve filenames and revisions recorded when the
 evidence was captured. Use the report links below for current document locations.
 
 - [Session evaluation and incremental learning rebuild](session-learning-rebuild.md)
+- [Session learning independent-review remediation](session-learning-review-remediation.md)
 
 - [Cross-session inbox performance qualification](inbox-performance.md)
 - [Initial native model-routing qualification — issue 206](initial-routing-qualification-206.md)
