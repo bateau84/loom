@@ -29,7 +29,7 @@ def run(args):
     report = {'status': 'UNPROVEN', 'native_evaluator': 'UNPROVEN', 'checks': [],
               'qualification': 'Actual native General-to-Evaluator delegation, skill/trace/public-record/restart observer mechanics with a local scripted provider and fixture source history. No real-model reasoning or original-work audit.'}
     host = None
-    report['candidate'] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, '2.3.0')
+    report['candidate'] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, '2.4.2')
     report['observer_sha256'] = hashlib.sha256((repo / 'tools/evaluator-observer/server.ts').read_bytes()).hexdigest()
     try:
         with (tempfile.TemporaryDirectory(prefix='loom-evaluator-observer-installed-') as temporary,
@@ -47,13 +47,13 @@ def run(args):
                     report['filewatcher'] = 'Disabled only on owned disposable host; watcher behavior not qualified'
                 report['versions'] = {name: subprocess.check_output(command, text=True, env=env, timeout=15).strip()
                                       for name, command in [('host', [str(args.opencode.resolve()), '--version']), ('bun', ['bun', '--version'])]}
-                require(report['versions']['host'] in ('2.3.0', 'opencode v2.3.0'), 'Exact host 2.3.0 required')
+                require(report['versions']['host'] in ('2.4.2', 'opencode v2.4.2'), 'Exact host 2.4.2 required')
                 subprocess.run(['git', 'init', '-q', str(project)], check=True, env=env, timeout=10)
                 config = {'plugins': ['*', str(args.plugin.resolve()), str(repo / 'tests/question-host'), str(repo / 'tools/evaluator-observer')],
                           'agents': {agent: {'description': 'observer fixture', 'mode': mode, 'model': 'question-fixture/reader',
                                              'system': 'Follow the local deterministic fixture script.'}
                                      for agent, mode in [('general', 'primary'), ('evaluator', 'subagent'), ('question-reader', 'primary')]},
-                          'model': 'question-fixture/reader', 'update': 'disable', 'share': 'disabled'}
+                          'model': 'question-fixture/reader', 'update': 'disable', 'share': 'disabled', 'automations': False}
                 # Mechanical fixture policies, never evidence of interactive human
                 # approval. The native default General excludes subagent dispatch.
                 config['agents']['general']['permissions'] = [{'action': 'subagent', 'resource': 'evaluator', 'effect': 'allow'}]
@@ -124,7 +124,7 @@ return result.id;
                 start_offset = len(events(root))
                 request(host, 'POST', f'/api/session/{general}/prompt', {'text': 'LOOM_HARNESS_JOB:' + parent_job})
                 scenario.await_event(lambda event: event['type'] == 'model-request' and event['data']['sessionID'] == general)
-                # OpenCode 2.3.0 dispatch returns a running background child. The
+                # OpenCode 2.4.2 dispatch returns a running background child. The
                 # parent becoming idle is not evidence of child execution or a
                 # public result. Resolve the child from the native dispatch tool,
                 # then wait for its *actual* registered write before reading it.
@@ -151,7 +151,7 @@ return result.id;
                 result = result_value(writes[0])
                 query = {'operation': 'query', 'action_id': result['action_id'], 'record_id': result['id']}
                 def settle_child_notification(before, label):
-                    # A native direct prompt to an already delegated 2.3.0
+                    # A native direct prompt to an already delegated 2.4.2
                     # child creates a new background completion period. Its
                     # synthetic notice wakes General *after* the child is idle.
                     # Do not take an observer-isolation snapshot until this

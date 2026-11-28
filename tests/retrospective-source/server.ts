@@ -47,10 +47,15 @@ export function createScriptedSourceModel() {
       const messages = Array.isArray(input.prompt) ? input.prompt : []
       const user = [...messages].reverse().find((m: any) => m.role === "user")
       const userText = toText(user?.content)
-      const childNotice = /^<subagent sessionID="[A-Za-z0-9_.:-]+" state="(completed|error|cancelled|running)" description="[^"\n]*">\n[\s\S]*\n<\/subagent>\s*$/.exec(userText.trim())
-      const explicit = childNotice ? undefined : /QA_B_SOURCE_PHASE:([a-z-]+)/.exec(userText)?.[1]
-      // 2.3.0 reports terminal child states to the parent through a
-      // synthetic user input. No child envelope can create QA-B source work.
+      const trimmed = userText.trim()
+      // Historical 2.3.0 and current 2.4.2 envelopes are both exact,
+      // versioned fixture inputs. Do not treat another background-result kind
+      // or a quoted/malformed phase marker as a new source turn.
+      const childNotice = /^<subagent sessionID="[A-Za-z0-9_.:-]+" state="(completed|error|cancelled|running)" description="[^"\n]*">\n[\s\S]*\n<\/subagent>$/.exec(trimmed)
+        ?? /^<background-result kind="subagent" sessionID="[A-Za-z0-9_.:-]+" state="(completed|error|cancelled|running)" description="[^"\n]*">\n[\s\S]*\n<\/background-result>$/.exec(trimmed)
+      const explicit = childNotice ? undefined : /^QA_B_SOURCE_PHASE:([a-z-]+)(?:\n|$)/.exec(trimmed)?.[1]
+      // Native child reports arrive through synthetic user input.
+      // No child envelope can create QA-B source work.
       // Only a syntactically exact *completed* envelope gets a fixture-local
       // no-op; this parser does not authenticate the notification's origin.
       // Errors, cancellation and still-running notices fail closed.
@@ -59,6 +64,10 @@ export function createScriptedSourceModel() {
       diagnostic({ event: "attempt", explicit: explicit ?? null,
         awaiting: awaitingContinuation ?? null, native_child_notice: Boolean(childNotice),
         native_child_state: childNotice?.[1] ?? null })
+      if (!childNotice && /^<(?:subagent|background-result)\b/.test(trimmed)) {
+        diagnostic({ event: "reject", reason: "unrecognized-background-envelope" })
+        throw new Error("Source prompt lacks a valid phase marker or exact child notice")
+      }
       if (childNotice) {
         if (awaitingContinuation) {
           diagnostic({ event: "reject", reason: "native-child-during-continuation", state: childNotice[1] })

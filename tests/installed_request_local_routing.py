@@ -1,4 +1,4 @@
-"""Exact OpenCode 2.3.0 request-local selection with the packed Loom candidate.
+"""Exact OpenCode 2.4.2 request-local selection with the packed Loom candidate.
 
 Only local in-memory native providers are used. PASS qualifies the named hook
 mechanics, never real account identity, included billing or production routing.
@@ -22,7 +22,7 @@ from installed_host_smoke import (
 )
 from installed_questions import idle, request
 
-VERSION = "2.3.0"
+VERSION = "2.4.2"
 PROVIDER = "request-local"
 
 
@@ -423,7 +423,7 @@ def start_host(cli: Path, repo: Path, plugin: Path, root: Path, env: dict,
 
 def run(cli: Path, repo: Path, plugin: Path, artifact: Path, output: Path, expected_version: str) -> dict:
     output.mkdir(parents=True, exist_ok=True)
-    report = {"kind": "request-local-model-selection-v230", "mechanics_status": "UNPROVEN",
+    report = {"kind": "request-local-model-selection-v242", "mechanics_status": "UNPROVEN",
               "live_routing_status": "BLOCKED", "real_account_billing_status": "UNPROVEN",
               "no_real_provider_credentials_used": True, "production_routing_activated": False,
               "host_version_required": VERSION, "sdk_version_required": VERSION,
@@ -462,7 +462,7 @@ def run(cli: Path, repo: Path, plugin: Path, artifact: Path, output: Path, expec
             subprocess.run(["git", "init", "-q", str(root / "project")], env=env, check=True, timeout=10)
             (root / "project/.loom.yaml").write_text('{"model-routing":{"enabled":false}}\n')
             cfg = {"plugins": ["*", str(plugin), str(repo / "tests/request-local-host")],
-                   "model": PROVIDER + "/limited#medium", "update": "disable", "share": "disabled",
+                   "model": PROVIDER + "/limited#medium", "update": "disable", "share": "disabled", "automations": False,
                    "agents": {"architect": {"description": "Private native selection fixture", "mode": "primary",
                        "system": "Use only the scripted local provider.", "model": PROVIDER + "/default#medium"},
                               "title": {"description": "Native title dual-selection fixture",
@@ -579,7 +579,7 @@ def run(cli: Path, repo: Path, plugin: Path, artifact: Path, output: Path, expec
                 require(len(rows(repeated, "transport", kind="generate")) == 2
                         and len(rows(repeated, "request-approved", kind="generate")) == 1
                         and len(rows(repeated, "resolve-input", kind="generate")) == 1,
-                        "Expected exact 2.3.0 prepared generate retry behavior changed")
+                        "Expected exact 2.4.2 prepared generate retry behavior changed")
                 retry_after = request(host, "GET", f"/api/session/{generate_retry}")
                 require(retry_after.get("model") == retry_before.get("model"), "Prepared retry changed Session model")
                 report["cases"].append({**s.summary(generate_retry, repeated, retry_after, "fast", "medium"),

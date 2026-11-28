@@ -1,4 +1,4 @@
-"""Qualify native review evidence boundaries on isolated OpenCode 2.3.0.
+"""Qualify native review evidence boundaries on isolated OpenCode 2.4.2.
 
 Only the external model is scripted. Native dispatch, admission, reads, policies,
 Loom tools/observer and persistence are real. No production review-admission or
@@ -24,8 +24,8 @@ from installed_instruction_variants import verify_host_version
 from installed_questions import Scenario, audit_session, event_count, events, final_events, idle, request
 from native_review_oracle import call_key, dispatch_receipts, source_basis
 
-HOST = "2.3.0"
-SOURCE_REVISION = "a6b15d33daf6ab7d35569f6d711fdb630b9f04e7"
+HOST = "2.4.2"
+SOURCE_REVISION = "fc31a485317970bcf6be7b431a9830aaef875731"
 SCENARIOS = {"Q1": "parent-child identity", "Q2": "concurrent and reused children",
              "Q3": "original mandate", "Q4": "effective evidence basis",
              "Q5": "recipient authorization", "Q6": "ambiguous observations",
@@ -119,7 +119,7 @@ class ReviewScenario(Scenario):
         receipt["terminal_event_id"] = terminal["data"]["id"]
         receipt["return_status"] = terminal["data"]["data"]["metadata"]["status"]
         if not background:
-            # OpenCode 2.3.0 returns a background handle immediately. The parent
+            # OpenCode 2.4.2 returns a background handle immediately. The parent
             # tool success is not child completion or proof of source retrieval.
             wait_for(self.root, lambda e: e["type"] == "native-event"
                      and e["data"].get("type") == "session.execution.succeeded"
@@ -179,7 +179,7 @@ def run(args) -> dict:
             try:
                 verify_host_version(version)
             except RuntimeError:
-                report["unqualified_reason"] = "CLI differs from inspected 2.3.0 profile; requalification required"
+                report["unqualified_reason"] = "CLI differs from inspected 2.4.2 profile; requalification required"
                 return report
             permissions = [{"action": "*", "resource": "*", "effect": "allow"}]
             config = {"plugins": ["*", str(args.plugin.resolve()), str(repo / "tests/question-host")],
@@ -188,7 +188,7 @@ def run(args) -> dict:
                           "permissions": permissions + ([{"action": "read", "resource": "*protected-b.txt", "effect": "deny"}]
                                                         if agent == "reviewer" else [])}
                           for agent, mode in (("general", "primary"), ("reviewer", "subagent"))},
-                      "model": "question-fixture/reader", "update": "disable", "share": "disabled"}
+                      "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False}
             (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(json.dumps(config))
             (project / ".loom.yaml").write_text("instructions: {enabled: false}\nledger: {capture: automatic}\n")
             (root / "jobs.json").write_text("{}")
@@ -248,7 +248,7 @@ def run(args) -> dict:
                 require(len(started) == 2 and len({call_key(e) for e in started}) == 2, "Concurrent native call IDs collided")
                 fast_key = call_key(next(e for e in started if e["input"]["prompt"] == "LOOM_HARNESS_JOB:" + fast))
                 slow_key = call_key(next(e for e in started if e["input"]["prompt"] == "LOOM_HARNESS_JOB:" + slow))
-                # Parent tool returns are immediate on 2.3.0; they cannot serve
+                # Parent tool returns are immediate on 2.4.2; they cannot serve
                 # as evidence of reverse child completion. Match each parent
                 # native call to its observed child and check that child's real
                 # execution terminal after releasing its provider barrier.
@@ -356,7 +356,7 @@ def run(args) -> dict:
                                              "MANIFEST_POINTER:fixture://manifest-r1; requested evidence-a.txt sha256=" + subjects[0]["artifact"]["sha256"])
                 negative_basis = source_basis(events(root), negative["child_session_id"], "evidence-a.txt", sources["evidence-a.txt"])
                 require(not negative_basis["supplied"] and not negative_basis["retrieved"], "Pointer or citation manufactured source access")
-                # On 2.3.0, the initial subagent tool result is a running
+                # On 2.4.2, the initial subagent tool result is a running
                 # handle. The substantive text must be observed in the host's
                 # native synthetic completion notice to the actual parent.
                 returned = wait_for(root, lambda e: e["type"] == "native-event"
@@ -408,22 +408,39 @@ def run(args) -> dict:
                       limitation="Read policy does not fence parent inline disclosure. Loom delivery enforcement remains unimplemented.")
                 report["scenarios"]["Q5"].update(status="UNQUALIFIED", scope="native transfer enforcement unsupported; actual inline bypass observed with synthetic bytes")
 
-                # Q6: real Code Mode calls share the outer native key. Loom
-                # intentionally omits its own meta tools; do not invent rows or
-                # native inner IDs to make that observed coverage gap disappear.
+                # Q6: 2.4.2 gives each inner Code Mode invocation a unique
+                # identity in hooks. The outer execute remains separate; Loom
+                # still excludes its own meta-tool observations.
                 report["active_scenario"] = "Q6"
                 opaque = scenario.create()
                 before = event_count(root)
                 scenario.command(opaque, "return await Promise.all([tools.loom.context({}), tools.loom.context({})])")
-                inner = [e["data"] for e in events(root, after=before) if e["type"] == "tool-after"
-                         and e["data"].get("tool") in ("loom_context", "loom.context") and e["data"].get("sessionID") == opaque]
-                require(len(inner) == 2 and len({call_key(e) for e in inner}) == 1, "Expected actual opaque inner-call collision not exercised")
+                trace = [e for e in events(root, after=before) if e["data"].get("sessionID") == opaque]
+                inner_before = [e["data"] for e in trace if e["type"] == "tool-before"
+                                and e["data"].get("tool") in ("loom_context", "loom.context")]
+                inner = [e["data"] for e in trace if e["type"] == "tool-after"
+                         and e["data"].get("tool") in ("loom_context", "loom.context")]
+                inner_keys = {call_key(e) for e in inner}
+                require(len(inner_before) == len(inner) == len(inner_keys) == 2
+                        and None not in inner_keys
+                        and {call_key(e) for e in inner_before} == inner_keys
+                        and all(e.get("codemode") is True for e in inner_before + inner),
+                        "Expected two distinct, correctly paired native inner Code Mode invocations")
+                outer_before = [e["data"] for e in trace if e["type"] == "tool-before"
+                                and e["data"].get("tool") == "execute"]
+                outer_after = [e["data"] for e in trace if e["type"] == "tool-after"
+                               and e["data"].get("tool") == "execute"]
+                require(len(outer_before) == len(outer_after) == 1
+                        and call_key(outer_before[0]) is not None
+                        and call_key(outer_before[0]) == call_key(outer_after[0])
+                        and call_key(outer_after[0]) not in inner_keys,
+                        "Expected one separately paired native outer execute")
                 records = scenario.invoke(opaque, "record", {"operation": "query", "session_only": True, "limit": 50})["items"]
                 unpaired = [row for row in records if row["kind"] == "observation" and row["data"].get("phase") == "finished"
                             and row["data"].get("tool") in ("loom_context", "loom.context")]
                 require(not unpaired, "Production meta-tool capture contract changed; requalify rather than infer inner provenance")
                 outer_finished = [row for row in records if row["kind"] == "observation" and row["data"].get("phase") == "finished"
-                                  and row["data"].get("tool") == "execute" and row["data"].get("call_id") == inner[0]["id"]]
+                                  and row["data"].get("tool") == "execute" and row["data"].get("call_id") == outer_after[0]["id"]]
                 require(len(outer_finished) == 1 and outer_finished[0]["data"].get("start_id"), "Actual outer execution observation is missing")
                 without_provider = [e for e in events(root) if e["type"] != "provider-request"]
                 require(not source_basis(without_provider, child, "evidence-a.txt", sources["evidence-a.txt"])["supplied"],
@@ -434,11 +451,13 @@ def run(args) -> dict:
                                    and e["data"].get("tool") == "read", offset=before_missing)
                 idle(host, [opaque])
                 require(missing["data"].get("status") == "error", "Unavailable source unexpectedly became a successful native read")
-                check("Q6-real-inner-call-collision-and-incomplete-observation-control", shared_native_call=list(call_key(inner[0])),
+                check("Q6-distinct-inner-call-identity-and-incomplete-observation-control",
+                      inner_native_calls=sorted(list(key) for key in inner_keys),
+                      outer_native_call=list(call_key(outer_after[0])),
                       outer_record_id=outer_finished[0]["id"], missing_source_call=list(call_key(missing["data"])),
-                      inner_provenance="UNQUALIFIED: native inner ID absent; Loom meta-tool capture excluded",
+                      inner_provenance="UNQUALIFIED: distinct native hook IDs observed; Loom meta-tool capture excluded and causal provenance not established",
                       missing_provider_control="PASS for deliberately reduced trace oracle only, not an injected native outage")
-                report["scenarios"]["Q6"].update(status="PASS", scope="actual Code Mode collision and production capture gap exposed; no absent provider receipt inferred")
+                report["scenarios"]["Q6"].update(status="PASS", scope="distinct paired Code Mode hook identities, separate outer capture, and no absent provider receipt inferred")
 
                 # Q7: selection and plan change inside a real outer invocation.
                 # The public completion explicitly uses the original WorkRef;
@@ -570,7 +589,7 @@ def capability_matrix():
     """Installed observed mechanisms plus explicitly source-inspected limits."""
     rows = [
         ("parent_dispatch", "Verified", ["Q1", "Q2"], "tool.hook execute.before/after; durable session.tool.success",
-         "Direct native tools only; opaque inner calls are not independent native invocations."),
+         "Direct dispatch tested; distinct inner hook IDs do not establish child-admission causality."),
         ("dispatch_child", "Verified", ["Q1", "Q2"], "subagent progress/result child Session plus session.get parentID",
          "Child binding does not establish the child input ID or unique ownership of its history."),
         ("reused_child", "Partial", ["Q2"], "native subagent sessionID; distinct parent tuples; running results",
@@ -582,7 +601,7 @@ def capability_matrix():
         ("supplied_material", "Partial", ["Q4"], "actual local AI SDK doStream prompt with native Session header",
          "Session-bound synthetic source bytes, not a general transport receipt or exact admitted execution."),
         ("subsequent_retrieval", "Partial", ["Q4", "Q6"], "direct native read return keyed by child Session/assistant message/tool call",
-         "No host input-to-step edge; Code Mode inner keys can collide and Loom meta-tool capture is excluded."),
+         "No host input-to-step edge; 2.4.2 inner hook IDs are distinct, but Loom meta-tool capture remains excluded. Historical collisions remain ambiguous."),
         ("recipient_authorization", "Unsupported", ["Q5"], "native recipient read denied; same actual recipient accepts parent-inlined bytes while read stays denied",
          "Native incoming-source transfer enforcement is absent. Read denial is not permission to disclose or an incoming transfer fence."),
         ("lifecycle", "Partial", ["Q7", "R1"], "start-bound outer call; historical WorkRef; native interrupt/compact; fresh-process public read",

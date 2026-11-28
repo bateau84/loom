@@ -1,4 +1,4 @@
-"""Installed historical evidence qualification on isolated OpenCode 2.3.0.
+"""Installed historical evidence qualification on isolated OpenCode 2.4.2.
 
 Only the local external model is scripted. Real registered Loom tools author
 five records in four native children, then discover and read their bounded
@@ -41,7 +41,7 @@ from installed_questions import audit_session, event_count, events, idle, reques
 from native_review_oracle import call_key
 
 
-HOST = "2.3.0"
+HOST = "2.4.2"
 UPSTREAM = "a6b15d33daf6ab7d35569f6d711fdb630b9f04e7"
 DIRECT_CHILDREN = 261
 MAX_RESPONSE_BYTES = 262144
@@ -791,7 +791,7 @@ def run(args) -> dict:
                   "Native parentage, imported dispatch references and common Git revisions do not establish objective participation.",
                   "Revocation is exercised between retrievals; stale pending approval and atomic policy/return fencing remain unqualified.",
                   "Only this route's calls, UTF-8 response bytes and latency are measured; no baseline or token-cost saving is claimed.",
-                  "Current activity explicitly enables experimental.part_rows=true; default OpenCode 2.3.0 storage is not inferred.",
+                  "Current activity explicitly enables experimental.part_rows=true; default OpenCode storage is not inferred.",
                   "Original GitHub responses use a disposable gh fixture through the real installed resolver; no live account authorization or private investigation is claimed.",
               ]}
     host = None
@@ -828,7 +828,7 @@ def run(args) -> dict:
                           "model": "question-fixture/reader", "permissions": allow}
                           for name, mode in (("general", "primary"), ("reviewer", "subagent"))},
                       "model": "question-fixture/reader", "experimental": {"part_rows": True},
-                      "update": "disable", "share": "disabled"}
+                      "update": "disable", "share": "disabled", "automations": False}
             (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(encoded(config))
             (project / ".loom.yaml").write_text("instructions: {enabled: false}\nledger: {capture: automatic}\n")
             (root / "jobs.json").write_text("{}")

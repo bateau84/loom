@@ -53,12 +53,16 @@ export default Plugin.define({
         // Bounded observer qualification uses the real native non-Code-Mode
         // subagent and skill tools. This changes only the external script.
         const nativeSkill = id && !issued.has(id) && jobs[id]?.nativeSkill === true
+        // Fixed disposable shell input for the 2.4.2 compatibility host only.
+        // No general shell script input is admitted by this model fixture.
+        const compatibilityShell = process.env.LOOM_OPENCODE_242_FIXTURE === root
+          && id && !issued.has(id) && jobs[id]?.compatibilityShell === true
         const proposedSubagent = id && !issued.has(id) ? jobs[id]?.nativeSubagent : undefined
         const nativeSubagent = proposedSubagent?.agent === "evaluator"
           && /^LOOM_HARNESS_JOB:[a-f0-9]{16}$/.test(proposedSubagent.prompt)
           ? { agent: "evaluator", description: "Observer native child fixture", prompt: proposedSubagent.prompt } : undefined
         const followupCode = id && issued.has(id) && !issued.has(id + ":followup") ? jobs[id]?.followupCode : undefined
-        if (jobCode || nativeEdit || nativeSkill || nativeSubagent || nativeCalls) issued.add(id!)
+        if (jobCode || nativeEdit || nativeSkill || nativeSubagent || nativeCalls || compatibilityShell) issued.add(id!)
         if (followupCode) issued.add(id! + ":followup")
         // Exercise installed native child execution with a deterministic model,
         // not a replacement Loom tool or a fabricated answer record.
@@ -69,7 +73,7 @@ export default Plugin.define({
           : undefined
         if (oqCode) issued.add(oqKey!)
         const code = jobCode ?? followupCode ?? oqCode
-        const pendingTool = code || nativeEdit || nativeSkill || nativeSubagent || nativeCalls
+        const pendingTool = code || nativeEdit || nativeSkill || nativeSubagent || nativeCalls || compatibilityShell
         if (id && ((pendingTool && jobs[id]?.hold === "before") || (!pendingTool && jobs[id]?.hold === "after"))) {
           audit("provider-held", { role, job: id, phase: jobs[id].hold })
           for (let i = 0; ; i++) {
@@ -97,6 +101,11 @@ export default Plugin.define({
           for (const call of nativeCalls) events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: call.tool, input: JSON.stringify(call.input) })
         } else if (nativeSubagent) {
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "subagent", input: JSON.stringify(nativeSubagent) })
+        } else if (compatibilityShell) {
+          events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "shell", input: JSON.stringify({
+            command: "for i in $(seq 1 300); do if [ -e .loom-compat-shell-release ]; then printf 'COMPAT_SHELL_FINISHED\\n'; exit 0; fi; sleep 0.1; done; exit 1",
+            timeout: 100,
+          }) })
         } else if (nativeSkill) {
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "skill", input: JSON.stringify({ id: "agent-run-audit" }) })
         } else if (nativeEdit) {
@@ -112,8 +121,9 @@ export default Plugin.define({
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "edit",
             input: JSON.stringify(change) })
         } else if (checkPolicy) {
-          // Two real negative controls: the omitted shell tool must not dispatch, and the
-          // still-advertised native skill tool must honor the switched agent's deny-all policy.
+          // Two real negative controls: both shell and skill must be unavailable
+          // to the switched deny-all agent on 2.4.2. The scoped skill control
+          // separately exercises an advertised tool's resource policy.
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "shell",
             input: JSON.stringify({ command: "printf NATIVE_POLICY_MUST_DENY", description: "Harmless native deny countercheck" }) })
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "skill",

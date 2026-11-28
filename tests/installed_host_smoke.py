@@ -36,7 +36,7 @@ def require(condition: bool, message: str) -> None:
 
 def host_config(plugin: Path | None = None) -> dict:
     return {"plugins": ["*", *([str(plugin)] if plugin else [])], "agents": PROBE_AGENTS,
-            "update": "disable", "share": "disabled"}
+            "update": "disable", "share": "disabled", "automations": False}
 
 
 def roster_response(text: str, project: Path) -> list[dict]:
@@ -49,6 +49,8 @@ def roster_response(text: str, project: Path) -> list[dict]:
 
 
 def endpoint_path(path: str, project: Path) -> str:
+    if path == "/api/experimental/automation":
+        return path + "?" + urlencode({"directory": str(project)})
     require(path in {"/api/agent", "/api/plugin", "/api/config", "/api/info"}, "Only read-only boot endpoints are permitted")
     return path if path == "/api/info" else path + "?" + urlencode({"location[directory]": str(project)})
 
@@ -219,8 +221,8 @@ def installed_plugin_inventory(artifact: Path, plugin: Path, expected_version: s
 
 def run_probe(executable: str, repo: Path, output: Path, expected: str, disable_watcher: bool = False,
               plugin: Path | None = None, artifact: Path | None = None,
-              expected_plugin: str | None = None, expected_sdk: str = "2.3.0",
-              profile: str = "canonical-2.3.0") -> dict:
+              expected_plugin: str | None = None, expected_sdk: str = "2.4.2",
+              profile: str = "canonical-2.4.2") -> dict:
     require(os.name == "posix", "This isolated process-group probe currently supports POSIX only")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "kind": "installed-host-boot-only", "profile": profile, "expected_version": expected,
@@ -248,7 +250,13 @@ def run_probe(executable: str, repo: Path, output: Path, expected: str, disable_
             baseline = None
             first = None
             for label, enabled in [("baseline", False), ("with-loom", True), ("restart", True), ("removed", False)]:
-                config.write_text(json.dumps(host_config(plugin.resolve() if enabled else None)) + "\n")
+                native_config = host_config(plugin.resolve() if enabled else None)
+                # Fresh isolated state only. On the restart leg, exercise the
+                # 2.4.2 native default without creating or running an automation.
+                automation_default = label == "restart" and expected == "2.4.2"
+                if automation_default:
+                    native_config.pop("automations")
+                config.write_text(json.dumps(native_config) + "\n")
                 (config.parent / ".loom.yaml").write_text(json.dumps({"version": 1, "agents": {"probe-worker": {"roles": ["implementation"]}}}) + "\n")
                 started = time.monotonic()
                 with closing(PrivateHost(executable, project, env, output, label)) as host:
@@ -265,6 +273,10 @@ def run_probe(executable: str, repo: Path, output: Path, expected: str, disable_
                         loom = next((p for p in items if p.get("id") == "loom"), None)
                         return loom is not None and loom.get("state", {}).get("status") == "active" if enabled else loom is None
                     plugins, plugin_attempts = host.wait_roster("/api/plugin", "plugins", ready_plugins)
+                    if automation_default:
+                        automations = json.loads(host.get("/api/experimental/automation", "automations-default"))
+                        require(automations.get("data") == [], "Default-enabled host has unexpected automation registrations")
+                        report["native_default_automation_inventory"] = {"status": "PASS", "registrations": 0}
                     # Re-read after plugin activation before comparing complete native definitions.
                     agents = sorted(roster_response(host.get("/api/agent", "agents-final"), project), key=lambda a: a["id"])
                     if baseline is None:
@@ -302,12 +314,12 @@ if __name__ == "__main__":
     parser.add_argument("--opencode", required=True, type=Path, help="Already installed CLI; nothing is installed by this script")
     parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--report-directory", required=True, type=Path)
-    parser.add_argument("--expect-version", default="2.3.0")
+    parser.add_argument("--expect-version", default="2.4.2")
     parser.add_argument("--plugin", required=True, type=Path, help="Installed candidate package directory")
     parser.add_argument("--artifact", required=True, type=Path, help="Exact npm package tarball installed at --plugin")
     parser.add_argument("--expect-plugin-version", required=True)
-    parser.add_argument("--expect-sdk-version", default="2.3.0")
-    parser.add_argument("--profile", default="canonical-2.3.0", help="Explicit compatibility profile identity for the report")
+    parser.add_argument("--expect-sdk-version", default="2.4.2")
+    parser.add_argument("--profile", default="canonical-2.4.2", help="Explicit compatibility profile identity for the report")
     parser.add_argument("--disable-filewatcher", action="store_true", help="Owned disposable hosts only; does not qualify watcher behavior")
     args = parser.parse_args()
     try:

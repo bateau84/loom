@@ -26,7 +26,7 @@ from urllib.request import Request
 from installed_host_smoke import PrivateHost, installed_plugin_inventory, isolated_environment, require
 from installed_instruction_variants import verify_host_version
 
-HOST = "2.3.0"
+HOST = "2.4.2"
 PROVIDER = "evaluator-execution-fixture"
 CHECKS = {
     "positive-native-one-send-and-completed-result",
@@ -255,7 +255,7 @@ class Case:
                     "model": PROVIDER + "/audit", "permissions": [{"action": "*", "resource": "*", "effect": "deny"}]
                     + ([{"action": "evaluator_evidence", "resource": "*", "effect": "allow"}]
                        if args.preparation_source == "retrospective" else [])}},
-                  "model": PROVIDER + "/audit", "update": "disable", "share": "disabled"}
+                  "model": PROVIDER + "/audit", "update": "disable", "share": "disabled", "automations": False}
         if args.preparation_source == "retrospective" and name != "truncated-source":
             # Exact complete controlled evidence must fit the host's tool-output
             # policy; never accept truncated JSON merely because its prefix fits.

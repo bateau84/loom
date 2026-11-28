@@ -36,6 +36,22 @@ def peer_notices(observed, question=None):
         and (question is None or e['data']['data']['item']['payload']['metadata'].get('question_id') == question)]
 
 
+def nested_permission_source(observed, session, agent, tool_names, gate):
+    """The hook has an inner invocation ID; the native permission row has the outer ID."""
+    starts = [e['data'] for e in observed if e['type'] == 'tool-before'
+              and e['data'].get('sessionID') == session]
+    inner = [e for e in starts if e['tool'] in tool_names]
+    outer = [e for e in starts if e['tool'] == 'execute']
+    require(len(inner) == len(outer) == 1 and inner[0].get('agent') == outer[0].get('agent') == agent
+            and inner[0].get('codemode') is True and outer[0].get('codemode') is False
+            and inner[0]['messageID'] == outer[0]['messageID']
+            and inner[0]['id'] != outer[0]['id']
+            and gate.get('sessionID') == session
+            and gate.get('source') == {'type': 'tool', 'messageID': outer[0]['messageID'], 'id': outer[0]['id']},
+            'Permission must bind the actual outer execute row and distinct inner invocation')
+    return {'inner': inner[0]['id'], 'outer': outer[0]['id'], 'message': outer[0]['messageID']}
+
+
 def run(args):
     output = args.report_directory.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -44,13 +60,13 @@ def run(args):
         'status_scope': 'Required Loom delivery authorization, persistence and answer-ownership checks; host control-flow observations are separate.',
         'checks': [], 'host_observations': [], 'limits': [
         'Local scripted provider only; not model reasoning, human consent or spontaneous tool use.',
-        'Native permission behavior retested on OpenCode 2.3.0; operator replies are scripted.',
+        'Native permission behavior retested on OpenCode 2.4.2; operator replies are scripted.',
         'Native admission is not processing or resolution. No automatic delivery retry is promised.']}
     host = None
     scratch = None
     root = None
     try:
-        report['candidate'] = installed_plugin_inventory(artifact, plugin, '2.0.0-alpha.1', '2.3.0')
+        report['candidate'] = installed_plugin_inventory(artifact, plugin, '2.0.0-alpha.1', '2.4.2')
         with tarfile.open(artifact) as archive:
             members = [m for m in archive.getmembers() if m.isfile()]
             for member in members:
@@ -62,7 +78,7 @@ def run(args):
             'tests/installed_question_choices.py', 'tests/installed_questions.py',
             'tests/installed_host_smoke.py', 'tests/question-host/server.ts', 'tests/question-host/provider.mjs')}
         report['host_version'] = subprocess.check_output([args.opencode, '--version'], text=True, timeout=15).strip()
-        require(report['host_version'] in ('2.3.0', 'opencode v2.3.0'), 'Requires pinned host 2.3.0')
+        require(report['host_version'] in ('2.4.2', 'opencode v2.4.2'), 'Requires pinned host 2.4.2')
         scratch = tempfile.TemporaryDirectory(prefix='loom-choice-proof-')
         root = Path(scratch.name).resolve()
         project = root / 'project'
@@ -79,7 +95,7 @@ def run(args):
         agents['question-specialist'] = {'description': 'Isolated choice respondent', 'mode': 'subagent',
             'model': 'question-fixture/respondent', 'system': 'Read the question and answer through Loom.'}
         config = {'plugins': ['*', str(plugin), str(repo / 'tests/question-host')], 'agents': agents,
-            'model': 'question-fixture/asker', 'update': 'disable', 'share': 'disabled'}
+            'model': 'question-fixture/asker', 'update': 'disable', 'share': 'disabled', 'automations': False}
         (Path(env['OPENCODE_CONFIG_DIR']) / 'opencode.json').write_text(json.dumps(config))
         (project / '.loom.yaml').write_text('agents: {question-specialist: {roles: [research]}}\ninstructions: {enabled: false}\nledger: {capture: off}\n')
         (root / 'jobs.json').write_text('{}')
@@ -155,14 +171,12 @@ def run(args):
                 and gate.get('metadata') == {'destination_session_id': reader}
                 and 'save' not in gate,
                 'Peer delivery permission did not preserve exact destination/caller or offered a saved grant')
-        native_calls = [e['data'] for e in events(root)[pending_start:] if e['type'] == 'tool-before'
-            and e['data']['tool'] in ('loom_record', 'loom.record')]
-        require(len(native_calls) == 1 and native_calls[0]['sessionID'] == asker
-                and native_calls[0]['agent'] == 'question-asker'
-                and gate.get('source') == {'type': 'tool', 'messageID': native_calls[0]['messageID'],
-                                          'id': native_calls[0]['id']},
-                'Permission source did not bind the actual native calling Session, agent and tool')
-        require(asked['data']['data']['resources'] == gate['resources'], 'Permission event disagrees with pending request')
+        nested = nested_permission_source(events(root)[pending_start:], asker, 'question-asker',
+                                          ('loom_record', 'loom.record'), gate)
+        require(asked['data']['data']['resources'] == gate['resources']
+                and asked['data']['data'].get('source') == gate['source']
+                and asked['data']['data'].get('id') == gate['id'],
+                'Permission event disagrees with pending request')
         require(ledger_snapshot(root) == untouched and not peer_notices(events(root)[pending_start:]),
                 'Pending ASK stored or delivered a peer question before authorization')
         request(host, 'POST', f'/api/session/{asker}/permission/{gate["id"]}/reply',
@@ -172,7 +186,8 @@ def run(args):
         require(ledger_snapshot(root) == untouched and not peer_notices(events(root)[pending_start:]),
                 'Rejected native permission stored or delivered a peer question')
         report['checks'].append({'name': 'native-peer-explicit-ask-rejected', 'status': 'PASS',
-            'caller_session': asker, 'caller_agent': native_calls[0]['agent'], 'target_session': reader,
+            'caller_session': asker, 'caller_agent': 'question-asker', 'target_session': reader,
+            'native_call_identity': nested,
             'action': gate['action'], 'resources': gate['resources'], 'source': gate['source'],
             'rules': ask_rules, 'saved_grant_offered': False, 'ledger_unchanged': True, 'native_notices': 0,
             'qualification': 'Real native pending request and scripted operator rejection; no claim of human consent'})
@@ -190,6 +205,8 @@ def run(args):
         plain_pending = request(host, 'GET', f'/api/session/{plain_asker}/permission')
         require(len(plain_pending) == 1 and plain_pending[0]['resources'] == ['session:' + reader],
                 'Plain rejection did not reach the native exact-target permission boundary')
+        plain_nested = nested_permission_source(events(root)[plain_start:], plain_asker,
+                'question-asker', ('loom_record', 'loom.record'), plain_pending[0])
         request(host, 'POST', f'/api/session/{plain_asker}/permission/{plain_pending[0]["id"]}/reply',
                 {'decision': 'reject'})
         idle(host, [plain_asker])
@@ -208,7 +225,7 @@ def run(args):
         report['checks'].append({'name': 'native-peer-plain-reject-no-delivery', 'status': 'PASS',
             'caller_session': plain_asker, 'target_session': reader,
             'caller_model_requests': len(plain_requests), 'ledger_unchanged': True, 'native_notices': 0,
-            'rejection_propagated': True,
+            'rejection_propagated': True, 'native_call_identity': plain_nested,
             'qualification': 'No write or peer input; caller-step termination is measured separately below'})
 
         ordinary_caller = s.session('asker')
@@ -224,11 +241,8 @@ def run(args):
         ordinary_pending = request(host, 'GET', f'/api/session/{ordinary_caller}/permission')
         require(len(ordinary_pending) == 1 and ordinary_pending[0]['resources'] == [ordinary_resource],
                 'Ordinary native tool did not reach its own permission boundary through Code Mode')
-        ordinary_calls = [e['data'] for e in events(root)[ordinary_start:] if e['type'] == 'tool-before'
-            and e['data']['tool'] == ordinary_action and e['data']['sessionID'] == ordinary_caller]
-        require(len(ordinary_calls) == 1 and ordinary_pending[0]['source'] == {
-            'type': 'tool', 'messageID': ordinary_calls[0]['messageID'], 'id': ordinary_calls[0]['id']},
-            'Ordinary baseline permission source did not match the actual native tool')
+        ordinary_nested = nested_permission_source(events(root)[ordinary_start:], ordinary_caller,
+                'question-asker', (ordinary_action,), ordinary_pending[0])
         request(host, 'POST', f'/api/session/{ordinary_caller}/permission/{ordinary_pending[0]["id"]}/reply',
                 {'decision': 'reject'})
         idle(host, [ordinary_caller])
@@ -245,6 +259,7 @@ def run(args):
         report['checks'].append({'name': 'native-ordinary-plain-reject-control', 'status': 'PASS',
             'native_tool': ordinary_action, 'code_mode_call': ordinary_code,
             'caller_session': ordinary_caller, 'permission': ordinary_pending[0],
+            'native_call_identity': ordinary_nested,
             'caller_model_requests': len(ordinary_requests),
             'same_step_behavior_as_peer': len(ordinary_requests) == len(plain_requests),
             'native_tool_completed': False,
@@ -257,7 +272,7 @@ def run(args):
             'same_observed_behavior': len(ordinary_requests) == len(plain_requests),
             'qualification': 'Native-owned caller-step termination is outside the required delivery gate; never infer it from denied input. No forced caller interruption was added.'})
         if len(plain_requests) != 1 or len(ordinary_requests) != 1:
-            report['limits'].append('Plain no-feedback rejection through OpenCode 2.2.6 Code Mode does not guarantee caller-step termination; the native baseline and Loom both deny the requested operation but can continue the caller model.')
+            report['limits'].append('Plain no-feedback rejection through this OpenCode 2.4.2 Code Mode run did not terminate the caller step; the native baseline and Loom both deny the requested operation but can continue the caller model.')
 
         rules = [{'action': 'loom.question.deliver', 'resource': 'session:' + reader, 'effect': 'allow'},
                  {'action': 'loom.question.deliver', 'resource': 'session:' + denied_reader, 'effect': 'deny'}]
@@ -316,7 +331,7 @@ def run(args):
             'target_session': reader, 'source_session': asker, 'native_notices': len(notices),
             'permission_rule': rules[0], 'restart_before_discovery_and_answer': True,
             'question_unchanged_across_restart': True, 'replayed_notices': 0,
-            'qualification': 'Unmodified OpenCode 2.3.0, real process restart, local scripted model; no human approval claim'})
+            'qualification': 'Unmodified OpenCode 2.4.2, real process restart, local scripted model; no human approval claim'})
 
         choice_start = len(events(root))
         q = s.invoke(asker, 'record', {'operation': 'ask', 'question': 'Which store?',
@@ -326,7 +341,7 @@ def run(args):
         require(dispatch['status'] == 'admission-observed' and dispatch['native_status'] == 'running',
                 'Native background dispatch was not admitted: ' + str(dispatch))
         child = dispatch['target_session_id']
-        # OpenCode 2.3.0 returns a background child handle, not the answer.
+        # OpenCode 2.4.2 returns a background child handle, not the answer.
         # Require the real specialist write and one host-owned synthetic
         # completion notice before claiming the selected choice was delivered.
         s.await_event(lambda e: e['type'] == 'tool-after'

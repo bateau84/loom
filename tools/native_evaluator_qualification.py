@@ -139,7 +139,7 @@ def collect(log_paths: list[Path], parent_export: Path, child_exports: list[Path
     # two source-inspected host profiles without turning either into proof of
     # installed capabilities, and refuse a mixed-version audit/recovery pair.
     versions = {scope['host_version'] for scope in scopes.values()}
-    if len(versions) != 1 or not versions <= {'2.2.6', '2.3.0'}:
+    if len(versions) != 1 or not versions <= {'2.2.6', '2.3.0', '2.4.2'}:
         blockers.append('unsupported-host-version')
     if any(row['type'] in ('limit', 'observation-gap') for row in entries):
         blockers.append('observer-coverage-gap')

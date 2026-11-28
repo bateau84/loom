@@ -32,7 +32,7 @@ jobs:
           tests/question-host/server.ts tests/question-host/get-rejection.test.ts
           tests/retrospective-host/audit.ts tests/host-trust/server.ts
           tests/evaluator-execution-host/*.ts tests/request-local-host/server.ts
-          tests/retrospective-source/server.ts tests/variant-host/server.ts
+          tests/retrospective-source/server.ts tests/variant-host/server.ts tests/opencode-242-host/server.ts
       - run: bun run test:core
       - run: bun run test:native
       - name: Install pinned search implementation outside plugin dependencies

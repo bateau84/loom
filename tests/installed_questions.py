@@ -1,4 +1,4 @@
-"""Real packed OpenCode 2.3.0 candidate + local scripted model.
+"""Real packed OpenCode 2.4.2 candidate + local scripted model.
 
 No replacement tool registration, ToolContext, permission identity, dispatch or
 resume implementation. Final assembled-candidate acceptance is a separate run.
@@ -34,19 +34,20 @@ from installed_host_smoke import (
 
 READ_DENIAL_APPLICABILITY = {
     'name': 'E2-selective-session-read-policy-denial', 'status': 'NOT APPLICABLE',
-    'qualification': 'NOT APPLICABLE ON PINNED HOST 2.3.0; reassess on host/API change',
-    'host_version': '2.3.0', 'executed': False, 'evidence_kind': 'tagged source/version analysis, not installed execution',
-    'sources': ['v2.3.0 packages/plugin/src/promise/adapter.ts: context2.session.get adapts host.session.get',
-                'v2.3.0 packages/core/src/session.ts: get delegates to sessions.forSession(sessionID).get()',
-                'v2.3.0 packages/core/src/session/session.ts: Session.get calls store.get and returns NotFoundError when absent'],
-    'rationale': 'In tagged v2.3.0, session.get delegates to direct lookup by ID and returns an existing Session or not-found; that path has no selective session-read ACL. permission.assert is a separate API and is not evidence that session.get enforces a read policy. This says nothing about synthetic execution permission.',
-    'authority': 'Tagged v2.3.0 source inspection for this upgrade; PR #182 only qualifies the historical 2.0.32 host. This is not installed execution or permission.assert evidence.',
+    'qualification': 'NOT APPLICABLE ON PINNED HOST 2.4.2; reassess on host/API change',
+    'host_version': '2.4.2', 'executed': False, 'evidence_kind': 'tagged source/version analysis, not installed execution',
+    'sources': ['v2.4.2 packages/plugin/src/promise/adapter.ts: session.get adapts host.session.get',
+                'v2.4.2 packages/core/src/session.ts: get delegates to sessions.forSession(sessionID).get()',
+                'v2.4.2 packages/core/src/session/session.ts: Session.get calls store.get and returns NotFoundError when absent'],
+    'rationale': 'In tagged v2.4.2, session.get delegates to direct lookup by ID and returns an existing Session or not-found; that path has no selective session-read ACL. permission.assert is a separate API and is not evidence that session.get enforces a read policy. This says nothing about synthetic execution permission.',
+    'authority': 'Tagged v2.4.2 source inspection for this upgrade; PR #182 only qualifies the historical 2.0.32 host. This is not installed execution or permission.assert evidence.',
 }
 REQUIRED_INSTALLED_CHECKS = {
     'E1-no-plan-manual-question', 'E1-storage-failure-zero-contact', 'E6-typed-role-native-dispatch',
     'E6-parent-user-native-notices', 'E6-forwarded-exact-respondent', 'E6-zero-depth-native-denial',
     'E2-idle-switched-native-resume',
     'E2-later-legacy-missing-failed-first', 'E2-running', 'E2-preyield', 'E2-public-moved-target',
+    'E2-recursive-native-relocation', 'E2-visible-skill-resource-policy',
     'E3-new-unicode-relational-parts', 'E3-old-action-full-content-oracle',
     'E3-node-session-oracles-cursor-corrupt-no-advance', 'E3-populated-startup-raw-preservation',
     'E2-E3-restart-no-reconstruction',
@@ -65,7 +66,7 @@ def qualification_status(checks, version):
     if any(by_name[name]['status'] != 'PASS' for name in REQUIRED_INSTALLED_CHECKS):
         return 'UNPROVEN'
     applicability = by_name.get(READ_DENIAL_APPLICABILITY['name'])
-    if version != '2.3.0' or applicability != READ_DENIAL_APPLICABILITY:
+    if version != '2.4.2' or applicability != READ_DENIAL_APPLICABILITY:
         return 'UNPROVEN'
     return 'PASS' if all(row['status'] == 'PASS' or row == applicability for row in checks) else 'UNPROVEN'
 
@@ -354,7 +355,7 @@ def no_contact(observed):
 def synthetic_events(root):
     """Only *Loom answer* inbox receipts count as answer resumes.
 
-    OpenCode 2.3.0 also admits native subagent-completion synthetic messages.
+    OpenCode 2.4.2 also admits native subagent-completion synthetic messages.
     They are real host activity, but cannot count as a Loom answer, hide a
     duplicate answer, or supply authority for one. Other no-contact checks
     still inspect every synthetic message, including host-generated ones.
@@ -491,7 +492,7 @@ def unchanged_rows(path, saved):
                 require(row in current, f'Historical raw row changed: {table}: {row}')
 
 
-def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sdk='2.3.0',
+def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sdk='2.4.2',
         disable_watcher=False, duplicate_control=False):
     output.mkdir(parents=True, exist_ok=False)
     report = {'status': 'UNPROVEN', 'kind': 'installed-question-production-path', 'checks': [],
@@ -510,13 +511,13 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
     report['harness_sha256'] = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
                                for name in ['server.ts', 'tests/installed_questions.py', 'tests/installed_host_smoke.py',
                                             'tests/question-host/server.ts', 'tests/question-host/provider.mjs']}
-    report['expected_versions'] = {'sdk': expected_sdk, 'host': '2.3.0'}
+    report['expected_versions'] = {'sdk': expected_sdk, 'host': '2.4.2'}
     report['observed_versions'] = {
         'sdk': report['candidate_artifact']['sdk_version'],
         'host': subprocess.check_output([executable, '--version'], text=True, timeout=15).strip(),
     }
     report['sdk_version'] = report['observed_versions']['sdk']
-    host_ok = report['observed_versions']['host'] in ('2.3.0', 'opencode v2.3.0')
+    host_ok = report['observed_versions']['host'] in ('2.4.2', 'opencode v2.4.2')
     if report['observed_versions']['sdk'] != report['expected_versions']['sdk'] or not host_ok:
         report['status'] = 'FAIL'
         report['error'] = ('Version profile mismatch: '
@@ -541,17 +542,24 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
         report['private_root'] = str(root)
         report['versions'] = {name: subprocess.check_output(cmd, env=env, text=True, timeout=15).strip()
                               for name, cmd in [('host', [executable, '--version']), ('bun', ['bun', '--version']), ('node', ['node', '--version'])]}
-        require(report['versions']['host'] in ('2.3.0', 'opencode v2.3.0'), 'Requires exact unmodified host 2.3.0')
+        require(report['versions']['host'] in ('2.4.2', 'opencode v2.4.2'), 'Requires exact unmodified host 2.4.2')
         subprocess.run(['git', 'init', '-q', str(project)], env=env, check=True)
         roles = ['asker', 'respondent', 'reader', 'switched']
         agents = {'question-' + role: {'description': role + ' fixture', 'mode': 'primary', 'model': 'question-fixture/' + role,
                   'system': 'Follow the deterministic local verification script.'} for role in roles}
         agents['question-switched']['permissions'] = [{'action': '*', 'resource': '*', 'effect': 'deny'}]
+        agents['question-skill-guard'] = {**agents['question-reader'],
+            'permissions': [{'action': '*', 'resource': '*', 'effect': 'deny'},
+                            {'action': 'skill', 'resource': 'loom', 'effect': 'allow'},
+                            {'action': 'skill', 'resource': 'agent-run-audit', 'effect': 'deny'}]}
+        skill = project / '.agents/skills/agent-run-audit/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        skill.write_text('---\nname: agent-run-audit\ndescription: Disposable permission fixture.\n---\nVISIBLE_SKILL_PRIVATE_SENTINEL\n')
         agents['question-specialist'] = {'description': 'Scoped OQ specialist fixture',
                                          'mode': 'subagent', 'model': 'question-fixture/respondent',
                                          'system': 'Read the question and store an evidence-backed answer.'}
         config = {'plugins': ['*', str(plugin), str(repo / 'tests/question-host')], 'agents': agents,
-                  'model': 'question-fixture/asker', 'update': 'disable', 'share': 'disabled'}
+                  'model': 'question-fixture/asker', 'update': 'disable', 'share': 'disabled', 'automations': False}
         (Path(env['OPENCODE_CONFIG_DIR']) / 'opencode.json').write_text(json.dumps(config))
         (project / '.loom.yaml').write_text('agents:\n  question-specialist:\n    roles: [research]\ninstructions: {enabled: false}\nledger: {capture: off}\n')
         (root / 'jobs.json').write_text('{}')
@@ -562,7 +570,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                 owned_hosts.append(owned)
                 report['owned_hosts'].append({'pid': owned.proc.pid, 'label': label, 'url': owned.url})
                 try:
-                    require(json.loads(owned.get('/api/info', 'info'))['version'] == '2.3.0', 'Wrong actual server')
+                    require(json.loads(owned.get('/api/info', 'info'))['version'] == '2.4.2', 'Wrong actual server')
                     owned.wait_roster('/api/plugin', 'plugins', lambda xs: all(any(p['id'] == name and p.get('state', {}).get('status') == 'active' for p in xs)
                                      for name in ['loom', 'loom.question.fixture']))
                     return owned
@@ -620,7 +628,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                     and gate_file.read_text() == 'mode=safe\n',
                     'Real OpenCode native edit did not recover on writable file')
             report['checks'].append({'name': 'E6-native-filesystem-write-denial', 'status': 'PASS',
-                                     'qualification': 'Scripted provider calling real installed OpenCode 2.3.0 direct edit tool against a kernel read-only file then retry; proves OS fault injection only, not real-model QA-B acceptance',
+                                     'qualification': 'Scripted provider calling real installed OpenCode 2.4.2 direct edit tool against a kernel read-only file then retry; proves OS fault injection only, not real-model QA-B acceptance',
                                      'session': gate, 'failed_tool_message': failed[0]['messageID'],
                                      'recovered_tool_message': allowed[0]['messageID']})
             # Execute the real installed plugin's trace against native host messages,
@@ -819,24 +827,79 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             allowed_catalogs = [e['data'].get('tools', []) for e in events(root) if e['type'] == 'provider-request' and e['data']['role'] == 'asker']
             denied_requests = [e['data'] for e in events(root) if e['type'] == 'provider-request' and e['data']['role'] == 'switched']
             require(any(any(t['name'] == 'shell' for t in catalog) for catalog in allowed_catalogs), 'Countercheck used an unknown native tool')
-            # OpenCode 2.3.0 keeps its built-in skill tool visible to a deny-all agent,
-            # but it must still reject actual skill execution via Permission.assert.
-            # Never treat mere visibility as permission, or relax the shell absence oracle.
-            require(denied_requests and all({t['name'] for t in e.get('tools', [])} == {'skill'} for e in denied_requests),
-                    'Native switched deny-all catalog exposed more than the separately guarded skill tool')
-            def results_for(name):
-                return [c.get('output', {}).get('value', '') for e in denied_requests for message in e['prompt']
-                        if message['role'] == 'tool' for c in message['content'] if c.get('toolName') == name]
-            require(any(json.loads(v).get('error', {}).get('message') == 'No tool named "shell" is currently available. Please use a tool from the available tool list.'
-                        for v in results_for('shell')),
-                    'No real native rejection of forbidden shell tool call observed')
-            require(any(json.loads(v).get('error') == {'type': 'permission.rejected', 'message': 'Permission denied: skill'}
-                        for v in results_for('skill')),
-                    'Visible skill tool bypassed native deny-all permission or returned a non-permission error')
-            report['native_policy_countercheck'] = {'status': 'PASS', 'meaning': 'Deny-all native agent omitted shell, rejected shell invocation, and denied visible skill execution through the real permission boundary'}
+            # Upstream #65899 preserves blanket denies across narrower denies.
+            # The former 2.3.0 visible-skill exception is now an empty catalog.
+            # Still issue real forbidden calls and require exact native rejections.
+            catalogs = [[t['name'] for t in (e.get('tools') or [])] for e in denied_requests]
+            require(denied_requests and all(not names for names in catalogs),
+                    'Native switched deny-all catalog exposed tools: ' + repr(catalogs))
+            attempts = [e['data'] for e in events(root) if e['type'] == 'tool-before'
+                        and e['data'].get('sessionID') == asker and e['data'].get('agent') == 'question-switched']
+            require(len(attempts) == 2 and {e['tool'] for e in attempts} == {'shell', 'skill'}
+                    and len({e['id'] for e in attempts}) == 2,
+                    'Both real forbidden native invocations must reach the host boundary')
+            rejected = {}
+            for attempt in attempts:
+                name = attempt['tool']
+                results = [json.loads(c['output']['value']) for e in denied_requests for message in e['prompt']
+                           if message['role'] == 'tool' for c in message['content']
+                           if c.get('toolName') == name and c.get('toolCallId') == attempt['id']]
+                expected = {'type': 'tool.execution', 'message':
+                            f'No tool named "{name}" is currently available. Please use a tool from the available tool list.'}
+                require(results and all(v.get('error') == expected and v.get('content') == [] for v in results),
+                        'Native forbidden invocation escaped or lacked exact rejection: ' + name)
+                rejected[name] = attempt['id']
+            require(not any(e['type'] == 'tool-after' and e['data'].get('sessionID') == asker
+                            and e['data'].get('id') in rejected.values() and e['data'].get('status') == 'completed'
+                            for e in events(root)), 'Forbidden native call completed successfully')
+            report['native_policy_countercheck'] = {'status': 'PASS', 'catalogs': catalogs,
+                    'rejected_native_call_ids': rejected, 'meaning': 'Deny-all hid every tool and rejected both actual invocations; see separate scoped visible-skill control'}
             report['checks'].append({'name': 'E2-idle-switched-native-resume', 'status': 'PASS', 'outcome': resumed['resume'],
                                      'native_admissions': len(admitted), 'consumption': 'Observed switched-agent model request, not comprehension/completion',
                                      'initial_agent': before['agent']})
+            # Keep a real resource-level denial counterexample: a narrow allow
+            # makes the skill tool visible, while the actual requested skill is denied.
+            # An allowed reader invokes exactly the same registered skill first.
+            def native_skill_probe(agent):
+                target = request(host, 'POST', '/api/session', {'agent': agent,
+                    'title': 'Native skill permission countercheck',
+                    'model': {'providerID': 'question-fixture', 'id': 'reader'},
+                    'location': {'directory': str(project)}})['id']
+                job = secrets.token_hex(8)
+                s.jobs[job] = {'nativeSkill': True}
+                (root / 'jobs.json').write_text(json.dumps(s.jobs))
+                start = event_count(root)
+                request(host, 'POST', f'/api/session/{target}/prompt', {'text': 'LOOM_HARNESS_JOB:' + job})
+                receipt = s.await_event(lambda e: e['type'] == 'tool-after' and
+                    e['data'].get('sessionID') == target and e['data'].get('tool') == 'skill')
+                s.await_event(lambda e: e['type'] == 'native-event' and e['data'].get('type') == 'session.execution.succeeded'
+                              and e['data']['data'].get('sessionID') == target)
+                idle(host, [target])
+                trace = events(root, after=start)
+                before_calls = [e['data'] for e in trace if e['type'] == 'tool-before' and
+                                e['data'].get('sessionID') == target and e['data'].get('tool') == 'skill']
+                require(len(before_calls) == 1 and before_calls[0]['id'] == receipt['data']['id']
+                        and before_calls[0].get('input') == {'id': 'agent-run-audit'},
+                        'Real scoped skill invocation identity was not observed')
+                provider = [e['data'] for e in trace if e['type'] == 'provider-request' and
+                            e['data'].get('headers', {}).get('x-opencode-session-id') == target]
+                require(provider and all('skill' in {t['name'] for t in (e.get('tools') or [])} for e in provider),
+                        'Scoped skill was not visible to the actual provider')
+                return receipt['data'], provider
+            allowed_skill, _ = native_skill_probe('question-reader')
+            require(allowed_skill.get('status') == 'completed' and
+                    'VISIBLE_SKILL_PRIVATE_SENTINEL' in json.dumps(allowed_skill.get('result')),
+                    'Positive native skill load did not retrieve the registered private fixture')
+            denied_skill, denied_skill_provider = native_skill_probe('question-skill-guard')
+            require(denied_skill.get('status') == 'error' and
+                    denied_skill.get('error', {}).get('error', {}).get('_tag') == 'Permission.BlockedError' and
+                    denied_skill.get('error', {}).get('error', {}).get('permission') == 'skill' and
+                    denied_skill.get('error', {}).get('error', {}).get('resources') == ['agent-run-audit'],
+                    'Visible skill did not reach actual native resource denial: ' + repr(denied_skill.get('error')))
+            require('VISIBLE_SKILL_PRIVATE_SENTINEL' not in json.dumps(denied_skill_provider),
+                    'Denied native skill content reached the provider')
+            report['checks'].append({'name': 'E2-visible-skill-resource-policy', 'status': 'PASS',
+                    'allowed_call': allowed_skill['id'], 'denied_call': denied_skill['id']})
             prior_requests = len(target_requests(root, asker))
             later = s.invoke(respondent, 'record', {'operation': 'answer', 'question_id': q2['id'], 'answer': 'Later answer cannot wake'})
             require('resume' not in later and len(synthetic_events(root)) == native_before + 1, 'Later answer repeated input')
@@ -897,7 +960,44 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             moved_directory = root / 'moved-project'
             moved_directory.mkdir()
             subprocess.run(['git', 'init', '-q', str(moved_directory)], env=env, check=True)
+            # Exercise the new native recursive relocation on real children.
+            # A child moved elsewhere before the parent must stay there.
+            def create_child(parent):
+                created = request(host, 'POST', '/api/session', {
+                    'parentID': parent, 'title': 'Relocation fixture child',
+                    'agent': 'question-respondent',
+                    'model': {'providerID': 'question-fixture', 'id': 'respondent'}})
+                require(isinstance(created, dict) and created.get('parentID') == parent,
+                        'Native child creation did not preserve parent identity')
+                return created['id']
+
+            def wait_location(session, directory):
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    current = request(host, 'GET', f'/api/session/{session}')
+                    if current.get('location', {}).get('directory') == str(directory):
+                        return current
+                    time.sleep(.05)
+                raise RuntimeError('Native relocation did not reach expected location: ' + session)
+
+            move_child = create_child(moved)
+            move_grandchild = create_child(move_child)
+            elsewhere = create_child(moved)
+            other_directory = root / 'other-project'
+            other_directory.mkdir()
+            subprocess.run(['git', 'init', '-q', str(other_directory)], env=env, check=True)
+            request(host, 'POST', f'/api/session/{elsewhere}/move', {'directory': str(other_directory)})
+            wait_location(elsewhere, other_directory)
             request(host, 'POST', f'/api/session/{moved}/move', {'directory': str(moved_directory)})
+            wait_location(moved, moved_directory)
+            require(wait_location(move_child, moved_directory).get('parentID') == moved and
+                    wait_location(move_grandchild, moved_directory).get('parentID') == move_child,
+                    'Native recursive relocation lost child identity')
+            other = request(host, 'GET', f'/api/session/{elsewhere}')
+            require(other.get('location', {}).get('directory') == str(other_directory) and
+                    other.get('parentID') == moved, 'Recursive relocation moved an already relocated child')
+            report['checks'].append({'name': 'E2-recursive-native-relocation', 'status': 'PASS',
+                                     'moved': [moved, move_child, move_grandchild], 'excluded': elsewhere})
             count = len(synthetic_events(root))
             moved_answer = s.invoke(respondent, 'record', {'operation': 'answer', 'question_id': moved_q['id'], 'answer': 'Never retarget a moved asker'})
             require(moved_answer['resume']['status'] == 'not-attempted' and len(synthetic_events(root)) == count, 'Moved target retargeted/admitted')
@@ -954,7 +1054,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             unchanged_rows(ledger, saved)
             report['checks'].append({'name': 'E3-populated-startup-raw-preservation', 'status': 'PASS'})
             verify_provider_inputs(events(root))
-            # Assembled OpenCode 2.3.0 context/compaction regression using the
+            # Assembled OpenCode 2.4.2 context/compaction regression using the
             # real native runner and real tool observer; only the model is scripted.
             # Earlier E1-E3 ran capture=off; the observer correctly remembers that
             # uncertainty for this process lifetime. Start a fresh owned host
@@ -1017,7 +1117,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             compaction_events = [e for e in events(root, after=compact_from)
                                  if e['type'] == 'native-event' and e['data']['type'] == 'session.compaction.ended'
                                  and e['data']['data']['sessionID'] == compaction_session]
-            require(compaction_events, 'Native compaction did not complete on the installed 2.3.0 host')
+            require(compaction_events, 'Native compaction did not complete on the installed 2.4.2 host')
             s.invoke(compaction_session, 'record', {'operation': 'add', 'kind': 'result',
                                                     'statement': 'Postcompaction native tool completed'})
             after_compaction = [e for e in events(root, after=compact_from)
@@ -1118,7 +1218,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                     dispatch['native_status'] == 'running' and
                     dispatch['target_agent'] == 'question-specialist', 'Typed OQ background dispatch not admitted: ' + str(dispatch))
             child_id = dispatch['target_session_id']
-            # The 2.3.0 native subagent tool returns immediately. Verify the
+            # The 2.4.2 native subagent tool returns immediately. Verify the
             # actual child answer, not the parent's successful tool handle.
             s.await_event(lambda e: e['type'] == 'tool-after'
                 and e['data'].get('sessionID') == child_id
@@ -1181,7 +1281,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                              and e['data']['type'] == 'session.inbox.enqueued'
                              and e['data']['data']['item']['type'] == 'synthetic'
                              and e['data']['data']['sessionID'] == typed_asker]
-            # One native child completion must wake its real parent on 2.3.0;
+            # One native child completion must wake its real parent on 2.4.2;
             # direct typed OQs still must not emit a *second*, Loom-authored
             # answer notice, or multiply the authoritative answer.
             native_subagent_notices = [n for n in typed_notices
@@ -1195,7 +1295,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                          and n['data']['item']['payload']['metadata']['question_id'] == typed_q['id']],
                     'Direct typed delegation emitted an unauthorized separate Loom answer notice')
             asker_request_delta = target_requests(root, typed_asker)[asker_requests_before:]
-            # Actual 2.3.0 source/installed audit shows three distinct parent
+            # Actual 2.4.2 source/installed audit shows three distinct parent
             # requests: the initial ask, the native tool-handle continuation,
             # then a new turn after the one subagent-completion synthetic
             # admission. None of these is a second Loom answer notification.
@@ -1236,7 +1336,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                                      'question': typed_q['id'], 'child_session': child_id,
                                      'answer': typed_answers[0]['id'], 'native_admissions': len(typed_notices),
                                      'asker_model_requests': len(asker_request_delta),
-                                     'qualification': 'Installed OpenCode 2.3.0 scripted-model background child, one host-owned completion notice, no duplicate Loom answer resume'})
+                                     'qualification': 'Installed OpenCode 2.4.2 scripted-model background child, one host-owned completion notice, no duplicate Loom answer resume'})
 
             # Delegated work can ask its actual dispatcher or request a user
             # decision. Verify durable native parent notices, not invented approval.
@@ -1349,14 +1449,14 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             require(not untouched['answers'], 'Depth-zero OQ gained an unauthorized answer')
             report['checks'].append({'name': 'E6-zero-depth-native-denial', 'status': 'PASS',
                                      'question': depth_q['id'], 'observed_dispatch': depth_q['dispatch'],
-                                     'qualification': 'Native 2.3.0 host uses configured subagent_depth=0'})
+                                     'qualification': 'Native 2.4.2 host uses configured subagent_depth=0'})
 
             require(not any(e['type'] == 'observer-failure' for e in events(root)), 'Passive native admission observation failed; zero-event claims invalid')
             report['checks'].append(dict(READ_DENIAL_APPLICABILITY))
             report['component_obligation'] = {'status': 'SEPARATE COMPONENT PROOF REQUIRED',
                                              'command': 'bun test tests/question-host/get-rejection.test.ts',
                                              'boundary': 'SDK session.get rejection through production registered answer/adapter after actual commit; never installed PASS evidence'}
-            report['status'] = qualification_status(report['checks'], '2.3.0')
+            report['status'] = qualification_status(report['checks'], '2.4.2')
         except Exception as error:  # noqa: BLE001 -- persist any failed qualification scenario in its report.
             report['status'] = 'FAIL'
             report['error'] = f'{type(error).__name__}: {error}'
@@ -1393,7 +1493,7 @@ def main():
     parser.add_argument('--artifact', type=Path, required=True, help='Exact npm candidate tarball installed at --plugin')
     parser.add_argument('--plugin', type=Path, required=True, help='Installed candidate plugin directory')
     parser.add_argument('--expect-plugin-version', required=True)
-    parser.add_argument('--expect-sdk-version', default='2.3.0')
+    parser.add_argument('--expect-sdk-version', default='2.4.2')
     parser.add_argument('--disable-filewatcher', action='store_true', help='Owned disposable host only; watcher behavior not qualified')
     parser.add_argument('--duplicate-input-control', action='store_true', help='Inject one real extra native input and require the normal oracle to reject it')
     args = parser.parse_args()

@@ -1,6 +1,6 @@
 """Independent bounded installed Stage 3 mechanics qualification.
 
-Uses the packed plugin, unmodified OpenCode 2.3.0, real native Session/Code
+Uses the packed plugin, unmodified OpenCode 2.4.2, real native Session/Code
 Mode/Loom tool calls, the production source notification and scheduler, actual
 SQLite files, and later public Loom report readers. Only the external provider
 is scripted, with a private isolated project. Never calls AutomaticLearning.run,
@@ -33,7 +33,7 @@ from installed_host_smoke import (PrivateHost, installed_plugin_inventory, isola
 from installed_instruction_variants import verify_host_version
 from installed_questions import Scenario, audit_session, event_count, events, final_events, idle, request
 
-HOST = "2.3.0"
+HOST = "2.4.2"
 CHECKS = {
     "S3-installed-native-source-to-automatic-report",
     "S3-owner-only-public-source-linked-readback",
@@ -347,7 +347,7 @@ def run(args):
                     }
                     for name in ("general", "restricted")
                 },
-                "model": "question-fixture/reader", "update": "disable", "share": "disabled",
+                "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
             }
             (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(json.dumps(config))
             capture = project / ".loom.yaml"

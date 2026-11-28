@@ -89,24 +89,25 @@ interrupt an OpenCode session or certify successful delivery.
 
 ## Loading the plugin
 
-Upgrade candidate: **OpenCode 2.3.0**, with `@opencode/plugin@2.3.0`
+Upgrade candidate: **OpenCode 2.4.2**, with `@opencode/plugin@2.4.2`
 pinned in `package.json` and `bun.lock`. Isolated native installation,
 scripted-provider, question, routing guard, recovery and Stage 3/4 CI
-target the exact 2.3.0 CLI/SDK pair. **The bump is a compatibility
+target the exact 2.4.2 CLI/SDK pair. **The bump is a compatibility
 candidate, not permission to enable new host capabilities.** Qualification
 requires terminal checks against the exact released candidate.
 
-Older results for OpenCode 2.2.6 and earlier remain historical; the
+Older results for OpenCode 2.3.0 and earlier remain historical; the
 2.2.6-only offline experiment recovery scanner still rejects newer native
 databases until separately qualified. Its existing 2.2.6 negative controls
-run on an isolated legacy host, not as claimed 2.3.0 scanner support.
+run on an isolated legacy host, not as claimed 2.4.2 scanner support.
 The Code Mode search fixture stays pinned to 2.0.29.
 This change does not upgrade a developer's installed CLI or configuration.
-See [2.3.0 host qualification](docs/architecture/qualification/opencode-2.3.0.md),
+See [2.4.2 compatibility candidate](docs/architecture/qualification/opencode-2.4.2.md),
+[historical 2.3.0 host qualification](docs/architecture/qualification/opencode-2.3.0.md),
 [historical 2.2.6 compatibility plan](docs/architecture/history/opencode-2.2.6.md) and
 [installed-host validation](docs/user-docs/installed-host-validation.md).
 
-**Model-routing boundary:** SDK/CLI 2.3.0 remains unqualified for
+**Model-routing boundary:** SDK/CLI 2.4.2 remains unqualified for
 managed-subscription initial routing. The production adapter stays
 `not-connected`, and the early `model.request` guard continues to deny
 opt-in routing with `LOOM_MODEL_ROUTING_HOST_UNQUALIFIED`.
