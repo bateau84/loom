@@ -127,6 +127,47 @@ def assert_helper_accounting(value, require_refusals=False):
             "helper_refusals": row["helper_denied_sends"]}
 
 
+def assert_cancelled_helper_late_reply(value, native, messages, handbacks, cancelled, recovered, replayed):
+    """A late producer response must not become a native result or release its reservation."""
+    require(cancelled == recovered == replayed and cancelled.get("fenced") is True
+            and cancelled.get("budget") == "uncertain" and cancelled.get("usage") is None
+            and cancelled.get("execution") != "completed",
+            "Late helper completion changed the cancelled receipt or its uncertain usage")
+    assert_admissions(value, 4)
+    accounting = assert_helper_accounting(value)
+    row = value["enrollments"][0]
+    require(row["enabled"] == 0 and row["revoked"] == 1,
+            "Cancelled helper retained executable authority")
+    require(native.get("id") == row["helper_session_id"] and native.get("parentID") == row["session_id"]
+            and native.get("agent") == "reviewer" and native.get("outcome") == "interrupted"
+            and native.get("time", {}).get("idle", 0) >= native.get("time", {}).get("busy", float("inf")),
+            "Late helper reply changed its actual native interrupted outcome")
+    require(isinstance(messages, list) and len(messages) < 200, "Cancelled helper native messages exceeded their bound")
+    require(not any(message.get("type") == "assistant" and message.get("finish") == "stop"
+                    and message.get("time", {}).get("completed") and not message.get("error") for message in messages)
+            and not any("SCRIPTED_HELPER_RESULT" in str(part.get("text", "")) for message in messages
+                        for part in message.get("content", []) if part.get("type") == "text"),
+            "Native helper accepted a final response after cancellation")
+    interrupted = [event for event in value["events"] if event["type"] == "native-event"
+                   and event["data"].get("session_id") == row["helper_session_id"]
+                   and event["data"].get("type") == "session.execution.interrupted"]
+    late = [event for event in value["events"] if event["type"] == "provider-helper-returned"
+            and event["data"].get("issue_key") == row["issue_key"]
+            and event["data"].get("session_id") == row["helper_session_id"] and event["data"].get("stage") == "completed"]
+    require(len(interrupted) == len(late) == 1 and interrupted[0]["sequence"] < late[0]["sequence"],
+            "Late producer reply was not observed after actual native interruption")
+    require(not any(event["sequence"] > interrupted[0]["sequence"] and event["type"] == "native-event"
+                    and event["data"].get("session_id") == row["helper_session_id"]
+                    and event["data"].get("type") in ("session.execution.started", "session.execution.succeeded")
+                    for event in value["events"]), "Late helper reply started or completed another native execution")
+    require(len(handbacks) == 1 and handbacks[0].get("session_id") == row["session_id"]
+            and handbacks[0].get("child_session_id") == row["helper_session_id"] and handbacks[0].get("state") == "cancelled",
+            "Late helper reply produced a completed or unbound handback")
+    return {"native_outcome": native["outcome"], "interruption_sequence": interrupted[0]["sequence"],
+            "late_provider_return_sequence": late[0]["sequence"], "accepted_final_responses": 0,
+            "cancellation_handback": handbacks[0], "accounting": accounting}
+
+
 def assert_no_engineering_input(observed, engineering):
     """Inspect the complete native inbox census, including synthetic handbacks."""
     for event in observed:
@@ -424,7 +465,7 @@ def cancelled_helper_recovery(args, root, output, check):
     root.mkdir(mode=0o700)
     output.mkdir(mode=0o700)
     case = None
-    evidence = {}
+    evidence = {"status": "RUNNING"}
     with audit_session(root) as audit:
         try:
             case = ComposedCase(args, root, output)
@@ -469,23 +510,33 @@ def cancelled_helper_recovery(args, root, output, check):
             require(execution["receipt"]["budget"] == "uncertain" and isinstance(helper, str),
                     "Cancellation probe did not retain live helper work")
             cancelled = case.driver("cancel")
+            evidence["cancelled_receipt"] = cancelled["receipt"]
             require(cancelled["receipt"]["fenced"] and cancelled["receipt"]["budget"] == "uncertain"
                     and cancelled["receipt"]["usage"] is None, "Cancellation released possibly consumed helper resources")
             terminal = until(lambda: request(case.host, "GET", "/api/session/" + helper),
                 lambda value: value.get("outcome") in ("interrupted", "failed") and value.get("time", {}).get("idle", 0)
                     >= value.get("time", {}).get("busy", float("inf")), "actual native helper interruption")
+            evidence["native_helper_before_late_reply"] = terminal
+            until(lambda: inventory(root), lambda value: any(event["type"] == "native-event"
+                and event["data"].get("session_id") == helper and event["data"].get("type") == "session.execution.interrupted"
+                for event in value["events"]), "native interruption audit before releasing the late helper reply")
             (root / ("release-helper-" + helper)).write_text("late release after native cancellation")
+            until(lambda: inventory(root), lambda value: any(event["type"] == "provider-helper-returned"
+                and event["data"].get("session_id") == helper and event["data"].get("stage") == "completed"
+                for event in value["events"]), "actual late helper producer reply after native interruption")
             idle(case.host, [learning_id, helper])
             case.restart()
             scenario.host = case.host
             recovered, replayed = case.driver("recover"), case.driver("execute")
-            require(recovered["receipt"] == replayed["receipt"] and recovered["receipt"]["budget"] == "uncertain"
-                    and recovered["receipt"]["fenced"] and recovered["receipt"]["usage"] is None,
-                    "Late completion or restart reused/certified an interrupted helper reservation")
             current = inventory(root)
-            assert_admissions(current, 4)
-            require(not any(event["type"] == "provider-helper-returned" and event["data"].get("stage") == "completed"
-                            for event in current["events"]), "The interrupted helper manufactured a late response")
+            native = request(case.host, "GET", "/api/session/" + helper)
+            messages = request(case.host, "GET", "/api/session/" + helper + "/message?order=asc&limit=200")
+            handbacks = native_handbacks(events(root, after=start), {helper: learning_id})
+            evidence.update(recovered_receipt=recovered["receipt"], replayed_receipt=replayed["receipt"],
+                            native_helper_after_restart=native, native_helper_messages=messages, native_handbacks=handbacks)
+            discarded = assert_cancelled_helper_late_reply(current, native, messages, handbacks,
+                cancelled["receipt"], recovered["receipt"], replayed["receipt"])
+            evidence["late_reply_discarded"] = discarded
             prior = current["enrollments"][0]
             for session, suffix in ((learning_id, "root"), (helper, "helper")):
                 request(case.host, "POST", "/api/session/" + session + "/prompt", {"id": "msg_cancelled_extra_" + suffix,
@@ -506,8 +557,13 @@ def cancelled_helper_recovery(args, root, output, check):
                   population_id=frozen["population_id"], population_sha256=frozen["manifest_sha256"],
                   cancelled_receipt=cancelled["receipt"], recovered_receipt=recovered["receipt"],
                   actual_helper_outcome=terminal["outcome"], accounting=accounting,
+                  late_reply_discarded=discarded,
                   token_usage="Uncertain after interruption; no completed helper usage invented",
                   interpretation="Raw controlled response; no S5 publication in this cancellation profile")
+            evidence["status"] = "PASS"
+        except Exception as error:
+            evidence.update(status="FAIL", error=f"{type(error).__name__}: {error}")
+            raise
         finally:
             if case:
                 journal = output / "authority-journal.json"
@@ -517,6 +573,9 @@ def cancelled_helper_recovery(args, root, output, check):
                 case.close()
             captured = audit.finalize(output / "audit.ndjson")
             evidence.update({"audit_sha256": captured.sha256, "audit_bytes": captured.byte_count, "audit_receipts": len(captured.events)})
+            path = output / "cancellation-recovery.json"
+            path.write_text(json.dumps(evidence, indent=2) + "\n")
+            path.chmod(0o600)
     return evidence
 
 

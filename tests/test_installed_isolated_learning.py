@@ -4,13 +4,77 @@ import json
 import unittest
 
 from installed_isolated_learning import (
-    assert_concurrent_dispatch_identity, assert_helper_accounting, assert_native_source_blocked,
+    assert_cancelled_helper_late_reply, assert_concurrent_dispatch_identity, assert_helper_accounting, assert_native_source_blocked,
     assert_native_source_permission, assert_no_engineering_input,
     assert_population, owned_dispatches,
 )
 
 
 class IsolatedLearningOracleTest(unittest.TestCase):
+    def test_late_producer_reply_cannot_certify_cancelled_native_execution(self):
+        row = {"issue_key": "issue", "session_id": "learning", "helper_session_id": "helper", "pool_key": "pool",
+               "sends": 2, "helper_sends": 2, "request_limit": 2, "helper_request_limit": 2,
+               "denied_sends": 0, "helper_denied_sends": 0, "binding_sha256": "binding", "enabled": 0, "revoked": 1}
+        common = {"issue_key": "issue", "pool_id": "pool", "admission_sha256": "binding"}
+        bound = {"type": "helper-native-bound", "data": {**common, "session_id": "helper", "parent_session_id": "learning",
+                 "call_id": "call_helper_issue", "message_id": "native-message", "agent": "reviewer"}}
+        admitted = [{"type": "provider-admitted", "data": {**common, "session_id": session, "recipient_kind": kind,
+                     "provider_id": "evaluator-execution-fixture", "request_number": index, "local_units": 1,
+                     **({"parent_session_id": "learning"} if kind == "helper" else {})}}
+                    for index, (session, kind) in enumerate((("learning", "root"), ("helper", "helper"),
+                                                           ("learning", "root"), ("helper", "helper")), 1)]
+        attempts = [{"type": "provider-attempt", "data": {"admitted": True}} for _ in range(4)]
+        interrupted = {"type": "native-event", "data": {"type": "session.execution.interrupted", "session_id": "helper"}}
+        late = {"type": "provider-helper-returned", "data": {"issue_key": "issue", "session_id": "helper", "stage": "completed"}}
+        terminal = {"type": "helper-native-terminal", "data": {**common, "session_id": "helper",
+                    "parent_session_id": "learning", "outcome": "interrupted", "helper_sends": 2}}
+        events = [{**event, "sequence": index} for index, event in
+                  enumerate([bound, *admitted, *attempts, interrupted, late, terminal], 1)]
+        value = {"enrollments": [row], "pools": [{"pool_key": "pool", "capacity": 4, "reserved": 4, "consumed": 4}],
+                 "events": events}
+        native = {"id": "helper", "parentID": "learning", "agent": "reviewer", "outcome": "interrupted", "time": {"busy": 1, "idle": 2}}
+        messages = [{"type": "assistant", "finish": "tool-calls", "time": {"completed": 1}, "content": []},
+                    {"type": "assistant", "error": {"type": "aborted"}, "content": []}]
+        handbacks = [{"session_id": "learning", "child_session_id": "helper", "state": "cancelled"}]
+        receipt = {"execution": "unknown", "budget": "uncertain", "fenced": True, "usage": None}
+        check = lambda v=value, n=native, m=messages, h=handbacks, c=receipt, r=receipt, p=receipt: \
+            assert_cancelled_helper_late_reply(v, n, m, h, c, r, p)
+        self.assertEqual(check()["accepted_final_responses"], 0)
+        for outcome in ("succeeded", "running", "failed"):
+            with self.assertRaisesRegex(RuntimeError, "actual native interrupted"):
+                check(n={**native, "outcome": outcome})
+        for message in ({"type": "assistant", "finish": "stop", "time": {"completed": 3}, "content": []},
+                        {"type": "assistant", "error": {"type": "aborted"},
+                         "content": [{"type": "text", "text": "SCRIPTED_HELPER_RESULT; late"}]}):
+            with self.assertRaisesRegex(RuntimeError, "accepted a final response"):
+                check(m=[*messages, message])
+        with self.assertRaisesRegex(RuntimeError, "cancelled receipt"):
+            check(r={**receipt, "observed_at": "a different receipt"})
+        for change in ({"budget": "settled"}, {"fenced": False}, {"usage": {"requests": 4}}, {"execution": "completed"}):
+            changed = {**receipt, **change}
+            with self.assertRaisesRegex(RuntimeError, "cancelled receipt"):
+                check(c=changed, r=changed, p=changed)
+        for event in ({**admitted[-1], "sequence": 13}, {**bound, "sequence": 13}):
+            with self.assertRaises(RuntimeError):
+                check(v={**value, "events": [*events, event]})
+        for field, replacement in (("reserved", 3), ("consumed", 3)):
+            changed = deepcopy(value)
+            changed["pools"][0][field] = replacement
+            with self.assertRaises(RuntimeError):
+                check(v=changed)
+        with self.assertRaisesRegex(RuntimeError, "executable authority"):
+            check(v={**value, "enrollments": [{**row, "revoked": 0}]})
+        altered = deepcopy(value)
+        next(event for event in altered["events"] if event["type"] == "provider-helper-returned")["sequence"] = 1
+        with self.assertRaisesRegex(RuntimeError, "after actual native interruption"):
+            check(v=altered)
+        for event_type in ("session.execution.started", "session.execution.succeeded"):
+            with self.assertRaisesRegex(RuntimeError, "another native execution"):
+                check(v={**value, "events": [*events, {"sequence": 13, "type": "native-event",
+                    "data": {"session_id": "helper", "type": event_type}}]})
+        with self.assertRaisesRegex(RuntimeError, "completed or unbound handback"):
+            check(h=[{**handbacks[0], "state": "completed"}])
+
     def test_native_source_denial_is_distinct_from_unknown_purpose(self):
         assert_native_source_blocked({"opportunity": {"state": "blocked", "reason": "native-authorization-unavailable"}})
         for opportunity in (None, {"state": "blocked", "reason": "learning-purpose-unavailable"},
