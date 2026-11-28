@@ -105,7 +105,7 @@ class EvaluatorQualificationTests(unittest.TestCase):
         self.assertTrue(all(report['observations'].values()))
 
     def test_exact_legacy_and_current_host_profiles_do_not_manufacture_acceptance(self):
-        for host in ('2.2.6', '2.3.0'):
+        for host in ('2.2.6', '2.3.0', '2.4.2'):
             with self.subTest(host=host):
                 audit, recovery = consistent_receipts()
                 audit[0]['data']['host_version'] = host
