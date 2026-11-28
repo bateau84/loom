@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from installed_learning_purpose import assert_unknown
+from installed_learning_purpose import assert_unknown, native_handbacks
 
 
 def withheld():
@@ -27,6 +27,24 @@ class PurposeAdmissionOracleTest(unittest.TestCase):
         state["ledger"][1]["record"]["data"]["start_id"] = "unrelated-start"
         with self.assertRaisesRegex(RuntimeError, "paired native source observations"):
             assert_unknown(state)
+
+    def test_native_handback_is_an_actual_input_bound_to_its_immediate_parent(self):
+        receipt = {"type": "native-event", "data": {"type": "session.inbox.enqueued", "data": {
+            "sessionID": "parent", "inboxID": "input", "item": {"type": "synthetic", "payload": {
+                "metadata": {"source": "subagent", "childID": "child", "state": "completed"}}}}}}
+        self.assertEqual(native_handbacks([receipt], {"child": "parent"}), [{"session_id": "parent",
+                         "child_session_id": "child", "input_id": "input", "state": "completed"}])
+        for parents in ({}, {"child": "another-parent"}):
+            with self.subTest(parents=parents), self.assertRaisesRegex(RuntimeError, "unbound native child handback"):
+                native_handbacks([receipt], parents)
+        untrusted = deepcopy(receipt)
+        untrusted["data"]["data"]["item"]["payload"]["metadata"]["source"] = "learning"
+        with self.assertRaisesRegex(RuntimeError, "Unexpected synthetic inbox input"):
+            native_handbacks([untrusted], {"child": "parent"})
+
+    def test_direct_synthetic_event_cannot_disappear_from_the_oracle(self):
+        with self.assertRaisesRegex(RuntimeError, "Unexpected direct native synthetic event"):
+            native_handbacks([{"type": "native-event", "data": {"type": "session.synthetic"}}], {})
 
 
 if __name__ == "__main__":

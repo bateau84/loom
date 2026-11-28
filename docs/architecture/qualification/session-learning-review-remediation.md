@@ -46,8 +46,11 @@ The supported boundary is explicit:
 - Already admitted learning recipients and their proven native descendants are excluded.
 - Generic children of ordinary parents retain original observations but are blocked from automatic processing with `learning-purpose-unavailable`. This includes genuine engineering children whose purpose cannot be proved.
 - The parent subagent-dispatch observation can still have unknown purpose. Blocking child evidence does not prove all evaluation-generated dispatch material is absent from the parent's subject. Filtering every Code Mode wrapper would also exclude unrelated engineering siblings and is not a provenance solution.
+- Native child completion sends synthetic handbacks into its immediate parent's conversation through `session.inbox.enqueued`. These planned native effects must be accounted for, not overlooked by checking only `session.synthetic`. They leave general evaluation-child conversation separation unqualified. The independently tested root incremental path still introduces no automatic learning conversation inputs.
 
 The dedicated installed-host qualifier exercises actual same-role children carrying contrary engineering/evaluation labels, failed retrieval, retries, a grandchild and continued parent processing. It does not call `registerDescendant` to manufacture production provenance. Its execution checks can pass while the overall mixed-purpose discrimination remains **UNQUALIFIED**. No automatic model dispatch, new inference authority or protected-history bypass is added.
+
+The first installed attempt at `e3bb14541499b64ea46fd0a68a660122473980f1` stopped at the native default depth-one limit when it attempted the grandchild. Its audit retained two real same-role child dispatches, two failed supported evidence reads and four native parent handbacks. The failed report and audit remain separate evidence. The qualifier now declares the supported depth-two setting only in its disposable host profile, records the entire profile, and reconciles synthetic inbox inputs against each planned child's actual immediate parent. This test setup correction does not grant production execution or establish learning purpose.
 
 ## Remaining readiness
 
