@@ -5,7 +5,7 @@ import { Learning } from "../src/learning.js"
 import { AutomaticLearning, INCREMENTAL_SCOPE } from "../src/automatic-learning.js"
 import { canonical, digest } from "../src/model.js"
 import type { EngineeringHistoryQuery } from "../src/engineering-history.js"
-import type { EvaluationSubject } from "../src/evaluation-subject.js"
+import type { EvaluationParticipation, EvaluationSubject } from "../src/evaluation-subject.js"
 import { compatibleRetrospectiveContext } from "../src/retrospective-contract.js"
 import { subjectSelection, type RetrospectiveHistory, type RetrospectiveSourceResolver } from "../src/retrospective-populations.js"
 
@@ -100,6 +100,36 @@ test("settlement admits child positions behind an already committed parent curso
   } finally { f.close() }
 })
 
+test("progress remains pending until each eligible participating dispatch reaches its own boundary", async () => {
+  const f = fixture()
+  try {
+    f.record("engineering", "Root work completed before child findings")
+    const child = f.start("engineering", "child")
+    f.record("child", "First engineering finding")
+    f.record("child", "Second engineering finding")
+    child.settle()
+    const first = await f.automatic.run("engineering", async () => {}, new AbortController().signal,
+      { incremental: true, max_sources: 1 })
+    expect(first.state).toBe("complete")
+    const partial = f.automatic.incrementProgress("engineering")
+    expect(partial.committed).toEqual(partial.observed)
+    expect(partial.state).toBe("pending")
+    await f.settle()
+    expect(f.automatic.incrementProgress("engineering").state).toBe("caught-up")
+
+    const next = f.start("engineering", "child")
+    f.record("child", "Reused child contributes a later correction")
+    next.settle()
+    const continuation = f.automatic.incrementProgress("engineering")
+    expect(continuation.committed).toEqual(continuation.observed)
+    expect(continuation.state).toBe("pending")
+    await f.settle()
+    expect(f.automatic.incrementProgress("engineering").state).toBe("caught-up")
+    f.record("unrelated-session", "Unrelated evidence does not create progress for this subject")
+    expect(f.automatic.incrementProgress("engineering").state).toBe("caught-up")
+  } finally { f.close() }
+})
+
 test("active and off-route child records cannot advance its cursor past a later settled owned input", async () => {
   const f = fixture()
   try {
@@ -186,13 +216,86 @@ test("a frozen pending increment retries its authorized participants without imp
     observed.mockRestore()
     const pending = f.automatic.history.incrementalHead("engineering", INCREMENTAL_SCOPE)!
     expect(pending.published_state).toBe("pending")
+    const frozen = f.automatic.history.frozenIncrement(pending.id, "engineering")
+    const subject = f.automatic.subjects.read(String(frozen.boundary.subject_id), "engineering")
     const later = f.start("engineering", "denied-later-child"); f.record("denied-later-child", "Later restricted evidence"); later.settle()
-    const result = await f.automatic.run("engineering", async participation => {
+    f.record("selected-child", "Selected child appended after the frozen cutoff")
+    const authorized: string[][] = []
+    const authorize = async (participation?: EvaluationParticipation) => {
+      authorized.push(participation?.participants.map(item => item.session_id) ?? [])
       if (participation?.participants.some(item => item.session_id === "denied-later-child")) throw new Error("Later child denied")
-    }, new AbortController().signal, { incremental: true })
+    }
+    const result = await f.automatic.run("engineering", authorize, new AbortController().signal, { incremental: true })
     expect(result).toMatchObject({ state: "complete", batch_id: pending.id })
+    expect([...new Set(authorized.flat())]).toEqual(["selected-child"])
+    expect(f.automatic.history.frozenIncrement(pending.id, "engineering")).toEqual({ ...frozen, published_state: "complete" })
+    expect(f.automatic.subjects.read(subject.subject_id, "engineering")).toEqual(subject)
     const report = f.automatic.history.report(pending.id, "engineering")!
     expect(report.source_refs.map(ref => ref.session_id)).toEqual(["selected-child"])
+    await expect(f.automatic.run("engineering", authorize, new AbortController().signal, { incremental: true }))
+      .rejects.toThrow("Later child denied")
+    expect(f.automatic.history.incrementalHead("engineering", INCREMENTAL_SCOPE))
+      .toMatchObject({ id: pending.id, published_state: "complete" })
+  } finally { f.close() }
+})
+
+test("restart completes a bounded root-only frozen increment before authorizing new participants", async () => {
+  const f = fixture()
+  try {
+    const originals = Array.from({ length: 700 }, (_, index) => f.record("engineering", "Frozen engineering source " + index))
+    const first = await f.automatic.runIncrement("engineering", async () => {}, new AbortController().signal, 1000)
+    expect(first.state).toBe("pending")
+    const frozen = f.automatic.history.frozenIncrement(first.batch_id!, "engineering")
+    const subject = f.automatic.subjects.read(String(frozen.boundary.subject_id), "engineering")
+    expect(subject.participation).toBeUndefined()
+    const later = f.start("engineering", "denied-later-child"); f.record("denied-later-child", "Later private work"); later.settle()
+    f.record("engineering", "Parent continued after the frozen cutoff")
+    const resumed = new AutomaticLearning(f.derived, f.store, f.action)
+    const authorize = async (participation?: EvaluationParticipation) => {
+      if (participation?.participants.some(item => item.session_id === "denied-later-child")) throw new Error("Later child denied")
+    }
+    expect(await resumed.runIncrement("engineering", authorize, new AbortController().signal, 1000))
+      .toMatchObject({ state: "complete", batch_id: first.batch_id })
+    expect(resumed.history.frozenIncrement(first.batch_id!, "engineering")).toEqual({ ...frozen, published_state: "complete" })
+    expect(resumed.subjects.read(subject.subject_id, "engineering")).toEqual(subject)
+    expect(resumed.history.report(first.batch_id!, "engineering")!.source_refs.map(ref => ref.id).sort())
+      .toEqual(originals.map(record => record.id).sort())
+    await expect(resumed.runIncrement("engineering", authorize, new AbortController().signal, 1000)).rejects.toThrow("Later child denied")
+    expect(resumed.history.incrementalHead("engineering", INCREMENTAL_SCOPE))
+      .toMatchObject({ id: first.batch_id, published_state: "complete" })
+  } finally { f.close() }
+})
+
+test("revoked permission for a frozen participant blocks recovery before any original is hydrated", async () => {
+  const f = fixture()
+  try {
+    f.record("engineering", "Earlier committed source")
+    await f.settle()
+    const previous = f.automatic.history.incrementalHead("engineering", INCREMENTAL_SCOPE, true)!
+    const child = f.start("engineering", "selected-child"); f.record("selected-child", "Selected source"); child.settle()
+    const controller = new AbortController(), checkpoint = f.automatic.history.checkpoint.bind(f.automatic.history)
+    let processed = false
+    const observed = spyOn(f.automatic.history, "checkpoint").mockImplementation((...args) => {
+      const result = checkpoint(...args); processed = true; return result
+    })
+    await expect(f.automatic.runIncrement("engineering", async () => {
+      if (processed) controller.abort(new Error("cancel before publication"))
+    }, controller.signal)).rejects.toThrow("cancel before publication")
+    observed.mockRestore()
+    const pending = f.automatic.history.incrementalHead("engineering", INCREMENTAL_SCOPE)!
+    const frozen = f.automatic.history.frozenIncrement(pending.id, "engineering")
+    const resolve = spyOn(f.source, "resolve")
+    try {
+      await expect(f.automatic.runIncrement("engineering", async participation => {
+        if (participation?.participants.some(item => item.session_id === "selected-child")) throw new Error("Selected child access revoked")
+      }, new AbortController().signal)).rejects.toThrow("Selected child access revoked")
+      expect(resolve).not.toHaveBeenCalled()
+    } finally { resolve.mockRestore() }
+    expect(f.automatic.history.frozenIncrement(pending.id, "engineering")).toEqual(frozen)
+    expect(f.automatic.history.incrementalHead("engineering", INCREMENTAL_SCOPE, true)!.id).toBe(previous.id)
+    expect(await f.automatic.runIncrement("engineering", async () => {}, new AbortController().signal))
+      .toMatchObject({ state: "complete", batch_id: pending.id })
+    expect(f.automatic.history.frozenIncrement(pending.id, "engineering")).toEqual({ ...frozen, published_state: "complete" })
   } finally { f.close() }
 })
 

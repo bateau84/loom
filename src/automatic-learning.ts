@@ -398,20 +398,37 @@ export class AutomaticLearning {
     if (this.sources.isEvaluationSession(session)) return { state: "empty" }
     const head = this.history.incrementalHead(session, INCREMENTAL_SCOPE)
     const previous = this.history.incrementalHead(session, INCREMENTAL_SCOPE, true)
-    const captured = this.sources.captureFrontier(session), classification = this.sources.classificationBoundary(session)
-    const capturedNamespace = this.sources.captureNamespaceFrontier()
-    const subjectNamespace = this.sources.namespaceThrough(session, captured, capturedNamespace)
-    const participation = this.sources.participation(session, capturedNamespace)
+    const priorCursors = cursorBoundary(previous?.boundary, "participant_through")
+    let batch: Pick<EvaluationBatch, "id" | "source_store_id" | "boundary" | "method" | "published_state"> | null = head && head.published_state !== "complete" ? head : null
+    // Recovery uses the already frozen subject. Later participants cannot add
+    // permission dependencies, but selected sources must still be authorized
+    // before validating any original or retained report.
+    if (batch) {
+      const subject = this.subjects.read(String(batch.boundary.subject_id), session, String(batch.boundary.subject_sha256))
+      if (subject.participation) await authorize(subject.participation)
+      signal.throwIfAborted()
+    }
+    // A classified wrapper may have been frozen before its inner purpose became
+    // known. Keep that failed batch immutable; reselect from the last success
+    // only when EVERY unavailable source has exact learning-purpose provenance.
+    if (batch?.published_state === "blocked") {
+      const frozen = this.history.frozenIncrement(batch.id, session)
+      const unavailable = frozen.members.flatMap(member => member.source_refs)
+        .filter(ref => this.sources.resolve(ref, frozen.source_store_id) === null)
+      if (unavailable.length && unavailable.every(ref => this.sources.isEvaluation(ref))) batch = null
+    }
+    const current = batch ? null : { captured: this.sources.captureFrontier(session),
+      classification: this.sources.classificationBoundary(session), namespace: this.sources.captureNamespaceFrontier() }
+    const participation = current ? this.sources.participation(session, current.namespace) : undefined
     if (participation) await authorize(participation)
     signal.throwIfAborted()
-    const priorCursors = cursorBoundary(previous?.boundary, "participant_through")
-    const participantsComplete = checkedParticipantCursors(participation, priorCursors).every(cursor =>
+    const participantsComplete = current && checkedParticipantCursors(participation, priorCursors).every(cursor =>
       sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
     const participationUnchanged = participation ? head?.boundary.participation_sha256 === digest(participation)
       : head?.boundary.participation_sha256 === undefined
-    if (head?.published_state === "complete" && head.id === previous?.id
-      && sameFrontier(frontierFromBoundary(head.boundary, "through"), captured)
-      && head.boundary.classification_sequence === classification && participationUnchanged && participantsComplete)
+    if (current && head?.published_state === "complete" && head.id === previous?.id
+      && sameFrontier(frontierFromBoundary(head.boundary, "through"), current.captured)
+      && head.boundary.classification_sequence === current.classification && participationUnchanged && participantsComplete)
       return { state: "complete", batch_id: head.id, replayed: true }
     let previousReport: EvaluationReport | null = null, withdrawn: EvaluationSourceRef[] = []
     let retained: IncrementRetained = { concerns: [], unfinished: [] }
@@ -430,22 +447,14 @@ export class AutomaticLearning {
     const from = previous ? frontierFromBoundary(previous.boundary, "through") : { ...EMPTY_LEARNING_FRONTIER }
     const fromOwner = incrementInteger(previous?.boundary.through_owner ?? 0, 0, 4, "source owner cursor")
     const fromGroup = String(previous?.boundary.through_group ?? "")
-    let batch: Pick<EvaluationBatch, "id" | "source_store_id" | "boundary" | "method" | "published_state"> | null = head && head.published_state !== "complete" ? head : null
-    // A classified wrapper may have been frozen before its inner purpose became
-    // known. Keep that failed batch immutable; reselect from the last success
-    // only when EVERY unavailable source has exact learning-purpose provenance.
-    if (batch?.published_state === "blocked") {
-      const frozen = this.history.frozenIncrement(batch.id, session)
-      const unavailable = frozen.members.flatMap(member => member.source_refs)
-        .filter(ref => this.sources.resolve(ref, frozen.source_store_id) === null)
-      if (unavailable.length && unavailable.every(ref => this.sources.isEvaluation(ref))) batch = null
-    }
-    if (!batch) {
+    if (current) {
+      const { captured, classification } = current
       const observed = captured
       if (sameFrontier(from, observed) && withdrawn.length === 0 && participationUnchanged && participantsComplete)
         return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
       // Establish a durable exact subject BEFORE selecting or interpreting any
       // originals. A late append can only be considered by the next increment.
+      const subjectNamespace = this.sources.namespaceThrough(session, captured, current.namespace)
       const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from, captured, subjectNamespace, participation ?? null)
       const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup)
       const namespaceThrough = this.sources.namespaceThrough(session, selected.through, subject.namespace_frontier ?? subject.through)
@@ -654,6 +663,17 @@ export class AutomaticLearning {
     const processingBlock = opportunity?.state === "blocked" ? { reason: opportunity.reason,
       inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } } : null
     const committed = successful ? frontierFromBoundary(successful.boundary, "through") : { ...EMPTY_LEARNING_FRONTIER }
+    // Root and participating dispatches advance independently. This is bounded
+    // ownership metadata only; report bodies still require their full disclosure
+    // grants below. A later child must not look caught up merely because no new
+    // root row was appended.
+    const participation = this.sources.participation(session, this.sources.captureNamespaceFrontier())
+    const participantProgress = checkedParticipantCursors(participation, cursorBoundary(successful?.boundary, "participant_through"))
+    const caughtUp = sameFrontier(observed, committed)
+      && (participation ? successful?.boundary.participation_sha256 === digest(participation)
+        : successful?.boundary.participation_sha256 === undefined)
+      && participantProgress.every(cursor => sameFrontier(cursor.through,
+        participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
     const page = this.history.incrementPage(session, INCREMENTAL_SCOPE, { before, limit })
     if (disclosures && (page.items.length !== Object.keys(disclosures).length || page.items.some(batch => !Object.hasOwn(disclosures, batch.id))))
       throw new Error("Incremental learning page changed; authorize its current source union")
@@ -664,7 +684,7 @@ export class AutomaticLearning {
     const view = (shown: typeof items, nextBefore: number | null) => ({ format: "loom-incremental-learning-progress/v1", session_id: session,
       target: { kind: "session", id: session }, method: INCREMENTAL_METHOD,
       state: processingBlock ? "blocked" : !latest ? "empty" : shown.find(item => item.batch.id === latest.id)?.batch.state === "incomplete" || latest.published_state === "blocked" ? "blocked" : latest?.published_state === "processing" ? "processing"
-        : latest?.published_state === "pending" ? "pending" : sameFrontier(observed, committed) ? "caught-up" : "pending",
+        : latest?.published_state === "pending" ? "pending" : caughtUp ? "caught-up" : "pending",
       processing_block: processingBlock,
       observed, committed, latest_successful_batch_id: successful?.id ?? null, latest_batch_id: latest?.id ?? null,
       inference: { state: "unavailable", reasons: EVALUATOR_BLOCK.reasons },
