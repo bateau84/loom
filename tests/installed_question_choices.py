@@ -259,6 +259,7 @@ def run(args):
         report['checks'].append({'name': 'native-ordinary-plain-reject-control', 'status': 'PASS',
             'native_tool': ordinary_action, 'code_mode_call': ordinary_code,
             'caller_session': ordinary_caller, 'permission': ordinary_pending[0],
+            'native_call_identity': ordinary_nested,
             'caller_model_requests': len(ordinary_requests),
             'same_step_behavior_as_peer': len(ordinary_requests) == len(plain_requests),
             'native_tool_completed': False,
@@ -271,7 +272,7 @@ def run(args):
             'same_observed_behavior': len(ordinary_requests) == len(plain_requests),
             'qualification': 'Native-owned caller-step termination is outside the required delivery gate; never infer it from denied input. No forced caller interruption was added.'})
         if len(plain_requests) != 1 or len(ordinary_requests) != 1:
-            report['limits'].append('Plain no-feedback rejection through OpenCode 2.2.6 Code Mode does not guarantee caller-step termination; the native baseline and Loom both deny the requested operation but can continue the caller model.')
+            report['limits'].append('Plain no-feedback rejection through this OpenCode 2.4.2 Code Mode run did not terminate the caller step; the native baseline and Loom both deny the requested operation but can continue the caller model.')
 
         rules = [{'action': 'loom.question.deliver', 'resource': 'session:' + reader, 'effect': 'allow'},
                  {'action': 'loom.question.deliver', 'resource': 'session:' + denied_reader, 'effect': 'deny'}]

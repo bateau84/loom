@@ -17,7 +17,6 @@ export default Plugin.define({
       regs.push(await ctx.agent.transform(editor => {
         for (const [id, prefix] of [["compat-a", "A"], ["compat-b", "B"]] as const) {
           editor.update(id, agent => {
-            agent.name = id
             agent.mode = "primary"
             agent.description = "Disposable agent instruction probe"
             agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
