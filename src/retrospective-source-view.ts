@@ -60,6 +60,63 @@ export function retrospectiveDetails(label: string, value: unknown, id?: string)
     + escapeRetrospectiveHTML(JSON.stringify(value, null, 2)) + '</code></pre></details>'
 }
 
+const participationOwners: Record<string, string> = { ledger: "Engineering records", objectives: "Authored objectives",
+  objective_links: "Objective relationships", review_requests: "Review requests", review_relationships: "Review relationships" }
+const participationRows = (value: unknown) => Array.isArray(value) ? value.map(retrospectiveMapping) : []
+/** Describe only the captured dispatch relationships. Display labels are local
+ * to this snapshot; they are not Session titles, goals or inferred agent roles. */
+export function retrospectiveParticipationHTML(value: unknown, options: { id: string; root_session?: unknown;
+  processed?: boolean; from?: unknown; through?: unknown; private_reviews_excluded?: unknown }): string {
+  const snapshot = retrospectiveMapping(value)
+  if (!Array.isArray(snapshot.participants) || !Array.isArray(snapshot.unresolved)) return ""
+  const participants = participationRows(snapshot.participants), unresolved = participationRows(snapshot.unresolved)
+  const rows = [...participants, ...unresolved], sessions = [...new Set(rows.flatMap(row => typeof row.session_id === "string" ? [row.session_id] : []))]
+  const includedSessions = new Set(participants.map(row => row.session_id))
+  const dispatches = new Map(rows.map((row, index) => [row.dispatch_id, { row, index, label: "Dispatch " + (index + 1) }]))
+  const sessionLabel = (id: unknown) => typeof id === "string" && sessions.includes(id)
+    ? "Participating Session " + (sessions.indexOf(id) + 1) : "Recipient Session not established"
+  const from = new Map(participationRows(options.from).map(row => [row.dispatch_id, row]))
+  const through = new Map(participationRows(options.through).map(row => [row.dispatch_id, row]))
+  const anchor = (index: number) => escapeRetrospectiveHTML(options.id + "-dispatch-" + (index + 1))
+  const relationship = (row: Record<string, unknown>) => {
+    const parent = dispatches.get(row.parent_dispatch_id)
+    if (parent) return 'Child of <a href="#' + anchor(parent.index) + '">' + parent.label + '</a> in ' + sessionLabel(parent.row.session_id) + '.'
+    if (row.parent_session_id === options.root_session && typeof options.root_session === "string") return "Dispatched from the selected Session."
+    return "The parent dispatch is outside this snapshot or is not established here. No shared goal is inferred."
+  }
+  const ranges = (row: Record<string, unknown>) => {
+    const before = retrospectiveMapping(from.get(row.dispatch_id)?.through ?? row.after)
+    const after = retrospectiveMapping(through.get(row.dispatch_id)?.through ?? row.through)
+    const owners = Object.keys(participationOwners).filter(key => typeof before[key] === "number" && typeof after[key] === "number")
+    return owners.length ? '<dl>' + owners.map(key => '<dt>' + participationOwners[key] + '</dt><dd>After ' + escapeRetrospectiveHTML(before[key])
+      + '; ' + (options.processed ? "processed" : "selected") + ' through ' + escapeRetrospectiveHTML(after[key]) + '.</dd>').join('') + '</dl>'
+      : '<p>Exact source-owner positions are not included in this view.</p>'
+  }
+  const reason = (row: Record<string, unknown>) => row.reason === "dispatch-not-settled"
+    ? "The dispatch has not settled. Its evidence is not included in the selected participant windows."
+    : "The dispatch relationship could not be established reliably. Its evidence is not included in the selected participant windows; inspect the recorded reason below."
+  return '<section id="' + escapeRetrospectiveHTML(options.id) + '" class="panel" tabindex="-1"><h3>Participating engineering Sessions</h3>'
+    + '<p>' + participants.length + ' established dispatch windows across ' + includedSessions.size + ' participating Sessions, in addition to the selected Session. '
+    + 'Each dispatch keeps its own evidence boundary. Separate Sessions and repeated dispatches do not establish separate goals or one shared objective.</p>'
+    + (options.processed ? '<p>These are the participant positions processed by this saved increment. They do not claim that all participant work has been processed or completed.</p>'
+      : '<p>Only the captured dispatch windows are selected. Later appends, later children and unrelated uses of the same Session remain outside these boundaries.</p>')
+    + (participants.length ? '<ol>' + participants.map((row, index) => '<li id="' + anchor(index) + '" tabindex="-1"><details><summary>Dispatch ' + (index + 1) + ' · ' + sessionLabel(row.session_id) + '</summary>'
+      + '<p>' + relationship(row) + '</p>'
+      + (rows.filter(item => item.session_id === row.session_id).length > 1 ? '<p>This Session is reused by multiple dispatches in this snapshot. Their boundaries remain separate.</p>' : '')
+      + ranges(row) + '<p class="meta">Sequence positions are source-owner boundaries, not counts of findings or goals.</p>'
+      + retrospectiveDetails("Exact dispatch identity and source boundaries", { ...row,
+        ...(from.has(row.dispatch_id) ? { processing_from: from.get(row.dispatch_id) } : {}),
+        ...(through.has(row.dispatch_id) ? { processing_through: through.get(row.dispatch_id) } : {}) }) + '</details></li>').join('') + '</ol>'
+      : '<p>No positively established child dispatch window is included. This does not establish that no child work existed.</p>')
+    + (unresolved.length ? '<h4>Unresolved participation</h4><p>' + unresolved.length + ' dispatch relationships remain outside the selected participant evidence.</p><ul>'
+      + unresolved.map((row, index) => '<li id="' + anchor(participants.length + index) + '" tabindex="-1"><p><strong>Dispatch ' + (participants.length + index + 1) + ' · ' + sessionLabel(row.session_id)
+        + '</strong></p><p>' + relationship(row) + '</p><p>' + reason(row) + '</p>' + retrospectiveDetails("Recorded unresolved relationship", row) + '</li>').join('') + '</ul>'
+      : '<p>No unresolved dispatch is recorded in this snapshot. Historical or off-route child relationships without trusted purpose remain unqualified.</p>')
+    + (typeof options.private_reviews_excluded === "number" && options.private_reviews_excluded > 0
+      ? '<p class="notice">' + options.private_reviews_excluded + ' private participant review sources were excluded. Participation does not grant access to another Session’s requester-owned review.</p>' : '')
+    + '</section>'
+}
+
 /** Extract only recognizable text from an already permitted owner value. This
  * transient presentation is attributed, bounded, and never a new source read. */
 export function retrospectiveSourcePresentation(value: unknown): { label: string; excerpt: string | null; evidence_kind: string } {

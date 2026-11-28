@@ -19,7 +19,7 @@ const fixtureText = await readFile(join(input, "manifest.json"), "utf8"), manife
 assert.equal(manifest.format, "loom-session-retrospective-browser-fixtures/v1")
 if (process.env.EXPECT_HEAD) assert.equal(manifest.head, process.env.EXPECT_HEAD)
 const required = ["session-preview", "preview-original", "established-preview", "session-frozen", "evaluation-report", "evaluation-sources",
-  "learning-progress", "learning-resumed", "learning-latest", "learning-earlier-original"]
+  "learning-progress", "learning-resumed", "learning-latest", "learning-earlier-original", "participating-session-preview", "learning-participants", "participant-original"]
 for (const name of required) assert.ok(manifest.fixtures.some(item => item.name === name), "Required scene: " + name)
 assert.deepEqual(manifest.boundaries.no_prerequisites, { actions: 0, plans: 0, objectives: 0 })
 assert.equal(manifest.boundaries.preview_unchanged, true)
@@ -184,6 +184,54 @@ try {
         assert.ok(JSON.stringify(continuation).includes("Later continuation: a new Ethernet check was requested"))
         return { observed: view.observed, committed: view.committed, original_concern_retained: true,
           later_work_request: request, later_work_is_separate: true }
+      })
+      if (fixture.name === "participating-session-preview") await check("follow child evidence to its exact original and separate dispatch lineage", async () => {
+        await page.getByRole("link", { name: "Participating Sessions", exact: true }).click()
+        assert.equal(await page.evaluate(() => document.activeElement?.id), "participants")
+        const participants = page.locator("#participants")
+        assert.ok((await participants.innerText()).includes("3 established dispatch windows across 2 participating Sessions"))
+        assert.ok((await participants.innerText()).includes("1 dispatch relationships remain outside"))
+        assert.ok((await participants.innerText()).includes("The dispatch has not settled"))
+        const original = view.items.find(item => item.source.id === manifest.boundaries.participants.grandchild_verification)
+        assert.ok(original?.historical_scope?.excerpt?.includes("Ethernet was not exercised"))
+        await page.locator('#trajectory a[href="#population-source-' + original.ordinal + '"]').click()
+        const summary = page.locator("#population-source-" + original.ordinal), card = summary.locator("xpath=parent::details")
+        assert.equal(await summary.evaluate(element => element === document.activeElement), true)
+        if (!await card.evaluate(element => element.open)) { await summary.focus(); await page.keyboard.press("Enter") }
+        await card.getByText("Exact original request and source metadata", { exact: true }).click()
+        const item = JSON.parse(await card.locator("pre code").textContent())
+        const selected = readOriginal("history", item.inspect)
+        assert.ok(JSON.stringify(selected).includes("Grandchild verification: Wi-Fi reconnect passed; Ethernet was not exercised"))
+        const origin = card.locator('a[href^="#participants-dispatch-"]'), dispatchTarget = (await origin.getAttribute("href")).slice(1)
+        await origin.click()
+        assert.equal(await page.evaluate(() => document.activeElement?.id), dispatchTarget)
+        const dispatch = page.locator("#" + dispatchTarget), disclosure = dispatch.locator(":scope > details > summary")
+        await disclosure.focus(); await page.keyboard.press("Enter")
+        assert.ok((await dispatch.innerText()).includes("Child of Dispatch"))
+        const parent = dispatch.locator('a[href^="#participants-dispatch-"]').first(), parentTarget = (await parent.getAttribute("href")).slice(1)
+        await parent.click()
+        assert.equal(await page.evaluate(() => document.activeElement?.id), parentTarget)
+        const parentDispatch = page.locator("#" + parentTarget)
+        await parentDispatch.locator(":scope > details > summary").click()
+        assert.ok((await parentDispatch.innerText()).includes("This Session is reused by multiple dispatches"))
+        assert.ok(!(await page.locator("body").innerText()).includes("Unrelated earlier child goal"))
+        assert.ok(!(await page.locator("body").innerText()).includes("Running child output remains"))
+        return { source_request: item.inspect, dispatch_target: dispatchTarget, parent_target: parentTarget,
+          reused_windows_separate: true, unresolved_excluded: true, earlier_child_goal_excluded: true }
+      })
+      if (fixture.name === "learning-participants") await check("inspect independent participant progress without treating processing as completion", async () => {
+        await page.getByRole("link", { name: "Participating Sessions", exact: true }).click()
+        assert.equal(await page.evaluate(() => document.activeElement?.id), "participants")
+        const participants = page.locator("#participants")
+        assert.ok((await participants.innerText()).includes("do not claim that all participant work has been processed or completed"))
+        const disclosure = participants.locator("ol > li > details > summary").first()
+        await disclosure.focus(); await page.keyboard.press("Enter")
+        assert.ok((await participants.innerText()).includes("processed through"))
+        assert.equal(view.body.participant_from.length, 3)
+        assert.equal(view.body.participant_through.length, 3)
+        assert.ok((await page.locator("body").innerText()).includes("Ethernet was not retested"))
+        return { independent_dispatch_cursors: view.body.participant_through.length, unresolved: view.body.participation.unresolved.length,
+          earlier_concern_retained: true, processing_is_completion: false }
       })
       await check("accessibility and mobile reflow", async () => {
         const desktop = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze()

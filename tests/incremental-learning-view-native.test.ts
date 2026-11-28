@@ -78,3 +78,30 @@ test("saved increment order and unavailable inference have descriptive stable la
   expect(html).toContain("Saved: 2026-11-28T10:00:00Z")
   expect(html).toContain("The host has no qualified authority to run an Evaluator")
 })
+
+test("participant progress explains children, reuse and unresolved work without widening recorded boundaries", () => {
+  const lower = { ...frontier, ledger: 2 }, upper = { ...frontier, ledger: 9 }
+  const participation = { source_store_id: "source-owner", participants: [
+    { dispatch_id: "dispatch-one", parent_dispatch_id: null, parent_session_id: "ordinary-session", session_id: "child-session", after: lower, through: upper },
+    { dispatch_id: "dispatch-grandchild", parent_dispatch_id: "dispatch-one", parent_session_id: "child-session", session_id: "grandchild-session", after: lower, through: frontier },
+    { dispatch_id: "dispatch-reused", parent_dispatch_id: null, parent_session_id: "ordinary-session", session_id: "child-session", after: upper, through: { ...frontier, ledger: 12 } },
+  ], unresolved: [{ dispatch_id: "dispatch-pending", parent_dispatch_id: null, parent_session_id: "ordinary-session", reason: "dispatch-not-settled" }] }
+  const body = { ...fixture().items[0]!.report.body, target: { kind: "session", id: "ordinary-session" }, participation,
+    participant_from: [{ dispatch_id: "dispatch-one", through: lower, owner: 0 }],
+    participant_through: [{ dispatch_id: "dispatch-one", through: frontier, owner: 1 }], participant_private_reviews_excluded: 2 }
+  const before = JSON.stringify(body)
+  const html = renderIncrementalLearningHTML({ format: "loom-incremental-learning-report-view/v1", body })
+  expect(html).toContain('href="#participants"')
+  expect(html).toContain("3 established dispatch windows across 2 participating Sessions")
+  expect(html).toContain('Child of <a href="#participants-dispatch-1">Dispatch 1</a> in Participating Session 1')
+  expect(html).toContain("This Session is reused by multiple dispatches")
+  expect(html).toContain("After 2; processed through 6.")
+  expect(html).not.toContain("After 2; processed through 9.")
+  expect(html).toContain("1 dispatch relationships remain outside")
+  expect(html).toContain("The dispatch has not settled")
+  expect(html).toContain("2 private participant review sources were excluded")
+  expect(html).toContain("do not claim that all participant work has been processed or completed")
+  expect(JSON.stringify(body)).toBe(before)
+  const visible = html.replace(/<details[^>]*>[\s\S]*?<\/details>/g, "")
+  expect(visible).not.toContain("dispatch-one")
+})

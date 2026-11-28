@@ -1,8 +1,9 @@
-import { canonical, digest, ProcessingBudget, ProcessingLimitError, uid, type Actor } from "./model.js"
+import { canonical, digest, ProcessingBudget, ProcessingLimitError, uid, type Actor, type RecordKind } from "./model.js"
 import { RECORD_KINDS, type Store } from "./store.js"
 import type { AutomaticLearning } from "./automatic-learning.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
-import type { EngineeringHistoryQuery, EngineeringHistoryRecord, EngineeringHistoryRelationship, EngineeringHistoryView } from "./engineering-history.js"
+import { engineeringHistoryRecordPresentation, type EngineeringHistoryQuery, type EngineeringHistoryRecord,
+  type EngineeringHistoryRelationship, type EngineeringHistoryView } from "./engineering-history.js"
 import type { EngineeringHistoryOwners } from "./engineering-trajectories.js"
 import type { ObjectiveIndex } from "./objectives.js"
 import { evaluationFrontier, evaluationParticipation, evaluationTarget, type EvaluationCutoff, type EvaluationParticipation,
@@ -338,8 +339,17 @@ export class RetrospectivePopulations {
         const resolved = await original(reference.kind, reference.id, participant.session_id, reference)
         if (resolved.status !== "available") throw new Error("Engineering participant original unavailable during preview")
         if (this.automatic.sources.isEvaluation(resolved.source)) continue
+        let narrative: Record<string, unknown> = {}
+        if (reference.kind === "ledger-record") {
+          const value = resolved.value!, sequence = Number(resolved.source.revision)
+          if (!RECORD_KINDS.includes(value.kind as RecordKind) || !object(value.data)
+            || typeof value.created_at !== "string" || !Number.isSafeInteger(sequence) || sequence < 1)
+            throw new Error("Engineering participant narrative source unavailable")
+          narrative = { ...engineeringHistoryRecordPresentation(value.kind as RecordKind, value.data),
+            record_kind: value.kind, recorded_at: value.created_at, sequence }
+        }
         add(resolved.source, LOCAL_VIEWS[reference.kind]!, "available", basis,
-          { participant_session_id: participant.session_id, dispatch_id: participant.dispatch_id,
+          { ...narrative, participant_session_id: participant.session_id, dispatch_id: participant.dispatch_id,
             source_boundary: { after: participant.after, through: participant.through } },
           ["Membership is bounded to this individual dispatch; reused Session history outside the interval is excluded."])
       }

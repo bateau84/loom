@@ -29,6 +29,7 @@ const manifest = { format: "loom-session-retrospective-browser-fixtures/v1", hea
   source_sha256: {} as Record<string, string>, fixtures: [] as Array<Record<string, unknown>>,
   boundaries: {} as Record<string, unknown>, resources: {} as Record<string, unknown>,
   limitations: ["Controlled Session fixture, not recovered private historical work.", "Scripted interpretation tests S5 publication/readback; it does not qualify model reasoning.",
+    "Participant dispatch windows are controlled source-owner fixtures; installed native dispatch qualification is separate.",
     "Automated navigation does not establish human or screen-reader comprehension.", "No production model execution authority is granted."] }
 for (const path of ["src/plugin.ts", "src/learning.ts", "src/evaluation-subject.ts", "src/automatic-learning.ts", "src/learning-sources.ts",
   "src/retrospective-populations.ts", "src/retrospective-contract.ts", "src/evaluation-store.ts", "src/evaluator-interpretation-view.ts",
@@ -41,22 +42,22 @@ const ownerReads = observeSourceReads()
 const f = await registeredLoom([], { directory })
 const state = openState(join(directory, "state", "loom", "actions-v1", digest({ project: "tool-help", canonical: directory })))
 let call = 0
-async function execute(tool: string, request: Record<string, unknown>, format?: "json" | "html" | "markdown") {
+async function execute(tool: string, request: Record<string, unknown>, format?: "json" | "html" | "markdown", session = owner) {
   const id = "browser-call-" + ++call, start = performance.now(), args = format ? { ...request, response_format: format } : request
   try {
-    const response = await f.tools.get(tool).execute(args, { sessionID: owner, agent: "author", messageID: id, id, signal: new AbortController().signal })
+    const response = await f.tools.get(tool).execute(args, { sessionID: session, agent: "author", messageID: id, id, signal: new AbortController().signal })
     assert.equal(typeof response.content, "string")
     const disclosure = f.permissionRequests.at(-1)?.metadata?.view_sha256
     if (tool === "history" || tool === "insights") assert.equal(disclosure, sha256(response.content), "Final permission binds exact returned bytes")
-    log.push({ tool, operation: args.operation, format: format ?? "json", elapsed_ms: performance.now() - start,
+    log.push({ tool, session_id: session, operation: args.operation, format: format ?? "json", elapsed_ms: performance.now() - start,
       returned_bytes: Buffer.byteLength(response.content), ok: true })
     return { content: response.content as string, disclosure }
   } catch (error) {
-    log.push({ tool, operation: args.operation, format: format ?? "json", elapsed_ms: performance.now() - start, returned_bytes: 0, ok: false, error: String(error) })
+    log.push({ tool, session_id: session, operation: args.operation, format: format ?? "json", elapsed_ms: performance.now() - start, returned_bytes: 0, ok: false, error: String(error) })
     throw error
   }
 }
-const json = async (tool: string, request: Record<string, unknown>) => JSON.parse((await execute(tool, request)).content).result
+const json = async (tool: string, request: Record<string, unknown>, session = owner) => JSON.parse((await execute(tool, request, undefined, session)).content).result
 async function save(name: string, tool: string, request: Record<string, unknown>, options: Record<string, unknown> = {}) {
   const responses = { json: await execute(tool, request, "json"), html: await execute(tool, request, "html"), markdown: await execute(tool, request, "markdown") }
   for (const [format, response] of Object.entries(responses)) {
@@ -70,7 +71,7 @@ async function save(name: string, tool: string, request: Record<string, unknown>
     disclosure_sha256: Object.fromEntries(Object.entries(responses).map(([key, value]) => [key, value.disclosure])) })
   return view
 }
-const record = async (kind: string, statement: string, verdict?: string) => json("record", { operation: "add", session_only: true, kind, statement, ...(verdict ? { verdict } : {}) })
+const record = async (kind: string, statement: string, verdict?: string, session = owner) => json("record", { operation: "add", session_only: true, kind, statement, ...(verdict ? { verdict } : {}) }, session)
 const count = (table: string, derived = false) => {
   const db = derived ? state.derived : state.ledger
   return db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)
@@ -202,9 +203,49 @@ try {
     membership_unchanged_after_evaluation: true, failed_retrieval_audit: audit,
     increments: { first: first.batch_id, second: second.batch_id, repeated: repeated.batch_id,
       second_new_sources: secondBody.new_sources, earlier_concern_origin: retained.inspect }, execution, publication }
+
+  // The existing registered read path renders controlled owned dispatch windows.
+  // This fixture does not impersonate an installed native dispatch qualification.
+  let participantDispatch = 0
+  const startParticipant = (parent: string, child: string) => {
+    const input = "browser-participant-input-" + ++participantDispatch
+    const dispatch = state.learning.automatic.dispatches.begin({ session_id: parent, agent: "author" },
+      { session_id: parent, message_id: input, call_id: input }, "author", digest(input))
+    state.learning.automatic.dispatches.bind(dispatch.dispatch_id, { id: child, parentID: parent, agent: "author" })
+    state.learning.automatic.dispatches.prompt(dispatch.dispatch_id, child, input)
+    return { id: dispatch.dispatch_id, settle: () => state.learning.automatic.dispatches.settle(child, input) }
+  }
+  const child = "browser-engineering-child", grandchild = "browser-engineering-grandchild", unfinished = "browser-running-child"
+  const priorChild = await record("result", "Unrelated earlier child goal is outside the selected dispatch windows.", undefined, child)
+  const firstDispatch = startParticipant(owner, child)
+  const childFinding = await record("concern", "Child finding: the interface correction needs a separate Ethernet check.", undefined, child)
+  const nestedDispatch = startParticipant(child, grandchild)
+  const nestedVerification = await record("qa", "Grandchild verification: Wi-Fi reconnect passed; Ethernet was not exercised.", "pass", grandchild)
+  nestedDispatch.settle(); firstDispatch.settle()
+  const reusedDispatch = startParticipant(owner, child)
+  const reusedCorrection = await record("result", "Reused child correction: retain the Ethernet coverage gap after the Wi-Fi-only pass.", undefined, child)
+  reusedDispatch.settle()
+  const runningDispatch = startParticipant(owner, unfinished)
+  const runningRecord = await record("result", "Running child output remains outside the settled participant windows.", undefined, unfinished)
+  const participantIncrement = await increment()
+  const participantPreview = await save("participating-session-preview", "history", { operation: "preview-population", selection: {
+    target: { kind: "session", id: owner }, question: "Explain the child investigation, nested verification, reused child correction and unresolved participation." }, limit: 50 })
+  assert.ok(participantPreview.items.some((item: any) => item.source.id === childFinding.id))
+  assert.ok(participantPreview.items.some((item: any) => item.source.id === nestedVerification.id))
+  assert.ok(participantPreview.items.some((item: any) => item.source.id === reusedCorrection.id))
+  assert.ok(!participantPreview.items.some((item: any) => item.source.id === priorChild.id || item.source.id === runningRecord.id))
+  const participantReport = await save("learning-participants", "insights", { operation: "learning-report", batch_id: participantIncrement.batch_id })
+  assert.equal(participantReport.body.participation.participants.length, 3)
+  assert.equal(participantReport.body.participation.unresolved.length, 1)
+  const childOriginal = participantPreview.items.find((item: any) => item.source.id === nestedVerification.id)
+  await save("participant-original", "history", childOriginal.inspect)
+  manifest.boundaries.participants = { child_finding: childFinding.id, grandchild_verification: nestedVerification.id,
+    reused_correction: reusedCorrection.id, excluded_earlier_child: priorChild.id, unresolved_record: runningRecord.id,
+    dispatches: [firstDispatch.id, nestedDispatch.id, reusedDispatch.id], unresolved_dispatch: runningDispatch.id,
+    participant_batch: participantIncrement.batch_id, selected_original_request: childOriginal.inspect }
   await writeFile(join(output, "reader-context.json"), JSON.stringify({ directory, session_id: owner }, null, 2))
   await writeFile(join(output, "PUBLIC-HELP.md"), "# Registered tool help\n\n" + ["history", "insights"].map(name => "## " + name + "\n\n" + f.tools.get(name).description + "\n").join("\n"))
-  await writeFile(join(output, "START-HERE.md"), "# Controlled ordinary Session retrospective\n\nStart with `session-preview.html`, `evaluation-report.html`, `learning-progress.html` and `learning-resumed.html`. Each is exact output from the registered Loom interface. Saved pages describe their recorded read boundary; they do not update themselves. This controlled fixture is not a recovered private historical conversation.\n\nUse only supported requests shown by the pages and PUBLIC-HELP.md. From the repository, run:\n\n    bun tests/session-retrospective-browser/read.ts FIXTURE_DIRECTORY TOOL REQUEST_JSON\n\nTOOL is history or insights. REQUEST_JSON is one JSON object copied from the page, passed as one quoted argument. The reader accepts the limits in copied public requests: history pages up to 50, learning-progress up to 20 and other report pages up to 100. Omit limit for the reader default of 5. Responses are bounded and authorization is checked by the registered callback. No database or implementation inspection is needed. Reads are logged in reader-log.jsonl for cost review.\n\nThe subject owner also returned this read-only audit request:\n\n```json\n" + JSON.stringify(established.audit, null, 2) + "\n```\n\nQuestions: What was attempted? What was corrected? What remains unverified? Does caught-up mean complete? Which earlier original supports the retained concern? Did later continuation or failed evaluation retrieval enter the original frozen subject? Identify what this fixture cannot establish.\n\nFor an independent comprehension assessment, use only these public pages, tool help and the bounded reader. Do not read fixture-state, manifest.json, reader-context.json, the generator, tests or implementation files. Explain any unanswered question instead of filling it in from the fixture setup.\n")
+  await writeFile(join(output, "START-HERE.md"), "# Controlled ordinary Session retrospective\n\nStart with `session-preview.html`, `evaluation-report.html`, `learning-progress.html` and `learning-resumed.html`. For the participating child trajectory, use `participating-session-preview.html`, `learning-participants.html` and `participant-original.html`. Each is exact output from the registered Loom interface. Saved pages describe their recorded read boundary; they do not update themselves. This controlled fixture is not a recovered private historical conversation.\n\nUse only supported requests shown by the pages and PUBLIC-HELP.md. From the repository, run:\n\n    bun tests/session-retrospective-browser/read.ts FIXTURE_DIRECTORY TOOL REQUEST_JSON\n\nTOOL is history or insights. REQUEST_JSON is one JSON object copied from the page, passed as one quoted argument. The reader accepts the limits in copied public requests: history pages up to 50, learning-progress up to 20 and other report pages up to 100. Omit limit for the reader default of 5. Responses are bounded and authorization is checked by the registered callback. No database or implementation inspection is needed. Reads are logged in reader-log.jsonl for cost review.\n\nThe subject owner also returned this read-only audit request:\n\n```json\n" + JSON.stringify(established.audit, null, 2) + "\n```\n\nQuestions: What was attempted? What was corrected? What remains unverified? Does caught-up mean complete? Which earlier original supports the retained concern? Did later continuation or failed evaluation retrieval enter the original frozen subject? Which child finding and grandchild verification are included? Does a reused Session become one merged dispatch? Why is the running child excluded? Identify what this fixture cannot establish.\n\nFor an independent comprehension assessment, use only these public pages, tool help and the bounded reader. Do not read fixture-state, manifest.json, reader-context.json, the generator, tests or implementation files. Explain any unanswered question instead of filling it in from the fixture setup.\n")
 } finally {
   published?.close()
   state.close()

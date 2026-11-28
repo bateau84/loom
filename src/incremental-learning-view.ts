@@ -1,5 +1,6 @@
 import { ProcessingLimitError } from "./model.js"
-import { escapeRetrospectiveHTML as html, retrospectiveDetails, retrospectiveHTMLDocument, retrospectiveMapping as map } from "./retrospective-source-view.js"
+import { escapeRetrospectiveHTML as html, retrospectiveDetails, retrospectiveHTMLDocument, retrospectiveMapping as map,
+  retrospectiveParticipationHTML } from "./retrospective-source-view.js"
 
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const text = (value: unknown): string | null => typeof value === "string" && value.trim() ? value : null
@@ -59,6 +60,9 @@ function retainedCoverage(retained: Record<string, unknown>): string {
     + (retained.concerns_next ? retrospectiveDetails("Continue retained concerns", retained.concerns_next) : '')
     + (retained.unfinished_next ? retrospectiveDetails("Continue unmatched starts", retained.unfinished_next) : '')
 }
+const participationHTML = (body: Record<string, unknown>, id: string) => retrospectiveParticipationHTML(body.participation,
+  { id, root_session: map(body.target).id, processed: true, from: body.participant_from,
+    through: body.participant_through, private_reviews_excluded: body.participant_private_reviews_excluded })
 function reportHTML(value: unknown, index: number): string {
   const item = map(value), batch = map(item.batch), report = map(item.report), body = bodyOf(value), retained = map(body.retained)
   const concerns = array(retained.concerns), unfinished = array(retained.unfinished)
@@ -71,6 +75,7 @@ function reportHTML(value: unknown, index: number): string {
     + (body.new_sources !== undefined ? '<p>' + html(body.new_sources) + ' new eligible sources; ' + html(body.excluded_sources ?? 0) + ' learning or otherwise excluded sources.</p>' : '')
     + (body.earlier_context_sources !== undefined ? '<p>Earlier sources selected as context: ' + html(body.earlier_context_sources) + '. Carried concerns are retained separately below.</p>' : '')
     + '<p>Processing this increment does not establish engineering success or objective completion.</p>'
+    + participationHTML(body, 'increment-' + index + '-participation')
     + (Object.keys(counts).length ? '<details><summary>Recorded event categories</summary><dl>' + Object.entries(counts).map(([key, value]) => '<dt>' + html(key.replaceAll("-", " ")) + '</dt><dd>' + html(value) + '</dd>').join('') + '</dl></details>' : '')
     + (concerns.length ? '<h4>Findings retained across increments</h4>' + retainedHTML(concerns, "") : '')
     + (unfinished.length ? '<h4>Recorded work without a paired finish</h4>' + retainedHTML(unfinished, "") : '')
@@ -90,9 +95,10 @@ export function renderIncrementalLearningHTML(value: unknown): string {
   if (progress) content += '<section id="progress" class="panel" tabindex="-1"><h2>' + html(status) + '</h2><p>Each increment selects new eligible evidence after the last successfully committed boundary. Failed or cancelled work does not silently advance that checkpoint.</p>'
     + (view.processing_block ? '<p class="notice">' + html(reasonLabel(processingBlock.reason)) + '</p>'
       + retrospectiveDetails("Inspect the processing block", processingBlock.inspect) : '')
-    + '<h3>Last successfully committed evidence</h3>' + boundaries(view.committed)
-    + '<h3>Latest observed evidence</h3>' + boundaries(view.observed)
+    + '<h3>Selected Session: last successfully committed evidence</h3>' + boundaries(view.committed)
+    + '<h3>Selected Session: latest observed evidence</h3>' + boundaries(view.observed)
     + '<p class="meta">These are independent source-owner sequence positions, not counts of independent goals.</p>'
+    + '<p>Participating child Sessions keep separate dispatch boundaries and processing positions, shown with each saved increment below.</p>'
     + '<h3>Model interpretation</h3><p>' + html(INFERENCE_LABELS[String(inference.state)] ?? inference.state ?? "Availability is not included in this view.") + '</p>'
     + (inference.reason ? '<p class="notice">' + html(reasonLabel(inference.reason)) + '</p>' : '')
     + (array(inference.reasons).length ? '<ul>' + array(inference.reasons).map(reason => '<li>' + html(reasonLabel(reason)) + '</li>').join('') + '</ul>' : '')
@@ -105,8 +111,9 @@ export function renderIncrementalLearningHTML(value: unknown): string {
   else content += '<section id="progress" class="panel" tabindex="-1"><h2>Saved increment</h2>'
     + (view.availability && view.availability !== "available" ? '<p class="notice">The saved report is ' + html(view.availability) + '. No engineering conclusion can be inferred from the unavailable report.</p>' : '')
     + '<p>New eligible sources: ' + html(body.new_sources ?? "Not included in this section") + '. Earlier sources selected as context: ' + html(body.earlier_context_sources ?? "Not included") + '.</p>'
-    + '<h3>Evidence processed through</h3>' + boundaries(body.through ?? view.through)
+    + '<h3>Selected Session: evidence processed through</h3>' + boundaries(body.through ?? view.through)
     + '<p>Reported processing completion is distinct from engineering completion. Earlier reports remain immutable.</p></section>'
+    + participationHTML(body, "participants")
     + '<section id="concerns" class="panel" tabindex="-1"><h2>Retained findings and concerns</h2>'
     + retainedHTML(array(retained.concerns).length ? array(retained.concerns) : view.section === "concerns" ? items : [], "No retained concerns are included in this page. Consult coverage and the exact continuation before inferring that none remain.")
     + '</section><section id="unfinished" class="panel" tabindex="-1"><h2>Recorded work without a paired finish</h2>'
@@ -120,6 +127,7 @@ export function renderIncrementalLearningHTML(value: unknown): string {
     + retrospectiveDetails("Exact learning report and technical metadata", value, "learning-technical")
   const nav = '<nav aria-label="Learning sections"><a href="#progress">Evidence coverage</a>'
     + (progress ? '<a href="#increments">Accumulated learning</a>' : '<a href="#concerns">Retained findings</a><a href="#unfinished">Unfinished work</a>')
+    + (!progress && body.participation ? '<a href="#participants">Participating Sessions</a>' : '')
     + (navigation.later_work ? '<a href="#later-work">Later engineering work</a>' : '')
     + '<a href="#learning-navigation">Continue inspection</a><a href="#learning-technical">Technical details</a></nav>'
   return bounded(retrospectiveHTMLDocument(progress ? "Session learning progress" : "Saved learning increment", content, nav, "learning"))
