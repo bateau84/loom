@@ -27,7 +27,7 @@ from installed_learning_stage3 import make_session, report_result, until
 from installed_questions import Scenario, audit_session, events, final_events, request, result_value
 
 
-HOST = "2.3.0"
+HOST = "2.4.2"
 CHECKS = {
     "S4-native-authored-whole-objective-source-preparation",
     "S4-native-stable-request-review-and-issue-replay",
@@ -479,7 +479,7 @@ def run(args) -> dict:
                     + ([{"action": "read", "resource": "*ledger.sqlite", "effect": "deny"}]
                        if name == "restricted" else []),
                 } for name in ("general", "restricted")},
-                "model": "question-fixture/reader", "update": "disable", "share": "disabled",
+                "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
             }
             (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(encoded(config))
             (project / ".loom.yaml").write_text("instructions: {enabled: false}\nledger: {capture: automatic}\n")

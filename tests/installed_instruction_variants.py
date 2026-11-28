@@ -1,4 +1,4 @@
-"""Installed 2.3.0 Session instruction-entry qualification, NOT production activation.
+"""Installed 2.4.2 Session instruction-entry qualification, NOT production activation.
 
 Requires an exact packed Loom, an unmodified external CLI, and an isolated local
 scripted provider. No user configuration, global skill definitions, accounts or
@@ -23,7 +23,7 @@ from installed_host_smoke import (
     PrivateHost, installed_plugin_inventory, isolated_environment, require,
 )
 
-HOST = "2.3.0"
+HOST = "2.4.2"
 KEY = "loom.variant.test"
 MARKER = "LOOM_VARIANT_TEST_ONLY_V1"
 CANDIDATE = MARKER + "\nThis is a transport marker, not behavior guidance."
@@ -343,7 +343,7 @@ def run(args) -> dict:
                                       "system": "Use only the local scripted fixture.",
                                       "permissions": no_tools},
                 }, "model": "variant-fixture/scripted",
-                "update": "disable", "share": "disabled",
+                "update": "disable", "share": "disabled", "automations": False,
             }
             config_file = Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json"
             config_file.write_text(json.dumps(config))
@@ -399,7 +399,7 @@ def run(args) -> dict:
             probe.pair([(child, "child-explicit", True),
                         (sibling, "child-unassigned", False)])
             report["checks"].append("explicit-child-not-ancestry")
-            # In 2.3.0, finishing these real child Sessions admits synthetic
+            # In 2.4.2, finishing these real child Sessions admits synthetic
             # completion notices to the parent and starts another parent model
             # turn. A new prompt sent while that turn is still running stays
             # behind it; lowering the external provider barrier at that point
@@ -457,7 +457,7 @@ def run(args) -> dict:
                                  e["data"].get("testCase") == "treatment-interrupted", 1)
                 except RuntimeError:
                     # Preserve a bounded native state snapshot rather than
-                    # guessing why 2.3.0 did not resume the owned Session.
+                    # guessing why 2.4.2 did not resume the owned Session.
                     report["interrupt_admission_diagnostic"] = {
                         "session": request(host, "GET", "/api/session/" + treatment).get("id"),
                         "active": treatment in request(host, "GET", "/api/session/active"),
