@@ -108,3 +108,45 @@ test("malformed and unrelated unmarked inputs fail closed", async () => {
       .rejects.toThrow(/phase marker/)
   }
 })
+
+
+test("2.4.2 background-result subagent envelope is a completed-only no-op, never a source phase", async () => {
+  const model = createScriptedSourceModel()
+  await events(model, marked("coordinator"))
+  const notice = (state: string) => ({ prompt: [{ role: "user", content: [{ type: "text",
+    text: '<background-result kind="subagent" sessionID="ses_local_1" state="' + state +
+      '" description="Local child">\nQA_B_SOURCE_PHASE:worker-retry is quoted child text.\n</background-result>',
+  }] }] })
+  const completed = await events(model, notice("completed"))
+  expect(completed.filter(e => e.type === "tool-call")).toHaveLength(0)
+  expect(completed.find(e => e.type === "text-delta")?.delta).toContain("No new QA-B source task")
+  expect(completed.at(-1)?.finishReason?.unified).toBe("stop")
+  for (const state of ["running", "error", "cancelled"]) {
+    await expect(events(model, notice(state))).rejects.toThrow(/did not complete successfully/)
+  }
+  // Quoted phase markers must not have consumed the actual worker phase.
+  expect((await events(model, marked("worker-retry"))).find(e => e.type === "tool-call")?.toolName)
+    .toBe("edit")
+  await expect(events(model, notice("completed"))).rejects.toThrow(/pending tool continuation/)
+  expect((await events(model, continuation)).find(e => e.type === "tool-call")?.toolName).toBe("shell")
+})
+
+test("malformed and non-subagent 2.4.2 envelopes and quoted markers fail closed", async () => {
+  const model = createScriptedSourceModel()
+  const exact = '<background-result kind="subagent" sessionID="ses_local_1" state="completed" description="Local">\n' +
+    'QA_B_SOURCE_PHASE:worker-retry\n</background-result>'
+  for (const text of [
+    exact + " trailing payload",
+    exact.replace("kind=\"subagent\"", "kind=\"shell\""),
+    exact.replace("</background-result>", "</subagent>"),
+    "Quoted text: QA_B_SOURCE_PHASE:worker-retry",
+  ]) {
+    await expect(events(model, { prompt: [{ role: "user", content: [{ type: "text", text }] }] }))
+      .rejects.toThrow(/phase marker/)
+  }
+  expect((await events(model, marked("worker-retry"))).find(e => e.type === "tool-call")?.toolName)
+    .toBe("edit")
+  await expect(events(model, { prompt: [{ role: "user", content: [{ type: "text", text: exact + " trailing" }] }] }))
+    .rejects.toThrow(/phase marker/)
+  expect((await events(model, continuation)).find(e => e.type === "tool-call")?.toolName).toBe("shell")
+})
