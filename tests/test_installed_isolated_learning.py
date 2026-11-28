@@ -4,12 +4,21 @@ import json
 import unittest
 
 from installed_isolated_learning import (
-    assert_concurrent_dispatch_identity, assert_helper_accounting, assert_native_source_permission, assert_no_engineering_input,
+    assert_concurrent_dispatch_identity, assert_helper_accounting, assert_native_source_blocked,
+    assert_native_source_permission, assert_no_engineering_input,
     assert_population, owned_dispatches,
 )
 
 
 class IsolatedLearningOracleTest(unittest.TestCase):
+    def test_native_source_denial_is_distinct_from_unknown_purpose(self):
+        assert_native_source_blocked({"opportunity": {"state": "blocked", "reason": "native-authorization-unavailable"}})
+        for opportunity in (None, {"state": "blocked", "reason": "learning-purpose-unavailable"},
+                            {"state": "pending", "reason": "native-authorization-unavailable"},
+                            {"state": "complete", "reason": None}):
+            with self.assertRaisesRegex(RuntimeError, "authorization block"):
+                assert_native_source_blocked({"opportunity": opportunity})
+
     def test_source_grants_require_exact_native_assertion_results_without_evaluate_hook(self):
         for allowed in (True, False):
             receipt = {"status": 200 if allowed else 403, "body": {"allowed": allowed},

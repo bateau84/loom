@@ -264,6 +264,12 @@ def assert_native_source_permission(receipt, session, sources, allowed):
             "Native source assertion lost its exact actor, sources or authority receipt")
 
 
+def assert_native_source_blocked(owner_state):
+    opportunity = owner_state.get("opportunity") or {}
+    require(opportunity.get("state") == "blocked" and opportunity.get("reason") == "native-authorization-unavailable",
+            "Denied native source is not reported as an authorization block")
+
+
 def native_source_permission(case, session, sources, allowed):
     """Use the same private, pinned native assertion bridge as the packed owner."""
     endpoint = json.loads((case.root / "increment-permissions.json").read_text())
@@ -374,6 +380,7 @@ def _frozen_increment_recovery(case, scenario, learning, ledger, check, evidence
     denied = until(lambda: case.driver("increment-inspect"), lambda value: (value["opportunity"] or {}).get("state") == "blocked",
                    "selected-source denied recovery remains pending")
     evidence["denied_owner_state"] = denied
+    assert_native_source_blocked(denied)
     require(denied["frozen"] == frozen and denied["subject"] == subject,
             "Selected-source denial changed or committed the frozen increment")
     settled_dispatches(learning, {later["dispatch_id"], reused["dispatch_id"]})
@@ -402,6 +409,7 @@ def _frozen_increment_recovery(case, scenario, learning, ledger, check, evidence
         "fresh work remains denied by the actual later-source policy")
     evidence["later_source_denied_after_retry"] = native_source_permission(case, session, [later["child_session_id"]], False)
     evidence["fresh_denied_owner_state"] = after
+    assert_native_source_blocked(after)
     require(after["head"]["id"] == frozen["id"] and after["head"]["published_state"] == "complete",
             "Later denied work replaced the successfully recovered checkpoint")
     check("installed-frozen-increment-recovery-uses-saved-participation-and-current-native-grants",

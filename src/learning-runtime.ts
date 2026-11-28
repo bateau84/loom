@@ -145,6 +145,7 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
               await abortable(options.classifySession(opportunity.session_id, classificationSignal), classificationSignal)
             }
             if (participation) {
+              stage = "native-authorization-unavailable"
               const sourceSessions = [...new Set([...participation.participants.map(item => item.session_id),
                 ...participation.unresolved.flatMap(item => item.session_id ? [item.session_id] : [])])].sort()
               const principal = await abortable(options.checkedSession(opportunity.session_id), signal)

@@ -5,22 +5,25 @@ import { Learning } from "../src/learning.js"
 import { Store } from "../src/store.js"
 import { registerAutomaticLearning } from "../src/learning-runtime.js"
 import { INCREMENTAL_SCOPE } from "../src/automatic-learning.js"
+import { digest } from "../src/model.js"
 
 async function until(check: () => boolean, label: string, timeout = 5000) {
   const deadline = Date.now() + timeout
   while (!check()) { if (Date.now() >= deadline) throw new Error("Timed out: " + label); await new Promise(r => setTimeout(r, 5)) }
 }
-async function fixture(callbacks: { onIncrement?: () => Promise<void>; onCatchUp?: () => Promise<void | { retry_at?: number }> } = {}) {
+async function fixture(callbacks: { onIncrement?: () => Promise<void>; onCatchUp?: () => Promise<void | { retry_at?: number }>;
+  onPermission?: (input: { resources: string[] }) => Promise<void>; classifySession?: () => Promise<void> } = {}) {
   const ledger = new Database(":memory:"), db = new Database(":memory:"), store = new Store(ledger), learning = new Learning(db, store, ledger)
   const actor = { session_id: "session", agent: "ordinary-agent" }, config = defaults(), hooks = new Map<string, (input: any) => Promise<void>>()
   config.learning.coalesce_ms = 10; config.learning.max_sources = 2
   const permissions: unknown[] = [], warnings: unknown[] = [], signal = new AbortController()
   const runtime = await registerAutomaticLearning({
     session: { hook: async (name: string, callback: any) => { hooks.set(name, callback); return { dispose: async () => { hooks.delete(name) } } } },
-    permission: { assert: async (input: unknown) => { permissions.push(input) } },
+    permission: { assert: async (input: { resources: string[] }) => { permissions.push(input); await callbacks.onPermission?.(input) } },
   } as any, { learning, ledgerPath: "ledger", learningPath: "learning", signal: signal.signal,
     getConfig: async () => ({ config, errors: [], sources: [] }), checkedSession: async id => ({ id, agent: actor.agent }),
-    warn: error => warnings.push(error), onIncrement: callbacks.onIncrement, onCatchUp: callbacks.onCatchUp })
+    warn: error => warnings.push(error), onIncrement: callbacks.onIncrement, onCatchUp: callbacks.onCatchUp,
+    classifySession: callbacks.classifySession })
   const idle = () => learning.automatic.history.opportunity(actor.session_id)?.state === "idle"
   return { ledger, db, store, learning, actor, config, hooks, permissions, warnings, runtime, signal, idle,
     close: async () => { await runtime.dispose(); db.close(); ledger.close() } }
@@ -78,6 +81,36 @@ test("a blocked source failure settles the opportunity without a busy loop and r
     await until(f.idle, "restored original retry")
     expect(f.learning.automatic.history.listScope(f.actor.session_id, INCREMENTAL_SCOPE).items).toHaveLength(1)
     expect(f.learning.automatic.history.latestInScope(f.actor.session_id, INCREMENTAL_SCOPE, true)).not.toBeNull()
+  } finally { await f.close() }
+})
+
+test("a denied participant source reports authorization failure after successful purpose classification and recovers", async () => {
+  let denied = true, classified = 0
+  const f = await fixture({ classifySession: async () => { classified++ }, onPermission: async input => {
+    if (denied && input.resources.some(resource => resource.startsWith("loom:evidence:") && resource.includes("session:child")))
+      throw new Error("Selected child permission revoked")
+  } })
+  try {
+    const dispatches = f.learning.automatic.dispatches
+    const dispatch = dispatches.begin(f.actor, { session_id: f.actor.session_id, message_id: "parent-input", call_id: "owned-dispatch" },
+      f.actor.agent, digest("Inspect the engineering source"))
+    dispatches.bind(dispatch.dispatch_id, { id: "child", parentID: f.actor.session_id, agent: f.actor.agent })
+    dispatches.prompt(dispatch.dispatch_id, "child", "child-input")
+    const original = f.store.record({ session_id: "child", agent: f.actor.agent }, undefined,
+      { kind: "result", statement: "Participating child finding" })
+    dispatches.settle("child", "child-input")
+    f.store.record(f.actor, undefined, { kind: "result", statement: "Parent engineering work" })
+    f.runtime.notify(f.actor.session_id)
+    await until(() => f.learning.automatic.history.opportunity(f.actor.session_id)?.state === "blocked", "participant permission block")
+    expect(classified).toBeGreaterThan(0)
+    expect(f.learning.automatic.history.opportunity(f.actor.session_id)?.reason).toBe("native-authorization-unavailable")
+    expect(f.learning.automatic.history.latestInScope(f.actor.session_id, INCREMENTAL_SCOPE, true)).toBeNull()
+    denied = false
+    f.runtime.notify(f.actor.session_id)
+    await until(f.idle, "restored participant source permission")
+    const completed = f.learning.automatic.history.latestInScope(f.actor.session_id, INCREMENTAL_SCOPE, true)!
+    expect(f.learning.automatic.history.frozenIncrement(completed.id, f.actor.session_id).members
+      .flatMap(member => member.source_refs).some(ref => ref.id === original.id)).toBe(true)
   } finally { await f.close() }
 })
 
