@@ -408,22 +408,39 @@ def run(args) -> dict:
                       limitation="Read policy does not fence parent inline disclosure. Loom delivery enforcement remains unimplemented.")
                 report["scenarios"]["Q5"].update(status="UNQUALIFIED", scope="native transfer enforcement unsupported; actual inline bypass observed with synthetic bytes")
 
-                # Q6: real Code Mode calls share the outer native key. Loom
-                # intentionally omits its own meta tools; do not invent rows or
-                # native inner IDs to make that observed coverage gap disappear.
+                # Q6: 2.4.2 gives each inner Code Mode invocation a unique
+                # identity in hooks. The outer execute remains separate; Loom
+                # still excludes its own meta-tool observations.
                 report["active_scenario"] = "Q6"
                 opaque = scenario.create()
                 before = event_count(root)
                 scenario.command(opaque, "return await Promise.all([tools.loom.context({}), tools.loom.context({})])")
-                inner = [e["data"] for e in events(root, after=before) if e["type"] == "tool-after"
-                         and e["data"].get("tool") in ("loom_context", "loom.context") and e["data"].get("sessionID") == opaque]
-                require(len(inner) == 2 and len({call_key(e) for e in inner}) == 1, "Expected actual opaque inner-call collision not exercised")
+                trace = [e for e in events(root, after=before) if e["data"].get("sessionID") == opaque]
+                inner_before = [e["data"] for e in trace if e["type"] == "tool-before"
+                                and e["data"].get("tool") in ("loom_context", "loom.context")]
+                inner = [e["data"] for e in trace if e["type"] == "tool-after"
+                         and e["data"].get("tool") in ("loom_context", "loom.context")]
+                inner_keys = {call_key(e) for e in inner}
+                require(len(inner_before) == len(inner) == len(inner_keys) == 2
+                        and all(all(key) for key in inner_keys)
+                        and {call_key(e) for e in inner_before} == inner_keys
+                        and all(e.get("codemode") is True for e in inner_before + inner),
+                        "Expected two distinct, correctly paired native inner Code Mode invocations")
+                outer_before = [e["data"] for e in trace if e["type"] == "tool-before"
+                                and e["data"].get("tool") == "execute"]
+                outer_after = [e["data"] for e in trace if e["type"] == "tool-after"
+                               and e["data"].get("tool") == "execute"]
+                require(len(outer_before) == len(outer_after) == 1
+                        and all(call_key(outer_before[0]))
+                        and call_key(outer_before[0]) == call_key(outer_after[0])
+                        and call_key(outer_after[0]) not in inner_keys,
+                        "Expected one separately paired native outer execute")
                 records = scenario.invoke(opaque, "record", {"operation": "query", "session_only": True, "limit": 50})["items"]
                 unpaired = [row for row in records if row["kind"] == "observation" and row["data"].get("phase") == "finished"
                             and row["data"].get("tool") in ("loom_context", "loom.context")]
                 require(not unpaired, "Production meta-tool capture contract changed; requalify rather than infer inner provenance")
                 outer_finished = [row for row in records if row["kind"] == "observation" and row["data"].get("phase") == "finished"
-                                  and row["data"].get("tool") == "execute" and row["data"].get("call_id") == inner[0]["id"]]
+                                  and row["data"].get("tool") == "execute" and row["data"].get("call_id") == outer_after[0]["id"]]
                 require(len(outer_finished) == 1 and outer_finished[0]["data"].get("start_id"), "Actual outer execution observation is missing")
                 without_provider = [e for e in events(root) if e["type"] != "provider-request"]
                 require(not source_basis(without_provider, child, "evidence-a.txt", sources["evidence-a.txt"])["supplied"],
@@ -434,11 +451,13 @@ def run(args) -> dict:
                                    and e["data"].get("tool") == "read", offset=before_missing)
                 idle(host, [opaque])
                 require(missing["data"].get("status") == "error", "Unavailable source unexpectedly became a successful native read")
-                check("Q6-real-inner-call-collision-and-incomplete-observation-control", shared_native_call=list(call_key(inner[0])),
+                check("Q6-distinct-inner-call-identity-and-incomplete-observation-control",
+                      inner_native_calls=sorted(list(key) for key in inner_keys),
+                      outer_native_call=list(call_key(outer_after[0])),
                       outer_record_id=outer_finished[0]["id"], missing_source_call=list(call_key(missing["data"])),
-                      inner_provenance="UNQUALIFIED: native inner ID absent; Loom meta-tool capture excluded",
+                      inner_provenance="UNQUALIFIED: distinct native hook IDs observed; Loom meta-tool capture excluded and causal provenance not established",
                       missing_provider_control="PASS for deliberately reduced trace oracle only, not an injected native outage")
-                report["scenarios"]["Q6"].update(status="PASS", scope="actual Code Mode collision and production capture gap exposed; no absent provider receipt inferred")
+                report["scenarios"]["Q6"].update(status="PASS", scope="distinct paired Code Mode hook identities, separate outer capture, and no absent provider receipt inferred")
 
                 # Q7: selection and plan change inside a real outer invocation.
                 # The public completion explicitly uses the original WorkRef;
