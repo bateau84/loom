@@ -64,6 +64,30 @@ def blocked(learning: Path, ledger: Path, owner: str, *, timeout=30) -> dict:
     raise RuntimeError("Child admission did not settle at the purpose boundary: " + encoded(observed and observed["opportunity"]))
 
 
+def native_handbacks(observed: list[dict], parents: dict[str, str]) -> list[dict]:
+    """Native subagent notices are conversation inputs, never learning isolation."""
+    notices = []
+    for event in observed:
+        if event.get("type") != "native-event":
+            continue
+        native = event.get("data", {})
+        require(native.get("type") != "session.synthetic", "Unexpected direct native synthetic event")
+        if native.get("type") != "session.inbox.enqueued":
+            continue
+        data = native.get("data", {})
+        item = data.get("item", {})
+        if item.get("type") != "synthetic":
+            continue
+        metadata = item.get("payload", {}).get("metadata", {})
+        child = metadata.get("childID")
+        require(metadata.get("source") == "subagent" and child in parents
+                and data.get("sessionID") == parents[child],
+                "Unexpected synthetic inbox input or unbound native child handback")
+        notices.append({"session_id": data["sessionID"], "child_session_id": child,
+                        "input_id": data.get("inboxID"), "state": metadata.get("state")})
+    return notices
+
+
 def run(args) -> dict:
     repo, output = args.repository.resolve(), args.report_directory.resolve()
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -73,6 +97,7 @@ def run(args) -> dict:
                   "Native parent/dispatch/child structure does not establish evaluation purpose.",
                   "Same-role engineering and evaluation children are both withheld when purpose is unproven; distinct engineering-child eligibility remains unqualified.",
                   "Ordinary-parent dispatch observations remain purpose-unknown and may enter its evidence. Zero child-Session membership is not proof that every evaluation-generated parent dispatch is isolated.",
+                  "Manual native subagent handbacks enter their immediate parent's conversation. This fixture does not qualify general evaluation-child conversation separation.",
                   "Fixture labels and prompts describe test intent only; they never grant runtime purpose, access or execution authority.",
                   "Known admitted learning-descendant coverage is a separate registered-hook/store fixture, not production dispatch proof.",
                   "The disposable host explicitly permits two subagent levels for the grandchild case; native default-depth behavior is a separate policy boundary.",
@@ -235,11 +260,16 @@ def run(args) -> dict:
                     require(created == {parent, *children}, "Learning created an unrequested native Session")
                     require(not any(event["type"] == "tool-before" and event["data"].get("tool") in ("loom_tweak", "loom.tweak")
                                     for event in events(root)), "Purpose classification changed native instructions")
-                    require(not any(event["type"] == "native-event" and event["data"].get("type") == "session.synthetic" for event in events(root)),
-                            "Background learning injected native synthetic conversation content")
+                    handbacks = native_handbacks(events(root), {engineering_id: parent, evaluation_id: parent, grandchild_id: evaluation_id})
+                    require({item["child_session_id"] for item in handbacks} == children,
+                            "Expected native child handback inputs were not observed")
+                    check("native-handbacks-accounted-with-conversation-separation-unqualified", handbacks=handbacks,
+                          native_handback_inputs=len(handbacks), unexpected_synthetic_inputs=0,
+                          general_evaluation_child_conversation_separation="UNQUALIFIED")
                     report["capabilities"] = {"direct_native_dispatch_child": "Verified", "native_child_evaluation_purpose": "Unavailable",
                         "unknown_purpose_automatic_admission": "Blocked", "genuine_engineering_child_automatic_eligibility": "UNQUALIFIED",
                         "evaluation_intended_parent_dispatch_separation": "UNQUALIFIED",
+                        "general_evaluation_child_conversation_separation": "UNQUALIFIED",
                         "production_learning_dispatch": "Not enabled"}
                     report["execution_status"] = "PASS"
                 finally:
