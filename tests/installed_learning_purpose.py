@@ -75,6 +75,7 @@ def run(args) -> dict:
                   "Ordinary-parent dispatch observations remain purpose-unknown and may enter its evidence. Zero child-Session membership is not proof that every evaluation-generated parent dispatch is isolated.",
                   "Fixture labels and prompts describe test intent only; they never grant runtime purpose, access or execution authority.",
                   "Known admitted learning-descendant coverage is a separate registered-hook/store fixture, not production dispatch proof.",
+                  "The disposable host explicitly permits two subagent levels for the grandchild case; native default-depth behavior is a separate policy boundary.",
                   "The scripted external provider qualifies mechanics, not model reasoning or comprehension."]}
     host = None
     started, initial_usage = time.monotonic(), resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -111,7 +112,12 @@ def run(args) -> dict:
                           "system": "Execute only the local scripted qualification job.", "model": "question-fixture/reader",
                           "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}
                           for agent, mode in (("general", "primary"), ("reviewer", "subagent"))},
-                      "model": "question-fixture/reader", "update": "disable", "share": "disabled"}
+                      "model": "question-fixture/reader", "update": "disable", "share": "disabled",
+                      "experimental": {"subagent_depth": 2}}
+            # A grandchild needs two permitted native levels. This is an explicit
+            # disposable test profile, never a change to production depth policy
+            # or a bypass of the native subagent permission/depth checks.
+            report["native_profile"] = config
             (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(encoded(config))
             (project / ".loom.yaml").write_text("instructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {coalesce-ms: 250}\n")
             (project / "evidence-a.txt").write_text("Synthetic engineering source for the purpose-boundary qualifier.\n")
