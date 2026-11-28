@@ -683,7 +683,7 @@ export class AutomaticLearning {
     const items: Array<ReturnType<typeof show>> = []
     const view = (shown: typeof items, nextBefore: number | null) => ({ format: "loom-incremental-learning-progress/v1", session_id: session,
       target: { kind: "session", id: session }, method: INCREMENTAL_METHOD,
-      state: processingBlock ? "blocked" : !latest ? "empty" : shown.find(item => item.batch.id === latest.id)?.batch.state === "incomplete" || latest.published_state === "blocked" ? "blocked" : latest?.published_state === "processing" ? "processing"
+      state: processingBlock ? "blocked" : !latest ? opportunity?.state === "pending" ? "pending" : "empty" : shown.find(item => item.batch.id === latest.id)?.batch.state === "incomplete" || latest.published_state === "blocked" ? "blocked" : latest?.published_state === "processing" ? "processing"
         : latest?.published_state === "pending" ? "pending" : caughtUp ? "caught-up" : "pending",
       processing_block: processingBlock,
       observed, committed, latest_successful_batch_id: successful?.id ?? null, latest_batch_id: latest?.id ?? null,

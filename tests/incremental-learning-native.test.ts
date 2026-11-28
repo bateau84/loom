@@ -38,6 +38,25 @@ test("ordinary Session increments process bounded new originals once and unchang
   } finally { f.close() }
 })
 
+test("progress distinguishes a persisted first recheck from an empty report history", () => {
+  const f = fixture()
+  try {
+    f.store.record(f.actor, undefined, { kind: "result", statement: "Original work awaits its first admitted increment" })
+    const automatic = f.learning.automatic, history = automatic.history
+    expect(automatic.incrementProgress(f.actor.session_id)).toMatchObject({ state: "empty", items: [] })
+    history.noteOpportunity(f.actor.session_id, "native-source-opportunity")
+    expect(automatic.incrementProgress(f.actor.session_id)).toMatchObject({ state: "pending", processing_block: null,
+      items: [], latest_successful_batch_id: null, committed: { ledger: 0 } })
+    history.setOpportunity(f.actor.session_id, "blocked", "learning-purpose-unavailable")
+    expect(automatic.incrementProgress(f.actor.session_id)).toMatchObject({ state: "blocked",
+      processing_block: { reason: "learning-purpose-unavailable", inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } } })
+    history.noteOpportunity(f.actor.session_id, "native-source-opportunity")
+    const before = history.opportunity(f.actor.session_id)
+    expect(automatic.incrementProgress(f.actor.session_id)).toMatchObject({ state: "pending", processing_block: null, items: [] })
+    expect(history.opportunity(f.actor.session_id)).toEqual(before)
+  } finally { f.close() }
+})
+
 test("earlier concern survives a later pass; only an exactly paired finish clears an unfinished start", async () => {
   const f = fixture()
   try {

@@ -428,6 +428,10 @@ def cancelled_helper_recovery(args, root, output, check):
     with audit_session(root) as audit:
         try:
             case = ComposedCase(args, root, output)
+            # This distinct subject tests cancellation, not S5 publication. Its
+            # real evidence does not contain the main journey's scripted claims.
+            case.policy["interpretation_mode"] = False
+            case.save_policy()
             scenario = ReviewScenario(case.host, root)
             parent = scenario.create()
             scenario.invoke(parent, "record", {"operation": "add", "session_only": True, "kind": "claim",
@@ -502,7 +506,8 @@ def cancelled_helper_recovery(args, root, output, check):
                   population_id=frozen["population_id"], population_sha256=frozen["manifest_sha256"],
                   cancelled_receipt=cancelled["receipt"], recovered_receipt=recovered["receipt"],
                   actual_helper_outcome=terminal["outcome"], accounting=accounting,
-                  token_usage="Uncertain after interruption; no completed helper usage invented")
+                  token_usage="Uncertain after interruption; no completed helper usage invented",
+                  interpretation="Raw controlled response; no S5 publication in this cancellation profile")
         finally:
             if case:
                 journal = output / "authority-journal.json"

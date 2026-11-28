@@ -73,6 +73,24 @@ def settlement_generation(before: int, status: dict) -> int:
     return max(before + 1, generation + (1 if status.get("queued") is True else 0))
 
 
+def assert_live_progress(progress: dict) -> dict:
+    """A native read can expose the next persisted recheck before it blocks."""
+    zero = {key: 0 for key in ("ledger", "objectives", "objective_links", "review_requests", "review_relationships")}
+    inspect = {"tool": "insights", "arguments": {"operation": "evaluation-status"}}
+    require(progress.get("items") == [] and progress.get("committed") == zero
+            and progress.get("inference", {}).get("state") == "disabled",
+            "Public child progress admitted evidence or enabled inference")
+    if progress.get("state") == "blocked":
+        require(progress.get("processing_block") == {"reason": "learning-purpose-unavailable", "inspect": inspect},
+                "Blocked progress lost its exact purpose reason or status inspection")
+    else:
+        require(progress.get("state") == "pending" and progress.get("processing_block") is None,
+                "Public child progress lost its explicit pending recheck")
+    # evaluation-status is an existing documented read. Pending progress has no
+    # block-specific link yet; following this request creates no model polling.
+    return inspect
+
+
 def blocked(learning: Path, ledger: Path, owner: str, *, minimum_generation=0, timeout=30) -> dict:
     deadline, observed = time.monotonic() + timeout, None
     while time.monotonic() < deadline:
@@ -228,13 +246,7 @@ def run(args) -> dict:
                         state = blocked(learning, ledger, session)
                         before_inspection_generation = state["opportunity"]["generation"]
                         progress = scenario.invoke(session, "insights", {"operation": "learning-progress", "limit": 5})
-                        require(progress.get("items") == [] and progress.get("inference", {}).get("state") == "disabled"
-                                and progress.get("state") == "blocked"
-                                and progress.get("processing_block", {}).get("reason") == "learning-purpose-unavailable",
-                                "Public learning progress hid the child admission block or enabled inference")
-                        inspect = progress["processing_block"].get("inspect")
-                        require(inspect == {"tool": "insights", "arguments": {"operation": "evaluation-status"}},
-                                "Blocked progress did not expose its bounded status inspection")
+                        inspect = assert_live_progress(progress)
                         status = scenario.invoke(session, inspect["tool"], inspect["arguments"])
                         minimum_generation = settlement_generation(before_inspection_generation, status)
                         # This new inspection is itself a native opportunity.

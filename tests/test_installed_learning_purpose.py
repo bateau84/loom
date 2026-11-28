@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from installed_learning_purpose import assert_live_status, assert_unknown, native_handbacks, settlement_generation
+from installed_learning_purpose import assert_live_progress, assert_live_status, assert_unknown, native_handbacks, settlement_generation
 
 
 def withheld():
@@ -58,6 +58,19 @@ class PurposeAdmissionOracleTest(unittest.TestCase):
         for generation in (None, 2, True):
             with self.subTest(generation=generation), self.assertRaises(RuntimeError):
                 settlement_generation(3, {"queued": True, "opportunity": {**explicit, "generation": generation}})
+
+    def test_progress_recheck_remains_empty_of_evidence_until_purpose_is_established(self):
+        inspect = {"tool": "insights", "arguments": {"operation": "evaluation-status"}}
+        progress = {"state": "pending", "processing_block": None, "items": [], "inference": {"state": "disabled"},
+                    "committed": {key: 0 for key in ("ledger", "objectives", "objective_links", "review_requests", "review_relationships")}}
+        self.assertEqual(assert_live_progress(progress), inspect)
+        blocked = {**progress, "state": "blocked", "processing_block": {"reason": "learning-purpose-unavailable", "inspect": inspect}}
+        self.assertEqual(assert_live_progress(blocked), inspect)
+        for change in ({"state": "empty"}, {"state": "caught-up"}, {"items": [{}]}, {"inference": {"state": "enabled"}},
+                       {"committed": {**progress["committed"], "ledger": 1}}, {"committed": {}},
+                       {"processing_block": {"reason": "unexpected"}}, {"state": "blocked", "processing_block": None}):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                assert_live_progress({**progress, **change})
 
     def test_native_handback_is_an_actual_input_bound_to_its_immediate_parent(self):
         receipt = {"type": "native-event", "data": {"type": "session.inbox.enqueued", "data": {
