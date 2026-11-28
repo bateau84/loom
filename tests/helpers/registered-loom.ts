@@ -1,10 +1,11 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { AsyncLocalStorage } from "node:async_hooks"
 import plugin from "../../server.js"
 
 /** Actual public plugin setup/storage with a simulated registration host, not a live CLI. */
-export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; directory?: string; stateHome?: string } = {}) {
+export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; directory?: string; stateHome?: string; permissionHooks?: boolean } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "loom-tool-help-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = options.stateHome ?? join(directory, "state")
@@ -21,8 +22,10 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
   const tools = new Map<string, any>(), namespaces = new Map<string, any>()
   const hooks = new Map<string, any>()
   const skills = new Map<string, any>(), skillTransforms = new Set<(editor: any) => void>()
-  const permissionRequests: any[] = []
-  const permission = { error: undefined as unknown, beforeReturn: undefined as (() => Promise<void>) | undefined }
+  const permissionRequests: any[] = [], permissionEvaluations: any[] = []
+  const nativePermissionSource = new AsyncLocalStorage<{ sessionID: string; agent: string; messageID: string; id: string }>()
+  const permission = { error: undefined as unknown, beforeReturn: undefined as ((request: any, receipt: any) => Promise<void>) | undefined,
+    receipt: undefined as ((event: any) => any) | undefined }
   const skillRequests: number[] = []
   const reloadSkills = () => {
     skills.clear()
@@ -43,10 +46,23 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
     location: { directory, project: { id: "tool-help", canonical: directory, directory } },
     agent: { list: async () => nativeAgents, transform: () => { throw new Error("No agent rewriting") } },
     permission: {
-      hook: () => { throw new Error("No new permission hooks") },
-      assert: async (request: unknown) => {
+      hook: async (name: string, fn: any) => {
+        if (options.permissionHooks === false) throw new Error("Native permission hook unavailable")
+        const key = "permission." + name, prior = hooks.get(key)
+        hooks.set(key, prior ? async (event: any) => { await prior(event); await fn(event) } : fn)
+        return registration()
+      },
+      assert: async (request: any) => {
         permissionRequests.push(request)
-        await permission.beforeReturn?.()
+        // Simulate only the external 2.4.2 permission boundary. Actual installed
+        // qualification independently proves the host's source-ID rewrite.
+        const native = nativePermissionSource.getStore()
+        const evaluation = { ...request, ...(request.source && native ? { source: { ...request.source, id: native.id } } : {}),
+          effect: permission.error === undefined ? "allow" : "deny" }
+        const receipt = permission.receipt ? permission.receipt(evaluation) : evaluation
+        await hooks.get("permission.evaluate")?.(receipt)
+        permissionEvaluations.push(structuredClone(receipt))
+        await permission.beforeReturn?.(request, receipt)
         if (permission.error !== undefined) throw permission.error
       },
     },
@@ -140,7 +156,9 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
     return {
       tools, namespaces, close, directory, hooks, sessions, skills, reloadSkills, nativeInputs, sessionReads, nativeListRequests, nativePages, nativeContexts,
       nativeAgents, sessionCreates, sessionPrompts, nativeSubagent, nativeSynthetic,
-      permission, permissionRequests, skillRequests,
+      permission, permissionRequests, permissionEvaluations, skillRequests,
+      withNativePermissionSource: <T>(source: { sessionID: string; agent: string; messageID: string; id: string }, run: () => Promise<T>) =>
+        nativePermissionSource.run(source, run),
       context: async (sessionID: string, agent: string) => {
         const event = { sessionID, agent, system: [] as Array<{ type: string; text: string }>, messages: [], tools: {}, options: {} }
         await hooks.get("context")(event)

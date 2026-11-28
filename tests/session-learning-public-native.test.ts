@@ -192,6 +192,194 @@ async function mixedCalls(t: Awaited<ReturnType<typeof fixture>>, wrapperTool: s
   return { outer, wrapper: recorded[0]!, engineering: recorded.slice(1) }
 }
 
+test("a failed unique inner learning read excludes its exact unfinished outer wrapper before a subject freezes", async () => {
+  const t = await fixture()
+  try {
+    await t.automaticCapture()
+    const outer = { sessionID: "s", agent: "author", messageID: "same-message", id: "outer-learning", tool: "execute",
+      input: { code: "await tools.loom.insights({operation:'learning-source'});" } }
+    const sibling = { ...outer, id: "outer-engineering", input: { code: "await tools.shell({command:'inspect'});" } }
+    const engineering = { ...sibling, tool: "shell", id: "inner-engineering", input: { command: "inspect" } }
+    for (const call of [outer, sibling, engineering]) await t.f.hooks.get("execute.before")(call)
+    await t.f.hooks.get("execute.after")({ ...engineering, status: "completed", result: { content: "Engineering result" } })
+    const inner = { ...outer, id: "inner-learning", signal: new AbortController().signal }
+    await expect(t.f.withNativePermissionSource(outer, () => t.f.tools.get("insights").execute({ operation: "learning-source",
+      batch_id: "unavailable-batch", member_key: "unavailable-member", source_index: 0 }, inner))).rejects.toThrow()
+    expect(t.f.permissionRequests.some(request => request.source?.id === inner.id)).toBe(true)
+    expect(t.f.permissionEvaluations.some(event => event.source?.id === outer.id)).toBe(true)
+    const rows = t.rows(), wrapper = rows.find(row => row.data.call_id === outer.id)!
+    const expected = rows.filter(row => row.id !== wrapper.id).map(row => row.id).sort()
+    const established = (await t.f.invoke("review", { operation: "establish-subject", target: { kind: "session", id: "s" },
+      question: "Inspect engineering sources after an actual failed learning retrieval." })).result
+    const preview = (await t.f.invoke("history", established.preview)).result
+    expect(preview.items.map((item: { source: { id: string } }) => item.source.id).sort()).toEqual(expected)
+    const frozen = (await t.f.invoke("review", preview.freeze)).result
+    expect(frozen.items.map((item: { source: { id: string } }) => item.source.id).sort()).toEqual(expected)
+    expect(t.rows()).toEqual(rows)
+    const activities = (t.state.derived.query("SELECT data_json FROM learning_subject_activities ORDER BY sequence").all() as Array<{ data_json: string }>)
+      .map(row => JSON.parse(row.data_json))
+    expect(activities.filter(activity => activity.invocation.call_id === outer.id)).toHaveLength(1)
+    expect(activities.find(activity => activity.invocation.call_id === outer.id)).toMatchObject({ returned_bytes: 0 })
+    expect(activities.find(activity => activity.invocation.call_id === inner.id && activity.outcome === "failed"))
+      .toMatchObject({ detail: "insights:learning-source", returned_bytes: 0 })
+  } finally { await t.close() }
+})
+
+test("overlapping same-message execute siblings bind only the registered learning operation's native receipt", async () => {
+  const t = await fixture()
+  let resume!: () => void
+  const blocked = new Promise<void>(resolve => { resume = resolve })
+  let entered!: () => void
+  const waiting = new Promise<void>(resolve => { entered = resolve })
+  let pending: Promise<unknown> | undefined
+  try {
+    await t.automaticCapture()
+    t.record("Engineering evidence remains available while learning waits")
+    const outer = { sessionID: "s", agent: "author", messageID: "parallel-message", id: "parallel-learning-outer", tool: "execute", input: { code: "learning" } }
+    const sibling = { ...outer, id: "parallel-engineering-outer", input: { code: "engineering" } }
+    for (const call of [outer, sibling]) await t.f.hooks.get("execute.before")(call)
+    let held = false
+    t.f.permission.beforeReturn = async request => {
+      if (request.source?.id === "parallel-learning-inner" && !held) { held = true; entered(); await blocked }
+    }
+    // A misleading permission label has no authority to classify an ordinary
+    // history read. Only the registered operation's owned scope may do so.
+    t.f.permission.receipt = event => ({ ...event, metadata: { purpose: "evaluation" } })
+    const signal = new AbortController().signal
+    pending = t.f.withNativePermissionSource(outer, () => t.f.tools.get("history").execute({ operation: "preview-population",
+      selection: { target: { kind: "session", id: "s" }, question: "Inspect concurrent engineering work." } },
+      { ...outer, id: "parallel-learning-inner", signal }))
+    await waiting
+    const engineering = await t.f.withNativePermissionSource<{ content: string }>(sibling, () => t.f.tools.get("history").execute(
+      { operation: "read", session_id: "s", response_format: "json" }, { ...sibling, id: "parallel-engineering-inner", signal }))
+    expect(engineering.content).toBeString()
+    resume()
+    const response = await pending as { content: string }, view = JSON.parse(response.content).result
+    const outerRows = t.rows().filter(row => row.data.tool === "execute")
+    expect(view.items.map((item: { source: { id: string } }) => item.source.id)).toContain(outerRows.find(row => row.data.call_id === sibling.id)!.id)
+    expect(view.items.map((item: { source: { id: string } }) => item.source.id)).not.toContain(outerRows.find(row => row.data.call_id === outer.id)!.id)
+    const activities = (t.state.derived.query("SELECT data_json FROM learning_subject_activities ORDER BY sequence").all() as Array<{ data_json: string }>).map(row => JSON.parse(row.data_json))
+    expect(activities.filter(activity => activity.invocation.call_id === outer.id)).toHaveLength(1)
+    expect(activities.some(activity => activity.invocation.call_id === sibling.id)).toBe(false)
+    expect(activities.reduce((sum, activity) => sum + (activity.returned_bytes ?? 0), 0)).toBe(Buffer.byteLength(response.content, "utf8"))
+    expect(t.f.permissionEvaluations.some(event => event.source?.id === sibling.id)).toBe(true)
+    expect(t.f.permissionEvaluations.every(event => event.effect === "allow")).toBe(true)
+    await t.f.hooks.get("execute.after")({ ...sibling, status: "completed", result: engineering })
+    await t.f.hooks.get("execute.after")({ ...outer, status: "completed", result: { content: "Learning preview delivered" } })
+    expect(t.rows().find(row => row.data.phase === "finished" && row.data.call_id === sibling.id)!.data.learning_purpose).toBeUndefined()
+    expect(t.rows().find(row => row.data.phase === "finished" && row.data.call_id === outer.id)!.data.learning_purpose).toBe("contains-evaluation")
+  } finally { resume(); await pending?.catch(() => {}); await t.close() }
+})
+
+test("a rejected pre-assert input leaves its distinct native outer uncorrelated", async () => {
+  const t = await fixture()
+  try {
+    await t.automaticCapture()
+    const outer = { sessionID: "s", agent: "author", messageID: "invalid-message", id: "invalid-outer", tool: "execute", input: { code: "invalid input" } }
+    await t.f.hooks.get("execute.before")(outer)
+    const requests = t.f.permissionRequests.length
+    await expect(t.f.withNativePermissionSource(outer, () => t.f.tools.get("insights").execute({ operation: "learning-source", unsupported_input: true },
+      { ...outer, id: "invalid-inner", signal: new AbortController().signal }))).rejects.toThrow()
+    expect(t.f.permissionRequests).toHaveLength(requests)
+    await t.f.hooks.get("execute.after")({ ...outer, status: "completed", result: { content: "Invalid inner input was rejected" } })
+    expect(t.rows().filter(row => row.data.call_id === outer.id).every(row => row.data.learning_purpose === undefined)).toBe(true)
+    expect(t.state.learning.automatic.sources.snapshot("s").members.flatMap(member => member.source_refs.map(ref => ref.id)).sort())
+      .toEqual(t.rows().map(row => row.id).sort())
+  } finally { await t.close() }
+})
+
+test("native correlation audit failure preserves a read-only preview and the ordinary late observation", async () => {
+  const t = await fixture()
+  try {
+    await t.automaticCapture()
+    const original = t.record("Preview remains readable when optional native correlation storage fails")
+    const outer = { sessionID: "s", agent: "author", messageID: "audit-message", id: "audit-outer", tool: "execute", input: { code: "preview" } }
+    await t.f.hooks.get("execute.before")(outer)
+    const rows = t.rows(), tables = t.state.derived.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()
+    const activity = spyOn(EvaluationSubjects.prototype, "recordActivity").mockImplementation(() => { throw new Error("Optional native correlation audit unavailable") })
+    try {
+      const response = await t.f.withNativePermissionSource<{ content: string }>(outer, () => t.f.tools.get("history").execute({ operation: "preview-population",
+        selection: { target: { kind: "session", id: "s" }, question: "Inspect available original evidence." } },
+        { ...outer, id: "audit-inner", signal: new AbortController().signal }))
+      expect(JSON.parse(response.content).result.items.some((item: { source: { id: string } }) => item.source.id === original.id)).toBe(true)
+      expect(t.rows()).toEqual(rows)
+      expect(t.state.derived.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()).toEqual(tables)
+      expect(t.f.permissionEvaluations.filter(event => event.source?.id === outer.id).every(event => event.effect === "allow")).toBe(true)
+    } finally { activity.mockRestore() }
+    await t.f.hooks.get("execute.after")({ ...outer, status: "completed", result: { content: "Permitted preview delivered" } })
+    expect(t.rows().at(-1)!.data).toMatchObject({ call_id: outer.id, learning_purpose: "contains-evaluation" })
+    expect(t.state.learning.automatic.sources.snapshot("s").members.flatMap(member => member.source_refs.map(ref => ref.id))).toEqual([original.id])
+  } finally { await t.close() }
+})
+
+test.each(["Session", "agent", "message", "missing-source", "unobserved-outer", "finished-outer", "start-agent", "start-Session"])(
+  "a mismatched %s cannot correlate a learning invocation to an outer observation", async mismatch => {
+    const t = await fixture()
+    try {
+      await t.automaticCapture()
+      const outer = { sessionID: "s", agent: "author", messageID: "binding-message", id: "binding-outer", tool: "execute", input: { code: "opaque" } }
+      const observed = { ...outer, ...(mismatch === "start-agent" ? { agent: "another-agent" } : {}),
+        ...(mismatch === "start-Session" ? { sessionID: "reader" } : {}) }
+      await t.f.hooks.get("execute.before")(observed)
+      if (mismatch === "finished-outer") await t.f.hooks.get("execute.after")({ ...observed, status: "completed", result: { content: "Already finished" } })
+      t.f.permission.receipt = event => ({ ...event,
+        ...(mismatch === "Session" ? { sessionID: "reader" } : {}), ...(mismatch === "agent" ? { agent: "another-agent" } : {}),
+        source: mismatch === "missing-source" ? undefined : { ...event.source,
+          ...(mismatch === "message" ? { messageID: "another-message" } : {}),
+          ...(mismatch === "unobserved-outer" ? { id: "unobserved-outer" } : {}) } })
+      await t.f.withNativePermissionSource(outer, () => t.f.tools.get("insights").execute({ operation: "learning-progress" },
+        { ...outer, id: "binding-inner", signal: new AbortController().signal }))
+      const activities = t.state.derived.query("SELECT call_id FROM learning_subject_activities").all() as Array<{ call_id: string }>
+      expect(activities.every(activity => activity.call_id === "binding-inner")).toBe(true)
+      if (mismatch !== "finished-outer") await t.f.hooks.get("execute.after")({ ...observed, status: "completed", result: { content: "Finished" } })
+      expect(t.rows().filter(row => row.data.call_id === outer.id).every(row => row.data.learning_purpose === undefined)).toBe(true)
+    } finally { await t.close() }
+  })
+
+test.each(["denied", "revoked"])("a %s native preview stays failed while its exact wrapper correlation remains separately auditable", async decision => {
+  const t = await fixture()
+  try {
+    await t.automaticCapture()
+    t.record("The denied preview must not disclose this original")
+    const outer = { sessionID: "s", agent: "author", messageID: "denied-message", id: "denied-outer", tool: "execute", input: { code: "preview" } }
+    await t.f.hooks.get("execute.before")(outer)
+    const before = t.rows()
+    if (decision === "denied") t.f.permission.error = new Error("Native read denied")
+    else t.f.permission.beforeReturn = async request => {
+      if (request.metadata?.view_sha256) t.f.permission.error = new Error("Native read revoked")
+    }
+    await expect(t.f.withNativePermissionSource(outer, () => t.f.tools.get("history").execute({ operation: "preview-population",
+      selection: { target: { kind: "session", id: "s" }, question: "Inspect permitted originals." } },
+      { ...outer, id: "denied-inner", signal: new AbortController().signal }))).rejects.toThrow("Native read")
+    expect(t.rows()).toEqual(before)
+    expect(t.state.derived.query("SELECT COUNT(*) AS n FROM learning_subject_subjects").get()).toEqual({ n: 0 })
+    const activities = (t.state.derived.query("SELECT data_json FROM learning_subject_activities").all() as Array<{ data_json: string }>).map(row => JSON.parse(row.data_json))
+    expect(activities.filter(activity => activity.invocation.call_id === outer.id)).toHaveLength(1)
+    expect(activities.find(activity => activity.invocation.call_id === outer.id)).toMatchObject({ returned_bytes: 0,
+      outcome: decision === "denied" ? "denied" : "started" })
+    expect(activities.find(activity => activity.invocation.call_id === "denied-inner" && activity.outcome === "failed"))
+      .toMatchObject({ returned_bytes: 0, detail: "history:preview-population" })
+    if (decision === "denied") expect(t.f.permissionEvaluations.filter(event => event.source?.id === outer.id)
+      .every(event => event.effect === "deny")).toBe(true)
+  } finally { await t.close() }
+})
+
+test("unavailable optional permission-hook registration preserves foreground instructions and native capture", async () => {
+  const f = await registeredLoom([], { permissionHooks: false, beforeSetup: directory => writeFile(join(directory, ".loom.yaml"),
+    "agents: {author: {enabled: true, roles: [implementation]}}\ninstructions: {enabled: true}\nledger: {capture: automatic}\nlearning: {coalesce-ms: 60000}\n") })
+  try {
+    const event = { sessionID: "s", agent: "author", system: [] as Array<{ type: string; text: string }>, messages: [], tools: {}, options: {} }
+    await f.hooks.get("context")(event)
+    expect(event.system.length).toBeGreaterThan(0)
+    const call = { sessionID: "s", agent: "author", messageID: "ordinary-message", id: "ordinary-call", tool: "shell", input: { command: "inspect" } }
+    await f.hooks.get("execute.before")(call)
+    await f.hooks.get("execute.after")({ ...call, status: "completed", result: { content: "Ordinary work" } })
+    const read = await f.invoke("record", { operation: "query", session_only: true })
+    expect(read.result.items.filter((row: LedgerRecord) => row.data.call_id === call.id).map((row: LedgerRecord) => row.data.phase).sort())
+      .toEqual(["finished", "started"])
+  } finally { await f.close() }
+})
+
 test.each(["execute", "codemode"])("a retrospective read excludes the %s wrapper but retains engineering siblings with the same native IDs", async wrapperTool => {
   const t = await fixture()
   try {

@@ -439,6 +439,12 @@ export default Plugin.define({
     // instructions or source capture. This read-only walk is also safe for a
     // preview: native parent identity alone cannot prove a child's work purpose.
     const engineeringInvocation = new AsyncLocalStorage<string>()
+    type LearningPermissionObservation = { sessionID: string; agent?: string; action: string; effect: string;
+      source?: { type: "tool"; messageID: string; id: string } }
+    // Native 2.4.2 keeps inner invocation IDs unique but rewrites an explicitly
+    // supplied permission source to the owning Code Mode invocation. Scope our
+    // observer to the registered operation; ambient hook state can cross siblings.
+    const learningPermissionInvocation = new AsyncLocalStorage<(event: LearningPermissionObservation) => void>()
     const awaitingEngineeringPrompt = new Map<string, { dispatch: string; text: string }>()
     const learningSessionPurpose = async (sessionID: string, signal?: AbortSignal) => {
       signal?.throwIfAborted()
@@ -547,6 +553,15 @@ export default Plugin.define({
         store.collaboration.bindRespondent(pending.question, event.sessionID, pending.agent)
         pending.bound = event.sessionID
       }))
+      // This observes native decisions without changing effects, grants or rules.
+      // Older/missing capabilities and audit failures cannot disable foreground
+      // instructions, ordinary tools, or the append-only native observer.
+      if (learning) try {
+        disposers.push(await ctx.permission.hook("evaluate", event => {
+          try { learningPermissionInvocation.getStore()?.(event) }
+          catch (error) { warn(error) }
+        }))
+      } catch { warn("Native permission wrapper correlation unavailable; inner learning activity remains independently audited") }
       disposers.push(await ctx.tool.transform(editor => {
         editor.namespace({ name: "loom", description: LOOM_NAMESPACE_HELP })
         for (const spec of specs) editor.add({
@@ -575,6 +590,24 @@ export default Plugin.define({
                 try { record() } catch { warn("Preview audit unavailable; preview remains read-only and source authorization still applies") }
               } else record()
             }
+            let permissionWrapper: string | undefined
+            const observeLearningPermission = (event: LearningPermissionObservation) => {
+              const source = event.source
+              if (!activityCapture || !activityPhase || !learning || permissionWrapper !== undefined
+                || event.action !== "read" || event.sessionID !== toolContext.sessionID || event.agent !== toolContext.agent
+                || source?.type !== "tool" || source.messageID !== toolContext.messageID || source.id === toolContext.id) return
+              if (!observer.noteLearningInvocation({ ...toolContext, id: source.id })) return
+              // One bounded binding per owned call, persisted before the native
+              // assertion returns and before subject selection/freezing can run.
+              // Inner activity keeps its actual identity, outcome and bytes.
+              permissionWrapper = source.id
+              learning.automatic.subjects.recordActivity({ actor,
+                invocation: { session_id: actor.session_id, message_id: source.messageID, call_id: source.id },
+                phase: activityPhase, outcome: event.effect === "deny" ? "denied" : "started", returned_bytes: 0, elapsed_ms: 0,
+                detail: "native-permission-wrapper/v1 " + JSON.stringify({ tool: spec.name, operation: input.operation,
+                  inner: { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id } }) })
+            }
+            return learningPermissionInvocation.run(observeLearningPermission, async () => {
             try {
             validateOperationInput(spec.name, input, spec.input)
             const snapshot = await getConfig(toolContext.signal)
@@ -2142,6 +2175,7 @@ export default Plugin.define({
               if (lifetime.signal.aborted || toolContext.signal.aborted) activityOutcome = "cancelled"
               throw error
             } finally { auditActivity(activityOutcome) }
+            })
           },
         })
       }))
@@ -2274,18 +2308,38 @@ export default Plugin.define({
             await ctx.permission.assert({ sessionID, agent: actor.agent, action: "read", resources: [filename, learningFilename] })
             signal.throwIfAborted()
           }
+          const sourceViews: Record<string, string> = { "ledger-record": "record-full", objective: "objective", "objective-link": "objective-link",
+            "review-request": "review-request", "review-relationship": "review-relationship" }
+          const sourceResources = (ref: EvaluationSourceRef, recipient: string) => {
+            const view = sourceViews[ref.kind]
+            if (!view || !ref.session_id) throw new Error("Incremental source kind or Session unavailable")
+            const scope = ref.kind === "ledger-record" ? `session:${encodeURIComponent(ref.session_id)}:record:${encodeURIComponent(ref.id)}`
+              : `${ref.kind}:${encodeURIComponent(ref.id)}`
+            return [`loom:evidence:discover:${scope}`, `loom:evidence:inspect:${scope}:view:${view}`,
+              `loom:evidence:disclose:${scope}:view:${view}:recipient:${encodeURIComponent(recipient)}`]
+          }
+          const authorizeSources = async (sources: EvaluationSourceRef[]) => {
+            signal.throwIfAborted()
+            // This is the exact frozen current/retained/S5 dependency union.
+            // Caller/store access and live participant lists are not its grants.
+            const resources = new Set<string>(), sessions = new Set<string>()
+            for (const ref of sources) {
+              for (const resource of sourceResources(ref, sessionID)) resources.add(resource)
+              sessions.add(ref.session_id!)
+            }
+            for (const sourceSession of sessions) await checkedSession(sourceSession)
+            if (resources.size) await ctx.permission.assert({ sessionID, agent: actor.agent, action: "read", resources: [...resources] })
+            signal.throwIfAborted()
+            for (const sourceSession of sessions) await checkedSession(sourceSession)
+            signal.throwIfAborted()
+          }
           const resolve: RetrospectiveSourceResolver = async request => {
             signal.throwIfAborted()
             const ref = request.source, recipient = await checkedSession(request.recipient_session_id)
             if (typeof recipient.agent !== "string" || !ref.session_id) throw new Error("Incremental source recipient unavailable")
             await checkedSession(ref.session_id)
-            const views: Record<string, string> = { "ledger-record": "record-full", objective: "objective", "objective-link": "objective-link",
-              "review-request": "review-request", "review-relationship": "review-relationship" }
-            if (views[ref.kind] !== request.permitted_view) return { ...request, status: "unsupported" }
-            const scope = ref.kind === "ledger-record" ? `session:${encodeURIComponent(ref.session_id)}:record:${encodeURIComponent(ref.id)}`
-              : `${ref.kind}:${encodeURIComponent(ref.id)}`
-            const resources = [filename, learningFilename, `loom:evidence:discover:${scope}`, `loom:evidence:inspect:${scope}:view:${request.permitted_view}`,
-              `loom:evidence:disclose:${scope}:view:${request.permitted_view}:recipient:${encodeURIComponent(request.recipient_session_id)}`]
+            if (sourceViews[ref.kind] !== request.permitted_view) return { ...request, status: "unsupported" }
+            const resources = [filename, learningFilename, ...sourceResources(ref, request.recipient_session_id)]
             await ctx.permission.assert({ sessionID: request.recipient_session_id, agent: recipient.agent, action: "read", resources })
             signal.throwIfAborted()
             const original = learning!.automatic.sources.retrospectiveOriginal(ref.kind, ref.id, ref.session_id, sessionID)
@@ -2297,7 +2351,7 @@ export default Plugin.define({
             signal.throwIfAborted()
             return { ...request, source: original.ref, status: "available", value: original.value }
           }
-          return await learning.incrementalInterpretation.opportunity(actor, policy, { authorize, resolve }, signal)
+          return await learning.incrementalInterpretation.opportunity(actor, policy, { authorize, authorizeSources, resolve }, signal)
         } })
       disposers.push(learningRuntime)
     } catch { warn("Optional automatic learning registration unavailable; core guards and source recording remain active") }

@@ -28,7 +28,7 @@ async function fixture(withSynthesis = false) {
   mkdirSync(project)
   const source = join(root, digest({ project: "session-learning-backup", canonical: project })), state = openState(source)
   const controlled: Controlled[] = []
-  const access = { authorize: async () => {}, resolve: async (request: Parameters<Controlled["resolve"]>[0]) => {
+  const access = { authorize: async () => {}, authorizeSources: async () => {}, resolve: async (request: Parameters<Controlled["resolve"]>[0]) => {
     const original = state.learning.automatic.sources.resolve(request.source, request.source_store_id)
     return original ? { ...request, status: "available" as const, source: original.ref, value: original.value }
       : { ...request, status: "missing" as const }

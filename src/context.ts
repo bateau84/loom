@@ -304,20 +304,21 @@ export class Observer {
   constructor(private store: Store) { this.continuity = continuityFor(store) }
   private key(e: CaptureEvent) { return digest([e.sessionID, e.messageID, e.id, e.tool]) }
   has(e: CaptureEvent) { return this.store.hasUnfinishedObservationStart(this.key(e)) }
-  /** A registered learning read can borrow Code Mode's outer IDs. Remember
-   * only an actually observed wrapper, never its colliding inner invocations.
+  /** A caller supplies either an original shared ID or an exact native
+   * permission-source receipt. Remember only an actually observed wrapper,
+   * never a sibling inferred from its Session, message, name or ID shape.
    * This is a bounded delivery hint for the normal append-only observation,
    * not a second evidence store or an invented native invocation identity. */
-  noteLearningInvocation(call: { sessionID: string; messageID: string; id: string }) {
+  noteLearningInvocation(call: { sessionID: string; agent: string; messageID: string; id: string }): boolean {
     // OpenCode 2.3.0 calls its outer Code Mode tool `execute`. Preserve the
     // earlier `codemode` name for captured histories and supported fixtures.
-    for (const tool of ["execute", "codemode"]) {
-      const key = digest([call.sessionID, call.messageID, call.id, tool])
-      if (!this.store.hasUnfinishedObservationStart(key)) continue
-      const groups = this.continuity.learningGroups ??= new Set<string>()
-      if (groups.size >= 1024 && !groups.has(key)) throw new Error("Learning wrapper continuity capacity reached")
-      groups.add(key)
-    }
+    const matches = ["execute", "codemode"].map(tool => digest([call.sessionID, call.messageID, call.id, tool]))
+      .filter(key => this.store.hasUnfinishedObservationStart(key, { session_id: call.sessionID, agent: call.agent }))
+    if (matches.length !== 1) return false
+    const groups = this.continuity.learningGroups ??= new Set<string>(), key = matches[0]!
+    if (groups.size >= 1024 && !groups.has(key)) throw new Error("Learning wrapper continuity capacity reached")
+    groups.add(key)
+    return true
   }
   /** A lost before hook means even identical inputs cannot establish pairing. */
   captureGap() { this.continuity.pairingDegraded = true }

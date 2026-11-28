@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonical, digest, type Actor } from "../src/model.js"
 import { EvaluatorExecution } from "../src/evaluator-execution.js"
+import { EvaluatorInterpretations } from "../src/evaluator-interpretations.js"
 import type { EvaluationSourceRef } from "../src/evaluation-store.js"
 import type { EvaluatorRetrievedContext, EvaluatorSourceReader } from "../src/evaluator-execution-contract.js"
 import { parseEvaluatorInterpretation } from "../src/evaluator-interpretation.js"
@@ -189,6 +190,100 @@ test("uncited report-list delivery must appear as an explicit final dependency",
     expect(f.state.learning.automatic.history.readEvaluatorInterpretation(next.prepared.batch_id, ACTOR.session_id)).toBeNull()
     // The completed owner result and accounting survive a rejected publication.
     expect(next.base.counts().effects).toBe(1)
+  } finally { f.close() }
+})
+
+test.each(["execution", "public"] as const)("%s context authorizes inherited child populations before any protected report hydration", async route => {
+  const f = setup()
+  try {
+    const automatic = f.state.learning.automatic
+    const dispatch = automatic.dispatches.begin(ACTOR,
+      { session_id: ACTOR.session_id, message_id: "owned-parent-message", call_id: "owned-inner-dispatch" }, "engineer", digest("Child investigation"))
+    automatic.dispatches.bind(dispatch.dispatch_id, { id: "protected-child", parentID: ACTOR.session_id, agent: "engineer" })
+    automatic.dispatches.prompt(dispatch.dispatch_id, "protected-child", "owned-child-input")
+    const original = f.state.store.record({ session_id: "protected-child", agent: "engineer" }, undefined,
+      { kind: "concern", statement: "Earlier protected finding remains a dependency of later interpretations." })
+    automatic.dispatches.settle("protected-child", "owned-child-input")
+    const childRef = automatic.sources.retrospectiveOriginal("ledger-record", original.id, "protected-child", ACTOR.session_id)!.ref
+    const prior = f.create("Protected child", 1, ACTOR.session_id, [childRef])
+    await prior.execute(); const earliest = await prior.publish()
+    const middle = f.create("Root-only current population with earlier context")
+    link(middle, earliest)
+    await middle.execute(); const published = await middle.publish()
+    const current = f.create("Current independent root increment")
+    let denied = true
+    const authorized: string[] = []
+    const authorize = async (_actor: Actor, metadata: { contributors: string[]; population_id: string }) => {
+      authorized.push(metadata.population_id)
+      if (denied && metadata.contributors.includes("protected-child")) throw new Error("Inherited child source grant revoked")
+    }
+    const service = new EvaluatorInterpretations(automatic.history, f.state.learning.populations, {
+      authorize, authorizeUnion: async (actor, values) => { for (const value of values) await authorize(actor, value) },
+      resolve: current.resolve,
+    })
+    const hydration = spyOn(automatic.history, "retrospectivePopulation")
+    const originalsBefore = f.calls.length
+    try {
+      const read = () => route === "execution"
+        ? service.executionReader(ACTOR, { session_id: "learning-recipient", agent: "evaluator" }, current.population, async () => {})
+          .read({ report_id: published.report_id, report_sha256: published.report_sha256 })
+        : service.read(ACTOR, { operation: "evaluation-interpretation", batch_id: published.batch_id })
+      await expect(read()).rejects.toThrow("Inherited child source grant revoked")
+      expect(hydration).not.toHaveBeenCalled()
+      expect(f.calls.length).toBe(originalsBefore)
+      expect(authorized).toContain(prior.population.population_id)
+      denied = false
+      expect(await read()).toBeDefined()
+      expect(hydration).toHaveBeenCalled()
+    } finally { hydration.mockRestore() }
+  } finally { f.close() }
+})
+
+test("context preflight counts distinct prior reports across repeated recommendation links", async () => {
+  const f = setup()
+  try {
+    const prior = f.create("Earlier recommendation"), proposal = {
+      target: "Verification scope", mechanism: "Retain the earlier evidence reference.", risks: ["Additional review work."],
+      validation: ["Inspect the original before accepting the recommendation."], prior_recommendations: [],
+    }
+    prior.interpretation.conclusion.kind = "recommendations"
+    prior.interpretation.claims[0]!.kind = "recommendation"
+    prior.interpretation.claims[0]!.recommendation = proposal
+    await prior.execute(); const earlier = await prior.publish()
+    const next = f.create("Repeated references to the same earlier recommendation")
+    link(next, earlier)
+    next.interpretation.conclusion.kind = "recommendations"
+    next.interpretation.claims = Array.from({ length: 1050 }, (_, index) => ({ ...next.interpretation.claims[0]!,
+      claim_id: `recommendation-${index}`, kind: "recommendation", recommendation: { ...proposal,
+        prior_recommendations: [{ report_id: earlier.report_id, report_sha256: earlier.report_sha256, claim_id: prior.interpretation.claims[0]!.claim_id }] } }))
+    await next.execute(); const published = await next.publish()
+    const scope = f.state.learning.automatic.history.evaluatorInterpretationReadScope([published.batch_id], ACTOR.session_id, true)
+    expect(scope.reports).toHaveLength(2)
+    expect(scope.reports.find(report => report.batch_id === published.batch_id)!.prior).toHaveLength(1)
+    expect(await next.reader().read(ACTOR, { operation: "evaluation-interpretation", batch_id: published.batch_id,
+      section: "claims", limit: 1 })).toBeDefined()
+  } finally { f.close() }
+})
+
+test("execution metadata preflight bounds cumulative report scanning before extracting the next graph", async () => {
+  const f = setup()
+  try {
+    const prior = f.create("Earlier context")
+    await prior.execute(); const earlier = await prior.publish()
+    const next = f.create("Current context")
+    link(next, earlier)
+    await next.execute(); const published = await next.publish()
+    const padding = " ".repeat(16777216)
+    // Preserve each individual size ceiling. A malformed earlier body proves
+    // the aggregate execution bound is checked before its JSON is traversed.
+    f.state.derived.query("UPDATE learning_evaluation_reports SET body_json=body_json || ? WHERE id=?").run(padding, published.report_id)
+    f.state.derived.query("UPDATE learning_evaluation_reports SET body_json=body_json || ? WHERE id=?").run(padding + "!", earlier.report_id)
+    expect(() => f.state.learning.automatic.history.evaluatorInterpretationReadScope([published.batch_id], ACTOR.session_id, true))
+      .toThrow("serialization exceeds 33554432")
+    // Public lists retain their existing per-body bounds, not the execution
+    // reader's additional aggregate envelope; structural validation still fails.
+    expect(() => f.state.learning.automatic.history.evaluatorInterpretationReadScope([published.batch_id], ACTOR.session_id))
+      .toThrow("dependency metadata unavailable")
   } finally { f.close() }
 })
 

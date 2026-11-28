@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IncrementalInterpretation, incrementalInterpretationScope } from "../src/incremental-interpretation.js"
+import type { EvaluationSourceRef } from "../src/evaluation-store.js"
 import type { IncrementReportBody } from "../src/automatic-learning.js"
 import { canonical, digest } from "../src/model.js"
 import type { IncrementalInterpretationConfig } from "../src/config.js"
@@ -21,7 +22,8 @@ function setup() {
     const original = state.learning.automatic.sources.resolve(request.source, request.source_store_id)
     return original ? { ...request, status: "available", source: original.ref, value: original.value } : { ...request, status: "missing" }
   }
-  return { root, path, get state() { return state }, access: { authorize, resolve },
+  const authorizeSources = async (_sources: EvaluationSourceRef[]) => {}
+  return { root, path, get state() { return state }, access: { authorize, authorizeSources, resolve },
     async record(statement = "Ordinary Session engineering evidence", kind: "result" | "concern" = "result") {
       return state.store.record(ACTOR, undefined, { kind, statement })
     },
@@ -32,6 +34,17 @@ function setup() {
     },
     restart() { state.close(); state = openState(path) },
     close() { state.close(); rmSync(root, { recursive: true, force: true }) } }
+}
+
+function childRecord(f: ReturnType<typeof setup>, child: string, kind: "result" | "concern" = "concern") {
+  const dispatches = f.state.learning.automatic.dispatches
+  const dispatch = dispatches.begin(ACTOR, { session_id: ACTOR.session_id, message_id: "message-" + child,
+    call_id: "call-" + child }, ACTOR.agent, digest("work-" + child))
+  dispatches.bind(dispatch.dispatch_id, { id: child, parentID: ACTOR.session_id, agent: ACTOR.agent })
+  dispatches.prompt(dispatch.dispatch_id, child, "input-" + child)
+  const record = f.state.store.record({ session_id: child, agent: ACTOR.agent }, undefined, { kind, statement: "Owned child " + child })
+  dispatches.settle(child, "input-" + child)
+  return record
 }
 function pendingPopulation(f: ReturnType<typeof setup>, settings = config()) {
   const progress = f.state.learning.incrementalInterpretation.progress(ACTOR.session_id, settings)
@@ -262,4 +275,106 @@ test("a rehashed report cannot replace the exact namespace frozen before determi
     expect(f.state.learning.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(method()))).toBeNull()
     await expect(f.collect()).rejects.toThrow("frozen evidence boundary")
   } finally { f.close() }
+})
+
+test("interpretation refuses an owned child source before any report/original hydration or population freeze", async () => {
+  const f = setup()
+  try {
+    childRecord(f, "protected-child"); await f.collect()
+    f.access.authorizeSources = async sources => {
+      if (sources.some(source => source.session_id === "protected-child")) throw new Error("child source permission revoked")
+    }
+    const originalResolve = f.access.resolve
+    f.access.resolve = async request => {
+      if (request.source.session_id === "protected-child") throw new Error("child source permission revoked")
+      return originalResolve(request)
+    }
+    const hydrate = spyOn(f.state.learning.automatic.sources, "resolve")
+    const body = spyOn(f.state.learning.automatic.history, "report")
+    const population = spyOn(f.state.learning.automatic.history, "freezeRetrospective")
+    await expect(f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal()))
+      .rejects.toThrow("child source permission revoked")
+    expect(hydrate).not.toHaveBeenCalled(); expect(body).not.toHaveBeenCalled(); expect(population).not.toHaveBeenCalled()
+    hydrate.mockRestore(); body.mockRestore(); population.mockRestore()
+    expect(f.state.learning.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(method()))).toBeNull()
+  } finally { f.close() }
+})
+
+test("previous S5 dependencies are admitted before reading its body even when the new deterministic increment no longer retains them", async () => {
+  const f = setup()
+  let n: ReturnType<typeof native> | undefined
+  try {
+    childRecord(f, "previous-result-child", "result"); await f.collect()
+    await f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal())
+    n = native(f); expect((await n.run()).state).toBe("complete")
+    await f.record("Later root work, with no retained child concern"); await f.collect()
+    const priorBody = spyOn(f.state.learning.automatic.history, "readEvaluatorInterpretation")
+    const hydrate = spyOn(f.state.learning.automatic.sources, "resolve")
+    f.access.authorizeSources = async sources => {
+      if (sources.some(source => source.session_id === "previous-result-child")) throw new Error("prior S5 source denied")
+    }
+    await expect(n.engine.opportunity(ACTOR, config(), f.access, freshSignal())).rejects.toThrow("prior S5 source denied")
+    expect(priorBody).not.toHaveBeenCalled(); expect(hydrate).not.toHaveBeenCalled()
+    priorBody.mockRestore(); hydrate.mockRestore()
+    expect(n.fixture.base.counts().effects).toBe(1)
+  } finally { n?.fixture.close(); f.close() }
+})
+
+test("frozen interpretation recovery authorizes retained originals but excludes a later unrelated denied participant", async () => {
+  const f = setup()
+  let n: ReturnType<typeof native> | undefined
+  try {
+    const earlier = childRecord(f, "retained-child"); await f.collect()
+    await f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal())
+    n = native(f); expect((await n.run()).state).toBe("complete")
+    n.fixture.close(); n = undefined
+    await f.record("Later root increment retains the earlier unresolved child concern"); await f.collect()
+    await f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal())
+    const frozen = pendingPopulation(f), pending = f.state.learning.incrementalInterpretation.progress(ACTOR.session_id, config()).pending!
+    expect(frozen.manifest.members.some(member => member.source.id === earlier.id)).toBe(true)
+    childRecord(f, "later-denied-child", "result"); await f.collect()
+    const permissions: EvaluationSourceRef[][] = []
+    let revoked = true
+    f.access.authorizeSources = async sources => {
+      permissions.push(structuredClone(sources))
+      if (sources.some(source => source.session_id === "later-denied-child")) throw new Error("unrelated later child denied")
+      if (revoked && sources.some(source => source.session_id === "retained-child")) throw new Error("selected retained child denied")
+    }
+    const hydrate = spyOn(f.state.learning.automatic.sources, "resolve")
+    n = native(f)
+    await expect(n.run()).rejects.toThrow("selected retained child denied")
+    expect(hydrate).not.toHaveBeenCalled(); hydrate.mockRestore()
+    revoked = false
+    expect((await n.run()).state).toBe("complete")
+    expect(permissions.length).toBeGreaterThan(1)
+    expect(permissions.every(sources => !sources.some(source => source.session_id === "later-denied-child"))).toBe(true)
+    expect(permissions.some(sources => sources.some(source => source.id === earlier.id))).toBe(true)
+    expect(n.engine.progress(ACTOR.session_id, config()).processed!.sequence).toBe(pending.through_sequence)
+    expect(f.state.learning.automatic.history.retrospectivePopulation(frozen.population_id, ACTOR.session_id).manifest_sha256)
+      .toBe(frozen.manifest_sha256)
+  } finally { n?.fixture.close(); f.close() }
+})
+
+test("source revocation after S5 publication prevents the method checkpoint and recovery reuses the same effect", async () => {
+  const f = setup()
+  let n: ReturnType<typeof native> | undefined
+  try {
+    const source = await f.record("Original whose access is revoked during publication"); await f.collect()
+    await f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal())
+    n = native(f)
+    let revoked = false
+    f.access.authorizeSources = async sources => {
+      if (revoked && sources.some(ref => ref.id === source.id)) throw new Error("source revoked before checkpoint")
+    }
+    const publish = n.fixture.runtime.publish.bind(n.fixture.runtime)
+    const publishing = spyOn(n.fixture.runtime, "publish").mockImplementation(async (...args) => {
+      const result = await publish(...args); revoked = true; return result
+    })
+    expect(await n.run()).toMatchObject({ state: "blocked", reason: "source revoked before checkpoint" })
+    expect(n.engine.progress(ACTOR.session_id, config()).processed).toBeNull()
+    expect(n.fixture.base.counts().effects).toBe(1)
+    publishing.mockRestore(); revoked = false
+    expect((await n.run()).state).toBe("complete")
+    expect(n.fixture.base.counts().effects).toBe(1)
+  } finally { n?.fixture.close(); f.close() }
 })

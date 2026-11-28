@@ -36,7 +36,7 @@ async function fixture() {
       engine.sources.retrospectiveOriginal("ledger-record", id!, session!, ACTOR.session_id)!.ref)
     const population = engine.history.freezeRetrospective(ACTOR, state.learning.populations.fromSources(subject, refs))
     const settings = { enabled: true, method: method(), budget_policy: POLICY, min_sources: 1, max_age_ms: 60000, min_interval_ms: 0 }
-    await state.learning.incrementalInterpretation.opportunity(ACTOR, settings, { authorize: async () => {}, resolve: async request => {
+    await state.learning.incrementalInterpretation.opportunity(ACTOR, settings, { authorize: async () => {}, authorizeSources: async () => {}, resolve: async request => {
       const original = engine.sources.resolve(request.source, request.source_store_id)
       return { ...request, ...(original ? { status: "available" as const, source: original.ref, value: original.value } : { status: "missing" as const }) }
     } }, freshSignal())

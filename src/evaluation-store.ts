@@ -637,6 +637,115 @@ export class EvaluationStore {
       throw new Error("Evaluator interpretation population mismatch")
     return metadata
   }
+  /** Permission planning only: complete persisted dependency refs and report
+   * identity, without loading any report body or resolving an original. The
+   * authorized reader must still validate the full immutable publication and
+   * compare this stamp after an asynchronous grant boundary. */
+  evaluatorInterpretationDisclosure(batchID: string, owner: string) {
+    const batch = this.row(batchID, text(owner, "owner", 200)), population = this.evaluatorInterpretationSource(batchID, owner)
+    if (batch.state !== "complete" || !batch.report_id) throw new Error("Evaluator interpretation is not published")
+    const row = this.db.prepare("SELECT id,batch_id,member_key,slot,created_at,sha256 FROM learning_evaluation_reports WHERE id=? AND batch_id=?")
+      .get(batch.report_id, batchID) as Omit<ReportRow, "body_json" | "qualifications_json"> | undefined
+    if (!row || row.member_key !== null || row.slot !== "overall" || !Number.isFinite(Date.parse(row.created_at)))
+      throw new Error("Evaluator interpretation metadata unavailable")
+    const dependencies = this.db.prepare("SELECT source_key,source_ref FROM learning_evaluation_dependencies WHERE report_id=? LIMIT 100001")
+      .all(row.id) as Array<{ source_key: string; source_ref: string }>
+    if (dependencies.length > EVALUATOR_INTERPRETATION_LIMITS.dependencies) throw new Error("Evaluator interpretation dependency limit exceeded")
+    const source_refs = refs(dependencies.map(item => {
+      const ref = JSON.parse(item.source_ref) as EvaluationSourceRef
+      if (sourceKey(ref) !== item.source_key) throw new Error("Evaluator interpretation dependency identity mismatch")
+      return ref
+    }))
+    if (source_refs.length !== dependencies.length) throw new Error("Evaluator interpretation dependency union mismatch")
+    const report = { id: row.id, sha256: hash(row.sha256), created_at: row.created_at }
+    return { batch_id: batch.id, source_store_id: batch.source_store_id, population, report, source_refs,
+      disclosure_sha256: fingerprint({ identity: batch.identity, population, report, source_refs }) }
+  }
+  /** Select only report links and source-owner metadata before any protected
+   * report body or population manifest is hydrated. The ordinary structural
+   * reader still validates every publication, dependency and checksum later. */
+  evaluatorInterpretationReadScope(batchIDs: string[], owner: string, executionContext = false) {
+    if (batchIDs.length > 100 || executionContext && batchIDs.length >= EVALUATOR_INTERPRETATION_LIMITS.reports)
+      throw new Error("Evaluator interpretation read scope exceeds its report bound")
+    return this.transaction(() => {
+      const budget = new ProcessingBudget(33554432, 2000000)
+      // SQLite counts Unicode code points; the structural reader charges exact
+      // UTF-16 units after authorization. These lower-bound character and UTF-8
+      // ceilings bound preflight scanning without rejecting a valid report.
+      const bodyChars = executionContext ? new ProcessingBudget(33554432, 2000000) : undefined
+      const bodyBytes = executionContext ? new ProcessingBudget(100663296, 2000000) : undefined
+      const populations = new Map<string, RetrospectiveSources>()
+      const reports = new Map<string, { batch_id: string; report_id: string | null; report_sha256: string | null;
+        prior: Array<{ report_id: string; report_sha256: string }> }>()
+      const visit = (batchID: string, visiting: Set<string>, seen: Set<string>) => {
+        if (visiting.has(batchID)) throw new Error("Cyclic evaluator interpretation history")
+        if (seen.has(batchID)) return
+        if (seen.size >= EVALUATOR_INTERPRETATION_LIMITS.reports) throw new Error("Evaluator interpretation history exceeds 32 reports")
+        seen.add(batchID)
+        let record = reports.get(batchID)
+        if (!record) {
+          const batch = this.row(batchID, owner), source = this.evaluatorInterpretationSource(batchID, owner)
+          if (!populations.has(source.population_id)) {
+            canonical(source, budget)
+            populations.set(source.population_id, source)
+          }
+          record = { batch_id: batchID, report_id: batch.report_id, report_sha256: null, prior: [] }
+          if (batch.report_id) {
+            const size = this.db.prepare(`SELECT typeof(body_json) AS kind,octet_length(body_json) AS bytes,length(body_json) AS chars
+              FROM learning_evaluation_reports WHERE id=? AND batch_id=? AND slot='overall' AND member_key IS NULL`)
+              .get(batch.report_id, batchID) as { kind: string; bytes: number; chars: number } | undefined
+            if (!size || size.kind !== "text" || size.bytes > 100663296 || size.chars > 33554432)
+              throw new Error("Evaluator interpretation dependency metadata exceeds bound")
+            bodyChars?.take(size.chars, 1)
+            bodyBytes?.take(size.bytes, 1)
+            // SQL projects selectors only: neither prior reasons, conclusions,
+            // original result text nor source bodies cross this boundary.
+            const guarded = "CASE WHEN json_valid(body_json) THEN body_json END"
+            const header = this.db.prepare(`SELECT sha256,
+              json_type(${guarded},'$.interpretation.prior_interpretations') AS priors,
+              json_type(${guarded},'$.interpretation.claims') AS claims
+              FROM learning_evaluation_reports WHERE id=? AND batch_id=? AND slot='overall' AND member_key IS NULL`)
+              .get(batch.report_id, batchID) as { sha256: string; priors: string | null; claims: string | null } | undefined
+            if (!header || header.priors !== "array" || header.claims !== "array") throw new Error("Evaluator interpretation dependency metadata unavailable")
+            record.report_sha256 = hash(header.sha256)
+            const links = this.db.prepare(`WITH selected AS (SELECT ${guarded} AS body FROM learning_evaluation_reports WHERE id=? AND batch_id=?)
+              SELECT json_extract(link.value,'$.report_id') AS report_id,json_extract(link.value,'$.report_sha256') AS report_sha256
+                FROM selected,json_each(selected.body,'$.interpretation.prior_interpretations') AS link
+              UNION
+              SELECT json_extract(link.value,'$.report_id'),json_extract(link.value,'$.report_sha256')
+                FROM selected,json_each(selected.body,'$.interpretation.claims') AS claim,
+                  json_each(claim.value,'$.recommendation.prior_recommendations') AS link
+              LIMIT 33`).all(batch.report_id, batchID) as Array<{ report_id: string; report_sha256: string }>
+            if (links.length > EVALUATOR_INTERPRETATION_LIMITS.reports) throw new Error("Evaluator interpretation history exceeds 32 reports")
+            const unique = new Map<string, { report_id: string; report_sha256: string }>()
+            for (const link of links) {
+              const id = text(link.report_id, "prior report ID", 200), sha256 = hash(link.report_sha256), prior = unique.get(id)
+              if (prior && prior.report_sha256 !== sha256) throw new Error("Conflicting prior interpretation identity")
+              unique.set(id, { report_id: id, report_sha256: sha256 })
+            }
+            if (unique.size > EVALUATOR_INTERPRETATION_LIMITS.reports) throw new Error("Evaluator interpretation history exceeds 32 reports")
+            record.prior = [...unique.values()]
+          }
+          canonical(record, budget)
+          reports.set(batchID, record)
+          if (executionContext && reports.size >= EVALUATOR_INTERPRETATION_LIMITS.reports)
+            throw new Error("Evaluator context leaves no room for the current report")
+        }
+        visiting.add(batchID)
+        for (const link of record.prior) {
+          const priorID = this.evaluatorInterpretationBatch(link.report_id, owner)
+          visit(priorID, visiting, seen)
+          const prior = reports.get(priorID)!
+          if (prior.report_id !== link.report_id || prior.report_sha256 !== link.report_sha256)
+            throw new Error("Prior evaluator interpretation scope or identity mismatch")
+        }
+        visiting.delete(batchID)
+      }
+      for (const batchID of batchIDs) visit(batchID, new Set(), new Set())
+      const scope = { populations: [...populations.values()], reports: [...reports.values()] }
+      return { ...scope, sha256: fingerprint(scope) }
+    }, "read")
+  }
   evaluatorInterpretationCandidates(owner: string, input: { before?: number; limit?: number; context?: RetrospectiveManifest } = {}) {
     const before = integer(input.before ?? Number.MAX_SAFE_INTEGER, "cursor", 1), take = integer(input.limit ?? 20, "page limit", 1, 100)
     const args: Array<string | number> = [text(owner, "owner", 200), before]

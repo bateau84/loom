@@ -102,12 +102,23 @@ export class EvaluatorInterpretations {
       throw new Error("Evaluator interpretation population changed")
   }
   private async records(actor: Actor, batchIDs: string[], context: ReadContext, signal?: AbortSignal, owner = actor.session_id): Promise<EvaluatorInterpretationRecord[]> {
+    await this.admitReportScope(actor, batchIDs, context, signal, owner)
     for (const batchID of batchIDs)
       await this.population(actor, this.history.evaluatorInterpretationSource(batchID, owner), context, signal, owner)
     return this.history.readEvaluatorInterpretations(batchIDs, owner).map(record => {
       if (!record) throw new Error("Evaluator interpretation is not published")
       return record
     })
+  }
+
+  private async admitReportScope(actor: Actor, batchIDs: string[], context: ReadContext, signal?: AbortSignal,
+    owner = actor.session_id, executionContext = false, additional: RetrospectiveSources[] = []) {
+    const scope = this.history.evaluatorInterpretationReadScope(batchIDs, owner, executionContext)
+    const union = new Map([...context.populations.values()].map(value => [value.metadata.population_id, value.metadata]))
+    for (const metadata of [...additional, ...scope.populations]) union.set(metadata.population_id, metadata)
+    await this.disclosure(actor, [...union.values()], signal, owner)
+    if (this.history.evaluatorInterpretationReadScope(batchIDs, owner, executionContext).sha256 !== scope.sha256)
+      throw new Error("Evaluator interpretation dependencies changed during authorization")
   }
   private currentRecords(actor: Actor, records: EvaluatorInterpretationRecord[]): EvaluatorInterpretationRecord[] {
     return this.history.readEvaluatorInterpretations(records.map(record => record.batch.id), actor.session_id).map((current, index) => {
@@ -166,6 +177,10 @@ export class EvaluatorInterpretations {
     const context = readContext(true), delivered = new Map<string, { batch_id: string; report_id: string; report_sha256: string }>()
     const begin = async (batchIDs: string[]) => {
       await recheck()
+      const roots = new Set([...delivered.values()].map(record => record.batch_id))
+      for (const batchID of batchIDs) roots.add(batchID)
+      await this.admitReportScope(recipient, [...roots], context, signal, owner.session_id, true,
+        [this.history.retrospectiveSources(current.population_id, owner.session_id)])
       await this.admitUnion(recipient, owner.session_id, [current], context, signal)
       for (const batchID of batchIDs) {
         const candidate = await this.population(recipient, this.history.evaluatorInterpretationSource(batchID, owner.session_id), context, signal, owner.session_id)
@@ -176,8 +191,6 @@ export class EvaluatorInterpretations {
           throw new Error("Prior evaluator interpretation scope or frontier mismatch")
         }
       }
-      const roots = new Set([...delivered.values()].map(record => record.batch_id))
-      for (const batchID of batchIDs) roots.add(batchID)
       const dependencyRecords = this.history.readEvaluatorInterpretationContext([...roots], owner.session_id)
       const byBatch = new Map(dependencyRecords.map(record => [record.batch.id, record]))
       const selected = batchIDs.map(batchID => {
@@ -200,6 +213,7 @@ export class EvaluatorInterpretations {
       await this.disclosure(recipient, [...context.populations.values()].map(value => value.metadata), signal, owner.session_id)
       const expected = new Map(delivered)
       for (const record of records) expected.set(record.report.id, { batch_id: record.batch.id, report_id: record.report.id, report_sha256: record.report.sha256 })
+      await this.admitReportScope(recipient, [...expected.values()].map(record => record.batch_id), context, signal, owner.session_id, true)
       const checked = this.history.readEvaluatorInterpretationContext([...expected.values()].map(record => record.batch_id), owner.session_id)
       for (const identity of expected.values()) if (!checked.some(record => record.report.id === identity.report_id && record.report.sha256 === identity.report_sha256))
         throw new Error("Evaluator interpretation changed during read")
