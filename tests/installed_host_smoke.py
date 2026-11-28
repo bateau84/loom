@@ -49,6 +49,8 @@ def roster_response(text: str, project: Path) -> list[dict]:
 
 
 def endpoint_path(path: str, project: Path) -> str:
+    if path == "/api/experimental/automation":
+        return path + "?" + urlencode({"directory": str(project)})
     require(path in {"/api/agent", "/api/plugin", "/api/config", "/api/info"}, "Only read-only boot endpoints are permitted")
     return path if path == "/api/info" else path + "?" + urlencode({"location[directory]": str(project)})
 
@@ -248,7 +250,13 @@ def run_probe(executable: str, repo: Path, output: Path, expected: str, disable_
             baseline = None
             first = None
             for label, enabled in [("baseline", False), ("with-loom", True), ("restart", True), ("removed", False)]:
-                config.write_text(json.dumps(host_config(plugin.resolve() if enabled else None)) + "\n")
+                native_config = host_config(plugin.resolve() if enabled else None)
+                # Fresh isolated state only. On the restart leg, exercise the
+                # 2.4.2 native default without creating or running an automation.
+                automation_default = label == "restart" and expected == "2.4.2"
+                if automation_default:
+                    native_config.pop("automations")
+                config.write_text(json.dumps(native_config) + "\n")
                 (config.parent / ".loom.yaml").write_text(json.dumps({"version": 1, "agents": {"probe-worker": {"roles": ["implementation"]}}}) + "\n")
                 started = time.monotonic()
                 with closing(PrivateHost(executable, project, env, output, label)) as host:
@@ -265,6 +273,10 @@ def run_probe(executable: str, repo: Path, output: Path, expected: str, disable_
                         loom = next((p for p in items if p.get("id") == "loom"), None)
                         return loom is not None and loom.get("state", {}).get("status") == "active" if enabled else loom is None
                     plugins, plugin_attempts = host.wait_roster("/api/plugin", "plugins", ready_plugins)
+                    if automation_default:
+                        automations = json.loads(host.get("/api/experimental/automation", "automations-default"))
+                        require(automations.get("data") == [], "Default-enabled host has unexpected automation registrations")
+                        report["native_default_automation_inventory"] = {"status": "PASS", "registrations": 0}
                     # Re-read after plugin activation before comparing complete native definitions.
                     agents = sorted(roster_response(host.get("/api/agent", "agents-final"), project), key=lambda a: a["id"])
                     if baseline is None:

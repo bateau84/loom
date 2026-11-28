@@ -904,7 +904,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                 created = request(host, 'POST', '/api/session', {
                     'parentID': parent, 'title': 'Relocation fixture child',
                     'agent': 'question-respondent',
-                    'model': {'providerID': 'question-fixture', 'id': 'scripted'}})
+                    'model': {'providerID': 'question-fixture', 'id': 'respondent'}})
                 require(isinstance(created, dict) and created.get('parentID') == parent,
                         'Native child creation did not preserve parent identity')
                 return created['id']
