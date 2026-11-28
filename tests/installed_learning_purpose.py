@@ -61,16 +61,28 @@ def assert_live_status(status: dict) -> None:
     require(blocked_now or queued_now, "Authorized public status lost the purpose block or its explicit queued recheck")
 
 
-def blocked(learning: Path, ledger: Path, owner: str, *, timeout=30) -> dict:
+def settlement_generation(before: int, status: dict) -> int:
+    assert_live_status(status)
+    generation = status["opportunity"].get("generation")
+    require(isinstance(generation, int) and not isinstance(generation, bool) and generation >= before,
+            "Public status has no current native opportunity generation")
+    # A queued dirty notice has not necessarily advanced the persisted row yet.
+    # Require its next generation, not a second read of an old blocked row.
+    return max(before + 1, generation + (1 if status.get("queued") is True else 0))
+
+
+def blocked(learning: Path, ledger: Path, owner: str, *, minimum_generation=0, timeout=30) -> dict:
     deadline, observed = time.monotonic() + timeout, None
     while time.monotonic() < deadline:
         observed = snapshot(learning, ledger, owner)
         opportunity = observed.get("opportunity") or {}
         if opportunity.get("state") == "blocked":
             assert_unknown(observed)
-            return observed
+            if opportunity["generation"] >= minimum_generation:
+                return observed
         time.sleep(.05)
-    raise RuntimeError("Child admission did not settle at the purpose boundary: " + encoded(observed and observed["opportunity"]))
+    raise RuntimeError("Child admission did not settle at the purpose boundary: " + encoded({
+        "minimum_generation": minimum_generation, "opportunity": observed and observed["opportunity"]}))
 
 
 def native_handbacks(observed: list[dict], parents: dict[str, str]) -> list[dict]:
@@ -212,6 +224,7 @@ def run(args) -> dict:
                     states = {}
                     for name, session in (("engineering", engineering_id), ("evaluation", evaluation_id), ("retrieval-descendant", grandchild_id)):
                         state = blocked(learning, ledger, session)
+                        before_inspection_generation = state["opportunity"]["generation"]
                         progress = scenario.invoke(session, "insights", {"operation": "learning-progress", "limit": 5})
                         require(progress.get("items") == [] and progress.get("inference", {}).get("state") == "disabled"
                                 and progress.get("state") == "blocked"
@@ -221,17 +234,15 @@ def run(args) -> dict:
                         require(inspect == {"tool": "insights", "arguments": {"operation": "evaluation-status"}},
                                 "Blocked progress did not expose its bounded status inspection")
                         status = scenario.invoke(session, inspect["tool"], inspect["arguments"])
-                        assert_live_status(status)
+                        minimum_generation = settlement_generation(before_inspection_generation, status)
                         # This new inspection is itself a native opportunity.
                         # A truthful queued status must settle back to the same
                         # block with no batches; never poll by dispatching models.
-                        state = blocked(learning, ledger, session)
-                        require(isinstance(status["opportunity"].get("generation"), int)
-                                and state["opportunity"]["generation"] >= status["opportunity"]["generation"],
-                                "Settled purpose block predates the followed native opportunity")
+                        state = blocked(learning, ledger, session, minimum_generation=minimum_generation)
                         states[name] = {"session_id": session, "opportunity": state["opportunity"], "raw_records": len(state["ledger"]),
                                         "automatic_batches": len(state["batches"]), "public_status": status["opportunity"],
                                         "public_status_queued": status.get("queued"), "public_progress_state": progress["state"],
+                                        "pre_inspection_generation": before_inspection_generation, "required_settled_generation": minimum_generation,
                                         "observed_ledger_through": state["ledger"][-1]["sequence"], "followed_inspection": inspect}
                     check("unproven-child-purpose-withheld-with-original-observations", children=states,
                           distinct_engineering_child_eligibility="UNQUALIFIED")

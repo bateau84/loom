@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from installed_learning_purpose import assert_live_status, assert_unknown, native_handbacks
+from installed_learning_purpose import assert_live_status, assert_unknown, native_handbacks, settlement_generation
 
 
 def withheld():
@@ -38,6 +38,17 @@ class PurposeAdmissionOracleTest(unittest.TestCase):
                        {"queued": True, "opportunity": None}):
             with self.subTest(status=status), self.assertRaises(RuntimeError):
                 assert_live_status(status)
+
+    def test_queued_inspection_requires_a_newer_settled_generation(self):
+        explicit = {"state": "blocked", "reason": "learning-purpose-unavailable", "generation": 4}
+        self.assertEqual(settlement_generation(3, {"queued": True, "opportunity": explicit}), 5)
+        self.assertEqual(settlement_generation(3, {"queued": False, "opportunity": explicit}), 4)
+        self.assertEqual(settlement_generation(4, {"queued": False, "opportunity": explicit}), 5)
+        pending = {"state": "pending", "reason": "native-source-opportunity", "generation": 4}
+        self.assertEqual(settlement_generation(3, {"queued": True, "opportunity": pending}), 5)
+        for generation in (None, 2, True):
+            with self.subTest(generation=generation), self.assertRaises(RuntimeError):
+                settlement_generation(3, {"queued": True, "opportunity": {**explicit, "generation": generation}})
 
     def test_native_handback_is_an_actual_input_bound_to_its_immediate_parent(self):
         receipt = {"type": "native-event", "data": {"type": "session.inbox.enqueued", "data": {
