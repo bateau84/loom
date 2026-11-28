@@ -19,6 +19,9 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from installed_evaluator_execution import (
     Case, PROVIDER, assert_admissions, assert_retrospective_delivery, inventory, method, until,
@@ -246,7 +249,66 @@ class ComposedCase(Case):
         self.boot()
 
 
+def assert_native_source_permission(receipt, session, sources, allowed):
+    """An actual native assertion result, not the optional evaluate hook, decides access."""
+    require(receipt.get("status") == (200 if allowed else 403)
+            and receipt.get("body", {}).get("allowed") is allowed,
+            "Native source assertion returned an unexpected permission outcome")
+    event = receipt.get("event", {})
+    data = event.get("data", {})
+    require(event.get("type") == "increment-native-permission"
+            and data.get("actor") == {"session_id": session, "agent": "general"}
+            and sorted(data.get("source_sessions", [])) == sorted(sources)
+            and data.get("allowed") is allowed
+            and all("loom:evidence:discover:session:" + source in data.get("resources", []) for source in sources),
+            "Native source assertion lost its exact actor, sources or authority receipt")
+
+
+def native_source_permission(case, session, sources, allowed):
+    """Use the same private, pinned native assertion bridge as the packed owner."""
+    endpoint = json.loads((case.root / "increment-permissions.json").read_text())
+    url = urlsplit(endpoint["url"])
+    require(url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "/authorize",
+            "Private native source permission bridge unavailable")
+    offset = len(inventory(case.root)["events"])
+    query = Request(endpoint["url"], data=encoded({"session_id": session, "source_sessions": sources}).encode(),
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer " + endpoint["token"]}, method="POST")
+    try:
+        with urlopen(query, timeout=10) as response:
+            receipt = {"status": response.status, "body": json.load(response)}
+    except HTTPError as error:
+        receipt = {"status": error.code, "body": json.load(error)}
+    observed = [event for event in inventory(case.root)["events"][offset:]
+                if event["type"] == "increment-native-permission"
+                and event["data"].get("actor", {}).get("session_id") == session
+                and sorted(event["data"].get("source_sessions", [])) == sorted(sources)]
+    require(len(observed) == 1, "Native source assertion lacks one exact authority receipt")
+    receipt["event"] = observed[0]
+    assert_native_source_permission(receipt, session, sources, allowed)
+    return receipt
+
+
 def frozen_increment_recovery(case, scenario, learning, ledger, check):
+    """Retain the actual frozen checkpoint and final owner state even on failure."""
+    evidence = {"status": "RUNNING"}
+    try:
+        _frozen_increment_recovery(case, scenario, learning, ledger, check, evidence)
+        evidence["status"] = "PASS"
+    except Exception as error:
+        evidence.update(status="FAIL", error=f"{type(error).__name__}: {error}")
+        raise
+    finally:
+        if (case.root / "native-increment.json").exists():
+            try:
+                evidence["final_owner_state"] = case.driver("increment-inspect")
+            except Exception as error:
+                evidence["final_owner_state_error"] = f"{type(error).__name__}: {error}"
+        path = case.output / "frozen-increment-recovery.json"
+        path.write_text(json.dumps(evidence, indent=2) + "\n")
+        path.chmod(0o600)
+
+
+def _frozen_increment_recovery(case, scenario, learning, ledger, check, evidence):
     """Actual native grants and scheduler recovery around a real interrupted owner checkpoint."""
     root = case.root
     session = scenario.create()
@@ -265,6 +327,7 @@ def frozen_increment_recovery(case, scenario, learning, ledger, check):
         return result
 
     selected = dispatch("Original selected child concern must survive the retry", kind="concern")
+    evidence.update(session_id=session, selected_dispatch=selected)
     settled_dispatches(learning, {selected["dispatch_id"]})
     before = settled(learning, ledger, session)
     # The existing worker loads this supported coalesce policy on the next idle.
@@ -281,11 +344,13 @@ def frozen_increment_recovery(case, scenario, learning, ledger, check):
     scenario.invoke(session, "record", {"operation": "add", "session_only": True, "kind": "result",
         "statement": "A new increment starts after the retained child concern."})
     interrupted = case.driver("increment-freeze")
+    evidence["interrupted"] = interrupted
     frozen, subject = interrupted["frozen"], interrupted["subject"]
     require(interrupted["member_checkpoint_count"] > 0 and frozen["published_state"] == "pending",
             "Controlled cancellation did not follow an actual member checkpoint")
     later = dispatch("Later unrelated child has a real native source denial")
     reused = dispatch("Selected child continuation is beyond the frozen cutoff", selected["child_session_id"])
+    evidence.update(later_dispatch=later, reused_dispatch=reused)
     source["source_sessions"].append(later["child_session_id"])
     (root / "native-increment.json").write_text(encoded(source))
 
@@ -300,38 +365,43 @@ def frozen_increment_recovery(case, scenario, learning, ledger, check):
                 "Native source-denial policy was not installed")
 
     deny([selected["child_session_id"], later["child_session_id"]])
+    # Native hard-deny rules can reject before permission.evaluate. Require the
+    # actual permission.assert rejection and the worker's unchanged frozen state.
+    evidence["selected_source_revoked"] = native_source_permission(case, session, [selected["child_session_id"]], False)
     config.write_text("instructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {coalesce-ms: 250}\n")
-    denial_offset = len(inventory(root)["events"])
     case.restart()
     scenario.host = case.host
-    until(lambda: inventory(root), lambda value: any(event["type"] == "increment-native-policy"
-        and event["data"].get("effect") == "deny" and discovery(selected["child_session_id"]) in event["data"]["resources"]
-        for event in value["events"][denial_offset:]), "actual selected-source permission revocation blocks installed recovery")
     denied = until(lambda: case.driver("increment-inspect"), lambda value: (value["opportunity"] or {}).get("state") == "blocked",
                    "selected-source denied recovery remains pending")
+    evidence["denied_owner_state"] = denied
     require(denied["frozen"] == frozen and denied["subject"] == subject,
             "Selected-source denial changed or committed the frozen increment")
     settled_dispatches(learning, {later["dispatch_id"], reused["dispatch_id"]})
     deny([later["child_session_id"]])
+    evidence["selected_source_restored"] = native_source_permission(case, session, [selected["child_session_id"]], True)
+    evidence["later_source_still_denied"] = native_source_permission(case, session, [later["child_session_id"]], False)
     retry_offset = len(inventory(root)["events"])
     scenario.begin(session, "")
     idle(case.host, [session])
     recovered = until(lambda: case.driver("increment-inspect"), lambda value:
         value["head"] and value["head"]["id"] == frozen["id"] and value["head"]["published_state"] == "complete",
         "frozen increment recovers despite later unrelated denied participation")
+    evidence["recovered_owner_state"] = recovered
     require(recovered["frozen"] == {**frozen, "published_state": "complete"} and recovered["subject"] == subject,
             "Installed recovery widened the selected evidence or changed its subject")
     policies = [event["data"] for event in inventory(root)["events"][retry_offset:] if event["type"] == "increment-native-policy"]
     require(any(event["effect"] == "allow" and discovery(selected["child_session_id"]) in event["resources"]
                 and discovery(later["child_session_id"]) not in event["resources"] for event in policies),
             "Frozen recovery did not use the actual native selected-source grant")
-    next_offset = len(inventory(root)["events"])
+    evidence["recovery_native_policy_receipts"] = policies
+    generation = (recovered["opportunity"] or {}).get("generation", 0)
     scenario.begin(session, "")
     idle(case.host, [session])
-    until(lambda: inventory(root), lambda value: any(event["type"] == "increment-native-policy"
-        and event["data"].get("effect") == "deny" and discovery(later["child_session_id"]) in event["data"]["resources"]
-        for event in value["events"][next_offset:]), "fresh work remains denied by the actual later-source policy")
-    after = case.driver("increment-inspect")
+    after = until(lambda: case.driver("increment-inspect"), lambda value:
+        (value["opportunity"] or {}).get("state") == "blocked" and value["opportunity"]["generation"] > generation,
+        "fresh work remains denied by the actual later-source policy")
+    evidence["later_source_denied_after_retry"] = native_source_permission(case, session, [later["child_session_id"]], False)
+    evidence["fresh_denied_owner_state"] = after
     require(after["head"]["id"] == frozen["id"] and after["head"]["published_state"] == "complete",
             "Later denied work replaced the successfully recovered checkpoint")
     check("installed-frozen-increment-recovery-uses-saved-participation-and-current-native-grants",

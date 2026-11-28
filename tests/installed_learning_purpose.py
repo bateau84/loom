@@ -53,12 +53,14 @@ def assert_unknown(state: dict) -> None:
 
 
 def assert_live_status(status: dict) -> None:
-    """Following a native inspection can legitimately queue a new opportunity."""
+    """An inspection can expose a dirty or already persisted pending recheck."""
     opportunity = status.get("opportunity") or {}
+    require(isinstance(status.get("queued"), bool), "Public status has no explicit native queue state")
     blocked_now = opportunity.get("state") == "blocked" and opportunity.get("reason") == "learning-purpose-unavailable"
-    queued_now = status.get("queued") is True and opportunity.get("state") == "pending" \
-        and opportunity.get("reason") == "native-source-opportunity"
-    require(blocked_now or queued_now, "Authorized public status lost the purpose block or its explicit queued recheck")
+    # The worker clears its in-memory dirty flag after persisting the pending
+    # generation. queued=false does not make that durable work disappear.
+    pending_now = opportunity.get("state") == "pending" and opportunity.get("reason") == "native-source-opportunity"
+    require(blocked_now or pending_now, "Authorized public status lost the purpose block or its persisted recheck")
 
 
 def settlement_generation(before: int, status: dict) -> int:

@@ -28,16 +28,23 @@ class PurposeAdmissionOracleTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "paired native source observations"):
             assert_unknown(state)
 
-    def test_live_status_accepts_only_explicit_block_or_truthful_queued_recheck(self):
+    def test_live_status_accepts_explicit_block_or_persisted_pending_recheck(self):
         assert_live_status({"queued": False, "opportunity": {"state": "blocked", "reason": "learning-purpose-unavailable"}})
         assert_live_status({"queued": True, "opportunity": {"state": "pending", "reason": "native-source-opportunity"}})
-        for status in ({"queued": False, "opportunity": {"state": "pending", "reason": "native-source-opportunity"}},
+        assert_live_status({"queued": False, "opportunity": {"state": "pending", "reason": "native-source-opportunity"}})
+        for status in ({"opportunity": {"state": "pending", "reason": "native-source-opportunity"}},
+                       {"queued": 0, "opportunity": {"state": "pending", "reason": "native-source-opportunity"}},
                        {"queued": True, "opportunity": {"state": "idle", "reason": None}},
                        {"queued": True, "opportunity": {"state": "pending", "reason": "unexpected"}},
                        {"queued": False, "opportunity": {"state": "blocked", "reason": "unexpected"}},
                        {"queued": True, "opportunity": None}):
             with self.subTest(status=status), self.assertRaises(RuntimeError):
                 assert_live_status(status)
+        for opportunity in ({"state": "pending", "reason": "native-source-opportunity"},
+                            {"state": "blocked", "reason": "learning-purpose-unavailable"}):
+            for queued in (None, 0, 1, "false"):
+                with self.subTest(opportunity=opportunity, queued=queued), self.assertRaises(RuntimeError):
+                    assert_live_status({"queued": queued, "opportunity": opportunity})
 
     def test_queued_inspection_requires_a_newer_settled_generation(self):
         explicit = {"state": "blocked", "reason": "learning-purpose-unavailable", "generation": 4}
@@ -46,6 +53,8 @@ class PurposeAdmissionOracleTest(unittest.TestCase):
         self.assertEqual(settlement_generation(4, {"queued": False, "opportunity": explicit}), 5)
         pending = {"state": "pending", "reason": "native-source-opportunity", "generation": 4}
         self.assertEqual(settlement_generation(3, {"queued": True, "opportunity": pending}), 5)
+        self.assertEqual(settlement_generation(3, {"queued": False, "opportunity": pending}), 4)
+        self.assertEqual(settlement_generation(4, {"queued": False, "opportunity": pending}), 5)
         for generation in (None, 2, True):
             with self.subTest(generation=generation), self.assertRaises(RuntimeError):
                 settlement_generation(3, {"queued": True, "opportunity": {**explicit, "generation": generation}})

@@ -4,12 +4,37 @@ import json
 import unittest
 
 from installed_isolated_learning import (
-    assert_concurrent_dispatch_identity, assert_helper_accounting, assert_no_engineering_input,
+    assert_concurrent_dispatch_identity, assert_helper_accounting, assert_native_source_permission, assert_no_engineering_input,
     assert_population, owned_dispatches,
 )
 
 
 class IsolatedLearningOracleTest(unittest.TestCase):
+    def test_source_grants_require_exact_native_assertion_results_without_evaluate_hook(self):
+        for allowed in (True, False):
+            receipt = {"status": 200 if allowed else 403, "body": {"allowed": allowed},
+                "event": {"type": "increment-native-permission", "data": {
+                    "actor": {"session_id": "engineering", "agent": "general"}, "source_sessions": ["selected"],
+                    "resources": ["loom:evidence:discover:session:selected"], "allowed": allowed}}}
+            assert_native_source_permission(receipt, "engineering", ["selected"], allowed)
+            for field, value in (("status", 200 if not allowed else 403), ("status", 400),
+                                  ("body", {"allowed": not allowed})):
+                altered = deepcopy(receipt)
+                altered[field] = value
+                with self.assertRaisesRegex(RuntimeError, "unexpected permission"):
+                    assert_native_source_permission(altered, "engineering", ["selected"], allowed)
+            for field, value in (("actor", {"session_id": "foreign", "agent": "general"}),
+                                  ("source_sessions", ["later"]), ("source_sessions", ["selected", "later"]),
+                                  ("resources", ["loom:evidence:discover:session:later"]), ("allowed", not allowed)):
+                altered = deepcopy(receipt)
+                altered["event"]["data"][field] = value
+                with self.assertRaisesRegex(RuntimeError, "exact actor"):
+                    assert_native_source_permission(altered, "engineering", ["selected"], allowed)
+            altered = deepcopy(receipt)
+            altered["event"]["type"] = "increment-native-policy"
+            with self.assertRaisesRegex(RuntimeError, "exact actor"):
+                assert_native_source_permission(altered, "engineering", ["selected"], allowed)
+
     def test_native_inbox_census_rejects_all_engineering_inputs(self):
         for kind in ("user", "synthetic"):
             event = {"type": "native-event", "data": {"type": "session.inbox.enqueued", "data": {
