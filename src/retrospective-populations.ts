@@ -27,6 +27,8 @@ export type RetrospectiveOriginalSelector = (source: EvaluationSourceRef) => Ret
 export type RetrospectiveHistory = {
   query: EngineeringHistoryQuery; view: EngineeringHistoryView; owners: EngineeringHistoryOwners;
   associations?: ReturnType<ObjectiveIndex["retrospectiveSources"]>; contributors: string[];
+  /** Trusted native ancestry read after contributor grants; never caller input. */
+  excluded_learning_sessions?: string[];
 }
 export type RetrospectiveProposal = {
   question: string; exclusions: Array<{ record_id: string; reason: string }>;
@@ -102,6 +104,14 @@ export function subjectSelection(subject: EvaluationSubject, ownerVersion = dige
       review_relationships: subject.through.review_relationships }, owner_version: ownerVersion, exclusions: [] }
 }
 
+/** A retained checkpoint cursor is not a requester's history fence. The first
+ * public preview derives that fence under the immutable subject ceilings;
+ * subsequent navigation and freeze requests retain its exact owner version. */
+export function subjectPreviewSelection(subject: EvaluationSubject): RetrospectiveProposal {
+  const { owner_boundary: _boundary, owner_version: _version, ...selection } = subjectSelection(subject)
+  return selection
+}
+
 async function ownerRead(request: RetrospectiveSourceRequest, resolver: RetrospectiveSourceResolver): Promise<RetrospectiveSourceResolution> {
   const result = await resolver(request)
   if (result.source_store_id !== request.source_store_id || result.permitted_view !== request.permitted_view
@@ -146,10 +156,10 @@ export class RetrospectivePopulations {
         if (canonical(completion.ref) !== canonical(proposal.cutoff.record) || completion.sequence !== history.query.through)
           throw new Error("Recorded completion original does not match the preview boundary")
       }
-      const frontier = subject?.through ?? proposal.frontier ?? { ...this.automatic.sources.targetFrontier(proposal.target), ledger: history.query.through,
+      const frontier = subject?.through ?? proposal.frontier ?? { ...this.automatic.sources.targetFrontier(proposal.target, actor), ledger: history.query.through,
         objective_links: owners.boundary.objective_links ?? 0, review_requests: owners.boundary.review_requests, review_relationships: owners.boundary.review_relationships }
       if (frontier.ledger !== history.query.through || owners.boundary.objective_links !== frontier.objective_links
-        || owners.boundary.review_requests !== frontier.review_requests || owners.boundary.review_relationships !== frontier.review_relationships)
+        || owners.boundary.review_requests > frontier.review_requests || owners.boundary.review_relationships > frontier.review_relationships)
         throw new Error("Retrospective source owners exceed the established subject")
       if (subject && proposal.namespace_frontier && canonical(proposal.namespace_frontier) !== canonical(subject.namespace_frontier ?? frontier))
         throw new Error("Retrospective namespace frontier differs from the established subject")
@@ -194,9 +204,10 @@ export class RetrospectivePopulations {
       page = read(page.navigation.next_records)
     }
     if (records.size !== history.view.coverage.matching_records) throw new Error("Retrospective selected membership is incomplete")
+    const excludedSessions = new Set((history.excluded_learning_sessions ?? []).map(session => uid(session)))
     const excluded = new Set(selection.exclusions.map(item => item.record_id))
     if (selection.exclusions.some(item => !records.has(item.record_id))) throw new Error("Retrospective exclusion is outside the selected objective")
-    const activityExcluded = new Set([...records.values()].filter(record => this.automatic.sources.isEvaluation({ kind: "ledger-record",
+    const activityExcluded = new Set([...records.values()].filter(record => excludedSessions.has(record.session_id) || this.automatic.sources.isEvaluation({ kind: "ledger-record",
       id: record.source.record_id, session_id: record.session_id, revision: String(record.sequence), sha256: record.source.sha256, required: true })).map(record => record.source.record_id))
     for (const id of activityExcluded) excluded.add(id)
     const includedRefs = new Set([...records.values()].filter(record => !excluded.has(record.source.record_id)).map(record => record.ref))
@@ -206,6 +217,7 @@ export class RetrospectivePopulations {
     const members = new Map<string, RetrospectiveMember>(), contributors = new Set(history.contributors)
     const add = (source: EvaluationSourceRef, view: string, availability: RetrospectiveMember["availability"], basis: Record<string, unknown>[],
       historical_scope: Record<string, unknown> | null, qualifications: string[], sourceStoreID = this.automatic.sources.namespace) => {
+      if (source.session_id && excludedSessions.has(source.session_id)) return
       const key = retrospectiveMemberKey(sourceStoreID, source, view), prior = members.get(key)
       if (source.session_id) contributors.add(source.session_id)
       const uniqueBasis = [...new Map([...(prior?.basis ?? []), ...basis].map(item => [fingerprint(item), item])).entries()]
@@ -217,7 +229,7 @@ export class RetrospectivePopulations {
       source_store_id: this.automatic.sources.namespace, source: expected ?? { kind, id, session_id: session, required: true },
       permitted_view: LOCAL_VIEWS[kind]!, recipient_session_id: actor.session_id, purpose: "preview",
     }, resolver)
-    if (objective) {
+    if (objective && !excludedSessions.has(objective.author_session)) {
       const objectiveSource = await original("objective", objective.id, objective.author_session)
       if (objectiveSource.status !== "available") throw new Error("Retrospective objective original unavailable")
       add(objectiveSource.source, "objective", "available", [{ kind: "selected-objective", question: proposal.question }], null,
@@ -225,6 +237,7 @@ export class RetrospectivePopulations {
     }
     const links = new Map<number, Record<string, unknown>>()
     for (const ref of associations?.links ?? []) {
+      if (excludedSessions.has(ref.author_session)) continue
       const source = await original("objective-link", String(ref.sequence), ref.author_session)
       if (source.status !== "available" || !source.value) throw new Error("Retrospective association original unavailable")
       links.set(ref.sequence, source.value)
@@ -260,6 +273,7 @@ export class RetrospectivePopulations {
       const source: EvaluationSourceRef = { kind: link.source_type, id: link.source_id, required: true,
         ...(typeof link.source_session_id === "string" ? { session_id: link.source_session_id } : {}),
         ...(link.source_type === "native-call" && typeof link.source_message_id === "string" ? { message_id: link.source_message_id } : {}) }
+      if (source.session_id && excludedSessions.has(source.session_id)) continue
       const basis = [{ kind: "authored-source-reference", objective_id: objective!.id, association_sequence: sequence,
         declared_source: source,
         source_message_id: link.source_message_id ?? null, verification: link.verification, phase: link.phase,
@@ -282,7 +296,9 @@ export class RetrospectivePopulations {
         ["original source/version not resolved; identity is an authored reference", "no source release or recipient authority established"])
     }
     for (const review of owners.reviews?.requests ?? []) {
-      const request = review.request, source = await original("review-request", request.request_id, request.requester.session_id)
+      const request = review.request
+      if (excludedSessions.has(request.requester.session_id)) continue
+      const source = await original("review-request", request.request_id, request.requester.session_id)
       if (source.status !== "available") throw new Error("Retrospective review original unavailable")
       add(source.source, "review-request", "available", [{ kind: "complete-frozen-review-mandate", request: copy(request),
         frozen_work_membership: review.frozen_work_membership, qualification: review.qualification }], null,
@@ -306,11 +322,13 @@ export class RetrospectivePopulations {
         review_access: "requester-owned complete mandates only; other reviews remain unqualified",
         exclusions: selection.exclusions, ...(proposal.mode === "explicit-subject" ? { learning_activity_excluded: activityExcluded.size,
           completion: selection.mode === "explicit-subject" ? selection.cutoff : null } : {}),
+        ...(excludedSessions.size ? { learning_session_exclusions: [...excludedSessions].sort() } : {}),
         exclusion_effect: excluded.size ? "explicit supporting-basis gaps; excluded originals are not population members" : "none" },
       qualifications: ["explicit investigator selection; relevance to question is authored, not automatically inferred",
         "frozen membership is not retention or immutability of originals", "original coverage is limited to each selected source-owner view; native full history remains unavailable",
         "no inferred independent objective count", "preparation grants no recipient release or execution permit",
-        "original-source modification/replacement semantics remain unresolved"] })
+        "original-source modification/replacement semantics remain unresolved",
+        ...(excludedSessions.size ? ["Known learning Session activity is excluded through read-only native ancestry checks; no classification write was required."] : [])] })
   }
 
   /** Exact committed increment sources, not a new history discovery. The caller

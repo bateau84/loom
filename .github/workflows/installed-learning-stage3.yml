@@ -46,6 +46,17 @@ jobs:
           --expect-head "$EXPECT_HEAD"
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-increment-installed-report"
+      - name: Qualify conservative admission for unknown native child purpose
+        shell: bash
+        run: >-
+          python3 tests/installed_learning_purpose.py
+          --opencode "$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-increment-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-head "$EXPECT_HEAD"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-purpose-installed-report"
       - name: Verify production dependency graph is unchanged
         run: git diff --exit-code -- package.json bun.lock
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -53,6 +64,13 @@ jobs:
         with:
           name: installed-session-increments-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/loom-increment-installed-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: installed-child-purpose-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/loom-purpose-installed-report/
           if-no-files-found: warn
           retention-days: 7
   stage3:

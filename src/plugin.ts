@@ -23,7 +23,7 @@ import { Store, RECORD_FIELDS, RECORD_KINDS, type SQL, type RecordQuery } from "
 import { Learning } from "./learning.js"
 import { INCREMENTAL_SCOPE } from "./automatic-learning.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
-import { EVALUATION_READS, registerAutomaticLearning, type AutomaticLearningRuntime } from "./learning-runtime.js"
+import { abortable, EVALUATION_READS, registerAutomaticLearning, type AutomaticLearningRuntime } from "./learning-runtime.js"
 import { OBJECTIVE_RELATIONS, type ObjectiveSource, type ObjectivePhase, type ObjectiveRelation, type ObjectiveHistorySelection } from "./objectives.js"
 import type { ReviewHistorySelection } from "./review-requests.js"
 import { QUESTION_CHOICE_LIMITS, QUESTION_DISPATCH, questionRecipient } from "./collaboration.js"
@@ -34,7 +34,7 @@ import { operationInputSchema, validateOperationInput } from "./tool-input-contr
 import { withToolNavigation } from "./tool-navigation.js"
 import { findTraceSource, readSessionExport, traceTimeline } from "./session-trace.js"
 import { nativeEvidenceDigest, nativeEvidenceParts, nativeEvidenceSource, type NativeEvidenceField, type NativeEvidenceMatchField } from "./native-evidence.js"
-import { retrospectiveProposal, subjectSelection, type RetrospectiveSourceResolver, type RetrospectivePopulationView } from "./retrospective-populations.js"
+import { retrospectiveProposal, subjectPreviewSelection, type RetrospectiveSourceResolver, type RetrospectivePopulationView } from "./retrospective-populations.js"
 import { evaluationTarget, type EvaluationSubjectInput } from "./evaluation-subject.js"
 import { renderIncrementalLearningHTML, renderIncrementalLearningMarkdown } from "./incremental-learning-view.js"
 import { retrospectiveDigest, retrospectiveBudget, RETROSPECTIVE_ORIGINAL_LIMITS, type RetrospectiveManifest, type RetrospectivePopulation } from "./retrospective-contract.js"
@@ -433,27 +433,38 @@ export default Plugin.define({
         throw new Error("Session is not in this Loom project/workspace/location")
       return session
     }
-    // Native parent identities, rather than role names, establish inherited
-    // learning purpose. Bound the walk and retain the observations for audit.
-    const classifyLearningDescendant = async (sessionID: string) => {
-      if (!learning || learning.automatic.sources.isEvaluationSession(sessionID)) return
+    // Purpose discovery belongs to learning admission, never foreground
+    // instructions or source capture. This read-only walk is also safe for a
+    // preview: native parent identity alone cannot prove a child's work purpose.
+    const learningSessionPurpose = async (sessionID: string, signal?: AbortSignal) => {
+      signal?.throwIfAborted()
+      if (!learning) throw new Error("Learning Session purpose unavailable")
       const chain: Array<{ child_session_id: string; native_parent_session_id: string }> = [], visited = new Set<string>()
+      if (learning.automatic.sources.isEvaluationSession(sessionID)) return { purpose: "learning" as const, descendants: chain }
       let current = sessionID
+      const nativeSession = (id: string) => signal ? abortable(checkedSession(id), signal) : checkedSession(id)
+      let native = await nativeSession(current)
       for (let depth = 0; depth < 32; depth++) {
+        signal?.throwIfAborted()
         if (visited.has(current)) throw new Error("Learning Session ancestry cycle")
         visited.add(current)
-        const native = await checkedSession(current)
-        if (typeof native.parentID !== "string") return
+        if (native.parentID === undefined)
+          return { purpose: chain.length ? "unknown" as const : "engineering" as const, descendants: [] }
         const parent = uid(native.parentID, "native parent Session")
-        await checkedSession(parent)
+        native = await nativeSession(parent)
+        signal?.throwIfAborted()
         chain.push({ child_session_id: current, native_parent_session_id: parent })
-        if (learning.automatic.sources.isEvaluationSession(parent)) {
-          for (const relationship of chain.reverse()) learning.automatic.subjects.registerSessionDescendant(relationship)
-          return
-        }
+        if (learning.automatic.sources.isEvaluationSession(parent))
+          return { purpose: "learning" as const, descendants: chain.reverse() }
         current = parent
       }
       throw new Error("Learning Session ancestry exceeds 32 ancestors")
+    }
+    const classifyLearningSession = async (sessionID: string, signal: AbortSignal) => {
+      const classification = await learningSessionPurpose(sessionID, signal)
+      if (classification.purpose === "unknown") throw new Error("Native child learning purpose is unestablished")
+      signal.throwIfAborted()
+      for (const relationship of classification.descendants) learning!.automatic.subjects.registerSessionDescendant(relationship)
     }
     // Same-project Sessions are not automatically one user's work. Child discovery
     // is restricted to the caller's bounded native parent/child tree.
@@ -644,6 +655,27 @@ export default Plugin.define({
               }
               requiredLearning().evaluator.assertReview(actor.session_id, existing)
             }
+            // Invocation-local readback only. Source grants precede every first
+            // lookup; the outcomes are rechecked before returning derived bytes.
+            // No preview or historical read persists descendant classification.
+            const sourcePurposes = new Map<string, "engineering" | "learning" | "unknown">()
+            const sourceLearningPurpose = async (sessionID: string, fresh = false) => {
+              if (!fresh && sourcePurposes.has(sessionID)) return sourcePurposes.get(sessionID)!
+              let purpose: "engineering" | "learning" | "unknown"
+              try { purpose = (await learningSessionPurpose(sessionID, AbortSignal.any([lifetime.signal, toolContext.signal, AbortSignal.timeout(10000)]))).purpose }
+              catch {
+                lifetime.signal.throwIfAborted(); toolContext.signal.throwIfAborted()
+                purpose = "unknown"
+              }
+              if (!fresh) sourcePurposes.set(sessionID, purpose)
+              return purpose
+            }
+            const sourcePurposeGap = async (sessionID: string) => {
+              const purpose = await sourceLearningPurpose(sessionID)
+              return purpose === "engineering" ? undefined : purpose === "learning"
+                ? { code: "learning-activity-excluded", detail: "Native ancestry identifies this original as learning activity. Historical membership is retained, but dependent interpretation is withheld." }
+                : { code: "learning-purpose-unavailable", detail: "The source Session's engineering purpose is unestablished. Historical membership and raw engineering history remain available, but dependent interpretation is withheld." }
+            }
             const authorizedHistory = async (requested: EngineeringHistoryQuery, retrospective = false) => {
               const query = { ...requested }
               engineeringHistoryScope(query)
@@ -722,6 +754,12 @@ export default Plugin.define({
                 if (store.captureScope() !== historyScope || historyContributors(query).contributors
                   .some(session => !authorizedSessions.has(session)))
                   throw new Error("Engineering history source membership changed; restart the read")
+                const excludedLearningSessions: string[] = []
+                if (retrospective) for (const session of new Set([...sourceSessions, ...(query.session_id ? [query.session_id] : [])])) {
+                  const purpose = await sourceLearningPurpose(session)
+                  if (purpose === "unknown") throw new Error("Retrospective Session purpose unavailable; original engineering history remains readable")
+                  if (purpose === "learning") excludedLearningSessions.push(session)
+                }
                 const ownerSnapshots = (): EngineeringHistoryOwners => {
                   const objectives = learning?.objectives.historySnapshot(objectiveSelection(query))
                   const recordIDs = query.objective_id !== undefined && objectives
@@ -741,7 +779,8 @@ export default Plugin.define({
                     throw new Error("Engineering history source membership changed; restart the read")
                   if (ownerSnapshots().version !== owners.version) throw new Error("Engineering history relationship sources changed; restart the read")
                 }
-              return { query, view, owners, associations: sources.associations, contributors: sourceSessions }
+              return { query, view, owners, associations: sources.associations, contributors: sourceSessions,
+                ...(excludedLearningSessions.length ? { excluded_learning_sessions: excludedLearningSessions } : {}) }
             }
             const populationContributors = async (contributors: string[]) => {
               const resources: string[] = []
@@ -796,6 +835,8 @@ export default Plugin.define({
                 const sourceSignal = originalReadSignal()
                 sourceSignal.throwIfAborted()
                 await evidenceSession(ref.session_id); evidenceSessions.add(ref.session_id)
+                const purposeGap = await sourcePurposeGap(ref.session_id)
+                if (purposeGap) return { ...request, status: "changed", gap: purposeGap }
                 const response = unwrapped(await ctx.session.context({ sessionID: toolContext.sessionID }))
                 sourceSignal.throwIfAborted()
                 const messages = Array.isArray(response) ? response : payload(response).messages
@@ -816,6 +857,8 @@ export default Plugin.define({
               await evidenceSession(ref.session_id)
               evidenceSessions.add(ref.session_id)
               lifetime.signal.throwIfAborted(); toolContext.signal.throwIfAborted()
+              const purposeGap = await sourcePurposeGap(ref.session_id)
+              if (purposeGap) return { ...request, status: "changed", gap: purposeGap }
               try {
                 const original = requiredLearning().automatic.sources.retrospectiveOriginal(ref.kind, ref.id, ref.session_id, actor.session_id)
                 return original ? { ...request, source: original.ref, status: "available", value: original.value }
@@ -894,14 +937,21 @@ export default Plugin.define({
                   ? owner.subjects.propose(actor, { target: selection.target, question: selection.question,
                     ...(selection.cutoff?.kind === "recorded-completion" ? { cutoff: { kind: "recorded-completion" as const,
                       record_id: selection.cutoff.record?.id } } : {}) }) : null
-                const frontier = subject?.through ?? selection.frontier ?? proposal?.through ?? owner.sources.targetFrontier(selection.target)
+                const frontier = subject?.through ?? selection.frontier ?? proposal?.through ?? owner.sources.targetFrontier(selection.target, actor)
                 if (selection.frontier && digest(selection.frontier) !== digest(frontier) || selection.through !== undefined && selection.through !== frontier.ledger)
                   throw new Error("Retrospective subject boundary mismatch")
                 const namespace = subject ? subject.namespace_frontier : selection.namespace_frontier ?? proposal?.namespace_frontier ?? frontier
                 if (subject && selection.namespace_frontier && digest(selection.namespace_frontier) !== digest(subject.namespace_frontier ?? frontier))
                   throw new Error("Retrospective namespace frontier differs from the established subject")
-                const boundary = { objective_links: frontier.objective_links, review_requests: frontier.review_requests, review_relationships: frontier.review_relationships }
-                if (selection.owner_boundary && digest(selection.owner_boundary) !== digest(boundary)) throw new Error("Retrospective source owner boundary mismatch")
+                // A checkpoint cursor or an older namespace ceiling can include
+                // excluded preparations. Project only the first preview into
+                // this requester's history domain; a replay keeps its exact fence.
+                const reviewBoundary = selection.owner_boundary ? null : store.reviews.historyBoundary(actor, {
+                  request_through: frontier.review_requests, relationship_through: frontier.review_relationships })
+                const boundary = selection.owner_boundary ?? { objective_links: frontier.objective_links,
+                  review_requests: reviewBoundary!.request_through, review_relationships: reviewBoundary!.relationship_through }
+                if (boundary.objective_links !== frontier.objective_links || boundary.review_requests > frontier.review_requests
+                  || boundary.review_relationships > frontier.review_relationships) throw new Error("Retrospective source owner boundary mismatch")
                 selection = { ...selection, frontier, through: frontier.ledger, owner_boundary: boundary,
                   ...(namespace ? { namespace_frontier: namespace } : {}),
                   ...(subject ? { cutoff: subject.cutoff } : proposal ? { cutoff: proposal.cutoff } : {}) }
@@ -952,7 +1002,7 @@ export default Plugin.define({
               case "history": {
                 if (input.operation === "subject" || input.operation === "subject-activities") {
                   const subject = await readSubject(input.subject_id, input.subject_sha256)
-                  const { owner_version: _version, ...selection } = subjectSelection(subject)
+                  const selection = subjectPreviewSelection(subject)
                   result = input.operation === "subject" ? { subject, preview: { operation: "preview-population", selection },
                     audit: { operation: "subject-activities", subject_id: subject.subject_id, subject_sha256: subject.sha256 } }
                     : requiredLearning().automatic.subjects.activities(subject.subject_id, actor.session_id, { after: input.after as number | undefined, limit: input.limit as number | undefined })
@@ -1022,7 +1072,7 @@ export default Plugin.define({
                     cutoff }, { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id })
                   activitySubject = subject.subject_id
                   await readSubject(subject.subject_id, subject.sha256)
-                  const { owner_version: _version, ...selection } = subjectSelection(subject)
+                  const selection = subjectPreviewSelection(subject)
                   result = { subject, preview: { operation: "preview-population", selection },
                     audit: { operation: "subject-activities", subject_id: subject.subject_id, subject_sha256: subject.sha256 },
                     qualification: "Boundary established before analysis. A point-in-time cutoff does not establish completion. Inspect the foundation before freezing." }
@@ -1308,6 +1358,9 @@ export default Plugin.define({
                       if (ref.session_id) evidenceSessions.add(ref.session_id)
                     }
                     await assertEvidence([...evidenceResources])
+                    for (const session of new Set(sources.flatMap(source => source.session_id ? [source.session_id] : [])))
+                      if (await sourcePurposeGap(session))
+                        throw new Error("Incremental evaluation source purpose unavailable; original engineering history remains readable")
                   }
                   const authorizeBatch = async (id: string) => {
                     // This is structural dependency metadata only. In particular,
@@ -1967,6 +2020,9 @@ export default Plugin.define({
                   : "Evidence response exceeds 262144 bytes; reduce the page or selected fields")
                 await evidenceSourceCheck?.()
                 for (const session of evidenceSessions) await evidenceSession(session, true)
+                for (const [session, purpose] of sourcePurposes)
+                  if (await sourceLearningPurpose(session, true) !== purpose)
+                    throw new Error("Evaluation source purpose changed during read; restart the read")
                 // The serialized response and all source/location work precede
                 // the final native decision. Do not await between it and return.
                 await assertEvidence([...evidenceResources], createHash("sha256").update(content).digest("hex"))
@@ -1984,7 +2040,6 @@ export default Plugin.define({
       disposers.push(await ctx.session.hook("context", async event => {
         try {
           if (!await owns(event.sessionID)) return
-          await classifyLearningDescendant(event.sessionID)
           const snapshot = await getConfig()
           if (snapshot.errors.length) warn(snapshot.errors.join("; "))
           injectInstructions(event.system, snapshot.config, event.agent)
@@ -2035,7 +2090,6 @@ export default Plugin.define({
         if (/^loom[_.]/.test(event.tool)) return
         try {
           if (!await owns(event.sessionID)) return
-          await classifyLearningDescendant(event.sessionID)
           const snapshot = await getConfig()
           if (lifetime.signal.aborted) { observer.captureGap(); return }
           if (snapshot.config.ledger.capture === "automatic") observer.before(event)
@@ -2046,7 +2100,6 @@ export default Plugin.define({
         if (/^loom[_.]/.test(event.tool)) return
         try {
           if (!await owns(event.sessionID)) return
-          await classifyLearningDescendant(event.sessionID)
           const captureEnabled = (await getConfig()).config.ledger.capture === "automatic"
           if (lifetime.signal.aborted) return
           if (captureEnabled || observer.has(event)) {
@@ -2092,7 +2145,7 @@ export default Plugin.define({
     }
     try {
       learningRuntime = await registerAutomaticLearning(ctx, { learning, ledgerPath: filename, learningPath: learningFilename,
-        signal: lifetime.signal, getConfig, checkedSession, warn,
+        signal: lifetime.signal, getConfig, checkedSession, classifySession: classifyLearningSession, warn,
         onCatchUp: async (sessionID, signal) => {
           if (!learning) return
           const snapshot = await getConfig(signal), policy = snapshot.config.learning.interpretation

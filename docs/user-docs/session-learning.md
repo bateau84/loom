@@ -28,6 +28,8 @@ For the separate preparation/retrieval audit, use the returned `activity` reques
 
 Deterministic processing uses coalesced native events, idle opportunities and startup catch-up. Configure `learning.max-sources` and `learning.coalesce-ms` for bounded quanta. `learning.incremental:false` retains the legacy Stage3 processing mode for existing qualification/workflows.
 
+The supported automatic subject is currently an ordinary root Session. A native child without reliable purpose provenance reports `learning-purpose-unavailable`, even if its prompt describes engineering work. Its original records, ordinary instructions and work context remain available. Children proven to descend from admitted learning activity are excluded. The host cannot yet distinguish every engineering child from an evaluation Researcher launched by the same ordinary parent; parent dispatch records with unknown purpose are also outside the complete-isolation qualification. An agent name or prompt label cannot resolve that uncertainty.
+
 Model interpretation is optional and disabled by default. It requires a pinned method and resource policy, and independently qualified execution authority. This candidate deliberately does not connect production authority. The dashboard reports that limitation; deterministic learning still works. A successful interpretation has a separate authorized S5 read request with its own evidence boundary.
 
 A stronger admitted Evaluator may read earlier reports and selectively inspect their original evidence. Earlier interpretations remain immutable. Context references preserve them; explicit corrections can supersede or contest them. A passing correction is not another independent objective.

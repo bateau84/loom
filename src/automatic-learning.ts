@@ -521,6 +521,9 @@ export class AutomaticLearning {
       limit = incrementInteger(input.limit ?? 5, 1, 20, "progress page")
     const observed = this.sources.captureFrontier(session), latest = this.history.incrementalHead(session, INCREMENTAL_SCOPE),
       successful = this.history.incrementalHead(session, INCREMENTAL_SCOPE, true)
+    const opportunity = this.history.opportunity(session)
+    const processingBlock = opportunity?.state === "blocked" ? { reason: opportunity.reason,
+      inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } } : null
     const committed = successful ? frontierFromBoundary(successful.boundary, "through") : { ...EMPTY_LEARNING_FRONTIER }
     const page = this.history.incrementPage(session, INCREMENTAL_SCOPE, { before, limit })
     if (disclosures && (page.items.length !== Object.keys(disclosures).length || page.items.some(batch => !Object.hasOwn(disclosures, batch.id))))
@@ -531,8 +534,9 @@ export class AutomaticLearning {
     const items: Array<ReturnType<typeof show>> = []
     const view = (shown: typeof items, nextBefore: number | null) => ({ format: "loom-incremental-learning-progress/v1", session_id: session,
       target: { kind: "session", id: session }, method: INCREMENTAL_METHOD,
-      state: !latest ? "empty" : shown.find(item => item.batch.id === latest.id)?.batch.state === "incomplete" || latest.published_state === "blocked" ? "blocked" : latest?.published_state === "processing" ? "processing"
+      state: processingBlock ? "blocked" : !latest ? "empty" : shown.find(item => item.batch.id === latest.id)?.batch.state === "incomplete" || latest.published_state === "blocked" ? "blocked" : latest?.published_state === "processing" ? "processing"
         : latest?.published_state === "pending" ? "pending" : sameFrontier(observed, committed) ? "caught-up" : "pending",
+      processing_block: processingBlock,
       observed, committed, latest_successful_batch_id: successful?.id ?? null, latest_batch_id: latest?.id ?? null,
       inference: { state: "unavailable", reasons: EVALUATOR_BLOCK.reasons },
       items: shown, next_before: nextBefore, next: nextBefore === null ? null : { operation: "learning-progress", before: nextBefore, limit },

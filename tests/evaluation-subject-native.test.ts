@@ -21,7 +21,7 @@ function fixture() {
   const record = (statement: string, session = engineer.session_id) => store.record({ session_id: session, agent: "evaluator" }, undefined,
     { kind: "result", statement, evidence_ids: [], artifact_refs: [] })
   const history = (target: EvaluationTarget, subject?: EvaluationSubject): RetrospectiveHistory => {
-    const frontier = subject?.through ?? source.targetFrontier(target)
+    const frontier = subject?.through ?? source.targetFrontier(target, actor)
     const scope = target.kind === "session" ? { session_id: target.id } : target.kind === "action" ? { action_id: target.id } : { objective_id: target.id }
     const query: EngineeringHistoryQuery = { ...scope, through: frontier.ledger, limit: 20,
       owner_boundary: { objective_links: frontier.objective_links, review_requests: frontier.review_requests, review_relationships: frontier.review_relationships } }

@@ -1,4 +1,4 @@
-import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid } from "./model.js"
+import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
 import { evaluationFrontier, evaluationInvocationActivity, evaluationSessionActivity, evaluationTarget, type EvaluationTarget } from "./evaluation-subject.js"
@@ -73,7 +73,7 @@ export class LearningSources {
     }
   }
 
-  targetFrontier(input: EvaluationTarget, namespaceInput?: LearningFrontier): LearningFrontier {
+  targetFrontier(input: EvaluationTarget, actor: Actor, namespaceInput?: LearningFrontier): LearningFrontier {
     const target = evaluationTarget(input)
     const namespace = namespaceInput === undefined ? this.captureNamespaceFrontier() : evaluationFrontier(namespaceInput)
     const max = (db: SQL, sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n
@@ -90,7 +90,9 @@ export class LearningSources {
       const selected = this.store.engineeringHistory.objectiveEvidenceSources(ids, namespace.ledger)
       ledger = max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(selected))
     }
-    return { ...namespace, ledger }
+    const reviews = this.store.reviews.historyBoundary(actor, { request_through: namespace.review_requests,
+      relationship_through: namespace.review_relationships })
+    return { ...namespace, ledger, review_requests: reviews.request_through, review_relationships: reviews.relationship_through }
   }
 
   /** Source-owner routing metadata only. Callers authorize this exact record

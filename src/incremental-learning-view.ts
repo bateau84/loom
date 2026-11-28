@@ -11,6 +11,9 @@ const INFERENCE_LABELS: Record<string, string> = { disabled: "Model interpretati
   "caught-up": "Interpretation covers the processed boundary", waiting: "Waiting for eligible evidence", pending: "Interpretation is pending",
   blocked: "Interpretation is blocked", unavailable: "Model execution is unavailable" }
 const REASON_LABELS: Record<string, string> = {
+  "learning-purpose-unavailable": "The host cannot establish whether this Session belongs to engineering or learning activity. Automatic processing is paused; original records, instructions and work context remain available. An agent name or prompt label cannot establish a child's purpose.",
+  "native-authorization-unavailable": "The native source permission or Session identity needed for automatic processing is unavailable. The successful evidence boundary has not advanced.",
+  "source-processing-unavailable": "Automatic source processing could not complete. Original records and the previous successful checkpoint are retained for retry.",
   "incremental-interpretation-disabled": "Automatic model interpretation is switched off in the current configuration.",
   "method-not-configured": "Choose a pinned interpretation method and model before requesting model interpretation.",
   "resource-policy-not-configured": "Interpretation needs a configured resource policy before it can run.",
@@ -81,10 +84,12 @@ function reportHTML(value: unknown, index: number): string {
  * advance a cursor nor collect evidence; exact requests use the same owners. */
 export function renderIncrementalLearningHTML(value: unknown): string {
   const view = map(value), body = bodyOf(value), progress = view.format === "loom-incremental-learning-progress/v1", retained = map(body.retained)
-  const items = array(view.items), inference = map(view.inference), navigation = map(view.navigation)
+  const items = array(view.items), inference = map(view.inference), navigation = map(view.navigation), processingBlock = map(view.processing_block)
   const status = STATE_LABELS[String(view.state)] ?? "Saved learning evidence"
   let content = '<p class="notice">Learning reports are kept outside the original conversation. An idle opportunity or a caught-up cursor is not proof that the Session, its running descendants or its objectives are complete.</p>'
   if (progress) content += '<section id="progress" class="panel" tabindex="-1"><h2>' + html(status) + '</h2><p>Each increment selects new eligible evidence after the last successfully committed boundary. Failed or cancelled work does not silently advance that checkpoint.</p>'
+    + (view.processing_block ? '<p class="notice">' + html(reasonLabel(processingBlock.reason)) + '</p>'
+      + retrospectiveDetails("Inspect the processing block", processingBlock.inspect) : '')
     + '<h3>Last successfully committed evidence</h3>' + boundaries(view.committed)
     + '<h3>Latest observed evidence</h3>' + boundaries(view.observed)
     + '<p class="meta">These are independent source-owner sequence positions, not counts of independent goals.</p>'
@@ -125,6 +130,7 @@ export function renderIncrementalLearningMarkdown(value: unknown): string {
   const lines = ["# " + (progress ? "Session learning progress" : "Saved learning increment"), "",
     "Learning stays outside the original conversation. Processing progress and idle opportunities do not establish engineering or objective completion.", "",
     progress ? "Status: " + (STATE_LABELS[String(view.state)] ?? "Saved evidence") : "New eligible sources: " + String(body.new_sources ?? "Not included in this section"), ""]
+  if (progress && view.processing_block) lines.push(reasonLabel(map(view.processing_block).reason), "")
   for (const [label, values] of [["Retained findings", array(retained.concerns)], ["Recorded work without a paired finish", array(retained.unfinished)]] as const) {
     if (!values.length) continue
     lines.push("## " + label, "")
