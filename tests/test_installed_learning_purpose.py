@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from installed_learning_purpose import assert_unknown, native_handbacks
+from installed_learning_purpose import assert_live_status, assert_unknown, native_handbacks
 
 
 def withheld():
@@ -27,6 +27,17 @@ class PurposeAdmissionOracleTest(unittest.TestCase):
         state["ledger"][1]["record"]["data"]["start_id"] = "unrelated-start"
         with self.assertRaisesRegex(RuntimeError, "paired native source observations"):
             assert_unknown(state)
+
+    def test_live_status_accepts_only_explicit_block_or_truthful_queued_recheck(self):
+        assert_live_status({"queued": False, "opportunity": {"state": "blocked", "reason": "learning-purpose-unavailable"}})
+        assert_live_status({"queued": True, "opportunity": {"state": "pending", "reason": "native-source-opportunity"}})
+        for status in ({"queued": False, "opportunity": {"state": "pending", "reason": "native-source-opportunity"}},
+                       {"queued": True, "opportunity": {"state": "idle", "reason": None}},
+                       {"queued": True, "opportunity": {"state": "pending", "reason": "unexpected"}},
+                       {"queued": False, "opportunity": {"state": "blocked", "reason": "unexpected"}},
+                       {"queued": True, "opportunity": None}):
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                assert_live_status(status)
 
     def test_native_handback_is_an_actual_input_bound_to_its_immediate_parent(self):
         receipt = {"type": "native-event", "data": {"type": "session.inbox.enqueued", "data": {

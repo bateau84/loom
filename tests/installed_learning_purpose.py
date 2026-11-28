@@ -52,6 +52,15 @@ def assert_unknown(state: dict) -> None:
             "Purpose uncertainty suppressed paired native source observations")
 
 
+def assert_live_status(status: dict) -> None:
+    """Following a native inspection can legitimately queue a new opportunity."""
+    opportunity = status.get("opportunity") or {}
+    blocked_now = opportunity.get("state") == "blocked" and opportunity.get("reason") == "learning-purpose-unavailable"
+    queued_now = status.get("queued") is True and opportunity.get("state") == "pending" \
+        and opportunity.get("reason") == "native-source-opportunity"
+    require(blocked_now or queued_now, "Authorized public status lost the purpose block or its explicit queued recheck")
+
+
 def blocked(learning: Path, ledger: Path, owner: str, *, timeout=30) -> dict:
     deadline, observed = time.monotonic() + timeout, None
     while time.monotonic() < deadline:
@@ -212,13 +221,18 @@ def run(args) -> dict:
                         require(inspect == {"tool": "insights", "arguments": {"operation": "evaluation-status"}},
                                 "Blocked progress did not expose its bounded status inspection")
                         status = scenario.invoke(session, inspect["tool"], inspect["arguments"])
-                        require(status.get("opportunity", {}).get("state") == "blocked"
-                                and status["opportunity"].get("reason") == "learning-purpose-unavailable",
-                                "Authorized public status hid the child purpose boundary")
+                        assert_live_status(status)
+                        # This new inspection is itself a native opportunity.
+                        # A truthful queued status must settle back to the same
+                        # block with no batches; never poll by dispatching models.
                         state = blocked(learning, ledger, session)
+                        require(isinstance(status["opportunity"].get("generation"), int)
+                                and state["opportunity"]["generation"] >= status["opportunity"]["generation"],
+                                "Settled purpose block predates the followed native opportunity")
                         states[name] = {"session_id": session, "opportunity": state["opportunity"], "raw_records": len(state["ledger"]),
                                         "automatic_batches": len(state["batches"]), "public_status": status["opportunity"],
-                                        "public_progress_state": progress["state"], "followed_inspection": inspect}
+                                        "public_status_queued": status.get("queued"), "public_progress_state": progress["state"],
+                                        "observed_ledger_through": state["ledger"][-1]["sequence"], "followed_inspection": inspect}
                     check("unproven-child-purpose-withheld-with-original-observations", children=states,
                           distinct_engineering_child_eligibility="UNQUALIFIED")
 
