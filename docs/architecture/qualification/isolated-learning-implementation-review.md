@@ -1,3 +1,11 @@
+---
+type: Qualification Report
+title: "Isolated learning implementation review — preservation checkpoint"
+description: "Preserved incomplete independent implementation review and reproduced recovery defect."
+tags: [loom, learning, isolation, qualification, checkpoint]
+timestamp: 2026-11-28T00:00:00Z
+---
+
 # Isolated learning implementation review — preservation checkpoint
 
 ## Verdict

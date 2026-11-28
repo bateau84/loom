@@ -25,7 +25,7 @@ from installed_evaluator_execution import (
 )
 from installed_evaluator_interpretations import report_query
 from installed_host_smoke import installed_plugin_inventory, isolated_environment, require
-from installed_incremental_learning import member_sources, settled, snapshot
+from installed_incremental_learning import assert_idle_driver, checkpoint_identity, member_sources, settled, snapshot
 from installed_instruction_variants import verify_host_version
 from installed_learning_purpose import blocked, native_handbacks
 from installed_native_review import HOST, ReviewScenario, wait_for
@@ -55,9 +55,73 @@ def owned_dispatches(observed, parent=None):
                 "Owned dispatch omitted its exact durable identity or native child")
         result.append({"dispatch_id": value["dispatch_id"], "child_session_id": value["child_session_id"],
                        "parent_session_id": data["sessionID"], "message_id": data.get("messageID"),
-                       "call_id": data.get("id"), "result": value})
+                       "call_id": data.get("id"), "agent": data.get("agent"), "result": value})
     require(len({item["dispatch_id"] for item in result}) == len(result), "Owned dispatch identities collided")
     return result
+
+
+def assert_concurrent_dispatch_identity(observed, dispatches, parent):
+    """2.4.2 inner invocations differ from their shared observed execute row."""
+    require(len(dispatches) == 2 and all(row["parent_session_id"] == parent for row in dispatches),
+            "Concurrent dispatches lost their native parent")
+    messages = {row["message_id"] for row in dispatches}
+    agents = {row["agent"] for row in dispatches}
+    calls = {row["call_id"] for row in dispatches}
+    require(len(messages) == len(agents) == 1 and all(messages) and all(agents)
+            and len(calls) == 2 and all(isinstance(call, str) and call for call in calls),
+            "Concurrent native inner dispatch identities are not unique within one actor/message")
+    outer = [event["data"] for event in observed if event.get("type") == "tool-before"
+             and event.get("data", {}).get("tool") == "execute"
+             and event["data"].get("sessionID") == parent
+             and event["data"].get("messageID") in messages and event["data"].get("agent") in agents]
+    require(len(outer) == 1 and isinstance(outer[0].get("id"), str) and outer[0]["id"]
+            and outer[0]["id"] not in calls, "Concurrent dispatches lack a distinct observed outer execute identity")
+    return {"message_id": next(iter(messages)), "agent": next(iter(agents)), "outer_call_id": outer[0]["id"],
+            "inner_call_ids": sorted(calls), "purpose_from_native_identity": False}
+
+
+def assert_helper_accounting(value, require_refusals=False):
+    """Account for the helper under its actual parent's one grant and reservation."""
+    require(len(value["enrollments"]) == 1, "Helper accounting requires one exact learning enrollment")
+    row = value["enrollments"][0]
+    require(row["sends"] == row["request_limit"] == row["helper_sends"] == row["helper_request_limit"] == 2,
+            "Controlled root/helper request counts differ from their reserved limits")
+    related = lambda kind: [event["data"] for event in value["events"] if event["type"] == kind
+                           and event["data"].get("issue_key") == row["issue_key"]]
+    bound = related("helper-native-bound")
+    require(len(bound) == 1 and bound[0].get("session_id") == row["helper_session_id"]
+            and bound[0].get("parent_session_id") == row["session_id"] and bound[0].get("agent") == "reviewer"
+            and bound[0].get("call_id") == "call_helper_" + row["issue_key"][:32]
+            and isinstance(bound[0].get("message_id"), str) and bound[0]["message_id"],
+            "Helper lacks its exact native parent/call/message binding")
+    terminal = related("helper-native-terminal")
+    require(len(terminal) == 1 and terminal[0].get("session_id") == row["helper_session_id"]
+            and terminal[0].get("parent_session_id") == row["session_id"]
+            and terminal[0].get("outcome") in ("succeeded", "failed", "interrupted")
+            and terminal[0].get("helper_sends") == row["helper_sends"], "Helper terminal state is not independently audited")
+    admitted = related("provider-admitted")
+    require(len(admitted) == 4 and sorted(item["request_number"] for item in admitted) == [1, 2, 3, 4]
+            and all(item["local_units"] == 1 for item in admitted), "Root/helper sends are not accounted exactly once")
+    for kind, session in (("root", row["session_id"]), ("helper", row["helper_session_id"])):
+        sends = [item for item in admitted if item.get("recipient_kind") == kind]
+        require(len(sends) == 2 and all(item["session_id"] == session for item in sends),
+                "Controlled provider requests lost their separate learning recipient")
+    denied = [item for item in related("provider-attempt") if item.get("admitted") is False]
+    for item in [*bound, *terminal, *admitted, *denied]:
+        require(item.get("pool_id") == row["pool_key"] and item.get("admission_sha256") == row["binding_sha256"],
+                "Helper audit is not bound to the same grant/reservation/pool")
+    for kind, session, counter in (("root", row["session_id"], "denied_sends"),
+                                   ("helper", row["helper_session_id"], "helper_denied_sends")):
+        refusals = [item for item in denied if item.get("recipient_kind") == kind]
+        require(len(refusals) == row[counter] and all(item["session_id"] == session for item in refusals)
+                and (not require_refusals or len(refusals) > 0), "Additional root/helper requests did not remain separately refused")
+    pools = [pool for pool in value["pools"] if pool["pool_key"] == row["pool_key"]]
+    require(len(pools) == 1 and pools[0]["reserved"] == pools[0]["consumed"] == pools[0]["capacity"] == 4,
+            "Root/helper requests escaped their one fully consumed reservation")
+    return {"root_session_id": row["session_id"], "helper_session_id": row["helper_session_id"],
+            "pool_id": row["pool_key"], "admission_sha256": row["binding_sha256"], "total_requests": 4,
+            "helper_terminal_outcome": terminal[0]["outcome"], "root_refusals": row["denied_sends"],
+            "helper_refusals": row["helper_denied_sends"]}
 
 
 def assert_no_engineering_input(observed, engineering):
@@ -66,12 +130,29 @@ def assert_no_engineering_input(observed, engineering):
         data = event.get("data", {})
         if event.get("type") == "prompt":
             require(data.get("sessionID") not in engineering, "Learning admitted a prompt into engineering")
+        if event.get("type") in ("tool-before", "tool-after", "model-request"):
+            require(data.get("sessionID") not in engineering, "Learning introduced a model or tool observation into engineering")
+        if event.get("type") == "provider-request":
+            require(data.get("headers", {}).get("x-opencode-session-id") not in engineering,
+                    "Learning introduced a provider request into engineering")
         if event.get("type") != "native-event":
             continue
         require(data.get("type") != "session.synthetic", "Unexpected direct synthetic event")
         if data.get("type") in ("session.inbox.enqueued", "session.inbox.delivered"):
             require(data.get("data", {}).get("sessionID") not in engineering,
                     "Learning injected an input or synthetic handback into engineering")
+
+
+def engineering_foundation(host, learning, ledger, sessions):
+    """Bounded known-Session oracle; this is not an agent transcript collector."""
+    result = {}
+    for session in sorted(sessions):
+        messages = request(host, "GET", "/api/session/" + session + "/message?order=asc&limit=200")
+        require(isinstance(messages, list) and len(messages) < 200, "Engineering conversation census exceeded its bound")
+        records = snapshot(learning, ledger, session)["ledger"]
+        result[session] = {"messages": len(messages), "messages_sha256": hashlib.sha256(encoded(messages).encode()).hexdigest(),
+                           "records": len(records), "records_sha256": hashlib.sha256(encoded(records).encode()).hexdigest()}
+    return result
 
 
 def assert_population(items, expected_originals, engineering, excluded):
@@ -124,7 +205,7 @@ class ComposedCase(Case):
                       "mode": mode, "system": "Execute only the local scripted qualification job.",
                       "model": "question-fixture/reader", "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}
                       for agent, mode in (("general", "primary"), ("evaluator", "all"), ("reviewer", "all"))},
-                  "model": "question-fixture/reader", "update": "disable", "share": "disabled",
+                  "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
                   "tool_output": {"max_bytes": 524288}, "experimental": {"subagent_depth": 2}}
         config["agents"]["reviewer"]["model"] = PROVIDER + "/audit"
         configuration = Path(self.env["OPENCODE_CONFIG_DIR"]) / "opencode.json"
@@ -143,6 +224,217 @@ class ComposedCase(Case):
 
     def save_policy(self):
         (self.root / "policy.json").write_text(encoded(self.policy))
+
+    def snapshot(self):
+        """Copy the real store pair while stopped, before any learning recipient exists."""
+        self.close()
+        source = json.loads((self.root / "native-subject.json").read_text())
+        backup = self.root / "before-effect"
+        backup.mkdir()
+        for name, field in (("ledger.sqlite", "ledger_path"), ("learning.sqlite", "learning_path")):
+            with closing(sqlite3.connect(source[field])) as original, closing(sqlite3.connect(backup / name)) as copy:
+                original.backup(copy)
+        self.boot()
+
+    def restore(self):
+        """Leave native history and the external authority intact across the paired rollback."""
+        self.close()
+        target = json.loads((self.root / "native-subject.json").read_text())
+        for name, field in (("ledger.sqlite", "ledger_path"), ("learning.sqlite", "learning_path")):
+            with closing(sqlite3.connect(self.root / "before-effect" / name)) as original, closing(sqlite3.connect(target[field])) as copy:
+                original.backup(copy)
+        self.boot()
+
+
+def frozen_increment_recovery(case, scenario, learning, ledger, check):
+    """Actual native grants and scheduler recovery around a real interrupted owner checkpoint."""
+    root = case.root
+    session = scenario.create()
+    scenario.invoke(session, "record", {"operation": "add", "session_only": True, "kind": "claim",
+        "statement": "Independent retry qualification: retain the original child concern."})
+
+    def dispatch(statement, child=None, kind="result"):
+        job = scenario.add(code="return await tools.loom.record(" + encoded({"operation": "add", "session_only": True,
+            "kind": kind, "statement": statement}) + ");")
+        offset = event_count(root)
+        result = scenario.invoke(session, "dispatch", {"agent": "evaluator", "description": "Owned retry qualification",
+            "prompt": "LOOM_HARNESS_JOB:" + job, **({"session_id": child} if child else {})})
+        wait_for(root, lambda event: event["type"] == "native-event" and event["data"].get("type") == "session.execution.succeeded"
+                 and event["data"].get("data", {}).get("sessionID") == result["child_session_id"], offset=offset)
+        idle(case.host, [session, result["child_session_id"]])
+        return result
+
+    selected = dispatch("Original selected child concern must survive the retry", kind="concern")
+    settled_dispatches(learning, {selected["dispatch_id"]})
+    before = settled(learning, ledger, session)
+    # The existing worker loads this supported coalesce policy on the next idle.
+    # All later fixture work stays below that first-opportunity window.
+    config = case.project / ".loom.yaml"
+    config.write_text("instructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {coalesce-ms: 60000}\n")
+    scenario.begin(session, "")
+    idle(case.host, [session])
+    settled(learning, ledger, session, generation=before["opportunity"]["generation"] + 1)
+    source = {"actor": {"session_id": session, "agent": "general"}, "ledger_path": str(ledger), "learning_path": str(learning),
+              "source_sessions": [selected["child_session_id"]]}
+    (root / "native-increment.json").write_text(encoded(source))
+    (root / "native-increment.json").chmod(0o600)
+    scenario.invoke(session, "record", {"operation": "add", "session_only": True, "kind": "result",
+        "statement": "A new increment starts after the retained child concern."})
+    interrupted = case.driver("increment-freeze")
+    frozen, subject = interrupted["frozen"], interrupted["subject"]
+    require(interrupted["member_checkpoint_count"] > 0 and frozen["published_state"] == "pending",
+            "Controlled cancellation did not follow an actual member checkpoint")
+    later = dispatch("Later unrelated child has a real native source denial")
+    reused = dispatch("Selected child continuation is beyond the frozen cutoff", selected["child_session_id"])
+    source["source_sessions"].append(later["child_session_id"])
+    (root / "native-increment.json").write_text(encoded(source))
+
+    def discovery(child):
+        return "loom:evidence:discover:session:" + child
+
+    def deny(children):
+        permissions = [{"action": "*", "resource": "*", "effect": "allow"}] + [
+            {"action": "read", "resource": discovery(child), "effect": "deny"} for child in children]
+        request(case.host, "PATCH", "/api/session/" + session, {"permissions": permissions})
+        require(request(case.host, "GET", "/api/session/" + session)["permissions"] == permissions,
+                "Native source-denial policy was not installed")
+
+    deny([selected["child_session_id"], later["child_session_id"]])
+    config.write_text("instructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {coalesce-ms: 250}\n")
+    denial_offset = len(inventory(root)["events"])
+    case.restart()
+    scenario.host = case.host
+    until(lambda: inventory(root), lambda value: any(event["type"] == "increment-native-policy"
+        and event["data"].get("effect") == "deny" and discovery(selected["child_session_id"]) in event["data"]["resources"]
+        for event in value["events"][denial_offset:]), "actual selected-source permission revocation blocks installed recovery")
+    denied = until(lambda: case.driver("increment-inspect"), lambda value: (value["opportunity"] or {}).get("state") == "blocked",
+                   "selected-source denied recovery remains pending")
+    require(denied["frozen"] == frozen and denied["subject"] == subject,
+            "Selected-source denial changed or committed the frozen increment")
+    settled_dispatches(learning, {later["dispatch_id"], reused["dispatch_id"]})
+    deny([later["child_session_id"]])
+    retry_offset = len(inventory(root)["events"])
+    scenario.begin(session, "")
+    idle(case.host, [session])
+    recovered = until(lambda: case.driver("increment-inspect"), lambda value:
+        value["head"] and value["head"]["id"] == frozen["id"] and value["head"]["published_state"] == "complete",
+        "frozen increment recovers despite later unrelated denied participation")
+    require(recovered["frozen"] == {**frozen, "published_state": "complete"} and recovered["subject"] == subject,
+            "Installed recovery widened the selected evidence or changed its subject")
+    policies = [event["data"] for event in inventory(root)["events"][retry_offset:] if event["type"] == "increment-native-policy"]
+    require(any(event["effect"] == "allow" and discovery(selected["child_session_id"]) in event["resources"]
+                and discovery(later["child_session_id"]) not in event["resources"] for event in policies),
+            "Frozen recovery did not use the actual native selected-source grant")
+    next_offset = len(inventory(root)["events"])
+    scenario.begin(session, "")
+    idle(case.host, [session])
+    until(lambda: inventory(root), lambda value: any(event["type"] == "increment-native-policy"
+        and event["data"].get("effect") == "deny" and discovery(later["child_session_id"]) in event["data"]["resources"]
+        for event in value["events"][next_offset:]), "fresh work remains denied by the actual later-source policy")
+    after = case.driver("increment-inspect")
+    require(after["head"]["id"] == frozen["id"] and after["head"]["published_state"] == "complete",
+            "Later denied work replaced the successfully recovered checkpoint")
+    check("installed-frozen-increment-recovery-uses-saved-participation-and-current-native-grants",
+          session_id=session, selected_child=selected["child_session_id"], later_denied_child=later["child_session_id"],
+          selected_dispatch_id=selected["dispatch_id"], later_dispatch_id=later["dispatch_id"], reused_dispatch_id=reused["dispatch_id"],
+          frozen_batch_id=frozen["id"], subject_sha256=subject["sha256"], member_checkpoints=interrupted["member_checkpoint_count"],
+          native_revocation_blocked=True, native_recovery_allowed=True, later_native_denial_preserved=True)
+
+
+def cancelled_helper_recovery(args, root, output, check):
+    """Cancel a real held helper; late release/restart must not create another send."""
+    root.mkdir(mode=0o700)
+    output.mkdir(mode=0o700)
+    case = None
+    evidence = {}
+    with audit_session(root) as audit:
+        try:
+            case = ComposedCase(args, root, output)
+            scenario = ReviewScenario(case.host, root)
+            parent = scenario.create()
+            scenario.invoke(parent, "record", {"operation": "add", "session_only": True, "kind": "claim",
+                "statement": "Cancellation qualification: original engineering work remains outside the learning conversation."})
+            job = scenario.add(code="return await tools.loom.record(" + encoded({"operation": "add", "session_only": True,
+                "kind": "concern", "statement": "A participating engineering child has unfinished verification."}) + ");")
+            offset = event_count(root)
+            child = scenario.invoke(parent, "dispatch", {"agent": "evaluator", "description": "Cancellation engineering child",
+                "prompt": "LOOM_HARNESS_JOB:" + job})
+            wait_for(root, lambda event: event["type"] == "native-event" and event["data"].get("type") == "session.execution.succeeded"
+                     and event["data"].get("data", {}).get("sessionID") == child["child_session_id"], offset=offset)
+            engineering = {parent, child["child_session_id"]}
+            idle(case.host, list(engineering))
+            learning = next(Path(case.env["XDG_STATE_HOME"]).rglob("learning.sqlite"))
+            ledger = next(Path(case.env["XDG_STATE_HOME"]).rglob("ledger.sqlite"))
+            settled_dispatches(learning, {child["dispatch_id"]})
+            for session in engineering:
+                settled(learning, ledger, session)
+            subject = scenario.invoke(parent, "review", {"operation": "establish-subject", "target": {"kind": "session", "id": parent},
+                "question": "Inspect the exact engineering subject before the controlled learning cancellation."})
+            preview = scenario.invoke(parent, "history", {**subject["preview"], "limit": 50})
+            frozen = scenario.invoke(parent, "review", preview["freeze"])
+            (root / "native-subject.json").write_text(encoded({"actor": {"session_id": parent, "agent": "general"},
+                "ledger_path": str(ledger), "learning_path": str(learning), "contributors": frozen["manifest"]["contributors"],
+                "population_id": frozen["population_id"], "population_sha256": frozen["manifest_sha256"]}))
+            case.driver("init")
+            idle(case.host, list(engineering))
+            before = engineering_foundation(case.host, learning, ledger, engineering)
+            start = event_count(root)
+            execution = case.driver("execute")
+            observed = until(lambda: inventory(root), lambda value: any(event["type"] == "provider-helper-held" for event in value["events"]),
+                             "helper admitted its held second request before cancellation")
+            entry = observed["enrollments"][0]
+            learning_id, helper = entry["session_id"], entry["helper_session_id"]
+            require(execution["receipt"]["budget"] == "uncertain" and isinstance(helper, str),
+                    "Cancellation probe did not retain live helper work")
+            cancelled = case.driver("cancel")
+            require(cancelled["receipt"]["fenced"] and cancelled["receipt"]["budget"] == "uncertain"
+                    and cancelled["receipt"]["usage"] is None, "Cancellation released possibly consumed helper resources")
+            terminal = until(lambda: request(case.host, "GET", "/api/session/" + helper),
+                lambda value: value.get("outcome") in ("interrupted", "failed") and value.get("time", {}).get("idle", 0)
+                    >= value.get("time", {}).get("busy", float("inf")), "actual native helper interruption")
+            (root / ("release-helper-" + helper)).write_text("late release after native cancellation")
+            idle(case.host, [learning_id, helper])
+            case.restart()
+            scenario.host = case.host
+            recovered, replayed = case.driver("recover"), case.driver("execute")
+            require(recovered["receipt"] == replayed["receipt"] and recovered["receipt"]["budget"] == "uncertain"
+                    and recovered["receipt"]["fenced"] and recovered["receipt"]["usage"] is None,
+                    "Late completion or restart reused/certified an interrupted helper reservation")
+            current = inventory(root)
+            assert_admissions(current, 4)
+            require(not any(event["type"] == "provider-helper-returned" and event["data"].get("stage") == "completed"
+                            for event in current["events"]), "The interrupted helper manufactured a late response")
+            prior = current["enrollments"][0]
+            for session, suffix in ((learning_id, "root"), (helper, "helper")):
+                request(case.host, "POST", "/api/session/" + session + "/prompt", {"id": "msg_cancelled_extra_" + suffix,
+                    "text": "Controlled refusal after cancelled helper restart", "resume": True})
+            current = until(lambda: inventory(root), lambda value:
+                value["enrollments"][0]["denied_sends"] > prior["denied_sends"]
+                and value["enrollments"][0]["helper_denied_sends"] > prior["helper_denied_sends"],
+                "cancelled root and helper extra sends refused")
+            idle(case.host, [learning_id, helper])
+            assert_admissions(current, 4)
+            accounting = assert_helper_accounting(current, require_refusals=True)
+            assert_no_engineering_input(events(root, after=start), engineering)
+            require(engineering_foundation(case.host, learning, ledger, engineering) == before,
+                    "Cancelled learning changed the engineering conversation or original ledger")
+            for session in (learning_id, helper):
+                require(not snapshot(learning, ledger, session)["batches"], "Cancelled learning recursively entered engineering processing")
+            check("cancelled-helper-late-release-and-restart-preserve-isolation-and-reservation",
+                  population_id=frozen["population_id"], population_sha256=frozen["manifest_sha256"],
+                  cancelled_receipt=cancelled["receipt"], recovered_receipt=recovered["receipt"],
+                  actual_helper_outcome=terminal["outcome"], accounting=accounting,
+                  token_usage="Uncertain after interruption; no completed helper usage invented")
+        finally:
+            if case:
+                journal = output / "authority-journal.json"
+                journal.write_text(json.dumps(inventory(root), indent=2) + "\n")
+                journal.chmod(0o600)
+                evidence["authority_journal_sha256"] = sha(journal)
+                case.close()
+            captured = audit.finalize(output / "audit.ndjson")
+            evidence.update({"audit_sha256": captured.sha256, "audit_bytes": captured.byte_count, "audit_receipts": len(captured.events)})
+    return evidence
 
 
 def run(args):
@@ -225,8 +517,8 @@ def run(args):
                     dispatches = owned_dispatches(events(root, after=concurrent_start), parent)
                     require(len(dispatches) == 2 and len({row["child_session_id"] for row in dispatches}) == 2,
                             "Concurrent owned dispatches did not produce two exact children")
-                    require(len({(row["message_id"], row["call_id"]) for row in dispatches}) == 1,
-                            "Concurrent probe did not exercise a shared Code Mode outer identity")
+                    concurrent_identity = assert_concurrent_dispatch_identity(
+                        events(root, after=concurrent_start), dispatches, parent)
                     for job in reversed(child_jobs):
                         scenario.release(job)
                     children = {row["child_session_id"] for row in dispatches}
@@ -244,7 +536,7 @@ def run(args):
                         require(native.get("parentID") == row["parent_session_id"] and native.get("agent") == "evaluator",
                                 "Owned dispatch differs from actual native parent/agent")
                     check("concurrent-owned-engineering-children-and-grandchild", dispatches=[*dispatches, *grandchildren],
-                          shared_outer_identity=True, purpose_from_labels=False)
+                          native_identity=concurrent_identity, purpose_from_labels=False)
                     settled_dispatches(learning, {row["dispatch_id"] for row in [*dispatches, *grandchildren]})
 
                     reused = dispatches[0]["child_session_id"]
@@ -272,6 +564,18 @@ def run(args):
                                 "Eligible engineering child did not enter automatic incremental learning")
                     check("engineering-child-increments-positive-and-off-route-unknown", engineering_sessions=sorted(engineering),
                           unknown_session_id=unknown_id, authored_originals=sorted(authored), actions=0, plans=0, objectives=0)
+
+                    stable = {session: checkpoint_identity(settled(learning, ledger, session)) for session in engineering}
+                    for _ in range(3):
+                        job, offset = scenario.begin(parent, "")
+                        idle(case.host, [parent])
+                        assert_idle_driver(events(root, after=offset), {"session_id": parent, "job": job})
+                        require(checkpoint_identity(settled(learning, ledger, parent)) == stable[parent],
+                                "Idle without new eligible evidence processed another increment")
+                    require(all(checkpoint_identity(settled(learning, ledger, session)) == stable[session] for session in engineering),
+                            "Repeated idle changed participating Session checkpoints")
+                    check("repeated-idle-preserves-participant-checkpoints", idle_opportunities=3,
+                          participant_checkpoints=stable, new_learning_requests=0)
 
                     established = scenario.invoke(parent, "review", {"operation": "establish-subject", "target": {"kind": "session", "id": parent},
                         "question": "Inspect this complete selected engineering trajectory including its participating child dispatches."})
@@ -323,8 +627,14 @@ def run(args):
                         "population_id": frozen["population_id"], "population_sha256": frozen["manifest_sha256"]}))
                     prepared = case.driver("init")
                     idle(case.host, list(engineering | {unknown_id}))
+                    case.snapshot()
+                    scenario.host = case.host
+                    foundation = engineering_foundation(case.host, learning, ledger, engineering | {unknown_id})
+                    case.policy["lose_ack"] = True
+                    case.save_policy()
                     learning_start = event_count(root)
-                    execution = case.driver("execute")
+                    execution = case.driver("execute", success=False)
+                    require("lost acknowledgement" in execution["error"], "Composed lost ACK did not cross real native admission")
                     enrollment = inventory(root)["enrollments"]
                     require(len(enrollment) == 1, "Restricted learning created duplicate execution enrollments")
                     learning_id = enrollment[0]["session_id"]
@@ -333,7 +643,8 @@ def run(args):
                             and learning_id not in engineering, "Learning recipient is not a separate same-agent standalone root")
                     held = until(lambda: inventory(root), lambda value: any(event["type"] == "provider-helper-held" for event in value["events"]),
                                  "learning helper reached its reserved held request")
-                    require(execution["receipt"]["budget"] != "settled", "Root result settled while helper work remained live")
+                    uncertain = case.driver("inspect")["snapshot"]
+                    require(uncertain["receipts"][-1]["budget"] == "uncertain", "Root result settled while helper work remained live")
                     delivery = assert_retrospective_delivery(case)
                     require(delivery["member_count"] == len(items), "Restricted learning did not receive complete selected population")
                     check("standalone-same-agent-learning-complete-authorized-delivery", learning_session_id=learning_id,
@@ -348,9 +659,19 @@ def run(args):
                     wait_for(root, lambda event: event["type"] == "native-event" and event["data"].get("type") == "session.execution.succeeded"
                              and event["data"].get("data", {}).get("sessionID") == helper, offset=learning_start)
                     idle(case.host, [learning_id, helper])
+                    # The original helper finishes after the caller has lost its
+                    # acknowledgement. First reconciliation occurs after restart.
+                    case.restart()
+                    scenario.host = case.host
                     completed = until(lambda: case.driver("recover"), lambda value: value["receipt"]["execution"] == "completed", "combined native completion")
+                    check("lost-ack-and-late-helper-completion-recover-after-restart",
+                          original_learning_session_id=learning_id, original_helper_session_id=helper,
+                          original_uncertain_receipt=uncertain["receipts"][-1], recovered_receipt=completed["receipt"],
+                          controlled_requests=4)
                     isolated_events = events(root, after=learning_start)
                     assert_no_engineering_input(isolated_events, engineering | {unknown_id})
+                    require(engineering_foundation(case.host, learning, ledger, engineering | {unknown_id}) == foundation,
+                            "Learning changed engineering conversation bytes or original engineering ledger records")
                     all_parents = {row["child_session_id"]: row["parent_session_id"] for row in owned_dispatches(events(root))}
                     all_parents.update({unknown_id: parent, helper: learning_id})
                     handbacks = native_handbacks(events(root), all_parents)
@@ -361,14 +682,21 @@ def run(args):
                                 and activity.get("detail") == "insights:learning-source"]
                     require(len(failures) == 2 and all(item.get("returned_bytes") == 0 for item in failures),
                             "Learning helper failed retrieval lost separate audit/resource records")
+                    require(len({item.get("invocation", {}).get("call_id") for item in failures}) == 2
+                            and all(item.get("actor", {}).get("session_id") == helper
+                                    and item.get("invocation", {}).get("session_id") == helper
+                                    and isinstance(item.get("elapsed_ms"), int) and item["elapsed_ms"] >= 0 for item in failures),
+                            "Failed helper reads lost exact native invocation or resource attribution")
                     for session in (learning_id, helper):
                         require(not snapshot(learning, ledger, session)["batches"], "Learning activity entered engineering incremental processing")
                     assert_admissions(inventory(root), 4)
+                    accounting = assert_helper_accounting(inventory(root))
                     require(completed["receipt"]["usage"]["requests"] == 4, "Authoritative receipt omitted helper resource usage")
                     check("helpers-failures-late-handbacks-stay-in-learning-context", helper_session_id=helper,
                           failed_retrievals=len(failures), zero_engineering_inputs=0,
                           learning_handbacks=[row for row in handbacks if row["child_session_id"] == helper],
-                          controlled_root_requests=2, controlled_helper_requests=2, authoritative_total_requests=4)
+                          controlled_root_requests=2, controlled_helper_requests=2, authoritative_total_requests=4,
+                          failed_retrieval_audit=failures, accounting=accounting, engineering_foundation=foundation)
 
                     publication = case.driver("publish")
                     public_report = scenario.invoke(parent, "insights", report_query(publication))
@@ -391,13 +719,57 @@ def run(args):
                             "Restart lost the frozen selected population")
                     check("restart-retains-purpose-population-result-and-publication", publication=publication,
                           original_learning_session_id=learning_id, controlled_requests=4)
+
+                    case.restore()
+                    scenario.host = case.host
+                    restored = case.driver("execute")
+                    republished = case.driver("publish")
+                    require(restored["receipt"] == completed["receipt"] and republished == publication,
+                            "Paired restore lost the original native result or changed its publication")
+                    restored_isolation = case.driver("isolation-state")
+                    require(restored_isolation["learning_is_excluded"] and not restored_isolation["original_is_learning"],
+                            "Paired restore recovered an effect without restoring its trusted learning recipient exclusion")
+                    assert_admissions(inventory(root), 4)
+                    check("paired-restore-before-recipient-recovers-original-grant-result-and-exclusion",
+                          snapshot_boundary="Prepared frozen population; no learning recipient, admission or provider effect yet",
+                          surviving_owners=["native Session history", "controlled provider authority"],
+                          publication=republished, original_receipt=restored["receipt"], isolation=restored_isolation)
+
+                    extra_start = event_count(root)
+                    before_refusal = inventory(root)["enrollments"][0]
+                    for session, suffix in ((learning_id, "root"), (helper, "helper")):
+                        request(case.host, "POST", "/api/session/" + session + "/prompt", {
+                            "id": "msg_fixture_extra_" + suffix, "text": "Controlled extra-send refusal probe", "resume": True})
+                    observed = until(lambda: inventory(root), lambda value:
+                        value["enrollments"][0]["denied_sends"] > before_refusal["denied_sends"]
+                        and value["enrollments"][0]["helper_denied_sends"] > before_refusal["helper_denied_sends"],
+                        "both extra root/helper provider invocations refused")
+                    idle(case.host, [learning_id, helper])
+                    assert_no_engineering_input(events(root, after=extra_start), engineering | {unknown_id})
+                    assert_admissions(observed, 4)
+                    refused = assert_helper_accounting(observed, require_refusals=True)
+                    require(case.driver("recover")["receipt"] == completed["receipt"],
+                            "Refused extra sends changed an immutable completed receipt")
+                    for session in (learning_id, helper):
+                        require(not snapshot(learning, ledger, session)["batches"],
+                                "Restored learning root/helper activity recursively entered engineering learning")
+                    final_isolation = until(lambda: case.driver("isolation-state"),
+                        lambda value: value["learning_is_excluded"] and value["helper_is_excluded"] and not value["original_is_learning"],
+                        "restored native helper ancestry retains learning exclusion")
+                    check("restored-root-and-helper-extra-sends-remain-refused-and-excluded", **refused, isolation=final_isolation)
+                    frozen_increment_recovery(case, scenario, learning, ledger, check)
                     report["status"] = "PASS"
                 finally:
                     if case:
+                        journal = output / "authority-journal.json"
+                        journal.write_text(json.dumps(inventory(root), indent=2) + "\n")
+                        journal.chmod(0o600)
+                        report["authority_journal_sha256"] = sha(journal)
                         case.close()
                         case = None
                     captured = audit.finalize(output / "audit.ndjson")
                     report["audit_sha256"], report["audit_bytes"], report["audit_receipts"] = captured.sha256, captured.byte_count, len(captured.events)
+            report["cancelled_helper"] = cancelled_helper_recovery(args, root / "cancelled-profile", output / "cancelled-helper", check)
     except Exception as error:
         report["status"] = "FAIL"
         report["error"] = f"{type(error).__name__}: {error}"

@@ -1,3 +1,11 @@
+---
+type: Qualification Report
+title: "Isolated learning — installed development checkpoint"
+description: "Retained incomplete OpenCode 2.3.0 development observations and failed attempts."
+tags: [loom, learning, isolation, qualification, checkpoint]
+timestamp: 2026-11-28T00:00:00Z
+---
+
 # Isolated learning — installed development checkpoint
 
 **Stopped at the user's preservation checkpoint. This is incomplete development work against OpenCode 2.3.0, not accepted qualification.** A separate OpenCode 2.4.2 baseline upgrade is next. Production inference remains disconnected. No genuine reasoning was attempted or qualified.

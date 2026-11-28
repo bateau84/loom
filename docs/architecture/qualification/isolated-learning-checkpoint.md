@@ -1,3 +1,11 @@
+---
+type: Qualification Report
+title: "Isolated learning and engineering participation — paused checkpoint"
+description: "Preserved unqualified follow-up before the separate OpenCode 2.4.2 baseline upgrade."
+tags: [loom, learning, isolation, qualification, checkpoint]
+timestamp: 2026-11-28T00:00:00Z
+---
+
 # Isolated learning and engineering participation — paused checkpoint
 
 ## Disposition

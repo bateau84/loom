@@ -4,7 +4,7 @@ import { Plugin } from "@opencode/plugin"
 import { appendFileSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { randomUUID } from "node:crypto"
-import { nativeReviewScript, providerIdentity } from "./review-script.js"
+import { nativeReviewScript, parallelExecuteScript, providerIdentity } from "./review-script.js"
 
 const provider = "question-fixture"
 const providerPackage = "aisdk:" + new URL("./provider.mjs", import.meta.url).href
@@ -49,6 +49,7 @@ export default Plugin.define({
         const jobs = JSON.parse(readFileSync(join(root, "jobs.json"), "utf8"))
         const review = nativeReviewScript(id ? jobs[id] : undefined)
         const nativeCalls = id && !issued.has(id) ? review.calls : undefined
+        const parallelExecute = id && !issued.has(id) ? parallelExecuteScript(jobs[id]) : undefined
         const jobCode = id && !issued.has(id) ? jobs[id]?.code : undefined
         const nativeEdit = id && !issued.has(id) && jobs[id]?.nativeEdit === true
         // Bounded observer qualification uses the real native non-Code-Mode
@@ -63,7 +64,7 @@ export default Plugin.define({
           && /^LOOM_HARNESS_JOB:[a-f0-9]{16}$/.test(proposedSubagent.prompt)
           ? { agent: "evaluator", description: "Observer native child fixture", prompt: proposedSubagent.prompt } : undefined
         const followupCode = id && issued.has(id) && !issued.has(id + ":followup") ? jobs[id]?.followupCode : undefined
-        if (jobCode || nativeEdit || nativeSkill || nativeSubagent || nativeCalls || compatibilityShell) issued.add(id!)
+        if (jobCode || parallelExecute || nativeEdit || nativeSkill || nativeSubagent || nativeCalls || compatibilityShell) issued.add(id!)
         if (followupCode) issued.add(id! + ":followup")
         // Exercise installed native child execution with a deterministic model,
         // not a replacement Loom tool or a fabricated answer record.
@@ -74,7 +75,7 @@ export default Plugin.define({
           : undefined
         if (oqCode) issued.add(oqKey!)
         const code = jobCode ?? followupCode ?? oqCode
-        const pendingTool = code || nativeEdit || nativeSkill || nativeSubagent || nativeCalls || compatibilityShell
+        const pendingTool = code || parallelExecute || nativeEdit || nativeSkill || nativeSubagent || nativeCalls || compatibilityShell
         if (id && ((pendingTool && jobs[id]?.hold === "before") || (!pendingTool && jobs[id]?.hold === "after"))) {
           audit("provider-held", { role, job: id, phase: jobs[id].hold })
           for (let i = 0; ; i++) {
@@ -96,6 +97,9 @@ export default Plugin.define({
         const events: any[] = [{ type: "stream-start", warnings: [] }]
         if (code) {
           events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "execute", input: JSON.stringify({ code }) })
+        } else if (parallelExecute) {
+          for (const code of parallelExecute)
+            events.push({ type: "tool-call", toolCallId: randomUUID(), toolName: "execute", input: JSON.stringify({ code }) })
         } else if (nativeCalls) {
           // Multiple model tool calls are executed concurrently by the real
           // host. This fixture supplies inputs, never child/admission receipts.
@@ -167,6 +171,7 @@ export default Plugin.define({
       }) }))
       regs.push(await ctx.tool.hook("execute.before", event => { audit("tool-before", event) }))
       regs.push(await ctx.tool.hook("execute.after", event => { audit("tool-after", event) }))
+      regs.push(await ctx.permission.hook("evaluate", event => { audit("permission-evaluate", event) }))
       audit("ready", { location: ctx.location, host_version: ctx.app.version,
         runtime_versions: { bun: process.versions.bun, node: process.versions.node } })
     } catch (error) {

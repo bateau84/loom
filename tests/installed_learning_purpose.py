@@ -158,7 +158,7 @@ def run(args) -> dict:
                           "system": "Execute only the local scripted qualification job.", "model": "question-fixture/reader",
                           "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}
                           for agent, mode in (("general", "primary"), ("reviewer", "subagent"))},
-                      "model": "question-fixture/reader", "update": "disable", "share": "disabled",
+                      "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
                       "experimental": {"subagent_depth": 2}}
             # A grandchild needs two permitted native levels. This is an explicit
             # disposable test profile, never a change to production depth policy

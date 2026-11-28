@@ -536,6 +536,7 @@ class QuestionHarnessTest(unittest.TestCase):
         expected = set((repo / 'tests').glob('*.test.ts')) - {repo / 'tests/tool-search-codemode.test.ts'}
         expected.update((repo / 'tests/fixtures/baseline-c9ffcfa').glob('*.test.ts'))
         expected.update((repo / 'tests/question-host').glob('*.test.ts'))
+        expected.update((repo / 'tests/evaluator-execution-host').glob('*.test.ts'))
         expected.update((repo / 'tests/retrospective-source').glob('*.test.ts'))
         self.assertEqual(collected, expected)
 

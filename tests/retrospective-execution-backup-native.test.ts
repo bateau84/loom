@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { canonical, digest } from "../src/model.js"
 import { EvaluatorExecution } from "../src/evaluator-execution.js"
 import type { EvaluatorExecutionAdmission } from "../src/evaluator-execution-contract.js"
+import type { LearningRecipientEnrollment } from "../src/isolated-learning-session.js"
 import { retrospectiveMemberKey } from "../src/retrospective-contract.js"
 import { retrospectiveFixture } from "./helpers/retrospective-store-fixture.js"
 import { ACTOR, FixtureExecutionAuthority, NOW, POLICY, freshSignal, method, openState, pins, type FixtureState } from "./helpers/evaluator-execution-fixture.js"
@@ -109,16 +110,31 @@ function rehashBackup(directory: string) {
   manifest.files = files(directory)
   writeFileSync(path, JSON.stringify(manifest))
 }
-function replaceAdmission(directory: string, batchID: string, change: (admission: EvaluatorExecutionAdmission) => void) {
+function replaceAdmission(directory: string, batchID: string, change: (admission: EvaluatorExecutionAdmission) => void,
+  options: { preserveRecipient?: boolean } = {}) {
   const db = new Database(join(directory, "learning.sqlite"))
   try {
     const row = db.query("SELECT data_json FROM learning_execution_admissions WHERE batch_id=?").get(batchID) as { data_json: string }
     const admission = JSON.parse(row.data_json) as EvaluatorExecutionAdmission
+    const originalSemanticKey = admission.grant.subject.semantic_key
     change(admission)
     const fingerprint = digest(admission), subject = admission.grant.subject
     db.query("UPDATE learning_execution_admissions SET data_json=?,sha256=?,request_id=?,attempt_id=?,authority_id=?,reservation_id=?,semantic_key=? WHERE batch_id=?")
       .run(canonical(admission), fingerprint, subject.request_id, subject.attempt_id, admission.grant.authority_id, admission.reservation_id, subject.semantic_key, batchID)
     db.query("UPDATE learning_evaluator_requests SET execution_admission_sha256=? WHERE batch_id=?").run(fingerprint, batchID)
+    if (!options.preserveRecipient) {
+      // This coordinated tamper keeps every redundant grant copy consistent so
+      // the independent population, issue, method and result owners remain the
+      // rejecting boundary. A separate case preserves the original recipient
+      // copy to exercise that earlier binding guard directly.
+      const recipientRow = db.query("SELECT data_json FROM learning_recipient_enrollments WHERE semantic_key=?")
+        .get(originalSemanticKey) as { data_json: string }
+      const recipient: LearningRecipientEnrollment = { ...JSON.parse(recipientRow.data_json),
+        subject, agent: admission.grant.recipient.agent, session_id: admission.grant.recipient.session_id,
+        grant_sha256: digest(admission.grant) }
+      db.query("UPDATE learning_recipient_enrollments SET semantic_key=?,session_id=?,data_json=?,sha256=? WHERE semantic_key=?")
+        .run(subject.semantic_key, recipient.session_id, canonical(recipient), digest(recipient), originalSemanticKey)
+    }
     for (const receiptRow of db.query("SELECT sequence,data_json FROM learning_execution_receipts WHERE batch_id=?").all(batchID) as Array<{ sequence: number; data_json: string }>) {
       const receipt = { ...JSON.parse(receiptRow.data_json), admission_sha256: fingerprint }
       db.query("UPDATE learning_execution_receipts SET data_json=?,sha256=? WHERE batch_id=? AND sequence=?")
@@ -161,7 +177,8 @@ for (const mode of ["completed", "unknown", "unclaimed"] as const) test("stopped
   } finally { f.close() }
 })
 
-const corruptions: Array<[string, (value: EvaluatorExecutionAdmission, f: Awaited<ReturnType<typeof fixture>>) => void, string]> = [
+const corruptions: Array<[string, (value: EvaluatorExecutionAdmission, f: Awaited<ReturnType<typeof fixture>>) => void, string,
+  { preserveRecipient?: boolean }?]> = [
   ["different frozen population", (value, f) => { value.grant.subject.source = f.other.prepared.request.format === "loom-evaluation-request/v2" ? f.other.prepared.request.source : undefined }, "population/request binding"],
   ["changed frozen digest", value => { value.grant.subject.source!.manifest_sha256 = "f".repeat(64) }, "population/request binding"],
   ["removed source discriminator", value => { delete value.grant.subject.source }, "contract fields"],
@@ -169,14 +186,16 @@ const corruptions: Array<[string, (value: EvaluatorExecutionAdmission, f: Awaite
   ["different canonical attempt", value => { value.grant.subject.attempt_id = "wrong-initial-attempt" }, "canonical initial issue"],
   ["different prepared method", value => { value.grant.method.evaluator.definition.sha256 = "c".repeat(64) }, "effective method"],
   ["different result recipient", value => { value.grant.recipient.session_id = "wrong-result-recipient" }, "result recipient"],
+  ["unreconciled learning recipient", value => { value.grant.method.evaluator.definition.sha256 = "c".repeat(64) },
+    "Learning recipient differs from original execution grant", { preserveRecipient: true }],
 ]
-for (const operation of ["backup", "restore"] as const) for (const [name, change, message] of corruptions)
+for (const operation of ["backup", "restore"] as const) for (const [name, change, message, options] of corruptions)
   test(operation + " rejects checksum-consistent retrospective execution with " + name, async () => {
     const f = await fixture()
     try {
       if (operation === "restore") ok(f.run("backup"))
       const directory = operation === "backup" ? f.source : f.backup
-      replaceAdmission(directory, f.prepared.batch_id, value => change(value, f))
+      replaceAdmission(directory, f.prepared.batch_id, value => change(value, f), options)
       if (operation === "restore") rehashBackup(directory)
       const before = files(directory), result = f.run(operation)
       expect(result.exitCode).not.toBe(0)

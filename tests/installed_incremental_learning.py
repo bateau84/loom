@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import resource
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -23,7 +24,7 @@ from installed_host_smoke import PrivateHost, installed_plugin_inventory, isolat
 from installed_instruction_variants import verify_host_version
 from installed_learning_stage3 import HOST, make_session
 from installed_learning_stage4 import assert_driver_invocations
-from installed_questions import Scenario, audit_session, events, idle, result_value
+from installed_questions import Scenario, audit_session, event_count, events, idle, request, result_value
 
 
 def sha(path: Path) -> str:
@@ -40,6 +41,22 @@ class IncrementalScenario(Scenario):
         job, start = super().begin(session, code, hold)
         self.invocation_plan[-1]["audit_start"] = start
         return job, start
+
+    def parallel(self, session, codes):
+        require(len(codes) == 2 and all(isinstance(code, str) and 0 < len(code) <= 32768 for code in codes),
+                "Parallel driver requires two bounded scripts")
+        job = secrets.token_hex(8)
+        self.jobs[job] = {"parallelExecute": codes}
+        (self.root / "jobs.json").write_text(encoded(self.jobs))
+        start = event_count(self.root)
+        planned = {"session_id": session, "job": job, "audit_start": start,
+                   "parallel_execute_sha256": [hashlib.sha256(code.encode()).hexdigest() for code in codes]}
+        self.invocation_plan.append(planned)
+        request(self.host, "POST", f"/api/session/{session}/prompt", {"text": "LOOM_HARNESS_JOB:" + job})
+        idle(self.host, [session])
+        observed = events(self.root, after=start)
+        assert_parallel_driver(observed, planned)
+        return observed, planned
 
 
 def snapshot(learning: Path, ledger: Path, owner: str) -> dict:
@@ -107,6 +124,152 @@ def member_sources(state: dict) -> list:
             for member in batch["members"] for source in member["source_refs"]]
 
 
+def assert_wrapper_isolation(observed: list, state: dict, frozen_sources: set[str], parallel_plan: dict) -> dict:
+    """Cross-check product classification against independent native identities.
+
+    The product audit identifies its inner/outer claim. A native permission
+    event, exact actor and unfinished outer interval must independently support
+    that claim; an opaque wrapper or a shared message is insufficient.
+    """
+    operations = {"history": {"subject", "subject-activities", "preview-population", "preview-source", "population", "population-source"},
+                  "review": {"establish-subject", "freeze-population", "prepare-evaluation"},
+                  "insights": {"learning-progress", "learning-report", "learning-source"}}
+    starts = [(index, event["data"]) for index, event in enumerate(observed) if event["type"] == "tool-before"]
+    finishes = [(index, event["data"]) for index, event in enumerate(observed) if event["type"] == "tool-after"]
+    permissions = [(index, event["data"]) for index, event in enumerate(observed) if event["type"] == "permission-evaluate"]
+    identity = lambda call: (call.get("sessionID"), call.get("messageID"), call.get("id"))
+    activity_identity = lambda call: (call.get("session_id"), call.get("message_id"), call.get("call_id"))
+    inner = [(index, call, tool) for index, call in starts for tool, allowed in operations.items()
+             if call.get("tool") in ("loom_" + tool, "loom." + tool) and call.get("input", {}).get("operation") in allowed]
+    outer = {identity(call): (index, call) for index, call in starts if call.get("tool") == "execute"}
+    require(inner and len({identity(call) for _, call, _ in inner}) == len(inner)
+            and all(identity(call) not in outer for _, call, _ in inner), "Actual unique inner invocations are missing or reused")
+    bindings = []
+    for row in state["activities"]:
+        if isinstance(row.get("detail"), str) and row["detail"].startswith("native-permission-wrapper/v1 "):
+            bindings.append((row, json.loads(row["detail"].split(" ", 1)[1])))
+    classified, failed = set(), []
+    for start, call, tool in inner:
+        invocation = identity(call)
+        ended = [(index, result) for index, result in finishes if identity(result) == invocation and result.get("tool") == call["tool"]]
+        require(len(ended) == 1, "Learning inner invocation has no unique native terminal result")
+        stop, result = ended[0]
+        matched = [(row, detail) for row, detail in bindings if activity_identity(detail.get("inner", {})) == invocation]
+        require(len(matched) == 1, "Learning inner invocation lacks exactly one distinct outer binding")
+        row, detail = matched[0]
+        wrapper = activity_identity(row.get("invocation") or {})
+        require(wrapper in outer and wrapper != invocation and detail.get("tool") == tool
+                and detail.get("operation") == call["input"]["operation"] and row.get("returned_bytes") == 0,
+                "Learning wrapper binding changed the actual invocation or duplicated returned bytes")
+        wrapper_start, wrapper_call = outer[wrapper]
+        wrapper_ends = [index for index, end in finishes if identity(end) == wrapper and end.get("tool") == "execute"]
+        require(len(wrapper_ends) == 1 and wrapper_start < start < stop < wrapper_ends[0]
+                and wrapper[:2] == invocation[:2] and wrapper_call.get("agent") == call.get("agent")
+                and row.get("actor") == {"session_id": call["sessionID"], "agent": call["agent"]},
+                "Learning wrapper is not the exact unfinished native actor/Session/message")
+        receipts = [event for index, event in permissions if start < index < stop and event.get("action") == "read"
+                    and event.get("sessionID") == call["sessionID"] and event.get("agent") == call["agent"]
+                    and event.get("source") == {"type": "tool", "messageID": call["messageID"], "id": wrapper[2]}]
+        require(receipts, "Outer correlation lacks an exact independent native permission receipt")
+        actual_audit = [activity for activity in state["activities"]
+                        if activity_identity(activity.get("invocation") or {}) == invocation
+                        and activity.get("detail") == tool + ":" + call["input"]["operation"]]
+        require(any(activity.get("outcome") == "started" for activity in actual_audit), "Actual inner start audit was replaced by wrapper identity")
+        if result.get("status") == "error":
+            require(any(activity.get("outcome") == "failed" and activity.get("returned_bytes") == 0 for activity in actual_audit),
+                    "Actual failed retrieval lost its distinct zero-byte inner audit")
+            failed.append(call["id"])
+        classified.add(wrapper)
+    require(len(bindings) == len(inner), "Unexpected or duplicate outer correlation activity")
+    require(failed, "No actual failed native learning retrieval was exercised")
+    learning_rows = {item["record"]["id"] for item in state["ledger"] if item["record"].get("kind") == "observation"
+                     and item["record"].get("data", {}).get("tool") == "execute"
+                     and (item["record"].get("session_id"), item["record"]["data"].get("message_id"), item["record"]["data"].get("call_id")) in classified}
+    require(len(learning_rows) == len(classified) * 2, "Classified native wrappers lack both original start and finish observations")
+    require(not learning_rows.intersection(frozen_sources), "Native learning wrapper contaminated the frozen original subject")
+    processed = {source["id"] for source in member_sources(state)}
+    require(not learning_rows.intersection(processed), "Native learning wrapper contaminated a committed increment")
+    require(not any(item["source"]["id"] in learning_rows for key in ("concerns", "unfinished")
+                    for item in state["batches"][-1]["body"]["retained"][key]), "Failed retrieval contaminated engineering findings")
+    hashes = parallel_plan["parallel_execute_sha256"]
+    controls = [[(index, call) for index, call in starts if call.get("tool") == "execute"
+                 and hashlib.sha256(str(call.get("input", {}).get("code")).encode()).hexdigest() == expected] for expected in hashes]
+    require(len(hashes) == 2 and all(len(calls) == 1 for calls in controls), "Concurrent wrapper controls are missing or repeated")
+    learning_call, engineering_call = controls[0][0][1], controls[1][0][1]
+    require(identity(learning_call) in classified and identity(engineering_call) not in classified
+            and identity(learning_call)[:2] == identity(engineering_call)[:2], "Concurrent engineering wrapper was incorrectly classified as learning")
+    engineering_rows = {item["record"]["id"] for item in state["ledger"] if item["record"].get("kind") == "observation"
+                        and item["record"].get("data", {}).get("tool") == "execute"
+                        and (item["record"].get("session_id"), item["record"]["data"].get("message_id"), item["record"]["data"].get("call_id")) == identity(engineering_call)}
+    require(len(engineering_rows) == 2 and engineering_rows.issubset(frozen_sources) and engineering_rows.issubset(processed),
+            "Unrelated concurrent engineering wrapper was lost from original evidence")
+    return {"unique_inner_invocations": len(inner), "native_permission_correlations": len(bindings),
+            "classified_native_wrapper_records": len(learning_rows), "failed_inner_invocations": failed,
+            "unaffected_engineering_wrapper": engineering_call["id"], "failed_retrieval_is_engineering_finding": False}
+
+
+def assert_parallel_driver(observed: list, planned: dict) -> None:
+    """One native assistant step must own two overlapping execute invocations."""
+    data = lambda kind: [event["data"] for event in observed if event["type"] == kind]
+    native = lambda kind: [event["data"] for event in data("native-event") if event.get("type") == kind]
+    session, prompt = planned["session_id"], "LOOM_HARNESS_JOB:" + planned["job"]
+    hashes = planned["parallel_execute_sha256"]
+    require(len(hashes) == len(set(hashes)) == 2, "Parallel driver lacks two distinct planned scripts")
+    prompts = data("prompt")
+    require(len(prompts) == 1 and prompts[0].get("sessionID") == session and prompts[0].get("prompt", {}).get("text") == prompt,
+            "Parallel driver native prompt differs from its plan")
+    message = prompts[0].get("messageID")
+    require(isinstance(message, str) and message, "Parallel driver lacks its native input identity")
+    require([(item.get("sessionID"), item.get("inboxID"), item.get("item", {}).get("type"), item.get("item", {}).get("payload", {}).get("text"))
+             for item in native("session.inbox.enqueued")] == [(session, message, "user", prompt)]
+            and [(item.get("sessionID"), item.get("inboxID")) for item in native("session.inbox.delivered")] == [(session, message)],
+            "Parallel driver admitted an extra or substituted input")
+    requests, providers = data("model-request"), data("provider-request")
+    starts, ends = native("session.step.started"), native("session.step.ended")
+    require(len(requests) == len(providers) == len(starts) == len(ends) == 2,
+            "Parallel driver dispatched an unexpected model/provider step")
+    require(all(item.get("kind") == "primary" and item.get("sessionID") == session
+                and item.get("model", {}).get("providerID") == "question-fixture" and item.get("model", {}).get("id") == "reader"
+                and item.get("model", {}).get("variant", "default") == "default" for item in requests),
+            "Parallel driver changed its native model principal")
+    steps = [item.get("assistantMessageID") for item in starts]
+    require(all(isinstance(step, str) and step for step in steps) and len(set(steps)) == 2
+            and [(item.get("sessionID"), item.get("agent"), item.get("model")) for item in starts]
+                == [(item.get("sessionID"), item.get("agent"), item.get("model")) for item in requests]
+            and [(item.get("sessionID"), item.get("assistantMessageID"), item.get("finish")) for item in ends]
+                == [(session, steps[0], "tool-calls"), (session, steps[1], "stop")],
+            "Parallel driver lacks its exact tool-decision and stopped followup steps")
+    before = [(index, event["data"]) for index, event in enumerate(observed) if event["type"] == "tool-before" and event["data"].get("tool") == "execute"]
+    after = [(index, event["data"]) for index, event in enumerate(observed) if event["type"] == "tool-after" and event["data"].get("tool") == "execute"]
+    ids = [call.get("id") for _, call in before]
+    require(len(before) == len(after) == len(set(ids)) == 2 and all(isinstance(ident, str) and ident for ident in ids)
+            and max(index for index, _ in before) < min(index for index, _ in after),
+            "Parallel native execute invocations are missing, repeated or not overlapping")
+    require(sorted(hashlib.sha256(str(call.get("input", {}).get("code")).encode()).hexdigest() for _, call in before) == sorted(hashes),
+            "Parallel native execute inputs differ from the planned scripts")
+    for _, call in before:
+        terminal = [result for _, result in after if result.get("id") == call["id"]]
+        require(len(terminal) == 1 and terminal[0].get("status") == "completed"
+                and all((item.get("sessionID"), item.get("messageID"), item.get("agent")) == (session, steps[0], requests[0].get("agent")) for item in (call, terminal[0]))
+                and terminal[0].get("result", {}).get("metadata", {}).get("error") is not True,
+                "Parallel execute does not bind its exact native actor/step/result")
+    for offset, provider in enumerate(providers):
+        require(provider.get("role") == "reader" and provider.get("headers", {}).get("x-opencode-session-id") == session,
+                "Parallel provider changed recipient")
+        content = provider.get("prompt", [])
+        users = [(index, item.get("content")) for index, item in enumerate(content) if item.get("role") == "user"]
+        require(users, "Parallel provider lacks its native user input")
+        position, text = users[-1]
+        actual = text if isinstance(text, str) else "\n".join(part.get("text", "") for part in text if part.get("type") == "text")
+        require(actual == prompt, "Parallel provider input differs from the planned prompt")
+        calls = [(part.get("toolName"), part.get("toolCallId")) for item in content[position + 1:] if item.get("role") == "assistant"
+                 for part in item.get("content", []) if isinstance(part, dict) and part.get("type") == "tool-call"]
+        results = [(part.get("toolName"), part.get("toolCallId")) for item in content[position + 1:] if item.get("role") == "tool"
+                   for part in item.get("content", []) if isinstance(part, dict) and part.get("type") == "tool-result"]
+        expected = [] if offset == 0 else [("execute", ident) for ident in ids]
+        require(sorted(calls) == sorted(results) == sorted(expected), "Parallel provider followup lost or added a native execute result")
+
+
 def assert_idle_driver(observed: list, planned: dict) -> None:
     """A real no-tool native turn has one planned model step, followed by idle."""
     def data(kind):
@@ -164,6 +327,8 @@ def assert_no_automatic_effects(observed: list, plan: list[dict], owner: str) ->
         section = observed[start:stop]
         if planned.get("idle_only"):
             assert_idle_driver(section, planned)
+        elif planned.get("parallel_execute_sha256"):
+            assert_parallel_driver(section, planned)
         else:
             assert_driver_invocations(section, [planned])
     require(not any(event["type"] in ("model-request", "provider-request", "tool-before", "tool-after")
@@ -186,7 +351,7 @@ def assert_no_automatic_effects(observed: list, plan: list[dict], owner: str) ->
             "planned_model_requests": expected_requests, "automatic_model_requests": 0,
             "new_learning_sessions": 0, "automatic_conversation_injections": 0,
             "native_sequence_reconciled": True,
-            "qualification": "Serial scripted driver accounting, not production inference or protected-send authority"}
+            "qualification": "Exact scripted serial/parallel driver accounting, not production inference or protected-send authority"}
 
 
 def run(args) -> dict:
@@ -213,7 +378,7 @@ def run(args) -> dict:
         result["runtime_files_checked"] = len(runtime)
         result["input_sha256"] = {name: sha(repo / name) for name in (
             "tests/installed_incremental_learning.py", "tests/installed_learning_stage3.py", "tests/installed_learning_stage4.py",
-            "tests/installed_questions.py", "tests/installed_host_smoke.py", "tests/question-host/server.ts", "tests/question-host/provider.mjs",
+            "tests/installed_questions.py", "tests/installed_host_smoke.py", "tests/question-host/server.ts", "tests/question-host/provider.mjs", "tests/question-host/review-script.ts",
             "package.json", "bun.lock", ".bun-version")}
         with tempfile.TemporaryDirectory(prefix="loom-installed-incremental-") as temporary:
             root = Path(temporary).resolve()
@@ -231,7 +396,7 @@ def run(args) -> dict:
                       "agents": {"general": {"description": "Private ordinary-Session incremental mechanics fixture",
                           "mode": "primary", "system": "Execute only the local scripted fixture job.",
                           "model": "question-fixture/reader", "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}},
-                      "model": "question-fixture/reader", "update": "disable", "share": "disabled"}
+                      "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False}
             (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(encoded(config))
             # Deliberately omit learning.incremental: this qualifies the product default.
             (project / ".loom.yaml").write_text("instructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {coalesce-ms: 1000}\n")
@@ -324,13 +489,32 @@ def run(args) -> dict:
                     check("later-correction-processes-new-evidence-and-retains-context", first_checkpoints=len(first["batches"]),
                           later_checkpoints=len(second["batches"]), unique_originals=len(all_sources), retained_concern=prior_concern)
 
+                    # A real failed retrieval precedes subject establishment and
+                    # freezing. Two model calls in the same assistant step keep
+                    # its independent engineering outer wrapper as a counterexample.
+                    failed_query = {"operation": "learning-source", "batch_id": second["batches"][-1]["id"],
+                                    "member_key": "deliberately-unavailable-member", "source_index": 0}
+                    failed_code = "let denied=false;try{await tools.loom.insights(" + encoded(failed_query) \
+                        + ")}catch(error){denied=true}if(!denied)throw Error('Missing original unexpectedly readable');return 'denied';"
+                    engineering_input = {"operation": "add", "session_only": True, "kind": "result",
+                                         "statement": "Concurrent engineering observation remains eligible independently of learning retrieval."}
+                    engineering_code = "const original=await tools.loom.record(" + encoded(engineering_input) + ");await tools.loom.history(" \
+                        + encoded({"operation": "read", "session_id": owner, "response_format": "json"}) + ");return original;"
+                    failure, parallel_plan = scenario.parallel(owner, [failed_code, engineering_code])
+                    require(any(event["type"] == "tool-after" and event["data"].get("tool") in ("loom_insights", "loom.insights")
+                                and event["data"].get("status") == "error" for event in failure), "Failed retrieval was not an actual native tool failure")
+                    concurrent_originals = [result_value(event) for event in failure if event["type"] == "tool-after"
+                                           and event["data"].get("tool") in ("loom_record", "loom.record")]
+                    require(len(concurrent_originals) == 1 and concurrent_originals[0].get("session_id") == owner,
+                            "Concurrent engineering call did not preserve its actual original")
+                    settled(learning, ledger, owner)
                     established = inspect("review", {"operation": "establish-subject", "target": {"kind": "session", "id": owner},
                         "question": "Explain the scoped Wi-Fi recovery and the still-unverified Ethernet path."})
                     preview = inspect("history", {**established["preview"], "limit": 50})
                     require(preview["member_count"] == len(preview["items"]) and preview["freeze"], "Bounded ordinary Session preview did not expose an inspectable foundation")
                     frozen = inspect("review", preview["freeze"])
                     frozen_sources = {item["source"]["id"] for item in frozen["items"]}
-                    require({record["id"] for record in [*originals, *corrections]}.issubset(frozen_sources), "Frozen ordinary subject lost its authored trajectory")
+                    require({record["id"] for record in [*originals, *corrections, *concurrent_originals]}.issubset(frozen_sources), "Frozen ordinary subject lost its authored trajectory")
 
                     progress = inspect("insights", {"operation": "learning-progress", "limit": 5})
                     require(progress["format"] == "loom-incremental-learning-progress/v1"
@@ -345,22 +529,9 @@ def run(args) -> dict:
                             "Retained concern lost the earlier checkpoint's exact original selector")
                     source = inspect("insights", concern["inspect"])
                     require(source["availability"] == "available" and source["value"] == originals[1], "Supported source reader changed the exact retained original")
-                    failed_query = {**concern["inspect"], "member_key": "deliberately-unavailable-member"}
-                    failure = scenario.command(owner, "let denied=false;try{await tools.loom.insights(" + encoded(failed_query)
-                        + ")}catch(error){denied=true}if(!denied)throw Error('Missing original unexpectedly readable');return 'denied';")
-                    require(any(event["type"] == "tool-after" and event["data"].get("tool") in ("loom_insights", "loom.insights")
-                                and event["data"].get("status") == "error" for event in failure), "Failed retrieval was not an actual native tool failure")
                     final_state = settled(learning, ledger, owner)
-                    calls = {(item["invocation"]["message_id"], item["invocation"]["call_id"])
-                             for item in final_state["activities"] if item.get("invocation")}
-                    learning_rows = {item["record"]["id"] for item in final_state["ledger"]
-                                     if item["record"].get("kind") == "observation"
-                                     and item["record"].get("data", {}).get("tool") == "execute"
-                                     and (item["record"]["data"].get("message_id"), item["record"]["data"].get("call_id")) in calls}
-                    require(learning_rows and not learning_rows.intersection(frozen_sources), "Native evaluation wrappers entered the original frozen subject")
+                    isolation = assert_wrapper_isolation(events(root), final_state, frozen_sources, parallel_plan)
                     current = final_state["batches"][-1]["body"]
-                    require(not any(item["source"]["id"] in learning_rows for key in ("concerns", "unfinished") for item in current["retained"][key]),
-                            "Failed evidence retrieval contaminated current engineering findings")
                     require(any(item.get("outcome") == "failed" and item.get("detail") == "insights:learning-source"
                                 and item.get("returned_bytes") == 0 for item in final_state["activities"]), "Failed retrieval lost its separate audit/resource accounting")
                     require(any(item["source"]["id"] == prior_concern for item in current["retained"]["concerns"]), "Readback activity lost an important earlier finding")
@@ -370,8 +541,7 @@ def run(args) -> dict:
                     require(final_state["actions"] == final_state["plans"] == final_state["objectives"] == 0,
                             "Ordinary Session inspection fabricated historical goal membership")
                     check("supported-readback-and-native-evaluation-isolation", public_reads=len(readbacks), exact_original_reads=1,
-                          failed_original_reads=1, classified_native_wrappers=len(learning_rows), frozen_members=len(frozen_sources),
-                          original_subject_unchanged=True, failed_retrieval_is_engineering_finding=False)
+                          failed_original_reads=1, frozen_members=len(frozen_sources), original_subject_unchanged=True, **isolation)
                     host.close()
                     host = None
                     captured = audit.finalize(output / "audit.ndjson")

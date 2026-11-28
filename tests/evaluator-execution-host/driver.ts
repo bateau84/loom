@@ -12,11 +12,12 @@ if (!command || !rootArg || !packageArg || !/^[a-z][a-z0-9-]*$/.test(caseName)) 
 const root = resolve(rootArg), installed = resolve(packageArg), folder = join(root, "consumers", caseName)
 mkdirSync(folder, { recursive: true, mode: 0o700 })
 const load = (name: string) => import(pathToFileURL(join(installed, "src", name + ".ts")).href)
-const [{ Learning }, { Store }, { digest }, { EvaluatorExecution }] = await Promise.all([
-  load("learning"), load("store"), load("model"), load("evaluator-execution"),
+const [{ Learning }, { Store }, { digest }, { EvaluatorExecution }, { INCREMENTAL_SCOPE }] = await Promise.all([
+  load("learning"), load("store"), load("model"), load("evaluator-execution"), load("automatic-learning"),
 ])
 const policy = JSON.parse(readFileSync(join(root, "policy.json"), "utf8"))
-const composed = policy.composed_learning ? JSON.parse(readFileSync(join(root, "native-subject.json"), "utf8")) : undefined
+const composed = policy.composed_learning ? JSON.parse(readFileSync(join(root,
+  command.startsWith("increment-") ? "native-increment.json" : "native-subject.json"), "utf8")) : undefined
 const action = new Database(composed?.ledger_path ?? join(folder, "ledger.sqlite")),
   derived = new Database(composed?.learning_path ?? join(folder, "learning.sqlite"))
 const store = new Store(action), learning = new Learning(derived, store, action)
@@ -28,7 +29,8 @@ const preparedMembers = (prepared: any) => {
   while (after !== null) {
     if (seen.has(after) || seen.size >= 100) throw new Error("Fixture preparation pagination is incomplete")
     seen.add(after)
-    const page = learning.evaluator.members(actor.session_id, prepared.batch_id, prepared.request_id, prepared.manifest_sha256, after)
+    const page: { items: any[]; next_after: number | null } = learning.evaluator.members(
+      actor.session_id, prepared.batch_id, prepared.request_id, prepared.manifest_sha256, after)
     items.push(...page.items); after = page.next_after
   }
   return { items }
@@ -47,7 +49,45 @@ try {
       permitted_view: request.permitted_view, source_store_id: request.source_store_id })
     return { ...request, ...(original ? { status: "available", source: original.ref, value: original.value } : { status: "missing" }) }
   }
-  if (composed && command === "init") {
+  if (composed && command === "increment-freeze") {
+    const controller = new AbortController(), automatic = learning.automatic
+    const before = automatic.history.incrementalHead(actor.session_id, INCREMENTAL_SCOPE)
+    const authorize = async (participation?: { participants: Array<{ session_id: string }>; unresolved: Array<{ session_id?: string }> }) => {
+      const endpoint = JSON.parse(readFileSync(join(root, "increment-permissions.json"), "utf8"))
+      const url = new URL(endpoint.url)
+      if (url.hostname !== "127.0.0.1" || url.protocol !== "http:" || url.pathname !== "/authorize")
+        throw new Error("Private native source permission bridge unavailable")
+      const sources = [...new Set([...(participation?.participants.map(item => item.session_id) ?? []),
+        ...(participation?.unresolved.flatMap(item => item.session_id ? [item.session_id] : []) ?? [])])].sort()
+      const response = await fetch(endpoint.url, { method: "POST", headers: {
+        "Content-Type": "application/json", Authorization: "Bearer " + endpoint.token },
+        body: JSON.stringify({ session_id: actor.session_id, source_sessions: sources }),
+        signal: AbortSignal.timeout(10000), redirect: "error" })
+      if (!response.ok || !(await response.json() as { allowed?: boolean }).allowed) throw new Error("Native source permission denied")
+      const head = automatic.history.incrementalHead(actor.session_id, INCREMENTAL_SCOPE)
+      if (head && head.id !== before?.id && head.published_state === "processing"
+        && automatic.history.members(head.id, actor.session_id).items.some((item: { report_id: string | null }) => item.report_id))
+        controller.abort(new Error("Controlled interruption after real member checkpoint"))
+    }
+    let interrupted = false
+    try { await automatic.runIncrement(actor.session_id, authorize, controller.signal, 128) }
+    catch (error) {
+      if (!controller.signal.aborted || !(error instanceof Error) || error.message !== "Controlled interruption after real member checkpoint") throw error
+      interrupted = true
+    }
+    const head = automatic.history.incrementalHead(actor.session_id, INCREMENTAL_SCOPE)
+    if (!interrupted || !head || head.id === before?.id || head.published_state !== "pending")
+      throw new Error("Installed owner did not retain a new interrupted frozen increment")
+    const frozen = automatic.history.frozenIncrement(head.id, actor.session_id)
+    const subject = automatic.subjects.read(String(head.boundary.subject_id), actor.session_id, String(head.boundary.subject_sha256))
+    console.log(JSON.stringify({ ok: true, result: { frozen, subject, member_checkpoint_count:
+      automatic.history.members(head.id, actor.session_id).items.filter((item: { report_id: string | null }) => item.report_id).length } }))
+  } else if (composed && command === "increment-inspect") {
+    const head = learning.automatic.history.incrementalHead(actor.session_id, INCREMENTAL_SCOPE)
+    console.log(JSON.stringify({ ok: true, result: { head, opportunity: learning.automatic.history.opportunity(actor.session_id),
+      frozen: head ? learning.automatic.history.frozenIncrement(head.id, actor.session_id) : null,
+      subject: head ? learning.automatic.subjects.read(String(head.boundary.subject_id), actor.session_id, String(head.boundary.subject_sha256)) : null } }))
+  } else if (composed && command === "init") {
     // These are real source-owner rows and the population frozen by registered
     // public tools in the engineering Session. The driver supplies only the
     // explicitly controlled execution authority, never source membership.
@@ -287,6 +327,17 @@ try {
     } else if (command === "publish") {
       const result = await execution.publish(actor, data.pins, stop.signal)
       console.log(JSON.stringify({ ok: true, result }))
+    } else if (command === "isolation-state") {
+      const rows = owner.journal.db.query("SELECT session_id,helper_session_id FROM fixture_enrollments ORDER BY issue_key LIMIT 2")
+        .all() as Array<{ session_id: string; helper_session_id: string | null }>
+      if (rows.length !== 1) throw new Error("Composed isolation requires one exact fixture enrollment")
+      const row = rows[0]!
+      console.log(JSON.stringify({ ok: true, result: {
+        original_session: actor.session_id, original_is_learning: learning.automatic.sources.isEvaluationSession(actor.session_id),
+        learning_session: row.session_id, learning_is_excluded: learning.automatic.sources.isEvaluationSession(row.session_id),
+        helper_session: row.helper_session_id,
+        helper_is_excluded: row.helper_session_id ? learning.automatic.sources.isEvaluationSession(row.helper_session_id) : null,
+      } }))
     } else if (["read", "read-wrong-actor", "read-markdown", "read-html"].includes(command)) {
       const { EvaluatorInterpretations } = await load("evaluator-interpretations")
       const reader = new EvaluatorInterpretations(learning.automatic.history, learning.populations, {

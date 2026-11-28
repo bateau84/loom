@@ -19,6 +19,7 @@ concept_types:
   - name: "Architectural Design"
   - name: "Architectural Decision"
   - name: "Architectural Specification"
+  - name: "Architectural Assessment"
   - name: "Qualification Report"
   - name: "Historical Reference"
   # Retain general architecture/configuration vocabulary for mixed references.

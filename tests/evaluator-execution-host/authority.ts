@@ -9,7 +9,7 @@ import type { EvaluatorMethodManifest, EvaluatorPolicyRef } from "../../src/eval
 import type { EvaluationStore } from "../../src/evaluation-store.js"
 import { FixtureStore, ACCOUNT, MODEL, PROVIDER, SOURCE_TOOL } from "./fixture-store.js"
 
-const HOST = "isolated-opencode-230-fixture"
+const HOST = "isolated-opencode-242-fixture"
 const sha = (text: string) => createHash("sha256").update(text).digest("hex")
 type Saved = { grant_json: string; admission_json: string | null; receipt_json: string | null }
 type Policy = { enabled: boolean; expires_at: string; capacity: number; account: string;
@@ -204,18 +204,39 @@ export class NativeFixtureAuthority implements EvaluatorExecutionAuthority {
     if (results.length > 1) throw new Error("Fixture native result identity ambiguous")
     const result = results[0]
     let helperComplete = entry.helper_request_limit === 0
+    let helperTerminal: { id: string; parentID: string; outcome: string } | undefined
     if (entry.helper_request_limit && entry.helper_session_id && entry.helper_sends === entry.helper_request_limit) {
       const helper = await this.native("GET", "/api/session/" + entry.helper_session_id)
-      helperComplete = helper.id === entry.helper_session_id && helper.parentID === entry.session_id && helper.agent === "reviewer"
+      const terminal = helper.id === entry.helper_session_id && helper.parentID === entry.session_id && helper.agent === "reviewer"
+        && helper.model?.providerID === PROVIDER && helper.model?.id === MODEL
         && ["succeeded", "failed", "interrupted"].includes(helper.outcome)
         && typeof helper.time?.idle === "number" && typeof helper.time?.busy === "number" && helper.time.idle >= helper.time.busy
+      if (terminal) helperTerminal = helper
+      const returned = this.journal.db.query("SELECT COUNT(*) AS n FROM fixture_events WHERE type='provider-helper-returned'"
+        + " AND json_extract(data,'$.issue_key')=? AND json_extract(data,'$.session_id')=? AND json_extract(data,'$.stage')='completed'")
+        .get(subject.semantic_key, entry.helper_session_id) as { n: number }
+      // A cancelled in-flight helper consumed an admission but has no final
+      // usage/result receipt. Keep that reservation uncertain; root success
+      // cannot manufacture the helper's missing completion or token accounting.
+      helperComplete = terminal && helper.outcome === "succeeded" && returned.n === 1
+    }
+    if (helperTerminal) {
+      const terminal = helperTerminal
+      this.journal.db.transaction(() => {
+        if (!this.journal.db.query("SELECT 1 FROM fixture_events WHERE type='helper-native-terminal' AND json_extract(data,'$.issue_key')=? LIMIT 1")
+          .get(subject.semantic_key)) this.journal.event("helper-native-terminal", {
+            issue_key: subject.semantic_key, session_id: terminal.id, parent_session_id: terminal.parentID,
+            outcome: terminal.outcome, helper_sends: entry.helper_sends, pool_id: entry.pool_key, admission_sha256: entry.binding_sha256 })
+      }).immediate()
     }
     if (result && original && entry.consumed && entry.sends === entry.request_limit && helperComplete) {
-      this.journal.db.query("UPDATE fixture_enrollments SET enabled=0 WHERE issue_key=?").run(subject.semantic_key)
-      const consumed = entry.sends + entry.helper_sends
-      receipt = this.observe(admission, "completed", "settled", true,
-        { requests: consumed, input_tokens: consumed, output_tokens: consumed },
-        { host_id: HOST, session_id: entry.session_id, input_id: entry.input_id, result_id: result.id, sha256: returned!.result_sha256 })
+      receipt = this.journal.db.transaction(() => {
+        this.journal.db.query("UPDATE fixture_enrollments SET enabled=0 WHERE issue_key=?").run(subject.semantic_key)
+        const consumed = entry.sends + entry.helper_sends
+        return this.observe(admission, "completed", "settled", true,
+          { requests: consumed, input_tokens: consumed, output_tokens: consumed },
+          { host_id: HOST, session_id: entry.session_id, input_id: entry.input_id, result_id: result.id, sha256: returned!.result_sha256 })
+      }).immediate()
     }
     return { admission, receipt }
   }
