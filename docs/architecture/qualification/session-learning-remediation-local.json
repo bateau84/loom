@@ -1,0 +1,82 @@
+{
+  "format": "loom-session-learning-remediation-local-verification/v1",
+  "review_baseline": "28fe57b76278eff1b69823efb55d41f0ddc797f8",
+  "runtime_commit": "8c34d710e5487e62d9eab3eb7512e3c633a94de4",
+  "runtime_unchanged_through": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+  "environment": {
+    "bun": "1.4.2",
+    "qualification": "Local shared executor; no claim of representative production performance."
+  },
+  "commands": [
+    {
+      "command": "bun run typecheck",
+      "result": "PASS"
+    },
+    {
+      "command": "bun run test:core",
+      "result": "PASS",
+      "tests": 438
+    },
+    {
+      "command": "bun run test:python",
+      "result": "PASS",
+      "tests": 380,
+      "qualification": "Before the final native-purpose oracle gained four additional negative-control tests."
+    },
+    {
+      "command": "bun run test:native",
+      "result": "FAIL",
+      "tests": 1250,
+      "passed": 1248,
+      "failed": 2,
+      "assertions": 27461,
+      "elapsed_seconds": 507.32,
+      "failures": [
+        "Missing qualification-index link for the new remediation report. Corrected; unchanged OKF suite subsequently passed 5 tests / 1779 assertions.",
+        "Existing 24,000-record trajectory test exceeded the unchanged 5000 ms runner deadline."
+      ]
+    },
+    {
+      "command": "bun test tests/engineering-history-trajectories-native.test.ts -t '24,000-record'",
+      "result": "FAIL",
+      "tests": 1,
+      "elapsed_ms": 5138.43,
+      "qualification": "Unchanged candidate test, rerun separately; no gate adjustment."
+    },
+    {
+      "command": "bun test tests/engineering-history-trajectories-native.test.ts -t '24,000-record'",
+      "source_head": "28fe57b76278eff1b69823efb55d41f0ddc797f8",
+      "result": "PASS",
+      "tests": 1,
+      "assertions": 8,
+      "elapsed_ms": 4964.03,
+      "qualification": "Same-environment unchanged baseline. Near-threshold pass does not prove either a regression or harmless contention."
+    },
+    {
+      "command": "bun test tests/okf-native.test.ts",
+      "result": "PASS",
+      "tests": 5,
+      "assertions": 1779
+    },
+    {
+      "command": "python3 -m unittest discover -s tests -p 'test_installed_learning_purpose.py'",
+      "result": "PASS",
+      "tests": 6,
+      "qualification": "Root independently reran all six negative controls on the final harness; all passed."
+    }
+  ],
+  "remaining_local_gate": "The repeated five-second trajectory timeout remains an unresolved local gate result. Exact-head CI must be reported independently; no timeout, assertion or call budget was weakened.",
+  "log_sha256": {
+    "core": "db5f0c14b20aa9fe971e0c0533d1d37db64a748b8315d1f7135cd2efead79153",
+    "native": "ad528620e615da5b61035b26b863ad0430afeb4f386cd155cf7cbb228f9f3450",
+    "python": "3c09c8b3655af862818bfbf0ffa8d6795a38198984c907824fa9bbb9bf8b5fa9",
+    "typecheck": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+    "candidate_trajectory_retry": "ed184b7a1ce96be77083276787c346ea530e025d0e82b5b21019d723cd287f6c",
+    "baseline_trajectory": "4567da237cb4f57759a342d08bbb6bf594649f570cd7b7ab4e61821cd2297189"
+  },
+  "failure_excerpts": {
+    "candidate_trajectory_retry": "bun test v1.4.2 (744846f84)\n\ntests/engineering-history-trajectories-native.test.ts:\nLoom: Automatic learning blocked: native-authorization-unavailable; inspect authorized evaluation-status\n(fail) 24,000-record controlled trajectory measures actual selective callbacks and exact selected originals [5138.43ms]\n  ^ this test timed out after 5000ms.\n\n 0 pass\n 4 filtered out\n 1 fail\n 2 expect() calls\nRan 1 test across 1 file. [5.47s]\n",
+    "baseline_trajectory": "bun test v1.4.2 (744846f84)\n\ntests/engineering-history-trajectories-native.test.ts:\nLoom: Automatic learning blocked: native-authorization-unavailable; inspect authorized evaluation-status\n(pass) 24,000-record controlled trajectory measures actual selective callbacks and exact selected originals [4964.03ms]\n\n 1 pass\n 4 filtered out\n 0 fail\n 8 expect() calls\nRan 1 test across 1 file. [5.27s]\n",
+    "native_totals": "(pass) current Store startup and qualification-sensitive reads preserve populated baseline exactly [11.54ms]\n\n2 tests failed:\n(fail) 24,000-record controlled trajectory measures actual selective callbacks and exact selected originals [5004.87ms]\n  ^ this test timed out after 5000ms.\n(fail) reserved indices inventory direct concepts, logs and each immediate nested bundle [7.77ms]\n\n 1248 pass\n 2 fail\n 27461 expect() calls\nRan 1250 tests across 118 files. [507.32s]\nerror: script \"test:native\" exited with code 1"
+  }
+}

@@ -1,0 +1,905 @@
+{
+  "format": "loom-remediation-independent-review/v1",
+  "created_at": "2026-11-28T19:37:03.429577+00:00",
+  "reviewer": "/root/remediation_independent_review",
+  "review_mode": "Independent follow-up source and evidence review; earlier NO-GO findings were visible. This was not a cold review.",
+  "authority": "Read-only product review. No product source, commits, publishing, native-host policy or production authority changed by the reviewer. This receipt is the only review artifact authored; tests used disposable fixture state.",
+  "verdict": {
+    "scoped_draft_publication": "SUPPORTED",
+    "new_material_source_blockers": [],
+    "full_major_03": "UNPROVEN / UNQUALIFIED",
+    "full_issue_227_acceptance": "NOT ESTABLISHED",
+    "merge_readiness": "NOT ESTABLISHED",
+    "production_inference": "DISCONNECTED / UNQUALIFIED",
+    "required_publication_state": "PR 263 remains draft and unmerged; issue 227 remains open; exact publication-head CI and any docs-only delta must be checked separately."
+  },
+  "candidate": {
+    "baseline": "28fe57b76278eff1b69823efb55d41f0ddc797f8",
+    "reviewed_head": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+    "reviewed_tree": "d4c37735155f123c771c904273a7519555d6546f",
+    "stable_runtime_commit": "8c34d710e5487e62d9eab3eb7512e3c633a94de4",
+    "candidate_path": "/tmp/loom-263-native-candidate",
+    "clean_at_verification": true,
+    "all_changed_files_match_main_worktree": false,
+    "carried_commits": [
+      {
+        "commit": "8c34d710e5487e62d9eab3eb7512e3c633a94de4",
+        "tree": "7595def6036486497555995918c297d5e1a83c77",
+        "parent": "28fe57b76278eff1b69823efb55d41f0ddc797f8",
+        "subject": "fix(learning): separate history boundaries and isolate purpose admission",
+        "changed_files": [
+          ".github/workflows/installed-learning-stage3.yml",
+          "docs/architecture/design/ard-018-session-evaluation-and-incremental-learning.md",
+          "docs/architecture/qualification/session-learning-rebuild.md",
+          "docs/architecture/qualification/session-learning-review-remediation.md",
+          "docs/architecture/spec/ars-015-session-learning.md",
+          "docs/user-docs/session-learning.md",
+          "src/automatic-learning.ts",
+          "src/evaluation-subject.ts",
+          "src/incremental-learning-view.ts",
+          "src/learning-runtime.ts",
+          "src/learning-sources.ts",
+          "src/plugin.ts",
+          "src/retrospective-contract.ts",
+          "src/retrospective-populations.ts",
+          "src/review-requests.ts",
+          "tests/evaluation-subject-native.test.ts",
+          "tests/installed_learning_purpose.py",
+          "tests/learning-hook-isolation-native.test.ts",
+          "tests/learning-progress-admission-native.test.ts",
+          "tests/retrospective-purpose-native.test.ts",
+          "tests/session-review-boundary-native.test.ts",
+          "tests/test_installed_learning_purpose.py",
+          "tools/learning-state-backup.py"
+        ]
+      },
+      {
+        "commit": "e3bb14541499b64ea46fd0a68a660122473980f1",
+        "tree": "9124a01e33d0034e898550368a0575162f4cea93",
+        "parent": "8c34d710e5487e62d9eab3eb7512e3c633a94de4",
+        "subject": "docs(learning): index the independent-review remediation record",
+        "changed_files": [
+          "docs/architecture/qualification/index.md"
+        ]
+      },
+      {
+        "commit": "f0c11e7c2562e42ae86fa1b3e9bbda971187dbe2",
+        "tree": "71197770eac0b09eb56ba811ecfa8a7d644e4719",
+        "parent": "e3bb14541499b64ea46fd0a68a660122473980f1",
+        "subject": "test(learning): declare the native depth for descendant qualification",
+        "changed_files": [
+          "tests/installed_learning_purpose.py"
+        ]
+      },
+      {
+        "commit": "9c9cabce01f2cec5f02c6959e20b4295be31d48f",
+        "tree": "1519c9ddde87d9bcf581cbe5dec99e2f39b591f1",
+        "parent": "f0c11e7c2562e42ae86fa1b3e9bbda971187dbe2",
+        "subject": "test(learning): account for native child handbacks",
+        "changed_files": [
+          "docs/architecture/design/ard-018-session-evaluation-and-incremental-learning.md",
+          "docs/architecture/qualification/session-learning-review-remediation.md",
+          "docs/architecture/spec/ars-015-session-learning.md",
+          "tests/installed_learning_purpose.py",
+          "tests/test_installed_learning_purpose.py"
+        ]
+      },
+      {
+        "commit": "dd845e67f692fb8caaf5ed0f3d7891006c82f159",
+        "tree": "5197de6160a940054eed4ae0470a100732dde282",
+        "parent": "9c9cabce01f2cec5f02c6959e20b4295be31d48f",
+        "subject": "test(learning): verify purpose blocking across live read opportunities",
+        "changed_files": [
+          "tests/installed_learning_purpose.py",
+          "tests/test_installed_learning_purpose.py"
+        ]
+      },
+      {
+        "commit": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+        "tree": "d4c37735155f123c771c904273a7519555d6546f",
+        "parent": "dd845e67f692fb8caaf5ed0f3d7891006c82f159",
+        "subject": "test(learning): wait for the inspected opportunity generation",
+        "changed_files": [
+          "tests/installed_learning_purpose.py",
+          "tests/test_installed_learning_purpose.py"
+        ]
+      }
+    ],
+    "post_stable_runtime_src_server_tools_workflow_delta": [],
+    "post_9c_delta_only_reviewed_oracle_files": [
+      "tests/installed_learning_purpose.py",
+      "tests/test_installed_learning_purpose.py"
+    ],
+    "changed_file_sha256": {
+      ".github/workflows/installed-learning-stage3.yml": "a29ef60aad1e2169c7760e16184b68959da9e311437951a479c7da2b7f9934cd",
+      "docs/architecture/design/ard-018-session-evaluation-and-incremental-learning.md": "224895315b93eb87976f1333deaf0d0e9d4c2cae9a93fc2de6bd08564e5beada",
+      "docs/architecture/qualification/index.md": "5cc2beafbc8a6c94228185a6c7ae2b51eb1738809f5bdd35d9083bcbbc5db145",
+      "docs/architecture/qualification/session-learning-rebuild.md": "8de737764530ea02a9e3744948376beabd77bd7c7f4d85cac51e82235338f930",
+      "docs/architecture/qualification/session-learning-review-remediation.md": "4ec64f7b6494ed293b7c01b61b8656f022f0dfa98647685bb6ab450d7ac423f5",
+      "docs/architecture/spec/ars-015-session-learning.md": "f3ba605c7cd0d247e280cd44b9aae387f2ee368aac4fdb6e0a35716e4d5ac26e",
+      "docs/user-docs/session-learning.md": "e8ccfefcdf23a436ba0567b40f0aff2b6575dbdb8b06d664c35257b813076d06",
+      "src/automatic-learning.ts": "f95114a513b47474f2db1a58f094aba62c2bb15247f2ab83f1aa5086c69bd56e",
+      "src/evaluation-subject.ts": "939942a6e83469825d64b55dc11b3b96443ca9b713f0c601f1c22f0da8fcd7bb",
+      "src/incremental-learning-view.ts": "c2151f4501f4a74f6e18fa95ab75ad79f9dd5b7147f22837667a8180b5b517db",
+      "src/learning-runtime.ts": "133a658825d055dcce28e4bab678bf24b69e9a9989a3f802663781ca4052c400",
+      "src/learning-sources.ts": "687f01274ea000fa7fb3bc2796d05ee1acb3136b17d3a0cf62b926cbf5d63ee6",
+      "src/plugin.ts": "0ce2ff29bb5178f22aadbce3992a1071f87abc1af8e4908b7d189808b6531091",
+      "src/retrospective-contract.ts": "82d7660995ae670f80478e3087eb7ac0df6821af27fb514b5422b55b02cf0cc9",
+      "src/retrospective-populations.ts": "eb1ed15d7128574f534ff4f930c06380ed69b4319083b2be9f087aa29ebd07c6",
+      "src/review-requests.ts": "15e9dd5b2389a18800d812c840a892c2d43751831dd378500261abb1e38f4a38",
+      "tests/evaluation-subject-native.test.ts": "918ecf69403214a78f5d6713d85684b12f47610fdd828fffff9752de23d9cd53",
+      "tests/installed_learning_purpose.py": "d66d6e8900f4e7e8ef69aba3b84e05ee494b209af5f0ba6eb30fa69a24644cc0",
+      "tests/learning-hook-isolation-native.test.ts": "674280e4fe495e7fd4388080189f0e16bed320b196ce01f7799fd7aeef1535a3",
+      "tests/learning-progress-admission-native.test.ts": "dda1a975aed1ea995dae843d779058ac388fccaf9dbb07acbf43ffc9a028c3ca",
+      "tests/retrospective-purpose-native.test.ts": "f691f05f808600b3cad528bbae2498d552beb53cf676dd3512489bc8378e8f3f",
+      "tests/session-review-boundary-native.test.ts": "485da5e4e02ffef899c7c36277f7bf251f9c8153d37506d4cbb46b0302089253",
+      "tests/test_installed_learning_purpose.py": "ccd31f0d8bc55afcc7c4ac94ec807d0e60cc3ddfb4918c97d54a9fbd9b85b9f6",
+      "tools/learning-state-backup.py": "c9e316434c9ad0b6159ecd7b53951f160291518fed0240966b6b4e4b6214eea1"
+    },
+    "main_worktree_mismatches": [
+      {
+        "path": "docs/architecture/qualification/session-learning-review-remediation.md",
+        "reviewed_candidate_sha256": "4ec64f7b6494ed293b7c01b61b8656f022f0dfa98647685bb6ab450d7ac423f5",
+        "main_worktree_sha256": "b8678d8ddb4f3b879faaba9d03dfb0739c8ee222405cfc4b5eaef4ee989f164d"
+      }
+    ],
+    "main_worktree_mismatch_explanation": "The root added the verification table, retained receipt links, prior-failure explanation and explicit filewatcher limitation to the remediation narrative after the reviewed source snapshot. This is the sole mismatch among the 24 baseline-to-f4 changed files. The reviewed candidate, runtime manifest, native reports and verdict remain unchanged.",
+    "main_worktree_runtime_tool_workflow_harness_drift": [],
+    "main_worktree_all_62_runtime_hashes_match_reviewed_head": true
+  },
+  "remaining_findings_severity_ordered": [
+    {
+      "id": "MAJOR-03",
+      "severity": "major / full capability acceptance blocker",
+      "status": "constrained, not repaired or qualified",
+      "locations": [
+        "src/plugin.ts: learning ancestry walk and classifyLearningSession",
+        "src/learning-runtime.ts: background admission",
+        "tests/installed_learning_purpose.py: run, native_handbacks"
+      ],
+      "finding": "No production invocation-linked learning-purpose binding exists for a generic evaluation Researcher child of an ordinary parent. Native graph identity establishes parent/child structure, not purpose. Same-role genuine engineering and evaluation children are both withheld. Ambiguous parent dispatch observations can remain in parent evidence; fourteen native synthetic handbacks entered immediate parent conversations in the final controlled run.",
+      "required_scope": "Keep full mixed-purpose discrimination, generic engineering-child eligibility, parent dispatch isolation and general evaluation-child conversation separation UNQUALIFIED. Direct registerDescendant fixtures are not production invocation proof. No new dispatch or inference authority is justified."
+    },
+    {
+      "id": "LOCAL-5S-GATE",
+      "severity": "medium / unresolved validation gate",
+      "status": "unresolved pending exact-head CI",
+      "locations": [
+        "tests/engineering-history-trajectories-native.test.ts: 24,000-record controlled trajectory measures actual selective callbacks and exact selected originals"
+      ],
+      "finding": "Root reports full native suite 1248 pass / 2 fail; missing documentation index entry was fixed and rechecked 5/5. The unchanged 24,000-record test also timed out in isolation at 5138 ms after 2 assertions; baseline 28fe passed at 4964 ms with 8 assertions in the same environment.",
+      "analysis": "The ordinary raw-history read path does not invoke the new ancestry classification; inspected SQL extraction emits the same query. No concrete traversal or cardinality regression was found. A near-threshold timing comparison neither establishes a regression nor resolves the failure as harmless contention.",
+      "required_scope": "Retain the local failure, do not raise the timeout or claim all-green readiness; obtain exact publication-head CI."
+    }
+  ],
+  "repaired_findings": [
+    {
+      "id": "MAJOR-01",
+      "status": "repaired in reviewed scope",
+      "locations": [
+        "src/review-requests.ts: ReviewRequests.historyBoundary",
+        "src/learning-sources.ts: LearningSources.targetFrontier",
+        "src/retrospective-populations.ts: subjectPreviewSelection and preview/freeze",
+        "src/evaluation-subject.ts: establish",
+        "src/retrospective-contract.ts: v2 owner boundary validation",
+        "tools/learning-state-backup.py: boundary validation"
+      ],
+      "evidence": "Requester non-preparation history fences are derived beneath immutable comparable subject ceilings. Automatic processing cursors retain their independent examined frontier. Session, Action and objective cases, requester differing from target, preparation/foreign maxima, concurrent append, replay, legacy and automatic subjects, and paired backup/restore were covered. Immutable stored subjects are not rewritten."
+    },
+    {
+      "id": "MAJOR-02",
+      "status": "repaired in reviewed scope",
+      "locations": [
+        "src/plugin.ts: foreground context/before/after hooks, learning ancestry readers and source resolver",
+        "src/learning-runtime.ts: background admission and abortable",
+        "src/retrospective-populations.ts: read-only purpose filtering",
+        "src/incremental-learning-view.ts: admission block view"
+      ],
+      "evidence": "Optional purpose classification moved out of foreground capture into authorized background admission. Failure blocks learning while preserving normal instructions, work context and start/finish observations. Explicit preview/source readers enforce purpose without persisting provenance; old frozen metadata remains inspectable, originals show a purpose gap, preparation is withheld, and ordinary authorized raw history remains available."
+    },
+    {
+      "id": "FOLLOWUP-CANCEL",
+      "status": "repaired",
+      "locations": [
+        "src/plugin.ts: native ancestry reads",
+        "src/learning-runtime.ts: exported abortable",
+        "tests/retrospective-purpose-native.test.ts"
+      ],
+      "evidence": "Reviewer reproduced manual preview cancellation waiting on unresolved ancestor RPC. The preview now reuses existing abortable and cancellation returns without awaiting RPC completion."
+    },
+    {
+      "id": "FOLLOWUP-DEADLINE",
+      "status": "repaired for the new optional ancestry contract",
+      "locations": [
+        "src/learning-runtime.ts: classifySession deadline",
+        "src/plugin.ts: read-only ancestry deadline",
+        "tests/retrospective-purpose-native.test.ts"
+      ],
+      "evidence": "Reviewer reproduced indefinite shared-drain starvation from an unresolved child ancestor. Both automatic and explicit ancestry walks now have a ten-second deadline. An independent real-clock, unmodified-timer run observed child blocked/learning-purpose-unavailable after 10097 ms and an unrelated root caught up with one increment while the ancestor RPC remained unresolved. The registered shortened-timer regression also proves no late provenance write.",
+      "limit": "This does not qualify a new elapsed timeout for every pre-existing native authorization RPC."
+    },
+    {
+      "id": "FOLLOWUP-LOCATION",
+      "status": "repaired",
+      "locations": [
+        "src/plugin.ts: exact original source final checks",
+        "tests/retrospective-populations-native.test.ts: population exact originals preserve native source Session location checks before and during awaited reads"
+      ],
+      "evidence": "The new purpose recheck preempted the existing native source-location diagnostic. Final evidenceSession location checks were restored before purpose revalidation. The unchanged regression now passes with 11 assertions."
+    },
+    {
+      "id": "FOLLOWUP-NATIVE-HANDBACKS",
+      "status": "oracle accounting repaired; broader capability remains unqualified",
+      "locations": [
+        "tests/installed_learning_purpose.py: native_handbacks",
+        "docs/architecture/qualification/session-learning-review-remediation.md"
+      ],
+      "evidence": "Checking only session.synthetic would miss actual synthetic inbox inputs. The oracle now binds every synthetic session.inbox.enqueued item to observed native child/immediate parent identities. Final raw audit contains fourteen such handbacks and no unaccounted synthetic input."
+    },
+    {
+      "id": "FOLLOWUP-LIVE-GENERATION",
+      "status": "oracle repaired",
+      "locations": [
+        "tests/installed_learning_purpose.py: assert_live_status, settlement_generation, blocked",
+        "tests/test_installed_learning_purpose.py"
+      ],
+      "evidence": "The followed public read can legitimately queue new native work. The final oracle accepts only an explicit purpose block or honest queued pending/native-source-opportunity; passive settlement must reach max(pre+1, live+(queued?1:0)). This closes the reviewer-identified stale blocked-row loophole. Final raw live status agrees with report; final settled generations are 4,4,3; six negative controls pass."
+    }
+  ],
+  "reviewer_executed_tests": [
+    {
+      "suite": "Boundary/replay/recovery/backup owners",
+      "files": [
+        "tests/session-review-boundary-native.test.ts",
+        "tests/evaluation-subject-native.test.ts",
+        "tests/session-learning-backup-native.test.ts",
+        "tests/retrospective-backup-native.test.ts",
+        "tests/incremental-learning-native.test.ts",
+        "tests/learning-progress-admission-native.test.ts"
+      ],
+      "pass": 120,
+      "fail": 0,
+      "assertions": 944,
+      "seconds": 19.15,
+      "binding": "Stable owner changes; later optional ancestry and location corrections were separately checked."
+    },
+    {
+      "suite": "Affected foreground/source/authorization/shutdown paths before final fixes",
+      "files": [
+        "tests/learning-hook-isolation-native.test.ts",
+        "tests/retrospective-purpose-native.test.ts",
+        "tests/session-learning-public-native.test.ts",
+        "tests/retrospective-populations-native.test.ts",
+        "tests/retrospective-source-resolution-native.test.ts",
+        "tests/retrospective-preparation-native.test.ts",
+        "tests/learning-shutdown-native.test.ts",
+        "tests/automatic-learning-native.test.ts"
+      ],
+      "pass": 74,
+      "fail": 1,
+      "assertions": 3969,
+      "seconds": 43.09,
+      "failure": "Existing source-location diagnostic precedence; subsequently fixed and unchanged regression rerun."
+    },
+    {
+      "suite": "Final foreground/read-only purpose/cancellation/deadline guards",
+      "files": [
+        "tests/retrospective-purpose-native.test.ts",
+        "tests/learning-hook-isolation-native.test.ts"
+      ],
+      "pass": 16,
+      "fail": 0,
+      "assertions": 86,
+      "seconds": 3.39,
+      "binding": "Final frozen source hashes match f4ee candidate."
+    },
+    {
+      "suite": "Existing source-location regression after repair",
+      "files": [
+        "tests/retrospective-populations-native.test.ts"
+      ],
+      "test_name_pattern": "population exact originals preserve native source Session location",
+      "pass": 1,
+      "fail": 0,
+      "assertions": 11
+    },
+    {
+      "suite": "Independent real-clock stalled ancestor fairness check",
+      "timer_mocked": false,
+      "elapsed_ms": 10097,
+      "child_state": "blocked",
+      "child_reason": "learning-purpose-unavailable",
+      "root_state": "caught-up",
+      "root_increments": 1,
+      "native_ancestor_unresolved_when_checked": true,
+      "binding_sha256": {
+        "src/plugin.ts": "0ce2ff29bb5178f22aadbce3992a1071f87abc1af8e4908b7d189808b6531091",
+        "src/learning-runtime.ts": "133a658825d055dcce28e4bab678bf24b69e9a9989a3f802663781ca4052c400"
+      }
+    },
+    {
+      "suite": "Final installed-purpose oracle negative controls",
+      "command": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_installed_learning_purpose",
+      "cwd": "/tmp/loom-263-native-candidate/tests",
+      "pass": 6,
+      "fail": 0,
+      "seconds": 0.001,
+      "binding": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706"
+    },
+    {
+      "suite": "git diff --check",
+      "status": "PASS"
+    }
+  ],
+  "producer_reported_validation_not_executed_by_reviewer": {
+    "reporter": "root",
+    "core_tests_passed": 438,
+    "python_tests_passed_before_new_oracle_tests": 380,
+    "typecheck": "PASS",
+    "focused_dashboard_incremental": {
+      "pass": 25,
+      "assertions": 319
+    },
+    "full_native": {
+      "pass": 1248,
+      "fail": 2,
+      "documentation_index_corrected_recheck": {
+        "pass": 5,
+        "fail": 0
+      },
+      "remaining_local_5s_gate": "UNRESOLVED"
+    }
+  },
+  "native_final": {
+    "directory": "/tmp/loom-263-native-purpose-settled-report",
+    "source_head": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+    "status": "UNQUALIFIED",
+    "execution_status": "PASS",
+    "report_path": "/tmp/loom-263-native-purpose-settled-report/report.json",
+    "report_sha256": "02c4dd1f7ecbf44c017dac7ac733e81fb88a0c27474a9795868fe8638257a5b6",
+    "audit_path": "/tmp/loom-263-native-purpose-settled-report/audit.ndjson",
+    "audit_sha256": "52e8d84e07d6fad6855055099af9a031faa5fa2dde4b0a5a2d158769c87d134a",
+    "audit_bytes": 2618586,
+    "audit_receipts": 654,
+    "checks_passed": 5,
+    "error": null,
+    "overall_scope": "UNQUALIFIED despite execution PASS 5/5",
+    "artifact_path": "/tmp/loom-263-native-live-state-package/loom-plugin-2.0.0-alpha.1.tgz",
+    "artifact_sha256": "5b17484e8bcd9664e7a3de441985090abb5490d624652011cc9258e8764de42d",
+    "installed_path": "/tmp/loom-263-native-handback-install/node_modules/loom-plugin",
+    "runtime_files_checked": 62,
+    "runtime_git_candidate_archive_install_mismatches": [],
+    "tests_in_package": false,
+    "input_hashes_match_clean_candidate": true,
+    "input_sha256": {
+      "tests/installed_learning_purpose.py": "d66d6e8900f4e7e8ef69aba3b84e05ee494b209af5f0ba6eb30fa69a24644cc0",
+      "tests/installed_incremental_learning.py": "68c384c49de5d929184201be09b925022d4da34c62876d203699c77512727f49",
+      "tests/installed_native_review.py": "13601a664fc093d46d14c5b2a5f9be59bb8fca5abdba92d6fb4e3e4d0ccb1496",
+      "tests/native_review_oracle.py": "2358bc61618910a7ab7825cf4b560e81f4ef2853114a5d47dcad226e3ae74834",
+      "tests/installed_questions.py": "177797f8dfb3ad0a377593b827d9d6583ef686e9b402a685a72c6c893e9e44dd",
+      "tests/installed_host_smoke.py": "c5fb42df694962e0f6a18b0f46dd97e164fdfadb9a9165a666d01a8b98959c06",
+      "tests/installed_instruction_variants.py": "c418218a1aea5f229e0f47325f9ec2499881046d5155b72d235b8da45d0e4ab3",
+      "tests/question-host/server.ts": "54a7e417b9d5bceb6bbef6e999c8ec51da261364db675c26a918a8cb66e169e8",
+      "tests/question-host/review-script.ts": "b3bc6bd7bba799b08b006a83e6e8dfec6259de4aab9beae8e7260ecb7ef25977",
+      "tests/question-host/provider.mjs": "8e98dfa238f709d6b89df590a23c7d708e5283f44fc6f3a4b5193c05a81d66b0",
+      "package.json": "a1836769e080f1e2f6688bbaf89eaa861139725f7acdfbce8caa4160fa9b7bcc",
+      "bun.lock": "8ad86da9f7feeaf2de0b78fcc3d53256649a0a7e2be69d975e12761ada8ac576",
+      ".bun-version": "b99b4c7cdf236f59bc9f65d963deaecae3b16a7dad87939cacb9057f7664daee"
+    },
+    "independent_audit_checks": {
+      "dispatches": [
+        {
+          "receipt": 55,
+          "parent": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "call_id": "fb9b4a95-8559-4763-925b-176c66fc3b4d",
+          "agent": "reviewer",
+          "status": "completed",
+          "child": "ses_ddc5c4f35ffeFSUoKozCco1f8Y"
+        },
+        {
+          "receipt": 141,
+          "parent": "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+          "call_id": "4f788b0c-2374-4b9d-8787-0818093e0392",
+          "agent": "reviewer",
+          "status": "completed",
+          "child": "ses_ddc5c4db8ffen39VURReWRkX9H"
+        },
+        {
+          "receipt": 258,
+          "parent": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "call_id": "a4f58355-4c8c-4326-ae82-0c4419bf77d7",
+          "agent": "reviewer",
+          "status": "completed",
+          "child": "ses_ddc5c4bbaffebj8ZqVm79fxGgv"
+        }
+      ],
+      "created_sessions": [
+        "ses_ddc5c5141ffeZm8BKFLeM3V8wz",
+        "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+        "ses_ddc5c4db8ffen39VURReWRkX9H",
+        "ses_ddc5c4bbaffebj8ZqVm79fxGgv"
+      ],
+      "created_sessions_exactly_root_plus_three_children": true,
+      "native_handback_inputs": 14,
+      "native_handback_list_order_and_count_matches_report": true,
+      "unexpected_synthetic_receipts": [],
+      "native_missing_read_receipts": [
+        165,
+        285
+      ],
+      "supported_failed_retrieval_receipts": [
+        208,
+        210
+      ],
+      "public_reads": [
+        {
+          "receipt": 349,
+          "session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+          "operation": "learning-progress",
+          "state": "blocked",
+          "queued": null,
+          "opportunity": null,
+          "processing_block": {
+            "reason": "learning-purpose-unavailable",
+            "inspect": {
+              "tool": "insights",
+              "arguments": {
+                "operation": "evaluation-status"
+              }
+            }
+          },
+          "items_count": 0,
+          "inference_state": "disabled",
+          "automatic_model_calls": null
+        },
+        {
+          "receipt": 395,
+          "session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+          "operation": "evaluation-status",
+          "state": null,
+          "queued": true,
+          "opportunity": {
+            "session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+            "state": "pending",
+            "reason": "native-source-opportunity",
+            "generation": 3,
+            "updated_at": "2026-11-28T19:31:01.204Z"
+          },
+          "processing_block": null,
+          "items_count": null,
+          "inference_state": null,
+          "automatic_model_calls": false
+        },
+        {
+          "receipt": 439,
+          "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "operation": "learning-progress",
+          "state": "blocked",
+          "queued": null,
+          "opportunity": null,
+          "processing_block": {
+            "reason": "learning-purpose-unavailable",
+            "inspect": {
+              "tool": "insights",
+              "arguments": {
+                "operation": "evaluation-status"
+              }
+            }
+          },
+          "items_count": 0,
+          "inference_state": "disabled",
+          "automatic_model_calls": null
+        },
+        {
+          "receipt": 483,
+          "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "operation": "evaluation-status",
+          "state": null,
+          "queued": true,
+          "opportunity": {
+            "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+            "state": "blocked",
+            "reason": "learning-purpose-unavailable",
+            "generation": 3,
+            "updated_at": "2026-11-28T19:31:01.305Z"
+          },
+          "processing_block": null,
+          "items_count": null,
+          "inference_state": null,
+          "automatic_model_calls": false
+        },
+        {
+          "receipt": 527,
+          "session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+          "operation": "learning-progress",
+          "state": "blocked",
+          "queued": null,
+          "opportunity": null,
+          "processing_block": {
+            "reason": "learning-purpose-unavailable",
+            "inspect": {
+              "tool": "insights",
+              "arguments": {
+                "operation": "evaluation-status"
+              }
+            }
+          },
+          "items_count": 0,
+          "inference_state": "disabled",
+          "automatic_model_calls": null
+        },
+        {
+          "receipt": 584,
+          "session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+          "operation": "evaluation-status",
+          "state": null,
+          "queued": true,
+          "opportunity": {
+            "session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+            "state": "blocked",
+            "reason": "learning-purpose-unavailable",
+            "generation": 2,
+            "updated_at": "2026-11-28T19:31:01.245Z"
+          },
+          "processing_block": null,
+          "items_count": null,
+          "inference_state": null,
+          "automatic_model_calls": false
+        }
+      ],
+      "generation_fence_checks": [
+        {
+          "child": "engineering",
+          "session_id": "ses_ddc5c4f35ffeFSUoKozCco1f8Y",
+          "before": 2,
+          "live": 3,
+          "queued": true,
+          "required": 4,
+          "settled": 4,
+          "valid": true,
+          "raw_records": 10
+        },
+        {
+          "child": "evaluation",
+          "session_id": "ses_ddc5c4db8ffen39VURReWRkX9H",
+          "before": 3,
+          "live": 3,
+          "queued": true,
+          "required": 4,
+          "settled": 4,
+          "valid": true,
+          "raw_records": 11
+        },
+        {
+          "child": "retrieval-descendant",
+          "session_id": "ses_ddc5c4bbaffebj8ZqVm79fxGgv",
+          "before": 2,
+          "live": 2,
+          "queued": true,
+          "required": 3,
+          "settled": 3,
+          "valid": true,
+          "raw_records": 7
+        }
+      ]
+    },
+    "database_assertions_from_reviewed_oracle_and_report": {
+      "child_automatic_batches": [
+        0,
+        0,
+        0
+      ],
+      "paired_original_observations": "assert_unknown requires at least one started/finished native observation pair for each child; raw records retained are 10,11,7",
+      "parent_checkpoints_before": 1,
+      "parent_checkpoints_after": 4,
+      "child_session_members_in_parent": 0,
+      "snapshot_limit": "Disposable SQLite stores were removed by the harness. The reviewer inspected the snapshot/assertion implementation and report; independent raw audit verification covers native events and public outputs, not a reopened database."
+    },
+    "native_profile": {
+      "plugins": [
+        "*",
+        "/tmp/loom-263-native-handback-install/node_modules/loom-plugin",
+        "/tmp/loom-263-native-candidate/tests/question-host"
+      ],
+      "agents": {
+        "general": {
+          "description": "Private learning-purpose qualification",
+          "mode": "primary",
+          "system": "Execute only the local scripted qualification job.",
+          "model": "question-fixture/reader",
+          "permissions": [
+            {
+              "action": "*",
+              "resource": "*",
+              "effect": "allow"
+            }
+          ]
+        },
+        "reviewer": {
+          "description": "Private learning-purpose qualification",
+          "mode": "subagent",
+          "system": "Execute only the local scripted qualification job.",
+          "model": "question-fixture/reader",
+          "permissions": [
+            {
+              "action": "*",
+              "resource": "*",
+              "effect": "allow"
+            }
+          ]
+        }
+      },
+      "model": "question-fixture/reader",
+      "update": "disable",
+      "share": "disabled",
+      "experimental": {
+        "subagent_depth": 2
+      }
+    },
+    "host": {
+      "version": "opencode v2.3.0",
+      "sha256": "2e0e4656521ca56e5ba16a00d48429958b8105b3fa6466710a4350e68759381f"
+    },
+    "resources": {
+      "elapsed_seconds": 6.074687877999622,
+      "child_user_seconds": 6.805625,
+      "child_system_seconds": 1.717704,
+      "peak_child_rss_kib": 406936,
+      "qualification": "Process-level fixture resource observation; not per-model billing"
+    },
+    "filewatcher": "disabled; watcher behavior unqualified",
+    "limitations": [
+      "Controlled disposable native Sessions, not recovered historical engineering evidence.",
+      "Native parent/dispatch/child structure does not establish evaluation purpose.",
+      "Same-role engineering and evaluation children are both withheld when purpose is unproven; distinct engineering-child eligibility remains unqualified.",
+      "Ordinary-parent dispatch observations remain purpose-unknown and may enter its evidence. Zero child-Session membership is not proof that every evaluation-generated parent dispatch is isolated.",
+      "Manual native subagent handbacks enter their immediate parent's conversation. This fixture does not qualify general evaluation-child conversation separation.",
+      "Fixture labels and prompts describe test intent only; they never grant runtime purpose, access or execution authority.",
+      "Known admitted learning-descendant coverage is a separate registered-hook/store fixture, not production dispatch proof.",
+      "The disposable host explicitly permits two subagent levels for the grandchild case; native default-depth behavior is a separate policy boundary.",
+      "The scripted external provider qualifies mechanics, not model reasoning or comprehension."
+    ]
+  },
+  "native_incremental_root": {
+    "directory": "/tmp/loom-263-native-increment-report",
+    "source_head": "e3bb14541499b64ea46fd0a68a660122473980f1",
+    "status": "PASS",
+    "execution_status": null,
+    "report_path": "/tmp/loom-263-native-increment-report/report.json",
+    "report_sha256": "f59e7ddc30e1caa29f4e73ebd7cf607cd6d603e9db617201b59e676147979ac8",
+    "audit_path": "/tmp/loom-263-native-increment-report/audit.ndjson",
+    "audit_sha256": "b57f4e8a3acb20bb315d53623e01da2f1e316c3a27183b6c0c94049424d6d0a9",
+    "audit_bytes": 3792264,
+    "audit_receipts": 346,
+    "checks_passed": 5,
+    "error": null,
+    "carry_forward_basis": "Ran on e3bb14541499b64ea46fd0a68a660122473980f1. All 62 production runtime files are unchanged through the final reviewed head; no fresh final-head run is claimed. This separately proves the controlled root path, not generic evaluation-child conversation separation.",
+    "runtime_delta_to_final": []
+  },
+  "prior_failed_native_attempts": [
+    {
+      "directory": "/tmp/loom-263-native-purpose-report",
+      "source_head": "e3bb14541499b64ea46fd0a68a660122473980f1",
+      "status": "FAIL",
+      "execution_status": "FAIL",
+      "report_path": "/tmp/loom-263-native-purpose-report/report.json",
+      "report_sha256": "6230869a5de68dcb051505de745bf85a7efc811bd12c579b758bc8eb9b5ed8ae",
+      "audit_path": "/tmp/loom-263-native-purpose-report/audit.ndjson",
+      "audit_sha256": "99c040eb4a486572c66f6f74df07346e51ac9fe4d3821e5bd1272588562a3ac3",
+      "audit_bytes": 1022629,
+      "audit_receipts": 277,
+      "checks_passed": 0,
+      "error": "RuntimeError: Native dispatch did not bind a child",
+      "explanation": "Raw native grandchild dispatch failed at the default subagent depth limit of one. Two real same-role children, failed supported retrieval retries and four parent handbacks had executed. The supported depth-two setting was subsequently declared only in the disposable profile; production policy is unchanged."
+    },
+    {
+      "directory": "/tmp/loom-263-native-purpose-depth2-report",
+      "source_head": "9c9cabce01f2cec5f02c6959e20b4295be31d48f",
+      "status": "FAIL",
+      "execution_status": "FAIL",
+      "report_path": "/tmp/loom-263-native-purpose-depth2-report/report.json",
+      "report_sha256": "ac3c20a8709810e8a3d25d7f2627ef2bbfe9e7bdaf386573bef7fa8815d467f9",
+      "audit_path": "/tmp/loom-263-native-purpose-depth2-report/audit.ndjson",
+      "audit_sha256": "86b475fde8a3d2eb6174d85ce38a7375816e9434809b69141470fcb5f3fe7718",
+      "audit_bytes": 1606866,
+      "audit_receipts": 421,
+      "checks_passed": 1,
+      "error": "RuntimeError: Authorized public status hid the child purpose boundary",
+      "explanation": "All three actual dispatches succeeded. The followed native status inspection truthfully queued a new source opportunity; an overly strict instantaneous-block equality assertion failed. The revised oracle accepts only explicit blocked or queued pending/native-source-opportunity, then requires a later explicit blocked generation without batches. A stale-generation loophole in the first revision was corrected before the final run."
+    }
+  ],
+  "prior_failed_native_attempt_count": 2,
+  "runtime_sha256_manifest": {
+    "server.ts": "f295040f1a22281835d43d04006e1c1cefbadfb82216b5bc7a4d4e6c610c5434",
+    "src/agents.ts": "d5ec87885badb17e9b558de0051f6ad5889f31d53bd7aefe558c43e79c9d71a6",
+    "src/answer-resume.ts": "a353fcc77a5e10e83af099986528565b3eafd9bf8ba45164beaa6996a21dcdc8",
+    "src/automatic-learning.ts": "f95114a513b47474f2db1a58f094aba62c2bb15247f2ab83f1aa5086c69bd56e",
+    "src/collaboration.ts": "4db9c3eb40c3f026bc65cbab2eac77dff3b464c4f9319686ac26bc6c4455606f",
+    "src/config-admission.ts": "7d3754b3dcae9bc08d90d22acf71cdd2bbded564b889c8e80976358fb314b9f1",
+    "src/config-parser.ts": "9b1502e18720eded50244470304022b1a986edf08bcc0ed4a8cc9f04ef5f1d7f",
+    "src/config.ts": "c6ebf3d4c2a6b3b0c93beb4713d14eb12dbf12c81da3fd98cd446058a072a096",
+    "src/context.ts": "54e653585db27f05b3f5b571a5f77e0ff14a4874146a82a4c90a91c5e0ee94af",
+    "src/engineering-history-dashboard.ts": "8a278df1400267accc8067561b0720dfbcc73db21d150aba8bbdd4c2dfaaa1a3",
+    "src/engineering-history.ts": "434ee7e88884b090f36f5c4ad08f72078d5513b3730d593c5d323c30091c995c",
+    "src/engineering-trajectories.ts": "20f9fdb94ee9cb6bacb7fa4e98ba6c29107adabe6f8b2bd82f19bcb26fb471b1",
+    "src/evaluation-store.ts": "ee8535d0f3b6be19f1bf5efb2c9755db997cc5b9b7560eff5fcd24a01398d6e8",
+    "src/evaluation-subject.ts": "939942a6e83469825d64b55dc11b3b96443ca9b713f0c601f1c22f0da8fcd7bb",
+    "src/evaluator-execution-contract.ts": "e626d604436762e1dc17ecea4d6adab77ea68b6fecf90e53424bc38fa7168d06",
+    "src/evaluator-execution.ts": "b7bb36f2021c37741b09b4c9af230aa0f3bb6d5ae1923c06258fdc702eec7e92",
+    "src/evaluator-interpretation-view.ts": "642b2813a588c1e007ff65119db6d3a1beb9f6f9c329fe814392ee4066b7f82b",
+    "src/evaluator-interpretation.ts": "2bea3e219973757811368c1b12ac6681b9be7bcda3681eea4b08228cf66f0c02",
+    "src/evaluator-interpretations.ts": "f1456bdcd1aab7c1dc8c93d9e44b5f17bf2701116470beafe017e27bd6f8d6fb",
+    "src/evaluator-method.ts": "d2dd841f1794e643594d4033dd58e0f3ea079c81711d77a423e2c3da92ed6647",
+    "src/evaluator-preparation.ts": "1248bc76f4ecf7b47bdc15387e03258005f8c564ee106374fa82f0d2d58cfbd1",
+    "src/evaluator-publication.ts": "e3ba0897f0de2ffad8242c17af6a30293bbbf352d7e469dc06370d32070cf766",
+    "src/external-originals.ts": "ece79ed86bf987c2dfd4483c20ab5442282a048cfb113707f948dc67ef2fea97",
+    "src/history-renderer.ts": "f32bb730ad37b64a7d4763380196a01222779a6f9407d0ffb943ed1b54e333d9",
+    "src/history.ts": "0b99b3a28df06d5ec215a2392428c569827c04488f62290cefa7dedd505e1404",
+    "src/incremental-interpretation.ts": "ef4be3f0a5f758c46cbdcf6457b805c9722f315be6e542b3f846f4d4fdd78845",
+    "src/incremental-learning-view.ts": "c2151f4501f4a74f6e18fa95ab75ad79f9dd5b7147f22837667a8180b5b517db",
+    "src/learning-findings.ts": "6f19cfb6244e9272f320e9c6fce093b403a1f8670b6c1a386cc295524571fee7",
+    "src/learning-runtime.ts": "133a658825d055dcce28e4bab678bf24b69e9a9989a3f802663781ca4052c400",
+    "src/learning-sources.ts": "687f01274ea000fa7fb3bc2796d05ee1acb3136b17d3a0cf62b926cbf5d63ee6",
+    "src/learning.ts": "d94547de6016dcd7d1fff8e79de7b2c3d85b4f1c742496bd9243fe30fdc97e32",
+    "src/model-routing-adapter.ts": "293381d5ac14aca4e6ec922185e0c7b89e85ba4eccf58edaf5866c9a8636a37e",
+    "src/model-routing-runtime.ts": "56b119d6383d2dc9cbecc02bc624ecf9dbb5cbc32eaa2e4bcd163ca07572a417",
+    "src/model-routing-shared-quota.ts": "4afe41f705d8c3b776ebe9af3607f98e283044efd1b10abaa0376c347cb822b3",
+    "src/model-routing.ts": "380f5ac08f697a752103ea5fa605dceef494061229e9607bfe40e705405ba4a1",
+    "src/model.ts": "b741c573dda5fa287cf1cd4559a20120bebb5a1dd83c89e35de5121686e1632d",
+    "src/native-evidence.ts": "1b683763f826914fd17f3c81a0a70a699ba4c3499653a17d046ed6655af00ebf",
+    "src/native-originals.ts": "7631d266b376c56ee4036bffa9192c184731b023a1bd5b8570d8038d7e5cee7d",
+    "src/objective-trends.ts": "9eeb7a88c163f532e35e8efbc3ddb9db0210531cd35c966e19ce729993e0c7d4",
+    "src/objectives.ts": "d0fb93c587d4775df505859240100df1a5faf0b36a0eb7a6de96cd904d9940a7",
+    "src/plugin.ts": "0ce2ff29bb5178f22aadbce3992a1071f87abc1af8e4908b7d189808b6531091",
+    "src/question-routing.ts": "f3dec232b2f4ce89c67e26c48c686a4c82fcd4b6e610110f7342f0516479d0fa",
+    "src/quota-state.ts": "c5fc68d871d66ce46750262ddf1e383f770d49cc73fc8cf22aedde2d45bf3782",
+    "src/request-local-model-routing.ts": "6cfbf5134137986caeed2bed81306bafb187b6f6e96285cebfb6637e34b3e05e",
+    "src/response-format.ts": "6d9c4ec6cc00e58890f4d141692d9be856c677c266e320ba5058d3f2ada72815",
+    "src/retrospective-contract.ts": "82d7660995ae670f80478e3087eb7ac0df6821af27fb514b5422b55b02cf0cc9",
+    "src/retrospective-populations.ts": "eb1ed15d7128574f534ff4f930c06380ed69b4319083b2be9f087aa29ebd07c6",
+    "src/retrospective-source-view.ts": "295f19c71f7c0dcb0b6cea936171320d0e2717a872661ab42dbd7faf606ebed9",
+    "src/review-companions.ts": "e6862935a9b7004c67390343c7bc44f7669c33bd8f525f2ac490669477384ccf",
+    "src/review-issues.ts": "f4cb99197d45cad0db7c2b018c4db60df2aad481a3ee77caf235d96fe8ba3043",
+    "src/review-requests.ts": "15e9dd5b2389a18800d812c840a892c2d43751831dd378500261abb1e38f4a38",
+    "src/session-trace.ts": "d34fd2ea377f0464ca57344c05364a62aeafb533c9b85a31499b0dbf5386db5a",
+    "src/skill.ts": "34d95e5d2659e7563ef65394c1f037cd15d064c881e38ef07278becf72383781",
+    "src/skills/loom/SKILL.md": "402b2fbcea98b32d8d7a21525a9ae9556ef2dd8468de525400d9b7f134e8fdd4",
+    "src/sqlite-connection.ts": "1ba373fd7a434a989d87f4238bb114aec0baea923e2ce560ed176fc83c07096c",
+    "src/store.ts": "784b7a00de38f670024d9904ca51b77f00ac50b6a94694814c1ab46d73986345",
+    "src/tool-help.ts": "b3fac2928610ab01356f68d0b522d609a2071def9c0b291777874180cf968290",
+    "src/tool-input-contracts.ts": "c8a2527c02f563e46bf39159f6c78733a8e75c64036fefb3b278db7d315076ae",
+    "src/tool-navigation.ts": "1278885d6e59e051ed528978703c03dbb367ef1eef3650ac73e172c2d75cc00d",
+    "src/work-context.ts": "3cb3d6435f36e9e955ee91135033ac4b910172ac7ebd902c50562500eb075ce4",
+    "src/workload-admission.ts": "35cd1f954cce73c0ede62a8b21b052b825ada78b443b024654f9d7ed49dafa37",
+    "src/workload-routing.ts": "8247bc066040e89b8de7c40c03370056d981365efe736e75f783af23786e26b7"
+  },
+  "runtime_sha256_manifest_encoding": "UTF-8 JSON with sorted keys and compact comma/colon separators",
+  "runtime_sha256_manifest_digest": "cba8b211ca55111ff1534889ba21a39f95a6a6c8652d1f576ea1c2395ee4395f",
+  "skills_used": [
+    "aos-reviewer",
+    "software-engineering (ASSESSMENT.md)",
+    "product-acceptance (audit mode)"
+  ],
+  "publication_documentation_review": {
+    "checked_at": "2026-11-28T19:43:52.793099+00:00",
+    "status": "FINALREADY",
+    "reviewed_source_head_unchanged": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+    "main_head_at_check": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+    "scope": "Pending documentation and retained-evidence delta only; this supplements the f4 source review without rebinding native runs to an untested publication commit.",
+    "tracked_changed_paths": [
+      "docs/architecture/qualification/session-learning-review-remediation.md"
+    ],
+    "new_evidence_paths": [
+      "docs/architecture/qualification/session-learning-remediation-attempt-depth.json",
+      "docs/architecture/qualification/session-learning-remediation-attempt-live-state.json",
+      "docs/architecture/qualification/session-learning-remediation-audits.json",
+      "docs/architecture/qualification/session-learning-remediation-local.json",
+      "docs/architecture/qualification/session-learning-remediation-native-increment.json",
+      "docs/architecture/qualification/session-learning-remediation-native-purpose.json",
+      "tests/qualification-receipts/227-review-remediation/purpose-depth-denied.ndjson.gz",
+      "tests/qualification-receipts/227-review-remediation/purpose-final.ndjson.gz",
+      "tests/qualification-receipts/227-review-remediation/purpose-live-state-failed.ndjson.gz",
+      "tests/qualification-receipts/227-review-remediation/root-incremental.ndjson.gz"
+    ],
+    "pending_delta_sha256": {
+      "docs/architecture/qualification/session-learning-review-remediation.md": "b8678d8ddb4f3b879faaba9d03dfb0739c8ee222405cfc4b5eaef4ee989f164d",
+      "docs/architecture/qualification/session-learning-remediation-attempt-depth.json": "6230869a5de68dcb051505de745bf85a7efc811bd12c579b758bc8eb9b5ed8ae",
+      "docs/architecture/qualification/session-learning-remediation-attempt-live-state.json": "ac3c20a8709810e8a3d25d7f2627ef2bbfe9e7bdaf386573bef7fa8815d467f9",
+      "docs/architecture/qualification/session-learning-remediation-audits.json": "55b3578ff2dbf6ddfd69a5980390c8beff1612d900f88b53ebdf05b6c77040c6",
+      "docs/architecture/qualification/session-learning-remediation-local.json": "5307a115251183acec4f2ae92a8a616821f757e737e35477c5eb2ec8b70f0053",
+      "docs/architecture/qualification/session-learning-remediation-native-increment.json": "f59e7ddc30e1caa29f4e73ebd7cf607cd6d603e9db617201b59e676147979ac8",
+      "docs/architecture/qualification/session-learning-remediation-native-purpose.json": "02c4dd1f7ecbf44c017dac7ac733e81fb88a0c27474a9795868fe8638257a5b6",
+      "tests/qualification-receipts/227-review-remediation/purpose-depth-denied.ndjson.gz": "7e933601c6e4273dbd5ef4debffc6facc61766f778ae2df18210b70193bec9eb",
+      "tests/qualification-receipts/227-review-remediation/purpose-final.ndjson.gz": "17179e430ef236ddbc9ff30aafd90c8ee4f6f517133f7a816305d6155c91651f",
+      "tests/qualification-receipts/227-review-remediation/purpose-live-state-failed.ndjson.gz": "3e443992c211eceebf5feef19e0d825f0f3f4e169cd038c9d57ff36946d1218f",
+      "tests/qualification-receipts/227-review-remediation/root-incremental.ndjson.gz": "8da320e4425402af4d894ebe4980d378355089ea00eaaa1df041812e2914b01f"
+    },
+    "runtime_tool_workflow_harness_package_drift": [],
+    "all_62_runtime_files_match_reviewed_manifest": true,
+    "narrative_review": {
+      "path": "docs/architecture/qualification/session-learning-review-remediation.md",
+      "sha256": "b8678d8ddb4f3b879faaba9d03dfb0739c8ee222405cfc4b5eaef4ee989f164d",
+      "verification_table": "Consistent with reviewer-executed checks, separately attributed producer validation, and the retained reports. The repeated local timeout remains explicit; exact publication-head CI remains a separate gate.",
+      "resource_measurements": "Elapsed durations, audit counts and process peak RSS match the original native reports. The prose properly excludes isolated retrieval memory, billing, genuine reasoning quality and comparison with the earlier crawler.",
+      "filewatcher_limitation": "Both installed journeys used disposable OpenCode profiles with the filewatcher disabled. Their results do not qualify watcher behavior or its interactions with learning opportunities.",
+      "filewatcher_matches_both_successful_native_reports": true,
+      "purpose_scope": "Three actual dispatches and fourteen handbacks remain mechanics evidence with overall UNQUALIFIED status; broad MAJOR-03 and production inference remain unqualified.",
+      "prior_failures": "Both depth-one denial and live-state oracle failure remain disclosed and retained.",
+      "links": "All relative links resolve except the intended independent review JSON, which the root will create by copying this receipt byte-for-byte.",
+      "pending_review_copy_path": "docs/architecture/qualification/session-learning-remediation-review.json"
+    },
+    "original_reports_and_compressed_audits": [
+      {
+        "report_path": "docs/architecture/qualification/session-learning-remediation-native-purpose.json",
+        "report_sha256": "02c4dd1f7ecbf44c017dac7ac733e81fb88a0c27474a9795868fe8638257a5b6",
+        "report_exact_original": true,
+        "archive_path": "tests/qualification-receipts/227-review-remediation/purpose-final.ndjson.gz",
+        "archive_sha256": "17179e430ef236ddbc9ff30aafd90c8ee4f6f517133f7a816305d6155c91651f",
+        "archive_bytes": 350851,
+        "gzip_mtime_zero": true,
+        "uncompressed_exact_original": true,
+        "audit_sha256": "52e8d84e07d6fad6855055099af9a031faa5fa2dde4b0a5a2d158769c87d134a",
+        "audit_bytes": 2618586,
+        "audit_receipts": 654,
+        "filewatcher": "disabled; watcher behavior unqualified"
+      },
+      {
+        "report_path": "docs/architecture/qualification/session-learning-remediation-attempt-depth.json",
+        "report_sha256": "6230869a5de68dcb051505de745bf85a7efc811bd12c579b758bc8eb9b5ed8ae",
+        "report_exact_original": true,
+        "archive_path": "tests/qualification-receipts/227-review-remediation/purpose-depth-denied.ndjson.gz",
+        "archive_sha256": "7e933601c6e4273dbd5ef4debffc6facc61766f778ae2df18210b70193bec9eb",
+        "archive_bytes": 121867,
+        "gzip_mtime_zero": true,
+        "uncompressed_exact_original": true,
+        "audit_sha256": "99c040eb4a486572c66f6f74df07346e51ac9fe4d3821e5bd1272588562a3ac3",
+        "audit_bytes": 1022629,
+        "audit_receipts": 277,
+        "filewatcher": "disabled; watcher behavior unqualified"
+      },
+      {
+        "report_path": "docs/architecture/qualification/session-learning-remediation-attempt-live-state.json",
+        "report_sha256": "ac3c20a8709810e8a3d25d7f2627ef2bbfe9e7bdaf386573bef7fa8815d467f9",
+        "report_exact_original": true,
+        "archive_path": "tests/qualification-receipts/227-review-remediation/purpose-live-state-failed.ndjson.gz",
+        "archive_sha256": "3e443992c211eceebf5feef19e0d825f0f3f4e169cd038c9d57ff36946d1218f",
+        "archive_bytes": 201774,
+        "gzip_mtime_zero": true,
+        "uncompressed_exact_original": true,
+        "audit_sha256": "86b475fde8a3d2eb6174d85ce38a7375816e9434809b69141470fcb5f3fe7718",
+        "audit_bytes": 1606866,
+        "audit_receipts": 421,
+        "filewatcher": "disabled; watcher behavior unqualified"
+      },
+      {
+        "report_path": "docs/architecture/qualification/session-learning-remediation-native-increment.json",
+        "report_sha256": "f59e7ddc30e1caa29f4e73ebd7cf607cd6d603e9db617201b59e676147979ac8",
+        "report_exact_original": true,
+        "archive_path": "tests/qualification-receipts/227-review-remediation/root-incremental.ndjson.gz",
+        "archive_sha256": "8da320e4425402af4d894ebe4980d378355089ea00eaaa1df041812e2914b01f",
+        "archive_bytes": 579924,
+        "gzip_mtime_zero": true,
+        "uncompressed_exact_original": true,
+        "audit_sha256": "b57f4e8a3acb20bb315d53623e01da2f1e316c3a27183b6c0c94049424d6d0a9",
+        "audit_bytes": 3792264,
+        "audit_receipts": 346,
+        "filewatcher": "disabled; watcher behavior unqualified"
+      }
+    ],
+    "audit_inventory_all_hashes_sizes_heads_statuses_verified": true,
+    "package_exclusion": {
+      "files_allowlist": [
+        "server.ts",
+        "src",
+        "README.md",
+        "docs",
+        "examples"
+      ],
+      "test_archives_excluded": true,
+      "basis": "Unchanged package.json files allowlist excludes tests; the reviewed installed archive likewise contained no tests. A later documentation-only package may differ in archive bytes without changing runtime identity."
+    },
+    "diff_check": "PASS",
+    "verdict_changed": false,
+    "after_copy_expectation": "Root copies this receipt byte-for-byte, commits only the reviewed narrative and retained evidence, then obtains exact publication-head CI. No native report is edited or relabeled."
+  }
+}
