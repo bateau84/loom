@@ -31,15 +31,6 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/loom-question-install" --no-audit --no-fund "$RUNNER_TEMP/loom-question-artifact/$ARTIFACT"
       - name: Install exact isolated unmodified OpenCode 2.4.2
         run: npm install --prefix "$RUNNER_TEMP/loom-question-host" --no-audit --no-fund @opencode/cli@2.4.2
-      - name: Focused OpenCode 2.4.2 host behavior (local scripted provider)
-        run: >-
-          python3 tests/installed_opencode_242.py
-          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-opencode242-report"
       - name: Native review boundaries and explicit unsupported guarantees (scripted provider only)
         run: >-
           python3 tests/installed_native_review.py
@@ -212,6 +203,39 @@ jobs:
           path: ${{ runner.temp }}/loom-choice-report/
           if-no-files-found: warn
           retention-days: 7
+
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: git diff --exit-code -- bun.lock
+      - name: Pack and install the exact 2.4.2 candidate artifact
+        run: |
+          mkdir -p "$RUNNER_TEMP/loom-question-artifact"
+          npm pack --json --pack-destination "$RUNNER_TEMP/loom-question-artifact" > "$RUNNER_TEMP/loom-question-artifact/pack.json"
+          ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-question-artifact/pack.json")
+          npm install --prefix "$RUNNER_TEMP/loom-question-install" --no-audit --no-fund "$RUNNER_TEMP/loom-question-artifact/$ARTIFACT"
+      - name: Install exact isolated unmodified OpenCode 2.4.2
+        run: npm install --prefix "$RUNNER_TEMP/loom-question-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Focused OpenCode 2.4.2 host behavior (local scripted provider)
+        run: >-
+          python3 tests/installed_opencode_242.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-opencode242-report"
 
       - uses: actions/upload-artifact@v4
         if: always()

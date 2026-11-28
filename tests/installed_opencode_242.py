@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import shutil
 import subprocess
 import tempfile
@@ -103,7 +102,7 @@ def run(args):
                       "agents": {name: {"description": "Disposable compatibility agent", "mode": mode,
                           "model": "question-fixture/reader", "system": "Follow the local qualification script.",
                           "permissions": allow} for name, mode in (("general", "primary"), ("reviewer", "subagent"),
-                          ("compat-a", "primary"), ("compat-b", "primary"), ("compat-wait", "primary"),
+                          ("compat-wait", "primary"),
                           ("compat-automation", "primary"))},
                       "model": "question-fixture/reader", "update": "disable", "share": "disabled",
                       "automations": True, "compaction": {"background": False}}
@@ -118,6 +117,12 @@ def run(args):
                     p.get("id") == ident and p.get("state", {}).get("status") == "active" for p in rows)
                     for ident in ("loom", "loom.question.fixture", FIXTURE)))
                 companion_events(root, "fixture-ready")
+                roster = host.wait_roster("/api/agent", "agents", lambda rows: all(any(
+                    row.get("id") == "compat-" + prefix.lower() and row.get("instructions") == {
+                        "selected": "COMPAT_AGENT_" + prefix + "_SELECTED",
+                        "unselected": "COMPAT_AGENT_" + prefix + "_UNSELECTED"} for row in rows)
+                    for prefix in ("A", "B")))
+                report["native_agent_roster_verified"] = True
                 s = ReviewScenario(host, root)
                 def check(name, **evidence):
                     report["checks"].append({"name": name, "status": "PASS", **evidence})
