@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { canonical, digest, uid, type Actor } from "./model.js"
 import type { SQL } from "./store.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
-import { evaluationFrontier, type EvaluationInvocation, type EvaluationParticipation } from "./evaluation-subject.js"
+import { evaluationFrontier, evaluationParticipation, type EvaluationInvocation, type EvaluationParticipant, type EvaluationParticipation } from "./evaluation-subject.js"
 import type { LearningFrontier, LearningSources } from "./learning-sources.js"
 
 export type EngineeringDispatch = {
@@ -13,7 +13,21 @@ export type EngineeringDispatch = {
   session_id: string | null; input_message_id: string | null;
   after: LearningFrontier; through: LearningFrontier | null;
   observed_message_ids: string[]; reason: string | null;
+  settled_order?: number;
 }
+/** Position belongs to this physical paired store. Supported stopped backup
+ * and restore copy its SQLite bytes; row-rewriting imports are not continuation. */
+export type EngineeringDispatchCursor = { order: number; position: number }
+export const EMPTY_DISPATCH_CURSOR: EngineeringDispatchCursor = Object.freeze({ order: 0, position: 0 })
+export function engineeringDispatchCursor(value: unknown): EngineeringDispatchCursor {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).sort().join() !== "order,position") throw new Error("Invalid engineering dispatch continuation")
+  const cursor = value as EngineeringDispatchCursor
+  if (![cursor.order, cursor.position].every(item => Number.isSafeInteger(item) && item >= 0))
+    throw new Error("Invalid engineering dispatch continuation")
+  return { order: cursor.order, position: cursor.position }
+}
+const compareCursor = (a: EngineeringDispatchCursor, b: EngineeringDispatchCursor) => a.order - b.order || a.position - b.position
 export const DISPATCH_COLUMNS = {
   schema: ["singleton", "version"],
   bindings: ["id", "parent_session_id", "parent_dispatch_id", "session_id", "state", "data_json", "sha256"],
@@ -44,6 +58,15 @@ export class EngineeringDispatches {
     }
     const version = this.db.prepare("SELECT singleton,version FROM learning_dispatch_schema").all() as { singleton: number; version: number }[]
     if (version.length !== 1 || version[0]?.singleton !== 1 || version[0]?.version !== 1) throw new Error("Engineering dispatch schema unsupported")
+    if (create) this.db.exec(`CREATE INDEX IF NOT EXISTS learning_dispatch_settled_order
+      ON learning_dispatch_bindings(COALESCE(json_extract(data_json,'$.settled_order'),0));
+      CREATE INDEX IF NOT EXISTS learning_dispatch_parent_order ON learning_dispatch_bindings
+      (parent_session_id,state,COALESCE(json_extract(data_json,'$.settled_order'),0));
+      CREATE INDEX IF NOT EXISTS learning_dispatch_recipient_order ON learning_dispatch_bindings
+      (session_id,state,COALESCE(json_extract(data_json,'$.settled_order'),0));
+      CREATE INDEX IF NOT EXISTS learning_dispatch_ancestry ON learning_dispatch_bindings(parent_dispatch_id);`)
+    if (create) for (const key of axes) this.db.exec(`CREATE INDEX IF NOT EXISTS learning_dispatch_through_${key}
+      ON learning_dispatch_bindings(session_id,state,json_extract(data_json,'$.through.${key}'));`)
     return true
   }
   private transaction<T>(fn: () => T): T {
@@ -61,6 +84,8 @@ export class EngineeringDispatches {
     if (value.through) evaluationFrontier(value.through)
     if (value.state === "settled" && (!value.session_id || !value.input_message_id || !value.through))
       throw new Error("Engineering dispatch completion unavailable")
+    if (value.settled_order !== undefined && (value.state !== "settled" || !Number.isSafeInteger(value.settled_order) || value.settled_order < 1))
+      throw new Error("Engineering dispatch settlement order unavailable")
     return value
   }
   private rows(sql: string, ...args: unknown[]): EngineeringDispatch[] {
@@ -88,9 +113,12 @@ export class EngineeringDispatches {
     return this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? LIMIT 1", uid(session)).length > 0
   }
   settledFrontier(session: string): LearningFrontier | null {
-    const rows = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? LIMIT 257", uid(session))
-    if (!rows.length) return null
-    return Object.fromEntries(axes.map(key => [key, Math.max(0, ...rows.filter(row => row.state === "settled").map(row => row.through![key]))])) as LearningFrontier
+    if (!this.isEngineeringSession(session)) return null
+    return Object.fromEntries(axes.map(key => {
+      const row = this.rows(`SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? AND state='settled'
+        ORDER BY json_extract(data_json,'$.through.${key}') DESC LIMIT 1`, session)[0]
+      return [key, row?.through?.[key] ?? 0]
+    })) as LearningFrontier
   }
   begin(actor: Actor, invocation: EvaluationInvocation, agent: string, promptSHA: string): EngineeringDispatch {
     uid(actor.session_id); uid(agent); uid(invocation.message_id); uid(invocation.call_id)
@@ -113,8 +141,8 @@ export class EngineeringDispatches {
       if (value.state !== "preparing" || value.session_id || child.parentID !== value.parent_session_id || child.agent !== value.agent)
         throw new Error("Engineering dispatch native recipient mismatch")
       uid(child.id)
-      const prior = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? ORDER BY rowid DESC LIMIT 257", child.id)
-      if (prior.some(row => row.state !== "settled")) throw new Error("Engineering recipient has an unresolved dispatch")
+      const prior = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? AND state<>'settled' LIMIT 1", child.id)
+      if (prior.length) throw new Error("Engineering recipient has an unresolved dispatch")
       value.session_id = child.id
       // Capture after native ownership checks, immediately before the awaited
       // progress returns to the native prompt owner.
@@ -154,48 +182,144 @@ export class EngineeringDispatches {
     return this.transaction(() => {
       const value = this.read(active.dispatch_id)
       if (value.state !== "running" || value.input_message_id !== inputMessage) throw new Error("Engineering settled input mismatch")
-      const children = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE parent_dispatch_id=? LIMIT 257", value.dispatch_id)
-      if (children.some(child => child.state !== "settled")) return null
-      value.through = this.sources.captureNamespaceFrontier(); value.state = "settled"; this.save(value); return value
+      const children = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE parent_dispatch_id=? AND state<>'settled' LIMIT 1", value.dispatch_id)
+      if (children.length) return null
+      const next = (this.db.prepare(`SELECT COALESCE(MAX(COALESCE(json_extract(data_json,'$.settled_order'),0)),0)+1 AS n
+        FROM learning_dispatch_bindings`).get() as { n: number }).n
+      if (!Number.isSafeInteger(next)) throw new Error("Engineering dispatch settlement order exceeds bound")
+      value.through = this.sources.captureNamespaceFrontier(); value.state = "settled"; value.settled_order = next
+      this.save(value); return value
     })
   }
   sourceEligible(ref: EvaluationSourceRef): boolean {
     if (!ref.session_id) return false
-    const rows = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? AND state='settled' LIMIT 257", ref.session_id)
     if (ref.kind === "native-call" || ref.kind === "native-message") {
       const message = ref.kind === "native-call" ? ref.message_id : ref.id
-      return !!message && rows.some(row => message === row.input_message_id || row.observed_message_ids.includes(message))
+      if (!message) return false
+      const rows = this.rows(`SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? AND state='settled'
+        AND (json_extract(data_json,'$.input_message_id')=? OR EXISTS
+          (SELECT 1 FROM json_each(data_json,'$.observed_message_ids') WHERE value=?)) LIMIT 1`, ref.session_id, message, message)
+      return rows.some(row => message === row.input_message_id || row.observed_message_ids.includes(message))
     }
     const key = axis(ref.kind), revision = Number(ref.revision)
-    return !!key && Number.isSafeInteger(revision) && revision > 0
-      && rows.some(row => revision > row.after[key] && revision <= row.through![key])
+    if (!key || !Number.isSafeInteger(revision) || revision < 1) return false
+    const rows = this.rows(`SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? AND state='settled'
+      AND json_extract(data_json,'$.after.${key}')<? AND json_extract(data_json,'$.through.${key}')>=? LIMIT 1`, ref.session_id, revision, revision)
+    return rows.some(row => revision > row.after[key] && revision <= row.through![key])
+  }
+  /** Prune retired closed roots before traversing their descendants. A child
+   * becomes eligible at the settlement order of its last settled ancestor,
+   * including an incoming attempt when the selected root is itself reused. */
+  private scope(root: string, namespace: LearningFrontier, order = 0) {
+    uid(root); evaluationFrontier(namespace)
+    const cutoff = (alias: string) => axes.map(key => `json_extract(${alias}.data_json,'$.after.${key}')<=?`).join(" AND ")
+    return { sql: `WITH RECURSIVE roots AS (
+      SELECT b.rowid AS position,b.*,COALESCE(json_extract(b.data_json,'$.settled_order'),0) AS available_order
+      FROM learning_dispatch_bindings b WHERE b.parent_session_id=? AND b.parent_dispatch_id IS NULL
+        AND b.state='settled' AND COALESCE(json_extract(b.data_json,'$.settled_order'),0)>=? AND ${cutoff("b")}
+      UNION ALL
+      SELECT b.rowid,b.*,0 FROM learning_dispatch_bindings b WHERE b.parent_session_id=? AND b.parent_dispatch_id IS NULL
+        AND b.state IN ('preparing','running','uncertain') AND ${cutoff("b")}
+      UNION ALL
+      SELECT b.rowid,b.*,COALESCE(json_extract(p.data_json,'$.settled_order'),0)
+      FROM learning_dispatch_bindings p JOIN learning_dispatch_bindings b ON b.parent_dispatch_id=p.id
+      WHERE p.session_id=? AND p.state='settled' AND COALESCE(json_extract(p.data_json,'$.settled_order'),0)>=?
+        AND b.parent_session_id=p.session_id AND ${cutoff("b")}
+    ), scope AS (
+      SELECT * FROM roots
+      UNION ALL
+      SELECT b.rowid,b.*,MAX(p.available_order,COALESCE(json_extract(b.data_json,'$.settled_order'),0))
+      FROM learning_dispatch_bindings b JOIN scope p ON b.parent_dispatch_id=p.id AND b.parent_session_id=p.session_id
+      WHERE p.state='settled' AND ${cutoff("b")}
+    )`, args: [root, order, ...axes.map(key => namespace[key]), root, ...axes.map(key => namespace[key]),
+      root, order, ...axes.map(key => namespace[key]), ...axes.map(key => namespace[key])] }
+  }
+  private participant(row: EngineeringDispatch, namespace: LearningFrontier): EvaluationParticipant {
+    if (row.state !== "settled" || !row.session_id || !row.through) throw new Error("Engineering dispatch completion unavailable")
+    return { dispatch_id: row.dispatch_id, parent_dispatch_id: row.parent_dispatch_id,
+      parent_session_id: row.parent_session_id, session_id: row.session_id, after: row.after, through: cap(row.through, namespace) }
+  }
+  private unresolved(rows: EngineeringDispatch[]): EvaluationParticipation["unresolved"] {
+    return rows.map(row => ({ dispatch_id: row.dispatch_id, parent_dispatch_id: row.parent_dispatch_id,
+      parent_session_id: row.parent_session_id, ...(row.session_id ? { session_id: row.session_id } : {}),
+      reason: row.reason ?? "dispatch-not-settled" }))
   }
   snapshot(root: string, namespace: LearningFrontier): EvaluationParticipation {
-    uid(root); evaluationFrontier(namespace)
-    const participants: EvaluationParticipation["participants"] = [], unresolved: EvaluationParticipation["unresolved"] = []
-    const incoming = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE session_id=? AND state='settled' LIMIT 257", root)
-    const pending: Array<{ session: string; dispatch: string | null }> = [{ session: root, dispatch: null },
-      ...incoming.map(row => ({ session: root, dispatch: row.dispatch_id }))], seen = new Set<string>()
-    while (pending.length) {
-      const parent = pending.shift()!
-      const rows = this.rows("SELECT data_json,sha256 FROM learning_dispatch_bindings WHERE parent_session_id=? AND parent_dispatch_id IS ? ORDER BY rowid LIMIT 257", parent.session, parent.dispatch)
-      for (const row of rows) {
-        if (seen.has(row.dispatch_id) || seen.size >= 64) throw new Error("Engineering participant selection exceeds bound")
-        seen.add(row.dispatch_id)
-        // A later enrollment is not retrospectively part of an earlier cutoff.
-        if (axes.some(key => row.after[key] > namespace[key])) continue
-        if (row.state !== "settled" || !row.session_id || !row.through) {
-          unresolved.push({ dispatch_id: row.dispatch_id, parent_dispatch_id: row.parent_dispatch_id,
-            parent_session_id: row.parent_session_id, ...(row.session_id ? { session_id: row.session_id } : {}),
-            reason: row.reason ?? "dispatch-not-settled" }); continue
-        }
-        const through = cap(row.through, namespace)
-        if (axes.some(key => through[key] < row.after[key])) continue
-        participants.push({ dispatch_id: row.dispatch_id, parent_dispatch_id: row.parent_dispatch_id,
-          parent_session_id: row.parent_session_id, session_id: row.session_id, after: row.after, through })
-        pending.push({ session: row.session_id, dispatch: row.dispatch_id })
-      }
+    const scope = this.scope(root, namespace)
+    const rows = this.rows(scope.sql + " SELECT data_json,sha256 FROM scope ORDER BY position LIMIT 65", ...scope.args)
+    if (rows.length > 64) throw new Error("Engineering participant selection exceeds bound")
+    return evaluationParticipation({ source_store_id: this.sources.namespace,
+      participants: rows.filter(row => row.state === "settled").map(row => this.participant(row, namespace)),
+      unresolved: this.unresolved(rows.filter(row => row.state !== "settled")) }, namespace)
+  }
+  private ordered(root: string, id: string) {
+    const raw = this.db.prepare("SELECT rowid AS position,data_json,sha256 FROM learning_dispatch_bindings WHERE id=?")
+      .get(uid(id)) as { position: number; data_json: string; sha256: string } | undefined
+    if (!raw) throw new Error("Engineering dispatch continuation binding unavailable")
+    const row = this.decode(raw), ancestors: EngineeringDispatch[] = [], seen = new Set([row.dispatch_id])
+    let current = row, order = row.settled_order ?? 0
+    if (row.state !== "settled") throw new Error("Engineering dispatch continuation is not settled")
+    while (current.parent_dispatch_id !== null) {
+      if (seen.has(current.parent_dispatch_id) || seen.size >= 64) throw new Error("Engineering dispatch ancestry exceeds bound")
+      const parent = this.read(current.parent_dispatch_id)
+      if (parent.state !== "settled" || parent.session_id !== current.parent_session_id)
+        throw new Error("Engineering dispatch continuation ancestry unavailable")
+      seen.add(parent.dispatch_id); order = Math.max(order, parent.settled_order ?? 0)
+      if (parent.session_id === root) return { row, ancestors, cursor: { order, position: raw.position } }
+      ancestors.unshift(parent); current = parent
     }
-    return { source_store_id: this.sources.namespace, participants, unresolved }
+    if (current.parent_session_id !== root) throw new Error("Engineering dispatch continuation is outside the selected Session")
+    return { row, ancestors, cursor: { order, position: raw.position } }
+  }
+  /** Existing successful checkpoints prove ancestors already processed before
+   * this page. They remain exact bounded context, with no source replay. */
+  checkpoint(root: string, namespace: LearningFrontier, participation: EvaluationParticipation | undefined, afterInput: EngineeringDispatchCursor) {
+    const after = engineeringDispatchCursor(afterInput), covered: string[] = []
+    let through = after
+    const participants = participation?.participants ?? [], ids = new Set(participants.map(item => item.dispatch_id))
+    for (const participant of participants) {
+      const { row, ancestors, cursor } = this.ordered(root, participant.dispatch_id)
+      if (canonical(this.participant(row, namespace)) !== canonical(participant)
+        || ancestors.some(ancestor => !ids.has(ancestor.dispatch_id)))
+        throw new Error("Engineering dispatch continuation identity changed")
+      if (compareCursor(cursor, after) <= 0) covered.push(row.dispatch_id)
+      else if (compareCursor(cursor, through) > 0) through = cursor
+    }
+    if (compareCursor(through, after) > 0) {
+      const scope = this.scope(root, namespace, after.order)
+      const rows = this.rows(scope.sql + ` SELECT data_json,sha256 FROM scope WHERE state='settled'
+        AND (available_order>? OR available_order=? AND position>?)
+        AND (available_order<? OR available_order=? AND position<=?) ORDER BY available_order,position LIMIT 65`,
+        ...scope.args, after.order, after.order, after.position, through.order, through.order, through.position)
+      if (rows.length > 64 || rows.some(row => !ids.has(row.dispatch_id))
+        || rows.length !== participants.length - covered.length)
+        throw new Error("Engineering dispatch continuation skips unprocessed participation")
+    }
+    return { covered, through }
+  }
+  /** Bounded automatic continuation; explicit subjects still use snapshot().
+   * The caller commits this cursor only after the whole page succeeds. */
+  incrementalSnapshot(root: string, namespace: LearningFrontier, afterInput: EngineeringDispatchCursor) {
+    const after = engineeringDispatchCursor(afterInput), scope = this.scope(root, namespace, after.order)
+    if (!this.schema()) return { participation: undefined, through: after, more: false }
+    const unresolved = this.unresolved(this.rows(scope.sql + " SELECT data_json,sha256 FROM scope WHERE state<>'settled' ORDER BY position LIMIT 65", ...scope.args))
+    if (unresolved.length > 64) throw new Error("Engineering participant selection exceeds bound")
+    const rows = this.rows(scope.sql + ` SELECT data_json,sha256 FROM scope WHERE state='settled'
+      AND (available_order>? OR available_order=? AND position>?)
+      AND ${axes.map(key => `json_extract(data_json,'$.through.${key}')<=?`).join(" AND ")}
+      ORDER BY available_order,position LIMIT 65`, ...scope.args, after.order, after.order, after.position, ...axes.map(key => namespace[key]))
+    const participants = new Map<string, EvaluationParticipant>()
+    let selected = 0, through = after
+    for (const row of rows) {
+      const ordered = this.ordered(root, row.dispatch_id), next = new Map(participants)
+      for (const item of [...ordered.ancestors, row]) next.set(item.dispatch_id, this.participant(item, namespace))
+      if (next.size + unresolved.length > 64) break
+      participants.clear(); for (const [id, participant] of next) participants.set(id, participant)
+      through = ordered.cursor; selected++
+    }
+    if (rows.length && !selected) throw new Error("Engineering participant selection exceeds bound")
+    const participation = participants.size || unresolved.length ? evaluationParticipation({ source_store_id: this.sources.namespace,
+      participants: [...participants.values()], unresolved }, namespace) : undefined
+    return { participation, through, more: selected < rows.length }
   }
 }

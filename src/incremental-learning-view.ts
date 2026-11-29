@@ -15,6 +15,7 @@ const REASON_LABELS: Record<string, string> = {
   "learning-purpose-unavailable": "The host cannot establish whether this Session belongs to engineering or learning activity. Automatic processing is paused; original records, instructions and work context remain available. An agent name or prompt label cannot establish a child's purpose.",
   "native-authorization-unavailable": "The native source permission or Session identity needed for automatic processing is unavailable. The successful evidence boundary has not advanced.",
   "source-processing-unavailable": "Automatic source processing could not complete. Original records and the previous successful checkpoint are retained for retry.",
+  "current-participation-unavailable": "Current engineering participation could not be selected. The successful evidence boundary has not advanced; saved increments and their authorized originals remain available.",
   "incremental-interpretation-disabled": "Automatic model interpretation is switched off in the current configuration.",
   "method-not-configured": "Choose a pinned interpretation method and model before requesting model interpretation.",
   "resource-policy-not-configured": "Interpretation needs a configured resource policy before it can run.",

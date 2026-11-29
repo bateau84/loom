@@ -4,7 +4,7 @@ import type { SQL, Store } from "./store.js"
 import { EvaluationStore, type EvaluationBatch, type EvaluationMember, type EvaluationReport, type EvaluationSourceRef } from "./evaluation-store.js"
 import { LearningSources, EMPTY_LEARNING_FRONTIER, type LearningFrontier, type LearningSource } from "./learning-sources.js"
 import { EvaluationSubjects, evaluationFrontier, evaluationParticipation, type EvaluationParticipation, type EvaluationSubject, type EvaluationTarget } from "./evaluation-subject.js"
-import { EngineeringDispatches } from "./engineering-dispatch.js"
+import { EngineeringDispatches, EMPTY_DISPATCH_CURSOR, engineeringDispatchCursor, type EngineeringDispatchCursor } from "./engineering-dispatch.js"
 
 const METHOD = "descriptive-source-analysis/v2"
 const INSTRUCTIONS = "Project existing authorized ledger, authored objective links and immutable review sources into observations, not native execution attestations. Keep correction relations and historical reviewed membership distinct; a partial re-review does not clear unreviewed work. Preserve authored versus observed outcomes, source order and scope. Preserve capture-gap flags, missing continuity and bounded attribution separately from processing completeness; count unique source records, never independent gap incidents or complete native history. Deduplicate evidence, not originating goals. Tool completion is not correctness. Skills observed before or after outcomes do not establish causal effect. No model, mutation, experiment or paid dispatch. Missing original sources invalidate dependent reports. Overall completion means all frozen members were processed, never objective success."
@@ -109,6 +109,15 @@ export function participantCursors(value: unknown): ParticipantCursor[] {
 function cursorBoundary(boundary: Record<string, number | string> | undefined, key: string): ParticipantCursor[] {
   return boundary?.[key] === undefined ? [] : participantCursors(JSON.parse(String(boundary[key])))
 }
+function dispatchBoundary(boundary: Record<string, number | string> | undefined, key: string): EngineeringDispatchCursor {
+  return boundary?.[key] === undefined ? { ...EMPTY_DISPATCH_CURSOR } : engineeringDispatchCursor(JSON.parse(String(boundary[key])))
+}
+function participantNamespace(subject: EvaluationSubject): LearningFrontier {
+  const namespace = { ...(subject.namespace_frontier ?? subject.through) }
+  for (const participant of subject.participation?.participants ?? [])
+    for (const key of Object.keys(namespace) as Array<keyof LearningFrontier>) namespace[key] = Math.max(namespace[key], participant.through[key])
+  return namespace
+}
 function checkedParticipantCursors(participation: EvaluationParticipation | undefined, prior: ParticipantCursor[]): ParticipantCursor[] {
   const participants = participation?.participants ?? []
   if (prior.some(cursor => !participants.some(item => item.dispatch_id === cursor.dispatch_id)))
@@ -201,9 +210,30 @@ export class AutomaticLearning {
     return { method: METHOD, scope: "provisional-session-fragment", observations }
   }
 
+  private priorParticipation(previous: ReturnType<EvaluationStore["incrementalHead"]>) {
+    if (!previous) return { cursor: { ...EMPTY_DISPATCH_CURSOR }, cursors: [] as ParticipantCursor[], participation: undefined as EvaluationParticipation | undefined, group: "" }
+    const subject = this.subjects.read(String(previous.boundary.subject_id), previous.owner_session, String(previous.boundary.subject_sha256))
+    this.validateParticipantCheckpoint(subject, previous.boundary)
+    const cursor = dispatchBoundary(previous.boundary, "dispatch_through"), cursors = cursorBoundary(previous.boundary, "participant_through")
+    const retired = canonical(cursor) !== canonical(dispatchBoundary(previous.boundary, "dispatch_from"))
+    const participation = retired && subject.participation ? { ...subject.participation, participants: [] } : subject.participation
+    return { cursor, cursors: retired ? [] : cursors,
+      participation: participation?.participants.length || participation?.unresolved.length ? participation : undefined,
+      group: retired ? "" : String(previous.boundary.through_group ?? "") }
+  }
+  private continuingCursors(session: string, namespace: LearningFrontier, participation: EvaluationParticipation | undefined,
+    prior: ParticipantCursor[], after: EngineeringDispatchCursor): ParticipantCursor[] {
+    const covered = this.dispatches.checkpoint(session, namespace, participation, after).covered
+    const inherited = new Map(prior.map(cursor => [cursor.dispatch_id, cursor]))
+    for (const participant of participation?.participants ?? [])
+      if (covered.includes(participant.dispatch_id) && !inherited.has(participant.dispatch_id))
+        inherited.set(participant.dispatch_id, { dispatch_id: participant.dispatch_id, through: participant.through, owner: 0 })
+    return checkedParticipantCursors(participation, [...inherited.values()])
+  }
+
   private selectParticipants(session: string, from: LearningFrontier, subject: EvaluationSubject, limit: number, fromOwner: number,
-    prior: ParticipantCursor[], nextGroup: string) {
-    const cursors = checkedParticipantCursors(subject.participation, prior)
+    prior: ParticipantCursor[], nextGroup: string, dispatchFrom = EMPTY_DISPATCH_CURSOR) {
+    const cursors = this.continuingCursors(session, participantNamespace(subject), subject.participation, prior, dispatchFrom)
     if (!subject.participation) return { ...this.sources.selectIncrement(session, from, subject.through, limit, fromOwner),
       participant_from: [] as ParticipantCursor[], participant_through: [] as ParticipantCursor[], next_group: "" }
     const groups = [{ id: "", session, through: { ...from }, upper: subject.through, owner: fromOwner },
@@ -236,6 +266,22 @@ export class AutomaticLearning {
   }
 
   private validateParticipantCheckpoint(subject: EvaluationSubject, boundary: Record<string, number | string>, body?: IncrementReportBody) {
+    if (boundary.dispatch_from !== undefined || boundary.dispatch_through !== undefined) {
+      if (boundary.dispatch_from === undefined || boundary.dispatch_through === undefined) throw new Error("Engineering dispatch continuation checkpoint unavailable")
+      const from = dispatchBoundary(boundary, "dispatch_from"), through = dispatchBoundary(boundary, "dispatch_through")
+      const selected = this.dispatches.checkpoint(subject.target.id, participantNamespace(subject), subject.participation, from)
+      const cursors = cursorBoundary(boundary, "participant_through")
+      const complete = (subject.participation?.participants ?? []).every((participant, index) =>
+        sameFrontier(participant.through, cursors[index]?.through ?? EMPTY_LEARNING_FRONTIER))
+      if (canonical(through) !== canonical(complete ? selected.through : from))
+        throw new Error("Engineering dispatch continuation advanced before its exact page completed")
+      const starts = cursorBoundary(boundary, "participant_from")
+      if (selected.covered.some(id => {
+        const participant = subject.participation!.participants.find(item => item.dispatch_id === id)!
+        const cursor = starts.find(item => item.dispatch_id === id)
+        return !cursor || !sameFrontier(cursor.through, participant.through)
+      })) throw new Error("Committed engineering ancestor context would be reprocessed")
+    }
     if (!subject.participation) {
       if (["participation_sha256", "participant_from", "participant_through", "from_group", "through_group"].some(key => boundary[key] !== undefined)
         || body?.participation !== undefined || body?.participant_from !== undefined || body?.participant_through !== undefined)
@@ -401,7 +447,7 @@ export class AutomaticLearning {
     if (this.sources.isEvaluationSession(session)) return { state: "empty" }
     const head = this.history.incrementalHead(session, INCREMENTAL_SCOPE)
     const previous = this.history.incrementalHead(session, INCREMENTAL_SCOPE, true)
-    const priorCursors = cursorBoundary(previous?.boundary, "participant_through")
+    const prior = this.priorParticipation(previous), priorCursors = prior.cursors
     let batch: Pick<EvaluationBatch, "id" | "source_store_id" | "boundary" | "method" | "published_state"> | null = head && head.published_state !== "complete" ? head : null
     const authorizeIncrement = async (participation?: EvaluationParticipation) => {
       const ids = [...new Set([previous?.id, batch?.id].filter((id): id is string => id !== undefined))]
@@ -436,11 +482,12 @@ export class AutomaticLearning {
     }
     const current = batch ? null : { captured: this.sources.captureFrontier(session),
       classification: this.sources.classificationBoundary(session), namespace: this.sources.captureNamespaceFrontier() }
-    const participation = current ? this.sources.participation(session, current.namespace) : undefined
-    const participantsComplete = current && checkedParticipantCursors(participation, priorCursors).every(cursor =>
+    const dispatchWindow = current ? this.dispatches.incrementalSnapshot(session, current.namespace, prior.cursor) : null
+    const participation = dispatchWindow?.participation
+    const participantsComplete = current && this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor).every(cursor =>
       sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
-    const participationUnchanged = participation ? head?.boundary.participation_sha256 === digest(participation)
-      : head?.boundary.participation_sha256 === undefined
+    const participationUnchanged = canonical(participation) === canonical(prior.participation)
+      && canonical(dispatchWindow?.through ?? prior.cursor) === canonical(prior.cursor)
     if (current && head?.published_state === "complete" && head.id === previous?.id
       && sameFrontier(frontierFromBoundary(head.boundary, "through"), current.captured)
       && head.boundary.classification_sequence === current.classification && participationUnchanged && participantsComplete) {
@@ -466,7 +513,7 @@ export class AutomaticLearning {
     }
     const from = previous ? frontierFromBoundary(previous.boundary, "through") : { ...EMPTY_LEARNING_FRONTIER }
     const fromOwner = incrementInteger(previous?.boundary.through_owner ?? 0, 0, 4, "source owner cursor")
-    const fromGroup = String(previous?.boundary.through_group ?? "")
+    const fromGroup = participation?.participants.some(item => item.dispatch_id === prior.group) ? prior.group : ""
     if (current) {
       const { captured, classification } = current
       const observed = captured
@@ -476,7 +523,7 @@ export class AutomaticLearning {
       // originals. A late append can only be considered by the next increment.
       const subjectNamespace = this.sources.namespaceThrough(session, captured, current.namespace)
       const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from, captured, subjectNamespace, participation ?? null)
-      const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup)
+      const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup, prior.cursor)
       const namespaceThrough = this.sources.namespaceThrough(session, selected.through, subject.namespace_frontier ?? subject.through)
       if (sameFrontier(from, selected.through) && !selected.examined && !withdrawn.length && participationUnchanged
         && canonical(selected.participant_from) === canonical(selected.participant_through))
@@ -486,6 +533,9 @@ export class AutomaticLearning {
         previous_checkpoint: previous?.id ?? "", new_sources: selected.eligible,
         from_owner: fromOwner, through_owner: selected.next_owner,
         namespace_through: canonical(namespaceThrough),
+        dispatch_from: canonical(prior.cursor), dispatch_through: canonical(
+          (subject.participation?.participants ?? []).every((participant, index) => sameFrontier(participant.through, selected.participant_through[index]!.through))
+            ? dispatchWindow!.through : prior.cursor),
         ...(subject.participation ? { participation_sha256: digest(subject.participation),
           participant_from: canonical(selected.participant_from), participant_through: canonical(selected.participant_through),
           participant_private_reviews_excluded: selected.excluded_private_reviews,
@@ -510,8 +560,11 @@ export class AutomaticLearning {
     const subject = this.subjects.read(String(batch.boundary.subject_id), session, String(batch.boundary.subject_sha256))
     await authorizeIncrement(subject.participation)
     this.validateParticipantCheckpoint(subject, batch.boundary)
+    if (batch.boundary.dispatch_from !== undefined && canonical(dispatchBoundary(batch.boundary, "dispatch_from")) !== canonical(prior.cursor))
+      throw new Error("Engineering dispatch successful continuation changed")
     if (subject.participation && canonical(cursorBoundary(batch.boundary, "participant_from"))
-      !== canonical(checkedParticipantCursors(subject.participation, priorCursors)))
+      !== canonical(batch.boundary.dispatch_from === undefined ? checkedParticipantCursors(subject.participation, priorCursors)
+        : this.continuingCursors(session, participantNamespace(subject), subject.participation, priorCursors, prior.cursor)))
       throw new Error("Engineering participant successful cursor changed")
     if (subject.origin.kind !== "automatic-checkpoint" || canonical(subject.origin.method) !== canonical(INCREMENTAL_METHOD)
       || !sameFrontier(subject.origin.after, frontierFromBoundary(batch.boundary, "from")))
@@ -676,29 +729,42 @@ export class AutomaticLearning {
   private readIncrementProgress(session: string, input: { before?: number; limit?: number }, disclosures?: Record<string, string>) {
     const before = incrementInteger(input.before ?? Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER, "progress cursor"),
       limit = incrementInteger(input.limit ?? 5, 1, 20, "progress page")
-    const observed = this.sources.captureFrontier(session), latest = this.history.incrementalHead(session, INCREMENTAL_SCOPE),
+    const latest = this.history.incrementalHead(session, INCREMENTAL_SCOPE),
       successful = this.history.incrementalHead(session, INCREMENTAL_SCOPE, true)
     const opportunity = this.history.opportunity(session)
-    const processingBlock = opportunity?.state === "blocked" ? { reason: opportunity.reason,
+    let processingBlock: { reason: string | null; detail?: string; inspect: { tool: string; arguments: { operation: string } } } | null = opportunity?.state === "blocked" ? { reason: opportunity.reason,
       inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } } : null
     const committed = successful ? frontierFromBoundary(successful.boundary, "through") : { ...EMPTY_LEARNING_FRONTIER }
     // Root and participating dispatches advance independently. This is bounded
     // ownership metadata only; report bodies still require their full disclosure
     // grants below. A later child must not look caught up merely because no new
     // root row was appended.
-    const participation = this.sources.participation(session, this.sources.captureNamespaceFrontier())
-    const participantProgress = checkedParticipantCursors(participation, cursorBoundary(successful?.boundary, "participant_through"))
-    const caughtUp = sameFrontier(observed, committed)
-      && (participation ? successful?.boundary.participation_sha256 === digest(participation)
-        : successful?.boundary.participation_sha256 === undefined)
-      && participantProgress.every(cursor => sameFrontier(cursor.through,
-        participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
+    let observed: LearningFrontier | null = null, caughtUp = false
+    try {
+      observed = this.sources.captureFrontier(session)
+      const namespace = this.sources.captureNamespaceFrontier(), prior = this.priorParticipation(successful)
+      const window = this.dispatches.incrementalSnapshot(session, namespace, prior.cursor), participation = window.participation
+      const cursors = this.continuingCursors(session, namespace, participation, prior.cursors, prior.cursor)
+      caughtUp = sameFrontier(observed, committed) && !window.more
+        && canonical(window.through) === canonical(prior.cursor) && canonical(participation) === canonical(prior.participation)
+        && cursors.every(cursor => sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
+    } catch (error) {
+      // Current discovery/capacity can fail independently of an earlier frozen
+      // report. Preserve the diagnostic and its authorized historical readers.
+      processingBlock = { reason: "current-participation-unavailable", detail: error instanceof Error ? error.message : String(error),
+        inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } }
+    }
     const page = this.history.incrementPage(session, INCREMENTAL_SCOPE, { before, limit })
     if (disclosures && (page.items.length !== Object.keys(disclosures).length || page.items.some(batch => !Object.hasOwn(disclosures, batch.id))))
       throw new Error("Incremental learning page changed; authorize its current source union")
-    const show = (row: typeof page.items[number]) => ({ batch: this.history.get(row.id, session),
-      inspect: { operation: "learning-report", batch_id: row.id },
-      report: this.incrementReport(session, row.id).body ?? null })
+    const show = (row: typeof page.items[number]) => {
+      // The report already carries its exact subject and processing cursors.
+      // Repeating the serialized frozen boundary can exceed the page budget
+      // for one valid 64-participant report; retain its identity and navigation.
+      const { boundary: _boundary, ...batch } = this.history.get(row.id, session)
+      return { batch, inspect: { operation: "learning-report", batch_id: row.id },
+        report: this.incrementReport(session, row.id).body ?? null }
+    }
     const items: Array<ReturnType<typeof show>> = []
     const view = (shown: typeof items, nextBefore: number | null) => ({ format: "loom-incremental-learning-progress/v1", session_id: session,
       target: { kind: "session", id: session }, method: INCREMENTAL_METHOD,
@@ -708,7 +774,7 @@ export class AutomaticLearning {
       observed, committed, latest_successful_batch_id: successful?.id ?? null, latest_batch_id: latest?.id ?? null,
       inference: { state: "unavailable", reasons: EVALUATOR_BLOCK.reasons },
       items: shown, next_before: nextBefore, next: nextBefore === null ? null : { operation: "learning-progress", before: nextBefore, limit },
-      navigation: { later_work: observed.ledger > committed.ledger ? { tool: "history", arguments: {
+      navigation: { later_work: observed && observed.ledger > committed.ledger ? { tool: "history", arguments: {
         operation: "read", session_id: session, source_session_id: session, after: committed.ledger, through: observed.ledger, limit: 20 } } : null,
         later_work_qualification: "This opens a separate current ledger range. Later records are outside the original frozen evaluation subject and require their own authorized inspection." },
       qualifications: INCREMENTAL_QUALIFICATIONS })
