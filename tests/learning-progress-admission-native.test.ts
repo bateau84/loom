@@ -65,6 +65,24 @@ test("registered progress keeps saved reports readable during current participan
       expect(output.content).toContain("saved increments and their authorized originals remain available")
       expect(output.content).toContain(original.data.statement)
     }
+    // A read-time capacity failure cannot establish that the worker's persisted
+    // purpose block has cleared, or replace its authoritative inspection reason.
+    automatic.history.noteOpportunity("s", "native-source-opportunity")
+    automatic.history.setOpportunity("s", "blocked", "learning-purpose-unavailable")
+    const purposeBlocked = (await f.invoke("insights", { operation: "learning-progress", limit: 1 })).result
+    expect(purposeBlocked.processing_block).toEqual({ reason: "learning-purpose-unavailable",
+      inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } })
+    expect(purposeBlocked.inference.state).toBe("unavailable")
+    expect(purposeBlocked.items[0].report.retained.concerns[0].source.id).toBe(original.id)
+    const status = (await f.invoke(purposeBlocked.processing_block.inspect.tool, purposeBlocked.processing_block.inspect.arguments)).result
+    expect(status.opportunity).toMatchObject({ state: "blocked", reason: "learning-purpose-unavailable" })
+    for (const response_format of ["html", "markdown"]) {
+      const output = await f.tools.get("insights").execute({ operation: "learning-progress", response_format, limit: 1 }, {
+        sessionID: "s", agent: "author", messageID: "purpose-progress", id: "purpose-read", signal: new AbortController().signal,
+      })
+      expect(output.content).toContain("Automatic processing is paused; original records, instructions and work context remain available.")
+      expect(output.content).toContain(original.data.statement)
+    }
     expect(f.permissionRequests.some(request => request.resources.some((resource: string) => resource.includes(":record:" + original.id)))).toBe(true)
     expect(f.permissionRequests.some(request => request.resources.some((resource: string) => resource.includes("unfinished-")))).toBe(false)
     expect(canonical(automatic.history.report(committed.batch_id!, "s"))).toBe(report)

@@ -750,8 +750,9 @@ export class AutomaticLearning {
         && cursors.every(cursor => sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
     } catch (error) {
       // Current discovery/capacity can fail independently of an earlier frozen
-      // report. Preserve the diagnostic and its authorized historical readers.
-      processingBlock = { reason: "current-participation-unavailable", detail: error instanceof Error ? error.message : String(error),
+      // report. A read-time failure cannot clear the worker's persisted purpose
+      // or permission block; retain that reason and its inspection request.
+      processingBlock ??= { reason: "current-participation-unavailable", detail: error instanceof Error ? error.message : String(error),
         inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } }
     }
     const page = this.history.incrementPage(session, INCREMENTAL_SCOPE, { before, limit })
