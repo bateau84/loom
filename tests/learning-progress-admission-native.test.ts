@@ -72,7 +72,7 @@ test("registered progress keeps saved reports readable during current participan
     const purposeBlocked = (await f.invoke("insights", { operation: "learning-progress", limit: 1 })).result
     expect(purposeBlocked.processing_block).toEqual({ reason: "learning-purpose-unavailable",
       inspect: { tool: "insights", arguments: { operation: "evaluation-status" } } })
-    expect(purposeBlocked.inference.state).toBe("unavailable")
+    expect(purposeBlocked.inference.state).toBe("disabled")
     expect(purposeBlocked.items[0].report.retained.concerns[0].source.id).toBe(original.id)
     const status = (await f.invoke(purposeBlocked.processing_block.inspect.tool, purposeBlocked.processing_block.inspect.arguments)).result
     expect(status.opportunity).toMatchObject({ state: "blocked", reason: "learning-purpose-unavailable" })
