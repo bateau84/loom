@@ -24,7 +24,7 @@ timestamp: 2026-11-30T00:00:00Z
 - Compare human and agent semantic facts/qualifications and inspect readable text-only access to relations and originals. Where applicable exercise existing QS-006 keyboard navigation, visible focus, responsive layout and safe rendering obligations; presentation format is not prescribed.
 - R04's suggested 90% comprehension/recall, 50% context reduction and materially fewer calls are experiment proposals only, as are its 100% critical distinctions/critical recall targets. Record measurements; no unapproved numerical efficiency or general recall threshold becomes a requirement. Existing zero-tolerance correctness/authorization invariants remain applicable.
 
-**Verification boundary:** The controlled fixture can demonstrate selective discovery and equivalence. A subsequent representative ordinary native engineering journey must additionally show supported factual relations through real execution before declaring native integration adequate (D1/D2). A scripted or single model-generated summary does not prove human comprehension or general retrieval quality.
+**Verification boundary:** The controlled fixture can demonstrate selective discovery and equivalence. A subsequent representative ordinary native engineering journey must additionally show supported factual relations through real execution before declaring native integration adequate (D1/D2). Parentage-only discovery or universally unknown native relationships cannot pass that positive criterion. A scripted or single model-generated summary does not prove human comprehension or general retrieval quality.
 
 ## Derived from
 

@@ -35,5 +35,5 @@ timestamp: 2026-11-30T00:00:00Z
 
 ## References
 
-- [R01 candidate Anchor at 7768380c](https://github.com/bateau84/loom/blob/7768380c4fc187f5f376f0bf0218f9e57c646cd0/docs/anchors/semantic-engineering.md) (candidate; reserved rejection-versus-advice decision).
+- [R01 candidate Anchor at d53b7d75](https://github.com/bateau84/loom/blob/d53b7d7580dd7b43906343a35848ecbd6658a516/docs/anchors/semantic-engineering.md) (candidate; reserved rejection-versus-advice decision).
 - R02 §§6–9 (existing selective semantic validation and provenance; no logical-entailment claim), R04 §11.4.

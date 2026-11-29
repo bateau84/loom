@@ -19,6 +19,7 @@ timestamp: 2026-11-30T00:00:00Z
 - For the same question, subject/revision, selection boundary and effective authorized scope, human and agent representations preserve the same source identities, relationship meanings, authority, qualifications and coverage. A concise representation must retain material qualifications and disclose omissions; different detail levels are acceptable, different meanings are not. Distinct recipient rights and different selections may legitimately yield different content.
 - Relevant available counterevidence and unresolved verification that materially qualify a presented conclusion must not be hidden by a positive-only or newer-only view. If selection or access prevents establishing the basis, qualify the conclusion and coverage rather than assert exhaustiveness.
 - Discovery, selection, inspection, derived disclosure and transfer remain independently subject to current applicable source and recipient authority; source/relationship existence, counts or labels may themselves be restricted. Give a non-sensitive limitation when more precise disclosure is not permitted.
+- Ordinary authorized inspection of a permitted retained original does not require broader protected-source handoff or Evaluator execution qualification. Disclosure or transfer to another recipient remains separately authorized; inspection does not confer that authority.
 - Preserve the difference between an empty authorized selection, known absence, omitted/unselected information and unknown coverage. Permit exact authorized reads through existing source owners where supported; do not fabricate inaccessible originals or require unavailable native historical content.
 - Context discovery is a read capability, not a requirement to auto-inject every relevant conclusion, schedule work, block a new assignment, establish mandatory coordination, or make an Evaluator run.
 
@@ -38,5 +39,5 @@ timestamp: 2026-11-30T00:00:00Z
 
 ## References
 
-- [R01 candidate Anchor at 7768380c](https://github.com/bateau84/loom/blob/7768380c4fc187f5f376f0bf0218f9e57c646cd0/docs/anchors/semantic-engineering.md) (candidate).
+- [R01 candidate Anchor at d53b7d75](https://github.com/bateau84/loom/blob/d53b7d7580dd7b43906343a35848ecbd6658a516/docs/anchors/semantic-engineering.md) (candidate).
 - R02 G01/G03/G05 and R04 US01–US07, SC01–SC07, §§7–11 (proposed experience scenarios).
