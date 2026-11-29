@@ -4,3 +4,4 @@ Existing identifiers remain scoped to their topic; the reorganization does not r
 
 - [Concern records — obligation contracts](concern-records/index.md)
 - [Learning and retrospectives — obligation contracts](learning-retrospectives/index.md)
+- [Semantic engineering — obligation contracts (S01 proposal)](semantic-engineering/index.md)

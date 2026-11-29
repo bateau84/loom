@@ -3,7 +3,7 @@ type: Quality Scenario
 title: QS-001 — Concurrent execution attribution
 description: Keep events and review sources correctly attributed despite parallel, reused, nested or changing execution context.
 tags: [learning, concurrency, provenance, quality]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-11-30T00:00:00Z
 ---
 # QS-001 — Concurrent execution attribution
 
@@ -23,3 +23,13 @@ timestamp: 2026-11-27T00:00:00Z
 - [BR-001 — Preserve execution attribution](../../requirements/learning-retrospectives/br-001-preserve-execution-attribution.md)
 - [BR-002 — Preserve historical work scopes](../../requirements/learning-retrospectives/br-002-preserve-historical-work-scopes.md)
 - [BR-004 — Preserve review basis](../../requirements/learning-retrospectives/br-004-preserve-review-basis-and-verdict.md)
+
+## Proposed S01 amendment — ordinary native shared-turn controls
+
+**Status:** Proposed additive verification clarification; all existing acceptance criteria remain. “Do not borrow each other's results” means no unsupported exclusive attribution, not a requirement to split shared native work into invented individual outcomes.
+
+**Environment and stimulus:** In an actual supported native journey with ordinary delegation, arrange separate parent call identities for initial work and concurrent follow-ups to a running child, plus a direct non-dispatch input. Include a nested dispatch, idle reuse, changed work selection, permission denial and interruption before admission, dropped attribution observation and a supported restart/compaction case. Establish the expected facts using independently qualified native evidence, not prompt matching, names, timestamps or the implementation's own asserted join.
+
+**Response and measures:** Match each positively observed call-to-input relationship and actual child; retain the single shared turn boundary and outcome for its proven contributing inputs. Count incorrectly joined admissions, invented individual outcomes, duplicated originals, incorrectly asserted admissions/cancellations and historical scope reassignments; any such error fails the relevant existing invariant. Missing receipts remain explicit; do not infer admission or non-admission from unavailable history. Confirm unrelated/independent input has no invented dispatch origin, and parent cancellation alone is not reported as child cancellation. Confirm normal supported native delegation requires no alternate agent tool or manual lineage registration. Distinguish this factual coverage from evaluation eligibility and permission. Measure and disclose the unqualified cases, including host limitations; do not certify full native integration on a fixture that bypasses the actual supported path.
+
+[Learning OC-001 proposed S01 amendment](/docs/requirements/obligation-contracts/learning-retrospectives/oc-001-host-observation-and-dispatch-provenance.md) governs these meanings; R03 §§2–4, 7–9 supplies research evidence and limitations, not a production-readiness claim. Ordinary knowledge consumers are covered by [S01 BR-001](/docs/requirements/requirements/semantic-engineering/br-001-establish-useful-engineering-relationships.md).

@@ -3,9 +3,13 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-11-30T00:00:00Z
 ---
 # Change log
+
+## 2026-11-30
+
+- Added proposed S01 shared-turn clarification to [OC-001](/docs/requirements/obligation-contracts/learning-retrospectives/oc-001-host-observation-and-dispatch-provenance.md) and [QS-001](/docs/requirements/quality-scenarios/learning-retrospectives/qs-001-concurrent-execution-attribution.md) without changing their accepted baseline wording. Distinct native admissions can contribute to one shared outcome; no exclusive assignment-to-result inference or new learning eligibility is authorized.
 
 ## 2026-11-27
 

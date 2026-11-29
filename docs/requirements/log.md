@@ -3,8 +3,12 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-11-30T00:00:00Z
 ---
+
+## 2026-11-30
+
+- Added proposed [semantic engineering requirements](/docs/requirements/semantic-engineering/index.md), type indexes and topic history; proposed additive clarifications to the existing learning provenance and concurrency contracts. No accepted baseline wording removed; Anchor PR files untouched.
 
 ## 2026-11-27
 
