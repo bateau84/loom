@@ -34,7 +34,7 @@ Previews and reports show those relationships, their processed evidence boundari
 
 Loom owns background learning. You do not need to assign an Evaluator or coordinate its helpers in the engineering conversation. Admitted learning runs use a separate native root; its helpers, failed retrievals and resource accounting remain there. Automatic reports stay in Loom's dashboard and authorized readers. Ordinary engineering and learning may use the same native agent identity because the execution relationship establishes their different purposes.
 
-A paused frozen increment retries the foundation it already selected. A newly created child with denied access does not become a dependency of that old increment. Revoked permission for a source actually in the foundation still blocks retrieval. A later increment considers the new child under its current permissions.
+A paused frozen increment retries the foundation it already selected. A newly created child with denied access does not become a dependency of that old increment. Revoked permission for a selected source or an earlier finding retained in the report still blocks retrieval. A later increment considers the new child under its current permissions.
 
 Model interpretation is optional and disabled by default. It requires a pinned method and resource policy, and independently qualified execution authority. This candidate deliberately does not connect production authority. The dashboard reports that limitation; deterministic learning still works. A successful interpretation has a separate authorized S5 read request with its own evidence boundary.
 

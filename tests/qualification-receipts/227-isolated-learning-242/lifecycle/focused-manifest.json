@@ -1,0 +1,72 @@
+{
+  "reviewed_head": "c2be56683027bec8985a1e4b8017768779febf7e",
+  "major04_local": "31f89d6acc218670aa7d9e3843fa3e74fb6309f1",
+  "major04_published": "283002fffb344a3651e17786ebb7307459fe478b",
+  "authorization_local": "79d6b7b19ad71ace13dacbf27ba17d3ef8e0fc18",
+  "authorization_published": "a67679487dbe99229116651d86ef670a21f34f42",
+  "files": [
+    {
+      "path": "focused/major04/green-focused.log.gz",
+      "sha256": "da225046718457767e5869b667fde86ed0944ddeb56e49fcbf56ece02520cc8f",
+      "bytes": 218,
+      "uncompressed_sha256": "ae561cd084e1f6caff48e0900de1fee042817a21cf2e701bde73f9ea3cb98676",
+      "uncompressed_bytes": 277
+    },
+    {
+      "path": "focused/major04/green-related.log.gz",
+      "sha256": "e779ce04f846e27b0a72a67875084438ef5af8280d8e3c224bcbc765a9dc65c9",
+      "bytes": 1588,
+      "uncompressed_sha256": "10b88d23c094d7f595e6a5b80d7438aaefff9f4fef44f72eb884f9f3f0bef9c2",
+      "uncompressed_bytes": 3721
+    },
+    {
+      "path": "focused/major04/red-c2be566.log.gz",
+      "sha256": "4f65d5c720f1a17a04964070a28fe3a69a78c6de6ccefc27acd4bb2a714dda3f",
+      "bytes": 452,
+      "uncompressed_sha256": "d9ee8a39252d685fd15e1954aa45c6befc9c47e5603bec5380aa31ed1f36b3c1",
+      "uncompressed_bytes": 775
+    },
+    {
+      "path": "focused/major04/typecheck.log.gz",
+      "sha256": "67be5567bde7f0f4c1fd5e775e918562bc1f228a849614e4ad48b4172e907169",
+      "bytes": 35,
+      "uncompressed_sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+      "uncompressed_bytes": 15
+    },
+    {
+      "path": "focused/major05-authorization/green-focused.log.gz",
+      "sha256": "775bf7ce098d906bbb96283c4e74e71b68ffc99af6890232ea6010d3e4124a54",
+      "bytes": 330,
+      "uncompressed_sha256": "08580a2b9ceaee42f837d8111b448795aecc5ec1eff5a41a3a31a6d91f834b97",
+      "uncompressed_bytes": 502
+    },
+    {
+      "path": "focused/major05-authorization/green-related-phase-gates.log.gz",
+      "sha256": "05e340f1ce5810c90006f566c4a3d432b9f4c26ef5400ce477defd7f9ff27df5",
+      "bytes": 2012,
+      "uncompressed_sha256": "c9418714fe5688c24605e5b035bbbe224236e376f17679131bdd2c47edfab562",
+      "uncompressed_bytes": 4936
+    },
+    {
+      "path": "focused/major05-authorization/green-related.log.gz",
+      "sha256": "20d5f282f06ec814ba863e9e6e889c7b435fa55e017d93810a01c32990f79b5e",
+      "bytes": 4189,
+      "uncompressed_sha256": "f251af7d671dfe0f1ff146efe9d7e3e444389058770c8981fee5106eea88d09e",
+      "uncompressed_bytes": 10915
+    },
+    {
+      "path": "focused/major05-authorization/red-baseline.log.gz",
+      "sha256": "500721e7f35c4d9a5f91257493cadc991efc78a33651993340d6db33477ab28e",
+      "bytes": 869,
+      "uncompressed_sha256": "17a0a89301908ea6196278031d5b879556d5113e87b72a997a084f512b91ebad",
+      "uncompressed_bytes": 2730
+    },
+    {
+      "path": "focused/major05-authorization/typecheck.log.gz",
+      "sha256": "67be5567bde7f0f4c1fd5e775e918562bc1f228a849614e4ad48b4172e907169",
+      "bytes": 35,
+      "uncompressed_sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+      "uncompressed_bytes": 15
+    }
+  ]
+}
