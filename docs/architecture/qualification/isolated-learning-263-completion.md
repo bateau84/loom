@@ -34,9 +34,11 @@ was checked against the exact local Git tree before any branch update.
 | Retained implementation/evidence checkpoint | `fe79c85768566acd009f8db46f17aefc87f98b11` | `25a973aecc13ea2ad13531d499d4cf39a8e5552f` |
 | AUTH-01: registered S5 inherited-source grants | `06117771396e957cd7f23a7b1a362c0a48402749` | `00839eca2130ea5eb2fe402427c5c8072b797d7d` |
 | AUTH-02: metadata-only incremental disclosure | `6df0eb2b891803a9d365b184ca6d87e43a1055f4` | `f2dc1f23531963dc727d6e35098dc4cc557cdfe0` |
+| S5 union resource scaling correction | `654b74a2839fb7725234952bdaee7c42dc08fba7` | `63943bb6ec89a64fd3b409717397deca9d3a6149` |
 
-The last row is the reviewed production implementation. Subsequent completion
-documentation and evidence do not change that runtime or its regression tests.
+The last row includes the narrow correction identified by the first published
+combined CI run, described below. Subsequent completion documentation and evidence
+do not change that runtime or its regression tests.
 Earlier reviews, failed attempts and original publication text remain retained.
 
 ## Original installed failure: actual cause and correction
@@ -88,6 +90,52 @@ hydration. Neither original reproduction observed returned protected bytes or a
 new provider effect; the violated contract was authorization before hydration.
 The independent reviewer verified the corrections separately from their authors.
 
+## Published CI scaling correction
+
+The first combined published head, `0099303365500baa4dd4275dd18b5796b778dc4f`,
+passed seven of eight applicable workflows. Its installed learning workflow
+[46206713868](https://github.com/bateau84/loom/actions/runs/46206713868) passed all
+96 checks, including the 15-check combined isolated journey. Its main CI
+[46206713867](https://github.com/bateau84/loom/actions/runs/46206713867) passed
+both typechecks and 438 core tests, then reported 1,315 passing native tests and
+three failures in the existing registered S5 resource-scaling checks. Later main
+CI steps were skipped. This head is retained as an observed failed qualification,
+not represented as fully passing or rerun without a correction.
+
+AUTH-01 added correct inherited population admission before protected report
+hydration, but asserted each population's exact member resources immediately
+before asserting the same complete union. The correction collects those member
+resources during union admission and grants them together at the existing union
+boundary. Contributor and population gates still precede manifest hydration;
+direct population admission still grants members immediately. All four complete
+union checks remain: before report hydration, before originals, after originals,
+and over the exact serialized response. No permission-grant cache is introduced.
+
+| Registered case | Resource visits before | Resource visits after |
+| --- | ---: | ---: |
+| 257-member overview | 3,907 | 3,136 |
+| 517-member overview/continuation | 7,807 | 6,256 |
+| 10 populations / 260 members | 4,087 | 3,307 |
+| 20 populations / 520 members | Not reached by the failed CI test | 6,577 |
+
+The list test also had an obsolete fixed-overhead allowance. Its required work
+is `4U + 3P + 9`, where `U` is the complete resource union and `P` is the number
+of populations: four complete unions, three admission resources per population,
+five shared contributor resources, two store-file resources in admission, and
+the initial two-file gate. The former `4U + 2P` allowance undercounted the
+10-population case by 19 visits. Only that explicit metadata allowance changes;
+the per-member coefficient, permission-call limits, growth checks and all
+denial/final-hash controls remain. Measurements use a zero-delay simulated native
+authority and do not claim live permission latency.
+
+The strengthened inherited-source regression observes one complete exact-member
+union before the first protected report read. It also revokes an earlier member
+during a later population's native metadata grant and requires rejection before
+report hydration. Scaling and public S5 suites pass 15 tests / 2,102 assertions;
+production typecheck passes. The [independent correction review](isolated-learning-263-scaling-review.md)
+passes eight selected tests / 1,933 assertions and preserves the original authorization witnesses.
+Final published-head CI remains required after this correction.
+
 ## Installed journey and evidence audit
 
 The original complete installed attempt at `41ba99f` passed 15/15 checks. The
@@ -119,7 +167,7 @@ engineering incremental processing. Unknown ancestry blocks admission. Extra
 root/helper sends are refused and no recursive engineering batch is admitted.
 The earlier claim that both flags continuously remained set has been corrected.
 
-These installed passes precede AUTH-01/AUTH-02 and do not qualify those internal
+The earlier local installed passes precede AUTH-01/AUTH-02 and do not qualify those internal
 ordering paths. Their focused actual-owner/registered regressions and independent
 re-review supply that evidence. The final-head CI workflow repeats the existing
 combined installed journey against the complete published candidate; earlier

@@ -14,6 +14,7 @@ evidence was captured. Use the report links below for current document locations
 - [Isolated learning complete independent OpenCode 2.4.2 implementation review](isolated-learning-242-implementation-review.md)
 - [Session evaluation completion and authorization corrections](isolated-learning-263-completion.md)
 - [Independent completion implementation assessment](isolated-learning-263-completion-review.md)
+- [Independent S5 authorization scaling correction review](isolated-learning-263-scaling-review.md)
 - [Independent retained installed qualification audit](isolated-learning-263-evidence-audit.md)
 
 - [Cross-session inbox performance qualification](inbox-performance.md)
