@@ -1,0 +1,120 @@
+{
+  "format": "loom-session-learning-completion-receipts/v1",
+  "source_mapping": [
+    {
+      "local": "fe79c85768566acd009f8db46f17aefc87f98b11",
+      "published": "25a973aecc13ea2ad13531d499d4cf39a8e5552f",
+      "tree": "034773cb749e08e50227edc57daf8a45de60cde2"
+    },
+    {
+      "local": "06117771396e957cd7f23a7b1a362c0a48402749",
+      "published": "00839eca2130ea5eb2fe402427c5c8072b797d7d",
+      "tree": "5ff8dfc09a8932f13afe864063dcc64c1203417f"
+    },
+    {
+      "local": "6df0eb2b891803a9d365b184ca6d87e43a1055f4",
+      "published": "f2dc1f23531963dc727d6e35098dc4cc557cdfe0",
+      "tree": "a27f023963d41d417d928f3d818b08e950c8807c"
+    }
+  ],
+  "receipts": [
+    {
+      "file": "purpose-fe79/report.json.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "db50f949b58712a33b837646aa2f2f6f188eba447e982e0a2b704c32f953fd3f",
+      "raw_sha256": "9da98872139500b6c7e8b86b3ab42fb135727a7463c539e196965737ca7fb235",
+      "raw_bytes": 15169
+    },
+    {
+      "file": "purpose-fe79/audit.ndjson.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "7b47472c533b873264dedaefa8bc1405978d5eda977e713ee4813d52ef4c9e5f",
+      "raw_sha256": "d580b2a4e8f6854944b405a78ed971badca27c85b70a64c1c6c490c3534c2f44",
+      "raw_bytes": 3201613
+    },
+    {
+      "file": "combined-fe79/report.json.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "dfd63541227f02511157ee3101e4f4711d3689dc99bea0271015b74a24907619",
+      "raw_sha256": "4201b8d7a052f3252255095f1549b15a2d3bff791ff2281b6bbf2b2bd79c5637",
+      "raw_bytes": 47561
+    },
+    {
+      "file": "combined-fe79/audit.ndjson.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "cca6aaec1c69d8a850cbc4f935bb55a32e58c3da57776874f31b720dfcda7bf0",
+      "raw_sha256": "6dbc5a575014fcffa4d0e9f0d3672d1b4e99021787984b44b5f6fbdb08c3b79f",
+      "raw_bytes": 22810178
+    },
+    {
+      "file": "combined-fe79/authority-journal.json.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "dacf66dd136cab5e11d5c5771fb6f3f2b97b8ea276ef67e3376840cc70194f3a",
+      "raw_sha256": "14919a277807673453b6f973b3cd142c0d7b503a2e942a0cfab3a530a7f20ae6",
+      "raw_bytes": 315830
+    },
+    {
+      "file": "combined-fe79/frozen-increment-recovery.json.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "3e62e3dac337064638bd7fd790868a1b61552751edaf254cb92a37b51877495c",
+      "raw_sha256": "d13103ce76a99b1af5a11fdfe43ce5e9de7941018033adb01332e975b264621d",
+      "raw_bytes": 56520
+    },
+    {
+      "file": "combined-fe79/cancelled-helper/audit.ndjson.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "5b5d1855989209de9beacb8e67602c1d927fec8e3b5d5bafb1da932b612ed410",
+      "raw_sha256": "f0536ee98ce7a2ad2c6bca6c15df4454f576f84016b966c7fdcc805c8d311e54",
+      "raw_bytes": 3047469
+    },
+    {
+      "file": "combined-fe79/cancelled-helper/authority-journal.json.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "1cf76f634f37b644ea7fe9520c5d9eec265c3c7d2db78a44c415eb787af33fcb",
+      "raw_sha256": "f8a09ad80eb4e1cd2fe23dc5fd62b4c39e66f0e5a17f0b0876e5f9f3b606af64",
+      "raw_bytes": 102749
+    },
+    {
+      "file": "combined-fe79/cancelled-helper/cancellation-recovery.json.gz",
+      "scope": "Resumption installed mechanics at local fe79c85; before AUTH-01/AUTH-02 corrections",
+      "sha256": "ff5902aebe04d0a392a1d10c8294d17ba8b51250c65daffbd8971817c1666174",
+      "raw_sha256": "b317f0028e93d969c836d79e1e6ad4f13d8fba5c9f38b306e2fb6a6da19e7087",
+      "raw_bytes": 10433
+    },
+    {
+      "file": "authorization-defect-witnesses.ts.gz",
+      "scope": "Unchanged independent defect-presence witnesses: reproduce at fe79; expected absence after corrections",
+      "sha256": "630720f6bdfecdddcae03e021f5d9da5d3d7de74bb813f32790d6cf1434e0e99",
+      "raw_sha256": "bbe0b36ea937b493f5f77d4023c9c7c6da815e84571a3f4f93ef022eeefa996c",
+      "raw_bytes": 6555
+    },
+    {
+      "file": "publication-before.json.gz",
+      "scope": "Exact PR263 and issue227 snapshots before completion update; earlier review findings retained",
+      "sha256": "07b1a55a0abd02fac0bed419f1a107d73938e6b6cd8db7d2bf053ac0ef868e45",
+      "raw_sha256": "d98aeac61044554ac1a4189c209b7a2a30046cd10b3a1752beec152bf6b0687a",
+      "raw_bytes": 178229
+    },
+    {
+      "file": "missing-bun-command.log.gz",
+      "scope": "Invocation error before installed execution: pinned Bun argument absent; corrected invocation recorded separately",
+      "sha256": "d04f6aea1013934e5a67552290a73c1ce334d6f70acf2b5149dc6b72e93399e3",
+      "raw_sha256": "db5b947a3d5407a8a9ed1ef48aafb17652da2eb2066f830b9100cc3d4718c46b",
+      "raw_bytes": 556
+    },
+    {
+      "file": "checks/typecheck-hydration.log.gz",
+      "scope": "AUTH-01 production typecheck and full registered public S5 suite",
+      "sha256": "67be5567bde7f0f4c1fd5e775e918562bc1f228a849614e4ad48b4172e907169",
+      "raw_sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+      "raw_bytes": 15
+    },
+    {
+      "file": "checks/s5-public-hydration.log.gz",
+      "scope": "AUTH-01 production typecheck and full registered public S5 suite",
+      "sha256": "ccc5f82f7ea21b6f6b2651909f39645b59cb023e61ddfeee0a8b904847993a37",
+      "raw_sha256": "818356e351595d76ec9b62cd9e65b9a64c0453b95bf736c482bb21101597bc72",
+      "raw_bytes": 1373
+    }
+  ]
+}

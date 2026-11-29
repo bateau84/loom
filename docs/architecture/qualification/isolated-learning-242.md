@@ -10,7 +10,7 @@ timestamp: 2026-11-28T00:00:00Z
 
 ## Disposition and scope
 
-**The supported owned-dispatch and isolated-learning implementation is ready for independent acceptance review. Actual installed mechanics pass on the exact implementation pin below. Applicable final-head CI remains a separate required publication gate; the PR records its outcome.**
+**The installed mechanics below are preserved at their exact implementation pins. The [completion assessment](isolated-learning-263-completion.md) records the subsequent independent authorization findings, their corrections and current review evidence. Applicable final-head CI remains a separate required publication gate; the PR records its outcome.**
 
 This resumes #263 on merged #264, incorporates the preserved follow-up, and
 retains the previous reviews and failed qualification attempts. Ordinary Sessions
@@ -125,7 +125,7 @@ only the cancellation qualifier and its unit tests changed between those pins.
 | Failed helper retrieval and resources | Two failed supported retrievals retained their exact helper invocation, failure, elapsed time and zero returned bytes under the learning context. Two root and two helper provider requests shared one four-unit admission/reservation. Helper handback stayed under the learning root. |
 | Lost acknowledgement and restart | Recovery reconciled the original root/helper, execution result and reservation after a held helper completed; it did not redispatch. |
 | S5 | Existing preparation, publication and authorized public readback passed; restart preserved the original publication. Broader revision/context gates remain in the existing S5 workflow and native regressions. |
-| Paired restore | Restoring the pre-recipient paired snapshot recovered the same surviving native effect and authority receipt. Subsequent extra root/helper sends were refused and both learning identities remained excluded. |
+| Paired restore | Restoring the pre-recipient paired snapshot recovered the same surviving native effect, authority receipt and learning-root exclusion. Subsequent extra root/helper sends were refused; helper exclusion was re-established from native ancestry and neither identity entered engineering incremental processing. |
 | Actual native grant changes | Revoking a selected child blocked the original frozen increment; restoring it completed that exact increment while a later child remained denied. Fresh work then blocked on that later denial with the correct authorization reason. |
 | Cancellation and late output | Actual interruption preceded a deliberately released producer reply. After restart, the native helper remained interrupted, no final response was accepted, and the handback was cancelled under the learning root. Cancel/recover/replay returned the identical fenced, uncertain receipt with unknown usage. Four admissions remained four; extra root/helper sends were refused. |
 

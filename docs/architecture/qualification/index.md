@@ -12,6 +12,9 @@ evidence was captured. Use the report links below for current document locations
 - [Isolated learning independent OpenCode 2.4.2 architecture assessment](isolated-learning-242-architecture-review.md)
 - [Session evaluation and isolated incremental learning on OpenCode 2.4.2](isolated-learning-242.md)
 - [Isolated learning complete independent OpenCode 2.4.2 implementation review](isolated-learning-242-implementation-review.md)
+- [Session evaluation completion and authorization corrections](isolated-learning-263-completion.md)
+- [Independent completion implementation assessment](isolated-learning-263-completion-review.md)
+- [Independent retained installed qualification audit](isolated-learning-263-evidence-audit.md)
 
 - [Cross-session inbox performance qualification](inbox-performance.md)
 - [Initial native model-routing qualification — issue 206](initial-routing-qualification-206.md)
