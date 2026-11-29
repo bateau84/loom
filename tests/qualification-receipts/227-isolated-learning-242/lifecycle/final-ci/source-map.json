@@ -1,0 +1,29 @@
+{
+  "format": "loom-pr263-final-ci-source-map/v1",
+  "observed_at_utc": "2026-11-29 14:21:51 UTC",
+  "repository": "bateau84/loom",
+  "pull_request": 263,
+  "published_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+  "published_head_tree": "54835b8b011b6e2ed3035fa26decaa004b87d23e",
+  "base": "6261526830891e03d7ef651eb0f2e4f97fed0eb0",
+  "main_ci": {
+    "run_id": 46268576129,
+    "job_id": 141364071086,
+    "checked_out_merge": "69b66f1bfb5b53cb7708092a91bc7f51b71afae6",
+    "merge_tree": "54835b8b011b6e2ed3035fa26decaa004b87d23e",
+    "parents": [
+      "6261526830891e03d7ef651eb0f2e4f97fed0eb0",
+      "5a0a4017d3e32395431b2674130698cf5be3e1a7"
+    ],
+    "tree_equals_published_head": true,
+    "commit_metadata": "metadata/69b66f1-merge-commit.json",
+    "checkout_log": "logs/141364071086.log.gz"
+  },
+  "direct_head_checkout_logs": [
+    "logs/141364071109.log.gz",
+    "logs/141364071285.log.gz",
+    "logs/141364070995.log.gz",
+    "logs/141364071005.log.gz"
+  ],
+  "note": "Some uploaded artifact names use github.sha (the synthetic merge SHA), while their installed qualification source checkout and source_head are the published PR head. Source identity is established from checkout/expect-head evidence and tree equality, not artifact names alone."
+}

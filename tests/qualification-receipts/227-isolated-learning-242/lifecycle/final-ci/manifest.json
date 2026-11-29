@@ -1,0 +1,157 @@
+{
+  "format": "loom-pr263-final-ci-manifest/v1",
+  "observed_at_utc": "2026-11-29 14:21:51 UTC",
+  "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+  "hash_algorithm": "SHA-256",
+  "scope": "All final-ci evidence and narrative files except this self-referencing manifest. Gzip logs include hashes for both retained compressed files and decoded UTF-8 job-log bytes.",
+  "excluded_files": [
+    "manifest.json"
+  ],
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 5130,
+      "sha256": "c0a808db7901f67b40d2c66d1cecda2d6a8f11b805137b1f5c4b37654c1ec171"
+    },
+    {
+      "path": "logs/141364070995.log.gz",
+      "bytes": 11607,
+      "sha256": "cba7bdcd0003326e6c48795e7d9ee3962c5a6ac4063afa4dae9f4c12b8d73880",
+      "decoded_utf8_bytes": 53744,
+      "decoded_utf8_sha256": "bbae9ff0d994658876cc53012d9cd306d26d0c82b3762f27109d7c8016928f41"
+    },
+    {
+      "path": "logs/141364071005.log.gz",
+      "bytes": 10022,
+      "sha256": "87bc9cdfcaa7da6f0a2b4945671665c9b9f7d924e0844d311f8a8b1f7c1c96e5",
+      "decoded_utf8_bytes": 33722,
+      "decoded_utf8_sha256": "6eba0d3dbc2733529fa7f8f8e03545865e304e8e2e85b1f648b108d80ad1dcb3"
+    },
+    {
+      "path": "logs/141364071086.log.gz",
+      "bytes": 104081,
+      "sha256": "1bd6355cd9554e0281536434481dba35c598dcca0c9a2ec6fe7099dcc5f3e8ca",
+      "decoded_utf8_bytes": 486232,
+      "decoded_utf8_sha256": "bc0c2dcb4c494fcbf40c8747df575a52a374c2c6a8c332fd1a7f31c9f45f8e91"
+    },
+    {
+      "path": "logs/141364071109.log.gz",
+      "bytes": 14945,
+      "sha256": "cb7e45390bddf7061a39645e4af3dcd4a6f06a38f7c9af2a1db457c69f88191f",
+      "decoded_utf8_bytes": 64158,
+      "decoded_utf8_sha256": "1ad5b739d6cefcd896489ece038ef96c7e67f4581a8a15ea8d23ab02a248f108"
+    },
+    {
+      "path": "logs/141364071285.log.gz",
+      "bytes": 16955,
+      "sha256": "78bcadd6d791e22bd222188d1272c86675f947a6401cb8c8813ba9467d81c740",
+      "decoded_utf8_bytes": 67016,
+      "decoded_utf8_sha256": "971c1989812344d75bd88a0649d844c690b6f65bbe61fcae6612dbd9426ec650"
+    },
+    {
+      "path": "metadata/46268576109-jobs.json",
+      "bytes": 4028,
+      "sha256": "8ec409fc2e999167eec6f6529a0fddb137f82a7401f2de385f9f28a91660cd2f"
+    },
+    {
+      "path": "metadata/46268576109-run.json",
+      "bytes": 12546,
+      "sha256": "27a5c96381785b26e6b669df4e436b634ba6f1116ab209e4596f1f12bdd84fb5"
+    },
+    {
+      "path": "metadata/46268576114-jobs.json",
+      "bytes": 3367,
+      "sha256": "63476faf16696a67fa71263ea7d235e1f74c0fa904e5c302dd3e96d988ed9d67"
+    },
+    {
+      "path": "metadata/46268576114-run.json",
+      "bytes": 12557,
+      "sha256": "4ad4543711dd3ee872115a49f420b38ab2b127f5763b0a6616b654d26a67c1d7"
+    },
+    {
+      "path": "metadata/46268576120-jobs.json",
+      "bytes": 9517,
+      "sha256": "e43c5ffa7d5ddee48e72a10be1261c72c544954da9a6f0e22639c08d24e336b6"
+    },
+    {
+      "path": "metadata/46268576120-run.json",
+      "bytes": 12555,
+      "sha256": "246c09acc215254f7e2afd289fab212c95a204327dbce1acae62e36f957edeed"
+    },
+    {
+      "path": "metadata/46268576129-jobs.json",
+      "bytes": 5244,
+      "sha256": "0eca30b6847f50a511357a313e6d912bd2987cc3a092eb3a29b83e3bab99e85d"
+    },
+    {
+      "path": "metadata/46268576129-run.json",
+      "bytes": 12505,
+      "sha256": "be55e376dcfebf63b220c42da4cc9c10124a2bee2ec63093f0b520e134284796"
+    },
+    {
+      "path": "metadata/46268576143-jobs.json",
+      "bytes": 3471,
+      "sha256": "bcb5c081a7aab4bed9a7d24e41fa8ae76e76dd234c236855dc2515a8e690fd5e"
+    },
+    {
+      "path": "metadata/46268576143-run.json",
+      "bytes": 12566,
+      "sha256": "20dcec06399fa7ebc55b1228b5b92a1a77cf462c77999cbc654784ca8835a430"
+    },
+    {
+      "path": "metadata/46268576153-jobs.json",
+      "bytes": 9371,
+      "sha256": "47e3646a9d6f5f7f4ab3894440394ce2669cf4189db9690f987a168ae13212f7"
+    },
+    {
+      "path": "metadata/46268576153-run.json",
+      "bytes": 12561,
+      "sha256": "5f5a15ae9fc36636ade93a35b7ff803ac42cc815946fc0cd0ccba3da11f1927f"
+    },
+    {
+      "path": "metadata/46268576161-jobs.json",
+      "bytes": 4754,
+      "sha256": "5912d922d2f9d54982a557c95c43290e02ced695878e2effb4b563b2e13b92bd"
+    },
+    {
+      "path": "metadata/46268576161-run.json",
+      "bytes": 12555,
+      "sha256": "cdc484835aa441f8b49a271035efa944275cceeb25437cddca75ab47adec3794"
+    },
+    {
+      "path": "metadata/46268576185-jobs.json",
+      "bytes": 4099,
+      "sha256": "736bccecf6364affaec2bbc08c2797d3fa4b9fd5e71d027a038a80d35331175a"
+    },
+    {
+      "path": "metadata/46268576185-run.json",
+      "bytes": 12576,
+      "sha256": "271f49f9649ebfa3709eacf2d983f78dd2ae401b273355081ee0426213d412ed"
+    },
+    {
+      "path": "metadata/69b66f1-merge-commit.json",
+      "bytes": 2617,
+      "sha256": "8cbc8ba3a25b23ee23ea2414ceb77eee4ad534af7afda0df26bf2712e1bf05ed"
+    },
+    {
+      "path": "publication-before.json",
+      "bytes": 17169,
+      "sha256": "2568d52ae83df73c091fc59639b11a61d4513f85fcb5ff48fa8a8880f2539ace"
+    },
+    {
+      "path": "results.json",
+      "bytes": 59943,
+      "sha256": "f3627e126855a7b38c585a773edb14cec342cffb1624b56dfb97fe2d65186f4b"
+    },
+    {
+      "path": "source-map.json",
+      "bytes": 1275,
+      "sha256": "0073858c0c895241b8992f4cd2d9bce94636a956fd7298060d3f417c71acf403"
+    },
+    {
+      "path": "targeted-rereview.md",
+      "bytes": 6468,
+      "sha256": "dc754a6541030e2285e72e38c4370bbd6a1c0aa81ab80cf61adc859d1da64796"
+    }
+  ]
+}

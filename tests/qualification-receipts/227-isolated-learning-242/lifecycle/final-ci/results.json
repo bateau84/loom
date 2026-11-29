@@ -1,0 +1,1727 @@
+{
+  "format": "loom-pr263-final-ci-results/v1",
+  "observed_at_utc": "2026-11-29 14:21:51 UTC",
+  "repository": "bateau84/loom",
+  "pull_request": 263,
+  "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+  "status": "PASS_WITH_STATED_QUALIFICATION_LIMITS",
+  "workflows": [
+    {
+      "id": 46268576109,
+      "name": "Installed OpenCode boot and trust regression",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576109",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:39:54Z",
+      "run_metadata": "metadata/46268576109-run.json",
+      "jobs_metadata": "metadata/46268576109-jobs.json",
+      "jobs": [
+        {
+          "id": 141364071050,
+          "name": "installed-host",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576109/job/141364071050",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": false,
+          "retained_log": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install the exact candidate artifact",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install exact external host separately from plugin dependencies",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native agent preservation, empty boot, restart and removal; no model requests",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native origin and permission trust boundaries; no model requests",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install legacy 2.2.6 host for version-bound recovery scanner",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Inspect native orphan treatment and withdrawal history; no model requests",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46268576114,
+      "name": "Installed historical engineering evidence",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576114",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:43:35Z",
+      "run_metadata": "metadata/46268576114-run.json",
+      "jobs_metadata": "metadata/46268576114-jobs.json",
+      "jobs": [
+        {
+          "id": 141364071005,
+          "name": "historical-evidence",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576114/job/141364071005",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": true,
+          "retained_log": "logs/141364071005.log.gz",
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install exact Loom candidate",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install unmodified pinned OpenCode 2.4.2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify installed historical evidence through registered native tools",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46268576120,
+      "name": "Installed question production-path qualification",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576120",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:41:31Z",
+      "run_metadata": "metadata/46268576120-run.json",
+      "jobs_metadata": "metadata/46268576120-jobs.json",
+      "jobs": [
+        {
+          "id": 141364071120,
+          "name": "questions",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576120/job/141364071120",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": false,
+          "retained_log": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install the exact 2.4.2 candidate artifact",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install exact isolated unmodified OpenCode 2.4.2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Native review boundaries and explicit unsupported guarantees (scripted provider only)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Final audit deletion and valid-prefix loss must fail native qualification",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Scoped Evaluator observer and exact public recovery receipts (scripted provider only)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Stage 2 private review persistence and authorized public recovery (scripted provider only)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Qualify original native objective sources and corrective runtime attempts",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Real production questions, resume, full_thread and native duplicate countercheck",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Structured Open Questions through native delegation and restart (no inference)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "QA-B source proof via installed OpenCode (no inference)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "QA-B source under external default model (no inference)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 141364071338,
+          "name": "compatibility",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576120/job/141364071338",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": false,
+          "retained_log": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install the exact 2.4.2 candidate artifact",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install exact isolated unmodified OpenCode 2.4.2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Focused OpenCode 2.4.2 host behavior (local scripted provider)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46268576129,
+      "name": "Loom plugin CI",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576129",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:46:54Z",
+      "run_metadata": "metadata/46268576129-run.json",
+      "jobs_metadata": "metadata/46268576129-jobs.json",
+      "jobs": [
+        {
+          "id": 141364071086,
+          "name": "test",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576129/job/141364071086",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": true,
+          "retained_log": "logs/141364071086.log.gz",
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun run typecheck",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Typecheck external provider and audit fixtures (not production code)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun run test:core",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun run test:native",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install pinned search implementation outside plugin dependencies",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify real Code Mode search returns registered Loom help; no model requests",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- package.json bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install pinned JSON Schema test validator outside plugin dependencies",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun run test:python",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Build real production module graph (fixtures excluded)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Generate portable populated old prerequisite without Git objects",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Characterize bounded YAML decoding examples",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Check three review mutants and two reverse-fix controls; no inference",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46268576143,
+      "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576143",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:39:49Z",
+      "run_metadata": "metadata/46268576143-run.json",
+      "jobs_metadata": "metadata/46268576143-jobs.json",
+      "jobs": [
+        {
+          "id": 141364070905,
+          "name": "routing",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576143/job/141364070905",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": false,
+          "retained_log": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install exact candidate plugin (SDK 2.4.2)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install isolated unmodified OpenCode 2.4.2 CLI",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Actual native request negative control and routing-disabled control",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46268576153,
+      "name": "Installed Stage 3 and Stage 4 learning mechanics",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576153",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:48:34Z",
+      "run_metadata": "metadata/46268576153-run.json",
+      "jobs_metadata": "metadata/46268576153-jobs.json",
+      "jobs": [
+        {
+          "id": 141364071109,
+          "name": "stage3",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576153/job/141364071109",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": true,
+          "retained_log": "logs/141364071109.log.gz",
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install exact Loom candidate",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install unmodified pinned OpenCode 2.4.2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify installed automatic learning through real native product path",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify installed Stage 4 preparation without Evaluator dispatch",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify restricted execution consumer with native local provider",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify retrospective execution and native recipient retrieval",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify durable Evaluator publication through the controlled native lifecycle",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@v2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@v4",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 141364071285,
+          "name": "Ordinary Session incremental learning",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576153/job/141364071285",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": true,
+          "retained_log": "logs/141364071285.log.gz",
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install the exact incremental-learning candidate",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install unmodified pinned OpenCode 2.4.2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Qualify incremental evidence across real native idle opportunities",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Qualify conservative admission for unknown native child purpose",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Qualify isolated learning and participating engineering Sessions",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify production dependency graph is unchanged",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46268576161,
+      "name": "Engineering history browser qualification",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576161",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:42:01Z",
+      "run_metadata": "metadata/46268576161-run.json",
+      "jobs_metadata": "metadata/46268576161-jobs.json",
+      "jobs": [
+        {
+          "id": 141364070995,
+          "name": "chromium",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576161/job/141364070995",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": true,
+          "retained_log": "logs/141364070995.log.gz",
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Set isolated browser paths after runner allocation",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Typecheck synthetic registered-tool browser fixtures",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install pinned test-only browser and accessibility tools outside plugin dependencies",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Chromium on the isolated CI runner",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Generate actual registered-tool HTML, JSON and Markdown from shared adversarial histories",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Qualify native keyboard, references, layout, accessibility and inertness in Chromium",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Generate the ordinary Session evaluation and incremental learning journey",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Exercise Session foundation, conclusions and earlier original evidence in Chromium",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify production dependencies remain unchanged",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46268576185,
+      "name": "Installed V2 routing acceptance (local providers)",
+      "url": "https://github.com/bateau84/loom/actions/runs/46268576185",
+      "event": "pull_request",
+      "attempt": 1,
+      "head_sha": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-29T13:39:03Z",
+      "updated_at": "2026-11-29T13:40:51Z",
+      "run_metadata": "metadata/46268576185-run.json",
+      "jobs_metadata": "metadata/46268576185-jobs.json",
+      "jobs": [
+        {
+          "id": 141364071145,
+          "name": "installed-routing",
+          "url": "https://github.com/bateau84/loom/actions/runs/46268576185/job/141364071145",
+          "status": "completed",
+          "conclusion": "success",
+          "log_inspected": false,
+          "retained_log": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run bun install --frozen-lockfile",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run git diff --exit-code -- bun.lock",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Pack and install the exact candidate, never modify the runner user config",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install unmodified OpenCode CLI pinned to V2.4.2",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Installed-host negative controls, continuation and restart",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Installed optional-transform replay and host group-failure control",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Installed request-local model selection mechanics (no billing qualification)",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "main_ci": {
+    "core": {
+      "passed": 438,
+      "failed": 0,
+      "skipped": 0
+    },
+    "native": {
+      "passed": 1338,
+      "failed": 0,
+      "assertions": 28760,
+      "files": 127
+    },
+    "python": {
+      "passed": 397
+    },
+    "code_mode_search": {
+      "passed": 11,
+      "failed": 0,
+      "assertions": 485
+    },
+    "production_typecheck": "PASS",
+    "external_fixture_typecheck": "PASS",
+    "production_build": "PASS",
+    "portable_old_prerequisite": "PASS",
+    "review_counterchecks": {
+      "mutants_caught": 3,
+      "reverse_fix_controls_caught": 2
+    },
+    "corrective_test_log_lines": [
+      "(pass) registered progress keeps saved reports readable during current participant-capacity failure [243.56ms]",
+      "(pass) the registered worker authorizes a retired child's retained finding before loading the next parent report [306.47ms]",
+      "(pass) a later bounded interpretation preserves retired findings and previous navigation without lifetime participant scope [3018.54ms]",
+      "(pass) paired byte-copy restore preserves retired participant evidence, retained origins and dispatch positions [432.46ms]",
+      "(pass) retained participant scope narrows the oldest prefix before requesting the next denied child [2405.77ms]",
+      "(pass) retained participant scope narrows the oldest prefix before requesting the next denied child after no-eligible-change bookkeeping [2624.77ms]",
+      "(pass) an oldest checkpoint requiring more than 64 retained participant scopes stops before grants without discarding evidence [2119.60ms]",
+      "(pass) completed dispatch pages continue past 64 lifetime participants and preserve earlier checkpoint identities [758.96ms]",
+      "(pass) an actual current participant-capacity error leaves published progress inspectable [59.78ms]",
+      "(pass) a settled parent with 260 descendants drains bounded pages with exact committed ancestor context [3359.47ms]",
+      "(pass) inherited child dependencies are authorized before a new increment hydrates a retained report [40.69ms]",
+      "(pass) frozen recovery reauthorizes retained child sources without importing a later unrelated participant [73.71ms]",
+      "(pass) an empty settled child interval commits cursor-only progress and repeated idle converges across restart [104.56ms]"
+    ],
+    "performance": {
+      "case": "24,000-record controlled trajectory measures actual selective callbacks and exact selected originals",
+      "status": "PASS",
+      "logged_total_test_duration_ms": 3442.98,
+      "measurement_limit": "This value is the total test duration printed by Bun, not a separately audited internal timing measure."
+    },
+    "evidence": "logs/141364071086.log.gz"
+  },
+  "installed_learning": {
+    "check_statuses_passed": 96,
+    "check_statuses_failed": 0,
+    "groups": [
+      {
+        "status": "PASS",
+        "source_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+        "error": null,
+        "check_count": 11,
+        "checks": [
+          {
+            "name": "S3-installed-native-source-to-automatic-report",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-owner-only-public-source-linked-readback",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-denied-source-caught-up-after-restart",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-later-source-creates-a-new-revision",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-authored-R1-correction-and-partial-R2-scope",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-foreign-and-revoked-readers-denied",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-capture-off-prevents-automatic-analysis",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-no-automatic-model-or-mutation",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-stopped-backup-restore-fresh-host-readback",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-501-objective-population-through-native-scheduler-and-pages",
+            "status": "PASS"
+          },
+          {
+            "name": "S3-forced-crash-partial-checkpoint-and-late-source-recovery",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071109.log.gz"
+      },
+      {
+        "status": "PASS",
+        "source_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+        "error": null,
+        "check_count": 12,
+        "checks": [
+          {
+            "name": "S4-native-authored-whole-objective-source-preparation",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-stable-request-review-and-issue-replay",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-read-only-admission-and-replay",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-bounded-complete-membership-readback",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-foreign-and-revoked-readers-denied",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-competing-intents-remain-unadmitted",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-wrong-identity-checksum-and-cursor-denied",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-admission-identity-and-authority-denied",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-restart-preserves-preparation-and-stage3",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-capture-off-admission-remains-blocked",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-mutated-original-withholds-dependent-preparation",
+            "status": "PASS"
+          },
+          {
+            "name": "S4-native-no-evaluator-dispatch-or-instruction-mutation",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071109.log.gz"
+      },
+      {
+        "status": "PASS",
+        "source_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+        "error": null,
+        "check_count": 12,
+        "checks": [
+          {
+            "name": "positive-native-one-send-and-completed-result",
+            "status": "PASS"
+          },
+          {
+            "name": "original-result-recovered-after-host-restart",
+            "status": "PASS"
+          },
+          {
+            "name": "old-loom-snapshot-recovers-without-new-effect",
+            "status": "PASS"
+          },
+          {
+            "name": "additional-native-send-denied-by-durable-owner",
+            "status": "PASS"
+          },
+          {
+            "name": "provider-admission-oracle-rejects-duplicate",
+            "status": "PASS"
+          },
+          {
+            "name": "lost-ack-recovered-without-new-effect",
+            "status": "PASS"
+          },
+          {
+            "name": "provider-rejection-with-native-admission-preserved",
+            "status": "PASS"
+          },
+          {
+            "name": "crashed-native-send-retains-uncertain-reservation",
+            "status": "PASS"
+          },
+          {
+            "name": "uncertain-reservation-never-claims-or-dispatches",
+            "status": "PASS"
+          },
+          {
+            "name": "losing-validation-failure-preserves-native-winner",
+            "status": "PASS"
+          },
+          {
+            "name": "losing-caller-abort-preserves-native-winner",
+            "status": "PASS"
+          },
+          {
+            "name": "concurrent-issues-share-one-capacity-pool",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071109.log.gz"
+      },
+      {
+        "status": "PASS",
+        "source_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+        "error": null,
+        "check_count": 21,
+        "checks": [
+          {
+            "name": "positive-native-two-send-retrieval-and-completed-result",
+            "status": "PASS"
+          },
+          {
+            "name": "exact-frozen-v2-preparation-and-native-recipient-retrieval",
+            "status": "PASS"
+          },
+          {
+            "name": "later-history-cannot-change-evaluated-population",
+            "status": "PASS"
+          },
+          {
+            "name": "original-result-recovered-after-host-restart",
+            "status": "PASS"
+          },
+          {
+            "name": "old-loom-snapshot-recovers-without-new-effect",
+            "status": "PASS"
+          },
+          {
+            "name": "additional-native-send-denied-by-durable-owner",
+            "status": "PASS"
+          },
+          {
+            "name": "provider-admission-oracle-rejects-duplicate",
+            "status": "PASS"
+          },
+          {
+            "name": "lost-ack-recovered-without-new-effect",
+            "status": "PASS"
+          },
+          {
+            "name": "provider-rejection-with-native-admission-preserved",
+            "status": "PASS"
+          },
+          {
+            "name": "crashed-native-send-retains-uncertain-reservation",
+            "status": "PASS"
+          },
+          {
+            "name": "uncertain-reservation-never-claims-or-dispatches",
+            "status": "PASS"
+          },
+          {
+            "name": "losing-validation-failure-preserves-native-winner",
+            "status": "PASS"
+          },
+          {
+            "name": "losing-caller-abort-preserves-native-winner",
+            "status": "PASS"
+          },
+          {
+            "name": "concurrent-issues-share-one-capacity-pool",
+            "status": "PASS"
+          },
+          {
+            "name": "wrong-request-cannot-authorize-execution",
+            "status": "PASS"
+          },
+          {
+            "name": "wrong-population-cannot-authorize-execution",
+            "status": "PASS"
+          },
+          {
+            "name": "denied-recipient-cannot-retrieve-or-execute",
+            "status": "PASS"
+          },
+          {
+            "name": "changed-original-cannot-authorize-execution",
+            "status": "PASS"
+          },
+          {
+            "name": "invalid-reservation-cannot-authorize-execution",
+            "status": "PASS"
+          },
+          {
+            "name": "truncated-native-source-cannot-authorize-second-send",
+            "status": "PASS"
+          },
+          {
+            "name": "cancelled-native-execution-cannot-dispatch-again",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071109.log.gz"
+      },
+      {
+        "status": "PASS",
+        "source_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+        "error": null,
+        "check_count": 15,
+        "checks": [
+          {
+            "name": "native-original-result-published-with-exact-bindings",
+            "status": "PASS"
+          },
+          {
+            "name": "complete-bounded-multipage-readback",
+            "status": "PASS"
+          },
+          {
+            "name": "selected-retrieved-cited-unavailable-evidence-distinguished",
+            "status": "PASS"
+          },
+          {
+            "name": "human-markdown-and-html-retain-exact-evidence-navigation",
+            "status": "PASS"
+          },
+          {
+            "name": "pagination-oracle-rejects-incomplete-and-duplicate-pages",
+            "status": "PASS"
+          },
+          {
+            "name": "replay-restart-and-old-snapshot-preserve-report-without-inference",
+            "status": "PASS"
+          },
+          {
+            "name": "source-loss-withholds-dependent-content",
+            "status": "PASS"
+          },
+          {
+            "name": "current-authority-denies-initial-and-continuation-reads",
+            "status": "PASS"
+          },
+          {
+            "name": "malformed-native-result-rejected",
+            "status": "PASS"
+          },
+          {
+            "name": "unsupported-native-claim-rejected",
+            "status": "PASS"
+          },
+          {
+            "name": "unknown-native-citation-rejected",
+            "status": "PASS"
+          },
+          {
+            "name": "unavailable-native-citation-rejected",
+            "status": "PASS"
+          },
+          {
+            "name": "explicit-no-change-published",
+            "status": "PASS"
+          },
+          {
+            "name": "interrupted-ack-result-published-after-restart-without-inference",
+            "status": "PASS"
+          },
+          {
+            "name": "contradictory-later-population-adds-attributable-revision",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071109.log.gz"
+      },
+      {
+        "status": "PASS",
+        "source_head": null,
+        "error": null,
+        "check_count": 5,
+        "checks": [
+          {
+            "name": "incremental-default-ordinary-session",
+            "status": "PASS"
+          },
+          {
+            "name": "native-repeated-idle-reuses-successful-cursor",
+            "status": "PASS"
+          },
+          {
+            "name": "later-correction-processes-new-evidence-and-retains-context",
+            "status": "PASS"
+          },
+          {
+            "name": "supported-readback-and-native-evaluation-isolation",
+            "status": "PASS"
+          },
+          {
+            "name": "no-recursive-model-execution-or-conversation-injection",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071285.log.gz"
+      },
+      {
+        "status": "UNQUALIFIED",
+        "source_head": null,
+        "error": null,
+        "check_count": 5,
+        "checks": [
+          {
+            "name": "actual-native-child-and-grandchild-dispatch",
+            "status": "PASS"
+          },
+          {
+            "name": "unproven-child-purpose-withheld-with-original-observations",
+            "status": "PASS"
+          },
+          {
+            "name": "failed-retrieval-retries-retained-without-subject-admission",
+            "status": "PASS"
+          },
+          {
+            "name": "ordinary-root-continues-without-child-session-membership",
+            "status": "PASS"
+          },
+          {
+            "name": "native-handbacks-accounted-with-conversation-separation-unqualified",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071285.log.gz"
+      },
+      {
+        "status": "PASS",
+        "source_head": null,
+        "error": null,
+        "check_count": 15,
+        "checks": [
+          {
+            "name": "concurrent-owned-engineering-children-and-grandchild",
+            "status": "PASS"
+          },
+          {
+            "name": "reused-engineering-child-preserves-dispatches",
+            "status": "PASS"
+          },
+          {
+            "name": "engineering-child-increments-positive-and-off-route-unknown",
+            "status": "PASS"
+          },
+          {
+            "name": "repeated-idle-preserves-participant-checkpoints",
+            "status": "PASS"
+          },
+          {
+            "name": "complete-authorized-multisession-population-and-originals",
+            "status": "PASS"
+          },
+          {
+            "name": "late-children-and-appends-preserve-frozen-subject",
+            "status": "PASS"
+          },
+          {
+            "name": "standalone-same-agent-learning-complete-authorized-delivery",
+            "status": "PASS"
+          },
+          {
+            "name": "lost-ack-and-late-helper-completion-recover-after-restart",
+            "status": "PASS"
+          },
+          {
+            "name": "helpers-failures-late-handbacks-stay-in-learning-context",
+            "status": "PASS"
+          },
+          {
+            "name": "existing-s5-publication-and-public-reader",
+            "status": "PASS"
+          },
+          {
+            "name": "restart-retains-purpose-population-result-and-publication",
+            "status": "PASS"
+          },
+          {
+            "name": "paired-restore-before-recipient-recovers-original-grant-result-and-exclusion",
+            "status": "PASS"
+          },
+          {
+            "name": "restored-root-and-helper-extra-sends-remain-refused-and-excluded",
+            "status": "PASS"
+          },
+          {
+            "name": "installed-frozen-increment-recovery-uses-saved-participation-and-current-native-grants",
+            "status": "PASS"
+          },
+          {
+            "name": "cancelled-helper-late-release-and-restart-preserve-isolation-and-reservation",
+            "status": "PASS"
+          }
+        ],
+        "retained_log": "logs/141364071285.log.gz"
+      }
+    ],
+    "combined_journey": {
+      "passed": 15,
+      "total": 15,
+      "artifact_url": "https://github.com/bateau84/loom/actions/runs/46268576153/artifacts/15313356411",
+      "artifact_bytes_audited": false
+    },
+    "opencode": "2.4.2",
+    "bun": "1.4.2"
+  },
+  "chromium": {
+    "history_fixtures": 28,
+    "history_checks": 352,
+    "session_fixtures": 13,
+    "session_passed": true,
+    "selected_original_reads": 5,
+    "evidence": "logs/141364070995.log.gz"
+  },
+  "historical_evidence": {
+    "passed": 23,
+    "total": 23,
+    "source_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+    "evidence": "logs/141364071005.log.gz"
+  },
+  "warnings": {
+    "failed_steps_in_inspected_runs": 0,
+    "error_annotations_in_inspected_logs": 0,
+    "notes": [
+      "GitHub Actions warns that Node 20 actions are being run on Node 24.",
+      "Routine Node deprecation and experimental warnings are present; no associated gate failed."
+    ],
+    "continue_on_error_in_inspected_main_or_learning_workflows": false
+  },
+  "limitations": [
+    "Uploaded artifact ZIP bytes were not downloaded or audited during this final-CI inspection. Their upload URLs and IDs are present in retained logs; success does not attest every archived byte.",
+    "Stored logs are GitHub connector-decoded UTF-8 job-log text, compressed losslessly with gzip mtime=0. These are not original HTTP response bytes or a signed attestation.",
+    "Run/job metadata is retained GitHub API JSON text with a terminating newline. Only the five named logs were inspected; remaining jobs have metadata/step-status verification.",
+    "Main CI executed a synthetic merge commit whose full Git tree equals the published PR head. Installed learning, historical evidence and Chromium executed the published head directly.",
+    "No CI tests were re-executed by this evidence collection. These are observed GitHub Actions execution results, distinct from local re-review execution.",
+    "The raw-child purpose qualification intentionally remains UNQUALIFIED while its five conservative-mechanics checks pass. Generic/off-route child purpose is not qualified.",
+    "Controlled installed providers establish mechanics, source authorization and isolation only. Genuine Evaluator reasoning and live provider/account authority remain unproven; production inference remains disconnected.",
+    "Passing scoped tests and workflow status do not constitute exhaustive code, security, performance, artifact, or product acceptance audits."
+  ]
+}
