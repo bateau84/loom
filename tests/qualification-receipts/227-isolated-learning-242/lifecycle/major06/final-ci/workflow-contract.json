@@ -1,0 +1,1157 @@
+{
+  "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+  "workflow_count": 8,
+  "workflows": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "name": "Loom plugin CI",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "6411acbad0e1d368a44c60435cc3f771eede1d7a1449bcc89215e9d77ec89f46",
+      "events": {
+        "pull_request": null,
+        "push": {
+          "branches": [
+            "main"
+          ]
+        }
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "test",
+          "timeout_minutes": 15,
+          "continue_on_error": false,
+          "checkout_ref": "event default (pull-request merge)",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@v2",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun run typecheck",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Typecheck external provider and audit fixtures (not production code)",
+              "uses": null,
+              "run": "./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/question-host/server.ts tests/question-host/get-rejection.test.ts tests/retrospective-host/audit.ts tests/host-trust/server.ts tests/evaluator-execution-host/*.ts tests/request-local-host/server.ts tests/retrospective-source/server.ts tests/variant-host/server.ts tests/opencode-242-host/server.ts",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun run test:core",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun run test:native",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install pinned search implementation outside plugin dependencies",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-tool-search\" --ignore-scripts --no-audit --no-fund @opencode/codemode@2.0.29",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Verify real Code Mode search returns registered Loom help; no model requests",
+              "uses": null,
+              "run": "LOOM_CODEMODE_ROOT=\"$RUNNER_TEMP/loom-tool-search\" bun test tests/tool-search-codemode.test.ts",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- package.json bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install pinned JSON Schema test validator outside plugin dependencies",
+              "uses": null,
+              "run": "python3 -m pip install --disable-pip-version-check --no-input --no-compile --target \"$RUNNER_TEMP/loom-jsonschema\" jsonschema==4.26.0",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun run test:python",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Build real production module graph (fixtures excluded)",
+              "uses": null,
+              "run": "bun build server.ts --target=bun --external @opencode/plugin --outfile \"$RUNNER_TEMP/loom-server.js\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Generate portable populated old prerequisite without Git objects",
+              "uses": null,
+              "run": "bun tests/fixtures/baseline-c9ffcfa/generate.ts \"$RUNNER_TEMP/loom-old-generated\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Characterize bounded YAML decoding examples",
+              "uses": null,
+              "run": "bun tools/probe-config-decoding.ts",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Check three review mutants and two reverse-fix controls; no inference",
+              "uses": null,
+              "run": "python3 tools/check-review-regressions.py --report-directory \"$RUNNER_TEMP/loom-review-regressions\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/installed-learning-stage3.yml",
+      "name": "Installed Stage 3 and Stage 4 learning mechanics",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "2365896d092a76f1dca7bb1e6c4feb629453873a34f219bce2da7c0fe838308d",
+      "events": {
+        "pull_request": null
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "session-increments",
+          "timeout_minutes": 15,
+          "continue_on_error": false,
+          "checkout_ref": "${{ github.event.pull_request.head.sha }}",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install the exact incremental-learning candidate",
+              "uses": null,
+              "run": "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/loom-increment-package\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-increment-package\" > \"$RUNNER_TEMP/loom-increment-package/pack.json\"\nLOOM_INCREMENT_ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-increment-package/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-increment-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-increment-package/$LOOM_INCREMENT_ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install unmodified pinned OpenCode 2.4.2",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-increment-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Qualify incremental evidence across real native idle opportunities",
+              "uses": null,
+              "run": "python3 tests/installed_incremental_learning.py --opencode \"$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-increment-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"$EXPECT_HEAD\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-increment-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Qualify conservative admission for unknown native child purpose",
+              "uses": null,
+              "run": "python3 tests/installed_learning_purpose.py --opencode \"$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-increment-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"$EXPECT_HEAD\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-purpose-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Qualify isolated learning and participating engineering Sessions",
+              "uses": null,
+              "run": "python3 tests/installed_isolated_learning.py --opencode \"$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-increment-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"$EXPECT_HEAD\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-isolated-learning-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Verify production dependency graph is unchanged",
+              "uses": null,
+              "run": "git diff --exit-code -- package.json bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        },
+        {
+          "id": "stage3",
+          "timeout_minutes": 30,
+          "continue_on_error": false,
+          "checkout_ref": "${{ github.event.pull_request.head.sha }}",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@v2",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install exact Loom candidate",
+              "uses": null,
+              "run": "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/loom-stage3-package\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-stage3-package\" > \"$RUNNER_TEMP/loom-stage3-package/pack.json\"\nARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-stage3-package/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-stage3-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-stage3-package/$ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install unmodified pinned OpenCode 2.4.2",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-stage3-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Verify installed automatic learning through real native product path",
+              "uses": null,
+              "run": "python3 tests/installed_learning_stage3.py --opencode \"$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-stage3-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"${{ github.event.pull_request.head.sha }}\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-stage3-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": "Verify installed Stage 4 preparation without Evaluator dispatch",
+              "uses": null,
+              "run": "python3 tests/installed_learning_stage4.py --opencode \"$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-stage3-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"${{ github.event.pull_request.head.sha }}\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-stage4-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": "Verify restricted execution consumer with native local provider",
+              "uses": null,
+              "run": "python3 tests/installed_evaluator_execution.py --opencode \"$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-stage3-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"${{ github.event.pull_request.head.sha }}\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-execution-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": "Verify retrospective execution and native recipient retrieval",
+              "uses": null,
+              "run": "python3 tests/installed_evaluator_execution.py --preparation-source retrospective --opencode \"$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-stage3-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"${{ github.event.pull_request.head.sha }}\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-retrospective-execution-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": "Verify durable Evaluator publication through the controlled native lifecycle",
+              "uses": null,
+              "run": "python3 tests/installed_evaluator_interpretations.py --opencode \"$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-stage3-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"${{ github.event.pull_request.head.sha }}\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-interpretations-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/engineering-history-browser.yml",
+      "name": "Engineering history browser qualification",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "9bec58fedca3b3f037156906d46878c14d1f98d21ad023b82eb9b44fbc3627d3",
+      "events": {
+        "pull_request": null,
+        "workflow_dispatch": null
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "chromium",
+          "timeout_minutes": 15,
+          "continue_on_error": false,
+          "checkout_ref": "${{ github.event.pull_request.head.sha || github.sha }}",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Set isolated browser paths after runner allocation",
+              "uses": null,
+              "run": "printf 'LOOM_HISTORY_BROWSER_DEPS=%s/loom-history-browser-deps\\nPLAYWRIGHT_BROWSERS_PATH=%s/loom-history-browser-browsers\\n' \"$RUNNER_TEMP\" \"$RUNNER_TEMP\" >> \"$GITHUB_ENV\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Typecheck synthetic registered-tool browser fixtures",
+              "uses": null,
+              "run": "./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/engineering-history-browser/generate.ts tests/engineering-trajectory-reader.ts tests/session-retrospective-browser/generate.ts tests/session-retrospective-browser/read.ts",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install pinned test-only browser and accessibility tools outside plugin dependencies",
+              "uses": null,
+              "run": "npm install --prefix \"$LOOM_HISTORY_BROWSER_DEPS\" --ignore-scripts --no-audit --no-fund playwright@1.65.1 @axe-core/playwright@4.14.1",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install Chromium on the isolated CI runner",
+              "uses": null,
+              "run": "node \"$LOOM_HISTORY_BROWSER_DEPS/node_modules/playwright/cli.js\" install --with-deps chromium",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Generate actual registered-tool HTML, JSON and Markdown from shared adversarial histories",
+              "uses": null,
+              "run": "bun tests/engineering-history-browser/generate.ts \"$RUNNER_TEMP/loom-history-browser-fixtures\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Qualify native keyboard, references, layout, accessibility and inertness in Chromium",
+              "uses": null,
+              "run": "node tests/engineering-history-browser/qualify.mjs \"$RUNNER_TEMP/loom-history-browser-fixtures\" \"$RUNNER_TEMP/loom-history-browser-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Generate the ordinary Session evaluation and incremental learning journey",
+              "uses": null,
+              "run": "bun tests/session-retrospective-browser/generate.ts \"$RUNNER_TEMP/loom-session-retrospective-fixtures\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Exercise Session foundation, conclusions and earlier original evidence in Chromium",
+              "uses": null,
+              "run": "node tests/session-retrospective-browser/qualify.mjs \"$RUNNER_TEMP/loom-session-retrospective-fixtures\" \"$RUNNER_TEMP/loom-session-retrospective-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Verify production dependencies remain unchanged",
+              "uses": null,
+              "run": "git diff --exit-code -- package.json bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/installed-historical-evidence.yml",
+      "name": "Installed historical engineering evidence",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "1caea575182794983e46c5f6bbd188d3cf33b9ea922a9dfafc7598b29661f1d6",
+      "events": {
+        "pull_request": null
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "historical-evidence",
+          "timeout_minutes": 20,
+          "continue_on_error": false,
+          "checkout_ref": "${{ github.event.pull_request.head.sha }}",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@v2",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install exact Loom candidate",
+              "uses": null,
+              "run": "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/loom-historical-package\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-historical-package\" > \"$RUNNER_TEMP/loom-historical-package/pack.json\"\nARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-historical-package/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-historical-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-historical-package/$ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install unmodified pinned OpenCode 2.4.2",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-historical-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Verify installed historical evidence through registered native tools",
+              "uses": null,
+              "run": "python3 tests/installed_historical_evidence.py --opencode \"$RUNNER_TEMP/loom-historical-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-historical-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-historical-package\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-head \"${{ github.event.pull_request.head.sha }}\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-historical-installed-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/installed-host.yml",
+      "name": "Installed OpenCode boot and trust regression",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "122884fe54ef397a5769f0f0402efa0da82d22a8f5df854208885498a929f8e0",
+      "events": {
+        "pull_request": {
+          "branches": [
+            "main"
+          ]
+        }
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "installed-host",
+          "timeout_minutes": 10,
+          "continue_on_error": false,
+          "checkout_ref": "event default (pull-request merge)",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@v2",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install the exact candidate artifact",
+              "uses": null,
+              "run": "mkdir -p \"$RUNNER_TEMP/loom-plugin-artifact\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-plugin-artifact\" > \"$RUNNER_TEMP/loom-plugin-artifact/pack.json\"\nARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-plugin-artifact/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-plugin-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-plugin-artifact/$ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install exact external host separately from plugin dependencies",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-opencode-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Native agent preservation, empty boot, restart and removal; no model requests",
+              "uses": null,
+              "run": "python3 tests/installed_host_smoke.py --opencode \"$RUNNER_TEMP/loom-opencode-host/node_modules/.bin/opencode\" --expect-version 2.4.2 --plugin \"$RUNNER_TEMP/loom-plugin-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-plugin-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --expect-sdk-version 2.4.2 --report-directory \"$RUNNER_TEMP/loom-host-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Native origin and permission trust boundaries; no model requests",
+              "uses": null,
+              "run": "python3 tests/installed_host_trust.py --opencode \"$RUNNER_TEMP/loom-opencode-host/node_modules/.bin/opencode\" --repository \"$GITHUB_WORKSPACE\" --report-directory \"$RUNNER_TEMP/loom-host-trust-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install legacy 2.2.6 host for version-bound recovery scanner",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-recovery-legacy-host\" --no-audit --no-fund @opencode/cli@2.2.6",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Inspect native orphan treatment and withdrawal history; no model requests",
+              "uses": null,
+              "run": "python3 tests/installed_experiment_recovery.py --opencode \"$RUNNER_TEMP/loom-recovery-legacy-host/node_modules/.bin/opencode\" --report-directory \"$RUNNER_TEMP/loom-experiment-recovery-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/installed-questions.yml",
+      "name": "Installed question production-path qualification",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "95e5ac358026722117a7c0879f2857e6b577548fe4f2330cae26f0acbab10255",
+      "events": {
+        "pull_request": {
+          "branches": [
+            "main"
+          ]
+        }
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "questions",
+          "timeout_minutes": 15,
+          "continue_on_error": false,
+          "checkout_ref": "event default (pull-request merge)",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@v2",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install the exact 2.4.2 candidate artifact",
+              "uses": null,
+              "run": "mkdir -p \"$RUNNER_TEMP/loom-question-artifact\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-question-artifact\" > \"$RUNNER_TEMP/loom-question-artifact/pack.json\"\nARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-question-artifact/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-question-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-question-artifact/$ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install exact isolated unmodified OpenCode 2.4.2",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-question-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Native review boundaries and explicit unsupported guarantees (scripted provider only)",
+              "uses": null,
+              "run": "python3 tests/installed_native_review.py --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-native-review-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Final audit deletion and valid-prefix loss must fail native qualification",
+              "uses": null,
+              "run": "set -eu\nfor fault in missing prefix; do\n  python3 tests/installed_native_review_audit_loss_control.py \\\n    --fault \"$fault\" \\\n    --expect-head \"$GITHUB_SHA\" \\\n    --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" \\\n    --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" \\\n    --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" \\\n    --repository \"$GITHUB_WORKSPACE\" \\\n    --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" \\\n    --report-directory \"$RUNNER_TEMP/loom-native-review-audit-loss/$fault\"\ndone\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Scoped Evaluator observer and exact public recovery receipts (scripted provider only)",
+              "uses": null,
+              "run": "python3 tests/installed_evaluator_observer.py --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-evaluator-observer-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Stage 2 private review persistence and authorized public recovery (scripted provider only)",
+              "uses": null,
+              "run": "python3 tests/installed_review_persistence.py --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-review-persistence-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Qualify original native objective sources and corrective runtime attempts",
+              "uses": null,
+              "run": "python3 tests/installed_objectives.py --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-objective-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Real production questions, resume, full_thread and native duplicate countercheck",
+              "uses": null,
+              "run": "python3 tests/installed_questions.py --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --expect-sdk-version 2.4.2 --report-directory \"$RUNNER_TEMP/loom-question-report\" --repository \"$GITHUB_WORKSPACE\" --duplicate-input-control",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Structured Open Questions through native delegation and restart (no inference)",
+              "uses": null,
+              "run": "python3 tests/installed_question_choices.py --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --report-directory \"$RUNNER_TEMP/loom-choice-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "QA-B source proof via installed OpenCode (no inference)",
+              "uses": null,
+              "run": "set +e\npython3 tests/retrospective_qab.py \\\n  --source-only \\\n  --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" \\\n  --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" \\\n  --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" \\\n  --model qab-source/scripted \\\n  --report-directory \"$RUNNER_TEMP/qab-source-proof\" --timeout 60\ncode=$?\nset -e\ntest \"$code\" -eq 1\npython3 - \"$RUNNER_TEMP/qab-source-proof/report.json\" <<'PY'\nimport json, sys\nfrom pathlib import Path\nr = json.loads(Path(sys.argv[1]).read_text())\nassert r[\"source_qualification\"] == \"PASS\", r.get(\"blocked_reason_code\", r.get(\"error\"))\nassert r[\"source_gate\"][\"ready\"] is True\nassert r[\"source_first_attempt\"][\"edit_error_observed\"] is True\nassert r[\"source_first_attempt\"][\"source_unchanged_under_gate\"] is True\nassert r[\"host_verification\"][\"passed\"] is True\nassert r[\"status\"] == \"UNPROVEN\", \"Source-only is not retrospective acceptance\"\nPY\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "QA-B source under external default model (no inference)",
+              "uses": null,
+              "run": "set +e\npython3 tests/retrospective_qab.py \\\n  --source-only \\\n  --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" \\\n  --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" \\\n  --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" \\\n  --model openai/gpt-6-luna \\\n  --report-directory \"$RUNNER_TEMP/qab-mixed-default-proof\" --timeout 60\ncode=$?\nset -e\ntest \"$code\" -eq 1\npython3 - \"$RUNNER_TEMP/qab-mixed-default-proof\" <<'PY'\nimport json, sys\nfrom pathlib import Path\noutput = Path(sys.argv[1])\nreport = json.loads((output / \"report.json\").read_text())\nassert report.get(\"source_qualification\") == \"PASS\", (\n    report.get(\"error\"), report.get(\"blocked_reason_code\"))\nassert report[\"source_gate\"][\"ready\"] is True\nrequests = [json.loads(line)[\"data\"] for line in (output / \"audit.ndjson\").read_text().splitlines()\n            if json.loads(line).get(\"type\") == \"model-request\"]\nassert requests, \"Missing actual source model requests\"\nassert all(request.get(\"providerID\") == \"qab-source\"\n           and request.get(\"modelID\") == \"scripted\" for request in requests), (\n    \"Unexpected non-scripted model request during provider-free source setup\")\nPY\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        },
+        {
+          "id": "compatibility",
+          "timeout_minutes": 15,
+          "continue_on_error": false,
+          "checkout_ref": "event default (pull-request merge)",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@v2",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install the exact 2.4.2 candidate artifact",
+              "uses": null,
+              "run": "mkdir -p \"$RUNNER_TEMP/loom-question-artifact\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-question-artifact\" > \"$RUNNER_TEMP/loom-question-artifact/pack.json\"\nARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-question-artifact/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-question-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-question-artifact/$ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install exact isolated unmodified OpenCode 2.4.2",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-question-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Focused OpenCode 2.4.2 host behavior (local scripted provider)",
+              "uses": null,
+              "run": "python3 tests/installed_opencode_242.py --opencode \"$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-question-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --repository \"$GITHUB_WORKSPACE\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-opencode242-report\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@v4",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/installed-model-routing-v214.yml",
+      "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "fcdfae4e0d2736067fc783c4de83e608b15be6c8d5ac9bdcc114c75e82650c26",
+      "events": {
+        "pull_request": null
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "routing",
+          "timeout_minutes": 15,
+          "continue_on_error": false,
+          "checkout_ref": "event default (pull-request merge)",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install exact candidate plugin (SDK 2.4.2)",
+              "uses": null,
+              "run": "mkdir -p \"$RUNNER_TEMP/loom-routing-artifact\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-routing-artifact\" > \"$RUNNER_TEMP/loom-routing-artifact/pack.json\"\nARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-routing-artifact/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-routing-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-routing-artifact/$ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install isolated unmodified OpenCode 2.4.2 CLI",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-routing-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Actual native request negative control and routing-disabled control",
+              "uses": null,
+              "run": "python3 tests/installed_model_routing.py --opencode \"$RUNNER_TEMP/loom-routing-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-routing-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-routing-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-routing-report\" --repository \"$GITHUB_WORKSPACE\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "path": ".github/workflows/installed-model-routing-acceptance-v214.yml",
+      "name": "Installed V2 routing acceptance (local providers)",
+      "source_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "sha256": "cecddf9ab34b206bbeafe79d777cfb901dde46405df2ffd39f363cdb4949cb44",
+      "events": {
+        "pull_request": null
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "jobs": [
+        {
+          "id": "installed-routing",
+          "timeout_minutes": 25,
+          "continue_on_error": false,
+          "checkout_ref": "event default (pull-request merge)",
+          "steps": [
+            {
+              "name": null,
+              "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+              "run": null,
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "bun install --frozen-lockfile",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": null,
+              "run": "git diff --exit-code -- bun.lock",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Pack and install the exact candidate, never modify the runner user config",
+              "uses": null,
+              "run": "mkdir -p \"$RUNNER_TEMP/loom-acceptance-artifact\"\nnpm pack --json --pack-destination \"$RUNNER_TEMP/loom-acceptance-artifact\" > \"$RUNNER_TEMP/loom-acceptance-artifact/pack.json\"\nARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))[0].filename)' \"$RUNNER_TEMP/loom-acceptance-artifact/pack.json\")\nnpm install --prefix \"$RUNNER_TEMP/loom-acceptance-install\" --no-audit --no-fund \"$RUNNER_TEMP/loom-acceptance-artifact/$ARTIFACT\"\n",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Install unmodified OpenCode CLI pinned to V2.4.2",
+              "uses": null,
+              "run": "npm install --prefix \"$RUNNER_TEMP/loom-acceptance-host\" --no-audit --no-fund @opencode/cli@2.4.2",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Installed-host negative controls, continuation and restart",
+              "uses": null,
+              "run": "python3 tests/installed_routing_acceptance.py --opencode \"$RUNNER_TEMP/loom-acceptance-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-acceptance-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-acceptance-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-acceptance-report\" --repository \"$GITHUB_WORKSPACE\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Installed optional-transform replay and host group-failure control",
+              "uses": null,
+              "run": "python3 tests/installed_optional_replay.py --opencode \"$RUNNER_TEMP/loom-acceptance-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-acceptance-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-acceptance-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-acceptance-report\" --repository \"$GITHUB_WORKSPACE\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": "Installed request-local model selection mechanics (no billing qualification)",
+              "uses": null,
+              "run": "python3 tests/installed_request_local_routing.py --opencode \"$RUNNER_TEMP/loom-acceptance-host/node_modules/.bin/opencode\" --plugin \"$RUNNER_TEMP/loom-acceptance-install/node_modules/loom-plugin\" --artifact \"$(find \"$RUNNER_TEMP/loom-acceptance-artifact\" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)\" --expect-plugin-version \"$(node -p 'require(\"./package.json\").version')\" --report-directory \"$RUNNER_TEMP/loom-acceptance-report\" --repository \"$GITHUB_WORKSPACE\"",
+              "continue_on_error": false,
+              "if": null
+            },
+            {
+              "name": null,
+              "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+              "run": null,
+              "continue_on_error": false,
+              "if": "always()"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

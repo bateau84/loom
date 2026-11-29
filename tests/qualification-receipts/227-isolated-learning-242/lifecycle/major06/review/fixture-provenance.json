@@ -1,0 +1,61 @@
+{
+  "check": "independent static fixture provenance and SQLite integrity inspection",
+  "candidate": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+  "tree": "d129669313aa82d06b785581128067eaee42f569",
+  "fixture_producer": "4121dc6a6f95fc6525f8552a0464799dc9227c84",
+  "producer_source_tree": "f4e6efd68a2d8a4399d5ade8830dab4a18e16e47",
+  "producer_files_verified": 63,
+  "generator_hash_verified": true,
+  "compressed_and_decoded_hashes_verified": true,
+  "images": [
+    {
+      "scenario": "settled-before-upgrade",
+      "owner": "ledger",
+      "compressed_bytes": 4534,
+      "sqlite_bytes": 172032,
+      "integrity": "ok"
+    },
+    {
+      "scenario": "settled-before-upgrade",
+      "owner": "learning",
+      "compressed_bytes": 10050,
+      "sqlite_bytes": 241664,
+      "integrity": "ok",
+      "dispatch_count": 3,
+      "legacy_metadata_confirmed": true
+    },
+    {
+      "scenario": "full-partial",
+      "owner": "ledger",
+      "compressed_bytes": 12165,
+      "sqlite_bytes": 200704,
+      "integrity": "ok"
+    },
+    {
+      "scenario": "full-partial",
+      "owner": "learning",
+      "compressed_bytes": 29018,
+      "sqlite_bytes": 425984,
+      "integrity": "ok",
+      "dispatch_count": 64,
+      "legacy_metadata_confirmed": true
+    },
+    {
+      "scenario": "full-complete",
+      "owner": "ledger",
+      "compressed_bytes": 12165,
+      "sqlite_bytes": 200704,
+      "integrity": "ok"
+    },
+    {
+      "scenario": "full-complete",
+      "owner": "learning",
+      "compressed_bytes": 87752,
+      "sqlite_bytes": 770048,
+      "integrity": "ok",
+      "dispatch_count": 64,
+      "legacy_metadata_confirmed": true
+    }
+  ],
+  "test_suites_executed": 0
+}

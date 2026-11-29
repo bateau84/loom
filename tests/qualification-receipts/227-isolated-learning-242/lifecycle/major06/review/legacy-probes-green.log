@@ -1,0 +1,4 @@
+{"case":"legacy partial page whose unresolved dispatch settled before upgrade","name":"baseline","status":"pass","processed":5}
+{"case":"legacy partial page whose unresolved dispatch settled before upgrade","name":"candidate","status":"pass","processed":5}
+{"case":"legacy complete full page plus new unresolved","name":"baseline","status":"fail","error":"Error: Committed engineering participant is no longer established","stack":"Error: Committed engineering participant is no longer established\n    at checkedParticipantCursors (/workspace/scratch/0e657ed4be90/major06-review/baseline/src/automatic-learning.ts:124:15)\n    at runIncrement (/workspace/scratch/0e657ed4be90/major06-review/baseline/src/automatic-learning.ts:487:50)"}
+{"case":"legacy complete full page plus new unresolved","name":"candidate","status":"pass","result":{"state":"complete","batch_id":"e052b9d9-32b5-4b09-abda-0700dd583e11"}}

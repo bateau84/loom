@@ -1,0 +1,36 @@
+bun test v1.4.2 (744846f84)
+
+tests/engineering-participation-legacy-native.test.ts:
+(pass) actual pre-pagination participant checkpoint continues after upgrade: settled-before-upgrade [185.54ms]
+(pass) actual pre-pagination participant checkpoint continues after upgrade: full-partial [1026.76ms]
+(pass) actual pre-pagination participant checkpoint continues after upgrade: full-complete [461.70ms]
+
+tests/incremental-processing-authorization-native.test.ts:
+(pass) inherited child dependencies are authorized before a new increment hydrates a retained report [63.04ms]
+(pass) frozen recovery reauthorizes retained child sources without importing a later unrelated participant [78.77ms]
+(pass) revocation of an inherited finding at publication preserves the previous successful checkpoint [136.30ms]
+
+tests/engineering-participant-cursor-native.test.ts:
+(pass) an empty settled child interval commits cursor-only progress and repeated idle converges across restart [105.15ms]
+
+tests/engineering-participation-backup-native.test.ts:
+(pass) paired stopped recovery preserves participant windows, incremental cursors, pending S5 and standalone learning identity [438.09ms]
+(pass) paired stopped recovery finishes a partial participant page despite later uncertain dispatches [1876.75ms]
+(pass) paired recovery rejects rehashed participant state: missing binding [273.34ms]
+(pass) paired recovery rejects rehashed participant state: missing dispatch tables [254.39ms]
+(pass) paired recovery rejects rehashed participant state: changed dispatch interval [262.40ms]
+(pass) paired recovery rejects rehashed participant state: advanced participant cursor [256.82ms]
+(pass) paired recovery rejects rehashed participant state: lost learning enrollment [255.34ms]
+
+tests/engineering-participant-lifecycle-native.test.ts:
+(pass) completed dispatch pages continue past 64 lifetime participants and preserve earlier checkpoint identities [940.71ms]
+(pass) an actual current participant-capacity error leaves published progress inspectable [80.96ms]
+(pass) an unfinished full dispatch page keeps its membership and current grants while later participation waits [1168.70ms]
+(pass) a checkpoint containing only unresolved participation observes its later settlement [37.45ms]
+(pass) a settled parent with 260 descendants drains bounded pages with exact committed ancestor context [3695.02ms]
+(pass) more than 256 reused bindings preserve exact source eligibility, child frontier and new admission [3208.27ms]
+
+ 20 pass
+ 0 fail
+ 673 expect() calls
+Ran 20 tests across 5 files. [14.86s]

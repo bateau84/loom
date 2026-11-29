@@ -1,0 +1,8 @@
+{
+  "kind": "observed-exec-command-result",
+  "baseline": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+  "cmd": "/workspace/scratch/8db681259ce3/nrq003-runtime/node_modules/bun/bin/bun.exe test tests/engineering-participation-backup-native.test.ts -t 'paired stopped recovery finishes a partial participant page'",
+  "workdir": "/workspace/scratch/0e657ed4be90/loom",
+  "exit_code": 1,
+  "output": "bun test v1.4.2 (744846f84)\n\ntests/engineering-participation-backup-native.test.ts:\n119 |   return namespace\n120 | }\n121 | function checkedParticipantCursors(participation: EvaluationParticipation | undefined, prior: ParticipantCursor[]): ParticipantCursor[] {\n122 |   const participants = participation?.participants ?? []\n123 |   if (prior.some(cursor => !participants.some(item => item.dispatch_id === cursor.dispatch_id)))\n124 |     throw new Error(\"Committed engineering participant is no longer established\")\n                    ^\nerror: Committed engineering participant is no longer established\n      at checkedParticipantCursors (/workspace/scratch/0e657ed4be90/loom/src/automatic-learning.ts:124:15)\n      at runIncrement (/workspace/scratch/0e657ed4be90/loom/src/automatic-learning.ts:487:50)\n      at async <anonymous> (/workspace/scratch/0e657ed4be90/loom/tests/engineering-participation-backup-native.test.ts:152:37)\n(fail) paired stopped recovery finishes a partial participant page despite later uncertain dispatches [724.49ms]\n\n 0 pass\n 6 filtered out\n 1 fail\n 73 expect() calls\nRan 1 test across 1 file. [814.00ms]\n"
+}

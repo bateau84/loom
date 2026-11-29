@@ -1,0 +1,25 @@
+{
+  "baseline": "4121dc6a6f95fc6525f8552a0464799dc9227c84",
+  "source_tree": "f4e6efd68a2d8a4399d5ade8830dab4a18e16e47",
+  "scenarios": [
+    {
+      "name": "settled-before-upgrade",
+      "state": "partial",
+      "originals": 5,
+      "participants": 2
+    },
+    {
+      "name": "full-partial",
+      "state": "partial",
+      "originals": 64,
+      "participants": 64
+    },
+    {
+      "name": "full-complete",
+      "state": "complete",
+      "originals": 64,
+      "participants": 64
+    }
+  ],
+  "output": "/workspace/scratch/0e657ed4be90/major06-legacy-images"
+}

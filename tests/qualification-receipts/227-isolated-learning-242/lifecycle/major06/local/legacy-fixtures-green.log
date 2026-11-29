@@ -1,0 +1,11 @@
+bun test v1.4.2 (744846f84)
+
+tests/engineering-participation-legacy-native.test.ts:
+(pass) actual pre-pagination participant checkpoint continues after upgrade: settled-before-upgrade [223.35ms]
+(pass) actual pre-pagination participant checkpoint continues after upgrade: full-partial [1176.07ms]
+(pass) actual pre-pagination participant checkpoint continues after upgrade: full-complete [612.99ms]
+
+ 3 pass
+ 0 fail
+ 143 expect() calls
+Ran 3 tests across 1 file. [2.06s]

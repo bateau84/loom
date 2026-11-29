@@ -1,0 +1,495 @@
+{
+  "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+  "observations": [
+    {
+      "observed_at_utc": "2026-11-29 21:31:26 UTC",
+      "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "runs": [
+        {
+          "id": 46312578939,
+          "name": "Engineering history browser qualification",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:11Z"
+        },
+        {
+          "id": 46312578900,
+          "name": "Installed historical engineering evidence",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:11Z"
+        },
+        {
+          "id": 46312578822,
+          "name": "Installed V2 routing acceptance (local providers)",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578959,
+          "name": "Installed question production-path qualification",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578865,
+          "name": "Loom plugin CI",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578839,
+          "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:11Z"
+        },
+        {
+          "id": 46312578844,
+          "name": "Installed OpenCode boot and trust regression",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:11Z"
+        },
+        {
+          "id": 46312578808,
+          "name": "Installed Stage 3 and Stage 4 learning mechanics",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        }
+      ]
+    },
+    {
+      "observed_at_utc": "2026-11-29 21:33:19 UTC",
+      "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "runs": [
+        {
+          "id": 46312578939,
+          "name": "Engineering history browser qualification",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:11Z"
+        },
+        {
+          "id": 46312578900,
+          "name": "Installed historical engineering evidence",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:11Z"
+        },
+        {
+          "id": 46312578959,
+          "name": "Installed question production-path qualification",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578865,
+          "name": "Loom plugin CI",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578808,
+          "name": "Installed Stage 3 and Stage 4 learning mechanics",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578839,
+          "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:31:57Z"
+        },
+        {
+          "id": 46312578844,
+          "name": "Installed OpenCode boot and trust regression",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:14Z"
+        },
+        {
+          "id": 46312578822,
+          "name": "Installed V2 routing acceptance (local providers)",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:32Z"
+        }
+      ]
+    },
+    {
+      "observed_at_utc": "2026-11-29 21:35:41 UTC",
+      "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "runs": [
+        {
+          "id": 46312578865,
+          "name": "Loom plugin CI",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578808,
+          "name": "Installed Stage 3 and Stage 4 learning mechanics",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578839,
+          "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:31:57Z"
+        },
+        {
+          "id": 46312578844,
+          "name": "Installed OpenCode boot and trust regression",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:14Z"
+        },
+        {
+          "id": 46312578822,
+          "name": "Installed V2 routing acceptance (local providers)",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:32Z"
+        },
+        {
+          "id": 46312578939,
+          "name": "Engineering history browser qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:32Z"
+        },
+        {
+          "id": 46312578959,
+          "name": "Installed question production-path qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:36Z"
+        },
+        {
+          "id": 46312578900,
+          "name": "Installed historical engineering evidence",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:34:45Z"
+        }
+      ]
+    },
+    {
+      "observed_at_utc": "2026-11-29 21:37:17 UTC",
+      "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "runs": [
+        {
+          "id": 46312578865,
+          "name": "Loom plugin CI",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578808,
+          "name": "Installed Stage 3 and Stage 4 learning mechanics",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578839,
+          "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:31:57Z"
+        },
+        {
+          "id": 46312578844,
+          "name": "Installed OpenCode boot and trust regression",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:14Z"
+        },
+        {
+          "id": 46312578822,
+          "name": "Installed V2 routing acceptance (local providers)",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:32Z"
+        },
+        {
+          "id": 46312578939,
+          "name": "Engineering history browser qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:32Z"
+        },
+        {
+          "id": 46312578959,
+          "name": "Installed question production-path qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:36Z"
+        },
+        {
+          "id": 46312578900,
+          "name": "Installed historical engineering evidence",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:34:45Z"
+        }
+      ]
+    },
+    {
+      "observed_at_utc": "2026-11-29 21:39:08 UTC",
+      "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "runs": [
+        {
+          "id": 46312578808,
+          "name": "Installed Stage 3 and Stage 4 learning mechanics",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578839,
+          "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:31:57Z"
+        },
+        {
+          "id": 46312578844,
+          "name": "Installed OpenCode boot and trust regression",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:14Z"
+        },
+        {
+          "id": 46312578822,
+          "name": "Installed V2 routing acceptance (local providers)",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:32Z"
+        },
+        {
+          "id": 46312578939,
+          "name": "Engineering history browser qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:32Z"
+        },
+        {
+          "id": 46312578959,
+          "name": "Installed question production-path qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:36Z"
+        },
+        {
+          "id": 46312578900,
+          "name": "Installed historical engineering evidence",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:34:45Z"
+        },
+        {
+          "id": 46312578865,
+          "name": "Loom plugin CI",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:38:11Z"
+        }
+      ]
+    },
+    {
+      "observed_at_utc": "2026-11-29 21:41:14 UTC",
+      "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "runs": [
+        {
+          "id": 46312578808,
+          "name": "Installed Stage 3 and Stage 4 learning mechanics",
+          "run_attempt": 1,
+          "status": "in_progress",
+          "conclusion": null,
+          "updated_at": "2026-11-29T21:31:12Z"
+        },
+        {
+          "id": 46312578839,
+          "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:31:57Z"
+        },
+        {
+          "id": 46312578844,
+          "name": "Installed OpenCode boot and trust regression",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:14Z"
+        },
+        {
+          "id": 46312578822,
+          "name": "Installed V2 routing acceptance (local providers)",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:32Z"
+        },
+        {
+          "id": 46312578939,
+          "name": "Engineering history browser qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:32Z"
+        },
+        {
+          "id": 46312578959,
+          "name": "Installed question production-path qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:36Z"
+        },
+        {
+          "id": 46312578900,
+          "name": "Installed historical engineering evidence",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:34:45Z"
+        },
+        {
+          "id": 46312578865,
+          "name": "Loom plugin CI",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:38:11Z"
+        }
+      ]
+    },
+    {
+      "observed_at_utc": "2026-11-29 21:42:57 UTC",
+      "head_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "runs": [
+        {
+          "id": 46312578839,
+          "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:31:57Z"
+        },
+        {
+          "id": 46312578844,
+          "name": "Installed OpenCode boot and trust regression",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:14Z"
+        },
+        {
+          "id": 46312578822,
+          "name": "Installed V2 routing acceptance (local providers)",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:32:32Z"
+        },
+        {
+          "id": 46312578939,
+          "name": "Engineering history browser qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:32Z"
+        },
+        {
+          "id": 46312578959,
+          "name": "Installed question production-path qualification",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:33:36Z"
+        },
+        {
+          "id": 46312578900,
+          "name": "Installed historical engineering evidence",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:34:45Z"
+        },
+        {
+          "id": 46312578865,
+          "name": "Loom plugin CI",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:38:11Z"
+        },
+        {
+          "id": 46312578808,
+          "name": "Installed Stage 3 and Stage 4 learning mechanics",
+          "run_attempt": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "updated_at": "2026-11-29T21:42:14Z"
+        }
+      ]
+    }
+  ]
+}

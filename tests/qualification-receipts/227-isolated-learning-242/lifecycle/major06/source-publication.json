@@ -1,0 +1,116 @@
+{
+  "kind": "loom-major06-source-publication",
+  "reviewed_head": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+  "published_head": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+  "published_tree": "d129669313aa82d06b785581128067eaee42f569",
+  "local_commit": "527507d8b655c97ba2714b2d6ebdc3c16f8aafe1",
+  "local_tree": "d129669313aa82d06b785581128067eaee42f569",
+  "publication": "Authenticated GitHub Git-data API; every blob hash and the complete tree were verified against the local tested commit before a non-force leased branch update.",
+  "base": "6261526830891e03d7ef651eb0f2e4f97fed0eb0",
+  "files": [
+    {
+      "path": "docs/architecture/spec/ars-015-session-learning.md",
+      "size": 23869,
+      "sha": "13b31d0f38ee6a73412ba2f7a4175a035c38ab34"
+    },
+    {
+      "path": "docs/user-docs/session-learning.md",
+      "size": 6685,
+      "sha": "b6845128c7604a13ff07984f72e2b1c3ce428f0b"
+    },
+    {
+      "path": "src/automatic-learning.ts",
+      "size": 67022,
+      "sha": "9580c52f8421b11fc37680d0489ae9bb38e470fd"
+    },
+    {
+      "path": "src/engineering-dispatch.ts",
+      "size": 23739,
+      "sha": "00a1ab5462e65e6eb7d00403354929df204e150b"
+    },
+    {
+      "path": "tests/engineering-participant-lifecycle-native.test.ts",
+      "size": 14674,
+      "sha": "94a82895279356c8ad9b41b9885fcb80dbaddce1"
+    },
+    {
+      "path": "tests/engineering-participation-backup-native.test.ts",
+      "size": 16408,
+      "sha": "35f2d092247dc5ad37bc8296c0ad3c7697c72113"
+    },
+    {
+      "path": "tests/engineering-participation-legacy-native.test.ts",
+      "size": 9136,
+      "sha": "c53b0a678e9279fc1cb4659197e54a02d943719e"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/README.md",
+      "size": 2430,
+      "sha": "d77c4445bb86be27341f121f675335f0888a1521"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/full-complete.learning.sqlite.gz",
+      "size": 87752,
+      "sha": "f7c29d030edd9db2e61e71d0b7021ab2eaca3cec"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/full-complete.ledger.sqlite.gz",
+      "size": 12165,
+      "sha": "76baf553d5e81910352aa8fc5284ea4da8fd8358"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/full-partial.learning.sqlite.gz",
+      "size": 29018,
+      "sha": "42c4ef196132408224fb6b41279fc0b8541051b9"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/full-partial.ledger.sqlite.gz",
+      "size": 12165,
+      "sha": "76baf553d5e81910352aa8fc5284ea4da8fd8358"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/generate.ts",
+      "size": 7745,
+      "sha": "0629edf189fc45b9be50cf62c6a295613b6f0e12"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/manifest.json",
+      "size": 30233,
+      "sha": "7cf7c8a5ef7bc016dc77f24957176f72bc139c22"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/settled-before-upgrade.learning.sqlite.gz",
+      "size": 10050,
+      "sha": "7ca807538b6e5975a74eaffc890006e3312c5817"
+    },
+    {
+      "path": "tests/fixtures/legacy-participant-pages/settled-before-upgrade.ledger.sqlite.gz",
+      "size": 4534,
+      "sha": "5b8a67c991d732949f3c27cff94be18dd16ddcad"
+    }
+  ],
+  "runtime": {
+    "bun": "1.4.2",
+    "dependencies": "bun install --frozen-lockfile; lockfile unchanged"
+  },
+  "local_validation": {
+    "typecheck": {
+      "command": "bun run typecheck",
+      "exit_code": 0
+    },
+    "targeted": {
+      "command": "bun test tests/engineering-participant-lifecycle-native.test.ts tests/engineering-participation-backup-native.test.ts tests/engineering-participation-legacy-native.test.ts tests/engineering-participant-cursor-native.test.ts tests/incremental-processing-authorization-native.test.ts",
+      "passed": 20,
+      "failed": 0,
+      "assertions": 673,
+      "files": 5
+    },
+    "fixture_subset": {
+      "passed": 3,
+      "failed": 0,
+      "assertions": 143,
+      "note": "Included in the 20-test final targeted result; not additional tests."
+    }
+  },
+  "scope": "Targeted MAJOR-06 correction and bounded legacy transition compatibility. Not full #227 product acceptance or real-model qualification."
+}

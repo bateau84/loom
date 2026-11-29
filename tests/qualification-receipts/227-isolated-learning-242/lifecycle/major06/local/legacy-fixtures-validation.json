@@ -1,0 +1,21 @@
+{
+  "red": {
+    "passed": 1,
+    "failed": 2,
+    "assertions": 74,
+    "meaning": "Pinned5a0a401 baseline: settled-before-upgrade passes; both full64 legacy scenarios fail with Committed engineering participant is no longer established."
+  },
+  "green": {
+    "passed": 3,
+    "failed": 0,
+    "assertions": 143,
+    "meaning": "Final working candidate: all three actual pre-pagination fixture scenarios pass."
+  },
+  "baseline": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+  "fixture_producer": "4121dc6a6f95fc6525f8552a0464799dc9227c84",
+  "fixture_source_tree": "f4e6efd68a2d8a4399d5ade8830dab4a18e16e47",
+  "test_sha256": "a135bfc19966b50ac1229b2bdce5bab7590952ece712a7806536a82d9369a8d5",
+  "test_command": "bun test tests/engineering-participation-legacy-native.test.ts",
+  "baseline_test_adapter": "Identical test assertions, only source import locations and fixture directory URL redirected to isolated baseline src.",
+  "earlier_draft": "legacy-fixtures-first-draft-red.log retains the earlier draft result; the final test adds new uncertainty only to full64 cases so the settled-before-upgrade compatibility witness remains independently discriminating."
+}

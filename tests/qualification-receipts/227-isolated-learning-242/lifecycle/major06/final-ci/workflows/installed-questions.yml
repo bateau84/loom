@@ -1,0 +1,246 @@
+name: Installed question production-path qualification
+on:
+  pull_request:
+    branches: [main]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  questions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: git diff --exit-code -- bun.lock
+      - name: Pack and install the exact 2.4.2 candidate artifact
+        run: |
+          mkdir -p "$RUNNER_TEMP/loom-question-artifact"
+          npm pack --json --pack-destination "$RUNNER_TEMP/loom-question-artifact" > "$RUNNER_TEMP/loom-question-artifact/pack.json"
+          ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-question-artifact/pack.json")
+          npm install --prefix "$RUNNER_TEMP/loom-question-install" --no-audit --no-fund "$RUNNER_TEMP/loom-question-artifact/$ARTIFACT"
+      - name: Install exact isolated unmodified OpenCode 2.4.2
+        run: npm install --prefix "$RUNNER_TEMP/loom-question-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Native review boundaries and explicit unsupported guarantees (scripted provider only)
+        run: >-
+          python3 tests/installed_native_review.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-native-review-report"
+      - name: Final audit deletion and valid-prefix loss must fail native qualification
+        run: |
+          set -eu
+          for fault in missing prefix; do
+            python3 tests/installed_native_review_audit_loss_control.py \
+              --fault "$fault" \
+              --expect-head "$GITHUB_SHA" \
+              --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode" \
+              --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin" \
+              --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" \
+              --repository "$GITHUB_WORKSPACE" \
+              --expect-plugin-version "$(node -p 'require("./package.json").version')" \
+              --report-directory "$RUNNER_TEMP/loom-native-review-audit-loss/$fault"
+          done
+      - name: Scoped Evaluator observer and exact public recovery receipts (scripted provider only)
+        run: >-
+          python3 tests/installed_evaluator_observer.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-evaluator-observer-report"
+      - name: Stage 2 private review persistence and authorized public recovery (scripted provider only)
+        run: >-
+          python3 tests/installed_review_persistence.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-review-persistence-report"
+      # T1 prepares the real candidate path. T2 owns executing and reviewing this
+      # packed-candidate E2E; this workflow definition alone proves no scenario.
+      - name: Qualify original native objective sources and corrective runtime attempts
+        run: >-
+          python3 tests/installed_objectives.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-objective-report"
+      - name: Real production questions, resume, full_thread and native duplicate countercheck
+        run: >-
+          python3 tests/installed_questions.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --expect-sdk-version 2.4.2
+          --report-directory "$RUNNER_TEMP/loom-question-report"
+          --repository "$GITHUB_WORKSPACE"
+          --duplicate-input-control
+      - name: Structured Open Questions through native delegation and restart (no inference)
+        run: >-
+          python3 tests/installed_question_choices.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --report-directory "$RUNNER_TEMP/loom-choice-report"
+      - name: QA-B source proof via installed OpenCode (no inference)
+        run: |
+          set +e
+          python3 tests/retrospective_qab.py \
+            --source-only \
+            --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode" \
+            --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin" \
+            --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" \
+            --model qab-source/scripted \
+            --report-directory "$RUNNER_TEMP/qab-source-proof" --timeout 60
+          code=$?
+          set -e
+          test "$code" -eq 1
+          python3 - "$RUNNER_TEMP/qab-source-proof/report.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          r = json.loads(Path(sys.argv[1]).read_text())
+          assert r["source_qualification"] == "PASS", r.get("blocked_reason_code", r.get("error"))
+          assert r["source_gate"]["ready"] is True
+          assert r["source_first_attempt"]["edit_error_observed"] is True
+          assert r["source_first_attempt"]["source_unchanged_under_gate"] is True
+          assert r["host_verification"]["passed"] is True
+          assert r["status"] == "UNPROVEN", "Source-only is not retrospective acceptance"
+          PY
+      - name: QA-B source under external default model (no inference)
+        run: |
+          set +e
+          python3 tests/retrospective_qab.py \
+            --source-only \
+            --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode" \
+            --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin" \
+            --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" \
+            --model openai/gpt-6-luna \
+            --report-directory "$RUNNER_TEMP/qab-mixed-default-proof" --timeout 60
+          code=$?
+          set -e
+          test "$code" -eq 1
+          python3 - "$RUNNER_TEMP/qab-mixed-default-proof" <<'PY'
+          import json, sys
+          from pathlib import Path
+          output = Path(sys.argv[1])
+          report = json.loads((output / "report.json").read_text())
+          assert report.get("source_qualification") == "PASS", (
+              report.get("error"), report.get("blocked_reason_code"))
+          assert report["source_gate"]["ready"] is True
+          requests = [json.loads(line)["data"] for line in (output / "audit.ndjson").read_text().splitlines()
+                      if json.loads(line).get("type") == "model-request"]
+          assert requests, "Missing actual source model requests"
+          assert all(request.get("providerID") == "qab-source"
+                     and request.get("modelID") == "scripted" for request in requests), (
+              "Unexpected non-scripted model request during provider-free source setup")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-native-review-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-native-review-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-native-review-audit-loss-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-native-review-audit-loss/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-question-qualification-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-question-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-objective-qualification-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-objective-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-evaluator-observer-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-evaluator-observer-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-review-persistence-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-review-persistence-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-question-choices-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-choice-report/
+          if-no-files-found: warn
+          retention-days: 7
+
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: git diff --exit-code -- bun.lock
+      - name: Pack and install the exact 2.4.2 candidate artifact
+        run: |
+          mkdir -p "$RUNNER_TEMP/loom-question-artifact"
+          npm pack --json --pack-destination "$RUNNER_TEMP/loom-question-artifact" > "$RUNNER_TEMP/loom-question-artifact/pack.json"
+          ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-question-artifact/pack.json")
+          npm install --prefix "$RUNNER_TEMP/loom-question-install" --no-audit --no-fund "$RUNNER_TEMP/loom-question-artifact/$ARTIFACT"
+      - name: Install exact isolated unmodified OpenCode 2.4.2
+        run: npm install --prefix "$RUNNER_TEMP/loom-question-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Focused OpenCode 2.4.2 host behavior (local scripted provider)
+        run: >-
+          python3 tests/installed_opencode_242.py
+          --opencode "$RUNNER_TEMP/loom-question-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-question-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-opencode242-report"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-opencode242-compatibility-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-opencode242-report/
+          if-no-files-found: warn
+          retention-days: 7

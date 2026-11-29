@@ -1,0 +1,95 @@
+{
+  "format": "loom-pr263-major06-final-ci-source-map/v1",
+  "observed_at_utc": "2026-11-29 21:42:57 UTC",
+  "repository": "bateau84/loom",
+  "pull_request": 263,
+  "published_head": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+  "published_head_tree": "d129669313aa82d06b785581128067eaee42f569",
+  "source_parent": "5a0a4017d3e32395431b2674130698cf5be3e1a7",
+  "base": "6261526830891e03d7ef651eb0f2e4f97fed0eb0",
+  "synthetic_merge": {
+    "sha": "528d33ce470094f0a06e22b5055d6416cc96c916",
+    "tree": "d129669313aa82d06b785581128067eaee42f569",
+    "parents": [
+      "6261526830891e03d7ef651eb0f2e4f97fed0eb0",
+      "76e5cea79a5cc3829400a613d57bdd7674a6954f"
+    ],
+    "tree_equals_published_head": true,
+    "metadata": "metadata/528d33c-merge-commit.json"
+  },
+  "head_metadata": "metadata/76e5cea-head-commit.json",
+  "job_checkouts": [
+    {
+      "job_id": 141502112290,
+      "checkout_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "published-head",
+      "log": "logs/141502112290.log.gz"
+    },
+    {
+      "job_id": 141502112151,
+      "checkout_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "published-head",
+      "log": "logs/141502112151.log.gz"
+    },
+    {
+      "job_id": 141502113033,
+      "checkout_sha": "528d33ce470094f0a06e22b5055d6416cc96c916",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "merge-with-identical-tree",
+      "log": "logs/141502113033.log.gz"
+    },
+    {
+      "job_id": 141502112700,
+      "checkout_sha": "528d33ce470094f0a06e22b5055d6416cc96c916",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "merge-with-identical-tree",
+      "log": "logs/141502112700.log.gz"
+    },
+    {
+      "job_id": 141502113008,
+      "checkout_sha": "528d33ce470094f0a06e22b5055d6416cc96c916",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "merge-with-identical-tree",
+      "log": "logs/141502113008.log.gz"
+    },
+    {
+      "job_id": 141502112162,
+      "checkout_sha": "528d33ce470094f0a06e22b5055d6416cc96c916",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "merge-with-identical-tree",
+      "log": "logs/141502112162.log.gz"
+    },
+    {
+      "job_id": 141502112205,
+      "checkout_sha": "528d33ce470094f0a06e22b5055d6416cc96c916",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "merge-with-identical-tree",
+      "log": "logs/141502112205.log.gz"
+    },
+    {
+      "job_id": 141502112264,
+      "checkout_sha": "528d33ce470094f0a06e22b5055d6416cc96c916",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "merge-with-identical-tree",
+      "log": "logs/141502112264.log.gz"
+    },
+    {
+      "job_id": 141502112110,
+      "checkout_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "published-head",
+      "log": "logs/141502112110.log.gz"
+    },
+    {
+      "job_id": 141502112367,
+      "checkout_sha": "76e5cea79a5cc3829400a613d57bdd7674a6954f",
+      "checkout_tree": "d129669313aa82d06b785581128067eaee42f569",
+      "source_relation": "published-head",
+      "log": "logs/141502112367.log.gz"
+    }
+  ],
+  "workflow_definitions": "workflow-contract.json",
+  "note": "Observed checkout SHAs were extracted from each retained job log's git log -1 --format=%H output. Some artifact names contain the merge SHA even when installed jobs directly check out the published head. Use checkout, source-head and tree evidence rather than artifact names alone."
+}
