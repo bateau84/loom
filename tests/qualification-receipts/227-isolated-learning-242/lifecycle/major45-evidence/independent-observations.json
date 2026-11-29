@@ -1,0 +1,912 @@
+{
+  "scope": "retained local installed evidence; no qualification replay or source correctness review",
+  "checks": [
+    {
+      "name": "artifact-source-install-input-host-integrity",
+      "status": "PASS",
+      "evidence": {
+        "source_head": "9a03fedbf4e374ad57d3e1f7e045d1dc1ef572c2",
+        "source_status": "",
+        "runtime_files": 64,
+        "archive_files": 233,
+        "input_files": 23,
+        "evidence_files": 48,
+        "mismatches": [],
+        "host_sha256": "523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4",
+        "artifact_sha256": "2122c97094d81fdc044631cd2be05379af5f025c9e6d3fc87640ef2e67cf2823",
+        "report_sha256": "d78fdf8c7e45554cc3702ef9d2fa5fa8313880526db3b36393114a123eeeb451"
+      }
+    },
+    {
+      "name": "main-retained-record-counts",
+      "status": "PASS",
+      "evidence": {
+        "native_audit_rows": 2156,
+        "native_events": 729,
+        "authority_rows": 926,
+        "native_audit_types": {
+          "ready": 6,
+          "native-event": 729,
+          "prompt": 38,
+          "context": 79,
+          "model-request": 79,
+          "provider-request": 71,
+          "provider-inputs": 71,
+          "tool-before": 87,
+          "tool-after": 87,
+          "permission-evaluate": 907,
+          "provider-held": 2
+        }
+      }
+    },
+    {
+      "name": "cancelled-retained-record-counts",
+      "status": "PASS",
+      "evidence": {
+        "native_audit_rows": 516,
+        "native_events": 193,
+        "authority_rows": 297,
+        "native_audit_types": {
+          "ready": 2,
+          "native-event": 193,
+          "prompt": 10,
+          "context": 21,
+          "model-request": 21,
+          "provider-request": 13,
+          "provider-inputs": 13,
+          "tool-before": 18,
+          "tool-after": 18,
+          "permission-evaluate": 207
+        }
+      }
+    },
+    {
+      "name": "actual-dispatch-native-parent-input-and-terminal-bindings",
+      "status": "PASS",
+      "evidence": {
+        "dispatches": [
+          {
+            "line": 65,
+            "dispatch_id": "dispatch-b60b4e52-86c6-432a-b887-5145e854e29a",
+            "child": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+            "parent": "ses_dd8c3947affeVa474NlC6YYB2k",
+            "agent": "evaluator",
+            "inner_call": "call_2273c6d96002YNmCRZ4kB2iy1z",
+            "message": "msg_2273c6d70001XOS0gUUdlYG9ai",
+            "prompt_lines": [
+              63
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              212,
+              310
+            ]
+          },
+          {
+            "line": 71,
+            "dispatch_id": "dispatch-61d91ff1-f316-43b2-849f-70adc11624dc",
+            "child": "ses_dd8c39259ffeJGGC2FFcTtEElC",
+            "parent": "ses_dd8c3947affeVa474NlC6YYB2k",
+            "agent": "evaluator",
+            "inner_call": "call_2273c6d960038TymcYuh5xLIdm",
+            "message": "msg_2273c6d70001XOS0gUUdlYG9ai",
+            "prompt_lines": [
+              69
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              183
+            ]
+          },
+          {
+            "line": 117,
+            "dispatch_id": "dispatch-b6605901-df2a-4813-b292-0ccb439ec014",
+            "child": "ses_dd8c391c3ffeRWwiw20B1tOx7u",
+            "parent": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+            "agent": "evaluator",
+            "inner_call": "call_2273c6e1b001T5gb7KyqsgSdBh",
+            "message": "msg_2273c6dba001krpE4EB81eW4c6",
+            "prompt_lines": [
+              115
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              167
+            ]
+          },
+          {
+            "line": 266,
+            "dispatch_id": "dispatch-8939b269-8760-4c4e-bfa8-b996637225ea",
+            "child": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+            "parent": "ses_dd8c3947affeVa474NlC6YYB2k",
+            "agent": "evaluator",
+            "inner_call": "call_2273c7176002v7JjdmROz8KOfK",
+            "message": "msg_2273c71310019ynTpOkqZpPVRx",
+            "prompt_lines": [
+              264
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              310
+            ]
+          },
+          {
+            "line": 1234,
+            "dispatch_id": "dispatch-c8edb700-04ee-46b8-a289-4b67a38a62ac",
+            "child": "ses_dd8c38178ffeCYM9o5NFhXgUrz",
+            "parent": "ses_dd8c3947affeVa474NlC6YYB2k",
+            "agent": "evaluator",
+            "inner_call": "call_2273c7e82002aKdtsXiEhWwahs",
+            "message": "msg_2273c7e63001V4hKk62DUhpMQn",
+            "prompt_lines": [
+              1232
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              1276
+            ]
+          },
+          {
+            "line": 1790,
+            "dispatch_id": "dispatch-6df14eac-e623-4382-8523-562f1564a1aa",
+            "child": "ses_dd8c3549dffe7oP7j66iIAr6Pg",
+            "parent": "ses_dd8c3562fffexyOAiNJ6D1pQD0",
+            "agent": "evaluator",
+            "inner_call": "call_2273cab5b002YyBKvuNXQiLlmU",
+            "message": "msg_2273cab2c001y5I7XVJqm1qG0A",
+            "prompt_lines": [
+              1788
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              1836,
+              2066
+            ]
+          },
+          {
+            "line": 1948,
+            "dispatch_id": "dispatch-244a652a-2d50-41b6-bc0a-c50fc69696c3",
+            "child": "ses_dd8c34fe2ffeoplGeuKSvizNeF",
+            "parent": "ses_dd8c3562fffexyOAiNJ6D1pQD0",
+            "agent": "evaluator",
+            "inner_call": "call_2273cb018001jkT3HGP5kOO2Zu",
+            "message": "msg_2273cafe6001K571BWvk1bBejC",
+            "prompt_lines": [
+              1946
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              1990
+            ]
+          },
+          {
+            "line": 2024,
+            "dispatch_id": "dispatch-69d7308c-be79-426c-bb64-15b60dfe887e",
+            "child": "ses_dd8c3549dffe7oP7j66iIAr6Pg",
+            "parent": "ses_dd8c3562fffexyOAiNJ6D1pQD0",
+            "agent": "evaluator",
+            "inner_call": "call_2273cb17e002CEvbZu2Auc0mzX",
+            "message": "msg_2273cb15e001tQM3I4O64qK820",
+            "prompt_lines": [
+              2022
+            ],
+            "native_parent_matches": true,
+            "native_success_lines": [
+              2066
+            ]
+          }
+        ],
+        "concurrent_outer_line": 56,
+        "concurrent_outer_call": "5ac7665a-1ee7-427a-9fe9-dc9a5b45fed9",
+        "permission_lines": [
+          60,
+          62
+        ]
+      }
+    },
+    {
+      "name": "complete-frozen-pages-and-every-original-hash",
+      "status": "PASS",
+      "evidence": {
+        "population_id": "retrospective-2cfafb9528861a284dc91f63ac53c732cc794e8fd6d08a7ae3990bd1f3e078a1",
+        "manifest_sha256": "f6327344365f5791c30d0726217b0bf0bd0cc9622635ef5a214648168b4936f8",
+        "page_lines": [
+          839,
+          893
+        ],
+        "page_lengths": [
+          20,
+          5
+        ],
+        "original_reader_lines": [
+          931,
+          940,
+          949,
+          959,
+          968,
+          979,
+          988,
+          998,
+          1007,
+          1018,
+          1027,
+          1037,
+          1046,
+          1055,
+          1064,
+          1075,
+          1084,
+          1094,
+          1103,
+          1113,
+          1123,
+          1132,
+          1141,
+          1150,
+          1159
+        ],
+        "member_count": 25,
+        "members_per_session": {
+          "ses_dd8c39259ffeJGGC2FFcTtEElC": 4,
+          "ses_dd8c39261ffeTCA99d0CMB3KIY": 7,
+          "ses_dd8c3947affeVa474NlC6YYB2k": 10,
+          "ses_dd8c391c3ffeRWwiw20B1tOx7u": 4
+        },
+        "original_record_kinds": {
+          "observation": 20,
+          "result": 4,
+          "claim": 1
+        },
+        "participants": [
+          {
+            "dispatch_id": "dispatch-b60b4e52-86c6-432a-b887-5145e854e29a",
+            "parent_dispatch_id": null,
+            "parent_session_id": "ses_dd8c3947affeVa474NlC6YYB2k",
+            "session_id": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+            "after": {
+              "ledger": 5,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            },
+            "through": {
+              "ledger": 18,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            }
+          },
+          {
+            "dispatch_id": "dispatch-61d91ff1-f316-43b2-849f-70adc11624dc",
+            "parent_dispatch_id": null,
+            "parent_session_id": "ses_dd8c3947affeVa474NlC6YYB2k",
+            "session_id": "ses_dd8c39259ffeJGGC2FFcTtEElC",
+            "after": {
+              "ledger": 5,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            },
+            "through": {
+              "ledger": 18,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            }
+          },
+          {
+            "dispatch_id": "dispatch-b6605901-df2a-4813-b292-0ccb439ec014",
+            "parent_dispatch_id": "dispatch-b60b4e52-86c6-432a-b887-5145e854e29a",
+            "parent_session_id": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+            "session_id": "ses_dd8c391c3ffeRWwiw20B1tOx7u",
+            "after": {
+              "ledger": 11,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            },
+            "through": {
+              "ledger": 18,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            }
+          },
+          {
+            "dispatch_id": "dispatch-8939b269-8760-4c4e-bfa8-b996637225ea",
+            "parent_dispatch_id": null,
+            "parent_session_id": "ses_dd8c3947affeVa474NlC6YYB2k",
+            "session_id": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+            "after": {
+              "ledger": 19,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            },
+            "through": {
+              "ledger": 23,
+              "objectives": 0,
+              "objective_links": 0,
+              "review_requests": 0,
+              "review_relationships": 0
+            }
+          }
+        ],
+        "later_population_read_lines": [
+          893,
+          1376,
+          1664
+        ],
+        "coverage": {
+          "complete_objective_history": "unknown",
+          "complete_selected_membership": true,
+          "completion": {
+            "kind": "point-in-time"
+          },
+          "engineering_participation": {
+            "participants": [
+              {
+                "after": {
+                  "ledger": 5,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                },
+                "dispatch_id": "dispatch-b60b4e52-86c6-432a-b887-5145e854e29a",
+                "parent_dispatch_id": null,
+                "parent_session_id": "ses_dd8c3947affeVa474NlC6YYB2k",
+                "session_id": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+                "through": {
+                  "ledger": 18,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                }
+              },
+              {
+                "after": {
+                  "ledger": 5,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                },
+                "dispatch_id": "dispatch-61d91ff1-f316-43b2-849f-70adc11624dc",
+                "parent_dispatch_id": null,
+                "parent_session_id": "ses_dd8c3947affeVa474NlC6YYB2k",
+                "session_id": "ses_dd8c39259ffeJGGC2FFcTtEElC",
+                "through": {
+                  "ledger": 18,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                }
+              },
+              {
+                "after": {
+                  "ledger": 11,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                },
+                "dispatch_id": "dispatch-b6605901-df2a-4813-b292-0ccb439ec014",
+                "parent_dispatch_id": "dispatch-b60b4e52-86c6-432a-b887-5145e854e29a",
+                "parent_session_id": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+                "session_id": "ses_dd8c391c3ffeRWwiw20B1tOx7u",
+                "through": {
+                  "ledger": 18,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                }
+              },
+              {
+                "after": {
+                  "ledger": 19,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                },
+                "dispatch_id": "dispatch-8939b269-8760-4c4e-bfa8-b996637225ea",
+                "parent_dispatch_id": null,
+                "parent_session_id": "ses_dd8c3947affeVa474NlC6YYB2k",
+                "session_id": "ses_dd8c39261ffeTCA99d0CMB3KIY",
+                "through": {
+                  "ledger": 23,
+                  "objective_links": 0,
+                  "objectives": 0,
+                  "review_relationships": 0,
+                  "review_requests": 0
+                }
+              }
+            ],
+            "source_store_id": "c79f6294-8919-46a4-94cb-a8b50d149ad2",
+            "unresolved": []
+          },
+          "excluded_records": 1,
+          "exclusion_effect": "explicit supporting-basis gaps; excluded originals are not population members",
+          "exclusions": [],
+          "gaps": [
+            {
+              "code": "representative-highlights",
+              "detail": "Highlights select at most two recent records per significant category, including coverage gaps, independently of the page limit. They are representatives, not a complete chronology. Relationship detail is limited to 20 references per included record; omissions are qualified on that record."
+            },
+            {
+              "code": "literal-discovery",
+              "detail": "Discovery filters scan all eligible records inside this authorized scope and append boundary before paging. match is literal ASCII-folded substring search over authored prose and named observed metadata, not native bodies, semantic search or a guarantee of relevance."
+            },
+            {
+              "code": "claims-not-verification",
+              "detail": "Completion, assessments and QA verdicts remain authored claims. No aggregate proves successful delivery or resolves a concern."
+            },
+            {
+              "code": "native-originals-unavailable",
+              "detail": "This view does not read native history, assignments, model reasoning or tool bodies. Exact native originals retain their existing source-owner limitations."
+            },
+            {
+              "code": "relationship-meaning",
+              "detail": "Paths follow explicit recorded associations in either direction. Authored, candidate and rejected associations remain qualified; connectedness is not causation, correctness or release acceptance."
+            },
+            {
+              "code": "review-owner-boundary",
+              "detail": "Only applicable caller-owned review requests are eligible. Other private and prepared-evaluation requests are not inventoried; absent review detail does not prove that no review happened."
+            },
+            {
+              "code": "authored-objective-associations",
+              "detail": "Objective membership, phases, confidence and typed relations are attributed interpretations. Source resolution does not establish causation, native dispatch, historical review membership or verified correctness."
+            },
+            {
+              "code": "objective-source-scope",
+              "detail": "Only sources available within the selected scope and pinned append boundaries are projected. Unavailable or outside source identities and their associations are withheld; source coverage and overall objective completeness remain unknown."
+            },
+            {
+              "code": "association-correction-only",
+              "detail": "link-correction confirms or rejects an objective association. It does not correct the truth of the source claim. current_relationship considers only corrections visible within this selected scope and boundary."
+            },
+            {
+              "code": "requester-owned-review-scope",
+              "detail": "Only the actual caller's applicable frozen review requests are projected. Inaccessible, reserved preparation or outside-scope manifests are not expanded. Their identifiers and counts are not disclosed."
+            },
+            {
+              "code": "review-source-scope",
+              "detail": "Review relationships require an available original in the selected scope and append boundary. Missing or outside sources are withheld; absence here does not establish complete observed review coverage."
+            },
+            {
+              "code": "review-request-is-not-inspection",
+              "detail": "Frozen membership and rechecks describe requested scope. Cited, claimed-inspected, finding and correction relationships retain their authored attribution; they do not establish whole-request inspection, native review binding, correction success or overall release acceptance."
+            }
+          ],
+          "learning_activity_excluded": 1,
+          "objective_count": null,
+          "participant_sources": 15,
+          "participating_sessions": [
+            "ses_dd8c391c3ffeRWwiw20B1tOx7u",
+            "ses_dd8c39259ffeJGGC2FFcTtEElC",
+            "ses_dd8c39261ffeTCA99d0CMB3KIY"
+          ],
+          "relationship_basis": "all returned relationship continuations exhausted for every selected record page; references outside owner resolution remain unqualified",
+          "review_access": "requester-owned complete mandates only; other reviews remain unqualified",
+          "selected_candidates": 11,
+          "selection_basis": "explicit ordinary work scope; separate goals and unknown relationships remain distinct",
+          "sessions": [
+            "ses_dd8c3947affeVa474NlC6YYB2k"
+          ],
+          "source_records": 10,
+          "unresolved_dispatches": []
+        }
+      }
+    },
+    {
+      "name": "standalone-same-agent-complete-owned-source-delivery",
+      "status": "PASS",
+      "evidence": {
+        "learning_root": "ses_dd8c37874ffeG9MfMZYv3xUxAz",
+        "learning_create_line": 1416,
+        "helper": "ses_dd8c37714ffeZq0mW8IHCfdupJ",
+        "helper_create_line": 1439,
+        "delivery_line": 1486,
+        "bytes": 327205,
+        "delivery_sha256": "37fd2a9a647730cc04af1471f304648868a1fbe733cc657eaec4a1f9e4b7f116",
+        "originals": 25,
+        "owner_reads": 100,
+        "source_delivery_journal_sequences": [
+          597,
+          599,
+          603,
+          621,
+          692,
+          705
+        ]
+      }
+    },
+    {
+      "name": "native-engineering-isolation-census",
+      "status": "PASS",
+      "evidence": {
+        "census_sessions": [
+          "ses_dd8c38178ffeCYM9o5NFhXgUrz",
+          "ses_dd8c38c8affeX1m5l9OTAyGSY6",
+          "ses_dd8c391c3ffeRWwiw20B1tOx7u",
+          "ses_dd8c39259ffeJGGC2FFcTtEElC",
+          "ses_dd8c39261ffeTCA99d0CMB3KIY",
+          "ses_dd8c3947affeVa474NlC6YYB2k"
+        ],
+        "learning_interval_lines": [
+          1416,
+          1528
+        ],
+        "learning_interval_observations": [],
+        "post_restore_extra_probe_lines": [
+          1701,
+          2156
+        ],
+        "post_restore_engineering_observations": [],
+        "learning_handbacks": [
+          {
+            "line": 1504,
+            "recipient": "ses_dd8c37874ffeG9MfMZYv3xUxAz",
+            "source": "subagent",
+            "childID": "ses_dd8c37714ffeZq0mW8IHCfdupJ",
+            "agent": "reviewer",
+            "state": "completed"
+          },
+          {
+            "line": 1717,
+            "recipient": "ses_dd8c37874ffeG9MfMZYv3xUxAz",
+            "source": "subagent",
+            "childID": "ses_dd8c37714ffeZq0mW8IHCfdupJ",
+            "agent": "reviewer",
+            "state": "error"
+          }
+        ],
+        "explicit_s5_reader_prompt_line": 1529
+      }
+    },
+    {
+      "name": "failed-helper-retrieval-attribution",
+      "status": "PASS",
+      "evidence": {
+        "native_failed_read_lines": [
+          1468,
+          1473
+        ],
+        "native_call_ids": [
+          "call_2273c8974002dRbnpXPUYoYtxm",
+          "call_2273c8996001QoLofBcxCrxTxw"
+        ],
+        "retained_activity_rows": [
+          {
+            "actor": {
+              "agent": "reviewer",
+              "session_id": "ses_dd8c37714ffeZq0mW8IHCfdupJ"
+            },
+            "detail": "insights:learning-source",
+            "elapsed_ms": 22,
+            "invocation": {
+              "call_id": "call_2273c8974002dRbnpXPUYoYtxm",
+              "message_id": "msg_2273c8909001jo5O7vU5A2T5id",
+              "session_id": "ses_dd8c37714ffeZq0mW8IHCfdupJ"
+            },
+            "outcome": "failed",
+            "phase": "evidence-retrieval",
+            "recorded_at": "2026-11-29T12:16:48.531Z",
+            "returned_bytes": 0,
+            "subject_id": null
+          },
+          {
+            "actor": {
+              "agent": "reviewer",
+              "session_id": "ses_dd8c37714ffeZq0mW8IHCfdupJ"
+            },
+            "detail": "insights:learning-source",
+            "elapsed_ms": 7,
+            "invocation": {
+              "call_id": "call_2273c8996001QoLofBcxCrxTxw",
+              "message_id": "msg_2273c8909001jo5O7vU5A2T5id",
+              "session_id": "ses_dd8c37714ffeZq0mW8IHCfdupJ"
+            },
+            "outcome": "failed",
+            "phase": "evidence-retrieval",
+            "recorded_at": "2026-11-29T12:16:48.541Z",
+            "returned_bytes": 0,
+            "subject_id": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "main-all-provider-requests-remain-in-one-owned-reservation",
+      "status": "PASS",
+      "evidence": {
+        "admitted_sequences": [
+          481,
+          505,
+          533,
+          605
+        ],
+        "denied_sequences": [
+          622,
+          688,
+          693,
+          706
+        ],
+        "admitted_by_recipient": {
+          "root": 2,
+          "helper": 2
+        },
+        "denied_by_recipient": {
+          "root": 3,
+          "helper": 1
+        },
+        "pool": {
+          "pool_key": "fixture-shared-account-pool",
+          "capacity": 4,
+          "reserved": 4,
+          "consumed": 4
+        },
+        "enrollment_enabled": 0,
+        "enrollment_revoked": 0,
+        "admission_sha256": "28dd1c7a2a7bf5f7e40a64ec6816d83edce5c30d28d1a7cf68c629b43ca888ed"
+      }
+    },
+    {
+      "name": "cancelled-all-provider-requests-remain-in-one-owned-reservation",
+      "status": "PASS",
+      "evidence": {
+        "admitted_sequences": [
+          160,
+          185,
+          212,
+          239
+        ],
+        "denied_sequences": [
+          257,
+          275,
+          279,
+          292
+        ],
+        "admitted_by_recipient": {
+          "root": 2,
+          "helper": 2
+        },
+        "denied_by_recipient": {
+          "root": 3,
+          "helper": 1
+        },
+        "pool": {
+          "pool_key": "fixture-shared-account-pool",
+          "capacity": 4,
+          "reserved": 4,
+          "consumed": 4
+        },
+        "enrollment_enabled": 0,
+        "enrollment_revoked": 1,
+        "admission_sha256": "4ff133f0ee9c387b206aae53d760780a710b34560fff9443e6b21a9366c59de1"
+      }
+    },
+    {
+      "name": "native-result-and-recovery-receipt-identity",
+      "status": "PASS",
+      "evidence": {
+        "native_result_line": 1493,
+        "native_result_sha256": "9f83ed5e5a80782efc3f869566b50c543b08443d09bbfcbd0d940931fb43752b",
+        "result_readback_journal_sequences": [
+          630,
+          653,
+          676
+        ],
+        "recovered_receipt": {
+          "format": "loom-evaluation-execution-receipt/v1",
+          "authority_id": "local-scripted-authority",
+          "receipt_id": "fixture-receipt:790ab2779f3f32e03e6c910181764b8fc5320e7be1df104321052a4d514ae487:3",
+          "sequence": 3,
+          "admission_sha256": "28dd1c7a2a7bf5f7e40a64ec6816d83edce5c30d28d1a7cf68c629b43ca888ed",
+          "reservation_id": "fixture-reservation:790ab2779f3f32e03e6c910181764b8fc5320e7be1df104321052a4d514ae487",
+          "execution": "completed",
+          "budget": "settled",
+          "fenced": true,
+          "usage": {
+            "requests": 4,
+            "input_tokens": 4,
+            "output_tokens": 4
+          },
+          "result": {
+            "host_id": "isolated-opencode-242-fixture",
+            "session_id": "ses_dd8c37874ffeG9MfMZYv3xUxAz",
+            "input_id": "msg_eval_790ab2779f3f32e03e6c910181764b8f",
+            "result_id": "msg_2273c8c49001GtHAtfQxv0W5Mr",
+            "sha256": "9f83ed5e5a80782efc3f869566b50c543b08443d09bbfcbd0d940931fb43752b"
+          }
+        },
+        "immediate_paired_restore_exclusion": {
+          "original_session": "ses_dd8c3947affeVa474NlC6YYB2k",
+          "original_is_learning": false,
+          "learning_session": "ses_dd8c37874ffeG9MfMZYv3xUxAz",
+          "learning_is_excluded": true,
+          "helper_session": "ses_dd8c37714ffeZq0mW8IHCfdupJ",
+          "helper_is_excluded": false
+        },
+        "after_reconstruction_exclusion": {
+          "original_session": "ses_dd8c3947affeVa474NlC6YYB2k",
+          "original_is_learning": false,
+          "learning_session": "ses_dd8c37874ffeG9MfMZYv3xUxAz",
+          "learning_is_excluded": true,
+          "helper_session": "ses_dd8c37714ffeZq0mW8IHCfdupJ",
+          "helper_is_excluded": true
+        }
+      }
+    },
+    {
+      "name": "s5-publication-native-reader-binding",
+      "status": "PASS",
+      "evidence": {
+        "native_reader_line": 1555,
+        "publication": {
+          "batch_id": "eval-preparation-4d22c238683cb3201e8cd085f491982a7ee41f64401de97be85e7d6bec55614d",
+          "report_id": "interpretation-b61f086e449bd40109fb10a44118933a2a2f1a0fda3f20759f212b1894e42667",
+          "report_sha256": "72f1b254bbcb90b84bc5efec0e0ab7e991bafe156710cc32b64380c589edae3a",
+          "qualification": "publication-mechanics-only"
+        },
+        "native_reader_section": "overview",
+        "has_more_pages": true,
+        "qualification": [
+          "Machine-validated publication; reasoning quality and review independence are not established.",
+          "This view does not assess later revisions; inspect authorized interpretation history."
+        ]
+      }
+    },
+    {
+      "name": "frozen-retry-state-and-current-native-grants",
+      "status": "PASS",
+      "evidence": {
+        "frozen_batch_id": "f9f66b51-1bfe-4492-9333-bca6aa71025c",
+        "subject_sha256": "39c3a7c725f44f276f8233d71aa65dc4ad99f812ee829bfb30741d3c5cf1f4f9",
+        "retained_member_checkpoint_count": 1,
+        "unchanged_boundary": {
+          "classification_sequence": 0,
+          "dispatch_from": "{\"order\":6,\"position\":6}",
+          "dispatch_through": "{\"order\":6,\"position\":6}",
+          "examined_sources": 3,
+          "excluded_sources": 0,
+          "from_ledger": 58,
+          "from_objective_links": 0,
+          "from_objectives": 0,
+          "from_owner": 1,
+          "from_review_relationships": 0,
+          "from_review_requests": 0,
+          "namespace_through": "{\"ledger\":65,\"objective_links\":0,\"objectives\":0,\"review_relationships\":0,\"review_requests\":1}",
+          "new_sources": 3,
+          "observed_ledger": 65,
+          "observed_objective_links": 0,
+          "observed_objectives": 0,
+          "observed_review_relationships": 0,
+          "observed_review_requests": 0,
+          "previous_checkpoint": "93e5af04-94c9-4c55-8816-c719329ebff9",
+          "subject_id": "subject-438dd6d98e16caa08fe00c2136c2a5d9b08e846d22f2e1c282759261c59d825a",
+          "subject_sha256": "39c3a7c725f44f276f8233d71aa65dc4ad99f812ee829bfb30741d3c5cf1f4f9",
+          "through_ledger": 65,
+          "through_objective_links": 0,
+          "through_objectives": 0,
+          "through_owner": 1,
+          "through_review_relationships": 0,
+          "through_review_requests": 0,
+          "withdrawn_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        "permission_sequences": {
+          "selected_source_revoked": 891,
+          "selected_source_restored": 896,
+          "later_source_still_denied": 897,
+          "later_source_denied_after_retry": 926
+        },
+        "states": {
+          "denied_owner_state": {
+            "frozen_state": "pending",
+            "opportunity": {
+              "session_id": "ses_dd8c3562fffexyOAiNJ6D1pQD0",
+              "state": "blocked",
+              "reason": "native-authorization-unavailable",
+              "generation": 6,
+              "updated_at": "2026-11-29T12:17:00.535Z"
+            }
+          },
+          "recovered_owner_state": {
+            "frozen_state": "complete",
+            "opportunity": {
+              "session_id": "ses_dd8c3562fffexyOAiNJ6D1pQD0",
+              "state": "blocked",
+              "reason": "native-authorization-unavailable",
+              "generation": 7,
+              "updated_at": "2026-11-29T12:17:00.866Z"
+            }
+          },
+          "fresh_denied_owner_state": {
+            "frozen_state": "complete",
+            "opportunity": {
+              "session_id": "ses_dd8c3562fffexyOAiNJ6D1pQD0",
+              "state": "blocked",
+              "reason": "native-authorization-unavailable",
+              "generation": 8,
+              "updated_at": "2026-11-29T12:17:01.226Z"
+            }
+          },
+          "final_owner_state": {
+            "frozen_state": "complete",
+            "opportunity": {
+              "session_id": "ses_dd8c3562fffexyOAiNJ6D1pQD0",
+              "state": "blocked",
+              "reason": "native-authorization-unavailable",
+              "generation": 8,
+              "updated_at": "2026-11-29T12:17:01.226Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "cancelled-late-producer-output-restart-and-isolation",
+      "status": "PASS",
+      "evidence": {
+        "engineering_sessions": [
+          "ses_dd8c33c9dffe4Q5bFhoGaGF7Xb",
+          "ses_dd8c33e03ffeXOMJK1AvZYi2py"
+        ],
+        "engineering_observations": [],
+        "learning_interval_lines": [
+          382,
+          516
+        ],
+        "interruption_journal_sequence": 251,
+        "late_provider_return_journal_sequence": 263,
+        "native_interruption_lines": [
+          459
+        ],
+        "handbacks": [
+          {
+            "line": 460,
+            "recipient": "ses_dd8c336aeffeXvli9VGAAPORi1",
+            "source": "subagent",
+            "childID": "ses_dd8c335c4ffeaaOXnNBOrnlTuB",
+            "agent": "reviewer",
+            "state": "cancelled"
+          },
+          {
+            "line": 508,
+            "recipient": "ses_dd8c336aeffeXvli9VGAAPORi1",
+            "source": "subagent",
+            "childID": "ses_dd8c335c4ffeaaOXnNBOrnlTuB",
+            "agent": "reviewer",
+            "state": "error"
+          }
+        ],
+        "cancelled_receipt": {
+          "format": "loom-evaluation-execution-receipt/v1",
+          "authority_id": "local-scripted-authority",
+          "receipt_id": "fixture-receipt:d36be401941b426989f27339bad048652750b8979f5be66959e69fde2f5ad8ee:3",
+          "sequence": 3,
+          "admission_sha256": "4ff133f0ee9c387b206aae53d760780a710b34560fff9443e6b21a9366c59de1",
+          "reservation_id": "fixture-reservation:d36be401941b426989f27339bad048652750b8979f5be66959e69fde2f5ad8ee",
+          "execution": "unknown",
+          "budget": "uncertain",
+          "fenced": true,
+          "usage": null,
+          "result": null
+        },
+        "pre_extra_probe_native_messages": 4
+      }
+    }
+  ],
+  "status": "PASS"
+}

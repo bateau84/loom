@@ -8,6 +8,12 @@ timestamp: 2026-11-29T00:00:00Z
 
 # Session evaluation — #263 completion
 
+This is the retained completion checkpoint preceding the independent acceptance
+findings MAJOR-04 and MAJOR-05. The
+[lifecycle correction report](isolated-learning-263-lifecycle-corrections.md)
+records their reproduction, corrections and updated qualification. The original
+findings, source pins and evidence below retain their historical meaning.
+
 This completes the existing candidate on the accepted standalone learning-Session
 architecture. It does not reopen the native automation alternative, reapply the
 old checkpoint, introduce another scheduler or activate inference. Final

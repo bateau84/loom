@@ -1,0 +1,2649 @@
+{
+  "archives": [
+    {
+      "archive": "major05.tar.gz",
+      "archive_sha256": "caf27f717441ffbcd1c70c8e3973d3369a1ec3fc360baea27d57a3c9fa51be77",
+      "archive_size": 856029,
+      "directories": [
+        ".",
+        "legacy-partial",
+        "legacy-pending"
+      ],
+      "excluded_paths": [],
+      "files": [
+        {
+          "archive_path": "major05/core-focused-final.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/core-focused-final.log",
+          "relative_path": "core-focused-final.log",
+          "sha256": "1d1738a83326284cce611d56ff5ac2413b10e97b90427a6528f8b7a4a9912f05",
+          "size": 12239
+        },
+        {
+          "archive_path": "major05/indexed-scope.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/indexed-scope.log",
+          "relative_path": "indexed-scope.log",
+          "sha256": "33664871ed208e6890b8bcdccd8b1603ceeda3817457185e75bff79d958ca4be",
+          "size": 1694
+        },
+        {
+          "archive_path": "major05/legacy-partial.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial.log",
+          "relative_path": "legacy-partial.log",
+          "sha256": "48d634a940a10eef572473ccd2f89bb603a0242284152dfe0912e3f7e33ebd7a",
+          "size": 413
+        },
+        {
+          "archive_path": "major05/legacy-partial/facts.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial/facts.json",
+          "relative_path": "legacy-partial/facts.json",
+          "sha256": "f6410a35a19b6e7dd083afac8b481f2ff46fe7725c782841bc05f3f68e9e92e3",
+          "size": 133366
+        },
+        {
+          "archive_path": "major05/legacy-partial/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial/learning.sqlite",
+          "relative_path": "legacy-partial/learning.sqlite",
+          "sha256": "a8fffdbb8efd605f3f5a36b84867bcfb9d53cddba5ccd8866ae510d8f76e1f2a",
+          "size": 2785280
+        },
+        {
+          "archive_path": "major05/legacy-partial/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial/learning.sqlite-shm",
+          "relative_path": "legacy-partial/learning.sqlite-shm",
+          "sha256": "94c52626e381838ac8224696485444624696409a08a6a0c4f3b3a543e6c11ec0",
+          "size": 32768
+        },
+        {
+          "archive_path": "major05/legacy-partial/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial/learning.sqlite-wal",
+          "relative_path": "legacy-partial/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major05/legacy-partial/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial/ledger.sqlite",
+          "relative_path": "legacy-partial/ledger.sqlite",
+          "sha256": "cf89fd32064f9ce4615adeca764a8b3988e1f4a42d996123cd67394b3e5505c9",
+          "size": 237568
+        },
+        {
+          "archive_path": "major05/legacy-partial/ledger.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial/ledger.sqlite-shm",
+          "relative_path": "legacy-partial/ledger.sqlite-shm",
+          "sha256": "b3f7653c3032d38c6cd13272728e7653f3bdfcdb6d6770bc09640b99dc0cab0a",
+          "size": 32768
+        },
+        {
+          "archive_path": "major05/legacy-partial/ledger.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-partial/ledger.sqlite-wal",
+          "relative_path": "legacy-partial/ledger.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major05/legacy-pending.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending.log",
+          "relative_path": "legacy-pending.log",
+          "sha256": "0395edae50fd9cb927a242718366051774df1f6304ef07a36afb60ea4ef75a58",
+          "size": 388
+        },
+        {
+          "archive_path": "major05/legacy-pending/facts.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending/facts.json",
+          "relative_path": "legacy-pending/facts.json",
+          "sha256": "991f10c14258f973c0d1ef00de04c95ec12c427d29634f46d7cdb2f7cae64575",
+          "size": 243425
+        },
+        {
+          "archive_path": "major05/legacy-pending/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending/learning.sqlite",
+          "relative_path": "legacy-pending/learning.sqlite",
+          "sha256": "3549ba5db29f041e4ec9d30330ae746258e6977342cbfa3a42531a7765b375bf",
+          "size": 2150400
+        },
+        {
+          "archive_path": "major05/legacy-pending/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending/learning.sqlite-shm",
+          "relative_path": "legacy-pending/learning.sqlite-shm",
+          "sha256": "1ad41fc030dd60aacde8266954ea378574643a645edd09438c8a903728c1f1d0",
+          "size": 32768
+        },
+        {
+          "archive_path": "major05/legacy-pending/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending/learning.sqlite-wal",
+          "relative_path": "legacy-pending/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major05/legacy-pending/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending/ledger.sqlite",
+          "relative_path": "legacy-pending/ledger.sqlite",
+          "sha256": "ea8653f4126d900a64f1ed6d80e9432e0e52844551d50faea2cbc7b51e4e155a",
+          "size": 552960
+        },
+        {
+          "archive_path": "major05/legacy-pending/ledger.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending/ledger.sqlite-shm",
+          "relative_path": "legacy-pending/ledger.sqlite-shm",
+          "sha256": "00e31473315856b2631d37bcf8fb29a17ffa3b228476479a9bf6d742fbc4eeea",
+          "size": 32768
+        },
+        {
+          "archive_path": "major05/legacy-pending/ledger.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-pending/ledger.sqlite-wal",
+          "relative_path": "legacy-pending/ledger.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major05/legacy-transition.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/legacy-transition.ts",
+          "relative_path": "legacy-transition.ts",
+          "sha256": "d402370164ab56368529ec3732c7d480ef3807b2f542d1d284d07042a197cf28",
+          "size": 6022
+        },
+        {
+          "archive_path": "major05/lifecycle-baseline.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/lifecycle-baseline.log",
+          "relative_path": "lifecycle-baseline.log",
+          "sha256": "f5a2494f94fafa1bb61bd386c1ecde7f92f726970beec0e1b8888957b05d3132",
+          "size": 2767
+        },
+        {
+          "archive_path": "major05/lifecycle-first-green.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/lifecycle-first-green.log",
+          "relative_path": "lifecycle-first-green.log",
+          "sha256": "bda834e12e157bf1155426d40cbff159a3c7e94a1e711a673c43d0905fdc93c6",
+          "size": 384
+        },
+        {
+          "archive_path": "major05/lifecycle-large.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/lifecycle-large.log",
+          "relative_path": "lifecycle-large.log",
+          "sha256": "0fc379da0a8417382c3bc2447f4b60ee37b39e51c8a26ed8a29b036049e3447b",
+          "size": 615
+        },
+        {
+          "archive_path": "major05/nearby256-baseline.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/nearby256-baseline.log",
+          "relative_path": "nearby256-baseline.log",
+          "sha256": "2ddff1b70f22da6cc922d576eea65cacb9af20e6a5ce8c298f5aea9c7623dcd2",
+          "size": 2349
+        },
+        {
+          "archive_path": "major05/progress-full-page-green.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/progress-full-page-green.log",
+          "relative_path": "progress-full-page-green.log",
+          "sha256": "fd6a724259bfc542a6251dce8d642148e441e4428ad418475c95ec06638262ff",
+          "size": 299
+        },
+        {
+          "archive_path": "major05/progress-full-page-red.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/progress-full-page-red.log",
+          "relative_path": "progress-full-page-red.log",
+          "sha256": "4c7d129cf61c4554878921718902ddec465a90ae663feffe6be7165f7195914a",
+          "size": 1855
+        },
+        {
+          "archive_path": "major05/public-progress.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/public-progress.log",
+          "relative_path": "public-progress.log",
+          "sha256": "47f0323532342d67f6ad033ac3eb871a6a0d66f59b27b563e797f6d8c59a8b74",
+          "size": 1197
+        },
+        {
+          "archive_path": "major05/purpose-precedence-green-final.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/purpose-precedence-green-final.log",
+          "relative_path": "purpose-precedence-green-final.log",
+          "sha256": "0bd09ad61f89ab3ae1a87bf16e34036819d70fc141ce0880201aff83d6468384",
+          "size": 1503
+        },
+        {
+          "archive_path": "major05/purpose-precedence-green.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/purpose-precedence-green.log",
+          "relative_path": "purpose-precedence-green.log",
+          "sha256": "54dd9162646a65fb0f77e4c1946ccea95b343d4eea6f09c37936554623005be5",
+          "size": 2290
+        },
+        {
+          "archive_path": "major05/purpose-precedence-red.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/purpose-precedence-red.log",
+          "relative_path": "purpose-precedence-red.log",
+          "sha256": "dbdf3cee9d3b059eaf674347bb89c7b097431549f54218c9d92c357e6bee75b3",
+          "size": 1483
+        },
+        {
+          "archive_path": "major05/related-first.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/related-first.log",
+          "relative_path": "related-first.log",
+          "sha256": "7869be3a091eb4ec75298f01b00278a2c154102f6161409e8393e8dfe6e40332",
+          "size": 4124
+        },
+        {
+          "archive_path": "major05/typecheck-final.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/typecheck-final.log",
+          "relative_path": "typecheck-final.log",
+          "sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+          "size": 15
+        },
+        {
+          "archive_path": "major05/typecheck-first.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05/typecheck-first.log",
+          "relative_path": "typecheck-first.log",
+          "sha256": "2e19d50b76049d707a452e9321fb0306704e4863348158d0ead895154cff22b9",
+          "size": 694
+        }
+      ],
+      "name": "major05",
+      "original_file_bytes": 6274402,
+      "original_file_count": 32,
+      "source_directory": "/workspace/scratch/572b2285fa71/qualification/major05",
+      "verification": {
+        "extracted_file_hashes": "PASS",
+        "repeated_build_sha256": "caf27f717441ffbcd1c70c8e3973d3369a1ec3fc360baea27d57a3c9fa51be77",
+        "safe_relative_paths_and_normalized_metadata": "PASS",
+        "source_directory_unchanged": "PASS"
+      }
+    },
+    {
+      "archive": "major05-authorization.tar.gz",
+      "archive_sha256": "6ae7af1fb61ca98e8af6e791bf7dd8426b08955b404908b29c1af88305c5172b",
+      "archive_size": 5625,
+      "directories": [
+        "."
+      ],
+      "excluded_paths": [],
+      "files": [
+        {
+          "archive_path": "major05-authorization/green-focused.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-authorization/green-focused.log",
+          "relative_path": "green-focused.log",
+          "sha256": "08580a2b9ceaee42f837d8111b448795aecc5ec1eff5a41a3a31a6d91f834b97",
+          "size": 502
+        },
+        {
+          "archive_path": "major05-authorization/green-related-phase-gates.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-authorization/green-related-phase-gates.log",
+          "relative_path": "green-related-phase-gates.log",
+          "sha256": "c9418714fe5688c24605e5b035bbbe224236e376f17679131bdd2c47edfab562",
+          "size": 4936
+        },
+        {
+          "archive_path": "major05-authorization/green-related.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-authorization/green-related.log",
+          "relative_path": "green-related.log",
+          "sha256": "f251af7d671dfe0f1ff146efe9d7e3e444389058770c8981fee5106eea88d09e",
+          "size": 10915
+        },
+        {
+          "archive_path": "major05-authorization/red-baseline.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-authorization/red-baseline.log",
+          "relative_path": "red-baseline.log",
+          "sha256": "17a0a89301908ea6196278031d5b879556d5113e87b72a997a084f512b91ebad",
+          "size": 2730
+        },
+        {
+          "archive_path": "major05-authorization/registered-retirement-baseline.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-authorization/registered-retirement-baseline.log",
+          "relative_path": "registered-retirement-baseline.log",
+          "sha256": "1c884c462a68a0b94d5ecb24794b161601101818217eab4571a1c7b4f9cf67a7",
+          "size": 1595
+        },
+        {
+          "archive_path": "major05-authorization/registered-retirement-integrated.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-authorization/registered-retirement-integrated.log",
+          "relative_path": "registered-retirement-integrated.log",
+          "sha256": "20c234b3c136d9a048f3225165c0313701c02776586b6c0d9d4d117d5d6457bf",
+          "size": 283
+        },
+        {
+          "archive_path": "major05-authorization/typecheck.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-authorization/typecheck.log",
+          "relative_path": "typecheck.log",
+          "sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+          "size": 15
+        }
+      ],
+      "name": "major05-authorization",
+      "original_file_bytes": 20976,
+      "original_file_count": 7,
+      "source_directory": "/workspace/scratch/572b2285fa71/qualification/major05-authorization",
+      "verification": {
+        "extracted_file_hashes": "PASS",
+        "repeated_build_sha256": "6ae7af1fb61ca98e8af6e791bf7dd8426b08955b404908b29c1af88305c5172b",
+        "safe_relative_paths_and_normalized_metadata": "PASS",
+        "source_directory_unchanged": "PASS"
+      }
+    },
+    {
+      "archive": "major05-history.tar.gz",
+      "archive_sha256": "ccc96e570d0e4ef7015d0d2a3f0a70275bb4b78b9e482e6e5127896d99dadbe0",
+      "archive_size": 5317,
+      "directories": [
+        "."
+      ],
+      "excluded_paths": [],
+      "files": [
+        {
+          "archive_path": "major05-history/green-history-and-backup.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/green-history-and-backup.log",
+          "relative_path": "green-history-and-backup.log",
+          "sha256": "3a2b89325d1e438c46a7b4a951936f2020c2f6257188a70d38b52af4b27f855f",
+          "size": 745
+        },
+        {
+          "archive_path": "major05-history/green-related.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/green-related.log",
+          "relative_path": "green-related.log",
+          "sha256": "0b7bd71f746a74ab37bff49ed343fa7acf8b2df8f3e7d4a9229ab28615deb365",
+          "size": 5072
+        },
+        {
+          "archive_path": "major05-history/green-retired-and-retained.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/green-retired-and-retained.log",
+          "relative_path": "green-retired-and-retained.log",
+          "sha256": "0a3992305506be4046ada34a33629b04f64d576e0b23a3b45487593bb4399732",
+          "size": 401
+        },
+        {
+          "archive_path": "major05-history/green-retired-prefix.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/green-retired-prefix.log",
+          "relative_path": "green-retired-prefix.log",
+          "sha256": "49e6942bab4aeb1e6594586fca1271b56055b67255fd5bec08006d15129ae6d1",
+          "size": 266
+        },
+        {
+          "archive_path": "major05-history/legacy-interpretation.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/legacy-interpretation.log",
+          "relative_path": "legacy-interpretation.log",
+          "sha256": "8a0c7b24a871da7a7a8fa0bcca2848257fe0f00a80af0f68fd9656a078dde57a",
+          "size": 216
+        },
+        {
+          "archive_path": "major05-history/legacy-interpretation.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/legacy-interpretation.ts",
+          "relative_path": "legacy-interpretation.ts",
+          "sha256": "3f4d2d5756bcff6f689d360f9304b73246b7a61d5eea09b2d4a350830182a1c1",
+          "size": 4960
+        },
+        {
+          "archive_path": "major05-history/red-backup-paged-contract.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/red-backup-paged-contract.log",
+          "relative_path": "red-backup-paged-contract.log",
+          "sha256": "9558af51b83af158d2eb4ec70ad1b2174e663af0f8d104ffae2969cb4ec74eda",
+          "size": 1034
+        },
+        {
+          "archive_path": "major05-history/red-backup-retained-coverage.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/red-backup-retained-coverage.log",
+          "relative_path": "red-backup-retained-coverage.log",
+          "sha256": "23eb60675618ed2bfe3eade8226d9d69993eda5c564d1e7a7fb9b5e5e3425dbd",
+          "size": 1058
+        },
+        {
+          "archive_path": "major05-history/red-backup-retired-cursor.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/red-backup-retired-cursor.log",
+          "relative_path": "red-backup-retired-cursor.log",
+          "sha256": "6ef4ffcaf4df7064f7622b959da5828a639e3b9b9e09e16e0cbef2c5a3271ded",
+          "size": 1055
+        },
+        {
+          "archive_path": "major05-history/red-prefix-authorization.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/red-prefix-authorization.log",
+          "relative_path": "red-prefix-authorization.log",
+          "sha256": "e66ce220e7277cbc536da7d7483f799c7c8138ee3e1d274c3245c4382e9a01df",
+          "size": 1475
+        },
+        {
+          "archive_path": "major05-history/red-retained-origin.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/red-retained-origin.log",
+          "relative_path": "red-retained-origin.log",
+          "sha256": "8441d51d697d3ed328431c6653c1f4ab8cc80c37eaf85c0d6263abd424be9433",
+          "size": 1386
+        },
+        {
+          "archive_path": "major05-history/red-retired-prefix.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/red-retired-prefix.log",
+          "relative_path": "red-retired-prefix.log",
+          "sha256": "47c48129dde51cb794f0f15ce6f662a38fb4dcde74a6fb4e1f61a021e5056047",
+          "size": 1348
+        },
+        {
+          "archive_path": "major05-history/typecheck-progress.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/typecheck-progress.log",
+          "relative_path": "typecheck-progress.log",
+          "sha256": "2e19d50b76049d707a452e9321fb0306704e4863348158d0ead895154cff22b9",
+          "size": 694
+        },
+        {
+          "archive_path": "major05-history/typecheck.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-history/typecheck.log",
+          "relative_path": "typecheck.log",
+          "sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+          "size": 15
+        }
+      ],
+      "name": "major05-history",
+      "original_file_bytes": 19725,
+      "original_file_count": 14,
+      "source_directory": "/workspace/scratch/572b2285fa71/qualification/major05-history",
+      "verification": {
+        "extracted_file_hashes": "PASS",
+        "repeated_build_sha256": "ccc96e570d0e4ef7015d0d2a3f0a70275bb4b78b9e482e6e5127896d99dadbe0",
+        "safe_relative_paths_and_normalized_metadata": "PASS",
+        "source_directory_unchanged": "PASS"
+      }
+    },
+    {
+      "archive": "major05-retained-scope.tar.gz",
+      "archive_sha256": "4018d715c2a687e8855229bff1e607c9f08dd7dd3c649bc4a67fa2525bb90853",
+      "archive_size": 4703,
+      "directories": [
+        "."
+      ],
+      "excluded_paths": [],
+      "files": [
+        {
+          "archive_path": "major05-retained-scope/green-causal-final.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/green-causal-final.log",
+          "relative_path": "green-causal-final.log",
+          "sha256": "a3f5c59f9ee98c7eeca4a8cb86cc9677a2ed81e8f3b344cf5ef08bb9f0c4245c",
+          "size": 701
+        },
+        {
+          "archive_path": "major05-retained-scope/green-causal.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/green-causal.log",
+          "relative_path": "green-causal.log",
+          "sha256": "47117f36933b987847848184bb288200e4be0ffe7b886a4d7c953e98ec0e1b41",
+          "size": 570
+        },
+        {
+          "archive_path": "major05-retained-scope/green-related-final.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/green-related-final.log",
+          "relative_path": "green-related-final.log",
+          "sha256": "10f9dc01b42e6559fa305da422625b7e58f508c5c7100ac27d473d0395e0b8a6",
+          "size": 3383
+        },
+        {
+          "archive_path": "major05-retained-scope/green-related.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/green-related.log",
+          "relative_path": "green-related.log",
+          "sha256": "e674cbb14a7472d12bc1171ede863829154cb9401055a02693da2b9c8d374aab",
+          "size": 3253
+        },
+        {
+          "archive_path": "major05-retained-scope/legacy-complete.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/legacy-complete.log",
+          "relative_path": "legacy-complete.log",
+          "sha256": "c2225e834b7343e7ff8090705ee8ec9c2cd1405e4f68904475944ee989f1f56c",
+          "size": 256
+        },
+        {
+          "archive_path": "major05-retained-scope/legacy-complete.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/legacy-complete.ts",
+          "relative_path": "legacy-complete.ts",
+          "sha256": "f72f4ccefa8ed8da1a9dcf41be929e6b189a83d2ec12111f3f8152522ba0d0d3",
+          "size": 5015
+        },
+        {
+          "archive_path": "major05-retained-scope/red-9a03fed.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/red-9a03fed.log",
+          "relative_path": "red-9a03fed.log",
+          "sha256": "ed7d01f578d6bf94af32831b2bfecbe545ad48d0633065909b09e1f7ceadffe8",
+          "size": 1648
+        },
+        {
+          "archive_path": "major05-retained-scope/red-expanded-9a03fed.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/red-expanded-9a03fed.log",
+          "relative_path": "red-expanded-9a03fed.log",
+          "sha256": "bbc390c1459d692d236b1c2d70652340c683d251265cadb1503ef94c6da0d1a0",
+          "size": 3422
+        },
+        {
+          "archive_path": "major05-retained-scope/red-strict-unknown-coverage.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/red-strict-unknown-coverage.log",
+          "relative_path": "red-strict-unknown-coverage.log",
+          "sha256": "90c7317754f63df33779752c9338a828d4561018c18e9aeb979825c53c8bb07c",
+          "size": 1434
+        },
+        {
+          "archive_path": "major05-retained-scope/typecheck-final.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/typecheck-final.log",
+          "relative_path": "typecheck-final.log",
+          "sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+          "size": 15
+        },
+        {
+          "archive_path": "major05-retained-scope/typecheck.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope/typecheck.log",
+          "relative_path": "typecheck.log",
+          "sha256": "8366207267355d3e3d5bf3bf6e8c94c5f93f6078c34f08973fa2b38cdda6cc92",
+          "size": 15
+        }
+      ],
+      "name": "major05-retained-scope",
+      "original_file_bytes": 19712,
+      "original_file_count": 11,
+      "source_directory": "/workspace/scratch/572b2285fa71/qualification/major05-retained-scope",
+      "verification": {
+        "extracted_file_hashes": "PASS",
+        "repeated_build_sha256": "4018d715c2a687e8855229bff1e607c9f08dd7dd3c649bc4a67fa2525bb90853",
+        "safe_relative_paths_and_normalized_metadata": "PASS",
+        "source_directory_unchanged": "PASS"
+      }
+    },
+    {
+      "archive": "major45-review.tar.gz",
+      "archive_sha256": "e3e497b22203e9fd6f4562f2995ec1ca59235ab38a0294c7d03d4f4952f8e349",
+      "archive_size": 6916875,
+      "directories": [
+        ".",
+        "cursor-cancel-resume-0RuxH2",
+        "cursor-cancel-resume-NpoLnP",
+        "cursor-cancel-resume-OLv34x",
+        "cursor-cancel-resume-bUwRdK",
+        "cursor-cancel-resume-cZiCHE",
+        "cursor-cancel-resume-ga0U9M",
+        "delayed-ancestor-pages-1yoXCi",
+        "delayed-ancestor-pages-QDqgDV",
+        "delayed-ancestor-pages-Urj3Bt",
+        "delayed-ancestor-pages-k2mr6t",
+        "delayed-ancestor-pages-l4mYpT",
+        "delayed-ancestor-pages-yAHm76",
+        "historical-cutoff-1Yvp4C",
+        "historical-cutoff-IBOQkH",
+        "historical-cutoff-QfxT0h",
+        "historical-cutoff-TJB6J7",
+        "historical-cutoff-UxxQUs",
+        "historical-cutoff-iafP8R",
+        "historical-cutoff-uk5V1I",
+        "historical-cutoff-zraxDF",
+        "historical-interpretation-4mcPPs",
+        "historical-interpretation-A1QUmV",
+        "legacy-forward-hfsn5fb7",
+        "paired-historical-interpretation-9a03fedbf4e3",
+        "paired-historical-interpretation-9a03fedbf4e3/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436",
+        "paired-historical-interpretation-9a03fedbf4e3/backup",
+        "paired-historical-interpretation-9a03fedbf4e3/project",
+        "paired-historical-interpretation-9a03fedbf4e3/restored",
+        "paired-historical-interpretation-9a03fedbf4e3/restored/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436",
+        "paired-legacy-cursor-9a03fedbf4e3",
+        "paired-legacy-cursor-9a03fedbf4e3/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f",
+        "paired-legacy-cursor-9a03fedbf4e3/backup",
+        "paired-legacy-cursor-9a03fedbf4e3/project",
+        "paired-legacy-cursor-9a03fedbf4e3/restored",
+        "paired-legacy-cursor-9a03fedbf4e3/restored/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f",
+        "paired-paged-ancestry-9a03fedbf4e3",
+        "paired-paged-ancestry-9a03fedbf4e3/backup",
+        "paired-paged-ancestry-9a03fedbf4e3/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b",
+        "paired-paged-ancestry-9a03fedbf4e3/project",
+        "paired-paged-ancestry-9a03fedbf4e3/restored",
+        "paired-paged-ancestry-9a03fedbf4e3/restored/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b",
+        "progress-page-size-U8BKmh",
+        "progress-page-size-w6ne2r",
+        "progress-page-size-wsmZ1s",
+        "retained-reuse-7L5vEo",
+        "retained-reuse-WO38sf",
+        "retained-reuse-m8AiRS",
+        "retired-context-grants-KekOUi",
+        "retired-context-grants-KnMTIF",
+        "retired-context-grants-MtLQqw",
+        "retired-context-grants-NIZVjx",
+        "retired-context-grants-voZ6jw",
+        "retired-context-grants-wVwK1a"
+      ],
+      "excluded_paths": [],
+      "files": [
+        {
+          "archive_path": "major45-review/authorization-independent.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/authorization-independent.log",
+          "relative_path": "authorization-independent.log",
+          "sha256": "00c494212d3a7752d8b463e1ab5a05f9932c1f8bde34c965753916f1b37688a5",
+          "size": 1076
+        },
+        {
+          "archive_path": "major45-review/check-paired-restore.py",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/check-paired-restore.py",
+          "relative_path": "check-paired-restore.py",
+          "sha256": "c4100ddbf33b986db04541f766bfbce3c524d8035bf429c4744a6bdf3d4bca1e",
+          "size": 3949
+        },
+        {
+          "archive_path": "major45-review/combined-final-regressions.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/combined-final-regressions.log",
+          "relative_path": "combined-final-regressions.log",
+          "sha256": "f261f31a960f3de85b9b2477a96a36a139e9189addc0ca11812c7fe8b9250d21",
+          "size": 13160
+        },
+        {
+          "archive_path": "major45-review/combined-review.md",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/combined-review.md",
+          "relative_path": "combined-review.md",
+          "sha256": "675f8e5cf539390ac87ae5d3b277ffa03daf5adb56687aac53cb7be73d4780dd",
+          "size": 18495
+        },
+        {
+          "archive_path": "major45-review/core-committed-independent.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/core-committed-independent.log",
+          "relative_path": "core-committed-independent.log",
+          "sha256": "e5aea4d96d02ac9b169b7beca7c534cdcff2d2e0821b4f414678a4c632e44b29",
+          "size": 6957
+        },
+        {
+          "archive_path": "major45-review/core-integrated-independent.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/core-integrated-independent.log",
+          "relative_path": "core-integrated-independent.log",
+          "sha256": "5ddd285e0b21114c4d6b4df253a9fdb85d82b0ce16a073eea1dad437d868b8dc",
+          "size": 972
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-0RuxH2/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-0RuxH2/learning.sqlite",
+          "relative_path": "cursor-cancel-resume-0RuxH2/learning.sqlite",
+          "sha256": "38d1437411c882a719ddefbd5ffc073b4d3bde6f8d63036c39c427d04975c230",
+          "size": 258048
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-0RuxH2/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-0RuxH2/learning.sqlite-shm",
+          "relative_path": "cursor-cancel-resume-0RuxH2/learning.sqlite-shm",
+          "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-0RuxH2/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-0RuxH2/learning.sqlite-wal",
+          "relative_path": "cursor-cancel-resume-0RuxH2/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-0RuxH2/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-0RuxH2/ledger.sqlite",
+          "relative_path": "cursor-cancel-resume-0RuxH2/ledger.sqlite",
+          "sha256": "3171cb366715d17ccab18d6608d36370499aa8820407120f34c24b59956e30f8",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-0RuxH2/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-0RuxH2/observed.json",
+          "relative_path": "cursor-cancel-resume-0RuxH2/observed.json",
+          "sha256": "3e1602df7a04dd72d97325dfe711b948ed08638e4ac4ac2c121f5d4e6163326f",
+          "size": 672
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-NpoLnP/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-NpoLnP/learning.sqlite",
+          "relative_path": "cursor-cancel-resume-NpoLnP/learning.sqlite",
+          "sha256": "2ac1ab9e9bb36a11103c653b41d599843a2d6bc73efb190200fee0e2681375ee",
+          "size": 299008
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-NpoLnP/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-NpoLnP/ledger.sqlite",
+          "relative_path": "cursor-cancel-resume-NpoLnP/ledger.sqlite",
+          "sha256": "8cd2a32d2b195f23cb3fc570bcdf3c4ad6d2be141f5362aa5cb018ca5f20aea4",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-NpoLnP/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-NpoLnP/observed.json",
+          "relative_path": "cursor-cancel-resume-NpoLnP/observed.json",
+          "sha256": "faff092c5fb06f8000aaf5db8084ec8520be51a92880f70a4af426345f397249",
+          "size": 672
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-OLv34x/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-OLv34x/learning.sqlite",
+          "relative_path": "cursor-cancel-resume-OLv34x/learning.sqlite",
+          "sha256": "2110a6cba6cb30aa3153f47f85fe6240ce7810e318608db6eeb9da5d3f8d391d",
+          "size": 258048
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-OLv34x/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-OLv34x/ledger.sqlite",
+          "relative_path": "cursor-cancel-resume-OLv34x/ledger.sqlite",
+          "sha256": "3a53ed0cd9fe1935bdee53c70992997369edd0f0cc78a7979f0cb9fc77962a0a",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-OLv34x/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-OLv34x/observed.json",
+          "relative_path": "cursor-cancel-resume-OLv34x/observed.json",
+          "sha256": "b18b214bbb9b864fef1eb13854a64ee0de7bce093bc93b6a46cbd492ed0f51cb",
+          "size": 672
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-bUwRdK/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-bUwRdK/learning.sqlite",
+          "relative_path": "cursor-cancel-resume-bUwRdK/learning.sqlite",
+          "sha256": "5d762ba1ae181ef29c59d071a2b88153b61c3a11576bf26db8863b6c62a51626",
+          "size": 299008
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-bUwRdK/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-bUwRdK/ledger.sqlite",
+          "relative_path": "cursor-cancel-resume-bUwRdK/ledger.sqlite",
+          "sha256": "1cb7a0ed919f2af1c193269f5ac390632dbfe4a9241be08cff4103fd7ec86ed2",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-bUwRdK/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-bUwRdK/observed.json",
+          "relative_path": "cursor-cancel-resume-bUwRdK/observed.json",
+          "sha256": "f8bb84f8ea76375591d2a856dad8682264a53e65ed9dca4044714b2d13c545f5",
+          "size": 672
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-cZiCHE/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-cZiCHE/learning.sqlite",
+          "relative_path": "cursor-cancel-resume-cZiCHE/learning.sqlite",
+          "sha256": "8922780f87431d34e309eaead5929710722492b35f0aea5ba4a065e516dc69bd",
+          "size": 299008
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-cZiCHE/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-cZiCHE/ledger.sqlite",
+          "relative_path": "cursor-cancel-resume-cZiCHE/ledger.sqlite",
+          "sha256": "a3f0888cdb8ff1a1fa7ece88045b704af9f83c110fa63cc89b878e9532e0364d",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-cZiCHE/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-cZiCHE/observed.json",
+          "relative_path": "cursor-cancel-resume-cZiCHE/observed.json",
+          "sha256": "04a94c4433997698818159ee2ddc53533ee46c80405ecd96b416af28c42def58",
+          "size": 672
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-ga0U9M/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-ga0U9M/learning.sqlite",
+          "relative_path": "cursor-cancel-resume-ga0U9M/learning.sqlite",
+          "sha256": "1e82e7a88cb24fcdb793548ee82931116f41df5e55ffd282a908c2e602e6dc22",
+          "size": 299008
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-ga0U9M/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-ga0U9M/ledger.sqlite",
+          "relative_path": "cursor-cancel-resume-ga0U9M/ledger.sqlite",
+          "sha256": "7986f7c6f68aed59492fda904c679da98f58fed15986cfff1d8bf9847164f293",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/cursor-cancel-resume-ga0U9M/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/cursor-cancel-resume-ga0U9M/observed.json",
+          "relative_path": "cursor-cancel-resume-ga0U9M/observed.json",
+          "sha256": "4e5afed55d552013a4a5bfb5901948ab6f683678e5ab681793b71ccf5cf85528",
+          "size": 672
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-1yoXCi/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-1yoXCi/learning.sqlite",
+          "relative_path": "delayed-ancestor-pages-1yoXCi/learning.sqlite",
+          "sha256": "52c6df32a37f6ef1e87990424a3b684613f80236cb5ea370fca1538d34e5bf83",
+          "size": 3682304
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-1yoXCi/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-1yoXCi/ledger.sqlite",
+          "relative_path": "delayed-ancestor-pages-1yoXCi/ledger.sqlite",
+          "sha256": "a08566ae1e831522ce9ad8eb5ade2ac7da731fe8952f8afed734230e3a7b5979",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-1yoXCi/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-1yoXCi/observed.json",
+          "relative_path": "delayed-ancestor-pages-1yoXCi/observed.json",
+          "sha256": "f7532803542275c40c6b5ab4c7d06f489a86f4e7e54dd6a6f252df1d0c23d001",
+          "size": 1998
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-QDqgDV/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-QDqgDV/learning.sqlite",
+          "relative_path": "delayed-ancestor-pages-QDqgDV/learning.sqlite",
+          "sha256": "9725bb58a4aaa9d2dbd792410800a0d2818c42e951953900baba69b090976e38",
+          "size": 3682304
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-QDqgDV/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-QDqgDV/learning.sqlite-shm",
+          "relative_path": "delayed-ancestor-pages-QDqgDV/learning.sqlite-shm",
+          "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-QDqgDV/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-QDqgDV/learning.sqlite-wal",
+          "relative_path": "delayed-ancestor-pages-QDqgDV/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-QDqgDV/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-QDqgDV/ledger.sqlite",
+          "relative_path": "delayed-ancestor-pages-QDqgDV/ledger.sqlite",
+          "sha256": "c2878e84a620a2d7ec6939e447146d1f336b2f6a380495fbf75ad0eb70deb964",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-QDqgDV/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-QDqgDV/observed.json",
+          "relative_path": "delayed-ancestor-pages-QDqgDV/observed.json",
+          "sha256": "18b6680b7f73d20f9d6a258a1634745c608a17797319ea43716af0c112642041",
+          "size": 1998
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-Urj3Bt/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-Urj3Bt/learning.sqlite",
+          "relative_path": "delayed-ancestor-pages-Urj3Bt/learning.sqlite",
+          "sha256": "cba51513ab2c1951ff4d64788403b8f69eff848341a06797741893b18a507db4",
+          "size": 3678208
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-Urj3Bt/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-Urj3Bt/ledger.sqlite",
+          "relative_path": "delayed-ancestor-pages-Urj3Bt/ledger.sqlite",
+          "sha256": "71f9fc149de2240df66baf3699c1e3e797a341517bccbce5c66236b2a5ae4417",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-Urj3Bt/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-Urj3Bt/observed.json",
+          "relative_path": "delayed-ancestor-pages-Urj3Bt/observed.json",
+          "sha256": "f724c1261a4240f8dd0d6ff09eafd984b4936b7e9b615b126a081c7335636412",
+          "size": 1998
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-k2mr6t/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-k2mr6t/learning.sqlite",
+          "relative_path": "delayed-ancestor-pages-k2mr6t/learning.sqlite",
+          "sha256": "8b8cf10b71edb02c6136b30ce82d15a3ff961fbf23223cd99ad0d8a89cf9cba0",
+          "size": 3604480
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-k2mr6t/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-k2mr6t/learning.sqlite-shm",
+          "relative_path": "delayed-ancestor-pages-k2mr6t/learning.sqlite-shm",
+          "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-k2mr6t/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-k2mr6t/learning.sqlite-wal",
+          "relative_path": "delayed-ancestor-pages-k2mr6t/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-k2mr6t/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-k2mr6t/ledger.sqlite",
+          "relative_path": "delayed-ancestor-pages-k2mr6t/ledger.sqlite",
+          "sha256": "eef83adef6a9f0f1742f7019a2605e749e8dbe05cfd225ddfb4959c9113875f0",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-k2mr6t/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-k2mr6t/observed.json",
+          "relative_path": "delayed-ancestor-pages-k2mr6t/observed.json",
+          "sha256": "19070bb59e7f826d208ff9a6f1c35fc0d56af51fc7adc70f0013698ed733b6a1",
+          "size": 1998
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-l4mYpT/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-l4mYpT/learning.sqlite",
+          "relative_path": "delayed-ancestor-pages-l4mYpT/learning.sqlite",
+          "sha256": "c507f83b97c37bc9acb81a47e380c030c37849c25a1e3bc6fdacf94b31da0bb5",
+          "size": 3682304
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-l4mYpT/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-l4mYpT/ledger.sqlite",
+          "relative_path": "delayed-ancestor-pages-l4mYpT/ledger.sqlite",
+          "sha256": "eebe89bb02926c53ed88ce82eb831cbe35e8e53168761cbdfc74e060d1915243",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-l4mYpT/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-l4mYpT/observed.json",
+          "relative_path": "delayed-ancestor-pages-l4mYpT/observed.json",
+          "sha256": "9e883cb916e3446fa2332bfc2dd891876a79c87aec6c01c81daeb2dc040c35b0",
+          "size": 1998
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-yAHm76/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-yAHm76/learning.sqlite",
+          "relative_path": "delayed-ancestor-pages-yAHm76/learning.sqlite",
+          "sha256": "8039520b93c40d6d63036c3cb129b34da84ecdb691479a2da40df84854c6f934",
+          "size": 3682304
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-yAHm76/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-yAHm76/ledger.sqlite",
+          "relative_path": "delayed-ancestor-pages-yAHm76/ledger.sqlite",
+          "sha256": "4ec2e0752d7893fa52e2e2f04da822da3d1154933f8788cccf924e60e0154fbc",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/delayed-ancestor-pages-yAHm76/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/delayed-ancestor-pages-yAHm76/observed.json",
+          "relative_path": "delayed-ancestor-pages-yAHm76/observed.json",
+          "sha256": "669f1cae7a6aad83f3d6d0c535154eb05b652d548e3ac7f0652037fc0d20b737",
+          "size": 1998
+        },
+        {
+          "archive_path": "major45-review/draft-indexed-query-plan.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-indexed-query-plan.json",
+          "relative_path": "draft-indexed-query-plan.json",
+          "sha256": "90225cd7150899aee4012f9826fd57baee4a821fdb5255cf4ab96382f34e1a3c",
+          "size": 6693
+        },
+        {
+          "archive_path": "major45-review/draft-lifecycle-independent.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-lifecycle-independent.log",
+          "relative_path": "draft-lifecycle-independent.log",
+          "sha256": "7477dcf65a3fcd6f1798f8e0ca4d78cf8795b4878fb211cd1a6c2b42eade7ea2",
+          "size": 1546
+        },
+        {
+          "archive_path": "major45-review/draft-lifecycle-indexed-independent.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-lifecycle-indexed-independent.log",
+          "relative_path": "draft-lifecycle-indexed-independent.log",
+          "sha256": "2234af70050494b01eeb4f50c3d9915be8690493f341bd32e621be5e5bb5bbcd",
+          "size": 1494
+        },
+        {
+          "archive_path": "major45-review/draft-lifecycle-probes.test.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-lifecycle-probes.test.ts",
+          "relative_path": "draft-lifecycle-probes.test.ts",
+          "sha256": "ab435fa4219443e8ac7368008bb406eaff933d1099c861f1d135b47f12ea80b3",
+          "size": 23499
+        },
+        {
+          "archive_path": "major45-review/draft-progress-page-size-fixed.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-progress-page-size-fixed.log",
+          "relative_path": "draft-progress-page-size-fixed.log",
+          "sha256": "e90dc18765d8879219a8143a0c140126ce01bf0fcc586898b8dace1540701dda",
+          "size": 820
+        },
+        {
+          "archive_path": "major45-review/draft-progress-page-size-harness-error.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-progress-page-size-harness-error.log",
+          "relative_path": "draft-progress-page-size-harness-error.log",
+          "sha256": "9010301f5e0b484f76de918fae2cf72942dd0291607fa3faecff0665a039419e",
+          "size": 923
+        },
+        {
+          "archive_path": "major45-review/draft-progress-page-size.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-progress-page-size.log",
+          "relative_path": "draft-progress-page-size.log",
+          "sha256": "86b26baa0be4cb49452bf7b7631237a57573e647a067dbb98d06270883174428",
+          "size": 466
+        },
+        {
+          "archive_path": "major45-review/draft-query-plan.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/draft-query-plan.json",
+          "relative_path": "draft-query-plan.json",
+          "sha256": "4b9f59d58362ba9b50b9d646d684aecc6626cb90e71f0d223e71328871d520c4",
+          "size": 1431
+        },
+        {
+          "archive_path": "major45-review/evidence-manifest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/evidence-manifest.json",
+          "relative_path": "evidence-manifest.json",
+          "sha256": "ee65601e1b13d920dde067aad9bc01aeea1fbb5abae997335ff789420e75338e",
+          "size": 6789
+        },
+        {
+          "archive_path": "major45-review/final-source-provenance.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/final-source-provenance.json",
+          "relative_path": "final-source-provenance.json",
+          "sha256": "d5f584a2de8635ab67224e323119bdedc419cf98be07012761977cc8333f4532",
+          "size": 1520
+        },
+        {
+          "archive_path": "major45-review/final-typecheck.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/final-typecheck.log",
+          "relative_path": "final-typecheck.log",
+          "sha256": "09947197642b1cc64f308d6cdb602dd1a45eb0d661d926661803f3f1aaa3f4e0",
+          "size": 146
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-1Yvp4C/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-1Yvp4C/learning.sqlite",
+          "relative_path": "historical-cutoff-1Yvp4C/learning.sqlite",
+          "sha256": "2cf2167f60d55fc19ea484d7bc0a20def5ebda75329740562c9caa27b7c06ff8",
+          "size": 270336
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-1Yvp4C/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-1Yvp4C/ledger.sqlite",
+          "relative_path": "historical-cutoff-1Yvp4C/ledger.sqlite",
+          "sha256": "64fc705fa2a4785fccafd7ee9ef8c434fdb56889ac7c45c8aa7e43ce0e518c46",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-IBOQkH/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-IBOQkH/learning.sqlite",
+          "relative_path": "historical-cutoff-IBOQkH/learning.sqlite",
+          "sha256": "eab96aee7832755a27843f1a95ce66d0e26266bea5c014e4ac6f825224586344",
+          "size": 348160
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-IBOQkH/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-IBOQkH/ledger.sqlite",
+          "relative_path": "historical-cutoff-IBOQkH/ledger.sqlite",
+          "sha256": "babc36ef065d14809ec7f62497e0f27fffc0bb09a3f348288107897feafcb0f1",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-IBOQkH/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-IBOQkH/observed.json",
+          "relative_path": "historical-cutoff-IBOQkH/observed.json",
+          "sha256": "678067bafdf7f3b38f40df06f9be907f39247abc845c834d825147ebeaf128b9",
+          "size": 330
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-QfxT0h/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-QfxT0h/learning.sqlite",
+          "relative_path": "historical-cutoff-QfxT0h/learning.sqlite",
+          "sha256": "24a13c2181a23f0d5be2749407b8f34ca1f8c8135eb6c2819c06cd683720ea13",
+          "size": 348160
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-QfxT0h/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-QfxT0h/ledger.sqlite",
+          "relative_path": "historical-cutoff-QfxT0h/ledger.sqlite",
+          "sha256": "1a83eb924e5d26f0c01d891b7b451a3fa2bb2586c1ec1d9adba1b5af5fe94ae4",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-QfxT0h/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-QfxT0h/observed.json",
+          "relative_path": "historical-cutoff-QfxT0h/observed.json",
+          "sha256": "ce949dd0d0957c941a9347d3fc2ba66a41bdb76c5db8160992e8781d25d9deb8",
+          "size": 330
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-TJB6J7/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-TJB6J7/learning.sqlite",
+          "relative_path": "historical-cutoff-TJB6J7/learning.sqlite",
+          "sha256": "c9925b2caf5fd08f6b627b1985ce92ed8cabfc1cc524a9c30af52655d166a20a",
+          "size": 348160
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-TJB6J7/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-TJB6J7/ledger.sqlite",
+          "relative_path": "historical-cutoff-TJB6J7/ledger.sqlite",
+          "sha256": "6b903c721636420afe24f9be6767c22c5eeec5b1fcb6ff1ab3244a71c175c5b1",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-TJB6J7/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-TJB6J7/observed.json",
+          "relative_path": "historical-cutoff-TJB6J7/observed.json",
+          "sha256": "f2513f4be931a2a27c1aeee697fcccea02eaf654c65d182371428b7988f534c5",
+          "size": 330
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-UxxQUs/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-UxxQUs/learning.sqlite",
+          "relative_path": "historical-cutoff-UxxQUs/learning.sqlite",
+          "sha256": "bda80f71ad81b9589db8db769226b919c83bbd62d0c3b193d2deac747a69b226",
+          "size": 348160
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-UxxQUs/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-UxxQUs/ledger.sqlite",
+          "relative_path": "historical-cutoff-UxxQUs/ledger.sqlite",
+          "sha256": "1fb9d4b875b8aecfdbcd939551dc78ff7d94dea2df3da13ccf5c24e75b7df5d9",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-UxxQUs/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-UxxQUs/observed.json",
+          "relative_path": "historical-cutoff-UxxQUs/observed.json",
+          "sha256": "c2a61641e2e2095db952cbd3f82b889a06cc8e87ef68005ca83f41a0ef5a797e",
+          "size": 330
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-iafP8R/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-iafP8R/learning.sqlite",
+          "relative_path": "historical-cutoff-iafP8R/learning.sqlite",
+          "sha256": "661d0118e2919fa5a48d7319db1217e64c6c8dd843822eb2763af62e52a4cf13",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-iafP8R/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-iafP8R/ledger.sqlite",
+          "relative_path": "historical-cutoff-iafP8R/ledger.sqlite",
+          "sha256": "91f363d1666ae3c26f6ed3bc3aca966ea2857ff861d5d5450830376ceb5214c6",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-uk5V1I/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-uk5V1I/learning.sqlite",
+          "relative_path": "historical-cutoff-uk5V1I/learning.sqlite",
+          "sha256": "6115aa8495d647ac3569ed7ebf68fc806dc8406cf7581a5c340609fcdc523fa3",
+          "size": 319488
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-uk5V1I/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-uk5V1I/ledger.sqlite",
+          "relative_path": "historical-cutoff-uk5V1I/ledger.sqlite",
+          "sha256": "69a8f9be4ff4ddce44d34fe01e458e22ddf352e5b01ef8578b8bb83e70267deb",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-uk5V1I/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-uk5V1I/observed.json",
+          "relative_path": "historical-cutoff-uk5V1I/observed.json",
+          "sha256": "1ae9bb427119096e46d2630db7e3b95d37d29efbaeaeb092a4587893f48bbaca",
+          "size": 330
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-zraxDF/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-zraxDF/learning.sqlite",
+          "relative_path": "historical-cutoff-zraxDF/learning.sqlite",
+          "sha256": "3a3071e2a4beaa06e422a485e24824a4020df51d3b9e1c24e4f7f24ced959b2a",
+          "size": 348160
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-zraxDF/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-zraxDF/ledger.sqlite",
+          "relative_path": "historical-cutoff-zraxDF/ledger.sqlite",
+          "sha256": "0ad5644efa30960286b4d8b959631760070a7690c95c73f620e7722112f79f94",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/historical-cutoff-zraxDF/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-cutoff-zraxDF/observed.json",
+          "relative_path": "historical-cutoff-zraxDF/observed.json",
+          "sha256": "473c2e54bc285f14b93e39fd1ed361307ea0168fb7f47f859924a4ffe8bf3ebb",
+          "size": 330
+        },
+        {
+          "archive_path": "major45-review/historical-interpretation-4mcPPs/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-interpretation-4mcPPs/learning.sqlite",
+          "relative_path": "historical-interpretation-4mcPPs/learning.sqlite",
+          "sha256": "40b60f49171e7c698bfd96e0d2a78336ec1e773d6474aa8bb085a81cd8abb8c9",
+          "size": 389120
+        },
+        {
+          "archive_path": "major45-review/historical-interpretation-4mcPPs/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-interpretation-4mcPPs/ledger.sqlite",
+          "relative_path": "historical-interpretation-4mcPPs/ledger.sqlite",
+          "sha256": "1dfd29a71ddafbc23aec54b9355735d9c84f36a1a4d9f9ea556c3bccd1e95ae3",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/historical-interpretation-4mcPPs/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-interpretation-4mcPPs/observed.json",
+          "relative_path": "historical-interpretation-4mcPPs/observed.json",
+          "sha256": "74f1f019a599ca19684594aa3de8ef4a27c01a7042082a0a142fc66b0fff76d2",
+          "size": 1399
+        },
+        {
+          "archive_path": "major45-review/historical-interpretation-A1QUmV/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-interpretation-A1QUmV/learning.sqlite",
+          "relative_path": "historical-interpretation-A1QUmV/learning.sqlite",
+          "sha256": "1f3d043a969ec1dba91259b8eafe86fa95081cdd70401aa24e5af9e9c785ea2d",
+          "size": 389120
+        },
+        {
+          "archive_path": "major45-review/historical-interpretation-A1QUmV/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-interpretation-A1QUmV/ledger.sqlite",
+          "relative_path": "historical-interpretation-A1QUmV/ledger.sqlite",
+          "sha256": "c6df192a66c8bc801f010d2c7a950a0157c07feac05849c4ac3f248c869c71d9",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/historical-interpretation-A1QUmV/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/historical-interpretation-A1QUmV/observed.json",
+          "relative_path": "historical-interpretation-A1QUmV/observed.json",
+          "sha256": "a4bdd1cac0b2b4ef737773a1d7df1056179a57a52b8cecb4d5fe05bcb1fd2382",
+          "size": 1399
+        },
+        {
+          "archive_path": "major45-review/independent-probes.test.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/independent-probes.test.ts",
+          "relative_path": "independent-probes.test.ts",
+          "sha256": "2c297679b2ec11a914c6b5c8a0e5f8d11711e1a8e473b55c314b5d9bfcc87c63",
+          "size": 24123
+        },
+        {
+          "archive_path": "major45-review/legacy-forward-core.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/legacy-forward-core.log",
+          "relative_path": "legacy-forward-core.log",
+          "sha256": "410fd7d4891f1cbe657dd5809b84ea400528b8bfc3500a0fd480f54ecd2f32d6",
+          "size": 996
+        },
+        {
+          "archive_path": "major45-review/legacy-forward-hfsn5fb7/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/legacy-forward-hfsn5fb7/learning.sqlite",
+          "relative_path": "legacy-forward-hfsn5fb7/learning.sqlite",
+          "sha256": "57bd65a8705475cbc2efc987d19ad211ca52b306e8c750a7eff6fa673976e5e0",
+          "size": 286720
+        },
+        {
+          "archive_path": "major45-review/legacy-forward-hfsn5fb7/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/legacy-forward-hfsn5fb7/ledger.sqlite",
+          "relative_path": "legacy-forward-hfsn5fb7/ledger.sqlite",
+          "sha256": "cde3b435b877451eec11c8f7f3988ad8b013b7c1a7eb9b3039199afca7da2723",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/major04-independent.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/major04-independent.log",
+          "relative_path": "major04-independent.log",
+          "sha256": "6ecdf460cbb4332acd289c5efee8e697c6db5189ab277e87802b4bac6c633edf",
+          "size": 4249
+        },
+        {
+          "archive_path": "major45-review/major05-cutoff-before.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/major05-cutoff-before.log",
+          "relative_path": "major05-cutoff-before.log",
+          "sha256": "5cfd1bc801c6acada7415c0ba186855f7a0f723a7cf170b64b4257a6e17a0e9b",
+          "size": 1817
+        },
+        {
+          "archive_path": "major45-review/major05-cutoff-harness-error.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/major05-cutoff-harness-error.log",
+          "relative_path": "major05-cutoff-harness-error.log",
+          "sha256": "c885e94a102597e2e176b58f82c183909ec44c724888cb4e96f730c24fcbf120",
+          "size": 1593
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/learning.sqlite",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/learning.sqlite",
+          "sha256": "1f3d043a969ec1dba91259b8eafe86fa95081cdd70401aa24e5af9e9c785ea2d",
+          "size": 389120
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/ledger.sqlite",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/ledger.sqlite",
+          "sha256": "c6df192a66c8bc801f010d2c7a950a0157c07feac05849c4ac3f248c869c71d9",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/backup/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/backup/learning.sqlite",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/backup/learning.sqlite",
+          "sha256": "1f3d043a969ec1dba91259b8eafe86fa95081cdd70401aa24e5af9e9c785ea2d",
+          "size": 389120
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/backup/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/backup/ledger.sqlite",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/backup/ledger.sqlite",
+          "sha256": "c6df192a66c8bc801f010d2c7a950a0157c07feac05849c4ac3f248c869c71d9",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "sha256": "36af4fda25b34782e9c01579f662edd065fbc03e5adcc7654cbb6296c06b3840",
+          "size": 1348
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/commands.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/commands.log",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/commands.log",
+          "sha256": "230ca7c4e7f002563765680a933c1536a067421cd76ebea8d12e83cf46b1dac0",
+          "size": 2840
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/restored/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/restored/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/learning.sqlite",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/restored/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/learning.sqlite",
+          "sha256": "2b79be5fdc0743a0b4cc4043c975cfc98c6188e711ecaadf86ccbb7917bbdb96",
+          "size": 409600
+        },
+        {
+          "archive_path": "major45-review/paired-historical-interpretation-9a03fedbf4e3/restored/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-historical-interpretation-9a03fedbf4e3/restored/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/ledger.sqlite",
+          "relative_path": "paired-historical-interpretation-9a03fedbf4e3/restored/5a6fd926f42e0d6e62e0fe9096a38b1b93477cbf8834f332f580f63c7dcf2436/ledger.sqlite",
+          "sha256": "b023065f285d9a3c156e541f58f4cf8efd3f9f805c4821c5fca2c6228c93081a",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/learning.sqlite",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/learning.sqlite",
+          "sha256": "2110a6cba6cb30aa3153f47f85fe6240ce7810e318608db6eeb9da5d3f8d391d",
+          "size": 258048
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/ledger.sqlite",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/ledger.sqlite",
+          "sha256": "3a53ed0cd9fe1935bdee53c70992997369edd0f0cc78a7979f0cb9fc77962a0a",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/backup/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/backup/learning.sqlite",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/backup/learning.sqlite",
+          "sha256": "2110a6cba6cb30aa3153f47f85fe6240ce7810e318608db6eeb9da5d3f8d391d",
+          "size": 258048
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/backup/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/backup/ledger.sqlite",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/backup/ledger.sqlite",
+          "sha256": "3a53ed0cd9fe1935bdee53c70992997369edd0f0cc78a7979f0cb9fc77962a0a",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "sha256": "b4612ddcb27e296739be0ad52f83fe6ae3562a26fa6c72d691191af0472d5d72",
+          "size": 1324
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/commands.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/commands.log",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/commands.log",
+          "sha256": "9e2efaec9888f74aba85f04dc040fe850c6ba144f4e6d85b6b5371f447c32ac6",
+          "size": 2710
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/restored/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/restored/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/learning.sqlite",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/restored/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/learning.sqlite",
+          "sha256": "da2248fab8ba60570804af208827c52ad319b2ef575b3e4a971c095b59aa08aa",
+          "size": 286720
+        },
+        {
+          "archive_path": "major45-review/paired-legacy-cursor-9a03fedbf4e3/restored/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-legacy-cursor-9a03fedbf4e3/restored/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/ledger.sqlite",
+          "relative_path": "paired-legacy-cursor-9a03fedbf4e3/restored/7bcf92fbb8d19330508f1c614f23934ed2dd64ae215cf0fce3a2141e62f9574f/ledger.sqlite",
+          "sha256": "2885862960d7f82340de12b5d40ba484e4a32aa0dda31927eb84ce365afcd3b3",
+          "size": 172032
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/backup/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/backup/learning.sqlite",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/backup/learning.sqlite",
+          "sha256": "cba51513ab2c1951ff4d64788403b8f69eff848341a06797741893b18a507db4",
+          "size": 3678208
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/backup/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/backup/ledger.sqlite",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/backup/ledger.sqlite",
+          "sha256": "71f9fc149de2240df66baf3699c1e3e797a341517bccbce5c66236b2a5ae4417",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/backup/loom-state-manifest.json",
+          "sha256": "b0f24913da8645bb1f821b2d6161041531e123e1b0af3090728c34dd9cbdf144",
+          "size": 1327
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/commands.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/commands.log",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/commands.log",
+          "sha256": "4fd2ad4917d15921e0d2f6402bbd9b3fe2d1104ffe27cf5c40eb60df22c69cfd",
+          "size": 2731
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/learning.sqlite",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/learning.sqlite",
+          "sha256": "cba51513ab2c1951ff4d64788403b8f69eff848341a06797741893b18a507db4",
+          "size": 3678208
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/ledger.sqlite",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/ledger.sqlite",
+          "sha256": "71f9fc149de2240df66baf3699c1e3e797a341517bccbce5c66236b2a5ae4417",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/restored/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/restored/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/learning.sqlite",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/restored/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/learning.sqlite",
+          "sha256": "cba51513ab2c1951ff4d64788403b8f69eff848341a06797741893b18a507db4",
+          "size": 3678208
+        },
+        {
+          "archive_path": "major45-review/paired-paged-ancestry-9a03fedbf4e3/restored/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-paged-ancestry-9a03fedbf4e3/restored/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/ledger.sqlite",
+          "relative_path": "paired-paged-ancestry-9a03fedbf4e3/restored/e39834bcf2dde9b2fff83b5022768927d3096c98da32e8c2f397c44f753ba02b/ledger.sqlite",
+          "sha256": "33cb084b4dbb28563db8eb6f0c1f870904af7bbed774759dd44f079aecb44ac6",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/paired-restore-results.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/paired-restore-results.json",
+          "relative_path": "paired-restore-results.json",
+          "sha256": "192d845ce26e04370447480c669aad839f91d95e876b0b54fa897f3ba663dfac",
+          "size": 3726
+        },
+        {
+          "archive_path": "major45-review/prior-boundary-reconciliation.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/prior-boundary-reconciliation.log",
+          "relative_path": "prior-boundary-reconciliation.log",
+          "sha256": "5008c7aa18f77999cc7e3e8f1dc1f10cc664d0ed87e4205b8f2562111759d05d",
+          "size": 9337
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-U8BKmh/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-U8BKmh/learning.sqlite",
+          "relative_path": "progress-page-size-U8BKmh/learning.sqlite",
+          "sha256": "9725bb58a4aaa9d2dbd792410800a0d2818c42e951953900baba69b090976e38",
+          "size": 3682304
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-U8BKmh/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-U8BKmh/learning.sqlite-shm",
+          "relative_path": "progress-page-size-U8BKmh/learning.sqlite-shm",
+          "sha256": "fdabdcc4a463876720f95be4104621437feb68b00367d906b5a2683ca233956d",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-U8BKmh/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-U8BKmh/learning.sqlite-wal",
+          "relative_path": "progress-page-size-U8BKmh/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-U8BKmh/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-U8BKmh/ledger.sqlite",
+          "relative_path": "progress-page-size-U8BKmh/ledger.sqlite",
+          "sha256": "75423d7772d6e27187c80447b7f454e1002e845f736a623ac3a6fe674f042c44",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-U8BKmh/ledger.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-U8BKmh/ledger.sqlite-shm",
+          "relative_path": "progress-page-size-U8BKmh/ledger.sqlite-shm",
+          "sha256": "8d781fbd8229988bf976909fa6ebe9963c09c65437bbf69c6b5fa3d5f0279d52",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-U8BKmh/ledger.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-U8BKmh/ledger.sqlite-wal",
+          "relative_path": "progress-page-size-U8BKmh/ledger.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-probe.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-probe.ts",
+          "relative_path": "progress-page-size-probe.ts",
+          "sha256": "08bc174c09f39ca201d364a61155d2460521672a8f31f8ae4239bf3fd5f682e2",
+          "size": 1454
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-w6ne2r/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-w6ne2r/learning.sqlite",
+          "relative_path": "progress-page-size-w6ne2r/learning.sqlite",
+          "sha256": "9725bb58a4aaa9d2dbd792410800a0d2818c42e951953900baba69b090976e38",
+          "size": 3682304
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-w6ne2r/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-w6ne2r/learning.sqlite-shm",
+          "relative_path": "progress-page-size-w6ne2r/learning.sqlite-shm",
+          "sha256": "debe0be020ea5bb0616aa947079e1797965c92e8bf51b23821f2e61a7e4f4701",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-w6ne2r/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-w6ne2r/learning.sqlite-wal",
+          "relative_path": "progress-page-size-w6ne2r/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-w6ne2r/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-w6ne2r/ledger.sqlite",
+          "relative_path": "progress-page-size-w6ne2r/ledger.sqlite",
+          "sha256": "75423d7772d6e27187c80447b7f454e1002e845f736a623ac3a6fe674f042c44",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-w6ne2r/ledger.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-w6ne2r/ledger.sqlite-shm",
+          "relative_path": "progress-page-size-w6ne2r/ledger.sqlite-shm",
+          "sha256": "f804588c0b8830bc2578d4b1c4f81dd41c7c411fb60bd047ec090c650e726e0d",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-w6ne2r/ledger.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-w6ne2r/ledger.sqlite-wal",
+          "relative_path": "progress-page-size-w6ne2r/ledger.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-wsmZ1s/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-wsmZ1s/learning.sqlite",
+          "relative_path": "progress-page-size-wsmZ1s/learning.sqlite",
+          "sha256": "9725bb58a4aaa9d2dbd792410800a0d2818c42e951953900baba69b090976e38",
+          "size": 3682304
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-wsmZ1s/learning.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-wsmZ1s/learning.sqlite-shm",
+          "relative_path": "progress-page-size-wsmZ1s/learning.sqlite-shm",
+          "sha256": "3a5bcedc164c2f1845608ab53d0b86a56790d3161e877db3196fa01a642e161c",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-wsmZ1s/learning.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-wsmZ1s/learning.sqlite-wal",
+          "relative_path": "progress-page-size-wsmZ1s/learning.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-wsmZ1s/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-wsmZ1s/ledger.sqlite",
+          "relative_path": "progress-page-size-wsmZ1s/ledger.sqlite",
+          "sha256": "75423d7772d6e27187c80447b7f454e1002e845f736a623ac3a6fe674f042c44",
+          "size": 245760
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-wsmZ1s/ledger.sqlite-shm",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-wsmZ1s/ledger.sqlite-shm",
+          "relative_path": "progress-page-size-wsmZ1s/ledger.sqlite-shm",
+          "sha256": "2c2be574ee17d1ff6fb1efc685aa737bb2c5760cd0820b70d11abaf66226192a",
+          "size": 32768
+        },
+        {
+          "archive_path": "major45-review/progress-page-size-wsmZ1s/ledger.sqlite-wal",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/progress-page-size-wsmZ1s/ledger.sqlite-wal",
+          "relative_path": "progress-page-size-wsmZ1s/ledger.sqlite-wal",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0
+        },
+        {
+          "archive_path": "major45-review/query-plan.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/query-plan.ts",
+          "relative_path": "query-plan.ts",
+          "sha256": "aaaab50140108b8bfc913ed65262e6739d8c43e33fc9285bf50a40a3210e52cb",
+          "size": 2810
+        },
+        {
+          "archive_path": "major45-review/restored-reader.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/restored-reader.ts",
+          "relative_path": "restored-reader.ts",
+          "sha256": "ae0871e4bb5b2eab0337a89dcc655969e57ac7e3321a50316fda0940677da862",
+          "size": 3105
+        },
+        {
+          "archive_path": "major45-review/retained-final-9cdb665-regressions.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-final-9cdb665-regressions.log",
+          "relative_path": "retained-final-9cdb665-regressions.log",
+          "sha256": "890e69f2e38203a97a0fb35105673a2a1b3c2d5d7c1a70eafb7d7a7e8be31072",
+          "size": 7487
+        },
+        {
+          "archive_path": "major45-review/retained-final-9cdb665-typecheck.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-final-9cdb665-typecheck.log",
+          "relative_path": "retained-final-9cdb665-typecheck.log",
+          "sha256": "6ae4800dbc6e8bda51f907fb9514c234aaa4154bbba93765ccf8d9ca2984d683",
+          "size": 155
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-7L5vEo/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-7L5vEo/learning.sqlite",
+          "relative_path": "retained-reuse-7L5vEo/learning.sqlite",
+          "sha256": "87f11a88d8eca311166659d879ec823701bd128c426d4cabe3193871d0b46512",
+          "size": 1839104
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-7L5vEo/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-7L5vEo/ledger.sqlite",
+          "relative_path": "retained-reuse-7L5vEo/ledger.sqlite",
+          "sha256": "9156d503b9499b725c6389e189536901fa75a433891bdf83ace5bc72e04e61bd",
+          "size": 208896
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-7L5vEo/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-7L5vEo/observed.json",
+          "relative_path": "retained-reuse-7L5vEo/observed.json",
+          "sha256": "e00825f83cac8267e660fb750891520cfb83fea7838fd1fd43bea7e8360d9dfb",
+          "size": 3841
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-7L5vEo/scripted-authority.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-7L5vEo/scripted-authority.sqlite",
+          "relative_path": "retained-reuse-7L5vEo/scripted-authority.sqlite",
+          "sha256": "797ca2d9aeae30d354e8537ee0755ea1f381ba662686b51a684c819ef8fcbf3b",
+          "size": 94208
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-WO38sf/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-WO38sf/learning.sqlite",
+          "relative_path": "retained-reuse-WO38sf/learning.sqlite",
+          "sha256": "648d924c9d6a5385c6f64874b0b7eedb9a03def2c5daaa05e4322dd8ff709a1a",
+          "size": 1576960
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-WO38sf/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-WO38sf/ledger.sqlite",
+          "relative_path": "retained-reuse-WO38sf/ledger.sqlite",
+          "sha256": "a43d4695530766bce3d7130c734e215d3beb60a6fbd73f587287470ea91b1c24",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-WO38sf/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-WO38sf/observed.json",
+          "relative_path": "retained-reuse-WO38sf/observed.json",
+          "sha256": "94d40dae9e7d0489bf6576abff437710ac98077bfdc8adc0f82005be44bd1b2e",
+          "size": 4189
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-WO38sf/scripted-authority.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-WO38sf/scripted-authority.sqlite",
+          "relative_path": "retained-reuse-WO38sf/scripted-authority.sqlite",
+          "sha256": "323b06a662e0dcb7e03925e83ba7b307df1225ed9f6a375095688f2b63f99eff",
+          "size": 94208
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-harness-pending.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-harness-pending.log",
+          "relative_path": "retained-reuse-harness-pending.log",
+          "sha256": "0164fdf81e5dcac2903873e9ca03c85c68bd3158c539e682e336d2cb479d3229",
+          "size": 1346
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-m8AiRS/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-m8AiRS/learning.sqlite",
+          "relative_path": "retained-reuse-m8AiRS/learning.sqlite",
+          "sha256": "ae0e5acf3f01feedf576c515502e317f71ab059ae79135d5ce6a2b334f66fc6d",
+          "size": 503808
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-m8AiRS/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-m8AiRS/ledger.sqlite",
+          "relative_path": "retained-reuse-m8AiRS/ledger.sqlite",
+          "sha256": "86383f578afe6b4ff13275e3cb576800aa4bf1cc962fec94d864828f1a4cc202",
+          "size": 200704
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-m8AiRS/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-m8AiRS/observed.json",
+          "relative_path": "retained-reuse-m8AiRS/observed.json",
+          "sha256": "bad608dc99fcf2bad158a2264eeee058ff0534d4d15cc4f6e313da5a951a55e3",
+          "size": 3749
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-probe.test.ts",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-probe.test.ts",
+          "relative_path": "retained-reuse-probe.test.ts",
+          "sha256": "49b1260655b1620cd510f68621cd18775a72ef15675ae4ddd8abae2975bdc9ab",
+          "size": 8679
+        },
+        {
+          "archive_path": "major45-review/retained-reuse-red-9a03fed.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retained-reuse-red-9a03fed.log",
+          "relative_path": "retained-reuse-red-9a03fed.log",
+          "sha256": "7709cc072494adb9163d04eac96a4f3ac1806e4bfe971ec540183f44c1d878a3",
+          "size": 1567
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-KekOUi/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-KekOUi/learning.sqlite",
+          "relative_path": "retired-context-grants-KekOUi/learning.sqlite",
+          "sha256": "fde29f2e80f7ce8fc602410d9004418692cf1054b969334d3cf4fefa655c9097",
+          "size": 2002944
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-KekOUi/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-KekOUi/ledger.sqlite",
+          "relative_path": "retired-context-grants-KekOUi/ledger.sqlite",
+          "sha256": "1e394796d20e3a9c90530af063038c5603122124b45b4591d86c23999c5d38f7",
+          "size": 204800
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-KekOUi/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-KekOUi/observed.json",
+          "relative_path": "retired-context-grants-KekOUi/observed.json",
+          "sha256": "8aa4d98a4dd15baf689f1952a76eec35a40c0a2e915825a1c437c2055f23a640",
+          "size": 1691
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-KnMTIF/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-KnMTIF/learning.sqlite",
+          "relative_path": "retired-context-grants-KnMTIF/learning.sqlite",
+          "sha256": "b40d38780ee03969e04029ba7daee97bc04a761441ea24a0644156e10ea5bdbb",
+          "size": 2002944
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-KnMTIF/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-KnMTIF/ledger.sqlite",
+          "relative_path": "retired-context-grants-KnMTIF/ledger.sqlite",
+          "sha256": "5c0d0044a24770a5a55016bccdf9d80381e759811f97b598324cd95bc017258c",
+          "size": 204800
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-KnMTIF/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-KnMTIF/observed.json",
+          "relative_path": "retired-context-grants-KnMTIF/observed.json",
+          "sha256": "ea4fae692bcd7913776a396bbcff0fd25c5d52a64d9f2a5030a919ccfc88f77e",
+          "size": 1691
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-MtLQqw/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-MtLQqw/learning.sqlite",
+          "relative_path": "retired-context-grants-MtLQqw/learning.sqlite",
+          "sha256": "cdcf182ea8506c2cbbbc8c0aef4a5835be3ba3c4c420e033e22fbe58c3505345",
+          "size": 2007040
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-MtLQqw/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-MtLQqw/ledger.sqlite",
+          "relative_path": "retired-context-grants-MtLQqw/ledger.sqlite",
+          "sha256": "5976152c0a53bdc0c1e5dbc89101723686fc258568448e1950081db7826cba32",
+          "size": 204800
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-MtLQqw/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-MtLQqw/observed.json",
+          "relative_path": "retired-context-grants-MtLQqw/observed.json",
+          "sha256": "2878c44b177aa1558ac95eca548001c9a44f6506634b0da86512c83212a54de6",
+          "size": 1691
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-NIZVjx/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-NIZVjx/learning.sqlite",
+          "relative_path": "retired-context-grants-NIZVjx/learning.sqlite",
+          "sha256": "0321f5859cc7514cb93f8a7a31f8d9db035e0071b449a90f82770e444447b553",
+          "size": 2002944
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-NIZVjx/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-NIZVjx/ledger.sqlite",
+          "relative_path": "retired-context-grants-NIZVjx/ledger.sqlite",
+          "sha256": "89618bca3c75ce4a6f1955a12f0dc321d113b3c07f09ca351580267fb11e7881",
+          "size": 204800
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-NIZVjx/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-NIZVjx/observed.json",
+          "relative_path": "retired-context-grants-NIZVjx/observed.json",
+          "sha256": "69f918a85d75f174e825937f4069edfea25e7eba41e9412d4dbe4b019ae27204",
+          "size": 1691
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-voZ6jw/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-voZ6jw/learning.sqlite",
+          "relative_path": "retired-context-grants-voZ6jw/learning.sqlite",
+          "sha256": "6ffd3855748a0e4f63943b672942c7f691afd3a41aa735ff7aae3b3af90e0d6d",
+          "size": 2002944
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-voZ6jw/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-voZ6jw/ledger.sqlite",
+          "relative_path": "retired-context-grants-voZ6jw/ledger.sqlite",
+          "sha256": "d3e72f8b9d88c3b86ed84537eb1df69cc55688292691eb4327e6aaf526a749c9",
+          "size": 204800
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-voZ6jw/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-voZ6jw/observed.json",
+          "relative_path": "retired-context-grants-voZ6jw/observed.json",
+          "sha256": "e576464c8f8c08a8e711391bebcbf6046d39ed353dfc9824bd6734edd9fac2b7",
+          "size": 1691
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-wVwK1a/learning.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-wVwK1a/learning.sqlite",
+          "relative_path": "retired-context-grants-wVwK1a/learning.sqlite",
+          "sha256": "4b2762278c78dcfa7900bd622d3c9c856d9951552880a9d80f276af00914ab6c",
+          "size": 1974272
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-wVwK1a/ledger.sqlite",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-wVwK1a/ledger.sqlite",
+          "relative_path": "retired-context-grants-wVwK1a/ledger.sqlite",
+          "sha256": "f8565a1c3e00f511243f24e95bf9b2f5982ffda82558f596841ec8ad102ea2af",
+          "size": 204800
+        },
+        {
+          "archive_path": "major45-review/retired-context-grants-wVwK1a/observed.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/retired-context-grants-wVwK1a/observed.json",
+          "relative_path": "retired-context-grants-wVwK1a/observed.json",
+          "sha256": "751df9b7061edcc7d35944883defd2e9ac9f5e39091402f4be78ce4dd971cf1c",
+          "size": 1691
+        },
+        {
+          "archive_path": "major45-review/review.md",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-review/review.md",
+          "relative_path": "review.md",
+          "sha256": "d8b047239a52bf18c00a9c387072b6d2410085ad456dca4bbad9695790c86f28",
+          "size": 15125
+        }
+      ],
+      "name": "major45-review",
+      "original_file_bytes": 76966972,
+      "original_file_count": 176,
+      "source_directory": "/workspace/scratch/572b2285fa71/qualification/major45-review",
+      "verification": {
+        "extracted_file_hashes": "PASS",
+        "repeated_build_sha256": "e3e497b22203e9fd6f4562f2995ec1ca59235ab38a0294c7d03d4f4952f8e349",
+        "safe_relative_paths_and_normalized_metadata": "PASS",
+        "source_directory_unchanged": "PASS"
+      }
+    },
+    {
+      "archive": "major45-installed.tar.gz",
+      "archive_sha256": "f9f13d8fe8d6087b9ea9dd93059cb65ead6041ab4c4e983c26682750548b52a7",
+      "archive_size": 4007378,
+      "directories": [
+        ".",
+        "artifacts",
+        "install",
+        "run",
+        "run/cancelled-helper",
+        "tmp"
+      ],
+      "excluded_paths": [
+        "/workspace/scratch/572b2285fa71/qualification/major45-installed/install/node_modules"
+      ],
+      "files": [
+        {
+          "archive_path": "major45-installed/artifacts/loom-plugin-2.0.0-alpha.1.tgz",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/artifacts/loom-plugin-2.0.0-alpha.1.tgz",
+          "relative_path": "artifacts/loom-plugin-2.0.0-alpha.1.tgz",
+          "sha256": "2122c97094d81fdc044631cd2be05379af5f025c9e6d3fc87640ef2e67cf2823",
+          "size": 1310239
+        },
+        {
+          "archive_path": "major45-installed/evidence-sha256.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/evidence-sha256.json",
+          "relative_path": "evidence-sha256.json",
+          "sha256": "f14ea26d86b8dd203c9a8a9b2b084f7e4489e2bfe7494b8d5369260145693d4b",
+          "size": 7340
+        },
+        {
+          "archive_path": "major45-installed/install.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/install.log",
+          "relative_path": "install.log",
+          "sha256": "003281d15c2682343b9ad31b2d7151657b8379308f652ea5993574496b6ae68b",
+          "size": 252
+        },
+        {
+          "archive_path": "major45-installed/install/package.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/install/package.json",
+          "relative_path": "install/package.json",
+          "sha256": "24bd7273993bb1afdac021fef32a7bc1035563950a9dc65a6866b86c062b5f94",
+          "size": 152
+        },
+        {
+          "archive_path": "major45-installed/manifest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/manifest.json",
+          "relative_path": "manifest.json",
+          "sha256": "7a233cf72f462b33b13b9bd2c77c823a2371b755be458fdaa2ed9313b628bb9f",
+          "size": 10181
+        },
+        {
+          "archive_path": "major45-installed/pack.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/pack.json",
+          "relative_path": "pack.json",
+          "sha256": "1b26439d1c087ed65cf1038611dff013ce5e6e9c1a7a9e974832af89d2244d03",
+          "size": 30301
+        },
+        {
+          "archive_path": "major45-installed/pack.stderr.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/pack.stderr.log",
+          "relative_path": "pack.stderr.log",
+          "sha256": "9aac3da9a7039a99c345545c32f286aa65c358d571bfce7e00d94625d095c829",
+          "size": 150
+        },
+        {
+          "archive_path": "major45-installed/run-command.sh",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run-command.sh",
+          "relative_path": "run-command.sh",
+          "sha256": "462d61d1b856f6bd825cb8ef00571aa5a0f9afafcb774c9d8f1d05fbbc563f9d",
+          "size": 929
+        },
+        {
+          "archive_path": "major45-installed/run/audit.ndjson",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/audit.ndjson",
+          "relative_path": "run/audit.ndjson",
+          "sha256": "efc6c6c9ec149e7619888720b60b33f7c717c0280077ac789b1004c45b37a9f0",
+          "size": 22779460
+        },
+        {
+          "archive_path": "major45-installed/run/authority-journal.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/authority-journal.json",
+          "relative_path": "run/authority-journal.json",
+          "sha256": "e99f987dad010bac757de5266e4b0131052959bff4c658f818f16c26126ad7df",
+          "size": 314723
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/audit.ndjson",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/audit.ndjson",
+          "relative_path": "run/cancelled-helper/audit.ndjson",
+          "sha256": "51d384f503b712631a75843c96d84e7408729ebada758542e65a850d5f96b749",
+          "size": 3054482
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/authority-journal.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/authority-journal.json",
+          "relative_path": "run/cancelled-helper/authority-journal.json",
+          "sha256": "bfb2db521da40de41e2094f625e679e2c1b89a777f3bc937ce0d6e040edc900b",
+          "size": 102749
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/cancellation-recovery.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/cancellation-recovery.json",
+          "relative_path": "run/cancelled-helper/cancellation-recovery.json",
+          "sha256": "aada971f77a4b9faf6edc8007d9090f8de8c55179b92e3847ea38782759831c7",
+          "size": 10469
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-0.composed-plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-0.composed-plugins.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.composed-plugins.latest.json",
+          "sha256": "a7df2a9300c42aaf0973f9ac0e0abc6321634a91445f2d53bdbdf6b55f313b08",
+          "size": 12670
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-0.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-0.info.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.info.latest.json",
+          "sha256": "e46ad99671f7cc421c704fc41549f0623964939f5cc762a4f4c96c5304b0dfb3",
+          "size": 277
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-0.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-0.plugins.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.plugins.latest.json",
+          "sha256": "a7df2a9300c42aaf0973f9ac0e0abc6321634a91445f2d53bdbdf6b55f313b08",
+          "size": 12670
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-0.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-0.server.stderr.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.server.stderr.txt",
+          "sha256": "d003da9f909243590f5803bb3c0f3fe4bb966b52aabad557044b55010c3296ed",
+          "size": 24198
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-0.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-0.server.stdout.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.server.stdout.txt",
+          "sha256": "7a73b9b9e3c27e5bf7473e81d40f159bd636aeb0fd3bf7051f92dab79127360f",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-1.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-1.info.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.info.latest.json",
+          "sha256": "91ff19912d9d2b56d72a103abe8c5c4e99e1e3f34e93c74fc60fddd032eecd8d",
+          "size": 278
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-1.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-1.plugins.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.plugins.latest.json",
+          "sha256": "a7df2a9300c42aaf0973f9ac0e0abc6321634a91445f2d53bdbdf6b55f313b08",
+          "size": 12670
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-1.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-1.server.stderr.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.server.stderr.txt",
+          "sha256": "d1000582887d883c0bb6a76fd93b37c4d81b433ca3aa29ab9e957b6545fe7e20",
+          "size": 26514
+        },
+        {
+          "archive_path": "major45-installed/run/cancelled-helper/isolated-learning-1.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/cancelled-helper/isolated-learning-1.server.stdout.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.server.stdout.txt",
+          "sha256": "e26d14e3a49f68d7d1e19eef647271ffcd9492fe1ce22c8afdcffb393e65d986",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/frozen-increment-recovery.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/frozen-increment-recovery.json",
+          "relative_path": "run/frozen-increment-recovery.json",
+          "sha256": "b2c75f5effceae3a344774e439718fc5e52184d2b800fd427f12174e7310f044",
+          "size": 48250
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-0.composed-plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-0.composed-plugins.latest.json",
+          "relative_path": "run/isolated-learning-0.composed-plugins.latest.json",
+          "sha256": "50001d8f168b2b378df9db4378ddb7733b8ad86ef8f1a42dc36e9233e27d1324",
+          "size": 12652
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-0.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-0.info.latest.json",
+          "relative_path": "run/isolated-learning-0.info.latest.json",
+          "sha256": "6b54bf734e76d0b6bdc47648289bea757d3eab21041e7a2a38bc24aa1865dd7e",
+          "size": 258
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-0.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-0.plugins.latest.json",
+          "relative_path": "run/isolated-learning-0.plugins.latest.json",
+          "sha256": "50001d8f168b2b378df9db4378ddb7733b8ad86ef8f1a42dc36e9233e27d1324",
+          "size": 12652
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-0.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-0.server.stderr.txt",
+          "relative_path": "run/isolated-learning-0.server.stderr.txt",
+          "sha256": "580c9eb208987b4488dddcd1a891f505647bfd8ef172fc48f5c68fa2321a6567",
+          "size": 21832
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-0.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-0.server.stdout.txt",
+          "relative_path": "run/isolated-learning-0.server.stdout.txt",
+          "sha256": "2fcc61dfce095edc5429b208ed27029884e4bc5ab71b2bd30028c0abf0d8703a",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-1.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-1.info.latest.json",
+          "relative_path": "run/isolated-learning-1.info.latest.json",
+          "sha256": "99bf0125915056250304666ebe78e4609b533d25176172356ef438472ad7b754",
+          "size": 259
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-1.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-1.plugins.latest.json",
+          "relative_path": "run/isolated-learning-1.plugins.latest.json",
+          "sha256": "50001d8f168b2b378df9db4378ddb7733b8ad86ef8f1a42dc36e9233e27d1324",
+          "size": 12652
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-1.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-1.server.stderr.txt",
+          "relative_path": "run/isolated-learning-1.server.stderr.txt",
+          "sha256": "79da3b8b325f564213de448d59b72511ba76de8a35c570adeb52763a8ac29185",
+          "size": 22649
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-1.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-1.server.stdout.txt",
+          "relative_path": "run/isolated-learning-1.server.stdout.txt",
+          "sha256": "bdfddccaef1856d5f50302f278216caa3c7167081c6ef3627fa00da5c5f735ce",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-2.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-2.info.latest.json",
+          "relative_path": "run/isolated-learning-2.info.latest.json",
+          "sha256": "1896da45b5f430fbedad2794b0e192e0f47325cc70255e4a3bda95a57501b460",
+          "size": 259
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-2.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-2.plugins.latest.json",
+          "relative_path": "run/isolated-learning-2.plugins.latest.json",
+          "sha256": "50001d8f168b2b378df9db4378ddb7733b8ad86ef8f1a42dc36e9233e27d1324",
+          "size": 12652
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-2.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-2.server.stderr.txt",
+          "relative_path": "run/isolated-learning-2.server.stderr.txt",
+          "sha256": "2de365617b6a4fdc9dfccb29f9ab90e5169c1cda4d1f0cfb271ed34c8195a8f6",
+          "size": 21361
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-2.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-2.server.stdout.txt",
+          "relative_path": "run/isolated-learning-2.server.stdout.txt",
+          "sha256": "e8be3fc33dab63af2d321cf62a405e7c46f008ad0c205dcf01c27abc1b84f934",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-3.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-3.info.latest.json",
+          "relative_path": "run/isolated-learning-3.info.latest.json",
+          "sha256": "bd3ff1e1ccd5ca8d189de3a24f1e73d6d41780d8ece05db59310dc3de33f7203",
+          "size": 259
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-3.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-3.plugins.latest.json",
+          "relative_path": "run/isolated-learning-3.plugins.latest.json",
+          "sha256": "50001d8f168b2b378df9db4378ddb7733b8ad86ef8f1a42dc36e9233e27d1324",
+          "size": 12652
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-3.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-3.server.stderr.txt",
+          "relative_path": "run/isolated-learning-3.server.stderr.txt",
+          "sha256": "54fd3642f27eb51c4959a8ecbcedac54961b635eedc87bcb69244ca3a138f1ba",
+          "size": 21373
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-3.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-3.server.stdout.txt",
+          "relative_path": "run/isolated-learning-3.server.stdout.txt",
+          "sha256": "d0883df74653fa94826672f9977940e27ec9b0c4b76efd494f0cec43b364b8cb",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-4.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-4.info.latest.json",
+          "relative_path": "run/isolated-learning-4.info.latest.json",
+          "sha256": "697c28117b891c06294d5da50ac63b1b129dbe8137c5edc43ff9256a41d3ed2d",
+          "size": 259
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-4.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-4.plugins.latest.json",
+          "relative_path": "run/isolated-learning-4.plugins.latest.json",
+          "sha256": "50001d8f168b2b378df9db4378ddb7733b8ad86ef8f1a42dc36e9233e27d1324",
+          "size": 12652
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-4.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-4.server.stderr.txt",
+          "relative_path": "run/isolated-learning-4.server.stderr.txt",
+          "sha256": "d1b787d57dbada5f3cab06724bfad8f7f22b8884394650e551d9a24aedb7ad4f",
+          "size": 25247
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-4.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-4.server.stdout.txt",
+          "relative_path": "run/isolated-learning-4.server.stdout.txt",
+          "sha256": "d2c097e6348e9aa9730499dc02a9ca2da1b8716c8ee5cdd65e858478c666703f",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-5.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-5.info.latest.json",
+          "relative_path": "run/isolated-learning-5.info.latest.json",
+          "sha256": "ca002f6bfdfe2b889ae992e438ae5029d48ed993f1ffd69abc2fae8dc4df1f95",
+          "size": 259
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-5.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-5.plugins.latest.json",
+          "relative_path": "run/isolated-learning-5.plugins.latest.json",
+          "sha256": "50001d8f168b2b378df9db4378ddb7733b8ad86ef8f1a42dc36e9233e27d1324",
+          "size": 12652
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-5.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-5.server.stderr.txt",
+          "relative_path": "run/isolated-learning-5.server.stderr.txt",
+          "sha256": "a7dd272341f86f5ecf2b8ba7e2fd2645e2f3da78b912c399ad277bd44cc6b6be",
+          "size": 21571
+        },
+        {
+          "archive_path": "major45-installed/run/isolated-learning-5.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/isolated-learning-5.server.stdout.txt",
+          "relative_path": "run/isolated-learning-5.server.stdout.txt",
+          "sha256": "8bcab5a5a2435e01da5f1f772c3feda0348e5e330c30df019ddc2c94c6ccc9d5",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed/run/report.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/run/report.json",
+          "relative_path": "run/report.json",
+          "sha256": "d78fdf8c7e45554cc3702ef9d2fa5fa8313880526db3b36393114a123eeeb451",
+          "size": 47633
+        },
+        {
+          "archive_path": "major45-installed/runner.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed/runner.log",
+          "relative_path": "runner.log",
+          "sha256": "cff80235d63f418586fc5bf8152fe20b082e8fecbd3326ab4ec02fd2327ec314",
+          "size": 26630
+        }
+      ],
+      "name": "major45-installed",
+      "original_file_bytes": 28057631,
+      "original_file_count": 50,
+      "source_directory": "/workspace/scratch/572b2285fa71/qualification/major45-installed",
+      "verification": {
+        "extracted_file_hashes": "PASS",
+        "repeated_build_sha256": "f9f13d8fe8d6087b9ea9dd93059cb65ead6041ab4c4e983c26682750548b52a7",
+        "safe_relative_paths_and_normalized_metadata": "PASS",
+        "source_directory_unchanged": "PASS"
+      }
+    },
+    {
+      "archive": "major45-installed-final.tar.gz",
+      "archive_sha256": "a860950ae06ba7b42a322fe79a58e6847a68485c7bed70241e1d0d3e4783ec0e",
+      "archive_size": 3994166,
+      "directories": [
+        ".",
+        "artifacts",
+        "install",
+        "run",
+        "run/cancelled-helper",
+        "tmp"
+      ],
+      "excluded_paths": [
+        "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/install/node_modules"
+      ],
+      "files": [
+        {
+          "archive_path": "major45-installed-final/artifacts/loom-plugin-2.0.0-alpha.1.tgz",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/artifacts/loom-plugin-2.0.0-alpha.1.tgz",
+          "relative_path": "artifacts/loom-plugin-2.0.0-alpha.1.tgz",
+          "sha256": "08fdd0ee28c1edbb34be7f2a9ca01e2e6be8c25f8140a9bf74eee63d8ee1bb49",
+          "size": 1310790
+        },
+        {
+          "archive_path": "major45-installed-final/dependency-install.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/dependency-install.log",
+          "relative_path": "dependency-install.log",
+          "sha256": "21ee3d1691dacc74532594a02410e4e75246899526679756634d12159df24a21",
+          "size": 168
+        },
+        {
+          "archive_path": "major45-installed-final/evidence-sha256.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/evidence-sha256.json",
+          "relative_path": "evidence-sha256.json",
+          "sha256": "13c095fe6cc4121a879766655eda02071ad9ebb4b5cc622c80a6cc6f232b41bf",
+          "size": 7729
+        },
+        {
+          "archive_path": "major45-installed-final/install-offline.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/install-offline.log",
+          "relative_path": "install-offline.log",
+          "sha256": "c91a0fa4793d9b4834120393e90c89f5daac2f90f402c74cdb60819133529046",
+          "size": 374
+        },
+        {
+          "archive_path": "major45-installed-final/install.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/install.log",
+          "relative_path": "install.log",
+          "sha256": "cd6211ccea4c5493dd575809237dd080e64cb6998bac76b02a5beb37a694447a",
+          "size": 257
+        },
+        {
+          "archive_path": "major45-installed-final/install/package.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/install/package.json",
+          "relative_path": "install/package.json",
+          "sha256": "433e46848e83e3d1b968b559f0d7b920b638466fae3c83094878dbedf403b698",
+          "size": 158
+        },
+        {
+          "archive_path": "major45-installed-final/manifest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/manifest.json",
+          "relative_path": "manifest.json",
+          "sha256": "e90d38849bd1ce038ac59ce968e8ef9981347c96d93ef8e6adbfafe8f1c0d8d5",
+          "size": 41832
+        },
+        {
+          "archive_path": "major45-installed-final/pack.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/pack.json",
+          "relative_path": "pack.json",
+          "sha256": "dc3119f339fee93052774c7beb75039cc9695c481708711a79e8c952c677e771",
+          "size": 30301
+        },
+        {
+          "archive_path": "major45-installed-final/pack.stderr.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/pack.stderr.log",
+          "relative_path": "pack.stderr.log",
+          "sha256": "9aac3da9a7039a99c345545c32f286aa65c358d571bfce7e00d94625d095c829",
+          "size": 150
+        },
+        {
+          "archive_path": "major45-installed-final/run-command.sh",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run-command.sh",
+          "relative_path": "run-command.sh",
+          "sha256": "f1b8c5fb0b8eb170b7b169899a0232df35f22576423f44f7ded64b95b0befb87",
+          "size": 971
+        },
+        {
+          "archive_path": "major45-installed-final/run/audit.ndjson",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/audit.ndjson",
+          "relative_path": "run/audit.ndjson",
+          "sha256": "4dd3ac5d8016136f22eb9f76e5f12ac51ad611842cfac04b592523fcfbed100c",
+          "size": 22885700
+        },
+        {
+          "archive_path": "major45-installed-final/run/authority-journal.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/authority-journal.json",
+          "relative_path": "run/authority-journal.json",
+          "sha256": "efd408ba2e7c391479ff65052c1a728c2152261322c494642828cb0f858eac20",
+          "size": 317045
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/audit.ndjson",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/audit.ndjson",
+          "relative_path": "run/cancelled-helper/audit.ndjson",
+          "sha256": "a560f37aa8c8c49dfe35ec2dfdef56f560ca4107274c269f72e65a4fc44ab1cf",
+          "size": 3061585
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/authority-journal.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/authority-journal.json",
+          "relative_path": "run/cancelled-helper/authority-journal.json",
+          "sha256": "0760723e60b8ad08c77cbd31ed9a185beb9abff2db21e9385ea0c8d97297ebe0",
+          "size": 102749
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/cancellation-recovery.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/cancellation-recovery.json",
+          "relative_path": "run/cancelled-helper/cancellation-recovery.json",
+          "sha256": "3760389c879dcaa33ed6a2b5c745f32dc6e83c755d433e8ecb0fe7e81d1a0970",
+          "size": 10481
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.composed-plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-0.composed-plugins.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.composed-plugins.latest.json",
+          "sha256": "4fef9a550f3627db7a45150b10d04fdacade13ba3949a87a410391d626b10826",
+          "size": 12694
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-0.info.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.info.latest.json",
+          "sha256": "92ba6cee9032e037a3d9020b6b1482ce8054d8991362d3506086a6bac875d4ad",
+          "size": 283
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-0.plugins.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.plugins.latest.json",
+          "sha256": "4fef9a550f3627db7a45150b10d04fdacade13ba3949a87a410391d626b10826",
+          "size": 12694
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-0.server.stderr.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.server.stderr.txt",
+          "sha256": "9948cdb3420adf6d07b8008bc444bbef47f50678d9ae839bf74fab44c48ecf99",
+          "size": 24666
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-0.server.stdout.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-0.server.stdout.txt",
+          "sha256": "f050c390fbf1210bb274ff2106b4c70e5815fa2de5e0f1b24470f11431948d52",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-1.info.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.info.latest.json",
+          "sha256": "2866dd959f2bf761d824bd2032b99e9483977eed71dfd079830fda4166a2043b",
+          "size": 284
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-1.plugins.latest.json",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.plugins.latest.json",
+          "sha256": "4fef9a550f3627db7a45150b10d04fdacade13ba3949a87a410391d626b10826",
+          "size": 12694
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-1.server.stderr.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.server.stderr.txt",
+          "sha256": "98b9f20e6251f977cf1809a870104a1dfd469947a0f52adc4438666fd3c365db",
+          "size": 27000
+        },
+        {
+          "archive_path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/cancelled-helper/isolated-learning-1.server.stdout.txt",
+          "relative_path": "run/cancelled-helper/isolated-learning-1.server.stdout.txt",
+          "sha256": "d38b8e82c5cb78db1a760659ff151ace51138ed1159c71d5c06b8c3f71920a78",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/frozen-increment-recovery.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/frozen-increment-recovery.json",
+          "relative_path": "run/frozen-increment-recovery.json",
+          "sha256": "71e6cc8ee28bdcbf212725eb35f52715eeddc8cbd4491ca4b12d2f3b04ea9cb2",
+          "size": 48382
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-0.composed-plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-0.composed-plugins.latest.json",
+          "relative_path": "run/isolated-learning-0.composed-plugins.latest.json",
+          "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+          "size": 12676
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-0.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-0.info.latest.json",
+          "relative_path": "run/isolated-learning-0.info.latest.json",
+          "sha256": "bf5c042045703329c0cee037bb1045867437e2686e09f913fe7c773f20d68ede",
+          "size": 264
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-0.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-0.plugins.latest.json",
+          "relative_path": "run/isolated-learning-0.plugins.latest.json",
+          "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+          "size": 12676
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-0.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-0.server.stderr.txt",
+          "relative_path": "run/isolated-learning-0.server.stderr.txt",
+          "sha256": "87afb40f97fcc16ea1b0fb77bca4e1c60544bef9f2c7674511b984f34267e7af",
+          "size": 22101
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-0.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-0.server.stdout.txt",
+          "relative_path": "run/isolated-learning-0.server.stdout.txt",
+          "sha256": "de8a77951b96bfc9bfbcdd48396078f374cc4765023f7074704e044a14dc4c32",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-1.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-1.info.latest.json",
+          "relative_path": "run/isolated-learning-1.info.latest.json",
+          "sha256": "c06460bfa9bc2369c729e394c304ef0eeeb0f5a020e0e5ab7f8ecf0f9273199e",
+          "size": 265
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-1.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-1.plugins.latest.json",
+          "relative_path": "run/isolated-learning-1.plugins.latest.json",
+          "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+          "size": 12676
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-1.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-1.server.stderr.txt",
+          "relative_path": "run/isolated-learning-1.server.stderr.txt",
+          "sha256": "892965edc2ed4484badac33b3df7760fc5386fa68826c06474c2c2a4c9380394",
+          "size": 23113
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-1.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-1.server.stdout.txt",
+          "relative_path": "run/isolated-learning-1.server.stdout.txt",
+          "sha256": "dac78d1ebe14e98c9184b8bbb74c3405908edad292f264dcbef702f77e2b60e2",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-2.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-2.info.latest.json",
+          "relative_path": "run/isolated-learning-2.info.latest.json",
+          "sha256": "0e45f5fd37a5a2ab469cc6c5c3a56652b9a0c726f410c7d830c7a4c41e2d82cd",
+          "size": 265
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-2.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-2.plugins.latest.json",
+          "relative_path": "run/isolated-learning-2.plugins.latest.json",
+          "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+          "size": 12676
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-2.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-2.server.stderr.txt",
+          "relative_path": "run/isolated-learning-2.server.stderr.txt",
+          "sha256": "af7b8295575f61e5cc6ef00da395e22b644c982c5f1ba84408e4a7306838b2cb",
+          "size": 21812
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-2.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-2.server.stdout.txt",
+          "relative_path": "run/isolated-learning-2.server.stdout.txt",
+          "sha256": "2f74424082aa3797ececaf2fe8477cb979bd6d87344c7457ec47e061029bc61a",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-3.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-3.info.latest.json",
+          "relative_path": "run/isolated-learning-3.info.latest.json",
+          "sha256": "df4ad9eb7edf50f8fbba781a6aaae2467a1230f31aec869e213ad905515cac41",
+          "size": 265
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-3.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-3.plugins.latest.json",
+          "relative_path": "run/isolated-learning-3.plugins.latest.json",
+          "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+          "size": 12676
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-3.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-3.server.stderr.txt",
+          "relative_path": "run/isolated-learning-3.server.stderr.txt",
+          "sha256": "04e72bf860ce7a3daa4ea5cf04d33e1507e6081ca234f9d89ba10c906e0a8208",
+          "size": 21826
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-3.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-3.server.stdout.txt",
+          "relative_path": "run/isolated-learning-3.server.stdout.txt",
+          "sha256": "2e121ec9e21002f03250210424aceaab8e53c17030f00c39c00de2002d6bee71",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-4.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-4.info.latest.json",
+          "relative_path": "run/isolated-learning-4.info.latest.json",
+          "sha256": "e44ec61df8771e2c070ddf4729645a1540cc74d760606cbf692e0804b22caa15",
+          "size": 265
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-4.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-4.plugins.latest.json",
+          "relative_path": "run/isolated-learning-4.plugins.latest.json",
+          "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+          "size": 12676
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-4.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-4.server.stderr.txt",
+          "relative_path": "run/isolated-learning-4.server.stderr.txt",
+          "sha256": "8d00f828a03c4b818eb4788416719c6894de5c8cafb69ccdc1cc25ea9a2b0323",
+          "size": 25715
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-4.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-4.server.stdout.txt",
+          "relative_path": "run/isolated-learning-4.server.stdout.txt",
+          "sha256": "3dd5e0aa715f3600e406af4236939de794c7d1a24452bd328a3fec3d7e75a787",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-5.info.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-5.info.latest.json",
+          "relative_path": "run/isolated-learning-5.info.latest.json",
+          "sha256": "cb601bf5f026264cb40f4785312714b02df2b599f0c2bb4a3ea3eac8521b018d",
+          "size": 265
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-5.plugins.latest.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-5.plugins.latest.json",
+          "relative_path": "run/isolated-learning-5.plugins.latest.json",
+          "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+          "size": 12676
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-5.server.stderr.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-5.server.stderr.txt",
+          "relative_path": "run/isolated-learning-5.server.stderr.txt",
+          "sha256": "83c8b4749fb281e6b7c35386e1c2a8263b54918b54a0818bb35fe9fb5eba91a3",
+          "size": 22022
+        },
+        {
+          "archive_path": "major45-installed-final/run/isolated-learning-5.server.stdout.txt",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/isolated-learning-5.server.stdout.txt",
+          "relative_path": "run/isolated-learning-5.server.stdout.txt",
+          "sha256": "2cabe31fc33231f08f784e700fd292d3e62aa906a24fd65681f06d7a75454325",
+          "size": 33
+        },
+        {
+          "archive_path": "major45-installed-final/run/report.json",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/run/report.json",
+          "relative_path": "run/report.json",
+          "sha256": "5ace51a4d8990397c20ee5778a87616f87404b7456d390686dffe277ac051481",
+          "size": 47448
+        },
+        {
+          "archive_path": "major45-installed-final/runner.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/runner.log",
+          "relative_path": "runner.log",
+          "sha256": "fa3f0c87adfe579a4f77f80e759a4c4ea062e1c8644c78cb928c5b08a0cc8f3a",
+          "size": 26479
+        },
+        {
+          "archive_path": "major45-installed-final/worktree.log",
+          "original_path": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final/worktree.log",
+          "relative_path": "worktree.log",
+          "sha256": "c84162c5790f00bebb9af842b0bc551ce164321e280e71d9475081f8b022735f",
+          "size": 132
+        }
+      ],
+      "name": "major45-installed-final",
+      "original_file_bytes": 28210220,
+      "original_file_count": 53,
+      "source_directory": "/workspace/scratch/572b2285fa71/qualification/major45-installed-final",
+      "verification": {
+        "extracted_file_hashes": "PASS",
+        "repeated_build_sha256": "a860950ae06ba7b42a322fe79a58e6847a68485c7bed70241e1d0d3e4783ec0e",
+        "safe_relative_paths_and_normalized_metadata": "PASS",
+        "source_directory_unchanged": "PASS"
+      }
+    }
+  ],
+  "exclusion": "Every entry named node_modules, including directories and symlinks; no other exclusion.",
+  "format": "loom-qualification-retention/v1",
+  "generator": {
+    "path": "build-evidence.py",
+    "python": "3.12.14",
+    "sha256": "c6d317c146c7a38bbcd2598adf4dd764cd1b7e79fbf27e7b23a8cb0f41f12ce9",
+    "zlib": "1.3.2"
+  },
+  "normalization": {
+    "directory_mode": "0755",
+    "file_mode": "0644",
+    "gid": 0,
+    "gname": "",
+    "gzip_filename": "",
+    "gzip_level": 9,
+    "gzip_mtime": 0,
+    "tar_format": "PAX",
+    "tar_mtime": 0,
+    "uid": 0,
+    "uname": ""
+  },
+  "source_root": "/workspace/scratch/572b2285fa71/qualification",
+  "totals": {
+    "archive_bytes": 15790093,
+    "archives": 7,
+    "original_file_bytes": 139569638,
+    "original_files": 343
+  }
+}
