@@ -211,7 +211,7 @@ export class AutomaticLearning {
   }
 
   private priorParticipation(previous: ReturnType<EvaluationStore["incrementalHead"]>) {
-    if (!previous) return { cursor: { ...EMPTY_DISPATCH_CURSOR }, cursors: [] as ParticipantCursor[], participation: undefined as EvaluationParticipation | undefined, group: "" }
+    if (!previous) return { cursor: { ...EMPTY_DISPATCH_CURSOR }, cursors: [] as ParticipantCursor[], participation: undefined as EvaluationParticipation | undefined, group: "", paged: false }
     const subject = this.subjects.read(String(previous.boundary.subject_id), previous.owner_session, String(previous.boundary.subject_sha256))
     this.validateParticipantCheckpoint(subject, previous.boundary)
     const cursor = dispatchBoundary(previous.boundary, "dispatch_through"), cursors = cursorBoundary(previous.boundary, "participant_through")
@@ -219,7 +219,7 @@ export class AutomaticLearning {
     const participation = retired && subject.participation ? { ...subject.participation, participants: [] } : subject.participation
     return { cursor, cursors: retired ? [] : cursors,
       participation: participation?.participants.length || participation?.unresolved.length ? participation : undefined,
-      group: retired ? "" : String(previous.boundary.through_group ?? "") }
+      group: retired ? "" : String(previous.boundary.through_group ?? ""), paged: previous.boundary.dispatch_from !== undefined }
   }
   private continuingCursors(session: string, namespace: LearningFrontier, participation: EvaluationParticipation | undefined,
     prior: ParticipantCursor[], after: EngineeringDispatchCursor): ParticipantCursor[] {
@@ -229,6 +229,22 @@ export class AutomaticLearning {
       if (covered.includes(participant.dispatch_id) && !inherited.has(participant.dispatch_id))
         inherited.set(participant.dispatch_id, { dispatch_id: participant.dispatch_id, through: participant.through, owner: 0 })
     return checkedParticipantCursors(participation, [...inherited.values()])
+  }
+
+  private participationWindow(session: string, namespace: LearningFrontier, prior: ReturnType<AutomaticLearning["priorParticipation"]>) {
+    const participants = prior.participation?.participants ?? []
+    // A successful increment may leave its dispatch page unfinished. Preserve
+    // that subject's exact membership until its committed cursors reach every
+    // boundary; newly discovered dispatches belong to a later page.
+    if (prior.paged && participants.some((participant, index) => !sameFrontier(participant.through, prior.cursors[index]!.through))) {
+      const page = this.dispatches.checkpoint(session, namespace, prior.participation, prior.cursor)
+      return { participation: prior.participation, through: page.through, more: true }
+    }
+    // Legacy snapshots have no committed dispatch page and may contain an
+    // earlier unresolved row that has since settled at order zero. Establish
+    // their first page with fresh settlement metadata and protected capacity.
+    return this.dispatches.incrementalSnapshot(session, namespace, prior.cursor,
+      !prior.paged && participants.length ? prior.participation : undefined)
   }
 
   private selectParticipants(session: string, from: LearningFrontier, subject: EvaluationSubject, limit: number, fromOwner: number,
@@ -482,7 +498,7 @@ export class AutomaticLearning {
     }
     const current = batch ? null : { captured: this.sources.captureFrontier(session),
       classification: this.sources.classificationBoundary(session), namespace: this.sources.captureNamespaceFrontier() }
-    const dispatchWindow = current ? this.dispatches.incrementalSnapshot(session, current.namespace, prior.cursor) : null
+    const dispatchWindow = current ? this.participationWindow(session, current.namespace, prior) : null
     const participation = dispatchWindow?.participation
     const participantsComplete = current && this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor).every(cursor =>
       sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
@@ -743,7 +759,7 @@ export class AutomaticLearning {
     try {
       observed = this.sources.captureFrontier(session)
       const namespace = this.sources.captureNamespaceFrontier(), prior = this.priorParticipation(successful)
-      const window = this.dispatches.incrementalSnapshot(session, namespace, prior.cursor), participation = window.participation
+      const window = this.participationWindow(session, namespace, prior), participation = window.participation
       const cursors = this.continuingCursors(session, namespace, participation, prior.cursors, prior.cursor)
       caughtUp = sameFrontier(observed, committed) && !window.more
         && canonical(window.through) === canonical(prior.cursor) && canonical(participation) === canonical(prior.participation)

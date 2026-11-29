@@ -299,10 +299,17 @@ export class EngineeringDispatches {
   }
   /** Bounded automatic continuation; explicit subjects still use snapshot().
    * The caller commits this cursor only after the whole page succeeds. */
-  incrementalSnapshot(root: string, namespace: LearningFrontier, afterInput: EngineeringDispatchCursor) {
+  incrementalSnapshot(root: string, namespace: LearningFrontier, afterInput: EngineeringDispatchCursor, legacyParticipation?: EvaluationParticipation) {
     const after = engineeringDispatchCursor(afterInput), scope = this.scope(root, namespace, after.order)
     if (!this.schema()) return { participation: undefined, through: after, more: false }
-    const unresolved = this.unresolved(this.rows(scope.sql + " SELECT data_json,sha256 FROM scope WHERE state<>'settled' ORDER BY position LIMIT 65", ...scope.args))
+    // Pre-continuation checkpoints already own participant cursors. Newly
+    // unresolved dispatches cannot consume their capacity during the one-time
+    // page establishment, but former unresolved rows may now be settled and
+    // must join the ordered prefix below before its cursor can advance.
+    const unresolvedFilter = legacyParticipation ? " AND id IN (SELECT value FROM json_each(?))" : ""
+    const unresolved = this.unresolved(this.rows(scope.sql + " SELECT data_json,sha256 FROM scope WHERE state<>'settled'"
+      + unresolvedFilter + " ORDER BY position LIMIT 65", ...scope.args,
+      ...(legacyParticipation ? [canonical(legacyParticipation.unresolved.map(item => item.dispatch_id))] : [])))
     if (unresolved.length > 64) throw new Error("Engineering participant selection exceeds bound")
     const rows = this.rows(scope.sql + ` SELECT data_json,sha256 FROM scope WHERE state='settled'
       AND (available_order>? OR available_order=? AND position>?)
