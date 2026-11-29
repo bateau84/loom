@@ -35,7 +35,8 @@ to make the history appear complete.
 
 Preserve the meaningful relationships between:
 
-- User intent, assignments, Sessions, dispatches and execution attempts.
+- User intent, assignments, Sessions, dispatches, input admissions and execution
+  attempts.
 - Requirements, obligations, decisions, historical WorkRefs and artifacts.
 - Observations, findings, corrections, review mandates, assessments and
   verification of the actual subject and revision.
@@ -45,9 +46,16 @@ Preserve the meaningful relationships between:
 Reuse existing identities and source owners. Establish factual relationships
 automatically when supported by native lifecycle evidence or another trustworthy
 source. Ordinary native delegation should participate without requiring a
-Loom-specific dispatch route or recurring manual bookkeeping. A reused child
-Session is not a new invocation identity by itself. Missing or ambiguous
-attribution remains qualified rather than guessed.
+Loom-specific dispatch route or recurring manual bookkeeping.
+
+A Session is a container for conversation and execution. A dispatch is a parent
+invocation requesting delegated work. An input admission establishes that a
+particular input was accepted into the recipient Session; a request or dispatch
+alone does not establish admission. An execution attempt is actual effort
+against its work scope, not proof of admission, completion or success. These
+identities and events are distinct: a reused child Session is not a new
+invocation identity by itself, and admission does not establish that work was
+performed. Missing or ambiguous attribution remains qualified rather than guessed.
 
 Agents interpret the meaning, relevance and implications of evidence. Loom
 should deterministically check facts it can establish, reference identity,
@@ -67,10 +75,14 @@ erase the earlier conclusion.
 The semantic foundation is adequate when representative real engineering work
 demonstrates all of the following:
 
-- Planned and unplanned work, including ordinary native delegation, can be
-  understood through its supported factual relationships. Concurrent or reused
-  child work, interruption and missing evidence remain correctly qualified,
-  without requiring agents to reconstruct the history manually.
+- Planned and unplanned work can be understood through its supported factual
+  relationships. Representative ordinary native delegation positively demonstrates
+  that Loom automatically establishes discoverable, evidence-supported
+  relationships between dispatches, recipient Sessions, admitted inputs and
+  participating execution attempts, without a Loom-specific dispatch route or
+  manual reconstruction. Merely exposing child Sessions with all participation
+  unknown is insufficient. Concurrent or reused child work, interruption and
+  unsupported, ambiguous or missing evidence remain correctly qualified.
 - An unfamiliar authorized agent and a human can discover relevant context,
   follow a finding through correction and scoped verification to permitted
   originals, and see earlier conclusions and material contrary evidence.
@@ -103,7 +115,12 @@ acceptance are separate from acceptance of this Anchor's direction.
   counts or conclusions even without original text. Discovery, derived views,
   transfer and retention remain subject to existing source and recipient
   authority, including after recovery. A relationship grants no access.
-  Automatic capture does not authorize expanded raw-data collection.
+  Ordinary authorized inspection for engineering knowledge does not require
+  broader protected-source handoff or Evaluator execution qualification. Inspection
+  authority does not authorize transfer to another execution recipient; protected
+  transfer remains subject to its existing recipient-specific release and
+  qualification obligations. Automatic capture does not authorize expanded
+  raw-data collection.
 - **Trust:** Prefer explicit unknowns to confident but unsupported joins.
   Navigation and validation must not turn plausible statements into facts.
   Historical evidence, corrections and source limitations remain inspectable
@@ -141,7 +158,10 @@ Existing authority and guarantees remain in force pending any explicit change.
 ## References
 
 The maintainer's R01 assignment on 2026-11-30 is the authority for the new
-direction. The existing corpus supplies established meanings and constraints;
+direction. The [R01 product-direction provenance record](https://github.com/bateau84/loom/pull/265#issuecomment-7264622500)
+preserves a repository-facing summary of that direction and its origin, not a
+transcript or acceptance of this document. The existing corpus supplies
+established meanings and constraints;
 these references do not claim that the Anchor was an earlier requirement source
 or that historical designs have all been qualified.
 
@@ -157,6 +177,7 @@ or that historical designs have all been qualified.
   and [connected engineering trajectories](/docs/architecture/design/ard-009-learning-connected-trajectories.md):
   shared navigation and attributed relationships.
 - [Protected source and derived-report access](/docs/requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md),
+  [native original-source history and authorized release](/docs/architecture/spec/ars-003-learning-native-source-handoff.md),
   [cross-session delivery authorization](/docs/architecture/decisions/adr-001-cross-session-delivery-authorization.md)
   and [alpha operating policy](/docs/user-docs/operating-policy.md):
   disclosure, authority and existing recovery limits.
