@@ -4,6 +4,10 @@ type: Log
 
 # Update Log
 
+## 2026-11-30
+
+- Added the [R01 semantic engineering Anchor](/docs/anchors/semantic-engineering.md) candidate and reconciled Anchor navigation. No requirements, architecture, runtime behavior or #227 scope changed.
+
 ## 2026-11-28
 
 - Added Session evaluation architecture, specification, product design, operational guidance and rebuilt qualification; #227 remains open.

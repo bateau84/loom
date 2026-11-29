@@ -7,7 +7,7 @@ historical status does not imply current runtime support.
 
 ## Documentation areas
 
-- [Anchors](anchors/index.md) — Product purpose and first principles; no standalone concepts yet.
+- [Anchors](anchors/index.md) — Product purpose and first principles; includes the semantic engineering Anchor.
 - [Requirements](requirements/index.md) — Behavioral requirements, obligation contracts, and quality scenarios.
 - [Product design](design/index.md) — Design specifications, user stories, and scenarios.
 - [Architecture](architecture/index.md) — Architectural designs, decisions, specifications, qualifications, and historical references.

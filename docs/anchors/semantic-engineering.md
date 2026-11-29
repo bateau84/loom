@@ -1,0 +1,167 @@
+---
+type: Anchor
+title: "Trustworthy semantic engineering knowledge"
+description: "Accepted product direction for meaningful engineering history, transparent evidence capture and deterministic semantic guardrails."
+tags: [loom, semantic-engineering, evidence, knowledge, guardrails]
+timestamp: 2026-11-30T00:00:00Z
+---
+
+# Trustworthy semantic engineering knowledge
+
+**Status:** Maintainer-accepted product direction (R01, 2026-11-30);
+this document is a candidate for review, not a claim of delivered capability
+or acceptance of a technical solution.
+
+## Context and intended outcome
+
+Loom should help humans and authorized agents understand engineering work,
+not merely collect records and organize tasks. Its retained knowledge should
+explain what was intended, what happened, what was learned, what supports
+those conclusions, and what remains relevant now.
+
+An unfamiliar agent should be able to recover useful context, coordinate with
+other agents and make informed decisions without reading every conversation
+or depending on another agent's memory. Humans should be able to inspect and
+challenge the same evidence. Maintainers should be able to evolve Loom's
+learning capability on a trustworthy foundation.
+
+A native OpenCode Session is sufficient for ordinary engineering work. An
+Action retains a goal; a Plan expresses intended work; an established objective
+can identify a broader engineering trajectory. None is a prerequisite for
+conversation, delegation or useful history. Do not invent missing work scopes
+to make the history appear complete.
+
+## Meaning and authority
+
+Preserve the meaningful relationships between:
+
+- User intent, assignments, Sessions, dispatches and execution attempts.
+- Requirements, obligations, decisions, historical WorkRefs and artifacts.
+- Observations, findings, corrections, review mandates, assessments and
+  verification of the actual subject and revision.
+- Earlier conclusions, contrary evidence, later interpretations and their
+  current applicability.
+
+Reuse existing identities and source owners. Establish factual relationships
+automatically when supported by native lifecycle evidence or another trustworthy
+source. Ordinary native delegation should participate without requiring a
+Loom-specific dispatch route or recurring manual bookkeeping. A reused child
+Session is not a new invocation identity by itself. Missing or ambiguous
+attribution remains qualified rather than guessed.
+
+Agents interpret the meaning, relevance and implications of evidence. Loom
+should deterministically check facts it can establish, reference identity,
+relationship validity, authority and applicable domain constraints. A valid
+record or relationship is not proof of its assertion, correctness, causation,
+independence or approval. Reported completion is not verified acceptance.
+An authored association is not a host observation; a requested review scope is
+not proof of inspection; a newer interpretation is not automatically truer.
+
+Keep observation, authored statement, interpretation, verification and uncertainty
+distinguishable. Preserve originals and the basis of later corrections. Current
+intent must not relabel historical work, and a later contrary finding must not
+erase the earlier conclusion.
+
+## Completion conditions
+
+The semantic foundation is adequate when representative real engineering work
+demonstrates all of the following:
+
+- Planned and unplanned work, including ordinary native delegation, can be
+  understood through its supported factual relationships. Concurrent or reused
+  child work, interruption and missing evidence remain correctly qualified,
+  without requiring agents to reconstruct the history manually.
+- An unfamiliar authorized agent and a human can discover relevant context,
+  follow a finding through correction and scoped verification to permitted
+  originals, and see earlier conclusions and material contrary evidence.
+  They need not enumerate every record first. Equivalent views preserve the
+  same meaning, provenance and coverage, including uncertainty.
+- Deliberately invalid references, unsupported attribution and unauthorized
+  disclosure do not become established facts or successful operations.
+  Structurally valid but unsupported claims remain distinguishable from
+  verified outcomes; a failed check cannot silently grant authority.
+- A later Session can recover the applicable decision basis after changed
+  intent, later evidence or supported recovery, without losing the original
+  history or presenting unavailable material as absent or verified.
+- Ordinary engineering remains usable without optional organization or
+  analysis. The added capabilities support real coordination and decision
+  making without transferring routine capture work to the user or agents.
+
+These are product outcomes, not a new workflow gate or an exhaustive test
+specification. Existing requirements and qualification boundaries remain
+applicable. Runtime implementation, independent verification and human
+acceptance are separate from acceptance of this Anchor's direction.
+
+## Boundaries and trade-offs
+
+- **Autonomy:** OpenCode retains execution, native delegation and permission
+  authority. Users and agents retain professional judgment and optional
+  organization. Deterministic checks enforce established constraints, not
+  preferred engineering rituals or unapproved decisions. Loom is not a
+  mandatory workflow engine.
+- **Disclosure:** More connected knowledge can expose sensitive relationships,
+  counts or conclusions even without original text. Discovery, derived views,
+  transfer and retention remain subject to existing source and recipient
+  authority, including after recovery. A relationship grants no access.
+  Automatic capture does not authorize expanded raw-data collection.
+- **Trust:** Prefer explicit unknowns to confident but unsupported joins.
+  Navigation and validation must not turn plausible statements into facts.
+  Historical evidence, corrections and source limitations remain inspectable
+  within authorization; users must not have to trust an unexplained verdict.
+- **Maintenance:** Added semantics should justify their cost through useful
+  discovery and fewer avoidable errors. Reuse established meanings and owners
+  rather than requiring duplicate entry or competing sources of truth.
+  Keep ordinary work usable when optional knowledge processing is unavailable;
+  do not bypass established authority or integrity checks to achieve that.
+- **Learning:** Preserve the existing isolated Session-learning, frozen
+  population, interpretation and recovery foundation. Defer further learning-loop
+  expansion until semantic adequacy is demonstrated. This is not cancellation,
+  completion or a scope change of #227. Production inference remains subject
+  to existing authorization and qualification; this Anchor grants none.
+  Knowledge may support recommendations, not self-authorized policy or system changes.
+
+No ontology platform, graph database, RDF, OWL, SHACL, storage model or new
+runtime component is selected here. Varde and Leash are outside this scope.
+
+## Reserved maintainer decisions
+
+The following are unresolved policy refinements, not newly accepted requirements.
+Existing authority and guarantees remain in force pending any explicit change.
+
+- Which additional consequential semantic inconsistencies should prevent a
+  Loom operation, and which should remain inspectable warnings or qualified
+  knowledge? Do not relax existing rejection or disclosure rules.
+- Should knowledge discovery extend beyond currently authorized source/project
+  boundaries, and under what explicit sharing, capture and retention policy?
+  No expansion is authorized by this Anchor.
+- What real-work evidence and maintainer acceptance will justify resuming
+  further learning-loop expansion? The completion conditions above supply
+  the purpose; no numeric threshold or production activation is assumed.
+
+## References
+
+The maintainer's R01 assignment on 2026-11-30 is the authority for the new
+direction. The existing corpus supplies established meanings and constraints;
+these references do not claim that the Anchor was an earlier requirement source
+or that historical designs have all been qualified.
+
+- [Implementation boundaries](/docs/architecture/design/ard-001-implementation-boundaries.md),
+  [reported progress and contextual questions](/docs/architecture/design/ard-003-collaboration.md)
+  and [useful context](/docs/architecture/design/ard-004-context-relevance.md):
+  optional coordination, historical WorkRefs and bounded context.
+- [Evidence pairing and capture recovery](/docs/architecture/design/ard-005-evidence-reliability.md),
+  [native execution and review evidence contracts](/docs/architecture/spec/ars-001-learning-native-evidence-spec.md)
+  and [concern interpretation](/docs/requirements/obligation-contracts/concern-records/oc-001-concern-interpretation-and-agent-duties.md):
+  attribution, uncertainty, review basis and qualified findings.
+- [Learning BR-010](/docs/requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md)
+  and [connected engineering trajectories](/docs/architecture/design/ard-009-learning-connected-trajectories.md):
+  shared navigation and attributed relationships.
+- [Protected source and derived-report access](/docs/requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md),
+  [cross-session delivery authorization](/docs/architecture/decisions/adr-001-cross-session-delivery-authorization.md)
+  and [alpha operating policy](/docs/user-docs/operating-policy.md):
+  disclosure, authority and existing recovery limits.
+- [Session evaluation and incremental learning](/docs/architecture/design/ard-018-session-evaluation-and-incremental-learning.md),
+  [durable Evaluator interpretations](/docs/architecture/design/ard-017-learning-evaluator-interpretations.md),
+  [production execution authority](/docs/architecture/spec/ars-014-learning-retrospective-execution-authority.md)
+  and [issue #227](https://github.com/bateau84/loom/issues/227):
+  preserve the merged #263 foundation and remaining qualification obligations.

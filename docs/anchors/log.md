@@ -3,8 +3,12 @@ type: Log
 title: "Anchors documentation history"
 description: "Structural changes to the anchors documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-11-30T00:00:00Z
 ---
+
+## 2026-11-30
+
+- Added [Trustworthy semantic engineering knowledge](/docs/anchors/semantic-engineering.md) as the R01 product Anchor candidate. Preserved existing requirements, architecture decisions and #227 scope.
 
 ## 2026-11-27
 
