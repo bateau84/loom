@@ -88,10 +88,12 @@ demonstrates all of the following:
   originals, and see earlier conclusions and material contrary evidence.
   They need not enumerate every record first. Equivalent views preserve the
   same meaning, provenance and coverage, including uncertainty.
-- Deliberately invalid references, unsupported attribution and unauthorized
-  disclosure do not become established facts or successful operations.
-  Structurally valid but unsupported claims remain distinguishable from
-  verified outcomes; a failed check cannot silently grant authority.
+- Operations that violate established reference or authorization constraints
+  are rejected as those constraints require. Within existing recording and
+  access rules, uncertain or unsupported authored claims, including suspected
+  relationships, can be retained with explicit qualification without becoming
+  established facts or verified outcomes. A failed check cannot silently grant
+  authority. Additional rejection policy remains a maintainer decision.
 - A later Session can recover the applicable decision basis after changed
   intent, later evidence or supported recovery, without losing the original
   history or presenting unavailable material as absent or verified.
@@ -131,10 +133,13 @@ acceptance are separate from acceptance of this Anchor's direction.
   Keep ordinary work usable when optional knowledge processing is unavailable;
   do not bypass established authority or integrity checks to achieve that.
 - **Learning:** Preserve the existing isolated Session-learning, frozen
-  population, interpretation and recovery foundation. Defer further learning-loop
-  expansion until semantic adequacy is demonstrated. This is not cancellation,
-  completion or a scope change of #227. Production inference remains subject
-  to existing authorization and qualification; this Anchor grants none.
+  population, interpretation and recovery foundation. Defer learning-loop
+  expansion beyond the existing #227 commitments until semantic adequacy is
+  demonstrated. This deferral neither cancels nor satisfies outstanding #227
+  obligations, nor adds a blanket prerequisite to addressing them. Their
+  existing dependencies, authorization, qualification and acceptance conditions
+  remain in force. Production inference remains subject to those boundaries;
+  this Anchor grants no execution authority.
   Knowledge may support recommendations, not self-authorized policy or system changes.
 
 No ontology platform, graph database, RDF, OWL, SHACL, storage model or new
@@ -151,8 +156,8 @@ Existing authority and guarantees remain in force pending any explicit change.
 - Should knowledge discovery extend beyond currently authorized source/project
   boundaries, and under what explicit sharing, capture and retention policy?
   No expansion is authorized by this Anchor.
-- What real-work evidence and maintainer acceptance will justify resuming
-  further learning-loop expansion? The completion conditions above supply
+- What real-work evidence and maintainer acceptance will justify learning-loop
+  expansion beyond existing #227 commitments? The completion conditions above supply
   the purpose; no numeric threshold or production activation is assumed.
 
 ## References
