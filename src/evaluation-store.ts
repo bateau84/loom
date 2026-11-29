@@ -1149,9 +1149,10 @@ export class EvaluationStore {
     const items = rows.slice(0, limit).map(row => this.incrementalMetadata(row))
     return { items, more: rows.length > limit }
   }
-  /** Structural disclosure union, never a source read or disclosure grant.
+  /** Metadata-only disclosure union, never a source read or disclosure grant.
    * Current membership plus retained dependencies must be authorized before
-   * the caller uses any report body. Pending member checkpoints are included. */
+   * the caller uses any report body. Pending member checkpoint identities and
+   * dependencies are included; authorized readers still validate their bodies. */
   incrementDisclosure(batchID: string, owner: string) {
     const row = this.row(batchID, text(owner, "owner", 200))
     if (!row.scope_key.startsWith("incremental-session-evidence/") && !row.scope_key.startsWith("incremental-interpretation/"))
@@ -1159,13 +1160,29 @@ export class EvaluationStore {
     const batch = this.incrementalMetadata(row), rows = this.verifyMembership(row)
     const members = rows.map(member => ({ key: member.key, kind: member.kind, source_refs: refs(JSON.parse(member.source_refs)) }))
     const dependencies = members.flatMap(member => member.source_refs)
-    for (const member of rows) if (member.report_id) dependencies.push(...this.structuralReport(member.report_id, row, member.key).source_refs)
-    const current = row.report_id ? this.structuralReport(row.report_id, row, null) : null
-    if (current) dependencies.push(...current.source_refs)
-    const source_refs = refs(dependencies), report = current ? { id: current.id, sha256: current.sha256, created_at: current.created_at,
-      source_refs: current.source_refs } : null
+    const disclose = (id: string, member: string | null) => {
+      const metadata = this.db.prepare("SELECT id,batch_id,member_key,slot,created_at,sha256 FROM learning_evaluation_reports WHERE id=? AND batch_id=?")
+        .get(id, row.id) as Omit<ReportRow, "body_json" | "qualifications_json"> | undefined
+      if (!metadata || metadata.member_key !== member || metadata.slot !== (member === null ? "overall" : "member:" + member)
+        || !Number.isFinite(Date.parse(metadata.created_at))) throw new Error("Incremental report metadata unavailable")
+      const persisted = this.db.prepare("SELECT source_key,source_ref FROM learning_evaluation_dependencies WHERE report_id=? LIMIT 100001")
+        .all(id) as Array<{ source_key: string; source_ref: string }>
+      if (persisted.length > 100000) throw new Error("Incremental report dependency limit exceeded")
+      const source_refs = refs(persisted.map(item => {
+        const ref = JSON.parse(item.source_ref) as EvaluationSourceRef
+        if (sourceKey(ref) !== item.source_key) throw new Error("Incremental report dependency identity mismatch")
+        return ref
+      }))
+      if (source_refs.length !== persisted.length) throw new Error("Incremental report dependency union mismatch")
+      return { id: metadata.id, sha256: hash(metadata.sha256), created_at: metadata.created_at, source_refs }
+    }
+    const checkpoints = rows.flatMap(member => member.report_id ? [{ key: member.key, report: disclose(member.report_id, member.key) }] : [])
+    for (const checkpoint of checkpoints) dependencies.push(...checkpoint.report.source_refs)
+    const report = row.report_id ? disclose(row.report_id, null) : null
+    if (report) dependencies.push(...report.source_refs)
+    const source_refs = refs(dependencies)
     return { ...batch, members, source_refs, report,
-      disclosure_sha256: fingerprint({ identity: row.identity, members, source_refs, report }) }
+      disclosure_sha256: fingerprint({ identity: row.identity, members, checkpoints, source_refs, report }) }
   }
   /** Read-only page selection before source grants. No get()/report() call may
    * occur on this path, including for an extra row used to find continuation. */

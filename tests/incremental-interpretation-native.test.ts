@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test"
+import type { SQLQueryBindings } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IncrementalInterpretation, incrementalInterpretationScope } from "../src/incremental-interpretation.js"
 import type { EvaluationSourceRef } from "../src/evaluation-store.js"
-import type { IncrementReportBody } from "../src/automatic-learning.js"
+import { INCREMENTAL_METHOD, INCREMENTAL_SCOPE, type IncrementReportBody } from "../src/automatic-learning.js"
 import { canonical, digest } from "../src/model.js"
 import type { IncrementalInterpretationConfig } from "../src/config.js"
 import type { RetrospectiveSourceResolver } from "../src/retrospective-populations.js"
@@ -34,6 +35,20 @@ function setup() {
     },
     restart() { state.close(); state = openState(path) },
     close() { state.close(); rmSync(root, { recursive: true, force: true }) } }
+}
+
+/** Observe actual SQLite materialization, including private structural readers. */
+function observeReportBodies(db: ReturnType<typeof setup>["state"]["derived"], observe: (body: string) => void) {
+  const prepare = db.prepare.bind(db)
+  const inspect = (value: unknown) => {
+    if (value && typeof value === "object" && "body_json" in value && typeof value.body_json === "string") observe(value.body_json)
+  }
+  return spyOn(db, "prepare").mockImplementation(<Row, Params extends SQLQueryBindings | SQLQueryBindings[]>(sql: string, params?: Params) => {
+    const statement = prepare<Row, Params>(sql, params), get = statement.get.bind(statement), all = statement.all.bind(statement)
+    statement.get = (...params) => { const value = get(...params); inspect(value); return value }
+    statement.all = (...params) => { const values = all(...params); values.forEach(inspect); return values }
+    return statement
+  })
 }
 
 function childRecord(f: ReturnType<typeof setup>, child: string, kind: "result" | "concern" = "concern") {
@@ -279,10 +294,15 @@ test("a rehashed report cannot replace the exact namespace frozen before determi
 
 test("interpretation refuses an owned child source before any report/original hydration or population freeze", async () => {
   const f = setup()
+  let database: ReturnType<typeof observeReportBodies> | undefined
   try {
     childRecord(f, "protected-child"); await f.collect()
+    const order: string[] = []
+    database = observeReportBodies(f.state.derived, () => order.push("report-body"))
     f.access.authorizeSources = async sources => {
-      if (sources.some(source => source.session_id === "protected-child")) throw new Error("child source permission revoked")
+      if (sources.some(source => source.session_id === "protected-child")) {
+        order.push("source-denied"); throw new Error("child source permission revoked")
+      }
     }
     const originalResolve = f.access.resolve
     f.access.resolve = async request => {
@@ -295,9 +315,107 @@ test("interpretation refuses an owned child source before any report/original hy
     await expect(f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal()))
       .rejects.toThrow("child source permission revoked")
     expect(hydrate).not.toHaveBeenCalled(); expect(body).not.toHaveBeenCalled(); expect(population).not.toHaveBeenCalled()
+    expect(order).toEqual(["source-denied"])
     hydrate.mockRestore(); body.mockRestore(); population.mockRestore()
     expect(f.state.learning.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(method()))).toBeNull()
-  } finally { f.close() }
+    f.access.authorizeSources = async sources => {
+      expect(sources.some(source => source.session_id === "protected-child")).toBe(true)
+      order.push("source-granted")
+    }
+    f.access.resolve = originalResolve
+    expect(await f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal()))
+      .toMatchObject({ state: "blocked", reason: "evaluator-execution-authority-unavailable" })
+    expect(order.indexOf("report-body")).toBeGreaterThan(order.indexOf("source-granted"))
+  } finally { database?.mockRestore(); f.close() }
+})
+
+test("incremental source authorization detects changed checkpoint metadata before reading report bodies", async () => {
+  for (const change of ["dependency", "member-report"]) {
+    const f = setup()
+    let database: ReturnType<typeof observeReportBodies> | undefined
+    try {
+      const original = childRecord(f, "protected-child"); const increment = await f.collect()
+      const disclosure = f.state.learning.automatic.history.incrementDisclosure(increment.batch_id!, ACTOR.session_id)
+      let granted = false
+      f.access.authorizeSources = async sources => {
+        expect(sources.some(source => source.id === original.id)).toBe(true)
+        if (granted) return
+        granted = true
+        if (change === "dependency") {
+          const ref = sources.find(source => source.id === original.id)!
+          const extra = { ...ref, id: "new-protected-dependency" }
+          const key = digest({ kind: extra.kind, id: extra.id, session_id: extra.session_id, revision: extra.revision, sha256: extra.sha256 })
+          f.state.derived.query("INSERT INTO learning_evaluation_dependencies VALUES(?,?,?)").run(disclosure.report!.id, key, canonical(extra))
+        } else {
+          f.state.derived.query("UPDATE learning_evaluation_reports SET sha256=? WHERE batch_id=? AND member_key IS NOT NULL")
+            .run(digest("Changed pending member checkpoint"), increment.batch_id!)
+        }
+      }
+      const bodies: string[] = []
+      database = observeReportBodies(f.state.derived, body => bodies.push(body))
+      await expect(f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal()))
+        .rejects.toThrow("source dependencies changed during authorization")
+      expect(bodies).toEqual([])
+      expect(f.state.learning.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(method()))).toBeNull()
+    } finally { database?.mockRestore(); f.close() }
+  }
+})
+
+test("incremental report corruption remains rejected after its metadata-only source grant", async () => {
+  const f = setup()
+  let database: ReturnType<typeof observeReportBodies> | undefined
+  try {
+    childRecord(f, "protected-child"); const increment = await f.collect()
+    const disclosure = f.state.learning.automatic.history.incrementDisclosure(increment.batch_id!, ACTOR.session_id)
+    f.state.derived.query("UPDATE learning_evaluation_reports SET body_json=? WHERE id=?")
+      .run(canonical({ altered: "Protected report body" }), disclosure.report!.id)
+    const order: string[] = []
+    database = observeReportBodies(f.state.derived, () => order.push("report-body"))
+    f.access.authorizeSources = async sources => {
+      expect(sources.some(source => source.session_id === "protected-child")).toBe(true)
+      order.push("source-granted")
+    }
+    await expect(f.state.learning.incrementalInterpretation.opportunity(ACTOR, config(), f.access, freshSignal()))
+      .rejects.toThrow("report integrity mismatch")
+    expect(order[0]).toBe("source-granted")
+    expect(order).toContain("report-body")
+    expect(f.state.learning.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(method()))).toBeNull()
+  } finally { database?.mockRestore(); f.close() }
+})
+
+test("pending incremental disclosure binds newly published member checkpoints even when their source union is unchanged", async () => {
+  const f = setup()
+  let database: ReturnType<typeof observeReportBodies> | undefined
+  try {
+    const selected = [await f.record("First selected original"), await f.record("Second selected original")]
+    const retained = await f.record("Retained context outside this increment", "concern")
+    const automatic = f.state.learning.automatic, history = automatic.history
+    const ref = (id: string) => automatic.sources.retrospectiveOriginal("ledger-record", id, ACTOR.session_id, ACTOR.session_id)!.ref
+    const batch = history.freeze({ owner_session: ACTOR.session_id, scope_key: INCREMENTAL_SCOPE,
+      source_store_id: automatic.sources.namespace, method: INCREMENTAL_METHOD, boundary: { from_ledger: 0, through_ledger: 2 },
+      members: selected.map((record, index) => ({ key: "selected-" + index, kind: "session", source_refs: [ref(record.id)] })) })
+    const acquired = history.claim(batch.id, "fixture-worker")
+    if (acquired.status !== "claimed") throw new Error("Fixture did not claim its increment")
+    const empty = history.incrementDisclosure(batch.id, ACTOR.session_id)
+    history.checkpoint(acquired.claim, "selected-0", { body: { finding: "First result retains prior context" },
+      dependencies: [ref(retained.id)], qualifications: [] })
+    const first = history.incrementDisclosure(batch.id, ACTOR.session_id)
+    expect(first.report).toBeNull()
+    expect(first.source_refs.some(source => source.id === retained.id)).toBe(true)
+    expect(first.disclosure_sha256).not.toBe(empty.disclosure_sha256)
+    history.checkpoint(acquired.claim, "selected-1", { body: { finding: "Second selected result" }, dependencies: [], qualifications: [] })
+    const bodies: string[] = []
+    database = observeReportBodies(f.state.derived, body => bodies.push(body))
+    const second = history.incrementDisclosure(batch.id, ACTOR.session_id)
+    expect(second.report).toBeNull()
+    expect(second.source_refs).toEqual(first.source_refs)
+    expect(second.disclosure_sha256).not.toBe(first.disclosure_sha256)
+    let read = false
+    expect(() => history.withIncrementDisclosures(ACTOR.session_id, { [batch.id]: first.disclosure_sha256 }, () => { read = true }))
+      .toThrow("disclosure changed")
+    expect(read).toBe(false)
+    expect(bodies).toEqual([])
+  } finally { database?.mockRestore(); f.close() }
 })
 
 test("previous S5 dependencies are admitted before reading its body even when the new deterministic increment no longer retains them", async () => {
