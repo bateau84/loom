@@ -1571,41 +1571,47 @@ export default Plugin.define({
                     evidenceResources.add(filename); evidenceResources.add(learningFilename)
                   } catch (error) { interpretationUnavailable(error) }
                   const history = requiredLearning().automatic.history, selected = new Map<string, string>(), scope = store.captureScope()
+                  const authorizeInterpretationPopulation = async (recipient: Actor, metadata: ReturnType<typeof history.retrospectiveSources>) => {
+                    if (recipient.session_id !== actor.session_id) throw new Error("Evaluator interpretation unavailable")
+                    const prior = selected.get(metadata.population_id)
+                    if (prior !== undefined) {
+                      if (prior !== metadata.manifest_sha256) throw new Error("Evaluator interpretation population changed")
+                      return
+                    }
+                    const population = await populationRead(metadata.population_id, metadata.manifest_sha256, true)
+                    // Report metadata and an uncited/frozen-gap source still
+                    // depend on the complete selected disclosure union.
+                    const resources: string[] = []
+                    for (const member of population.manifest.members) {
+                      const ref = member.source
+                      let sourceScope = `${ref.kind}:${encodeURIComponent(ref.id)}`, views = [member.permitted_view]
+                      if (ref.kind === "external-ref") sourceScope = "external:" + encodeURIComponent(ref.id)
+                      else if (ref.kind === "ledger-record" && ref.session_id)
+                        sourceScope = `session:${evidenceID(ref.session_id, "source Session")}:record:${evidenceID(ref.id, "source record")}`
+                      else if ((ref.kind === "native-message" || ref.kind === "native-call") && ref.session_id) {
+                        sourceScope = `session:${evidenceID(ref.session_id, "source Session")}:message:${evidenceID(ref.kind === "native-call" ? ref.message_id : ref.id, "source message")}`
+                          + (ref.kind === "native-call" ? `:part:${evidenceID(ref.id, "source part")}` : "")
+                        views = ref.kind === "native-call" ? ["input", "output", "error", "status", "dispatch"].map(field => "native-" + field) : ["native-user-text"]
+                      }
+                      resources.push(...sourceEvidenceResources(sourceScope, views, views))
+                    }
+                    // Authorize the selected member resources together before
+                    // any original is resolved; never grow/assert the full
+                    // union once per member. Repeated exact resources and
+                    // populations share only this invocation's observations.
+                    await addInterpretationEvidence(resources)
+                    selected.set(population.population_id, population.manifest_sha256)
+                  }
                   const interpretations = new EvaluatorInterpretations(history, requiredLearning().populations, {
                     resolve: populationResolver,
-                    // Every selected/prior source resource is accumulated by
-                    // authorize below. One native decision covers that union.
-                    authorizeUnion: async () => { await assertEvidence([...evidenceResources]) },
-                    authorize: async (recipient, metadata) => {
-                      if (recipient.session_id !== actor.session_id) throw new Error("Evaluator interpretation unavailable")
-                      const prior = selected.get(metadata.population_id)
-                      if (prior !== undefined) {
-                        if (prior !== metadata.manifest_sha256) throw new Error("Evaluator interpretation population changed")
-                        return
-                      }
-                      const population = await populationRead(metadata.population_id, metadata.manifest_sha256, true)
-                      // Report metadata and an uncited/frozen-gap source still
-                      // depend on the complete selected disclosure union.
-                      const resources: string[] = []
-                      for (const member of population.manifest.members) {
-                        const ref = member.source
-                        let sourceScope = `${ref.kind}:${encodeURIComponent(ref.id)}`, views = [member.permitted_view]
-                        if (ref.kind === "external-ref") sourceScope = "external:" + encodeURIComponent(ref.id)
-                        else if (ref.kind === "ledger-record" && ref.session_id)
-                          sourceScope = `session:${evidenceID(ref.session_id, "source Session")}:record:${evidenceID(ref.id, "source record")}`
-                        else if ((ref.kind === "native-message" || ref.kind === "native-call") && ref.session_id) {
-                          sourceScope = `session:${evidenceID(ref.session_id, "source Session")}:message:${evidenceID(ref.kind === "native-call" ? ref.message_id : ref.id, "source message")}`
-                            + (ref.kind === "native-call" ? `:part:${evidenceID(ref.id, "source part")}` : "")
-                          views = ref.kind === "native-call" ? ["input", "output", "error", "status", "dispatch"].map(field => "native-" + field) : ["native-user-text"]
-                        }
-                        resources.push(...sourceEvidenceResources(sourceScope, views, views))
-                      }
-                      // Authorize the selected member resources together before
-                      // any original is resolved; never grow/assert the full
-                      // union once per member. Repeated exact resources and
-                      // populations share only this invocation's observations.
-                      await addInterpretationEvidence(resources)
-                      selected.set(population.population_id, population.manifest_sha256)
+                    authorize: authorizeInterpretationPopulation,
+                    // Scope preflight includes inherited reports before any
+                    // report body is read. Collect their population/contributor
+                    // and member grants here; the earlier selected map alone
+                    // does not cover that complete dependency graph.
+                    authorizeUnion: async (recipient, metadata) => {
+                      for (const population of metadata) await authorizeInterpretationPopulation(recipient, population)
+                      await assertEvidence([...evidenceResources])
                     },
                   })
                   try { result = await interpretations.read(actor, input, AbortSignal.any([lifetime.signal, toolContext.signal])) }
