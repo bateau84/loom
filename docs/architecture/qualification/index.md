@@ -16,6 +16,9 @@ evidence was captured. Use the report links below for current document locations
 - [Independent completion implementation assessment](isolated-learning-263-completion-review.md)
 - [Independent S5 authorization scaling correction review](isolated-learning-263-scaling-review.md)
 - [Independent retained installed qualification audit](isolated-learning-263-evidence-audit.md)
+- [Session learning cursor and dispatch lifecycle corrections](isolated-learning-263-lifecycle-corrections.md)
+- [Independent lifecycle correction implementation review](isolated-learning-263-lifecycle-review.md)
+- [Independent corrected installed evidence audit](isolated-learning-263-lifecycle-evidence-audit.md)
 
 - [Cross-session inbox performance qualification](inbox-performance.md)
 - [Initial native model-routing qualification — issue 206](initial-routing-qualification-206.md)

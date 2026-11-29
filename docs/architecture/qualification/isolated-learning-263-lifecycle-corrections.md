@@ -251,7 +251,7 @@ retained in the [source map](../../../tests/qualification-receipts/227-isolated-
 The latest implementation mapping is `9cdb665` to `e7b5d79`; later candidate changes
 are documentation and evidence only. Final CI records that published candidate separately.
 
-The [evidence guide](../../../tests/qualification-receipts/227-isolated-learning-242/lifecycle/README.md)
+The [evidence guide](https://github.com/bateau84/loom/blob/98021b3661a1a4ff7436ae05b6c136eeff4d8a61/tests/qualification-receipts/227-isolated-learning-242/lifecycle/README.md)
 indexes the original review, red/green logs, independent probes, exact package, raw native
 audits, manifests and deterministic compressed bundles. Failed fixture/setup attempts
 remain distinguishable from product failures. The prior [qualification evidence branch](https://github.com/bateau84/loom/blob/8e02efa66f7dade46c6ccc2b8fb0c286921d51fd/tests/qualification-receipts/227-isolated-learning-242/qualification-evidence.md)
