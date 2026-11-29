@@ -197,6 +197,26 @@ export class IncrementalInterpretation {
       throw new Error("Incremental participant checkpoint mismatch")
     return processed
   }
+  private dependencyParticipation(session: string, refs: EvaluationSourceRef[], current: EvaluationParticipation | undefined,
+    previous: EvaluationParticipation | undefined) {
+    const pool = mergedParticipation(previous, current), selected = new Set<string>()
+    let complete = true
+    const axes: Readonly<Record<string, keyof LearningFrontier>> = { "ledger-record": "ledger", objective: "objectives",
+      "objective-link": "objective_links", "review-request": "review_requests", "review-relationship": "review_relationships" }
+    for (const ref of refs) {
+      if (ref.session_id === session) continue
+      const key = axes[ref.kind], position = Number(ref.revision)
+      let participant = pool?.participants.find(item => item.session_id === ref.session_id
+        && key && Number.isSafeInteger(position) && position > item.after[key] && position <= item.through[key])
+      if (!participant) { complete = false; continue }
+      while (participant && !selected.has(participant.dispatch_id)) {
+        selected.add(participant.dispatch_id)
+        participant = pool!.participants.find(item => item.dispatch_id === participant!.parent_dispatch_id)
+      }
+    }
+    return { complete, participation: mergedParticipation(pool ? { source_store_id: pool.source_store_id,
+      participants: pool.participants.filter(item => selected.has(item.dispatch_id)), unresolved: [] } : undefined, current) }
+  }
   private retainedParticipation(session: string, items: RetainedObservation[], latest: number,
     current: EvaluationParticipation | undefined, origins: Map<string, FrozenCoverage>) {
     let coverage = current
@@ -254,16 +274,32 @@ export class IncrementalInterpretation {
     // to validate any selected report, including inherited concerns that later
     // disappear, must be granted before previousBody()/fromSources() can run.
     const prefix: Metadata[] = [], dependencies = new Map<string, EvaluationSourceRef>()
+    const previousSubject = complete ? this.automatic.subjects.read(String(complete.boundary.subject_id), actor.session_id,
+      String(complete.boundary.subject_sha256)) : null
+    if (previousSubject && (previousSubject.origin.kind !== "automatic-checkpoint"
+      || canonical(previousSubject.origin.method) !== canonical(complete!.method)
+      || canonical(previousSubject.origin.after) !== canonical(frontier(complete!, "from_frontier"))
+      || canonical(previousSubject.through) !== canonical(frontier(complete!, "through_frontier"))))
+      throw new Error("Incremental interpretation prior subject checkpoint mismatch")
+    // The latest successful checkpoint, including no-eligible-change, bounds
+    // inherited source coverage. Keep only descriptors needed by this candidate;
+    // unrelated prior results must not become a lifetime participant scope.
     let prefixCoverage: EvaluationParticipation | undefined
     for (const row of window.items) {
       const disclosure = this.automatic.history.incrementDisclosure(row.id, actor.session_id)
       if (canonical(disclosure.method) !== canonical(INCREMENTAL_METHOD) || disclosure.published_state !== "complete")
         throw new Error("Incremental interpretation source method mismatch")
-      const coverage = mergedParticipation(prefixCoverage, this.checkpointParticipation(actor.session_id, row))
+      const processed = mergedParticipation(prefixCoverage, this.checkpointParticipation(actor.session_id, row))
+      const { participation: coverage, complete: known } = this.dependencyParticipation(actor.session_id, disclosure.source_refs,
+        processed, previousSubject?.participation)
       if (coverage && coverage.participants.length + coverage.unresolved.length > INCREMENTAL_INTERPRETATION_LIMITS.participants) {
         if (!prefix.length) throw new Error("Incremental interpretation participant bound exceeded; no evidence was discarded")
         break
       }
+      // Late learning attribution can leave an old report dependency outside
+      // the previous subject. Isolate that oldest row for the existing authorized
+      // withdrawal/origin checks; unknown coverage cannot admit later candidates.
+      if (!known && prefix.length) break
       const next = new Map(dependencies)
       for (const ref of disclosure.source_refs) next.set(canonical(ref), ref)
       if (next.size > INCREMENTAL_INTERPRETATION_LIMITS.originals) {
@@ -271,7 +307,8 @@ export class IncrementalInterpretation {
         break
       }
       dependencies.clear(); for (const [key, ref] of next) dependencies.set(key, ref)
-      prefix.push(row); prefixCoverage = coverage
+      prefix.push(row); prefixCoverage = processed
+      if (!known) break
     }
     const batchIDs = prefix.map(row => row.id), priorIDs = priorBatch ? [priorBatch] : []
     const admitted = await this.authorized(actor, access, signal, batchIDs, priorIDs)

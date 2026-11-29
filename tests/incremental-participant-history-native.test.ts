@@ -245,3 +245,130 @@ test("paired restore preserves committed ancestor context when a settled subtree
     } finally { restored.close() }
   } finally { f.close() }
 })
+
+for (const bookkeeping of [false, true]) test("retained participant scope narrows the oldest prefix before requesting the next denied child"
+  + (bookkeeping ? " after no-eligible-change bookkeeping" : ""), async () => {
+  const f = fixture()
+  let producer: ReturnType<typeof publicationFixture> | undefined, hydrate: ReturnType<typeof spyOn> | undefined
+  try {
+    const concerns = Array.from({ length: 63 }, (_, index) => f.child("child-" + (index + 1), "concern"))
+    const priorBatch = await f.collect()
+    expect(f.body(priorBatch).retained.concerns).toHaveLength(63)
+    expect(await f.plan()).toMatchObject({ state: "blocked", reason: "evaluator-execution-authority-unavailable" })
+    const prior = f.pending()
+    expect(prior.population.manifest.members).toHaveLength(63)
+    producer = publicationFixture(f.state, ACTOR, { manifest: prior.population.manifest, resolve: f.access.resolve,
+      authorityPath: join(f.root, "retained-authority.sqlite"), claims: 1 })
+    const engine = new IncrementalInterpretation(f.automatic, f.state.learning.populations, f.state.learning.evaluator, producer.runtime)
+    const published = await engine.opportunity(ACTOR, settings, f.access, freshSignal())
+    expect(published.state).toBe("complete")
+    if (bookkeeping) {
+      const empty = f.automatic.dispatches.begin(ACTOR, { session_id: ACTOR.session_id, message_id: "empty-message", call_id: "empty-call" },
+        ACTOR.agent, digest("empty work"))
+      f.automatic.dispatches.bind(empty.dispatch_id, { id: "empty-child", parentID: ACTOR.session_id, agent: ACTOR.agent })
+      f.automatic.dispatches.prompt(empty.dispatch_id, "empty-child", "empty-input")
+      f.automatic.dispatches.settle("empty-child", "empty-input")
+      const emptyBatch = await f.collect()
+      expect(f.body(emptyBatch).new_sources).toBe(0)
+      expect(await f.plan()).toMatchObject({ state: "complete", interpretation: null })
+      const complete = f.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(settings.method), true)!
+      expect(complete.boundary.kind).toBe("no-eligible-change")
+      const subject = f.automatic.subjects.read(String(complete.boundary.subject_id), ACTOR.session_id, String(complete.boundary.subject_sha256))
+      expect(subject.participation!.participants).toHaveLength(64)
+    }
+    const child64 = f.child("child-64"), firstNew = await f.collect()
+    f.child("child-65"); const secondNew = await f.collect()
+    expect(firstNew).not.toBe(secondNew)
+    for (const batch of [firstNew, secondNew]) {
+      expect(f.body(batch).retained.concerns).toHaveLength(63)
+      expect(f.body(batch).participation!.participants).toHaveLength(1)
+    }
+    const grants: string[][] = []
+    hydrate = spyOn(f.automatic.sources, "resolve")
+    f.access.authorizeSources = async sources => {
+      const sessions = [...new Set(sources.map(source => source.session_id!))]
+      grants.push(sessions)
+      if (sessions.includes("child-65")) throw new Error("Probe denied only child-65")
+    }
+    expect(await f.plan()).toMatchObject({ state: "blocked", reason: "evaluator-execution-authority-unavailable" })
+    const next = f.pending(), selection = next.population.manifest.selection
+    if (selection.mode !== "explicit-subject") throw new Error("Expected exact interpretation subject")
+    expect(selection.participation!.participants).toHaveLength(64)
+    expect(JSON.parse(String(next.batch.boundary.source_batches)).map((item: { batch_id: string }) => item.batch_id)).toEqual([firstNew])
+    expect(next.population.manifest.members.map(member => member.source.id).sort())
+      .toEqual([...concerns.map(item => item.record.id), child64.record.id].sort())
+    expect(grants.every(sessions => !sessions.includes("child-65"))).toBe(true)
+  } finally { hydrate?.mockRestore(); producer?.close(); f.close() }
+})
+
+test("an oldest checkpoint requiring more than 64 retained participant scopes stops before grants without discarding evidence", async () => {
+  const f = fixture()
+  let producer: ReturnType<typeof publicationFixture> | undefined, hydrate: ReturnType<typeof spyOn> | undefined
+  try {
+    for (let index = 0; index < 64; index++) f.child("retained-" + index, "concern")
+    const retainedBatch = await f.collect()
+    expect(await f.plan()).toMatchObject({ state: "blocked", reason: "evaluator-execution-authority-unavailable" })
+    const prior = f.pending()
+    producer = publicationFixture(f.state, ACTOR, { manifest: prior.population.manifest, resolve: f.access.resolve,
+      authorityPath: join(f.root, "full-retained-authority.sqlite"), claims: 1 })
+    const engine = new IncrementalInterpretation(f.automatic, f.state.learning.populations, f.state.learning.evaluator, producer.runtime)
+    expect(await engine.opportunity(ACTOR, settings, f.access, freshSignal())).toMatchObject({ state: "complete" })
+    const priorReport = canonical(f.automatic.history.report(retainedBatch, ACTOR.session_id))
+    f.child("next-child"); const nextBatch = await f.collect()
+    expect(f.body(nextBatch).retained.concerns).toHaveLength(64)
+    let grants = 0
+    f.access.authorizeSources = async () => { grants++ }
+    hydrate = spyOn(f.automatic.sources, "resolve")
+    await expect(f.plan()).rejects.toThrow("Incremental interpretation participant bound exceeded; no evidence was discarded")
+    expect(grants).toBe(0)
+    expect(hydrate).not.toHaveBeenCalled()
+    expect(f.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(settings.method))!.id).toBe(prior.batch.id)
+    expect(f.automatic.history.incrementalHead(ACTOR.session_id, INCREMENTAL_SCOPE, true)!.id).toBe(nextBatch)
+    expect(canonical(f.automatic.history.report(retainedBatch, ACTOR.session_id))).toBe(priorReport)
+    expect(f.body(nextBatch).retained.concerns).toHaveLength(64)
+  } finally { hydrate?.mockRestore(); producer?.close(); f.close() }
+})
+
+test("a withdrawn dependency outside the prior subject isolates the oldest checkpoint without granting later children", async () => {
+  const f = fixture()
+  try {
+    const child = { session_id: "withdrawn-wrapper-child", agent: ACTOR.agent }
+    const invocation = { session_id: child.session_id, message_id: "wrapper-message", call_id: "wrapper-call" }
+    const dispatch = f.automatic.dispatches.begin(ACTOR, { session_id: ACTOR.session_id, message_id: "dispatch-message", call_id: "dispatch-call" },
+      ACTOR.agent, digest("wrapper work"))
+    f.automatic.dispatches.bind(dispatch.dispatch_id, { id: child.session_id, parentID: ACTOR.session_id, agent: ACTOR.agent })
+    f.automatic.dispatches.prompt(dispatch.dispatch_id, child.session_id, "wrapper-input")
+    f.state.store.observe(child, undefined, { phase: "finished", status: "error", tool: "codemode",
+      message_id: invocation.message_id, call_id: invocation.call_id })
+    f.automatic.dispatches.settle(child.session_id, "wrapper-input")
+    const original = await f.collect()
+    expect(f.body(original).retained.concerns).toHaveLength(1)
+    const batches = [original]
+    for (let index = 0; index < 128; index++) {
+      const excluded = { session_id: ACTOR.session_id, message_id: "excluded-message-" + index, call_id: "excluded-call-" + index }
+      f.state.store.observe(ACTOR, undefined, { phase: "finished", status: "error", tool: "codemode",
+        message_id: excluded.message_id, call_id: excluded.call_id })
+      f.automatic.subjects.recordActivity({ actor: ACTOR, invocation: excluded, phase: "evidence-retrieval", outcome: "failed" })
+      batches.push(await f.collect())
+    }
+    f.child("later-denied-child"); const later = await f.collect()
+    // These immutable reports predate exact learning attribution. Once their
+    // original is withdrawn, a no-inference checkpoint need not retain its scope.
+    f.automatic.subjects.recordActivity({ actor: child, invocation, phase: "evidence-retrieval", outcome: "failed" })
+    for (let index = 0; index < 2; index++) expect(await f.plan()).toMatchObject({ state: "complete", interpretation: null })
+    const complete = f.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(settings.method), true)!
+    const previous = f.automatic.subjects.read(String(complete.boundary.subject_id), ACTOR.session_id, String(complete.boundary.subject_sha256))
+    expect(previous.participation?.participants ?? []).toHaveLength(0)
+    const grants: string[][] = []
+    f.access.authorizeSources = async sources => {
+      const sessions = [...new Set(sources.map(source => source.session_id!))]; grants.push(sessions)
+      if (sessions.includes("later-denied-child")) throw new Error("Later unrelated child denied")
+    }
+    expect(await f.plan()).toMatchObject({ state: "complete", interpretation: null })
+    const next = f.automatic.history.incrementalHead(ACTOR.session_id, incrementalInterpretationScope(settings.method), true)!
+    expect(JSON.parse(String(next.boundary.source_batches)).map((item: { batch_id: string }) => item.batch_id)).toEqual([batches.at(-1)])
+    expect(grants.length).toBeGreaterThan(0)
+    expect(grants.every(sessions => !sessions.includes("later-denied-child"))).toBe(true)
+    expect(f.automatic.history.incrementalHead(ACTOR.session_id, INCREMENTAL_SCOPE, true)!.id).toBe(later)
+  } finally { f.close() }
+})
