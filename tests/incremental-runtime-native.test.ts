@@ -114,6 +114,51 @@ test("a denied participant source reports authorization failure after successful
   } finally { await f.close() }
 })
 
+test("the registered worker authorizes a retired child's retained finding before loading the next parent report", async () => {
+  let denied = false
+  const f = await fixture({ onPermission: async input => {
+    if (denied && input.resources.some(resource => resource.startsWith("loom:evidence:") && resource.includes("session:retained-child")))
+      throw new Error("Retired child's source permission revoked")
+  } })
+  try {
+    // Complete startup before the child exists so this witness has one scheduled
+    // root opportunity; its owned child's independent work is not a second reader.
+    f.store.record(f.actor, undefined, { kind: "result", statement: "Initial parent work" })
+    f.runtime.notify(f.actor.session_id)
+    await until(f.idle, "initial root catch-up")
+    const automatic = f.learning.automatic, dispatches = automatic.dispatches
+    const dispatch = dispatches.begin(f.actor, { session_id: f.actor.session_id, message_id: "retained-parent", call_id: "retained-dispatch" },
+      f.actor.agent, digest("Retain the unresolved engineering finding"))
+    dispatches.bind(dispatch.dispatch_id, { id: "retained-child", parentID: f.actor.session_id, agent: f.actor.agent })
+    dispatches.prompt(dispatch.dispatch_id, "retained-child", "retained-input")
+    const concern = f.store.record({ session_id: "retained-child", agent: f.actor.agent }, undefined,
+      { kind: "concern", statement: "Earlier child finding still requires source authority" })
+    dispatches.settle("retained-child", "retained-input")
+    for (let attempt = 0; ; attempt++) {
+      const result = await automatic.runIncrement(f.actor.session_id, async () => {}, new AbortController().signal)
+      if (result.replayed) break
+      if (attempt === 10) throw new Error("Child page did not retire")
+    }
+    f.store.record(f.actor, undefined, { kind: "result", statement: "Parent continues after child page retirement" })
+    const retired = await automatic.runIncrement(f.actor.session_id, async () => {}, new AbortController().signal)
+    const before = automatic.history.report(retired.batch_id!, f.actor.session_id)!
+    expect((before.body as any).participation?.participants ?? []).toEqual([])
+    expect((before.body as any).retained.concerns.map((item: any) => item.source.id)).toContain(concern.id)
+    f.store.record(f.actor, undefined, { kind: "result", statement: "Next parent increment requires the earlier finding" })
+    const resolve = spyOn(automatic.sources, "resolve"), report = spyOn(automatic.history, "report")
+    denied = true; f.runtime.notify(f.actor.session_id)
+    await until(() => automatic.history.opportunity(f.actor.session_id)?.state === "blocked", "retired finding admission block")
+    expect(automatic.history.opportunity(f.actor.session_id)?.reason).toBe("native-authorization-unavailable")
+    expect(resolve).not.toHaveBeenCalled(); expect(report).not.toHaveBeenCalled()
+    resolve.mockRestore(); report.mockRestore()
+    expect(automatic.history.incrementalHead(f.actor.session_id, INCREMENTAL_SCOPE, true)!.id).toBe(retired.batch_id!)
+    denied = false; f.runtime.notify(f.actor.session_id)
+    await until(f.idle, "restored retained source grant")
+    expect(automatic.history.incrementalHead(f.actor.session_id, INCREMENTAL_SCOPE, true)!.id).not.toBe(retired.batch_id!)
+    expect(automatic.history.report(retired.batch_id!, f.actor.session_id)).toEqual(before)
+  } finally { await f.close() }
+})
+
 test("one idle schedules the existing retry timer for interpretation age and cancellation fences that continuation", async () => {
   let deadline = 0, calls = 0, completed = 0, cancelPhase = false, cancelledRuns = 0
   let armed!: () => void
