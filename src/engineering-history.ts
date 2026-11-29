@@ -140,6 +140,19 @@ const small = (v: unknown, max = 200): string | null => typeof v === "string" &&
 const digest = (v: unknown): string | null => typeof v === "string" && /^[a-f0-9]{64}$/.test(v) ? v : null
 const gap = (code: string, detail: string): EngineeringHistoryGap => ({ code, detail })
 
+/** Shared bounded narrative for an already-authorized ledger record. It makes
+ * no history read and does not infer a work, dispatch or objective relationship. */
+export function engineeringHistoryRecordPresentation(kind: RecordKind, data: Record<string, unknown>):
+  Pick<EngineeringHistoryRecord, "meaning" | "title" | "excerpt" | "excerpt_truncated" | "verification"> {
+  const observed = kind === "observation", rawText = !observed ? data.statement ?? data.question ?? data.answer : undefined
+  const text = typeof rawText === "string" ? rawText : null
+  return { meaning: observed ? "observed" : "authored",
+    title: observed ? [small(data.tool), small(data.phase)].filter(Boolean).join(" · ") || "Recorded observation" : kind,
+    excerpt: text?.slice(0, ENGINEERING_HISTORY_LIMITS.excerptChars) ?? null,
+    excerpt_truncated: text !== null && text.length > ENGINEERING_HISTORY_LIMITS.excerptChars,
+    verification: observed ? "recorded observation; engineering outcome not established" : "authored claim; not independently verified" }
+}
+
 function matchesHistoricalAssignment(assignment: LedgerRelationshipFields | undefined, worker: LedgerRelationshipFields): boolean {
   if (assignment?.kind !== "assignment" || assignment.id === worker.id || assignment.action_id !== worker.action_id
     || typeof assignment.assignment_id !== "string" || worker.assignment_id_type !== null && worker.assignment_id !== assignment.assignment_id
@@ -642,8 +655,7 @@ export class EngineeringHistory {
         query: { operation: "query", ...("action_id" in scope ? { action_id: scope.action_id } : {}), source_session_id: record.session_id, record_id: record.id },
         authority: "reference-only; retrieval requires current source permission" }
       if (!object(record.data)) throw new Error("Stored history record has invalid data")
-      const observed = record.kind === "observation", rawText = !observed ? record.data.statement ?? record.data.question ?? record.data.answer : undefined
-      const text = typeof rawText === "string" ? rawText : null, key = keyed.get(sequence)!
+      const observed = record.kind === "observation", key = keyed.get(sequence)!
       const metadata = available.get(record.id)!
       let work_ref: WorkRef | null = null
       const parsed = JSON.parse(key) as GroupKey
@@ -659,9 +671,7 @@ export class EngineeringHistory {
       const start = typeof record.data.start_id === "string" ? available.get(record.data.start_id) : undefined
       return { ref: `loom-record:${encodeURIComponent(this.store.reviews.storeID)}:${encodeURIComponent(record.id)}`,
         branch_ref: this.branchRef(scope, key), kind: record.kind, sequence, session_id: record.session_id, agent: record.agent, created_at: record.created_at,
-        meaning: observed ? "observed" : "authored", title: observed ? [tool, phase].filter(Boolean).join(" · ") || "Recorded observation" : record.kind,
-        excerpt: text?.slice(0, ENGINEERING_HISTORY_LIMITS.excerptChars) ?? null, excerpt_truncated: text !== null && text.length > ENGINEERING_HISTORY_LIMITS.excerptChars,
-        verdict: small(record.data.verdict, 64), verification: observed ? "recorded observation; engineering outcome not established" : "authored claim; not independently verified",
+        ...engineeringHistoryRecordPresentation(record.kind, record.data), verdict: small(record.data.verdict, 64),
         work_ref, fingerprint: digest(record.fingerprint), expand: { ...scope, branch_ref: this.branchRef(scope, key), through, limit },
         trajectory: { ...scope, record_id: record.id, related: true, through, limit }, observation: observed ? { tool, phase, status,
           elapsed_ms: typeof record.data.duration_ms === "number" && Number.isFinite(record.data.duration_ms) && record.data.duration_ms >= 0 ? record.data.duration_ms : null,

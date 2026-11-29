@@ -4,13 +4,17 @@ import { configLoadStatus } from "./config-admission.js"
 import type { Learning } from "./learning.js"
 import type { EvaluationReport, EvaluationSourceRef } from "./evaluation-store.js"
 import { canonical, ProcessingBudget, ProcessingLimitError, uid } from "./model.js"
-import { EVALUATOR_BLOCK } from "./automatic-learning.js"
+import { EVALUATOR_BLOCK, type AutomaticResult } from "./automatic-learning.js"
+import type { EvaluationParticipation } from "./evaluation-subject.js"
 
 type Options = {
   learning?: Learning; ledgerPath: string; learningPath: string; signal: AbortSignal;
   getConfig: (signal?: AbortSignal) => Promise<ConfigSnapshot>;
   checkedSession: (id: string) => Promise<Record<string, unknown>>;
+  classifySession?: (id: string, signal: AbortSignal) => Promise<void>;
   warn: (error: unknown) => void;
+  onIncrement?: (session: string, result: AutomaticResult, signal: AbortSignal) => Promise<void>;
+  onCatchUp?: (session: string, signal: AbortSignal) => Promise<void | { retry_at?: number }>;
 }
 export const EVALUATION_READS = ["evaluation-status", "evaluations", "evaluation", "evaluation-members", "evaluation-sources", "evaluation-observations",
   "evaluation-preparation", "evaluation-preparation-members", "evaluation-preparation-source", "evaluation-admission"] as const
@@ -52,7 +56,7 @@ function pageNumber(value: unknown, fallback: number, minimum: number, maximum: 
 }
 
 /** Cancellation owns the continuation even when a host RPC has no AbortSignal parameter. */
-async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+export async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) { void work.catch(() => {}); signal.throwIfAborted() }
   let onAbort: () => void = () => {}
   const cancelled = new Promise<never>((_, reject) => {
@@ -68,8 +72,10 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
   const controller = new AbortController(), signal = AbortSignal.any([options.signal, controller.signal])
   const registrations: Array<{ dispose(): Promise<void> }> = []
   const dirty = new Set<string>()
-  let running: Promise<void> | undefined, scheduled: ReturnType<typeof setImmediate> | undefined
+  const retrySessions = new Map<string, number>()
+  let running: Promise<void> | undefined, scheduled: ReturnType<typeof setTimeout> | undefined
   let retry: ReturnType<typeof setTimeout> | undefined, rescan = false, wasEnabled = false
+  let incremental = true, maxSources = 128, coalesceMS = 250
   const engine = options.learning?.automatic
   const enabled = async () => {
     // Optional catch-up yields admission to foreground config loads. It must not
@@ -79,6 +85,9 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
     }
     const config = await abortable(options.getConfig(signal), signal)
     const active = config.errors.length === 0 && config.config.ledger.capture === "automatic"
+    incremental = config.config.learning.incremental_enabled
+    maxSources = config.config.learning.max_sources
+    coalesceMS = config.config.learning.coalesce_ms
     if (active && !wasEnabled) rescan = true
     wasEnabled = active
     return active
@@ -112,7 +121,7 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
         if (!await enabled()) return
       }
     }
-    let more = true, retryAt: number | undefined
+    let more = true
     while (more && !signal.aborted) {
       more = false
       for (const id of dirty) engine.history.noteOpportunity(id, "native-source-opportunity")
@@ -122,16 +131,63 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
         const page = engine.history.opportunities(after, 100)
         for (const opportunity of page) {
           if (opportunity.state !== "pending") continue
+          retrySessions.delete(opportunity.session_id)
           signal.throwIfAborted()
           let stage = "native-authorization-unavailable"
-          try {
-            const result = await engine.run(opportunity.session_id, async () => {
+          const authorizeProcessing = async (participation?: EvaluationParticipation, sources?: readonly EvaluationSourceRef[]) => {
+            stage = "native-authorization-unavailable"
+            await authorize(opportunity.session_id)
+            // Recheck purpose before selection and commit, including startup
+            // recovery. Unknown ancestry must not authorize recursive learning.
+            stage = "learning-purpose-unavailable"
+            if (options.classifySession) {
+              const classificationSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)])
+              await abortable(options.classifySession(opportunity.session_id, classificationSignal), classificationSignal)
+            }
+            if (participation || sources?.length) {
               stage = "native-authorization-unavailable"
-              await authorize(opportunity.session_id)
-              stage = "source-processing-unavailable"
-            }, signal)
+              // The current page no longer represents every retained finding.
+              // Grant its immutable report dependencies before any body reads.
+              const sourceSessions = [...new Set([...(participation?.participants.map(item => item.session_id) ?? []),
+                ...(participation?.unresolved.flatMap(item => item.session_id ? [item.session_id] : []) ?? []),
+                ...(sources?.flatMap(ref => ref.session_id ? [ref.session_id] : []) ?? [])])].sort()
+              const principal = await abortable(options.checkedSession(opportunity.session_id), signal)
+              if (typeof principal.agent !== "string") throw new Error("Native learning principal unavailable")
+              const resources: string[] = []
+              for (const source of sourceSessions) {
+                await abortable(options.checkedSession(source), signal)
+                const scope = "session:" + encodeURIComponent(source)
+                resources.push(`loom:evidence:discover:${scope}`, `loom:evidence:inspect:${scope}:view:engineering-history`,
+                  `loom:evidence:disclose:${scope}:view:engineering-history:recipient:${encodeURIComponent(opportunity.session_id)}`)
+              }
+              if (resources.length) await abortable(ctx.permission.assert({ sessionID: opportunity.session_id,
+                agent: principal.agent, action: "read", resources }), signal)
+              for (const source of sourceSessions) await abortable(options.checkedSession(source), signal)
+              const current = await abortable(options.checkedSession(opportunity.session_id), signal)
+              if (current.agent !== principal.agent) throw new Error("Native learning principal changed")
+            }
+            stage = "source-processing-unavailable"
+          }
+          try {
+            const result = await engine.run(opportunity.session_id, authorizeProcessing, signal, { incremental, max_sources: maxSources })
+            // Optional interpretation failure must not stop deterministic catch-up.
+            // The callback owns qualified inference admission, never this scheduler.
+            try {
+              if (result.state === "complete" && !result.replayed && options.onIncrement)
+                await abortable(options.onIncrement(opportunity.session_id, result, signal), signal)
+              if (options.onCatchUp) {
+                await authorizeProcessing()
+                const followup = await abortable(options.onCatchUp(opportunity.session_id, signal), signal)
+                if (followup?.retry_at !== undefined && Number.isSafeInteger(followup.retry_at) && followup.retry_at > 0)
+                  retrySessions.set(opportunity.session_id, Math.max(Date.now() + 1, followup.retry_at))
+              }
+            } catch {
+              if (signal.aborted) return
+              options.warn("Incremental interpretation unavailable; deterministic source processing continues")
+            }
             if (result.state === "pending" || (result.state === "complete" && !result.replayed)) more = true
-            else if (result.state === "busy") retryAt = Math.min(retryAt ?? Infinity, result.retry_at ?? Date.now() + 30000)
+            else if (result.state === "busy") retrySessions.set(opportunity.session_id,
+              Math.min(retrySessions.get(opportunity.session_id) ?? Infinity, result.retry_at ?? Date.now() + 30000))
             else engine.history.setOpportunity(opportunity.session_id, "idle", null, opportunity.generation)
           } catch {
             if (signal.aborted) return
@@ -147,21 +203,33 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
       }
       if (dirty.size) more = true
     }
-    if (retryAt !== undefined && !signal.aborted) {
-      if (retry) clearTimeout(retry)
-      retry = setTimeout(() => { retry = undefined; wake() }, Math.max(1, retryAt - Date.now()))
+    if (retry) { clearTimeout(retry); retry = undefined }
+    if (retrySessions.size && !signal.aborted) {
+      let retryAt = Infinity
+      for (const deadline of retrySessions.values()) retryAt = Math.min(retryAt, deadline)
+      retry = setTimeout(() => {
+        retry = undefined
+        if (signal.aborted) return
+        const now = Date.now()
+        for (const [session, deadline] of retrySessions) if (deadline <= now) {
+          retrySessions.delete(session); dirty.add(session)
+        }
+        wake()
+      }, Math.max(1, Math.min(86400000, retryAt - Date.now())))
       retry.unref()
     }
   }
   function wake() {
     if (signal.aborted || running || scheduled || !engine) return
-    scheduled = setImmediate(() => {
+    // Fixed first-opportunity window: sustained activity cannot postpone work.
+    scheduled = setTimeout(() => {
       scheduled = undefined
       if (signal.aborted) return
       running = drain().catch(() => {
         if (!signal.aborted) options.warn("Automatic learning scheduling unavailable; original sources remain for restart recovery")
       }).finally(() => { running = undefined; if ((dirty.size || rescan) && !signal.aborted) wake() })
-    })
+    }, coalesceMS)
+    scheduled.unref()
   }
   function notify(sessionID: string) {
     if (signal.aborted || !engine) return
@@ -173,9 +241,10 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
   }
   async function dispose() {
     controller.abort()
-    if (scheduled) clearImmediate(scheduled)
+    if (scheduled) clearTimeout(scheduled)
     if (retry) clearTimeout(retry)
     dirty.clear()
+    retrySessions.clear()
     await running
     await Promise.allSettled(registrations.map(registration => registration.dispose()))
   }
@@ -191,6 +260,11 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
     read(input: Record<string, unknown>, session: string, captureEnabled: boolean): unknown {
       if (!engine) throw new Error("LOOM_LEARNING_UNAVAILABLE: original Action history remains available")
       const operation = input.operation
+      if (typeof input.batch_id === "string") {
+        const scope = engine.history.batchScope(input.batch_id, session)
+        if (scope.startsWith("incremental-session-evidence/") || scope.startsWith("incremental-interpretation/"))
+          throw new Error("Use the authorized learning-progress, learning-report, or learning-source reader for incremental learning")
+      }
       if (operation === "evaluation-admission") {
         const allowed = ["operation", "batch_id", "request_id", "manifest_sha256", "attempt_id"]
         if (Object.keys(input).some(key => !allowed.includes(key)) || typeof input.batch_id !== "string")
@@ -223,12 +297,16 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
       let result: unknown
       if (operation === "evaluation-status") result = { enabled: captureEnabled, scope: "calling-session", queued: dirty.has(session) || rescan, opportunity: engine.history.opportunity(session),
         processing: "deterministic-descriptions-only", genuine_evaluator: EVALUATOR_BLOCK, automatic_model_calls: false,
+        reporting_mode: incremental ? "incremental" : "complete-population", ...(incremental ? { inspect: { operation: "learning-progress" } } : {}),
         Q4: "partial", Q5: "unqualified-transfer-withheld", E11: "unqualified" }
-      else if (operation === "evaluations") result = engine.history.list(session, { before: input.before as number | undefined,
-        limit: input.limit as number | undefined ?? 5, exclude_scope: ["evaluator-preparation/calling-session", "evaluator-preparation/retrospective"] })
+      else if (operation === "evaluations") {
+        const page = engine.history.listScope(session, "permitted-session-evidence", { before: input.before as number | undefined,
+          limit: input.limit as number | undefined ?? 5, direction: "desc" })
+        result = { items: page.items, next_before: page.next_after }
+      }
       else {
         if (typeof input.batch_id !== "string") throw new Error("Evaluation batch_id is required")
-        if (["evaluator-preparation/calling-session", "evaluator-preparation/retrospective"].includes(engine.history.get(input.batch_id, session).scope_key))
+        if (["evaluator-preparation/calling-session", "evaluator-preparation/retrospective"].includes(engine.history.batchScope(input.batch_id, session)))
           throw new Error("Evaluation unavailable")
         if (operation === "evaluation-members") {
           const page = engine.history.reports(input.batch_id, session, { after: input.after as number | undefined, limit: input.limit as number | undefined ?? 10 })

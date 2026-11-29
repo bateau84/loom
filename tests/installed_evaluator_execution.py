@@ -103,15 +103,24 @@ def assert_admissions(value, expected):
             "Duplicate invocation of a legitimate native recipient stage")
     for row in value["enrollments"]:
         numbers = [event["data"]["request_number"] for event in admitted if event["data"]["issue_key"] == row["issue_key"]]
-        require(numbers == list(range(1, row["sends"] + 1)) and row["sends"] <= row["request_limit"],
+        helper_sends, helper_limit = row.get("helper_sends", 0), row.get("helper_request_limit", 0)
+        require(numbers == list(range(1, row["sends"] + helper_sends + 1)) and row["sends"] <= row["request_limit"]
+                and helper_sends <= helper_limit,
                 "Native requests escaped the exact reserved stage sequence")
-    require(sum(row["sends"] for row in value["enrollments"]) == expected, "Provider journal and enrollment disagree")
+        helpers = [event["data"] for event in admitted if event["data"]["issue_key"] == row["issue_key"]
+                   and event["data"].get("recipient_kind") == "helper"]
+        require(len(helpers) == helper_sends and all(item["session_id"] == row["helper_session_id"]
+                and item["parent_session_id"] == row["session_id"] for item in helpers), "Helper usage escaped its exact parent grant")
+    require(sum(row["sends"] + row.get("helper_sends", 0) for row in value["enrollments"]) == expected,
+            "Provider journal and enrollment disagree")
     require(sum(pool["consumed"] for pool in value["pools"]) == expected, "Provider journal and shared accounting disagree")
     require(all(pool["consumed"] <= pool["reserved"] <= pool["capacity"] for pool in value["pools"]), "Shared pool overdraw")
     require(all(event["data"].get("provider_id") == PROVIDER for event in admitted), "Unexpected provider route")
     requests = [event["data"] for event in value["events"] if event["type"] == "model-request"]
+    helpers = {row["helper_session_id"] for row in value["enrollments"] if row.get("helper_session_id")}
     require(all(event.get("provider_id") == PROVIDER and event.get("model_id") == "audit"
-                and event.get("agent") == "evaluator" and event.get("kind") == "primary" for event in requests),
+                and event.get("agent") == ("reviewer" if event.get("session_id") in helpers else "evaluator")
+                and event.get("kind") == "primary" for event in requests),
             "Unexpected effective model, recipient or native auxiliary request")
 
 

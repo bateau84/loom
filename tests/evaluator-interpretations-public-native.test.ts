@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
+import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { digest } from "../src/model.js"
+import { EvaluationStore } from "../src/evaluation-store.js"
 import { EvaluatorInterpretations } from "../src/evaluator-interpretations.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 import { openState } from "./helpers/evaluator-execution-fixture.js"
@@ -218,4 +220,110 @@ test("caller cancellation wins over a racing private source or final-grant excep
     }
     expect(f.controlled.base.counts().effects).toBe(1)
   } finally { f.host.permission.beforeReturn = undefined; await f.close() }
+})
+
+test.each(["contributor", "population", "original"] as const)("registered S5 inherited %s denial precedes protected report hydration", async deniedScope => {
+  const actor = { session_id: "s", agent: "author" }
+  const host = await registeredLoom([], { beforeSetup: directory => writeFile(join(directory, ".loom.yaml"),
+    "agents: {}\ninstructions: {enabled: false}\nledger: {capture: off}\nlearning: {coalesce-ms: 60000}\n") })
+  const state = openState(join(host.directory, "state", "loom", "actions-v1", digest({ project: "tool-help", canonical: host.directory })))
+  const fixtures: ReturnType<typeof publicationFixture>[] = []
+  try {
+    for (const id of ["s", "protected-child"]) host.sessions.set(id, { id, ...(id === "s" ? {} : { parentID: "s" }),
+      agent: "author", projectID: "tool-help", location: { directory: host.directory } })
+    const automatic = state.learning.automatic
+    const dispatch = automatic.dispatches.begin(actor, { session_id: "s", message_id: "parent-message", call_id: "owned-child" },
+      "author", digest("Owned engineering work"))
+    automatic.dispatches.bind(dispatch.dispatch_id, { id: "protected-child", parentID: "s", agent: "author" })
+    automatic.dispatches.prompt(dispatch.dispatch_id, "protected-child", "child-input")
+    const child = state.store.record({ session_id: "protected-child", agent: "author" }, undefined,
+      { kind: "concern", statement: "Protected child finding retained by a later root-only interpretation." })
+    automatic.dispatches.settle("protected-child", "child-input")
+    const publish = async (record: typeof child, sourceSession: string, previous?: Awaited<ReturnType<ReturnType<typeof publicationFixture>["publish"]>>) => {
+      const subject = automatic.subjects.establish(actor, { target: { kind: "session", id: "s" }, question: "Inspect ordinary work." })
+      const original = automatic.sources.retrospectiveOriginal("ledger-record", record.id, sourceSession, "s")!.ref
+      const controlled = publicationFixture(state, actor, { manifest: state.learning.populations.fromSources(subject, [original]),
+        claims: 1, authorityPath: join(host.directory, "authority-" + fixtures.length + ".sqlite") })
+      fixtures.push(controlled)
+      if (previous) controlled.interpretation.prior_interpretations.push({ report_id: previous.report_id,
+        report_sha256: previous.report_sha256, relation: "context", reason: "Retain the earlier unresolved child finding." })
+      await controlled.execute()
+      return { controlled, report: await controlled.publish() }
+    }
+    const prior = await publish(child, "protected-child")
+    const root = state.store.record(actor, undefined, { kind: "result", statement: "Later root evidence." })
+    const next = await publish(root, "s", prior.report)
+    const memberScopes = new Map([[prior.controlled.population.population_id, "session:protected-child:record:" + encodeURIComponent(child.id)],
+      [next.controlled.population.population_id, "session:s:record:" + encodeURIComponent(root.id)]])
+    const memberResources = new Set([...memberScopes.values()].flatMap(scope => ["loom:evidence:discover:" + scope,
+      `loom:evidence:inspect:${scope}:view:record-full`, `loom:evidence:disclose:${scope}:view:record-full:recipient:s`]))
+    const populationID = prior.controlled.population.population_id
+    const matches = (resource: string) => deniedScope === "contributor"
+      ? resource.includes("session:protected-child:") && resource.includes(":view:engineering-history")
+      : deniedScope === "population" ? resource.includes("population:" + populationID)
+        : resource.includes("session:protected-child:record:" + child.id + ":")
+    const calls = [
+      { operation: "evaluation-interpretation", batch_id: next.report.batch_id },
+      { operation: "evaluation-interpretations", limit: 1 },
+      { operation: "evaluation-prior-source", report_id: prior.report.report_id, report_sha256: prior.report.report_sha256,
+        member_key: prior.controlled.population.manifest.members[0]!.key, source_index: 0 },
+    ]
+    const events: string[] = [], nativePopulation = EvaluationStore.prototype.retrospectivePopulation
+    const population = spyOn(EvaluationStore.prototype, "retrospectivePopulation").mockImplementation(function(this: EvaluationStore, ...args) {
+      if (args[0] === populationID) events.push("protected-population")
+      return nativePopulation.apply(this, args)
+    })
+    let memberVisits = 0, fullUnion = false, firstReport: { memberVisits: number; fullUnion: boolean } | undefined
+    const nativeReports = EvaluationStore.prototype.readEvaluatorInterpretations
+    const reports = spyOn(EvaluationStore.prototype, "readEvaluatorInterpretations").mockImplementation(function(this: EvaluationStore, ...args) {
+      firstReport ??= { memberVisits, fullUnion }
+      return nativeReports.apply(this, args)
+    })
+    try {
+      for (const input of calls) {
+        events.length = 0; reports.mockClear()
+        host.permission.beforeReturn = async request => {
+          if (request.resources?.some(matches)) { events.push("denied"); throw new Error("Protected inherited source denied") }
+        }
+        await expectInterpretationUnavailable(host.invoke("insights", input))
+        expect(events).toContain("denied")
+        expect(reports).not.toHaveBeenCalled()
+        // Source IDs/views are read from an already contributor-authorized
+        // manifest; neither that manifest nor any report may precede its gate.
+        if (deniedScope !== "original") expect(events).not.toContain("protected-population")
+      }
+      events.length = 0
+      host.permission.beforeReturn = async request => {
+        if (request.resources?.some(matches)) events.push("allowed")
+        memberVisits += request.resources?.filter((resource: string) => memberResources.has(resource)).length ?? 0
+        if ([...memberResources].every(resource => request.resources?.includes(resource))) fullUnion = true
+      }
+      const page = (await host.invoke("insights", calls[0]!)).result
+      expect(page.report_id).toBe(next.report.report_id)
+      expect(events).toContain("allowed")
+      expect(reports).toHaveBeenCalled()
+      expect(firstReport).toEqual({ memberVisits: memberResources.size, fullUnion: true })
+      if (deniedScope !== "original") expect(events.indexOf("allowed")).toBeLessThan(events.indexOf("protected-population"))
+      expect(host.permissionRequests.at(-1).resources.some(matches)).toBe(true)
+      expect(host.permissionRequests.at(-1).metadata.view_sha256).toMatch(/^[a-f0-9]{64}$/)
+      // Collecting another population may await native policy. Its complete
+      // union must detect an earlier member revoked during that collection.
+      reports.mockClear()
+      const populations = new Set<string>()
+      let firstScope: string | undefined, revoked = false
+      host.permission.beforeReturn = async request => {
+        for (const [id, scope] of memberScopes) if (request.resources?.includes("loom:evidence:discover:population:" + encodeURIComponent(id))) {
+          populations.add(id); firstScope ??= scope
+          if (populations.size === 2) revoked = true
+        }
+        if (revoked && request.resources?.includes(`loom:evidence:disclose:${firstScope}:view:record-full:recipient:s`))
+          throw new Error("Earlier member revoked while collecting another population")
+      }
+      await expectInterpretationUnavailable(host.invoke("insights", calls[0]!))
+      expect(populations.size).toBe(2)
+      expect(revoked).toBe(true)
+      expect(reports).not.toHaveBeenCalled()
+      expect(host.sessionCreates).toEqual([]); expect(host.sessionPrompts).toEqual([])
+    } finally { population.mockRestore(); reports.mockRestore() }
+  } finally { host.permission.beforeReturn = undefined; for (const fixture of fixtures) fixture.close(); state.close(); await host.close() }
 })

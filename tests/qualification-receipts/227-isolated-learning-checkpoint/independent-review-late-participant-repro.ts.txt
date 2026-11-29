@@ -1,0 +1,30 @@
+import { test, expect } from "bun:test"
+import { Database } from "bun:sqlite"
+import { Store } from "/workspace/scratch/39b5d547b991/loom/src/store.ts"
+import { Learning } from "/workspace/scratch/39b5d547b991/loom/src/learning.ts"
+import { digest } from "/workspace/scratch/39b5d547b991/loom/src/model.ts"
+
+test("later denied child cannot become an authorization dependency of a frozen pending increment", async () => {
+  const action = new Database(":memory:"), db = new Database(":memory:")
+  const store = new Store(action), learning = new Learning(db, store, action)
+  const actor = { session_id: "engineering", agent: "general" }, automatic = learning.automatic
+  try {
+    for (let i = 0; i < 700; i++) store.record(actor, undefined, { kind: "result", statement: "Frozen engineering source " + i })
+    const first = await automatic.runIncrement(actor.session_id, async () => {}, new AbortController().signal, 1000)
+    expect(first.state).toBe("pending")
+    const frozen = automatic.history.frozenIncrement(first.batch_id!, actor.session_id)
+    const subject = automatic.subjects.read(String(frozen.boundary.subject_id), actor.session_id)
+    expect(subject.participation).toBeUndefined()
+    const dispatch = automatic.dispatches.begin(actor, { session_id: actor.session_id, message_id: "later-message", call_id: "later-call" }, "general", digest("later-prompt"))
+    automatic.dispatches.bind(dispatch.dispatch_id, { id: "later-denied-child", parentID: actor.session_id, agent: "general" })
+    automatic.dispatches.prompt(dispatch.dispatch_id, "later-denied-child", "later-input")
+    store.record({ session_id: "later-denied-child", agent: "general" }, undefined, { kind: "result", statement: "Later private work" })
+    automatic.dispatches.settle("later-denied-child", "later-input")
+    const resumed = await automatic.runIncrement(actor.session_id, async participation => {
+      if (participation?.participants.some(item => item.session_id === "later-denied-child")) throw new Error("Later source read denied")
+    }, new AbortController().signal, 1000)
+    expect(resumed).toMatchObject({ state: "complete", batch_id: first.batch_id })
+    const report = automatic.history.report(first.batch_id!, actor.session_id)!
+    expect(report.source_refs.some(ref => ref.session_id === "later-denied-child")).toBe(false)
+  } finally { db.close(); action.close() }
+})

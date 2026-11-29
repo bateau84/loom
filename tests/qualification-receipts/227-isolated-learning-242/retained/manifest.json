@@ -1,0 +1,551 @@
+{
+  "format": "loom-isolated-learning-242-retained-receipts/v1",
+  "receipts": [
+    {
+      "file": "composed-attempt-01/report.json.gz",
+      "scope": "FAIL: partial installed candidate536c; permission-hook oracle timeout",
+      "sha256": "7856d41b4aad538dc94cac96a126c99be3943be7893b0df66deed5bee176a749",
+      "raw_sha256": "d66a326a4f71d1cdbc8ae13dd1524d7c38d0d47ca1e86929f9aa56ecf4130879",
+      "raw_bytes": 32415
+    },
+    {
+      "file": "composed-attempt-01/audit.ndjson.gz",
+      "scope": "FAIL: partial installed candidate536c; permission-hook oracle timeout",
+      "sha256": "2ba717434d05212db25d57dedaa235181260b36e17494cdc606a3ae8f11c5caf",
+      "raw_sha256": "809cbff6173bb69c0003ec9a76704600a3381b959b8ec36fddf8ee59830e5332",
+      "raw_bytes": 22530526
+    },
+    {
+      "file": "composed-attempt-01/authority-journal.json.gz",
+      "scope": "FAIL: partial installed candidate536c; permission-hook oracle timeout",
+      "sha256": "ed3ddcc5f796d1b14244906277d8c60712ad2152bf1f82fb1ac48da7b6c72f39",
+      "raw_sha256": "9f2a596e3070844d8ab5ad246e16e93ca79a1761a63e548ac31190d5059dd846",
+      "raw_bytes": 297632
+    },
+    {
+      "file": "ci-purpose-536c/report.json.gz",
+      "scope": "FAIL: legitimate persisted pending state rejected by old oracle",
+      "sha256": "be4b479086f388227ddfb8eeaa689d6b4f77fe55b7897eeb1ec9356a82843079",
+      "raw_sha256": "4161205f2b0285e86adcf870d4cd8b99bbc2125f3346e67133563a31befe7d7f",
+      "raw_bytes": 7260
+    },
+    {
+      "file": "ci-purpose-536c/audit.ndjson.gz",
+      "scope": "FAIL: legitimate persisted pending state rejected by old oracle",
+      "sha256": "9ce24d63745990e3fdf5874c6be0f8f124955fe6fe5b7e52711bb6eccafde652",
+      "raw_sha256": "5b556bfb7bf47a52dd93d9e8a5cd409ea4555fdd03ded8ee75efe15c43169030",
+      "raw_bytes": 1933902
+    },
+    {
+      "file": "native-permission-probe/report.json.gz",
+      "scope": "Native assertion outcomes; explicit deny does not emit evaluate hook",
+      "sha256": "337c31abdd9a41a4ecf2f23fcd4f3ef3119e602a696f15ea289b53d03e7cba17",
+      "raw_sha256": "0ad13b45990a26d58b3908ee9d7ba6643e1fb5e092f3fb4c59b9957297f06858",
+      "raw_bytes": 3518
+    },
+    {
+      "file": "native-permission-probe/audit.ndjson.gz",
+      "scope": "Native assertion outcomes; explicit deny does not emit evaluate hook",
+      "sha256": "73590a937f9c44ac2b26980e4548f56ac638cefb5c9a3782cfb416817a899c9d",
+      "raw_sha256": "b05fafba319fa1c1a78243e1df30913da7e72365ad90f2886e00bd786b2525b4",
+      "raw_bytes": 2330
+    },
+    {
+      "file": "performance/baseline-gate.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "4eafb47e51b7ec5e6bce2f62a04544fbf9972faf533c176e1b236d6bfb214782",
+      "raw_sha256": "cca311382063490925b7493abfeda8ca451a547dab6d52cde9deba41249b7633",
+      "raw_bytes": 432
+    },
+    {
+      "file": "performance/candidate-gate.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "1d1b4397c022444b1e9297edee29b1d0285505a98e137c0aaade330c1c3c046c",
+      "raw_sha256": "6668077b9bb48f4f8cb1f82a4c6079812fd173c466a26d7ff7b5eaa580360054",
+      "raw_bytes": 394
+    },
+    {
+      "file": "performance/candidate-first-full.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "5bcf1fb35567f0a4de37145a78ba45ef1a0370d40e107360e4a5aafaa7149246",
+      "raw_sha256": "4eca28e305db4ef0cc097379ee3d19eee7a72688e289c7ffc11669a9f60b1a6e",
+      "raw_bytes": 213868
+    },
+    {
+      "file": "performance/candidate-first-isolated.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "df5fbcc65a2e2bf3d7ea3f5be652d4a328c912a370d7207809492e0fe37fd6aa",
+      "raw_sha256": "9fec20a595a2b8bcd725556e821680fcb9452846d63f8f41c09eefaa0e56947d",
+      "raw_bytes": 432
+    },
+    {
+      "file": "performance/baseline-diagnostic.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "d686decd109bf8aad31993f27b118db045aafadccb9d0b064a680faeaf2227fc",
+      "raw_sha256": "da333a78f47af48d5b6044b446447b0472808740aa737d528912d22543949030",
+      "raw_bytes": 2411
+    },
+    {
+      "file": "performance/baseline-metrics.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "841626530985d29a0592c614020487a05a32a7ee9c5e2f5ddf559652fef660aa",
+      "raw_sha256": "297fe8db7afef71747403a3087a93223622daf46dc3671f62e3c497cf818e146",
+      "raw_bytes": 4779
+    },
+    {
+      "file": "performance/candidate-diagnostic.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "e459ddc325e7df5c893f88757669e5c08135123949f6c45e569c3ec0c32fb2a7",
+      "raw_sha256": "f5c8ecb31722878b54bcf38f434a1d27fa42c28e0399d69c2ca2b13be7d6299c",
+      "raw_bytes": 2410
+    },
+    {
+      "file": "performance/candidate-metrics.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "090f0bae991a3aac22420759bcf362b644e644f37c8185153806016b5439b797",
+      "raw_sha256": "834a3074b95bb8114ba3f51046398cfa3029ba1a4be2eeb5f5141883c2b20837",
+      "raw_bytes": 4770
+    },
+    {
+      "file": "performance/sampled-diagnostic.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "eadfd83b0041a41826899956f14e91294cc64e341e9f14160b0b62771395a4c0",
+      "raw_sha256": "063ec82addfedceaf58edc6a184da93323fa0a948910240f4f3241301b636bbc",
+      "raw_bytes": 2411
+    },
+    {
+      "file": "performance/sampled-metrics.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "95b2930f18669603a9797b2c4e171373f0d7650ca2171e62cc282d1c83df814f",
+      "raw_sha256": "d36d9604c9919bf232c84a18dd4200af4e3703d0debb8fe6a8a0423ec2c0862e",
+      "raw_bytes": 4764
+    },
+    {
+      "file": "performance/sampled-history-1.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "d79231922f875d017c01c5beba17b09dc69e6c4a5bce992eb54eb86670748d93",
+      "raw_sha256": "ad04d039de7d26d863c837fdbec6ee5188bb0a16b0a9fb04086675a64ab9e6f0",
+      "raw_bytes": 954308
+    },
+    {
+      "file": "performance/sampled-history-2.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "6a60dc82949c565a7d49cc3c88e7a850115e82aaef97bcdb93c7a8b3d188b196",
+      "raw_sha256": "a8404884d2ef7c70c1082730229a066399e34fec09587d24a4f9cca3726a5299",
+      "raw_bytes": 619571
+    },
+    {
+      "file": "performance/sampling-preload.gz",
+      "scope": "Unchanged5sgate comparison or explicitly labelled profiling diagnostic; no threshold change",
+      "sha256": "9b623696cfd9813277706bec68259b7e0825dd7cb1b514c7b0edb5280a03f9ce",
+      "raw_sha256": "0d9c86bb3aea2e5ec88842bcb75bca227295c066e8709b5a15b0a05b7500f06c",
+      "raw_bytes": 2359
+    },
+    {
+      "file": "fresh-reader/assessment.md",
+      "scope": "Independent public-surface comprehension; not human/browser/modelquality acceptance",
+      "sha256": "1147aad5859ab930bd1c727a8679022be7885ef9cc1d3d8ce43fd85abf91a8cc",
+      "raw_sha256": "1147aad5859ab930bd1c727a8679022be7885ef9cc1d3d8ce43fd85abf91a8cc",
+      "raw_bytes": 17968
+    },
+    {
+      "file": "fresh-reader/measurements.json",
+      "scope": "10questions,10boundedreads,one retained retry",
+      "sha256": "5f4d2ad8dea09ae685d3e59b11a9df7e34d2d23ccfbbe7b5892e04fba3dca003",
+      "raw_sha256": "5f4d2ad8dea09ae685d3e59b11a9df7e34d2d23ccfbbe7b5892e04fba3dca003",
+      "raw_bytes": 1429
+    },
+    {
+      "file": "fresh-reader/START-HERE.md.gz",
+      "scope": "Public-reader fixture and resource identity536c",
+      "sha256": "1c3f1ff055b59b5dca1b56e48e170d15d393ea386265d917c210354a8e4292ed",
+      "raw_sha256": "1c837c52e5f92d469ab30e6c75f2383d4976d66a66f4fc382bb1cf11a229405d",
+      "raw_bytes": 2221
+    },
+    {
+      "file": "fresh-reader/PUBLIC-HELP.md.gz",
+      "scope": "Public-reader fixture and resource identity536c",
+      "sha256": "9402cd8d8df32a0087cc190aacaa136a3ebee2dd7ad48a4412ae087c2e88d94e",
+      "raw_sha256": "3c44691fd6e51e6f7cbc655b840437a402efc4e45cb04c567c73a0ec5feed7ea",
+      "raw_bytes": 6870
+    },
+    {
+      "file": "fresh-reader/reader-log.jsonl.gz",
+      "scope": "Public-reader fixture and resource identity536c",
+      "sha256": "1fd6b580c2a49626c0a98dcbe142debcc385a7119c5e9b0fd32183fe9b41d69d",
+      "raw_sha256": "a09971c30ddb73f3bae415069ed940aa6df16891d1c75209a6824fd506aafd9a",
+      "raw_bytes": 7360
+    },
+    {
+      "file": "fresh-reader/manifest.json.gz",
+      "scope": "Public-reader fixture and resource identity536c",
+      "sha256": "5476dc29f47c9ab5ba0649fe4475defa79de11a2abad59b3f0b905a7b149c577",
+      "raw_sha256": "779931676e79bab613d0f186111932a027a415ca211efbcf00fa1251784e291d",
+      "raw_bytes": 63062
+    },
+    {
+      "file": "fresh-reader/participant-original.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "86a6ec330cdcfe6ff4e8a74249fdd7d052d6fa6090f2ca14cdd85092dab0f80c",
+      "raw_sha256": "9cc2e057f866bff8ed7875709540acef10da934ff5213cad2b5875fb5bfaed4f",
+      "raw_bytes": 11135
+    },
+    {
+      "file": "fresh-reader/learning-participants.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "f39d60a6d47b5cd1cc7228df0f0df9eca7735b95c60502d1c193ab870d3b9652",
+      "raw_sha256": "2792570d85c03f7c75b48c0c462e89e5984d1c65a7c6df215c04679a02a74c34",
+      "raw_bytes": 29566
+    },
+    {
+      "file": "fresh-reader/participating-session-preview.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "9b28cd33a72b9b5f723fa850caa78209ed58678cb02aecfdbd6adab48b2475a9",
+      "raw_sha256": "bc13fb6889da4da08d0ada02dd3a155b13cf33782e999efab5e30f5683db1d6c",
+      "raw_bytes": 75387
+    },
+    {
+      "file": "fresh-reader/evaluation-sources.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "908752475f4cc3b73d6c8e290971ace36ce48425f8c3baacb25a6eccae1b8a28",
+      "raw_sha256": "d710819bb6ba08bacba1196bef1f8873a608636580eef22e8657c8a12366d713",
+      "raw_bytes": 49139
+    },
+    {
+      "file": "fresh-reader/evaluation-report.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "d23ffcea87ef4be8d0932882b1b6c3b50ec5f6d8e32541c3a60315b39b9af586",
+      "raw_sha256": "ca3212043701fabc982e2474fae4c27ea64acc4425cdd77a62aa66c215dd300b",
+      "raw_bytes": 65409
+    },
+    {
+      "file": "fresh-reader/session-frozen.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "c84ca433144573a4a236944f54d661bc6eacc75426c8e48a33ccbd8b7f31ab18",
+      "raw_sha256": "a900e095243e6da01a4b7447f52c03588228e15de06dcb329c003d8f527d7355",
+      "raw_bytes": 32066
+    },
+    {
+      "file": "fresh-reader/established-preview.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "2879d77534a09fd7c0421157a62392beec4decacca6903935e14fe5e29f41959",
+      "raw_sha256": "dbb457bd8f2a78ad6bc903489abcdd23b3350dc5da32ff8a225f7dec51da4f41",
+      "raw_bytes": 38352
+    },
+    {
+      "file": "fresh-reader/learning-resumed.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "eda9714c6df3929d2852b36bdfe657456044596cfa9d0677b225b22a6f659964",
+      "raw_sha256": "0a680046819dd2811c091776e19f17ea2fa5b726f8d15528e4f4c648bb8bb916",
+      "raw_bytes": 40504
+    },
+    {
+      "file": "fresh-reader/preview-original.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "a113a1d7db3781aaa98caf428bcf7cc72640d9c3dd6d779af70277fe3607460d",
+      "raw_sha256": "6fb184b13a723cfe34c22caa6a5d10e921da046390ba21ec3521e1be46484c4e",
+      "raw_bytes": 7861
+    },
+    {
+      "file": "fresh-reader/session-preview.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "fb6a2de0a323997a2c13354281d77c0dee7d3a9d38feba06989f472ee1d8baba",
+      "raw_sha256": "aebb85697bdd77a448f750f6066581568c54c2bb8a744271da9ce7f0e8b02ca6",
+      "raw_bytes": 35465
+    },
+    {
+      "file": "fresh-reader/learning-earlier-original.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "dba4b47b2a565d4db3bcb0d27217be528632dc4d228d2196327c9eff6908fa56",
+      "raw_sha256": "a74c9f262d6d8ae32055f22b04ca4a5cacfe01888570ef2c75ef301965813609",
+      "raw_bytes": 6067
+    },
+    {
+      "file": "fresh-reader/learning-latest.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "713467f66c3b66d5a5d61117f4f4e55f2975bc1a96b87a155052c97e79962b11",
+      "raw_sha256": "be841160729c7d33d71bd39375b647b2b581c46a677f6e7e8ed252dcde656bfc",
+      "raw_bytes": 12701
+    },
+    {
+      "file": "fresh-reader/learning-progress.html.gz",
+      "scope": "Exact registered human-facing page consumed by the public-reader fixture",
+      "sha256": "318bcfb43d9adcc23ec7979282ffa79eb8b8ce8c00d06ff519ef883572f2dcae",
+      "raw_sha256": "d0204670c77be3047ab31131463dcbd07ac8db336a3a30345ce89f8f23339f87",
+      "raw_bytes": 39073
+    },
+    {
+      "file": "browser-536c/qualification.json.gz",
+      "scope": "Actual Chromium159/Playwright1.65.1/axe4.14.1 on536c;13scenesPASS",
+      "sha256": "a957cd38e6cac7f7be29268d5b7df1ca402496a94a6608dd3726e18081b5bfea",
+      "raw_sha256": "f570ce5cdf4fe4738fe60a0e5461cdf3225d873afb687acb81b010ccab6e7ec6",
+      "raw_bytes": 66345
+    },
+    {
+      "file": "browser-536c/participating-session-preview-desktop.png",
+      "scope": "Actual Chromium159/Playwright1.65.1/axe4.14.1 on536c;13scenesPASS",
+      "sha256": "6f197275566a3e45d2c0ab6a5b98d31fa1a01e69c8330bf56f7fdd7539bd9066",
+      "raw_sha256": "6f197275566a3e45d2c0ab6a5b98d31fa1a01e69c8330bf56f7fdd7539bd9066",
+      "raw_bytes": 122662
+    },
+    {
+      "file": "browser-536c/participating-session-preview-mobile.png",
+      "scope": "Actual Chromium159/Playwright1.65.1/axe4.14.1 on536c;13scenesPASS",
+      "sha256": "45d75530577cd84cc9ed511205362f090c654e49fc6b9fec46d463c2db5c8b44",
+      "raw_sha256": "45d75530577cd84cc9ed511205362f090c654e49fc6b9fec46d463c2db5c8b44",
+      "raw_bytes": 80531
+    },
+    {
+      "file": "browser-536c/evaluation-report-desktop.png",
+      "scope": "Actual Chromium159/Playwright1.65.1/axe4.14.1 on536c;13scenesPASS",
+      "sha256": "cdb20bf50709806395afb78c970b7d73e27d92a19183de5b35546519b5351140",
+      "raw_sha256": "cdb20bf50709806395afb78c970b7d73e27d92a19183de5b35546519b5351140",
+      "raw_bytes": 102911
+    },
+    {
+      "file": "browser-536c/evaluation-report-mobile.png",
+      "scope": "Actual Chromium159/Playwright1.65.1/axe4.14.1 on536c;13scenesPASS",
+      "sha256": "46983375f1d59dd557e025a10d1cfa699d43bdba88cce3f636b8ea42fc7a0fb0",
+      "raw_sha256": "46983375f1d59dd557e025a10d1cfa699d43bdba88cce3f636b8ea42fc7a0fb0",
+      "raw_bytes": 63347
+    },
+    {
+      "file": "browser-536c/fixture-manifest.json.gz",
+      "scope": "Exact browser fixture source and page identity",
+      "sha256": "3c33c5976d23d999898f7c125367d61a3686de87b6922b26e64c2cb10280458b",
+      "raw_sha256": "99d2029aadd1b05eef37d00957327dcaf1c93c9165115386638c0131ffcbdf58",
+      "raw_bytes": 63056
+    },
+    {
+      "file": "composed-attempt-02/report.json.gz",
+      "scope": "FAIL: fourteen combined phases passed including actual native frozen retry; cancellation fixture used an unrelated S5 response template",
+      "sha256": "6b8273111884621ae77e3cad8e76f893bc67634dd13367ee591f798281e99388",
+      "raw_sha256": "8e2edd0068b86d9fb710ba04fc17b74e1c6f6a8a983447ef034133ea24a18465",
+      "raw_bytes": 33306
+    },
+    {
+      "file": "composed-attempt-02/audit.ndjson.gz",
+      "scope": "FAIL: fourteen combined phases passed including actual native frozen retry; cancellation fixture used an unrelated S5 response template",
+      "sha256": "db1d3a39d1ff9bd667b4435f099a6fba9483d09ff3c938a32631d9c6aaf82734",
+      "raw_sha256": "cec7b45f2ea28b04cb667c0fe961e3a670d32c6aa11ed67f650b77c28b7c95d4",
+      "raw_bytes": 22653974
+    },
+    {
+      "file": "composed-attempt-02/authority-journal.json.gz",
+      "scope": "FAIL: fourteen combined phases passed including actual native frozen retry; cancellation fixture used an unrelated S5 response template",
+      "sha256": "d4d5fb0bb84a2291ab899c3bbca3bea3804c3e347a8799bd067b2af27c9ad2b9",
+      "raw_sha256": "dd006bc641a7c95b47348561be42000513abf02b427ca07e7ccfce2db0a034f7",
+      "raw_bytes": 312322
+    },
+    {
+      "file": "composed-attempt-02/frozen-increment-recovery.json.gz",
+      "scope": "FAIL: fourteen combined phases passed including actual native frozen retry; cancellation fixture used an unrelated S5 response template",
+      "sha256": "02315ac47069aa54df21528f1a858b9db686ee5437a2ffddfb711a2af81ba4a5",
+      "raw_sha256": "69037e8954f428094c036e0bb2cc1e3ff8ab311c519c3a00e65767819fb9949f",
+      "raw_bytes": 55537
+    },
+    {
+      "file": "composed-attempt-02/cancelled-helper/audit.ndjson.gz",
+      "scope": "FAIL: fourteen combined phases passed including actual native frozen retry; cancellation fixture used an unrelated S5 response template",
+      "sha256": "47d0397f5961c0c1eb0882ece3137179a716199d971793a83c3e010fbe7b80f7",
+      "raw_sha256": "7f877c281af6db0dffceac1fd20ab1d3cd297df8f3478ff7a0d3c9ea24f888be",
+      "raw_bytes": 2614060
+    },
+    {
+      "file": "composed-attempt-02/cancelled-helper/authority-journal.json.gz",
+      "scope": "FAIL: fourteen combined phases passed including actual native frozen retry; cancellation fixture used an unrelated S5 response template",
+      "sha256": "84f35421d2b1dbfb5e3265827393d2bb711707a31e3396004767f8f94392ca87",
+      "raw_sha256": "6ff34303194e10dc1f92bf7d76217a3cff55d1fb70f3825c7aa30bab38bbd55f",
+      "raw_bytes": 86559
+    },
+    {
+      "file": "purpose-3ceeb/report.json.gz",
+      "scope": "FAIL: native pending first recheck was misleadingly labelled empty; no engineering child admission or inference",
+      "sha256": "bef73567da7a1a92e2cad7412ded2a89ea00eb0be4bdd1863000eb099eb91d2e",
+      "raw_sha256": "93cda2d640c8735d5b3bde62c6646345ddd14a541a8bcbf43c20d442a739e5f6",
+      "raw_bytes": 7218
+    },
+    {
+      "file": "purpose-3ceeb/audit.ndjson.gz",
+      "scope": "FAIL: native pending first recheck was misleadingly labelled empty; no engineering child admission or inference",
+      "sha256": "53b8915e97ac4913367afc7158223198c851e13987a15eebb5d2e19700a13e60",
+      "raw_sha256": "31aa0fa8fbd0132fbcfb59bdcc2ee7675247de123171755b76afce1fdf3ac02b",
+      "raw_bytes": 1716346
+    },
+    {
+      "file": "incremental-ci-536c/report.json.gz",
+      "scope": "PASS: actual clean536c installed repeated idle, correction, bounded original reads and exact native outer correlation; controlled local provider",
+      "sha256": "9c440f44d46fe78297eeb99dc10d228da33b58eaded2b36db34f115b8fe03bf1",
+      "raw_sha256": "c1240f220157d82761a9035cc86aff7d2d29f383df8fcacf86ba6fe40f843166",
+      "raw_bytes": 9045
+    },
+    {
+      "file": "purpose-38419/report.json.gz",
+      "scope": "Mechanics PASS; off-route child purpose remains UNQUALIFIED. Actual final implementation38419, first pending work accurately reported.",
+      "sha256": "369c861c70f8418c722d0b6cb209a8761a424b1378fb575f2e6d2d20793ca50b",
+      "raw_sha256": "564ba61898a3a69cd4744eedf185705e1307fcf565104af5370a4af6dde64fa1",
+      "raw_bytes": 15089
+    },
+    {
+      "file": "incremental-ci-536c/audit.ndjson.gz",
+      "scope": "PASS: actual clean536c installed repeated idle, correction, bounded original reads and exact native outer correlation; controlled local provider",
+      "sha256": "b80d431f5f552b217d8193bdaff811776e22966cd3ac5b3014ff79c09e8cc382",
+      "raw_sha256": "9ea1391820732771c30da92910c4286e5bf0e77ddb4455bf970f81d2ff60958d",
+      "raw_bytes": 5181370
+    },
+    {
+      "file": "purpose-38419/audit.ndjson.gz",
+      "scope": "Mechanics PASS; off-route child purpose remains UNQUALIFIED. Actual final implementation38419, first pending work accurately reported.",
+      "sha256": "5b51affc439989ec9967af481305e1a5fae806ee096f66e9bcaeb58ee717baa2",
+      "raw_sha256": "93cd0441ce1fe77fb69feb6033ebca13b596d219012c7183751e63e374e2346a",
+      "raw_bytes": 3159092
+    },
+    {
+      "file": "publication-history.json",
+      "scope": "Exact local-to-published tree mapping; original reviewed and preserved follow-up refs retained",
+      "sha256": "a3bf514260993f23597570a0cb2740a9b14af9a9779e02e0cb236520f160d969",
+      "raw_sha256": "a3bf514260993f23597570a0cb2740a9b14af9a9779e02e0cb236520f160d969",
+      "raw_bytes": 4893
+    },
+    {
+      "file": "composed-attempt-03/report.json.gz",
+      "scope": "FAIL: main14phasesPASS, actual cancellation+restart preserved interrupted/uncertain receipt; overstrict fixture rejected a producer-only late response",
+      "sha256": "1b663eb064ab31ef7c50724230d35c646510b73698df74543a28f9070623e1fb",
+      "raw_sha256": "b1565c929a1971758f9ab7a9676d186c777e749fd1716ae08e7be85876c0ac9b",
+      "raw_bytes": 33257
+    },
+    {
+      "file": "composed-attempt-03/audit.ndjson.gz",
+      "scope": "FAIL: main14phasesPASS, actual cancellation+restart preserved interrupted/uncertain receipt; overstrict fixture rejected a producer-only late response",
+      "sha256": "ba22b0f724e78032dff9f1e9574e7dc56dd2e2ab9704011be17e8e049183369c",
+      "raw_sha256": "a8eb753dc8bbc9428fa449bc9cb7ffa63f87ab72c137e6e74d7f054146aac257",
+      "raw_bytes": 22678018
+    },
+    {
+      "file": "composed-attempt-03/authority-journal.json.gz",
+      "scope": "FAIL: main14phasesPASS, actual cancellation+restart preserved interrupted/uncertain receipt; overstrict fixture rejected a producer-only late response",
+      "sha256": "fec7fa8d643502ef464a766215b76454c8b1333a618b5e64d30649750cca87fd",
+      "raw_sha256": "c661f1e80e720a7049753410c2078e4b1425a0b3a3c13ef583f76b1c5e80ae7d",
+      "raw_bytes": 312612
+    },
+    {
+      "file": "composed-attempt-03/frozen-increment-recovery.json.gz",
+      "scope": "FAIL: main14phasesPASS, actual cancellation+restart preserved interrupted/uncertain receipt; overstrict fixture rejected a producer-only late response",
+      "sha256": "0fb7e80d73e81aa6583c8db75b37787f0ff79b25ffbe11fa1a6669d6db8ad18f",
+      "raw_sha256": "bd26feffc786c0d5e4f57e0eba814987234b3497e5a2b0e46f070dee3bc03704",
+      "raw_bytes": 55537
+    },
+    {
+      "file": "composed-attempt-03/cancelled-helper/audit.ndjson.gz",
+      "scope": "FAIL: main14phasesPASS, actual cancellation+restart preserved interrupted/uncertain receipt; overstrict fixture rejected a producer-only late response",
+      "sha256": "04aad6d4e985d58ba0bc83f83eedfcefb4af90f04d7ca9aeb77a2318198914ba",
+      "raw_sha256": "42d015c10934bf6711db88e3bd78fa75c1152d39b4e0d146bb5b95ada9cc40c5",
+      "raw_bytes": 2755646
+    },
+    {
+      "file": "composed-attempt-03/cancelled-helper/authority-journal.json.gz",
+      "scope": "FAIL: main14phasesPASS, actual cancellation+restart preserved interrupted/uncertain receipt; overstrict fixture rejected a producer-only late response",
+      "sha256": "b224be842a538159cadd584736ae1ad32213061ccc57e068b82cababaaf92e3d",
+      "raw_sha256": "7925b15beff80e62218ecf2b6d66f228b4d0fa20da0e46f2e446d80fda33e55f",
+      "raw_bytes": 92865
+    },
+    {
+      "file": "ci-purpose-03250/report.json.gz",
+      "scope": "FAIL: final first-opportunity pending-progress correction not yet present; original CI purpose failure on03250",
+      "sha256": "44aefc084af6e7d34ad53aa9a964b370b63b5f323607667640e20c53d367520b",
+      "raw_sha256": "5c2d52ac37042507fd055cb0211998e30b7e644571faa835d0f5c65bdd37585f",
+      "raw_bytes": 7259
+    },
+    {
+      "file": "ci-purpose-03250/audit.ndjson.gz",
+      "scope": "FAIL: final first-opportunity pending-progress correction not yet present; original CI purpose failure on03250",
+      "sha256": "b2cc933528dfbbad447412b8eb293f763acdaeb736ec9013969829f2a162736e",
+      "raw_sha256": "32db736b6ed24a6e76bba199aa5fe2ca3aae44a7d4151ed3ce23cfbf25cbfdde",
+      "raw_bytes": 1686964
+    },
+    {
+      "file": "previous-publication-text.json.gz",
+      "scope": "Verbatim PR263 and issue227 bodies before resumption update; historical findings and original issue requirements preserved",
+      "sha256": "5ad3313360c23521ba2ac82ec902a58bded874455bf141e1b82b85c43135f35d",
+      "raw_sha256": "3e13b5aabe1f467d50c9f2793e978a4e707a800c135723e01aeae643a101b23c",
+      "raw_bytes": 176322
+    },
+    {
+      "file": "composed-attempt-04/report.json.gz",
+      "scope": "FAIL: environment ENOSPC in temporary filesystem after14mainphasesPASS, before cancellation profile; retained audit is partial, not a complete isolation census",
+      "sha256": "96d89bd01190abe2d2a48dcd6e2e3a45d94ab538b7ba421bf06cffeb280d2879",
+      "raw_sha256": "b1f32b6f25ee3a0abe1807bcfc0ea78f13b3ab1739f9b1e00bde90717f446ef4",
+      "raw_bytes": 33095
+    },
+    {
+      "file": "composed-attempt-04/audit.ndjson.gz",
+      "scope": "FAIL: environment ENOSPC in temporary filesystem after14mainphasesPASS, before cancellation profile; retained audit is partial, not a complete isolation census",
+      "sha256": "db04b7cd0d266b532e3dfe9bd15967a4680411c6c50848e409e3c3321e47db4c",
+      "raw_sha256": "8bd028c90b419a5de36ce9d1d82310b994a3ee44eb7c9ab873dcf471d1008afe",
+      "raw_bytes": 12906496
+    },
+    {
+      "file": "composed-attempt-04/authority-journal.json.gz",
+      "scope": "FAIL: environment ENOSPC in temporary filesystem after14mainphasesPASS, before cancellation profile; retained audit is partial, not a complete isolation census",
+      "sha256": "51c02720c72490eaf5d947883685c83bc762d8996ba8a4aa708b20303378cdcb",
+      "raw_sha256": "7390b58c4aa77aedfd8d5fe6bd910bedfc3a8fe7b63bd1863dcedfba54cdd494",
+      "raw_bytes": 312612
+    },
+    {
+      "file": "composed-attempt-04/frozen-increment-recovery.json.gz",
+      "scope": "FAIL: environment ENOSPC in temporary filesystem after14mainphasesPASS, before cancellation profile; retained audit is partial, not a complete isolation census",
+      "sha256": "150cf6bc000f858d3a9132aa9904821f0ab740f0118950402d51bdf3d2fcc4e0",
+      "raw_sha256": "b57d7a855ec2325401870c15bfda0bc7347de104412a9779b04f270dcd2a513e",
+      "raw_bytes": 55537
+    },
+    {
+      "file": "composed-attempt-05/report.json.gz",
+      "scope": "PASS: complete actual OpenCode2.4.2 combined journey on41ba, including actual native frozen retry, separate failed helper audit, cancellation, discarded late producer output, restart and paired restore; controlled inference only",
+      "sha256": "7ddd71bf1a1ea74870c055ac941d022bc427c3cdc95781a152ea46d6dfeca3d2",
+      "raw_sha256": "c0f9d2cee8febf35fcc7072c806fa85f0997a6f3e4963e6918cf9963221c8e5e",
+      "raw_bytes": 47426
+    },
+    {
+      "file": "composed-attempt-05/audit.ndjson.gz",
+      "scope": "PASS: complete actual OpenCode2.4.2 combined journey on41ba, including actual native frozen retry, separate failed helper audit, cancellation, discarded late producer output, restart and paired restore; controlled inference only",
+      "sha256": "70d69bf7247582ccd993a9197ae87a53bffa073a21be5dba2f191eca9ef6a851",
+      "raw_sha256": "a95e67d7e5832b192397f4d6a6b38de684bb655b82771f26ed701794daa5e58c",
+      "raw_bytes": 22683268
+    },
+    {
+      "file": "composed-attempt-05/authority-journal.json.gz",
+      "scope": "PASS: complete actual OpenCode2.4.2 combined journey on41ba, including actual native frozen retry, separate failed helper audit, cancellation, discarded late producer output, restart and paired restore; controlled inference only",
+      "sha256": "8cf33a79990cf3495853c9ee4ff89bd46203654f06bc08f4d4d27f9e0e1ddde7",
+      "raw_sha256": "f50b704afc1e6ba346ecd1e18e4cb62e29b6bb2968be91ad8e9368a797857622",
+      "raw_bytes": 313090
+    },
+    {
+      "file": "composed-attempt-05/frozen-increment-recovery.json.gz",
+      "scope": "PASS: complete actual OpenCode2.4.2 combined journey on41ba, including actual native frozen retry, separate failed helper audit, cancellation, discarded late producer output, restart and paired restore; controlled inference only",
+      "sha256": "f5cd5af7476c4433a325bb77e6f6fb7ff998e2eb8cbe153bf9567a275ba76618",
+      "raw_sha256": "4bf2071d08b943ee5b515b935425a5df28669264e9d7cd10b32e78dd4bd653cc",
+      "raw_bytes": 55537
+    },
+    {
+      "file": "composed-attempt-05/cancelled-helper/cancellation-recovery.json.gz",
+      "scope": "PASS: complete actual OpenCode2.4.2 combined journey on41ba, including actual native frozen retry, separate failed helper audit, cancellation, discarded late producer output, restart and paired restore; controlled inference only",
+      "sha256": "9eefb2cead2e3e20759f85fecb9296f4d3bfd31f73cc9c10c3d50e71fedb1b90",
+      "raw_sha256": "24b62f0e085fdcfe9044977c5a97ff594a4133400607cc857d78ed8a05dffff8",
+      "raw_bytes": 10343
+    },
+    {
+      "file": "composed-attempt-05/cancelled-helper/audit.ndjson.gz",
+      "scope": "PASS: complete actual OpenCode2.4.2 combined journey on41ba, including actual native frozen retry, separate failed helper audit, cancellation, discarded late producer output, restart and paired restore; controlled inference only",
+      "sha256": "b63137289d03a91f07eaa71e97bec044a7b45964ba6361c4098cb4ea86613334",
+      "raw_sha256": "05c59eda4bd5a5cb2f786cdb81c176a11a3d95f81c158c305e055d0e3f30e184",
+      "raw_bytes": 3021021
+    },
+    {
+      "file": "composed-attempt-05/cancelled-helper/authority-journal.json.gz",
+      "scope": "PASS: complete actual OpenCode2.4.2 combined journey on41ba, including actual native frozen retry, separate failed helper audit, cancellation, discarded late producer output, restart and paired restore; controlled inference only",
+      "sha256": "1e5ad82c8b64e1752dc6811c1c666efa3e32819e103c3dceb90ac6cee6f92ee6",
+      "raw_sha256": "ff8e40f725a4aa30ed2ae7401d081d0173f0f2b6febae3dc5d2761c2ca1075d6",
+      "raw_bytes": 102749
+    }
+  ]
+}

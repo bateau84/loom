@@ -1,6 +1,6 @@
 /** Script validation only; these tests do not qualify native host behavior. */
 import { expect, test } from "bun:test"
-import { nativeReviewScript, providerIdentity } from "./review-script.js"
+import { nativeReviewScript, parallelExecuteScript, providerIdentity } from "./review-script.js"
 import type { NativeReviewCall } from "./review-script.js"
 
 test("preserves independent native calls and final review text", () => {
@@ -53,4 +53,15 @@ test("records only host Session identity headers, preserving missing observation
   })).toEqual({ "x-opencode-session-id": "ses_child", "x-opencode-parent-session-id": "ses_parent" })
   expect(providerIdentity(undefined)).toEqual({})
   expect(providerIdentity({ "x-opencode-session-id": undefined, "Authorization": "PRIVATE_SECRET" })).toEqual({})
+})
+
+test("parallel Code Mode jobs admit exactly two bounded external scripts without changing serial jobs", () => {
+  expect(parallelExecuteScript({ code: "return 'serial'" })).toBeUndefined()
+  expect(parallelExecuteScript({ parallelExecute: ["return 'learning'", "return 'engineering'"] }))
+    .toEqual(["return 'learning'", "return 'engineering'"])
+  for (const job of [
+    { parallelExecute: [] }, { parallelExecute: ["one"] }, { parallelExecute: ["one", "two", "three"] },
+    { parallelExecute: ["", "two"] }, { parallelExecute: ["one", {}] },
+    { parallelExecute: ["one", "x".repeat(32769)] }, { parallelExecute: ["one", "two"], code: "ambiguous" },
+  ]) expect(() => parallelExecuteScript(job)).toThrow("Parallel execute fixture")
 })

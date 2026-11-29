@@ -45,6 +45,17 @@ export function nativeReviewScript(job: unknown): { calls?: NativeReviewCall[]; 
   return { calls, finalText: finalText as string | undefined }
 }
 
+/** Two ordinary provider tool-call inputs. The host owns their parallelism,
+ * native invocation IDs and permission-source receipts. */
+export function parallelExecuteScript(job: unknown): [string, string] | undefined {
+  const value = record(job), proposed = value?.parallelExecute
+  if (proposed === undefined) return undefined
+  if (!Array.isArray(proposed) || proposed.length !== 2 || !proposed.every(code => bounded(code, 32768))
+    || value?.code !== undefined || value?.nativeCalls !== undefined)
+    throw new Error("Parallel execute fixture requires exactly two bounded scripts")
+  return [proposed[0] as string, proposed[1] as string]
+}
+
 export function providerIdentity(headers: unknown): Record<string, string> {
   const source = record(headers)
   return Object.fromEntries(["x-opencode-session-id", "x-opencode-parent-session-id"].flatMap(key =>

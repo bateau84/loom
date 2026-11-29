@@ -198,8 +198,13 @@ test("registered report lists keep permission work linear across 20 populations 
       const reader = { ...f, expected, read: (input: Record<string, unknown>) => f.host.tools.get("insights").execute({
         operation: "evaluation-interpretations", ...input,
       }, { sessionID: "owner", agent: "author", messageID: "list-scaling", id: "list-scaling", signal: new AbortController().signal }) }
+      // Four complete union checks: before report hydration, before originals,
+      // after original reads, and over the exact final response. Manifest
+      // admission additionally requires three resources per population, five
+      // shared contributor resources, two store files and the initial file pair.
+      const metadataAdmissions = 3 * count + 5 + 2 + 2
       const measured = await measure(reader, "list-populations-" + count, { limit: count }, {
-        members: count * 26, calls: 4 * count + 8, resources: 4 * expected.size + 2 * count,
+        members: count * 26, calls: 4 * count + 8, resources: 4 * expected.size + metadataAdmissions,
       })
       const page = JSON.parse(measured.content).result
       expect(page.items).toHaveLength(count)

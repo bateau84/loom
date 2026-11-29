@@ -1,0 +1,33 @@
+{
+  "format": "loom-installed-isolated-learning/v1",
+  "status": "FAIL",
+  "checks": [],
+  "genuine_reasoning": "UNPROVEN",
+  "production_inference": "disabled",
+  "limitations": [
+    "Controlled local provider responses qualify native integration mechanics only.",
+    "The fixture authority controls only these disposable sources and local providers; real account, transfer and spending authority remain unqualified.",
+    "Participating dispatches establish selected evidence ranges, not independent objectives or inferred goal equivalence.",
+    "Raw native historical/off-route children remain unknown; an agent name or prompt label grants no purpose."
+  ],
+  "source_head": "ef4eb3c02b62add05ebcf566eb9d78a740b3e4db",
+  "qualification": "DEVELOPMENT ONLY: dirty source tree; not final candidate evidence",
+  "dirty_source": "M src/automatic-learning.ts\n M src/evaluation-store.ts\n M src/evaluation-subject.ts\n M src/evaluator-execution.ts\n M src/incremental-interpretation.ts\n M src/learning-runtime.ts\n M src/learning-sources.ts\n M src/plugin.ts\n M src/retrospective-contract.ts\n M src/retrospective-populations.ts\n M src/tool-help.ts\n M tests/evaluator-execution-host/authority.ts\n M tests/evaluator-execution-host/driver.ts\n M tests/evaluator-execution-host/server.ts\n M tests/question-host/server.ts\n?? docs/architecture/qualification/isolated-learning-architecture-review.md\n?? node_modules\n?? src/engineering-dispatch.ts\n?? src/isolated-learning-session.ts\n?? tests/installed_isolated_learning.py\n?? tests/test_installed_isolated_learning.py",
+  "candidate": {
+    "name": "loom-plugin",
+    "version": "2.0.0-alpha.1",
+    "sdk_version": "2.3.0",
+    "artifact_sha256": "1776595d0345bf26d9d6eb84688b4efe23ff04f981a3ca29eaa23ef3cce9f76d",
+    "artifact_filename": "loom-plugin-2.0.0-alpha.1.tgz",
+    "artifact_path": "/tmp/loom-227-isolated-dev-lbzggocw/artifact/loom-plugin-2.0.0-alpha.1.tgz",
+    "installed_path": "/tmp/loom-227-isolated-dev-lbzggocw/install/package"
+  },
+  "error": "RuntimeError: Installed runtime differs from candidate",
+  "resources": {
+    "elapsed_seconds": 0.042160316000263265,
+    "child_user_seconds": 0.0,
+    "child_system_seconds": 0.006421,
+    "peak_child_rss_kib": 19188,
+    "qualification": "Whole fixture process observation; not per-model billing or a resource ceiling"
+  }
+}

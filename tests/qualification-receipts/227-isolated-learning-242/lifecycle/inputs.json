@@ -1,0 +1,15 @@
+{
+  "reviewed_head": "c2be56683027bec8985a1e4b8017768779febf7e",
+  "retained_inputs": [
+    {
+      "path": "acceptance-review-c2be566.md",
+      "sha256": "7a81dd1435e8bcd778d10b75d46cf9a6194135d57c3b2d31fbdba7d1cf192b80",
+      "bytes": 10769
+    },
+    {
+      "path": "publication-before.json",
+      "sha256": "b0c651b6737c9e46a9a591de30e223f28231493f25299cfc2e8843fbd8f2eed2",
+      "bytes": 27706
+    }
+  ]
+}

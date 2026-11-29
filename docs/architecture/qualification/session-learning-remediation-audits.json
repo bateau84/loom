@@ -1,0 +1,58 @@
+{
+  "format": "loom-session-learning-remediation-audits/v1",
+  "qualification": "Synthetic disposable-host evidence only. Reports and uncompressed audit bytes are preserved exactly; gzip archives use mtime=0. Test-side archives are excluded from the shipped plugin.",
+  "artifacts": [
+    {
+      "name": "purpose-final",
+      "report": "docs/architecture/qualification/session-learning-remediation-native-purpose.json",
+      "report_sha256": "02c4dd1f7ecbf44c017dac7ac733e81fb88a0c27474a9795868fe8638257a5b6",
+      "source_head": "f4ee9072fd5df570ea4b194c20821f8c3e6ac706",
+      "status": "UNQUALIFIED",
+      "execution_status": "PASS",
+      "audit": "tests/qualification-receipts/227-review-remediation/purpose-final.ndjson.gz",
+      "archive_sha256": "17179e430ef236ddbc9ff30aafd90c8ee4f6f517133f7a816305d6155c91651f",
+      "archive_bytes": 350851,
+      "audit_sha256": "52e8d84e07d6fad6855055099af9a031faa5fa2dde4b0a5a2d158769c87d134a",
+      "audit_bytes": 2618586
+    },
+    {
+      "name": "purpose-depth-denied",
+      "report": "docs/architecture/qualification/session-learning-remediation-attempt-depth.json",
+      "report_sha256": "6230869a5de68dcb051505de745bf85a7efc811bd12c579b758bc8eb9b5ed8ae",
+      "source_head": "e3bb14541499b64ea46fd0a68a660122473980f1",
+      "status": "FAIL",
+      "execution_status": "FAIL",
+      "audit": "tests/qualification-receipts/227-review-remediation/purpose-depth-denied.ndjson.gz",
+      "archive_sha256": "7e933601c6e4273dbd5ef4debffc6facc61766f778ae2df18210b70193bec9eb",
+      "archive_bytes": 121867,
+      "audit_sha256": "99c040eb4a486572c66f6f74df07346e51ac9fe4d3821e5bd1272588562a3ac3",
+      "audit_bytes": 1022629
+    },
+    {
+      "name": "purpose-live-state-failed",
+      "report": "docs/architecture/qualification/session-learning-remediation-attempt-live-state.json",
+      "report_sha256": "ac3c20a8709810e8a3d25d7f2627ef2bbfe9e7bdaf386573bef7fa8815d467f9",
+      "source_head": "9c9cabce01f2cec5f02c6959e20b4295be31d48f",
+      "status": "FAIL",
+      "execution_status": "FAIL",
+      "audit": "tests/qualification-receipts/227-review-remediation/purpose-live-state-failed.ndjson.gz",
+      "archive_sha256": "3e443992c211eceebf5feef19e0d825f0f3f4e169cd038c9d57ff36946d1218f",
+      "archive_bytes": 201774,
+      "audit_sha256": "86b475fde8a3d2eb6174d85ce38a7375816e9434809b69141470fcb5f3fe7718",
+      "audit_bytes": 1606866
+    },
+    {
+      "name": "root-incremental",
+      "report": "docs/architecture/qualification/session-learning-remediation-native-increment.json",
+      "report_sha256": "f59e7ddc30e1caa29f4e73ebd7cf607cd6d603e9db617201b59e676147979ac8",
+      "source_head": "e3bb14541499b64ea46fd0a68a660122473980f1",
+      "status": "PASS",
+      "execution_status": null,
+      "audit": "tests/qualification-receipts/227-review-remediation/root-incremental.ndjson.gz",
+      "archive_sha256": "8da320e4425402af4d894ebe4980d378355089ea00eaaa1df041812e2914b01f",
+      "archive_bytes": 579924,
+      "audit_sha256": "b57f4e8a3acb20bb315d53623e01da2f1e316c3a27183b6c0c94049424d6d0a9",
+      "audit_bytes": 3792264
+    }
+  ]
+}

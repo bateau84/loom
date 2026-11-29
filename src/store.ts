@@ -251,9 +251,10 @@ export class Store {
       .all(key, phase, limit).map(row => parse<LedgerRecord>(row))
   }
   /** Eligibility only, not proof of pairing; finishObservation rechecks atomically. */
-  hasUnfinishedObservationStart(key: string): boolean {
-    return this.observationBoundary(key, "started", 2).length === 1
-      && this.observationBoundary(key, "finished", 1).length === 0
+  hasUnfinishedObservationStart(key: string, actor?: Actor): boolean {
+    const starts = this.observationBoundary(key, "started", 2)
+    return starts.length === 1 && this.observationBoundary(key, "finished", 1).length === 0
+      && (!actor || starts[0]!.session_id === actor.session_id && starts[0]!.agent === actor.agent)
   }
   /**
    * At most two starts and one finish are read through an index. Counts/order,

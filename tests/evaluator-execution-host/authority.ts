@@ -6,20 +6,22 @@ import type { EvaluatorExecutionAuthority, EvaluatorExecutionSubject, EvaluatorE
   EvaluatorExecutionAdmission, EvaluatorExecutionReceipt, EvaluatorExecutionSnapshot,
   EvaluatorOriginalResult } from "../../src/evaluator-execution-contract.js"
 import type { EvaluatorMethodManifest, EvaluatorPolicyRef } from "../../src/evaluator-method.js"
+import type { EvaluationStore } from "../../src/evaluation-store.js"
 import { FixtureStore, ACCOUNT, MODEL, PROVIDER, SOURCE_TOOL } from "./fixture-store.js"
 
-const HOST = "isolated-opencode-230-fixture"
+const HOST = "isolated-opencode-242-fixture"
 const sha = (text: string) => createHash("sha256").update(text).digest("hex")
 type Saved = { grant_json: string; admission_json: string | null; receipt_json: string | null }
 type Policy = { enabled: boolean; expires_at: string; capacity: number; account: string;
   mode: "complete" | "hold" | "reject"; method: EvaluatorMethodManifest; configuration_sha256: string; lose_ack?: boolean;
-  preparation_source?: "stage3" | "retrospective" }
+  preparation_source?: "stage3" | "retrospective"; composed_learning?: boolean; helper_enabled?: boolean }
 type Digest = (value: unknown) => string
 
 export class NativeFixtureAuthority implements EvaluatorExecutionAuthority {
   readonly journal: FixtureStore
   constructor(readonly root: string, readonly digest: Digest,
-    readonly selectedSources: Array<{ member: string; index: number }>) { this.journal = new FixtureStore(root) }
+    readonly selectedSources: Array<{ member: string; index: number }>,
+    readonly recipients: EvaluationStore["recipients"]) { this.journal = new FixtureStore(root) }
   policy(): Policy { return JSON.parse(readFileSync(join(this.root, "policy.json"), "utf8")) }
   async native(method: string, path: string, value?: unknown): Promise<any> {
     if (!path.startsWith("/api/session")) throw new Error("Fixture native endpoint outside owned Sessions")
@@ -67,24 +69,37 @@ export class NativeFixtureAuthority implements EvaluatorExecutionAuthority {
     if (this.digest(method) !== this.digest(policy.method)) throw new Error("Fixture method is not the installed fixture method")
     const existing = this.saved(subject.semantic_key)
     if (existing) { this.assertSubject(existing, subject); return JSON.parse(existing.grant_json) }
-    const session = await this.native("POST", "/api/session", {
-      id: "ses_eval_" + subject.semantic_key.slice(0, 32), agent: "evaluator", title: "Scripted restricted evaluation",
-      location: { directory: join(this.root, "project") }, model: { providerID: PROVIDER, id: MODEL },
-      permissions: policy.preparation_source === "retrospective"
-        ? [{ action: "*", resource: "*", effect: "deny" }, { action: SOURCE_TOOL, resource: "*", effect: "allow" }]
-        : [{ action: "*", resource: "*", effect: "deny" }],
+    // The installed product owner establishes purpose before this fixture can
+    // validate sources or submit input. Native allocation supplies the ID; an
+    // uncertain create cannot be retried by choosing/adopting a deterministic ID.
+    const recipient = await this.recipients.prepare(subject, "evaluator", {
+      create: () => this.native("POST", "/api/session", {
+        agent: "evaluator", title: "Scripted restricted evaluation",
+        location: { directory: join(this.root, "project") }, model: { providerID: PROVIDER, id: MODEL },
+        permissions: policy.preparation_source === "retrospective"
+          ? [{ action: "*", resource: "*", effect: "deny" }, { action: SOURCE_TOOL, resource: "*", effect: "allow" },
+              ...(policy.composed_learning && policy.helper_enabled
+                ? ["subagent", "read", "execute", "loom_insights", "loom.insights"].map(action => ({ action, resource: "*", effect: "allow" as const })) : [])]
+          : [{ action: "*", resource: "*", effect: "deny" }],
+      }),
+      get: sessionID => this.native("GET", "/api/session/" + sessionID),
+      empty: async sessionID => {
+        const messages = await this.native("GET", "/api/session/" + sessionID + "/message?order=asc&limit=1")
+        return Array.isArray(messages) && messages.length === 0
+      },
     })
     const grant: EvaluatorExecutionGrant = {
       authority_id: "local-scripted-authority", grant_id: "fixture-grant:" + subject.semantic_key,
       expires_at: policy.expires_at, subject, method,
-      recipient: { host_id: HOST, session_id: session.id, agent: "evaluator" },
+      recipient: { host_id: HOST, session_id: recipient.session_id, agent: "evaluator" },
       account: { provider_id: PROVIDER, model_id: MODEL, account_id: ACCOUNT, credential_revision: "fixture-credential-1" },
       source_authority_ref: "fixture-source-owner", account_authority_ref: "fixture-local-provider-owner",
-      budget_authority_ref: "fixture-policy-pool", limits: policy.preparation_source === "retrospective"
-        ? { requests: 2, input_tokens: 2, output_tokens: 2 } : { requests: 1, input_tokens: 1, output_tokens: 1 },
+      budget_authority_ref: "fixture-policy-pool", limits: policy.composed_learning && policy.helper_enabled
+        ? { requests: 4, input_tokens: 4, output_tokens: 4 } : policy.preparation_source === "retrospective"
+          ? { requests: 2, input_tokens: 2, output_tokens: 2 } : { requests: 1, input_tokens: 1, output_tokens: 1 },
     }
     await this.recipient(grant)
-    const prior = await this.native("GET", "/api/session/" + session.id + "/message?order=asc&limit=1")
+    const prior = await this.native("GET", "/api/session/" + recipient.session_id + "/message?order=asc&limit=1")
     if (!Array.isArray(prior) || prior.length) throw new Error("Fixture recipient already has native history")
     return this.journal.db.transaction(() => {
       const raced = this.saved(subject.semantic_key)
@@ -112,9 +127,10 @@ export class NativeFixtureAuthority implements EvaluatorExecutionAuthority {
       this.journal.db.query("UPDATE fixture_grants SET admission_json=?,receipt_json=? WHERE semantic_key=?")
         .run(JSON.stringify(admission), JSON.stringify(receipt), grant.subject.semantic_key)
       this.journal.db.query(`INSERT INTO fixture_enrollments(issue_key,session_id,input_id,binding_sha256,
-        pool_key,prompt_sha256,mode,expires_at_ms,request_limit) VALUES (?,?,?,?,?,?,?,?,?)`).run(grant.subject.semantic_key,
+        pool_key,prompt_sha256,mode,expires_at_ms,request_limit,helper_request_limit) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(grant.subject.semantic_key,
           grant.recipient.session_id, "msg_eval_" + grant.subject.semantic_key.slice(0, 32), this.digest(admission),
-          poolID, "unadmitted", policy.mode, Date.parse(grant.expires_at), grant.limits.requests)
+          poolID, "unadmitted", policy.mode, Date.parse(grant.expires_at),
+          policy.preparation_source === "retrospective" ? 2 : 1, policy.composed_learning && policy.helper_enabled ? 2 : 0)
       return admission
     }).immediate()
   }
@@ -187,11 +203,40 @@ export class NativeFixtureAuthority implements EvaluatorExecutionAuthority {
       && this.text(message) !== null && sha(this.text(message)!) === returned.result_sha256)
     if (results.length > 1) throw new Error("Fixture native result identity ambiguous")
     const result = results[0]
-    if (result && original && entry.consumed && entry.sends === entry.request_limit) {
-      this.journal.db.query("UPDATE fixture_enrollments SET enabled=0 WHERE issue_key=?").run(subject.semantic_key)
-      receipt = this.observe(admission, "completed", "settled", true,
-        { requests: entry.sends, input_tokens: entry.sends, output_tokens: entry.sends },
-        { host_id: HOST, session_id: entry.session_id, input_id: entry.input_id, result_id: result.id, sha256: returned!.result_sha256 })
+    let helperComplete = entry.helper_request_limit === 0
+    let helperTerminal: { id: string; parentID: string; outcome: string } | undefined
+    if (entry.helper_request_limit && entry.helper_session_id && entry.helper_sends === entry.helper_request_limit) {
+      const helper = await this.native("GET", "/api/session/" + entry.helper_session_id)
+      const terminal = helper.id === entry.helper_session_id && helper.parentID === entry.session_id && helper.agent === "reviewer"
+        && helper.model?.providerID === PROVIDER && helper.model?.id === MODEL
+        && ["succeeded", "failed", "interrupted"].includes(helper.outcome)
+        && typeof helper.time?.idle === "number" && typeof helper.time?.busy === "number" && helper.time.idle >= helper.time.busy
+      if (terminal) helperTerminal = helper
+      const returned = this.journal.db.query("SELECT COUNT(*) AS n FROM fixture_events WHERE type='provider-helper-returned'"
+        + " AND json_extract(data,'$.issue_key')=? AND json_extract(data,'$.session_id')=? AND json_extract(data,'$.stage')='completed'")
+        .get(subject.semantic_key, entry.helper_session_id) as { n: number }
+      // A cancelled in-flight helper consumed an admission but has no final
+      // usage/result receipt. Keep that reservation uncertain; root success
+      // cannot manufacture the helper's missing completion or token accounting.
+      helperComplete = terminal && helper.outcome === "succeeded" && returned.n === 1
+    }
+    if (helperTerminal) {
+      const terminal = helperTerminal
+      this.journal.db.transaction(() => {
+        if (!this.journal.db.query("SELECT 1 FROM fixture_events WHERE type='helper-native-terminal' AND json_extract(data,'$.issue_key')=? LIMIT 1")
+          .get(subject.semantic_key)) this.journal.event("helper-native-terminal", {
+            issue_key: subject.semantic_key, session_id: terminal.id, parent_session_id: terminal.parentID,
+            outcome: terminal.outcome, helper_sends: entry.helper_sends, pool_id: entry.pool_key, admission_sha256: entry.binding_sha256 })
+      }).immediate()
+    }
+    if (result && original && entry.consumed && entry.sends === entry.request_limit && helperComplete) {
+      receipt = this.journal.db.transaction(() => {
+        this.journal.db.query("UPDATE fixture_enrollments SET enabled=0 WHERE issue_key=?").run(subject.semantic_key)
+        const consumed = entry.sends + entry.helper_sends
+        return this.observe(admission, "completed", "settled", true,
+          { requests: consumed, input_tokens: consumed, output_tokens: consumed },
+          { host_id: HOST, session_id: entry.session_id, input_id: entry.input_id, result_id: result.id, sha256: returned!.result_sha256 })
+      }).immediate()
     }
     return { admission, receipt }
   }
@@ -326,6 +371,8 @@ export class NativeFixtureAuthority implements EvaluatorExecutionAuthority {
           throw new Error("Fixture lost acknowledgement after native admission")
         const snapshot = await this.reconcile(admission.grant.subject)
         if (snapshot?.receipt.budget === "settled") return snapshot.receipt
+        if (entry.helper_request_limit && entry.sends === entry.request_limit && entry.source_delivery_count
+          && this.returned(key)) return receipt // Root result is durable; helper budget remains held until native terminal.
         if (entry.mode === "hold" && entry.sends === entry.request_limit) return receipt
         if (entry.mode === "reject" && entry.denied_sends) return this.cancel(admission)
         // A transformed/truncated native tool result cannot authorize the
@@ -349,10 +396,13 @@ export class NativeFixtureAuthority implements EvaluatorExecutionAuthority {
       if (previous.budget === "settled" || previous.budget === "released") return previous
       this.journal.db.query("UPDATE fixture_enrollments SET enabled=0,revoked=1 WHERE issue_key=?").run(key)
       if (entry.consumed) return this.observe(admission, "unknown", "uncertain", true, null, null)
-      this.journal.db.query("UPDATE fixture_pools SET reserved=reserved-? WHERE pool_key=?").run(entry.request_limit, entry.pool_key)
+      this.journal.db.query("UPDATE fixture_pools SET reserved=reserved-? WHERE pool_key=?")
+        .run(entry.request_limit + entry.helper_request_limit, entry.pool_key)
       return this.observe(admission, "not-admitted", "released", true, { requests: 0, input_tokens: 0, output_tokens: 0 }, null)
     }).immediate()
     await this.native("POST", "/api/session/" + admission.grant.recipient.session_id + "/interrupt?resume=false")
+    const helper = this.journal.enrollment(key)?.helper_session_id
+    if (helper) await this.native("POST", "/api/session/" + helper + "/interrupt?resume=false")
     return receipt
   }
   close() { this.journal.close() }

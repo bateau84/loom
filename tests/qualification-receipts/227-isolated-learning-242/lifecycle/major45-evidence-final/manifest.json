@@ -1,0 +1,356 @@
+{
+  "format": "loom-independent-installed-evidence-audit/v1",
+  "observed_at": "2026-11-29T12:46:29.931714+00:00",
+  "paths_relative_to": "/workspace/scratch/572b2285fa71/qualification",
+  "assessed_source_head": "9cdb665081891107a3743ea95ff10276700e90d4",
+  "source_repository": "/workspace/scratch/572b2285fa71/loom-final-qualification45",
+  "scope": "Corrected-source local installed mechanics; read-only retained-artifact analysis. No qualification replay or production/fixture edits.",
+  "artifact_analysis_status": "PASS",
+  "artifact_analysis_groups": 15,
+  "installed_runner_status": "PASS",
+  "installed_runner_check_count": 15,
+  "final_published_head_ci": "PENDING_NOT_INSPECTED",
+  "host_binary_sha256": "523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4",
+  "archive_sha256": "08fdd0ee28c1edbb34be7f2a9ca01e2e6be8c25f8140a9bf74eee63d8ee1bb49",
+  "installed_report": {
+    "path": "major45-installed-final/run/report.json",
+    "bytes": 47448,
+    "sha256": "5ace51a4d8990397c20ee5778a87616f87404b7456d390686dffe277ac051481"
+  },
+  "installed_evidence_inventory": {
+    "path": "major45-installed-final/evidence-sha256.json",
+    "bytes": 7729,
+    "sha256": "13c095fe6cc4121a879766655eda02071ad9ebb4b5cc622c80a6cc6f232b41bf"
+  },
+  "installed_evidence_files_checked": 51,
+  "runtime_files_checked": 64,
+  "input_files_checked": 23,
+  "archive_files_checked": 233,
+  "previous_audit_preserved": {
+    "source_head": "9a03fedbf4e374ad57d3e1f7e045d1dc1ef572c2",
+    "unchanged_files": [
+      {
+        "path": "major45-evidence/independent-observations.json",
+        "bytes": 33159,
+        "sha256": "6677b874dfb7a494e09db08d6329ccfd8db3dbbafe99ad928db92c2360ee1957"
+      },
+      {
+        "path": "major45-evidence/inspect_evidence.py",
+        "bytes": 22315,
+        "sha256": "6c199366837ba2c47d33510b672a5d1a14657a3c28ec3368693943aefca0683a"
+      },
+      {
+        "path": "major45-evidence/audit.md",
+        "bytes": 12426,
+        "sha256": "559f96ed68d0f536e9e7dc8fa725e86f1c58c253f8a47e6921d5bb4e80a1b035"
+      },
+      {
+        "path": "major45-evidence/source-baseline.json",
+        "bytes": 9358,
+        "sha256": "34a007dc8437ccb64dabbf5a4a45ecc9fecaf590667091fa7864162a72634030"
+      }
+    ]
+  },
+  "independent_implementation_review_context": {
+    "assessed_source_head": "9cdb665081891107a3743ea95ff10276700e90d4",
+    "report": {
+      "path": "major45-review/combined-review.md",
+      "bytes": 18495,
+      "sha256": "675f8e5cf539390ac87ae5d3b277ffa03daf5adb56687aac53cb7be73d4780dd"
+    },
+    "manifest": {
+      "path": "major45-review/evidence-manifest.json",
+      "bytes": 6789,
+      "sha256": "ee65601e1b13d920dde067aad9bc01aeea1fbb5abae997335ff789420e75338e"
+    },
+    "manifest_files_verified": 37,
+    "tests_replayed_by_this_auditor": false
+  },
+  "audit_outputs": [
+    {
+      "path": "major45-evidence-final/audit.md",
+      "bytes": 12273,
+      "sha256": "b1420f75a6b11d85a8cbe6b9bca06377289a61eee9911353d5247d9fa45a8340"
+    },
+    {
+      "path": "major45-evidence-final/independent-observations.json",
+      "bytes": 33868,
+      "sha256": "2963ff6dfbaddc8bec43c833ad6a6251ae0c50e26196f655d235ee09953e850e"
+    },
+    {
+      "path": "major45-evidence-final/inspect_evidence.py",
+      "bytes": 24254,
+      "sha256": "3bb156c5450cca3cfe4d2e64cafa4f257d8496bb6fad2cb9548ed9a6264254b4"
+    },
+    {
+      "path": "major45-evidence-final/source-baseline.json",
+      "bytes": 9774,
+      "sha256": "492b7afca46df69509070487d4a3fc8ae1e6291c181f75293d8003a1841c4138"
+    }
+  ],
+  "inspected_installed_files": [
+    {
+      "path": "major45-installed-final/artifacts/loom-plugin-2.0.0-alpha.1.tgz",
+      "sha256": "08fdd0ee28c1edbb34be7f2a9ca01e2e6be8c25f8140a9bf74eee63d8ee1bb49",
+      "bytes": 1310790
+    },
+    {
+      "path": "major45-installed-final/dependency-install.log",
+      "sha256": "21ee3d1691dacc74532594a02410e4e75246899526679756634d12159df24a21",
+      "bytes": 168
+    },
+    {
+      "path": "major45-installed-final/install-offline.log",
+      "sha256": "c91a0fa4793d9b4834120393e90c89f5daac2f90f402c74cdb60819133529046",
+      "bytes": 374
+    },
+    {
+      "path": "major45-installed-final/install.log",
+      "sha256": "cd6211ccea4c5493dd575809237dd080e64cb6998bac76b02a5beb37a694447a",
+      "bytes": 257
+    },
+    {
+      "path": "major45-installed-final/manifest.json",
+      "sha256": "e90d38849bd1ce038ac59ce968e8ef9981347c96d93ef8e6adbfafe8f1c0d8d5",
+      "bytes": 41832
+    },
+    {
+      "path": "major45-installed-final/pack.json",
+      "sha256": "dc3119f339fee93052774c7beb75039cc9695c481708711a79e8c952c677e771",
+      "bytes": 30301
+    },
+    {
+      "path": "major45-installed-final/pack.stderr.log",
+      "sha256": "9aac3da9a7039a99c345545c32f286aa65c358d571bfce7e00d94625d095c829",
+      "bytes": 150
+    },
+    {
+      "path": "major45-installed-final/run/audit.ndjson",
+      "sha256": "4dd3ac5d8016136f22eb9f76e5f12ac51ad611842cfac04b592523fcfbed100c",
+      "bytes": 22885700
+    },
+    {
+      "path": "major45-installed-final/run/authority-journal.json",
+      "sha256": "efd408ba2e7c391479ff65052c1a728c2152261322c494642828cb0f858eac20",
+      "bytes": 317045
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/audit.ndjson",
+      "sha256": "a560f37aa8c8c49dfe35ec2dfdef56f560ca4107274c269f72e65a4fc44ab1cf",
+      "bytes": 3061585
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/authority-journal.json",
+      "sha256": "0760723e60b8ad08c77cbd31ed9a185beb9abff2db21e9385ea0c8d97297ebe0",
+      "bytes": 102749
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/cancellation-recovery.json",
+      "sha256": "3760389c879dcaa33ed6a2b5c745f32dc6e83c755d433e8ecb0fe7e81d1a0970",
+      "bytes": 10481
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.composed-plugins.latest.json",
+      "sha256": "4fef9a550f3627db7a45150b10d04fdacade13ba3949a87a410391d626b10826",
+      "bytes": 12694
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.info.latest.json",
+      "sha256": "92ba6cee9032e037a3d9020b6b1482ce8054d8991362d3506086a6bac875d4ad",
+      "bytes": 283
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.plugins.latest.json",
+      "sha256": "4fef9a550f3627db7a45150b10d04fdacade13ba3949a87a410391d626b10826",
+      "bytes": 12694
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.server.stderr.txt",
+      "sha256": "9948cdb3420adf6d07b8008bc444bbef47f50678d9ae839bf74fab44c48ecf99",
+      "bytes": 24666
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-0.server.stdout.txt",
+      "sha256": "f050c390fbf1210bb274ff2106b4c70e5815fa2de5e0f1b24470f11431948d52",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.info.latest.json",
+      "sha256": "2866dd959f2bf761d824bd2032b99e9483977eed71dfd079830fda4166a2043b",
+      "bytes": 284
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.plugins.latest.json",
+      "sha256": "4fef9a550f3627db7a45150b10d04fdacade13ba3949a87a410391d626b10826",
+      "bytes": 12694
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.server.stderr.txt",
+      "sha256": "98b9f20e6251f977cf1809a870104a1dfd469947a0f52adc4438666fd3c365db",
+      "bytes": 27000
+    },
+    {
+      "path": "major45-installed-final/run/cancelled-helper/isolated-learning-1.server.stdout.txt",
+      "sha256": "d38b8e82c5cb78db1a760659ff151ace51138ed1159c71d5c06b8c3f71920a78",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/frozen-increment-recovery.json",
+      "sha256": "71e6cc8ee28bdcbf212725eb35f52715eeddc8cbd4491ca4b12d2f3b04ea9cb2",
+      "bytes": 48382
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-0.composed-plugins.latest.json",
+      "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+      "bytes": 12676
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-0.info.latest.json",
+      "sha256": "bf5c042045703329c0cee037bb1045867437e2686e09f913fe7c773f20d68ede",
+      "bytes": 264
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-0.plugins.latest.json",
+      "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+      "bytes": 12676
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-0.server.stderr.txt",
+      "sha256": "87afb40f97fcc16ea1b0fb77bca4e1c60544bef9f2c7674511b984f34267e7af",
+      "bytes": 22101
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-0.server.stdout.txt",
+      "sha256": "de8a77951b96bfc9bfbcdd48396078f374cc4765023f7074704e044a14dc4c32",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-1.info.latest.json",
+      "sha256": "c06460bfa9bc2369c729e394c304ef0eeeb0f5a020e0e5ab7f8ecf0f9273199e",
+      "bytes": 265
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-1.plugins.latest.json",
+      "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+      "bytes": 12676
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-1.server.stderr.txt",
+      "sha256": "892965edc2ed4484badac33b3df7760fc5386fa68826c06474c2c2a4c9380394",
+      "bytes": 23113
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-1.server.stdout.txt",
+      "sha256": "dac78d1ebe14e98c9184b8bbb74c3405908edad292f264dcbef702f77e2b60e2",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-2.info.latest.json",
+      "sha256": "0e45f5fd37a5a2ab469cc6c5c3a56652b9a0c726f410c7d830c7a4c41e2d82cd",
+      "bytes": 265
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-2.plugins.latest.json",
+      "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+      "bytes": 12676
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-2.server.stderr.txt",
+      "sha256": "af7b8295575f61e5cc6ef00da395e22b644c982c5f1ba84408e4a7306838b2cb",
+      "bytes": 21812
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-2.server.stdout.txt",
+      "sha256": "2f74424082aa3797ececaf2fe8477cb979bd6d87344c7457ec47e061029bc61a",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-3.info.latest.json",
+      "sha256": "df4ad9eb7edf50f8fbba781a6aaae2467a1230f31aec869e213ad905515cac41",
+      "bytes": 265
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-3.plugins.latest.json",
+      "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+      "bytes": 12676
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-3.server.stderr.txt",
+      "sha256": "04e72bf860ce7a3daa4ea5cf04d33e1507e6081ca234f9d89ba10c906e0a8208",
+      "bytes": 21826
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-3.server.stdout.txt",
+      "sha256": "2e121ec9e21002f03250210424aceaab8e53c17030f00c39c00de2002d6bee71",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-4.info.latest.json",
+      "sha256": "e44ec61df8771e2c070ddf4729645a1540cc74d760606cbf692e0804b22caa15",
+      "bytes": 265
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-4.plugins.latest.json",
+      "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+      "bytes": 12676
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-4.server.stderr.txt",
+      "sha256": "8d00f828a03c4b818eb4788416719c6894de5c8cafb69ccdc1cc25ea9a2b0323",
+      "bytes": 25715
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-4.server.stdout.txt",
+      "sha256": "3dd5e0aa715f3600e406af4236939de794c7d1a24452bd328a3fec3d7e75a787",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-5.info.latest.json",
+      "sha256": "cb601bf5f026264cb40f4785312714b02df2b599f0c2bb4a3ea3eac8521b018d",
+      "bytes": 265
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-5.plugins.latest.json",
+      "sha256": "dfa118d767d1314c0c1cb6289b88dd83217121de3b409477045cba423e90244c",
+      "bytes": 12676
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-5.server.stderr.txt",
+      "sha256": "83c8b4749fb281e6b7c35386e1c2a8263b54918b54a0818bb35fe9fb5eba91a3",
+      "bytes": 22022
+    },
+    {
+      "path": "major45-installed-final/run/isolated-learning-5.server.stdout.txt",
+      "sha256": "2cabe31fc33231f08f784e700fd292d3e62aa906a24fd65681f06d7a75454325",
+      "bytes": 33
+    },
+    {
+      "path": "major45-installed-final/run/report.json",
+      "sha256": "5ace51a4d8990397c20ee5778a87616f87404b7456d390686dffe277ac051481",
+      "bytes": 47448
+    },
+    {
+      "path": "major45-installed-final/run-command.sh",
+      "sha256": "f1b8c5fb0b8eb170b7b169899a0232df35f22576423f44f7ded64b95b0befb87",
+      "bytes": 971
+    },
+    {
+      "path": "major45-installed-final/runner.log",
+      "sha256": "fa3f0c87adfe579a4f77f80e759a4c4ea062e1c8644c78cb928c5b08a0cc8f3a",
+      "bytes": 26479
+    },
+    {
+      "path": "major45-installed-final/worktree.log",
+      "sha256": "c84162c5790f00bebb9af842b0bc551ce164321e280e71d9475081f8b022735f",
+      "bytes": 132
+    }
+  ],
+  "limits": [
+    "Controlled provider responses establish mechanics only; production inference remains disconnected.",
+    "Native admission acknowledgement loss was exercised; publication acknowledgement loss and distinct creation acknowledgement loss were not.",
+    "S5 readback covers the first overview page; selected-source pages and 25 exact originals were exhausted.",
+    "Restored helper exclusion is reconstructed; its immediately restored flag is false before later observed exclusion.",
+    "Disposable live databases and paired-restore backups are absent; some internal state assertions rely on pinned-runner snapshots/assertions.",
+    "Final published-head CI was not inspected."
+  ]
+}

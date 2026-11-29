@@ -1,0 +1,8 @@
+{"name": "major05", "archive_sha256": "caf27f717441ffbcd1c70c8e3973d3369a1ec3fc360baea27d57a3c9fa51be77", "archive_size": 856029, "original_file_count": 32, "original_file_bytes": 6274402}
+{"name": "major05-authorization", "archive_sha256": "6ae7af1fb61ca98e8af6e791bf7dd8426b08955b404908b29c1af88305c5172b", "archive_size": 5625, "original_file_count": 7, "original_file_bytes": 20976}
+{"name": "major05-history", "archive_sha256": "ccc96e570d0e4ef7015d0d2a3f0a70275bb4b78b9e482e6e5127896d99dadbe0", "archive_size": 5317, "original_file_count": 14, "original_file_bytes": 19725}
+{"name": "major05-retained-scope", "archive_sha256": "4018d715c2a687e8855229bff1e607c9f08dd7dd3c649bc4a67fa2525bb90853", "archive_size": 4703, "original_file_count": 11, "original_file_bytes": 19712}
+{"name": "major45-review", "archive_sha256": "e3e497b22203e9fd6f4562f2995ec1ca59235ab38a0294c7d03d4f4952f8e349", "archive_size": 6916875, "original_file_count": 176, "original_file_bytes": 76966972}
+{"name": "major45-installed", "archive_sha256": "f9f13d8fe8d6087b9ea9dd93059cb65ead6041ab4c4e983c26682750548b52a7", "archive_size": 4007378, "original_file_count": 50, "original_file_bytes": 28057631}
+{"name": "major45-installed-final", "archive_sha256": "a860950ae06ba7b42a322fe79a58e6847a68485c7bed70241e1d0d3e4783ec0e", "archive_size": 3994166, "original_file_count": 53, "original_file_bytes": 28210220}
+{"totals": {"archives": 7, "original_files": 343, "original_file_bytes": 139569638, "archive_bytes": 15790093}, "manifest_sha256": "9d7832c8f534526d70c328cfe1626bc3ca429c4cad8a9159714416ea2b3760a9"}

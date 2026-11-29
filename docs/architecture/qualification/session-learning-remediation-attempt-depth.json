@@ -1,0 +1,58 @@
+{
+  "format": "loom-installed-learning-purpose/v1",
+  "status": "FAIL",
+  "execution_status": "FAIL",
+  "checks": [],
+  "production_inference": "UNQUALIFIED",
+  "limitations": [
+    "Controlled disposable native Sessions, not recovered historical engineering evidence.",
+    "Native parent/dispatch/child structure does not establish evaluation purpose.",
+    "Same-role engineering and evaluation children are both withheld when purpose is unproven; distinct engineering-child eligibility remains unqualified.",
+    "Ordinary-parent dispatch observations remain purpose-unknown and may enter its evidence. Zero child-Session membership is not proof that every evaluation-generated parent dispatch is isolated.",
+    "Fixture labels and prompts describe test intent only; they never grant runtime purpose, access or execution authority.",
+    "Known admitted learning-descendant coverage is a separate registered-hook/store fixture, not production dispatch proof.",
+    "The scripted external provider qualifies mechanics, not model reasoning or comprehension."
+  ],
+  "source_head": "e3bb14541499b64ea46fd0a68a660122473980f1",
+  "candidate": {
+    "name": "loom-plugin",
+    "version": "2.0.0-alpha.1",
+    "sdk_version": "2.3.0",
+    "artifact_sha256": "fc271967f62d424d7734e2d668c4ce3a858e9f031a826c14ab94f174ff0cf3a4",
+    "artifact_filename": "loom-plugin-2.0.0-alpha.1.tgz",
+    "artifact_path": "/tmp/loom-263-remediation-final-package/loom-plugin-2.0.0-alpha.1.tgz",
+    "installed_path": "/tmp/loom-263-remediation-final-install/node_modules/loom-plugin"
+  },
+  "runtime_files_checked": 62,
+  "input_sha256": {
+    "tests/installed_learning_purpose.py": "2d9396b6cde628de4f5eda44a8f3a2535a611a6c29ad68baac85cf32e620b324",
+    "tests/installed_incremental_learning.py": "68c384c49de5d929184201be09b925022d4da34c62876d203699c77512727f49",
+    "tests/installed_native_review.py": "13601a664fc093d46d14c5b2a5f9be59bb8fca5abdba92d6fb4e3e4d0ccb1496",
+    "tests/native_review_oracle.py": "2358bc61618910a7ab7825cf4b560e81f4ef2853114a5d47dcad226e3ae74834",
+    "tests/installed_questions.py": "177797f8dfb3ad0a377593b827d9d6583ef686e9b402a685a72c6c893e9e44dd",
+    "tests/installed_host_smoke.py": "c5fb42df694962e0f6a18b0f46dd97e164fdfadb9a9165a666d01a8b98959c06",
+    "tests/installed_instruction_variants.py": "c418218a1aea5f229e0f47325f9ec2499881046d5155b72d235b8da45d0e4ab3",
+    "tests/question-host/server.ts": "54a7e417b9d5bceb6bbef6e999c8ec51da261364db675c26a918a8cb66e169e8",
+    "tests/question-host/review-script.ts": "b3bc6bd7bba799b08b006a83e6e8dfec6259de4aab9beae8e7260ecb7ef25977",
+    "tests/question-host/provider.mjs": "8e98dfa238f709d6b89df590a23c7d708e5283f44fc6f3a4b5193c05a81d66b0",
+    "package.json": "a1836769e080f1e2f6688bbaf89eaa861139725f7acdfbce8caa4160fa9b7bcc",
+    "bun.lock": "8ad86da9f7feeaf2de0b78fcc3d53256649a0a7e2be69d975e12761ada8ac576",
+    ".bun-version": "b99b4c7cdf236f59bc9f65d963deaecae3b16a7dad87939cacb9057f7664daee"
+  },
+  "filewatcher": "disabled; watcher behavior unqualified",
+  "host": {
+    "version": "opencode v2.3.0",
+    "sha256": "2e0e4656521ca56e5ba16a00d48429958b8105b3fa6466710a4350e68759381f"
+  },
+  "audit_sha256": "99c040eb4a486572c66f6f74df07346e51ac9fe4d3821e5bd1272588562a3ac3",
+  "audit_bytes": 1022629,
+  "audit_receipts": 277,
+  "error": "RuntimeError: Native dispatch did not bind a child",
+  "resources": {
+    "elapsed_seconds": 4.117766698000196,
+    "child_user_seconds": 5.005962,
+    "child_system_seconds": 0.844066,
+    "peak_child_rss_kib": 384984,
+    "qualification": "Process-level fixture resource observation; not per-model billing"
+  }
+}

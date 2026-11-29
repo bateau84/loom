@@ -48,6 +48,7 @@ export type ReviewHistorySnapshot = ReviewHistorySources & {
   gaps: Array<{ code: string; detail: string }>; content_digest: string;
 }
 const HISTORY_LIMITS = { requests: 1000, relationships: 10000, ledger: 100000, bytes: 8 * 1024 * 1024 } as const
+const historyClassification = (column = "data") => `json_extract(CASE WHEN json_valid(${column}) AND octet_length(${column})<=393216 THEN ${column} ELSE '{}' END,'$.extensions.classification') IS NOT 'evaluator-preparation'`
 type ReviewHistoryRequestRow = { rowid: number; request_id: string; data_bytes: number; membership_bytes: number; directly_applicable: number }
 type ReviewHistoryRelationshipRow = { id: string; sequence: number; request_id: string; source_record_id: string;
   author_session: string; source_session: string; supersedes: string | null; data_bytes: number }
@@ -378,6 +379,25 @@ export class ReviewRequests {
     return this.atomic(false, () => this.historySelection(actor, selection).sources)
   }
 
+  /** Project captured namespace ceilings into this requester's history domain.
+   * Metadata only: excluded preparations and other requesters never establish
+   * a history fence, and later appends cannot widen the captured population. */
+  historyBoundary(actor: Actor, ceiling: { request_through: number; relationship_through: number }) {
+    uid(actor.session_id)
+    if (Object.values(ceiling).some(value => !Number.isSafeInteger(value) || value < 0))
+      throw new ReviewRequestError("validation", "Invalid review history boundary")
+    return this.atomic(false, () => {
+      const requests = this.db.prepare(`SELECT COALESCE(MAX(rowid),0) AS n FROM review_requests
+        WHERE requester_session=? AND rowid<=? AND ${historyClassification()}`)
+        .get(actor.session_id, ceiling.request_through) as { n: number }
+      const relationships = this.db.prepare(`SELECT COALESCE(MAX(r.sequence),0) AS n FROM review_relationships r
+        JOIN review_requests q ON q.request_id=r.request_id
+        WHERE q.requester_session=? AND q.rowid<=? AND r.sequence<=? AND ${historyClassification("q.data")}`)
+        .get(actor.session_id, ceiling.request_through, ceiling.relationship_through) as { n: number }
+      return { request_through: requests.n, relationship_through: relationships.n }
+    })
+  }
+
   historySnapshot(actor: Actor, selection: ReviewHistorySelection): ReviewHistorySnapshot {
     return this.atomic(false, () => {
       const selected = this.historySelection(actor, selection)
@@ -461,7 +481,7 @@ export class ReviewRequests {
     }
     // The classification is consulted inside the owner, before request labels,
     // mandates, counts or contributor metadata can enter this projection.
-    const classification = "json_extract(CASE WHEN json_valid(data) AND octet_length(data)<=393216 THEN data ELSE '{}' END,'$.extensions.classification') IS NOT 'evaluator-preparation'"
+    const classification = historyClassification()
     const selectedRecordIDs = JSON.stringify([...ledger.keys()])
     const workMatch = selection.action_id !== undefined ? "json_extract(m.value,'$.work_ref.action_id')=?"
       : "json_extract(m.value,'$.work_ref') IN (SELECT value FROM json_each(?))"

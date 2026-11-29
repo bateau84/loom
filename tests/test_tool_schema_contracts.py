@@ -31,7 +31,7 @@ class ToolSchemaContractTest(unittest.TestCase):
     def test_all_registered_schemas_are_valid_draft_2020_12(self):
         self.assertEqual(self.report["format"], "loom-tool-schema-contracts/v1")
         self.assertEqual(set(self.report["schemas"]), {
-            "agents", "action", "assessment", "context", "history", "insights", "objective",
+            "agents", "action", "assessment", "context", "dispatch", "history", "insights", "objective",
             "plan", "qa", "record", "review", "trace", "trends", "tweak",
         })
         for name, schema in self.report["schemas"].items():

@@ -1,0 +1,581 @@
+{
+  "format": "loom-session-retrospective-browser-qualification/v1",
+  "head": "94ca447a17786098d0211e48908a3fdd721d21f3",
+  "generated_at": "2026-11-28T22:24:08.841Z",
+  "execution_environment": "local-controlled-fixture",
+  "versions": {
+    "playwright": "1.65.1",
+    "axePlaywright": "4.14.1"
+  },
+  "node": "v24.22.3",
+  "browser": null,
+  "fixture_manifest_sha256": "69aafe87be060fbea41ce94a755f79783b4c5b30d03bcca3a54187f637eb6819",
+  "source_sha256": {
+    "src/plugin.ts": "83257decd7935638c8d0b8cb8f668f67c4a6d027710a455ea2ba7c7ecad4a166",
+    "src/learning.ts": "d94547de6016dcd7d1fff8e79de7b2c3d85b4f1c742496bd9243fe30fdc97e32",
+    "src/evaluation-subject.ts": "f5b3b74ecb8f18fe29f7f79a0f3ac82af07e27abee3e6456c331428cf4fe9249",
+    "src/automatic-learning.ts": "85d485e6cb8129ba18a4bf35e9ab0ac22c7c2c178b97a6eecb94376f2d178c6f",
+    "src/learning-sources.ts": "607b83e899f292026cfd540c411b27573205691f991834a4faf7ea9ac6aaef5d",
+    "src/retrospective-populations.ts": "a1d05f705499361bcf7fa6b8751cf72c68036b27a51ce614f67f35f3bf099ca6",
+    "src/retrospective-contract.ts": "eba9965c83106617583fe6d54a87fa2af4cf46a5d1ae98b0a05919f4d0f8db04",
+    "src/evaluation-store.ts": "b0a037a10590308850d87b7a0e609752e314937bc3e1220f8c31351633276474",
+    "src/evaluator-interpretation-view.ts": "642b2813a588c1e007ff65119db6d3a1beb9f6f9c329fe814392ee4066b7f82b",
+    "src/engineering-history-dashboard.ts": "6c5b11fc7b6115fb1c0d9a98661d92c832bc27459f82868fd1ea78073295f796",
+    "src/retrospective-source-view.ts": "a445f4667038b4156dce636a94d207478195b54c07ecc391a944dd6a8103b342",
+    "src/incremental-learning-view.ts": "1836b2a4270fcadf48dc5f94f55c425b5b636fbbd578bb475f7c39891d376ccc",
+    "tests/helpers/registered-loom.ts": "607d2bf514beaa959a9a8c38b510342ec70abbbd8e80d934540da01d60b222f8",
+    "tests/helpers/evaluator-publication-fixture.ts": "72a76a8c3470b77e626e4b50952fce6ab31c9305d2ffa321f9584a9844c5d39a",
+    "tests/session-retrospective-browser/generate.ts": "be7ccef8cd7fa6b9688c4c6cbbfb81981378c2e84b16f9e2ab50cd0bceb6fdb0",
+    "tests/session-retrospective-browser/read.ts": "e60301811718fb594ac98af3f132a261361e7c5ce17f74603666da35e75e5a7c",
+    "tests/session-retrospective-browser/source-read-metrics.ts": "00e1ffbc3d310cb07b210bab73ce14c4b7eb361d22c5fb71a68182c1be68338b",
+    "tests/session-retrospective-browser/qualify.mjs": "b4a024864d0a6460761e1c634a64de71f246cd69dc63088f2deb7a9c7ca954d7"
+  },
+  "fixtures": [],
+  "selected_reads": [],
+  "resources": {
+    "elapsed_ms": 1602.9028270000001,
+    "max_rss_kib": 144240,
+    "user_cpu_microseconds": 1618631,
+    "system_cpu_microseconds": 386885,
+    "public_calls": 56,
+    "returned_bytes": 926449,
+    "failed_public_calls": 1,
+    "native_history_enumerations": 0,
+    "native_model_creates": 0,
+    "native_model_prompts": 0,
+    "native_context_injections": 0,
+    "original_owner_reads": {
+      "retrospective": {
+        "calls": 312,
+        "available": 312,
+        "serialized_original_bytes": 122169,
+        "elapsed_ms": 12.546464999998989,
+        "unique_source_versions": 10
+      },
+      "deterministic": {
+        "calls": 486,
+        "available": 486,
+        "serialized_original_bytes": 189850,
+        "elapsed_ms": 72.56717100000066,
+        "unique_source_versions": 10
+      }
+    },
+    "log": [
+      {
+        "tool": "record",
+        "session_id": "ordinary-waybar-session",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 25.855714999999975,
+        "returned_bytes": 424,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "ordinary-waybar-session",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.9559340000000134,
+        "returned_bytes": 383,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "ordinary-waybar-session",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 2.1491780000000063,
+        "returned_bytes": 391,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "ordinary-waybar-session",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 2.8773390000000063,
+        "returned_bytes": 402,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "ordinary-waybar-session",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.3875170000000026,
+        "returned_bytes": 417,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "ordinary-waybar-session",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.03046599999999,
+        "returned_bytes": 409,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-progress",
+        "format": "json",
+        "elapsed_ms": 36.696980999999994,
+        "returned_bytes": 10976,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-progress",
+        "format": "html",
+        "elapsed_ms": 32.67758199999997,
+        "returned_bytes": 39073,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-progress",
+        "format": "markdown",
+        "elapsed_ms": 25.60889599999996,
+        "returned_bytes": 15326,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-report",
+        "format": "json",
+        "elapsed_ms": 8.55568199999999,
+        "returned_bytes": 3237,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-report",
+        "format": "html",
+        "elapsed_ms": 7.93332799999996,
+        "returned_bytes": 12701,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-report",
+        "format": "markdown",
+        "elapsed_ms": 8.389443000000028,
+        "returned_bytes": 4566,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-source",
+        "format": "json",
+        "elapsed_ms": 3.3735470000000305,
+        "returned_bytes": 1391,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-source",
+        "format": "html",
+        "elapsed_ms": 6.821895999999924,
+        "returned_bytes": 6067,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-source",
+        "format": "markdown",
+        "elapsed_ms": 2.8867460000000165,
+        "returned_bytes": 1845,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "json",
+        "elapsed_ms": 48.98613499999999,
+        "returned_bytes": 19280,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "html",
+        "elapsed_ms": 35.08720799999992,
+        "returned_bytes": 35465,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "markdown",
+        "elapsed_ms": 35.41467299999999,
+        "returned_bytes": 27926,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-source",
+        "format": "json",
+        "elapsed_ms": 28.731925000000047,
+        "returned_bytes": 2450,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-source",
+        "format": "html",
+        "elapsed_ms": 30.552884999999947,
+        "returned_bytes": 7861,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-source",
+        "format": "markdown",
+        "elapsed_ms": 27.45090700000003,
+        "returned_bytes": 3229,
+        "ok": true
+      },
+      {
+        "tool": "review",
+        "session_id": "ordinary-waybar-session",
+        "operation": "establish-subject",
+        "format": "json",
+        "elapsed_ms": 4.418665000000033,
+        "returned_bytes": 2134,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "ordinary-waybar-session",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.181872999999996,
+        "returned_bytes": 413,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-progress",
+        "format": "json",
+        "elapsed_ms": 19.10248899999999,
+        "returned_bytes": 11139,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-progress",
+        "format": "html",
+        "elapsed_ms": 24.530527000000006,
+        "returned_bytes": 40504,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-progress",
+        "format": "markdown",
+        "elapsed_ms": 19.29731300000003,
+        "returned_bytes": 15561,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "json",
+        "elapsed_ms": 32.63378799999998,
+        "returned_bytes": 21566,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "html",
+        "elapsed_ms": 33.44865000000004,
+        "returned_bytes": 38352,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "markdown",
+        "elapsed_ms": 35.704462000000035,
+        "returned_bytes": 30813,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-source",
+        "format": "json",
+        "elapsed_ms": 32.28686000000005,
+        "returned_bytes": 0,
+        "ok": false,
+        "error": "Error: Retrospective source unavailable"
+      },
+      {
+        "tool": "review",
+        "session_id": "ordinary-waybar-session",
+        "operation": "freeze-population",
+        "format": "json",
+        "elapsed_ms": 42.953044999999975,
+        "returned_bytes": 15551,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "population",
+        "format": "json",
+        "elapsed_ms": 7.848614999999995,
+        "returned_bytes": 15551,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "population",
+        "format": "html",
+        "elapsed_ms": 14.240607999999952,
+        "returned_bytes": 32066,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "population",
+        "format": "markdown",
+        "elapsed_ms": 8.810750999999982,
+        "returned_bytes": 21276,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "evaluation-interpretation",
+        "format": "json",
+        "elapsed_ms": 48.20478000000003,
+        "returned_bytes": 18487,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "evaluation-interpretation",
+        "format": "html",
+        "elapsed_ms": 32.287132000000156,
+        "returned_bytes": 65409,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "evaluation-interpretation",
+        "format": "markdown",
+        "elapsed_ms": 32.00358500000016,
+        "returned_bytes": 25059,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "evaluation-interpretation",
+        "format": "json",
+        "elapsed_ms": 24.135880000000043,
+        "returned_bytes": 13674,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "evaluation-interpretation",
+        "format": "html",
+        "elapsed_ms": 27.496292999999923,
+        "returned_bytes": 49139,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "evaluation-interpretation",
+        "format": "markdown",
+        "elapsed_ms": 24.635172999999895,
+        "returned_bytes": 18015,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "population",
+        "format": "json",
+        "elapsed_ms": 7.393851999999924,
+        "returned_bytes": 15551,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "subject-activities",
+        "format": "json",
+        "elapsed_ms": 2.9636470000000372,
+        "returned_bytes": 7828,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "browser-engineering-child",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.1527439999999842,
+        "returned_bytes": 370,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "browser-engineering-child",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.193712000000005,
+        "returned_bytes": 373,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "browser-engineering-grandchild",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.0612350000001243,
+        "returned_bytes": 394,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "browser-engineering-child",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.0989039999999477,
+        "returned_bytes": 384,
+        "ok": true
+      },
+      {
+        "tool": "record",
+        "session_id": "browser-running-child",
+        "operation": "add",
+        "format": "json",
+        "elapsed_ms": 1.4399150000001555,
+        "returned_bytes": 365,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "json",
+        "elapsed_ms": 63.13842099999988,
+        "returned_bytes": 49379,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "html",
+        "elapsed_ms": 48.96363099999985,
+        "returned_bytes": 75387,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-population",
+        "format": "markdown",
+        "elapsed_ms": 46.434629000000086,
+        "returned_bytes": 80822,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-report",
+        "format": "json",
+        "elapsed_ms": 17.479671000000053,
+        "returned_bytes": 6653,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-report",
+        "format": "html",
+        "elapsed_ms": 16.557266000000027,
+        "returned_bytes": 29566,
+        "ok": true
+      },
+      {
+        "tool": "insights",
+        "session_id": "ordinary-waybar-session",
+        "operation": "learning-report",
+        "format": "markdown",
+        "elapsed_ms": 16.104017999999996,
+        "returned_bytes": 9979,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-source",
+        "format": "json",
+        "elapsed_ms": 34.72426099999984,
+        "returned_bytes": 3956,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-source",
+        "format": "html",
+        "elapsed_ms": 35.39887799999997,
+        "returned_bytes": 11135,
+        "ok": true
+      },
+      {
+        "tool": "history",
+        "session_id": "ordinary-waybar-session",
+        "operation": "preview-source",
+        "format": "markdown",
+        "elapsed_ms": 40.47836999999981,
+        "returned_bytes": 5779,
+        "ok": true
+      }
+    ]
+  },
+  "passed": false,
+  "limitations": [
+    "Controlled Session fixture, not recovered private historical work.",
+    "Scripted interpretation tests S5 publication/readback; it does not qualify model reasoning.",
+    "Participant dispatch windows are controlled source-owner fixtures; installed native dispatch qualification is separate.",
+    "Automated navigation does not establish human or screen-reader comprehension.",
+    "No production model execution authority is granted.",
+    "Scripted task assertions are separate from a fresh agent's independent comprehension assessment.",
+    "Keyboard, Chromium, axe and 390px reflow checks do not certify manual screen-reader use or operating-system magnification."
+  ]
+}

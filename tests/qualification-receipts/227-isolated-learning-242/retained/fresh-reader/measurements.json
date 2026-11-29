@@ -1,0 +1,46 @@
+{
+  "assessment": "independent public-surface model-reader comprehension",
+  "candidate_revision_supplied_by_parent": "536c5f69f0c46053f692b3e9a4d29cf6232d1d97",
+  "started_at": "2026-11-28T23:04:15+00:00",
+  "completed_at": "2026-11-28T23:08:55.160426+00:00",
+  "elapsed_seconds": 280.16,
+  "start_here_questions_addressed": 10,
+  "start_here_questions_blocked": 0,
+  "bounded_reader_requests": 10,
+  "bounded_reader_returned_bytes": 53251,
+  "bounded_reader_logged_elapsed_ms_sum": 531.942,
+  "bounded_reader_all_logged_ok": true,
+  "config_error_responses_observed": 1,
+  "exact_request_retries": 1,
+  "by_operation": {
+    "insights:learning-source": {
+      "requests": 2,
+      "returned_bytes": 2810
+    },
+    "history:subject-activities": {
+      "requests": 4,
+      "returned_bytes": 10784
+    },
+    "history:population-source": {
+      "requests": 3,
+      "returned_bytes": 5312
+    },
+    "history:read": {
+      "requests": 1,
+      "returned_bytes": 34345
+    }
+  },
+  "unique_public_html_files": 7,
+  "unique_public_html_bytes": 296539,
+  "public_start_and_help_bytes": 9091,
+  "unnecessary_local_extractions": 1,
+  "browser_executed": false,
+  "human_acceptance_claimed": false,
+  "production_model_quality_claimed": false,
+  "native_history_enumerations_logged": 0,
+  "native_model_prompts_logged": 0,
+  "native_context_injections_logged": 0,
+  "skills_used": [
+    "bateau84-skills:product-acceptance"
+  ]
+}

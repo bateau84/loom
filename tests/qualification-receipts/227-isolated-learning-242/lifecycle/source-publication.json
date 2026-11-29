@@ -1,0 +1,53 @@
+{
+  "format": "loom-source-publication-map/v1",
+  "repository": "bateau84/loom",
+  "baseline": "c2be56683027bec8985a1e4b8017768779febf7e",
+  "mappings": [
+    {
+      "local": "31f89d6acc218670aa7d9e3843fa3e74fb6309f1",
+      "remote": "283002fffb344a3651e17786ebb7307459fe478b",
+      "tree": "2ce0355c3d59ebc8aeb65ab874b8d71d74aa7a53"
+    },
+    {
+      "local": "79d6b7b19ad71ace13dacbf27ba17d3ef8e0fc18",
+      "remote": "a67679487dbe99229116651d86ef670a21f34f42",
+      "tree": "631b66db92fb36190085be037a031ecaeebe1e7c"
+    },
+    {
+      "local": "55edea3c732969ab83ece81b63c8b56a35f9b4ff",
+      "remote": "4121dc6a6f95fc6525f8552a0464799dc9227c84",
+      "tree": "e659c2172bd099a719881d8abbe8ff209a87440b"
+    },
+    {
+      "local": "6b2499b79ac35970a5b09a7907f9713b1815a2ad",
+      "remote": "fc71130629db4e8cb36e50c498cdb39e2e49d48b",
+      "tree": "b3252a93e769a117c251dbfdfdc77f1ea21e01a0"
+    },
+    {
+      "local": "7b9f694170f3e93e3808021d6a2a82705b40888d",
+      "remote": "ed56f9d7c754dee2230c614bcb4a1e4e12b5ec83",
+      "tree": "3da8d9f4f774e9f636ab0b123fcab7d0097bf810"
+    },
+    {
+      "local": "5f37c0ea13b764c597b8f8732687163c52895d56",
+      "remote": "8b81c545d332a72998866ef0569bace1279f9f9a",
+      "tree": "8e3b07352851a0d15131244452c7e8582dda56ba"
+    },
+    {
+      "local": "a084dbc859591bfe83cdc3f029a77cefaefe14a8",
+      "remote": "65d231b6a4a96e8fca860c01bba3ed6ef9dce7bc",
+      "tree": "02d20742910c3c02c80da1c07a694d864f2efc33"
+    },
+    {
+      "local": "9a03fedbf4e374ad57d3e1f7e045d1dc1ef572c2",
+      "remote": "c9a4009af7eb96583aeb1dc309560ca6020cdd46",
+      "tree": "5b17c156c3c9e605bde0e5c4208577854231b251"
+    },
+    {
+      "local": "9cdb665081891107a3743ea95ff10276700e90d4",
+      "remote": "e7b5d7949f24a2648ea6bb90d36184ea7a61d3dd",
+      "tree": "30bab2264eb5ac160721e3a1af6f76dc417d3ca7"
+    }
+  ],
+  "note": "Each mapped commit has an identical full Git tree. Documentation and evidence are committed after the final implementation pin; final candidate CI is recorded separately."
+}
