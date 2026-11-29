@@ -1571,7 +1571,7 @@ export default Plugin.define({
                     evidenceResources.add(filename); evidenceResources.add(learningFilename)
                   } catch (error) { interpretationUnavailable(error) }
                   const history = requiredLearning().automatic.history, selected = new Map<string, string>(), scope = store.captureScope()
-                  const authorizeInterpretationPopulation = async (recipient: Actor, metadata: ReturnType<typeof history.retrospectiveSources>) => {
+                  const authorizeInterpretationPopulation = async (recipient: Actor, metadata: ReturnType<typeof history.retrospectiveSources>, deferMembers = false) => {
                     if (recipient.session_id !== actor.session_id) throw new Error("Evaluator interpretation unavailable")
                     const prior = selected.get(metadata.population_id)
                     if (prior !== undefined) {
@@ -1599,7 +1599,12 @@ export default Plugin.define({
                     // any original is resolved; never grow/assert the full
                     // union once per member. Repeated exact resources and
                     // populations share only this invocation's observations.
-                    await addInterpretationEvidence(resources)
+                    // Union admission checks all exact member resources once
+                    // after collecting its populations. Contributor/population
+                    // gates above still precede manifest hydration; a direct
+                    // population admission must grant its members immediately.
+                    if (deferMembers) for (const resource of resources) evidenceResources.add(resource)
+                    else await addInterpretationEvidence(resources)
                     selected.set(population.population_id, population.manifest_sha256)
                   }
                   const interpretations = new EvaluatorInterpretations(history, requiredLearning().populations, {
@@ -1610,7 +1615,7 @@ export default Plugin.define({
                     // and member grants here; the earlier selected map alone
                     // does not cover that complete dependency graph.
                     authorizeUnion: async (recipient, metadata) => {
-                      for (const population of metadata) await authorizeInterpretationPopulation(recipient, population)
+                      for (const population of metadata) await authorizeInterpretationPopulation(recipient, population, true)
                       await assertEvidence([...evidenceResources])
                     },
                   })

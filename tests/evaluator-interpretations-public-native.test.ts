@@ -253,6 +253,10 @@ test.each(["contributor", "population", "original"] as const)("registered S5 inh
     const prior = await publish(child, "protected-child")
     const root = state.store.record(actor, undefined, { kind: "result", statement: "Later root evidence." })
     const next = await publish(root, "s", prior.report)
+    const memberScopes = new Map([[prior.controlled.population.population_id, "session:protected-child:record:" + encodeURIComponent(child.id)],
+      [next.controlled.population.population_id, "session:s:record:" + encodeURIComponent(root.id)]])
+    const memberResources = new Set([...memberScopes.values()].flatMap(scope => ["loom:evidence:discover:" + scope,
+      `loom:evidence:inspect:${scope}:view:record-full`, `loom:evidence:disclose:${scope}:view:record-full:recipient:s`]))
     const populationID = prior.controlled.population.population_id
     const matches = (resource: string) => deniedScope === "contributor"
       ? resource.includes("session:protected-child:") && resource.includes(":view:engineering-history")
@@ -269,7 +273,12 @@ test.each(["contributor", "population", "original"] as const)("registered S5 inh
       if (args[0] === populationID) events.push("protected-population")
       return nativePopulation.apply(this, args)
     })
-    const reports = spyOn(EvaluationStore.prototype, "readEvaluatorInterpretations")
+    let memberVisits = 0, fullUnion = false, firstReport: { memberVisits: number; fullUnion: boolean } | undefined
+    const nativeReports = EvaluationStore.prototype.readEvaluatorInterpretations
+    const reports = spyOn(EvaluationStore.prototype, "readEvaluatorInterpretations").mockImplementation(function(this: EvaluationStore, ...args) {
+      firstReport ??= { memberVisits, fullUnion }
+      return nativeReports.apply(this, args)
+    })
     try {
       for (const input of calls) {
         events.length = 0; reports.mockClear()
@@ -284,14 +293,36 @@ test.each(["contributor", "population", "original"] as const)("registered S5 inh
         if (deniedScope !== "original") expect(events).not.toContain("protected-population")
       }
       events.length = 0
-      host.permission.beforeReturn = async request => { if (request.resources?.some(matches)) events.push("allowed") }
+      host.permission.beforeReturn = async request => {
+        if (request.resources?.some(matches)) events.push("allowed")
+        memberVisits += request.resources?.filter((resource: string) => memberResources.has(resource)).length ?? 0
+        if ([...memberResources].every(resource => request.resources?.includes(resource))) fullUnion = true
+      }
       const page = (await host.invoke("insights", calls[0]!)).result
       expect(page.report_id).toBe(next.report.report_id)
       expect(events).toContain("allowed")
       expect(reports).toHaveBeenCalled()
+      expect(firstReport).toEqual({ memberVisits: memberResources.size, fullUnion: true })
       if (deniedScope !== "original") expect(events.indexOf("allowed")).toBeLessThan(events.indexOf("protected-population"))
       expect(host.permissionRequests.at(-1).resources.some(matches)).toBe(true)
       expect(host.permissionRequests.at(-1).metadata.view_sha256).toMatch(/^[a-f0-9]{64}$/)
+      // Collecting another population may await native policy. Its complete
+      // union must detect an earlier member revoked during that collection.
+      reports.mockClear()
+      const populations = new Set<string>()
+      let firstScope: string | undefined, revoked = false
+      host.permission.beforeReturn = async request => {
+        for (const [id, scope] of memberScopes) if (request.resources?.includes("loom:evidence:discover:population:" + encodeURIComponent(id))) {
+          populations.add(id); firstScope ??= scope
+          if (populations.size === 2) revoked = true
+        }
+        if (revoked && request.resources?.includes(`loom:evidence:disclose:${firstScope}:view:record-full:recipient:s`))
+          throw new Error("Earlier member revoked while collecting another population")
+      }
+      await expectInterpretationUnavailable(host.invoke("insights", calls[0]!))
+      expect(populations.size).toBe(2)
+      expect(revoked).toBe(true)
+      expect(reports).not.toHaveBeenCalled()
       expect(host.sessionCreates).toEqual([]); expect(host.sessionPrompts).toEqual([])
     } finally { population.mockRestore(); reports.mockRestore() }
   } finally { host.permission.beforeReturn = undefined; for (const fixture of fixtures) fixture.close(); state.close(); await host.close() }
