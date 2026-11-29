@@ -10,6 +10,8 @@ evidence was captured. Use the report links below for current document locations
 - [Isolated learning partial independent implementation review](isolated-learning-implementation-review.md)
 - [Isolated learning retained installed-development evidence](isolated-learning-installed-checkpoint.md)
 - [Isolated learning independent OpenCode 2.4.2 architecture assessment](isolated-learning-242-architecture-review.md)
+- [Session evaluation and isolated incremental learning on OpenCode 2.4.2](isolated-learning-242.md)
+- [Isolated learning complete independent OpenCode 2.4.2 implementation review](isolated-learning-242-implementation-review.md)
 
 - [Cross-session inbox performance qualification](inbox-performance.md)
 - [Initial native model-routing qualification — issue 206](initial-routing-qualification-206.md)
