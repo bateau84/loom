@@ -458,7 +458,8 @@ export class AutomaticLearning {
       const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from, captured, subjectNamespace, participation ?? null)
       const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup)
       const namespaceThrough = this.sources.namespaceThrough(session, selected.through, subject.namespace_frontier ?? subject.through)
-      if (sameFrontier(from, selected.through) && !selected.examined && !withdrawn.length && participationUnchanged)
+      if (sameFrontier(from, selected.through) && !selected.examined && !withdrawn.length && participationUnchanged
+        && canonical(selected.participant_from) === canonical(selected.participant_through))
         return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
       const boundary: Record<string, number | string> = {
         subject_id: subject.subject_id, subject_sha256: subject.sha256, classification_sequence: classification,
@@ -476,8 +477,8 @@ export class AutomaticLearning {
       try {
         batch = this.history.freeze({ owner_session: session, scope_key: INCREMENTAL_SCOPE, source_store_id: this.sources.namespace,
           method: INCREMENTAL_METHOD, boundary, expected_previous_batch_id: head?.id ?? null,
-          // An excluded-only checkpoint records cursor progress without inventing
-          // evidence or a historical objective. This member has no source refs.
+          // An increment with no selected sources records cursor progress without
+          // inventing evidence or a historical objective.
           members: selected.members.length ? selected.members : [{ key: "session:" + session + ":empty", kind: "session", source_refs: [] }] })
       } catch (error) {
         if (error instanceof Error && error.message.startsWith("Incremental checkpoint changed")) return { state: "pending" }
