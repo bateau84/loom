@@ -1,0 +1,137 @@
+{
+  "source_head": "0099303365500baa4dd4275dd18b5796b778dc4f",
+  "overall": "NOT_READY",
+  "passed_workflows": 7,
+  "failed_workflows": 1,
+  "qualification": "Installed learning96/96; main native scaling regression blocks readiness",
+  "runs": [
+    {
+      "id": 46206713816,
+      "name": "Installed OpenCode boot and trust regression",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:31:40Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713816",
+      "path": ".github/workflows/installed-host.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    },
+    {
+      "id": 46206713819,
+      "name": "Installed V2 routing acceptance (local providers)",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:32:02Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713819",
+      "path": ".github/workflows/installed-model-routing-acceptance-v214.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    },
+    {
+      "id": 46206713842,
+      "name": "Installed question production-path qualification",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:32:38Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713842",
+      "path": ".github/workflows/installed-questions.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    },
+    {
+      "id": 46206713906,
+      "name": "Installed OpenCode 2.4.2 unqualified routing guard",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:31:20Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713906",
+      "path": ".github/workflows/installed-model-routing-v214.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    },
+    {
+      "id": 46206713868,
+      "name": "Installed Stage 3 and Stage 4 learning mechanics",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:37:52Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713868",
+      "path": ".github/workflows/installed-learning-stage3.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    },
+    {
+      "id": 46206713867,
+      "name": "Loom plugin CI",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "failure",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:38:10Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713867",
+      "path": ".github/workflows/ci.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    },
+    {
+      "id": 46206713841,
+      "name": "Engineering history browser qualification",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:33:30Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713841",
+      "path": ".github/workflows/engineering-history-browser.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    },
+    {
+      "id": 46206713872,
+      "name": "Installed historical engineering evidence",
+      "head_sha": "0099303365500baa4dd4275dd18b5796b778dc4f",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "created_at": "2026-11-29T00:30:32Z",
+      "updated_at": "2026-11-29T00:35:09Z",
+      "html_url": "https://github.com/bateau84/loom/actions/runs/46206713872",
+      "path": ".github/workflows/installed-historical-evidence.yml",
+      "head_commit": {
+        "id": "0099303365500baa4dd4275dd18b5796b778dc4f",
+        "tree_id": "8cab0376b765f14efd75fb59149f555c19da6d70"
+      }
+    }
+  ]
+}
