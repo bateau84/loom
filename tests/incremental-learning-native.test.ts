@@ -105,8 +105,13 @@ test("cancelled publication resumes the same increment and does not advance the 
   const f = fixture()
   try {
     f.store.record(f.actor, undefined, { kind: "result", statement: "Original work" })
-    const controller = new AbortController(); let checks = 0
-    await expect(f.run(128, async () => { if (++checks === 2) controller.abort() }, controller.signal)).rejects.toThrow()
+    const controller = new AbortController(), original = f.learning.automatic.history.checkpoint.bind(f.learning.automatic.history)
+    let checkpointed = false
+    const checkpoint = spyOn(f.learning.automatic.history, "checkpoint").mockImplementation((...args) => {
+      const result = original(...args); checkpointed = true; return result
+    })
+    await expect(f.run(128, async () => { if (checkpointed) controller.abort() }, controller.signal)).rejects.toThrow()
+    checkpoint.mockRestore()
     const head = f.learning.automatic.history.latestInScope(f.actor.session_id, INCREMENTAL_SCOPE)!
     expect(head).toMatchObject({ published_state: "pending", processed_count: 1, report_id: null })
     expect(f.learning.automatic.history.latestInScope(f.actor.session_id, INCREMENTAL_SCOPE, true)).toBeNull()
@@ -119,20 +124,26 @@ test("cancelled publication resumes the same increment and does not advance the 
 test("concurrent processors share exact frozen work and only one publishes", async () => {
   const f = fixture()
   let release!: () => void, reached!: () => void
+  let first: Promise<Awaited<ReturnType<typeof f.run>>> | undefined
   const held = new Promise<void>(r => { release = r }), paused = new Promise<void>(r => { reached = r })
   try {
     f.store.record(f.actor, undefined, { kind: "result", statement: "A selected change" })
-    let checks = 0
-    const first = f.run(128, async () => { if (++checks === 2) { reached(); await held } })
+    const original = f.learning.automatic.history.checkpoint.bind(f.learning.automatic.history)
+    let checkpointed = false
+    const checkpoint = spyOn(f.learning.automatic.history, "checkpoint").mockImplementation((...args) => {
+      const result = original(...args); checkpointed = true; return result
+    })
+    first = f.run(128, async () => { if (checkpointed) { reached(); await held } })
     await paused
     const second = new Learning(f.derived, f.store, f.action)
     const competing = await second.automatic.runIncrement(f.actor.session_id, async () => {}, new AbortController().signal)
     expect(competing.state).toBe("busy")
     release()
     expect((await first).batch_id).toBe(competing.batch_id)
+    checkpoint.mockRestore()
     expect(f.learning.automatic.history.listScope(f.actor.session_id, INCREMENTAL_SCOPE).items).toHaveLength(1)
     expect(f.derived.query("SELECT COUNT(*) AS n FROM learning_evaluation_reports WHERE member_key IS NULL").get()).toEqual({ n: 1 })
-  } finally { release(); f.close() }
+  } finally { release(); await first?.catch(() => {}); f.close() }
 })
 
 test("unavailable original concern blocks further progress without discarding it or skipping the cursor", async () => {
@@ -308,8 +319,13 @@ test("a concurrent append or publication cannot expand an already authorized inc
     f.store.record(f.actor, undefined, { kind: "concern", statement: "Retained protected finding" })
     const first = await f.run(), authorized = f.learning.automatic.history.incrementDisclosure(first.batch_id!, f.actor.session_id)
     f.store.record(f.actor, undefined, { kind: "result", statement: "Append after authorization" })
-    const controller = new AbortController(); let checks = 0
-    await expect(f.run(128, async () => { if (++checks === 2) controller.abort(new Error("Before overall publication")) }, controller.signal)).rejects.toThrow("Before overall publication")
+    const controller = new AbortController(), original = f.learning.automatic.history.checkpoint.bind(f.learning.automatic.history)
+    let checkpointed = false
+    const checkpoint = spyOn(f.learning.automatic.history, "checkpoint").mockImplementation((...args) => {
+      const result = original(...args); checkpointed = true; return result
+    })
+    await expect(f.run(128, async () => { if (checkpointed) controller.abort(new Error("Before overall publication")) }, controller.signal)).rejects.toThrow("Before overall publication")
+    checkpoint.mockRestore()
     const pending = f.learning.automatic.history.incrementalHead(f.actor.session_id, INCREMENTAL_SCOPE)!
     const beforePublication = f.learning.automatic.history.incrementDisclosure(pending.id, f.actor.session_id)
     expect(beforePublication.report).toBeNull()

@@ -18,6 +18,9 @@ type ObservationCoverage = {
 type Observation = { source: EvaluationSourceRef; category: string; recorded_at: string | null; order: number; evidence: "observed-metadata" | "authored"; detail: string; work_scope: unknown; coverage?: ObservationCoverage; objective_context?: Record<string, unknown>; review_context?: Record<string, unknown> }
 type MemberBody = { method: string; scope: "provisional-session-fragment"; observations: Observation[] }
 export type AutomaticResult = { state: "empty" | "complete" | "pending" | "busy"; batch_id?: string; replayed?: boolean; retry_at?: number }
+/** Retained/frozen dependencies remain permission inputs after their dispatch
+ * leaves the current processing page. Metadata enumeration never grants access. */
+export type AutomaticAuthorization = (participation?: EvaluationParticipation, sources?: readonly EvaluationSourceRef[]) => Promise<void>
 const mapping = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
 
 function observationCoverage(data: Record<string, unknown>): ObservationCoverage {
@@ -293,7 +296,7 @@ export class AutomaticLearning {
   }
 
   /** One bounded quantum; repeated calls resume durable checkpoints without another idle event. */
-  async run(session: string, authorize: (participation?: EvaluationParticipation) => Promise<void>, signal: AbortSignal, options?: { incremental?: boolean; max_sources?: number }): Promise<AutomaticResult> {
+  async run(session: string, authorize: AutomaticAuthorization, signal: AbortSignal, options?: { incremental?: boolean; max_sources?: number }): Promise<AutomaticResult> {
     if (options?.incremental) return this.runIncrement(session, authorize, signal, options.max_sources)
     signal.throwIfAborted()
     await authorize()
@@ -390,7 +393,7 @@ export class AutomaticLearning {
   }
   /** Durable, bounded increments share EvaluationStore checkpoints and claims.
    * The legacy run path remains available for v1 complete-population consumers. */
-  async runIncrement(session: string, authorize: (participation?: EvaluationParticipation) => Promise<void>, signal: AbortSignal, maxSources = 128): Promise<AutomaticResult> {
+  async runIncrement(session: string, authorize: AutomaticAuthorization, signal: AbortSignal, maxSources = 128): Promise<AutomaticResult> {
     const limit = incrementInteger(maxSources, 1, 1000, "source limit")
     signal.throwIfAborted()
     await authorize()
@@ -400,13 +403,27 @@ export class AutomaticLearning {
     const previous = this.history.incrementalHead(session, INCREMENTAL_SCOPE, true)
     const priorCursors = cursorBoundary(previous?.boundary, "participant_through")
     let batch: Pick<EvaluationBatch, "id" | "source_store_id" | "boundary" | "method" | "published_state"> | null = head && head.published_state !== "complete" ? head : null
+    const authorizeIncrement = async (participation?: EvaluationParticipation) => {
+      const ids = [...new Set([previous?.id, batch?.id].filter((id): id is string => id !== undefined))]
+      const disclosures = ids.map(id => this.history.incrementDisclosure(id, session))
+      const sources = new Map<string, EvaluationSourceRef>()
+      for (const disclosure of disclosures) {
+        if (disclosure.source_store_id !== this.sources.namespace || canonical(disclosure.method) !== canonical(INCREMENTAL_METHOD))
+          throw new Error("Incremental authorization source owner or method changed")
+        for (const ref of disclosure.source_refs) sources.set(canonical(ref), ref)
+      }
+      await authorize(participation, [...sources.values()])
+      signal.throwIfAborted()
+      for (const disclosure of disclosures)
+        if (this.history.incrementDisclosure(disclosure.id, session).disclosure_sha256 !== disclosure.disclosure_sha256)
+          throw new Error("Incremental processing disclosure changed; authorize its current source union")
+    }
     // Recovery uses the already frozen subject. Later participants cannot add
     // permission dependencies, but selected sources must still be authorized
     // before validating any original or retained report.
     if (batch) {
       const subject = this.subjects.read(String(batch.boundary.subject_id), session, String(batch.boundary.subject_sha256))
-      if (subject.participation) await authorize(subject.participation)
-      signal.throwIfAborted()
+      await authorizeIncrement(subject.participation)
     }
     // A classified wrapper may have been frozen before its inner purpose became
     // known. Keep that failed batch immutable; reselect from the last success
@@ -420,16 +437,19 @@ export class AutomaticLearning {
     const current = batch ? null : { captured: this.sources.captureFrontier(session),
       classification: this.sources.classificationBoundary(session), namespace: this.sources.captureNamespaceFrontier() }
     const participation = current ? this.sources.participation(session, current.namespace) : undefined
-    if (participation) await authorize(participation)
-    signal.throwIfAborted()
     const participantsComplete = current && checkedParticipantCursors(participation, priorCursors).every(cursor =>
       sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
     const participationUnchanged = participation ? head?.boundary.participation_sha256 === digest(participation)
       : head?.boundary.participation_sha256 === undefined
     if (current && head?.published_state === "complete" && head.id === previous?.id
       && sameFrontier(frontierFromBoundary(head.boundary, "through"), current.captured)
-      && head.boundary.classification_sequence === current.classification && participationUnchanged && participantsComplete)
+      && head.boundary.classification_sequence === current.classification && participationUnchanged && participantsComplete) {
+      if (participation) await authorize(participation)
+      signal.throwIfAborted()
       return { state: "complete", batch_id: head.id, replayed: true }
+    }
+    if (current && (participation || previous)) await authorizeIncrement(participation)
+    signal.throwIfAborted()
     let previousReport: EvaluationReport | null = null, withdrawn: EvaluationSourceRef[] = []
     let retained: IncrementRetained = { concerns: [], unfinished: [] }
     if (previous) {
@@ -488,8 +508,7 @@ export class AutomaticLearning {
     if (!batch || batch.source_store_id !== this.sources.namespace || canonical(batch.method) !== canonical(INCREMENTAL_METHOD))
       throw new Error("Incremental method or source owner changed")
     const subject = this.subjects.read(String(batch.boundary.subject_id), session, String(batch.boundary.subject_sha256))
-    if (subject.participation) await authorize(subject.participation)
-    signal.throwIfAborted()
+    await authorizeIncrement(subject.participation)
     this.validateParticipantCheckpoint(subject, batch.boundary)
     if (subject.participation && canonical(cursorBoundary(batch.boundary, "participant_from"))
       !== canonical(checkedParticipantCursors(subject.participation, priorCursors)))
@@ -534,8 +553,7 @@ export class AutomaticLearning {
         return { state: "pending", batch_id: batch.id }
       }
       checkingPermission = true
-      await authorize(subject.participation)
-      signal.throwIfAborted()
+      await authorizeIncrement(subject.participation)
       checkingPermission = false
       const observations: IncrementObservation[] = []
       let after = 0

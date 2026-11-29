@@ -134,7 +134,7 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
           retrySessions.delete(opportunity.session_id)
           signal.throwIfAborted()
           let stage = "native-authorization-unavailable"
-          const authorizeProcessing = async (participation?: EvaluationParticipation) => {
+          const authorizeProcessing = async (participation?: EvaluationParticipation, sources?: readonly EvaluationSourceRef[]) => {
             stage = "native-authorization-unavailable"
             await authorize(opportunity.session_id)
             // Recheck purpose before selection and commit, including startup
@@ -144,10 +144,13 @@ export async function registerAutomaticLearning(ctx: Plugin.Context, options: Op
               const classificationSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)])
               await abortable(options.classifySession(opportunity.session_id, classificationSignal), classificationSignal)
             }
-            if (participation) {
+            if (participation || sources?.length) {
               stage = "native-authorization-unavailable"
-              const sourceSessions = [...new Set([...participation.participants.map(item => item.session_id),
-                ...participation.unresolved.flatMap(item => item.session_id ? [item.session_id] : [])])].sort()
+              // The current page no longer represents every retained finding.
+              // Grant its immutable report dependencies before any body reads.
+              const sourceSessions = [...new Set([...(participation?.participants.map(item => item.session_id) ?? []),
+                ...(participation?.unresolved.flatMap(item => item.session_id ? [item.session_id] : []) ?? []),
+                ...(sources?.flatMap(ref => ref.session_id ? [ref.session_id] : []) ?? [])])].sort()
               const principal = await abortable(options.checkedSession(opportunity.session_id), signal)
               if (typeof principal.agent !== "string") throw new Error("Native learning principal unavailable")
               const resources: string[] = []
