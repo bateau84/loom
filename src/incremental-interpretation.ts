@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { canonical, digest, type Actor } from "./model.js"
-import { INCREMENTAL_METHOD, INCREMENTAL_SCOPE, type AutomaticLearning, type IncrementReportBody } from "./automatic-learning.js"
+import { INCREMENTAL_METHOD, INCREMENTAL_SCOPE, participantCursors, processedParticipation,
+  type AutomaticLearning, type IncrementReportBody, type RetainedObservation } from "./automatic-learning.js"
 import type { IncrementalInterpretationConfig } from "./config.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
-import { evaluationFrontier } from "./evaluation-subject.js"
+import { evaluationFrontier, evaluationParticipation, type EvaluationParticipation } from "./evaluation-subject.js"
 import { EMPTY_LEARNING_FRONTIER, type LearningFrontier } from "./learning-sources.js"
 import { evaluatorMethod, parseEvaluatorMethod, parseEvaluatorPolicy } from "./evaluator-method.js"
 import type { EvaluatorPreparation } from "./evaluator-preparation.js"
@@ -13,7 +14,7 @@ import type { RetrospectivePopulations, RetrospectiveSourceResolver } from "./re
 
 /** These are planning bounds, not inference permission or a token allowance.
  * Source delivery and inference remain bounded by the existing qualified owner. */
-export const INCREMENTAL_INTERPRETATION_LIMITS = Object.freeze({ checkpoints: 64, originals: 5000 })
+export const INCREMENTAL_INTERPRETATION_LIMITS = Object.freeze({ checkpoints: 64, originals: 5000, participants: 64 })
 export const incrementalInterpretationScope = (method: NonNullable<IncrementalInterpretationConfig["method"]>) =>
   "incremental-interpretation/" + digest(evaluatorMethod(method))
 export type IncrementalInterpretationAccess = {
@@ -25,6 +26,8 @@ export type IncrementalInterpretationAccess = {
   resolve: RetrospectiveSourceResolver;
 }
 type Metadata = NonNullable<ReturnType<AutomaticLearning["history"]["incrementalHead"]>>
+type FrozenIncrement = ReturnType<AutomaticLearning["history"]["frozenIncrement"]>
+type FrozenCoverage = { frozen: FrozenIncrement; participation: EvaluationParticipation | undefined }
 type InterpretationRef = { sequence: number; frontier: LearningFrontier; batch_id: string; report_id: string; report_sha256: string }
 type Checkpoint = {
   format: "loom-incremental-interpretation-checkpoint/v1";
@@ -64,6 +67,24 @@ const qualifications = ["idle-is-not-engineering-completion", "method-specific-s
   "prepared-input-is-not-inference-authority", "earlier-reports-remain-immutable", "no-original-conversation-injection",
   "inference-uses-existing-qualified-source-route-and-budget-owners", "context-is-delivered-only-through-authorized-S5-readers",
   "model-conclusions-and-source-availability-require-authorized-S5-inspection"]
+
+function mergedParticipation(previous: EvaluationParticipation | undefined, current: EvaluationParticipation | undefined): EvaluationParticipation | undefined {
+  if (!previous && !current) return undefined
+  const namespace = current?.source_store_id ?? previous!.source_store_id
+  if (previous && previous.source_store_id !== namespace) throw new Error("Incremental participant source namespace changed")
+  const participants = new Map(current?.participants.map(item => [item.dispatch_id, item]) ?? [])
+  for (const prior of previous?.participants ?? []) {
+    const next = participants.get(prior.dispatch_id)
+    if (!next) { participants.set(prior.dispatch_id, prior); continue }
+    const { through: priorThrough, ...priorIdentity } = prior, { through: nextThrough, ...nextIdentity } = next
+    if (canonical(priorIdentity) !== canonical(nextIdentity)) throw new Error("Incremental participant identity changed")
+    const through = { ...nextThrough }
+    for (const key of Object.keys(through) as Array<keyof LearningFrontier>) through[key] = Math.max(through[key], priorThrough[key])
+    participants.set(prior.dispatch_id, { ...next, through })
+  }
+  return { source_store_id: namespace, participants: [...participants.values()],
+    unresolved: (current?.unresolved ?? []).filter(item => !participants.has(item.dispatch_id)) }
+}
 
 /** A bounded consumer of Stage 3 opportunities. This owns neither a scheduler
  * nor an evidence database. Its pending plans and committed cursor are ordinary
@@ -158,6 +179,57 @@ export class IncrementalInterpretation {
     if (!report) throw new Error("Increment source checkpoint unavailable")
     return this.automatic.checkedIncrementReport(session, row.id, report)
   }
+  private checkpointParticipation(session: string, row: Pick<Metadata, "scope_key" | "method" | "source_store_id" | "published_state" | "boundary">) {
+    if (row.scope_key !== INCREMENTAL_SCOPE || canonical(row.method) !== canonical(INCREMENTAL_METHOD)
+      || row.source_store_id !== this.automatic.sources.namespace || row.published_state !== "complete")
+      throw new Error("Incremental participant source checkpoint mismatch")
+    const subject = this.automatic.subjects.read(String(row.boundary.subject_id), session, String(row.boundary.subject_sha256))
+    if (subject.origin.kind !== "automatic-checkpoint" || canonical(subject.origin.method) !== canonical(INCREMENTAL_METHOD))
+      throw new Error("Incremental participant subject origin mismatch")
+    if (!subject.participation) {
+      if (row.boundary.participation_sha256 !== undefined || row.boundary.participant_through !== undefined)
+        throw new Error("Incremental participant checkpoint has no subject")
+      return undefined
+    }
+    const cursors = participantCursors(parsed(row.boundary.participant_through)), processed = processedParticipation(subject, cursors)!
+    if (row.boundary.participation_sha256 !== digest(subject.participation)
+      || canonical(cursors.map(cursor => cursor.dispatch_id)) !== canonical(processed.participants.map(participant => participant.dispatch_id)))
+      throw new Error("Incremental participant checkpoint mismatch")
+    return processed
+  }
+  private retainedParticipation(session: string, items: RetainedObservation[], latest: number,
+    current: EvaluationParticipation | undefined, origins: Map<string, FrozenCoverage>) {
+    let coverage = current
+    const axes: Readonly<Record<string, keyof LearningFrontier>> = { "ledger-record": "ledger", objective: "objectives",
+      "objective-link": "objective_links", "review-request": "review_requests", "review-relationship": "review_relationships" }
+    for (const item of items) {
+      if (item.source.session_id === session) continue
+      const origin = item.origin
+      let saved = origins.get(origin.batch_id)
+      if (!saved) {
+        const frozen = this.automatic.history.frozenIncrement(origin.batch_id, session)
+        saved = { frozen, participation: this.checkpointParticipation(session, frozen) }; origins.set(origin.batch_id, saved)
+      }
+      const { frozen, participation: processed } = saved
+      if (frozen.sequence > latest
+        || canonical(frozen.members.find(member => member.key === origin.member_key)?.source_refs[integer(origin.source_index, 0, 31)]) !== canonical(item.source))
+        throw new Error("Retained incremental original member binding mismatch")
+      if (!processed) throw new Error("Retained incremental participant checkpoint unavailable")
+      const key = axes[item.source.kind], position = Number(item.source.revision)
+      const participant = processed.participants.find(participant => participant.session_id === item.source.session_id
+        && key && Number.isSafeInteger(position) && position > participant.after[key] && position <= participant.through[key])
+      if (!participant) throw new Error("Retained incremental original exceeds its participant checkpoint")
+      const participants = [participant]
+      let parent = participant.parent_dispatch_id
+      while (parent !== null) {
+        const ancestor = processed.participants.find(participant => participant.dispatch_id === parent)
+        if (!ancestor) break
+        participants.unshift(ancestor); parent = ancestor.parent_dispatch_id
+      }
+      coverage = mergedParticipation({ source_store_id: processed.source_store_id, participants, unresolved: [] }, coverage)
+    }
+    return coverage
+  }
   private async plan(actor: Actor, config: IncrementalInterpretationConfig, access: IncrementalInterpretationAccess, signal: AbortSignal,
     state: ReturnType<IncrementalInterpretation["heads"]>): Promise<Metadata | IncrementalInterpretationResult> {
     const { method, scope, complete, head } = state
@@ -182,10 +254,16 @@ export class IncrementalInterpretation {
     // to validate any selected report, including inherited concerns that later
     // disappear, must be granted before previousBody()/fromSources() can run.
     const prefix: Metadata[] = [], dependencies = new Map<string, EvaluationSourceRef>()
+    let prefixCoverage: EvaluationParticipation | undefined
     for (const row of window.items) {
       const disclosure = this.automatic.history.incrementDisclosure(row.id, actor.session_id)
       if (canonical(disclosure.method) !== canonical(INCREMENTAL_METHOD) || disclosure.published_state !== "complete")
         throw new Error("Incremental interpretation source method mismatch")
+      const coverage = mergedParticipation(prefixCoverage, this.checkpointParticipation(actor.session_id, row))
+      if (coverage && coverage.participants.length + coverage.unresolved.length > INCREMENTAL_INTERPRETATION_LIMITS.participants) {
+        if (!prefix.length) throw new Error("Incremental interpretation participant bound exceeded; no evidence was discarded")
+        break
+      }
       const next = new Map(dependencies)
       for (const ref of disclosure.source_refs) next.set(canonical(ref), ref)
       if (next.size > INCREMENTAL_INTERPRETATION_LIMITS.originals) {
@@ -193,13 +271,15 @@ export class IncrementalInterpretation {
         break
       }
       dependencies.clear(); for (const [key, ref] of next) dependencies.set(key, ref)
-      prefix.push(row)
+      prefix.push(row); prefixCoverage = coverage
     }
     const batchIDs = prefix.map(row => row.id), priorIDs = priorBatch ? [priorBatch] : []
     const admitted = await this.authorized(actor, access, signal, batchIDs, priorIDs)
     const lastModel = this.lastInterpretation(complete)
-    const sources = new Map<string, EvaluationSourceRef>(), selected: Metadata[] = [], sourceBatches: Checkpoint["source_batches"] = []
-    let retained: EvaluationSourceRef[] = [], lastBody: IncrementReportBody | null = null, newCount = 0
+    const sources = new Map<string, EvaluationSourceRef>(), selected: Metadata[] = [], sourceBatches: Checkpoint["source_batches"] = [],
+      origins = new Map<string, FrozenCoverage>()
+    let retained: EvaluationSourceRef[] = [], lastBody: IncrementReportBody | null = null, newCount = 0,
+      participation: EvaluationParticipation | undefined, processedCoverage: EvaluationParticipation | undefined
     for (const row of prefix) {
       const frozen = this.automatic.history.frozenIncrement(row.id, actor.session_id)
       if (canonical(frozen.method) !== canonical(INCREMENTAL_METHOD) || frozen.published_state !== "complete")
@@ -208,28 +288,40 @@ export class IncrementalInterpretation {
       const refs = frozen.members.flatMap(member => member.source_refs).filter(ref => !this.automatic.sources.isEvaluation(ref))
       const next = new Map(sources)
       for (const ref of refs) next.set(canonical(ref), ref)
-      const context = [...body.retained.concerns, ...body.retained.unfinished].map(item => item.source)
-        .filter(ref => !this.automatic.sources.isEvaluation(ref))
+      const retainedItems = [...body.retained.concerns, ...body.retained.unfinished]
+        .filter(item => !this.automatic.sources.isEvaluation(item.source))
+      const context = retainedItems.map(item => item.source)
       const union = new Set([...next.keys(), ...context.map(ref => canonical(ref))])
       if (union.size > INCREMENTAL_INTERPRETATION_LIMITS.originals) {
         if (!selected.length) throw new Error("Incremental interpretation source/context bound exceeded; no evidence was discarded")
+        break
+      }
+      origins.set(row.id, { frozen, participation: body.participation })
+      const nextProcessed = mergedParticipation(processedCoverage, body.participation)
+      const nextParticipation = this.retainedParticipation(actor.session_id, retainedItems, row.sequence,
+        nextProcessed, origins)
+      if (nextParticipation && nextParticipation.participants.length + nextParticipation.unresolved.length > INCREMENTAL_INTERPRETATION_LIMITS.participants) {
+        if (!selected.length) throw new Error("Incremental interpretation participant bound exceeded; no evidence was discarded")
         break
       }
       const report = admitted.increments.find(item => item.id === row.id)?.report
       if (!report) throw new Error("Increment source checkpoint unavailable")
       sources.clear(); for (const [key, ref] of next) sources.set(key, ref)
       newCount += refs.length; retained = context; lastBody = body; selected.push(row)
+      participation = nextParticipation && evaluationParticipation(nextParticipation)
+      processedCoverage = nextProcessed
       sourceBatches.push({ batch_id: row.id, report_id: report.id, sha256: report.sha256 })
     }
     if (!lastBody || !selected.length) throw new Error("Incremental interpretation prefix unavailable")
+    const selectedBatchIDs = selected.map(row => row.id)
     const earlierContext = retained.filter(ref => !sources.has(canonical(ref)))
     for (const ref of retained) sources.set(canonical(ref), ref)
     const last = selected.at(-1)!, from = complete ? frontier(complete, "through_frontier") : { ...EMPTY_LEARNING_FRONTIER }
     // Establish the exact processed checkpoint, not its broader observed upper
     // frontier. A later concurrent append is outside this population forever.
-    await this.authorized(actor, access, signal, batchIDs, priorIDs)
+    await this.authorized(actor, access, signal, selectedBatchIDs, priorIDs)
     const subject = this.automatic.subjects.establishAutomatic(actor.session_id, evaluatorMethod(method), from,
-      lastBody.through, lastBody.namespace_through ?? lastBody.through, lastBody.participation ?? null)
+      lastBody.through, lastBody.namespace_through ?? lastBody.through, participation ?? null)
     const budget = parseEvaluatorPolicy(config.budget_policy), refs = [...sources.values()]
     let populationID = "", populationSHA = "", preparedPins: EvaluatorExecutionPins | null = null
     const kind = newCount || lastBody.withdrawn_learning_sources.length ? "interpreted" : "no-eligible-change"
@@ -244,7 +336,7 @@ export class IncrementalInterpretation {
         question: "Update the current interpretation using this new evidence, retained unresolved work, and selectively authorized earlier reports. Corrections remain part of their original trajectory." } }
       const population = this.automatic.history.freezeRetrospective(actor, manifest)
       await this.populations.validateForPreparation(actor, population, access.resolve)
-      await this.authorized(actor, access, signal, batchIDs, priorIDs)
+      await this.authorized(actor, access, signal, selectedBatchIDs, priorIDs)
       const prepared = this.preparation.prepareRetrospective(actor, population, method, budget)
       if (!prepared.issue || prepared.state !== "prepared") throw new Error("Incremental interpretation preparation incomplete")
       preparedPins = { batch_id: prepared.batch_id, request_id: prepared.request_id, manifest_sha256: prepared.manifest_sha256,
@@ -255,7 +347,7 @@ export class IncrementalInterpretation {
     for (let index = 0; index < refs.length; index += 32) members.push({ key: "increment:" + index / 32,
       kind: "session", source_refs: refs.slice(index, index + 32) })
     if (!members.length) members.push({ key: "increment:empty", kind: "session", source_refs: [] })
-    await this.authorized(actor, access, signal, batchIDs, priorIDs)
+    await this.authorized(actor, access, signal, selectedBatchIDs, priorIDs)
     const batch = this.automatic.history.freeze({ owner_session: actor.session_id, source_store_id: this.automatic.sources.namespace,
       scope_key: scope, method: evaluatorMethod(method), members, expected_previous_batch_id: head?.id ?? null,
       boundary: { kind: infer ? "interpreted" : "no-eligible-change", from_sequence: after, through_sequence: last.sequence,

@@ -260,6 +260,32 @@ def participant_cursors(value, participation):
     return value
 
 
+def dispatch_cursor(value):
+    shape(value, ("order", "position"))
+    require(all(type(item) is int and 0 <= item <= 9007199254740991 for item in value.values()),
+            "Invalid engineering dispatch continuation")
+    return value["order"], value["position"]
+
+
+def merged_participation(previous, current):
+    if previous is None and current is None:
+        return None
+    namespace = (current or previous)["source_store_id"]
+    require(previous is None or previous["source_store_id"] == namespace, "Incremental participant source namespace changed")
+    participants = {item["dispatch_id"]: item for item in (current or {}).get("participants", [])}
+    for prior in (previous or {}).get("participants", []):
+        latest = participants.get(prior["dispatch_id"])
+        if latest is None:
+            participants[prior["dispatch_id"]] = prior
+            continue
+        require({key: value for key, value in prior.items() if key != "through"}
+                == {key: value for key, value in latest.items() if key != "through"}, "Incremental participant identity changed")
+        participants[prior["dispatch_id"]] = {**latest, "through": {
+            key: max(latest["through"][key], prior["through"][key]) for key in latest["through"]}}
+    return {"source_store_id": namespace, "participants": list(participants.values()), "unresolved": [
+        item for item in (current or {}).get("unresolved", []) if item["dispatch_id"] not in participants]}
+
+
 def subject_cutoff(value, frontier, target):
     require(isinstance(value, dict), "Invalid evaluation subject cutoff")
     if value.get("kind") == "point-in-time":
@@ -417,6 +443,74 @@ def incremental_integrity(db, ledger_store_id, subjects, preparations=None, issu
     def vector(boundary, prefix):
         return subject_frontier({key: boundary.get(prefix + "_" + key)
             for key in ("ledger", "objectives", "objective_links", "review_requests", "review_relationships")})
+    # Supported stopped recovery copies database bytes, preserving rowids as
+    # physical continuation positions rather than portable import identities.
+    dispatches = {}
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='learning_dispatch_bindings'").fetchone():
+        dispatches = {value["dispatch_id"]: (position, value) for position, text in db.execute(
+            "SELECT rowid,data_json FROM learning_dispatch_bindings") for value in [json.loads(text)]}
+    ordered = {}
+    def dispatch_order(root, ident):
+        key = root, ident
+        if key in ordered:
+            return ordered[key]
+        position, value = dispatches[ident]
+        if value["state"] != "settled":
+            ordered[key] = None
+            return None
+        current, ancestors, order = value, [], value.get("settled_order", 0)
+        while current["parent_dispatch_id"] is not None:
+            parent = dispatches[current["parent_dispatch_id"]][1]
+            if parent["state"] != "settled":
+                ordered[key] = None
+                return None
+            order = max(order, parent.get("settled_order", 0))
+            if parent["session_id"] == root:
+                ordered[key] = ((order, position), ancestors)
+                return ordered[key]
+            ancestors.insert(0, parent["dispatch_id"])
+            current = parent
+        ordered[key] = ((order, position), ancestors) if current["parent_session_id"] == root else None
+        return ordered[key]
+    def dispatch_page(subject, after):
+        root = subject["target"]["id"]
+        participants = subject.get("participation", {}).get("participants", [])
+        namespace = dict(subject.get("namespace_frontier", subject["through"]))
+        for item in participants:
+            for key in namespace:
+                namespace[key] = max(namespace[key], item["through"][key])
+        ids, covered, through = {item["dispatch_id"] for item in participants}, set(), after
+        for item in participants:
+            info = dispatch_order(root, item["dispatch_id"])
+            require(info is not None, "Engineering dispatch continuation is outside the selected Session")
+            cursor, ancestors = info
+            original = dispatches[item["dispatch_id"]][1]
+            expected = {key: original[key] for key in ("dispatch_id", "parent_dispatch_id", "parent_session_id", "session_id", "after")}
+            expected["through"] = {key: min(original["through"][key], namespace[key]) for key in namespace}
+            require(item == expected and set(ancestors) <= ids, "Engineering dispatch continuation identity changed")
+            if cursor <= after:
+                covered.add(item["dispatch_id"])
+            through = max(through, cursor)
+        if through > after:
+            expected_ids = set()
+            for ident, (_, original) in dispatches.items():
+                info = dispatch_order(root, ident)
+                if info is not None and after < info[0] <= through and all(original["after"][key] <= namespace[key] for key in namespace):
+                    expected_ids.add(ident)
+            require(expected_ids == ids - covered, "Engineering dispatch continuation skips unprocessed participation")
+        return covered, through
+    processed_participations = {}
+    def processed_checkpoint(row):
+        if row["id"] not in processed_participations:
+            boundary = json.loads(row["boundary_json"])
+            participation = subjects[boundary["subject_id"]].get("participation")
+            processed = None
+            if participation is not None:
+                cursors = participant_cursors(json.loads(boundary["participant_through"]), participation)
+                processed = {**participation, "participants": [{**item, "through": cursor["through"]}
+                    for item, cursor in zip(participation["participants"], cursors)]}
+            processed_participations[row["id"]] = processed
+        return processed_participations[row["id"]]
     for batch in batches.values():
         deterministic = batch["scope_key"].startswith("incremental-session-evidence/")
         interpretation = batch["scope_key"].startswith("incremental-interpretation/")
@@ -465,30 +559,57 @@ def incremental_integrity(db, ledger_store_id, subjects, preparations=None, issu
                     "Incremental examined evidence accounting mismatch")
             participation = subject.get("participation")
             participant_from = participant_through = []
+            has_dispatch = "dispatch_from" in boundary or "dispatch_through" in boundary
+            require(("dispatch_from" in boundary) == ("dispatch_through" in boundary), "Engineering dispatch continuation checkpoint unavailable")
+            require(previous_boundary is None or "dispatch_through" not in previous_boundary or has_dispatch,
+                    "Engineering dispatch continuation checkpoint disappeared")
+            previous_dispatch_from = dispatch_cursor(json.loads(previous_boundary["dispatch_from"])) if previous_boundary and "dispatch_from" in previous_boundary else (0, 0)
+            previous_dispatch_through = dispatch_cursor(json.loads(previous_boundary["dispatch_through"])) if previous_boundary and "dispatch_through" in previous_boundary else (0, 0)
+            retired = previous_dispatch_from != previous_dispatch_through
+            previous_cursors = json.loads(previous_boundary.get("participant_through", "[]")) if previous_boundary and not retired else []
+            prior = {item["dispatch_id"]: item for item in previous_cursors}
+            covered = set()
+            if has_dispatch:
+                dispatch_from = dispatch_cursor(json.loads(boundary["dispatch_from"]))
+                dispatch_through = dispatch_cursor(json.loads(boundary["dispatch_through"]))
+                require(dispatch_from == previous_dispatch_through, "Engineering dispatch continuation successful predecessor mismatch")
+                covered, selected_dispatch_through = dispatch_page(subject, dispatch_from)
             if participation is not None:
                 require(isinstance(boundary.get("participant_from"), str) and isinstance(boundary.get("participant_through"), str)
                         and boundary.get("participation_sha256") == sha_text(encoded(participation)),
                         "Engineering participant snapshot mismatch")
                 participant_from = participant_cursors(json.loads(boundary["participant_from"]), participation)
                 participant_through = participant_cursors(json.loads(boundary["participant_through"]), participation)
-                previous_cursors = json.loads(previous_boundary.get("participant_through", "[]")) if previous_boundary else []
-                prior = {item["dispatch_id"]: item for item in previous_cursors}
                 require(set(prior) <= {item["dispatch_id"] for item in participation["participants"]},
                         "Committed engineering participant is no longer established")
+                for item in participation["participants"]:
+                    if item["dispatch_id"] in covered and item["dispatch_id"] not in prior:
+                        prior[item["dispatch_id"]] = {"dispatch_id": item["dispatch_id"], "through": item["through"], "owner": 0}
                 expected_from = [prior.get(item["dispatch_id"], {"dispatch_id": item["dispatch_id"], "through": item["after"], "owner": 0})
                                  for item in participation["participants"]]
                 require(participant_from == expected_from and all(all(before["through"][key] <= after["through"][key]
                         for key in before["through"]) for before, after in zip(participant_from, participant_through)),
                         "Engineering participant successful cursor mismatch")
                 group_ids = {""} | {item["dispatch_id"] for item in participant_from}
+                previous_group = previous_boundary.get("through_group", "") if previous_boundary and not retired else ""
+                expected_group = previous_group if previous_group in group_ids else ""
                 require(boundary.get("from_group") in group_ids and boundary.get("through_group") in group_ids
-                        and boundary["from_group"] == (previous_boundary.get("through_group", "") if previous_boundary else "")
+                        and boundary["from_group"] == expected_group
                         and integer(boundary.get("participant_private_reviews_excluded"))
                         and boundary["participant_private_reviews_excluded"] <= boundary["excluded_sources"],
                         "Invalid participant scheduling or review coverage")
             else:
                 require(not any(key in boundary for key in ("participation_sha256", "participant_from", "participant_through",
                         "from_group", "through_group", "participant_private_reviews_excluded")), "Participant checkpoint has no subject")
+                require(not prior, "Committed engineering participant is no longer established")
+            if has_dispatch:
+                complete = all(item["through"] == cursor["through"] for item, cursor in zip(
+                    (participation or {}).get("participants", []), participant_through))
+                require(dispatch_through == (selected_dispatch_through if complete else dispatch_from),
+                        "Engineering dispatch continuation advanced before its exact page completed")
+                require(all(cursor["through"] == next(item["through"] for item in participation["participants"]
+                        if item["dispatch_id"] == cursor["dispatch_id"]) for cursor in participant_from if cursor["dispatch_id"] in covered),
+                        "Committed engineering ancestor context would be reprocessed")
         else:
             ranges = {prefix: subject_frontier(json.loads(boundary[prefix + "_frontier"])) for prefix in ("from", "through")}
             require(ranges["from"] == subject["origin"]["after"] and ranges["through"] == subject["through"]
@@ -541,13 +662,48 @@ def incremental_integrity(db, ledger_store_id, subjects, preparations=None, issu
                 last_boundary = json.loads(prefix[-1]["boundary_json"])
                 expected_namespace = subject_frontier(json.loads(last_boundary["namespace_through"])) if "namespace_through" in last_boundary else vector(last_boundary, "through")
                 require(namespace_through == expected_namespace, "Interpretation widened its source namespace checkpoint")
-            last_subject = subjects[json.loads(prefix[-1]["boundary_json"])["subject_id"]]
-            last_participation = last_subject.get("participation")
-            if last_participation is not None:
-                last_cursors = participant_cursors(json.loads(json.loads(prefix[-1]["boundary_json"])["participant_through"]), last_participation)
-                processed_participation = {**last_participation, "participants": [
-                    {**item, "through": cursor["through"]} for item, cursor in zip(last_participation["participants"], last_cursors)]}
-                require(subject.get("participation") == processed_participation, "Interpretation widened its engineering participant checkpoint")
+            coverage = None
+            for row in prefix:
+                coverage = merged_participation(coverage, processed_checkpoint(row))
+            selected_refs = set(interpretation_source_refs([ref for (text,) in db.execute(
+                "SELECT source_refs FROM learning_evaluation_members WHERE batch_id=?", (batch["id"],)) for ref in raw_array(text)]).values())
+            last_report = db.execute("SELECT body_json FROM learning_evaluation_reports WHERE id=?", (prefix[-1]["report_id"],)).fetchone()
+            require(last_report is not None, "Increment source checkpoint unavailable")
+            retained_work = json.loads(last_report[0])["retained"]
+            for item in retained_work["concerns"] + retained_work["unfinished"]:
+                source_ref = item["source"]
+                source_text = object_text({key: encoded(value) for key, value in source_ref.items()})
+                if source_ref.get("session_id") == batch["owner_session"] or source_text not in selected_refs:
+                    continue
+                origin = item["origin"]
+                original = batches.get(origin["batch_id"])
+                own_sources = db.execute("SELECT source_refs FROM learning_evaluation_members WHERE batch_id=? AND key=?",
+                    (origin["batch_id"], origin["member_key"])).fetchone()
+                refs = json.loads(own_sources[0]) if own_sources else []
+                require(original is not None and original["owner_session"] == batch["owner_session"]
+                        and original["source_store_id"] == ledger_store_id and original["scope_key"] == source_scope
+                        and original["state"] == "complete" and original["sequence"] <= prefix[-1]["sequence"]
+                        and integer(origin["source_index"], 31) and origin["source_index"] < len(refs)
+                        and refs[origin["source_index"]] == source_ref, "Retained incremental original member binding mismatch")
+                processed = processed_checkpoint(original)
+                axis = {"ledger-record": "ledger", "objective": "objectives", "objective-link": "objective_links",
+                        "review-request": "review_requests", "review-relationship": "review_relationships"}.get(source_ref["kind"])
+                position = int(source_ref["revision"])
+                participant = next((part for part in (processed or {}).get("participants", [])
+                    if part["session_id"] == source_ref["session_id"] and axis
+                    and part["after"][axis] < position <= part["through"][axis]), None)
+                require(participant is not None, "Retained incremental original exceeds its participant checkpoint")
+                participants, parent = [participant], participant["parent_dispatch_id"]
+                while parent is not None:
+                    ancestor = next((part for part in processed["participants"] if part["dispatch_id"] == parent), None)
+                    if ancestor is None:
+                        break
+                    participants.insert(0, ancestor)
+                    parent = ancestor["parent_dispatch_id"]
+                coverage = merged_participation({"source_store_id": ledger_store_id, "participants": participants, "unresolved": []}, coverage)
+            if coverage is not None:
+                subject_participation(coverage, ledger_store_id)
+                require(subject.get("participation") == coverage, "Interpretation widened its engineering participant checkpoint")
             else:
                 require("participation" not in subject, "Interpretation added later engineering participants")
             manifest_text = boundary.get("method_manifest")
@@ -1483,11 +1639,12 @@ def owned_execution_integrity(db, namespace, tables, subjects):
     dispatches = {}
     if "learning_dispatch_bindings" in tables:
         require(db.execute("SELECT singleton,version FROM learning_dispatch_schema").fetchall() == [(1, 1)], "Invalid engineering dispatch schema marker")
+        settled_orders = set()
         for ident, parent, parent_dispatch, session, state, text, checksum in db.execute("SELECT id,parent_session_id,parent_dispatch_id,session_id,state,data_json,sha256 FROM learning_dispatch_bindings"):
             require(isinstance(text, str) and len(text) <= 65536 and sha_text(text) == checksum, "Engineering dispatch integrity mismatch")
             raw_object(text)
             value = json.loads(text)
-            shape(value, ("format", "dispatch_id", "source_store_id", "parent_session_id", "parent_dispatch_id", "agent", "invocation", "prompt_sha256", "created_at", "state", "session_id", "input_message_id", "after", "through", "observed_message_ids", "reason"))
+            shape(value, ("format", "dispatch_id", "source_store_id", "parent_session_id", "parent_dispatch_id", "agent", "invocation", "prompt_sha256", "created_at", "state", "session_id", "input_message_id", "after", "through", "observed_message_ids", "reason"), ("settled_order",))
             require(value["format"] == "loom-engineering-dispatch/v1" and value["source_store_id"] == namespace
                     and (value["dispatch_id"], value["parent_session_id"], value["parent_dispatch_id"], value["session_id"], value["state"]) == (ident, parent, parent_dispatch, session, state), "Engineering dispatch identity mismatch")
             require(identifier(ident) and identifier(parent) and identifier(value["agent"])
@@ -1508,6 +1665,11 @@ def owned_execution_integrity(db, namespace, tables, subjects):
                     "Settled engineering dispatch lacks exact input or boundaries")
             require(state != "running" or session is not None and value["input_message_id"] is not None,
                     "Running engineering dispatch lacks exact input")
+            if "settled_order" in value:
+                order = value["settled_order"]
+                require(state == "settled" and type(order) is int and 1 <= order <= 9007199254740991
+                        and order not in settled_orders, "Invalid engineering dispatch settlement order")
+                settled_orders.add(order)
             dispatches[ident] = value
         active_sessions = set()
         settled_sessions = {}
@@ -1516,6 +1678,8 @@ def owned_execution_integrity(db, namespace, tables, subjects):
             if parent_id is not None:
                 parent = dispatches.get(parent_id)
                 require(parent is not None and parent["session_id"] == value["parent_session_id"], "Engineering dispatch parent missing or changed")
+                if "settled_order" in parent and "settled_order" in value:
+                    require(parent["settled_order"] > value["settled_order"], "Engineering dispatch settlement precedes its child")
                 seen = {value["dispatch_id"]}
                 while parent_id is not None:
                     require(parent_id not in seen and len(seen) < 64 and parent_id in dispatches, "Engineering dispatch ancestry invalid")
