@@ -24,3 +24,4 @@
 
 - [ARS-016 — Ordinary semantic engineering knowledge and associations](ars-016-semantic-engineering-knowledge.md)
 - [ARS-017 — Authorized semantic discovery and decision foundation](ars-017-semantic-engineering-access.md)
+- [ARS-018 — Semantic engineering public interfaces](ars-018-semantic-engineering-interfaces.md)
