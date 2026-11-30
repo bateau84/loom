@@ -11,7 +11,6 @@ import { canonical, type LedgerRecord } from "../../src/model.js"
 // test copied into tests/t02-preparation. It intentionally demonstrates an
 // unsafe old reader, NOT the desired candidate behavior or a passing gate.
 // No production store, host or actual protected source is involved.
-const oldRevision = "673ebbfbb82170e7683a337bfc4e63d300fa1120"
 const actor = { session_id: "t02-rollback", agent: "fixture" }
 const marker = "T02 SYNTHETIC UNESTABLISHED BASE"
 const privateExtension = "T02 SYNTHETIC REQUIRED EXTENSION"
@@ -71,7 +70,6 @@ test("old reader accepts an additive required extension after a byte-identical s
       expect(JSON.stringify(fields)).toContain(marker)
       expect(oldDB.query("SELECT data FROM ledger WHERE id=?").get(record!.id)).toEqual({ data: raw! })
       // Successful old-version boot and hash equality are not compatibility.
-      expect(oldRevision).toHaveLength(40) // provenance is a documented run precondition
     } finally { oldDB.close() }
     expect(hashFiles(source)).toEqual(before)
     expect(hashFiles(copied)).toEqual(before)
