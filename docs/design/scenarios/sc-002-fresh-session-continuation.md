@@ -14,9 +14,9 @@ timestamp: 2026-11-30T00:00:00Z
 
 **Goal:** Continue from the qualified decision basis rather than repeat earlier research.
 
-**Journey:** Discover by engineering question and authorized scope. Expand material prior attempts, counterevidence, scoped verification, constraints and the unresolved installed-package/incident question. Inspect known exact originals directly where permitted. Choose a discriminating next investigation.
+**Journey:** Discover by engineering question and authorized scope. Expand material prior attempts, counterevidence, scoped verification, constraints and the unresolved installed-package/incident question. Where the actual consumer has supported and permitted native historical discovery, use retained conversation matches and read projections as additional context, not exact originals or authoritative execution attribution. Inspect known exact originals directly where permitted, independently of native search. Choose a discriminating next investigation.
 
-**Failure / edge condition:** Compaction or unsupported historical reading makes a native original unavailable. Keep the authorized attributed finding without upgrading it. If the selection changes or access is revoked, use actual fresh bounded selection; where insufficient evidence remains, identify the gap. A reasoned repeat for a changed condition is not needless duplication.
+**Failure / edge condition:** Compaction can remove material from active context without removing retained history: R06.1 demonstrated bounded recovery after compaction/restart. Native search/read may be unavailable or incomplete, tool output is not indexed, and projected historical reads lack exact tool-part identities. Keep authorized attributed findings and projections qualified without upgrading them. If native access is unavailable, use independently permitted semantic knowledge and exact reads where supported. If the selection changes or access is revoked, use actual fresh bounded selection; where insufficient evidence remains, identify the gap. A reasoned repeat for a changed condition is not needless duplication.
 
 **Observable outcome:** Fresh agent explains the earlier work's limit and proposes a justified next action rather than repeating completed work as if no evidence existed. Exercise QS-002 recovery as well as QS-001 discovery.
 
@@ -29,5 +29,6 @@ timestamp: 2026-11-30T00:00:00Z
 
 ## References
 
+- [R06.1 installed historical discovery](https://github.com/bateau84/loom/actions/runs/46400356308/job/141784919687) (bounded host qualification, not an exact-original or release guarantee).
 - R04 §6, SC02; reconciled design scenario, not executed qualification.
 - [Shared experience design](/docs/design/design-spec/ds-002-semantic-knowledge-experience.md).

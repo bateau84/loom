@@ -14,9 +14,9 @@ timestamp: 2026-11-30T00:00:00Z
 
 **Goal:** Recover useful authorized evidence without false absence or broader access.
 
-**Journey:** Read selection and discovery coverage separately from original resolution. Inspect the actual permitted representation. On interruption or revocation revalidate, explicitly invalidate old continuation if necessary and actually reselect the original safe question/scope. Compare unchanged historical and newly selected current boundary.
+**Journey:** Read selection and discovery coverage separately from original resolution. Inspect the actual permitted representation. A native search hit or historical read projection may assist recovery after compaction or restart, but does not certify the original tool part or comprehensive history. An independently permitted known-reference read does not require successful native search. On interruption or revocation revalidate, explicitly invalidate old continuation if necessary and actually reselect the original safe question/scope. Compare unchanged historical and newly selected current boundary.
 
-**Failure / edge condition:** Empty selection, established absence, partial/failed/stale scan, changed pinned source, digest-only, retained-but-inaccessible native source, equal IDs across namespaces, revoked grant and insufficient surviving evidence. Generic limitation if existence protected; no leaks via labels, counts, edges, errors or cached previews.
+**Failure / edge condition:** Empty selection, established absence, partial/failed/stale scan, changed pinned source, digest-only, retained-but-inaccessible native source, equal IDs across namespaces, revoked grant and insufficient surviving evidence. Include native search unavailable due to configuration or permission, a tool-output-only match absent from the search index, and cross-project filtering mistaken for authorization. External SDK success does not establish plugin access or recipient release. Generic limitation if existence protected; no leaks via labels, counts, edges, errors or cached previews.
 
 **Observable outcome:** With sufficient evidence recover the qualified basis and explain its limits; with insufficient evidence identify need for authorized evidence, not fabricated recovery. Exercise real QS-002 reselection and negative controls.
 
@@ -28,5 +28,6 @@ timestamp: 2026-11-30T00:00:00Z
 
 ## References
 
+- [R06.1 installed historical discovery](https://github.com/bateau84/loom/actions/runs/46400356308/job/141784919687) (qualified projections and retained context, no protected-source release qualification).
 - R04 §6, SC06; reconciled design scenario, not executed qualification.
 - [Shared experience design](/docs/design/design-spec/ds-002-semantic-knowledge-experience.md).
