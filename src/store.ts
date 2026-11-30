@@ -498,9 +498,9 @@ export class Store {
    */
   contextRecords(actionID: string, nodeIDs?: string[]) {
     uid(actionID)
-    this.requireLegacyScope({ action_id: actionID })
     if (nodeIDs && (!Array.isArray(nodeIDs) || nodeIDs.length > RETRIEVAL_LIMITS.contextNodes)) throw new ProcessingLimitError("context scope list exceeds 300 nodes")
     if (nodeIDs) for (const id of nodeIDs) uid(id, "node id")
+    this.requireLegacyScope({ action_id: actionID })
     const kinds = ["result", "qa", "assessment", "claim", "concern"] as const
     const allScopes = nodeIDs?.length ? [...new Set([nodeIDs[0], null, ...nodeIDs.slice(1)])] : [undefined]
     const scopes = allScopes.slice(0, 16)

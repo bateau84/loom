@@ -1,3 +1,4 @@
+import { requireLegacyLedger } from "./semantic-reader.js"
 import type { SQL } from "./store.js"
 
 // Read-only, bounded comparisons over ObjectiveIndex's exact source-linked contract.
@@ -366,6 +367,8 @@ export class ObjectiveTrends {
   }
 
   compare(input: TrendInput) {
+    // This legacy aggregate has no dependency-aware selected representation.
+    requireLegacyLedger(this.actionDB, "1")
     if (input.operation !== "compare") throw new Error("Unknown trends operation")
     const scope = this.scope(input), take = positive(input.limit, 20, 20)
     this.db.exec("BEGIN")
