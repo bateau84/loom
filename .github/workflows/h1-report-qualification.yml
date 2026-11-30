@@ -1,0 +1,44 @@
+name: H1 native report delivery (qualification only)
+on:
+  pull_request:
+    paths:
+      - 'tests/installed_h1_report.py'
+      - 'tests/h1-report-sdk.ts'
+      - 'tests/h1-report-host/**'
+      - '.github/workflows/h1-report-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  native-report:
+    if: github.head_ref == 'research/r06-1-native-report-qualification'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EXPECT_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - name: Install exact native CLI and public SDK in runner temp
+        run: npm install --prefix "$RUNNER_TEMP/h1-host" --no-audit --no-fund @opencode/cli@2.4.2 @opencode/client@2.4.2
+      - name: Run synthetic native report transport qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECT_HEAD"
+          python3 tests/installed_h1_report.py --opencode "$RUNNER_TEMP/h1-host/node_modules/.bin/opencode" --sdk-root "$RUNNER_TEMP/h1-host" --repository "$GITHUB_WORKSPACE" --report-directory "$RUNNER_TEMP/h1-report"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: h1-report-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/h1-report/
+          retention-days: 7
+          if-no-files-found: warn
