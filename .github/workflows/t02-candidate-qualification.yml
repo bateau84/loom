@@ -35,6 +35,8 @@ jobs:
           ref: 7ba2c646e512782d6a865cfb8371ae08a2acfc71
           path: historical-t02
           persist-credentials: false
+      - name: Isolate historical checkout from candidate test discovery
+        run: mv historical-t02 "$RUNNER_TEMP/historical-t02"
       - name: Explicit typecheck including nested candidate tests
         run: |
           set -o pipefail
@@ -48,7 +50,7 @@ jobs:
         if: success() || failure()
         run: |
           set -o pipefail
-          LOOM_T02_BASELINE_BACKUP="$GITHUB_WORKSPACE/historical-t02/tools/learning-state-backup.py" bun test tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/admission.log"
+          LOOM_T02_BASELINE_BACKUP="$RUNNER_TEMP/historical-t02/tools/learning-state-backup.py" bun test tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/admission.log"
       - name: Legacy positive controls
         if: success() || failure()
         run: |
@@ -61,7 +63,7 @@ jobs:
           bun run test:core 2>&1 | tee "$RUNNER_TEMP/t02-candidate/core.log"
       - name: Historical rollback characterization on original reader only
         if: success() || failure()
-        working-directory: historical-t02
+        working-directory: ${{ runner.temp }}/historical-t02
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = 7ba2c646e512782d6a865cfb8371ae08a2acfc71

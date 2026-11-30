@@ -184,9 +184,7 @@ with ExitStack() as stack:
     schema = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
     require(databases[0].execute(schema).fetchall() == databases[1].execute(schema).fetchall(), "Schema differs")
     tables = [row[0] for row in databases[0].execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
-    require({"actions", "plans", "ledger", "focus", "action_versions", "primary_deliveries"}.issubset(tables), "Missing Store tables")
-    if versions[0] == 2:
-        require({"review_store_identity", "review_requests", "review_relationships", "review_issue_intents", "review_issue_outcomes"}.issubset(tables), "Missing review state tables")
+    require("ledger" in tables, "Missing Store ledger")
     # This raw-row report is not a qualified semantic reader. Check both
     # copies before emitting any row, including unrelated legacy rows.
     for db in databases:
@@ -194,6 +192,9 @@ with ExitStack() as stack:
             SELECT 1 FROM json_each(data, '$.data') AS semantic_member
             WHERE semantic_member.key GLOB 'semantic_v[0-9]*') ELSE 0 END LIMIT 1""").fetchone(),
             "Semantic material unavailable for this backup verifier; preserve stopped originals")
+    require({"actions", "plans", "ledger", "focus", "action_versions", "primary_deliveries"}.issubset(tables), "Missing Store tables")
+    if versions[0] == 2:
+        require({"review_store_identity", "review_requests", "review_relationships", "review_issue_intents", "review_issue_outcomes"}.issubset(tables), "Missing review state tables")
     for table in tables:
         # Quote identifiers discovered from sqlite_schema, never interpolate raw input.
         quoted = '"' + table.replace('"', '""') + '"'
