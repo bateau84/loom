@@ -23,3 +23,5 @@
 - [learning-restricted-execution-source-evidence.json](evidence/learning-restricted-execution-source-evidence.json)
 
 - [Session evaluation and incremental learning](ard-018-session-evaluation-and-incremental-learning.md) — Explicit boundaries and bounded background processing.
+
+- [Semantic engineering knowledge (ARD-019)](ard-019-semantic-engineering-knowledge.md) — A01 architecture candidate for review.

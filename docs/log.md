@@ -6,6 +6,10 @@ type: Log
 
 ## 2026-11-30
 
+- A01.1: reconciled [ARD-019](/docs/architecture/design/ard-019-semantic-engineering-knowledge.md) and [ADR-002](/docs/architecture/decisions/adr-002-compose-qualified-engineering-relationships.md) with C01's three major findings and architecture-side OKF defect. Allocate ordinary decision-foundation production, concrete GitHub revision and document reverse lookup, independently authorized discovery and useful fresh selection; retain D01, D1/D2, ARS-003, existing learning and reserved policy. Read-only GitHub lookup reproduced; no runtime change or acceptance claim.
+
+- Added [A01 semantic engineering architecture](/docs/architecture/design/ard-019-semantic-engineering-knowledge.md) and [relationship composition decision](/docs/architecture/decisions/adr-002-compose-qualified-engineering-relationships.md) for independent review. R06.1 native historical discovery is complementary; native exact-source release and lineage qualification remain distinct. No production changes.
+
 - Reconciled the [R01 Anchor](/docs/anchors/semantic-engineering.md) status with merged #265, and updated the [S01 core specification proposal](/docs/requirements/semantic-engineering/index.md) for R05/R06. No change to product intent, runtime behavior, source permissions or #227 obligations.
 - Added the [R01 semantic engineering Anchor](/docs/anchors/semantic-engineering.md) candidate and reconciled Anchor navigation. No requirements, architecture, runtime behavior or #227 scope changed.
 
