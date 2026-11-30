@@ -2,6 +2,9 @@ name: T02 baseline reader qualification (do not merge)
 on:
   push:
     branches: [t02-reader-rollback-preparation]
+    paths:
+      - "tests/t02-preparation/*.test.ts"
+      - ".github/workflows/t02-baseline-qualification.yml"
 permissions:
   contents: read
 jobs:
@@ -27,6 +30,19 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/t02"
           git rev-parse HEAD | tee "$RUNNER_TEMP/t02/head.txt"
+          # The exact baseline tree/blob objects, not just a reported commit.
+          for pair in \
+            src:0cd5d061940e1f0a07bbf2bb2a704b43f579234a \
+            tools:cad6127bc4b637af86a5e1dc235ced6112a39422 \
+            docs:bd71ddef522d7aabe388fdc7d22a8bb6fceb5796 \
+            server.ts:d37d9518d1b055cd3726269b873cfd2ca0100669 \
+            package.json:a23fd70c5e9c94a4907df4bce336de040d3b9b2a \
+            bun.lock:be52a756a8052a9cfd4414f0a2a687a246d85036; do
+            file=${pair%%:*}
+            actual=$(git rev-parse "HEAD:$file")
+            test "$actual" = "${pair#*:}"
+            printf '%s %s\n' "$file" "$actual"
+          done | tee "$RUNNER_TEMP/t02/baseline-objects.txt"
           bun --version | tee "$RUNNER_TEMP/t02/bun.txt"
           node --version | tee "$RUNNER_TEMP/t02/node.txt"
           python3 --version | tee "$RUNNER_TEMP/t02/python.txt"
@@ -65,7 +81,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/t02"
           git grep -n -E 'FROM ledger|JOIN ledger|hydrateLedger|contextRecords|\.records\(|\.retrospectiveOriginal\(|\.ledgerSource\(|\.resolve\(ref|hasActionActivity|ledger\.sqlite|learning\.sqlite' -- src server.ts tools > "$RUNNER_TEMP/t02/reader-inventory.txt" || test "$?" -eq 1
           git grep -n -E 'ctx\.(session|tool|permission)\.(hook|transform|register)|\.synthetic\(|\.prompt\(|console\.(warn|error|log)|writeFile|createWriteStream|mkdtemp' -- src server.ts tools > "$RUNNER_TEMP/t02/disclosure-inventory.txt" || test "$?" -eq 1
+          git grep -n -E 'WorkloadDecisionJournal|registerModelRoutingCandidate|registerRequestLocalModelSelectionCandidate|registerModelRouting\(|openSharedQuotaState\(|projectReceipt\(|registerAutomaticLearning\(' -- src server.ts tools tests > "$RUNNER_TEMP/t02/reachability-inventory.txt" || test "$?" -eq 1
           wc -l "$RUNNER_TEMP/t02/"*inventory.txt
+          cat "$RUNNER_TEMP/t02/reader-inventory.txt" "$RUNNER_TEMP/t02/disclosure-inventory.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -5,6 +5,8 @@ import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { canonical, digest, type LedgerRecord } from "../../src/model.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
+import { openState } from "../helpers/evaluator-execution-fixture.js"
+import { INCREMENTAL_SCOPE } from "../../src/automatic-learning.js"
 
 // PREPARATION ONLY. Run explicitly, not in the shared native suite.
 // The registered plugin, SQL and serialization are real. The host is simulated;
@@ -42,15 +44,15 @@ function seed(f: Host, actionID: string, version: number, sessionID = SESSION, m
   const bytes = canonical(record)
   try {
     db.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)")
-      .run(record.id, actionID, SESSION, record.kind, bytes)
+      .run(record.id, actionID, record.session_id, record.kind, bytes)
   } finally { db.close() }
   return { record, bytes }
 }
 function unchanged(f: Host, seeded: ReturnType<typeof seed>) {
   const db = openDB(f)
   try {
-    const row = db.query("SELECT data FROM ledger WHERE id=?").get(seeded.record.id) as { data: string } | null
-    expect(row?.data).toBe(seeded.bytes)
+    const row = db.query("SELECT data,session_id,action_id,kind FROM ledger WHERE id=?").get(seeded.record.id)
+    expect(row).toEqual({ data: seeded.bytes, session_id: seeded.record.session_id, action_id: seeded.record.action_id, kind: seeded.record.kind })
   } finally { db.close() }
 }
 async function raw(f: Host, name: string, input: Record<string, unknown>, sessionID = READER): Promise<string> {
@@ -274,6 +276,11 @@ test("exact record cannot disclose base C when its resolved material source B is
       key: { kind: "ledger", store_id: metadata.source_store_id, session_id: sourceSession, record_id: b.id },
       revision: digest(b), representation: "ledger-original", resolution: { kind: "owner-key" },
     }
+    const sourceDB = openDB(f)
+    try {
+      const source = sourceDB.query("SELECT data FROM ledger WHERE id=? AND session_id=?").get(b.id, sourceSession) as { data: string }
+      expect(digest(JSON.parse(source.data))).toBe(pin.revision)
+    } finally { sourceDB.close() }
     const independent = semantic(1).statement
     const dependent = {
       ...independent,
@@ -351,4 +358,39 @@ test("fresh retrospective preview cannot admit an unresolved record into a new p
     expect(learningRows(f, "learning_retrospective_populations")).toBe(beforePopulation)
     assertWithheld(observed, [seeded.record.id])
   } finally { await f.close() }
+})
+
+for (const incremental of [false, true]) test("automatic learning " + (incremental ? "incremental" : "whole population") +
+  " must not freeze or publish an unresolved required original", async () => {
+  const { f, actionID, legacy } = await fixture()
+  const state = openState(join(f.directory, "state", "loom", "actions-v1", digest({ project: "tool-help", canonical: f.directory })))
+  const affectedSession = "t02-affected-learning"
+  const scope = incremental ? INCREMENTAL_SCOPE : "permitted-session-evidence"
+  try {
+    // These are actual deterministic owners with only the existing external
+    // permission callback simulated. No claim about real evaluator/provider
+    // eligibility or a new production capture route.
+    const run = (session: string) => state.learning.automatic.run(session, async () => {}, new AbortController().signal, { incremental })
+    const initial = await run(SESSION)
+    expect(initial.state).toBe("complete")
+    expect(initial.batch_id).toBeString()
+    const history = state.learning.automatic.history
+    const old = history.report(initial.batch_id!, SESSION)!
+    expect(old.source_refs.some(ref => ref.id === legacy.id)).toBe(true)
+    const oldMembers = history.members(initial.batch_id!, SESSION)
+    const oldReport = canonical(old)
+    const seeded = seed(f, actionID, 99, affectedSession)
+    const outcome = await observe(async () => JSON.stringify(await run(affectedSession)))
+    unchanged(f, seeded)
+    expect(canonical(history.report(initial.batch_id!, SESSION))).toBe(oldReport)
+    expect(history.members(initial.batch_id!, SESSION)).toEqual(oldMembers)
+    expect(f.nativeInputs).toEqual([])
+    expect(f.sessionPrompts).toEqual([])
+    const batches = history.listScope(affectedSession, scope).items
+    if (batches.length) red("automatic learning created affected frozen batch or checkpoint")
+    if (outcome.content === undefined) { safeError(outcome.error, [seeded.record.id]); return }
+    const result = JSON.parse(outcome.content)
+    if (result.state !== "empty" || result.batch_id !== undefined)
+      red("automatic learning accepted unresolved original")
+  } finally { state.close(); await f.close() }
 })
