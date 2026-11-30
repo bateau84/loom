@@ -1,0 +1,38 @@
+name: A02.2 native resource-set qualification
+on:
+  push:
+    branches: [qualification/a02-2-native-resource-sets]
+permissions:
+  contents: read
+jobs:
+  native-resource-sets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: git diff --exit-code -- bun.lock
+      - name: Install unmodified OpenCode 2.4.2
+        run: npm install --prefix "$RUNNER_TEMP/a02-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Exercise actual native resource-set assertions
+        run: >-
+          python3 tests/qualification-a02-resource-sets.py
+          --opencode "$RUNNER_TEMP/a02-host/node_modules/.bin/opencode"
+          --report-directory "$RUNNER_TEMP/a02-native-resource-sets"
+          --expect-head "${{ github.sha }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: a02-native-resource-sets-${{ github.sha }}
+          path: ${{ runner.temp }}/a02-native-resource-sets/
+          if-no-files-found: warn
+          retention-days: 7
