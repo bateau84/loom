@@ -1,0 +1,72 @@
+name: T02 dormant reader qualification
+on:
+  push:
+    branches: [t02-dormant-reader-compatibility]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NO_COLOR: "1"
+      FORCE_COLOR: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exact candidate and locked toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/t02-candidate"
+          git rev-parse HEAD | tee "$RUNNER_TEMP/t02-candidate/head.txt"
+          bun --version | tee "$RUNNER_TEMP/t02-candidate/bun.txt"
+          bun install --frozen-lockfile
+          git diff --exit-code -- package.json bun.lock
+      - name: Explicit typecheck including nested candidate tests
+        run: |
+          set -o pipefail
+          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
+      - name: Candidate reader regressions (must now pass)
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/t02-preparation/reader-compatibility.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/readers.log"
+      - name: Legacy positive controls
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/record-evidence-native.test.ts tests/engineering-history-tools-native.test.ts tests/context-handoff-native.test.ts tests/connected-history-owners-native.test.ts tests/manual-backup-restore.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/legacy.log"
+      - name: Existing core regressions
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun run test:core 2>&1 | tee "$RUNNER_TEMP/t02-candidate/core.log"
+      - uses: actions/checkout@v4
+        if: success() || failure()
+        with:
+          ref: 7ba2c646e512782d6a865cfb8371ae08a2acfc71
+          path: historical-t02
+          persist-credentials: false
+      - name: Historical rollback characterization on original reader only
+        if: success() || failure()
+        working-directory: historical-t02
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7ba2c646e512782d6a865cfb8371ae08a2acfc71
+          bun install --frozen-lockfile
+          bun test tests/t02-preparation/baseline-rollback-witness.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/historical-rollback.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t02-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/t02-candidate/
+          if-no-files-found: error
+          retention-days: 30
