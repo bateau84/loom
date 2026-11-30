@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   native-report:
-    if: github.head_ref == 'research/r06-1-native-report-qualification'
+    if: github.head_ref == 'research/h1-native-report-delivery'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -26,19 +26,27 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - run: bun install --frozen-lockfile
+      - name: Initialize evidence and install locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/h1-evidence"
+          bun install --frozen-lockfile 2>&1 | tee "$RUNNER_TEMP/h1-evidence/dependencies.txt"
       - name: Install exact native CLI and public SDK in runner temp
-        run: npm install --prefix "$RUNNER_TEMP/h1-host" --no-audit --no-fund @opencode/cli@2.4.2 @opencode/client@2.4.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/h1-host" --no-audit --no-fund @opencode/cli@2.4.2 @opencode/client@2.4.2 2>&1 | tee "$RUNNER_TEMP/h1-evidence/native-install.txt"
       - name: Run synthetic native report transport qualification
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECT_HEAD"
-          python3 tests/installed_h1_report.py --opencode "$RUNNER_TEMP/h1-host/node_modules/.bin/opencode" --sdk-root "$RUNNER_TEMP/h1-host" --repository "$GITHUB_WORKSPACE" --report-directory "$RUNNER_TEMP/h1-report"
+          python3 tests/installed_h1_report.py --opencode "$RUNNER_TEMP/h1-host/node_modules/.bin/opencode" --sdk-root "$RUNNER_TEMP/h1-host" --repository "$GITHUB_WORKSPACE" --report-directory "$RUNNER_TEMP/h1-evidence/report"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: h1-report-${{ github.event.pull_request.head.sha }}
-          path: ${{ runner.temp }}/h1-report/
+          path: ${{ runner.temp }}/h1-evidence/
           retention-days: 7
           if-no-files-found: warn
