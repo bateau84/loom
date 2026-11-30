@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs"
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Store } from "../../src/store.js"
-import { canonical, type LedgerRecord } from "../../src/model.js"
+import { canonical, digest, type LedgerRecord } from "../../src/model.js"
+import { openState } from "../helpers/evaluator-execution-fixture.js"
 
 // BASELINE HAZARD WITNESS ONLY. Run on the pinned 673ebbf baseline with this
 // test copied into tests/t02-preparation. It intentionally demonstrates an
@@ -74,4 +75,56 @@ test("old reader accepts an additive required extension after a byte-identical s
     expect(hashFiles(source)).toEqual(before)
     expect(hashFiles(copied)).toEqual(before)
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test("paired backup revision and hash validation does not establish an old reader's required-version compatibility", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "loom-t02-paired-")))
+  const project = join(root, "project")
+  mkdirSync(project)
+  const scope = digest({ project: "t02-paired", canonical: project })
+  const source = join(root, scope)
+  const state = openState(source)
+  const record: LedgerRecord = { id: randomUUID(), ...actor, kind: "result", created_at: new Date().toISOString(),
+    data: { statement: marker, evidence_ids: [], artifact_refs: [], semantic_v1: { version: 99, required_future_member: privateExtension } } }
+  try {
+    state.store.record(actor, undefined, { kind: "result", statement: "Legacy paired positive control" })
+    state.ledger.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)")
+      .run(record.id, null, record.session_id, record.kind, canonical(record))
+    state.close()
+    const backup = join(root, "backup")
+    const parent = join(root, "restored")
+    mkdirSync(parent)
+    const destination = join(parent, scope)
+    const revision = "673ebbfbb82170e7683a337bfc4e63d300fa1120"
+    const command = new URL("../../tools/learning-state-backup.py", import.meta.url).pathname
+    const invoke = (operation: "backup" | "restore", selectedRevision: string) => Bun.spawnSync(["python3", command, operation,
+      ...(operation === "backup" ? ["--source-dir", source, "--backup-dir", backup] : ["--backup-dir", backup, "--destination-dir", destination]),
+      "--project-id", "t02-paired", "--project-canonical", project, "--loom-revision", selectedRevision,
+      "--package-version", "2.0.0-alpha.1"], { env: { ...process.env, LOOM_WRITERS_STOPPED: "yes" } })
+    const before = hashFiles(source)
+    expect(invoke("backup", revision).exitCode).toBe(0)
+    const preserved = hashFiles(backup)
+    const mismatch = invoke("restore", "0".repeat(40))
+    expect(mismatch.exitCode).not.toBe(0)
+    expect(mismatch.stderr.toString()).toContain("revision mismatch")
+    expect(existsSync(destination)).toBe(false)
+    expect(invoke("restore", revision).exitCode).toBe(0)
+    expect(hashFiles(destination)).toEqual(before)
+    expect(hashFiles(source)).toEqual(before)
+    expect(hashFiles(backup)).toEqual(preserved)
+
+    // This is a baseline hazard, not a supported enriched restore path.
+    // Open only an expendable duplicate and prove the old reader still returns
+    // the record despite manifest/hash/revision verification.
+    const inspection = join(root, "paired-inspection")
+    cpSync(destination, inspection, { recursive: true })
+    const restored = openState(inspection)
+    try {
+      const page = restored.store.records({ session_id: actor.session_id, record_id: record.id })
+      expect(JSON.stringify(page)).toContain(privateExtension)
+      expect(JSON.stringify(page)).toContain(marker)
+    } finally { restored.close() }
+    expect(hashFiles(destination)).toEqual(before)
+    expect(hashFiles(backup)).toEqual(preserved)
+  } finally { state.close(); rmSync(root, { recursive: true, force: true }) }
 })
