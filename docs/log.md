@@ -6,6 +6,7 @@ type: Log
 
 ## 2026-11-30
 
+- Reconciled the [R01 Anchor](/docs/anchors/semantic-engineering.md) status with merged #265, and updated the [S01 core specification proposal](/docs/requirements/semantic-engineering/index.md) for R05/R06. No change to product intent, runtime behavior, source permissions or #227 obligations.
 - Added the [R01 semantic engineering Anchor](/docs/anchors/semantic-engineering.md) candidate and reconciled Anchor navigation. No requirements, architecture, runtime behavior or #227 scope changed.
 
 ## 2026-11-28

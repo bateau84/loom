@@ -8,6 +8,7 @@ timestamp: 2026-11-30T00:00:00Z
 
 ## 2026-11-30
 
+- Reconciled the [semantic engineering Anchor](/docs/anchors/semantic-engineering.md) status and index after #265 merged at `d9b4f38e`. No change to accepted direction, reserved decisions, implementation or qualification.
 - Added [Trustworthy semantic engineering knowledge](/docs/anchors/semantic-engineering.md) as the R01 product Anchor candidate. Preserved existing requirements, architecture decisions and #227 scope.
 
 ## 2026-11-27

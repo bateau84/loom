@@ -3,8 +3,15 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-11-30T00:00:00Z
 ---
+
+## 2026-11-30
+
+- Addressed the four S01.2 review findings in the [semantic engineering specification](/docs/requirements/semantic-engineering/index.md), its existing scenarios and the proposed learning amendments. R06.1 remains an unexecuted initial qualification attempt, not proof of capability failure. No new artifact, Anchor change, production behavior or acceptance claim.
+
+- Reconciled the [S01 semantic engineering proposal](/docs/requirements/semantic-engineering/index.md) with merged R01 and R05/R06 research; preserved the seven proposed artifacts and learning provenance/concurrency amendments. Clarified documentary and original-source semantics and affected architectural dependencies without accepting the draft or expanding capture/disclosure.
+- Added proposed [semantic engineering requirements](/docs/requirements/semantic-engineering/index.md), type indexes and topic history; proposed additive clarifications to the existing learning provenance and concurrency contracts. No accepted baseline wording removed; Anchor PR files untouched.
 
 ## 2026-11-27
 

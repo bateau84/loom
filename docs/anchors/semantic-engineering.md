@@ -8,9 +8,11 @@ timestamp: 2026-11-30T00:00:00Z
 
 # Trustworthy semantic engineering knowledge
 
-**Status:** Maintainer-accepted product direction (R01, 2026-11-30);
-this document is a candidate for review, not a claim of delivered capability
-or acceptance of a technical solution.
+**Status:** Maintainer-accepted product direction (R01, 2026-11-30),
+integrated through [PR #265](https://github.com/bateau84/loom/pull/265) at
+[`d9b4f38e`](https://github.com/bateau84/loom/commit/d9b4f38eb538f95c954025deac43607d2152467d).
+This records integration of the direction, not independent specification
+acceptance, delivered capability or approval of a technical solution.
 
 ## Context and intended outcome
 

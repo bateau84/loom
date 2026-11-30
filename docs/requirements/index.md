@@ -13,4 +13,5 @@ context. Identifiers such as BR-001 and OC-001 remain local to their topic.
 
 - [Concern records](concern-records/index.md)
 - [Automatic AOS learning and retrospectives](learning-retrospectives/index.md)
+- [Semantic engineering — S01 proposal](semantic-engineering/index.md)
 - [Requirements change log](log.md)
