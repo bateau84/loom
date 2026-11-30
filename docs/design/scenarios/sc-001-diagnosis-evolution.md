@@ -8,17 +8,17 @@ timestamp: 2026-11-30T00:00:00Z
 
 # SC-001 — Understand how a diagnosis evolved
 
-**Status:** D01 proposed experience design for reconciliation with A01; not a new requirement, accepted interface contract or demonstrated capability.
+**Status:** D01.1 reconciled design scenario, proposed for combined C01 re-review; not a new requirement or demonstrated capability.
 
 **Context:** An unfamiliar maintainer asks why tray icons disappear after resume/redock. The local acceptance case had no Action, Plan or authored objective; the Reviewer reconstruction is not independent runtime proof.
 
 **Goal:** Recover the significant developments and strength of the conclusion.
 
-**Journey:** Start at the question or Session. Read the qualified intent, initial watcher hypothesis, contrary Critic screening, upstream teardown mechanism, reported isolated reproduction, bounded pass, package-equivalence gap and later reported registry loss. Select the consequential claim, then inspect permitted supporting and challenging evidence; optionally expand chronology. Return to the question.
+**Journey:** In the controlled ordinary-work journey, the debugger retains a hypothesis and its known evidence; the Critic records the scoped challenge referring to that proposition in the same ordinary concern, and the researcher reports the isolated result and its limits through the existing recording act. No separate report, relationship registration or Objective. An unfamiliar maintainer starts at the question or Session and receives the shared assembled decision foundation: qualified intent, initial watcher hypothesis, attributed contrary screening, reported isolated reproduction and bounded pass, package-equivalence gap and later reported registry loss. Each significant proposition carries its source, scope, material support/challenge, changed standing and unresolved question. Select the consequential claim, inspect permitted support or counterevidence; optionally expand chronology. Return to the question.
 
-**Failure / edge condition:** Native children were excluded from the preview; timing/parentage do not establish assignment participation. Original intent and some native bodies unavailable. Include unrelated lookalike work and a synthetic correction and A-scoped review in the controlled case. A reported QA verdict is not independent production proof.
+**Failure / edge condition:** Native children were excluded from the preview; timing/parentage do not establish assignment participation. Original intent and some native bodies unavailable. Include unrelated lookalike work and a synthetic correction and A-scoped review in the controlled case. A reported QA verdict is not independent production proof. In a separate missing-interpretation control, the relevant observations and attributed results survive but no adequate incident-cause judgment was made/retained. Show a bounded basis for that specific outstanding judgment and targeted expansion; don't invent causation or a contradiction from shared subject or timing. Distinguish this from unavailable original evidence, possible relationships and unselected permitted detail. If insufficient, state that safely.
 
-**Observable outcome:** Explain why reproduction is not incident causation, what the pass covered, what changed and what would discriminate the remaining hypotheses. Locate permitted support and acknowledge gaps.
+**Observable outcome:** Explain why reproduction is not incident causation, what the pass covered, what changed and what would discriminate the remaining hypotheses. Locate permitted support and acknowledge gaps. Observe the actual ordinary production and consumer explanation, not a fixture seeded with the answer; missing material production or required consumer comprehension fails the positive QS-001 witness. The separate missing-interpretation control checks honest bounded judgment support, not successful recovery of a nonexistent conclusion.
 
 ## Derived from
 
