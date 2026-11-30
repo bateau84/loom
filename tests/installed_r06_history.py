@@ -61,6 +61,13 @@ def run(args):
                 report["runtime"]["platform_binary_sha256"] = sha(binary)
             require(report["runtime"]["host_version"] in ("2.4.2", "opencode v2.4.2"), "Wrong installed host")
             require(report["runtime"]["sdk_version"] == "2.4.2", "Wrong installed public SDK")
+            inspect = subprocess.run(["bun", str(repo / "tests/r06-history-sdk.ts")],
+                input=json.dumps({"sdkRoot": str(sdk_root), "operation": "inspect"}), text=True,
+                capture_output=True, timeout=30, env=env)
+            require(inspect.returncode == 0, "Public SDK export inspection failed: " + inspect.stderr[:1000])
+            report["runtime"]["public_sdk_export"] = json.loads(inspect.stdout)
+            save("sdk-export", report["runtime"]["public_sdk_export"])
+            save("report", report)
             projects = [root / "project", root / "project2"]
             for i, project in enumerate(projects):
                 project.mkdir()
@@ -119,22 +126,35 @@ def run(args):
                 idle(host, [sid])
                 return [e for e in events(root, after=start) if e.get("data", {}).get("sessionID") == sid
                         and e["type"] in ("tool-before", "tool-after")]
-            def sdk(sid, operation, mid=None):
+            def sdk(sid, operation, mid=None, cursor=None):
                 arg = {"url": host.url, "authorization": base64.b64encode(
                     f"opencode:{host.password}".encode()).decode(), "sdkRoot": str(sdk_root),
-                    "sessionID": sid, "operation": operation, "messageID": mid}
+                    "sessionID": sid, "operation": operation, "messageID": mid, "cursor": cursor}
                 run = subprocess.run(["bun", str(repo / "tests/r06-history-sdk.ts")], input=json.dumps(arg),
                     text=True, capture_output=True, timeout=30, env=env)
                 require(run.returncode == 0, "Public SDK read failed: " + run.stderr[:1000])
                 return json.loads(run.stdout)
             def originals(sid, label):
-                value = sdk(sid, "list")
-                require(isinstance(value.get("data"), list) and not value.get("cursor", {}).get("next"),
-                        "Fixture history unexpectedly exceeded one SDK page")
-                for m in value["data"]:
-                    require(sdk(sid, "get", m["id"]) == m, "SDK exact get differs from list")
-                save(label, value)
-                return value["data"]
+                pages, messages, seen, cursor = [], [], set(), None
+                for _ in range(10):
+                    value = sdk(sid, "list", cursor=cursor)
+                    pages.append(value)
+                    save(label, {"data": messages, "pages": pages, "complete": False})
+                    require(isinstance(value.get("data"), list), "Invalid SDK list representation")
+                    for m in value["data"]:
+                        require(m["id"] not in seen, "Duplicate SDK message across pages")
+                        seen.add(m["id"])
+                        messages.append(m)
+                    previous, cursor = cursor, value.get("cursor", {}).get("next")
+                    if not cursor:
+                        break
+                    require(cursor != previous, "Non-advancing SDK cursor")
+                else:
+                    raise RuntimeError("Fixture historical inventory exceeded 10 SDK pages")
+                for m in messages:
+                    require(sdk(sid, "get", m["id"]) == m, "SDK exact get differs from list: " + m["id"])
+                save(label, {"data": messages, "pages": pages, "complete": True})
+                return messages
             def native(sid, name, params, label):
                 code = "try { return await tools.opencode.session." + name + "(" + json.dumps(params) + \
                        ") } catch (e) { return {r06Caught: String(e)} }"

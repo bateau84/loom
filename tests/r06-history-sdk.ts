@@ -31,7 +31,7 @@ if (input.operation === "inspect") {
   const sessionID = input.sessionID
   const value = input.operation === "context" ? await client.session.context({ sessionID })
     : input.operation === "get" ? await client.session.message.get({ sessionID, messageID: input.messageID })
-    : input.operation === "list" ? await client.message.list({ sessionID, limit: 200, order: "asc" })
+    : input.operation === "list" ? await client.message.list({ sessionID, limit: 200, ...(input.cursor ? { cursor: input.cursor } : { order: "asc" }) })
     : (() => { throw new Error("Unknown SDK read operation") })()
   console.log(JSON.stringify(value))
 }
