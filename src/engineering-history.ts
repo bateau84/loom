@@ -1,3 +1,4 @@
+import { requireLegacyLedger } from "./semantic-reader.js"
 import { createHash } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type PlanNode, type RecordKind } from "./model.js"
@@ -333,6 +334,7 @@ export class EngineeringHistory {
     const included = new Set(seedIDs.map(id => uid(id))), queue = [...included]
     let sourceBytes = 0
     for (let cursor = 0; cursor < queue.length; cursor++) {
+      this.store.requireLegacyScope({ record_id: queue[cursor], through })
       const size = this.db.prepare(`SELECT octet_length(data) AS bytes,${boundedRelationshipIdentity()} AS identity_valid
         FROM ledger WHERE id=? AND seq<=?`)
         .get(queue[cursor], through) as { bytes: number; identity_valid: number } | undefined
@@ -346,6 +348,7 @@ export class EngineeringHistory {
       if (!source) throw new Error("Objective original evidence unavailable")
       const sourceScope = scopeSQL(source.action_id ? { action_id: source.action_id } : { session_id: source.session_id })
       const target = (id: string, historicalWork = false): LedgerRelationshipFields | undefined => {
+        requireLegacyLedger(this.db, sourceScope.where + " AND id=? AND seq<=?", [sourceScope.id, id, through])
         const row = this.db.prepare(`SELECT id,kind,action_id,session_id,${historicalWork ? `${assignmentFields},` : ""}
           CASE WHEN json_type(data,'$.data.phase')='text' AND length(json_extract(data,'$.data.phase'))<=64
             THEN json_extract(data,'$.data.phase') END AS phase FROM ledger WHERE ${sourceScope.where}
@@ -388,6 +391,7 @@ export class EngineeringHistory {
   authorizationSessions(query: EngineeringHistoryQuery, objectiveRecords?: string[]): string[] {
     const scope = engineeringHistoryScope(query), sql = scopeSQL(scope, objectiveRecords)
     if ("objective_id" in scope && objectiveRecords === undefined) throw new Error("Objective history needs its authorized source owner")
+    requireLegacyLedger(this.db, sql.where, [sql.id])
     const rows = this.db.prepare(`SELECT DISTINCT session_id FROM ledger WHERE ${sql.where} ORDER BY session_id LIMIT 2001`).all(sql.id) as { session_id: string }[]
     if (rows.length > 2000) throw new ProcessingLimitError("history contributor set exceeds 2000 Sessions; use a narrower Session scope")
     const result = new Set(rows.map(row => uid(row.session_id, "source Session")))
@@ -700,6 +704,7 @@ export class EngineeringHistory {
     const selectedKey = query.branch_ref === undefined ? undefined : this.branchKey(scope, query.branch_ref)
     this.db.exec("BEGIN")
     try {
+      requireLegacyLedger(this.db, sql.where, [sql.id])
       const overview = !connectionPage && !trajectory && query.branch_ref === undefined && query.record_id === undefined
         && !selectionFields.some(name => query[name] !== undefined)
       // The intent read hydrates one Action. Only the overview needs today's

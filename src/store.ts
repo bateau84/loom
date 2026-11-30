@@ -1,3 +1,4 @@
+import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -188,9 +189,22 @@ export class Store {
     return row ? parse<Focus | null>(row) ?? undefined : undefined
   }
   hasSelection(session: string): boolean { return !!this.db.prepare("SELECT 1 FROM focus WHERE session_id=?").get(session) }
+  /** Owner-local classification only. No protected bytes or identifiers returned. */
+  requireLegacyScope(scope: { action_id?: string; session_id?: string; record_id?: string; through?: number }) {
+    const clauses: string[] = [], params: unknown[] = []
+    for (const [key, column] of [["action_id", "action_id"], ["session_id", "session_id"], ["record_id", "id"]] as const) {
+      if (scope[key] !== undefined) { clauses.push(column + "=?"); params.push(uid(scope[key], key)) }
+    }
+    if (scope.through !== undefined) {
+      if (!Number.isSafeInteger(scope.through) || scope.through < 0) throw new Error("Invalid legacy reader boundary")
+      clauses.push("seq<=?"); params.push(scope.through)
+    }
+    requireLegacyLedger(this.db, clauses.join(" AND ") || "1", params)
+  }
   /** Read-only activity hint. A recorded contribution does not mean that a Session is running. */
   hasActionActivity(actionID: string, sessionID: string): boolean {
     const action = uid(actionID, "action_id"), session = uid(sessionID, "session_id")
+    this.requireLegacyScope({ action_id: action, session_id: session })
     return !!this.db.prepare("SELECT 1 FROM ledger WHERE action_id=? AND session_id=? LIMIT 1").get(action, session)
       || !!this.db.prepare("SELECT 1 FROM plans WHERE action_id=? AND json_extract(data,'$.saved_by.session_id')=? LIMIT 1").get(action, session)
   }
@@ -300,11 +314,14 @@ export class Store {
   }
   /** Internal append; collaboration callers own their transaction. Not a host tool. */
   append(input: Omit<LedgerRecord, "id" | "created_at">): LedgerRecord {
+    requireLegacyRecord(input)
+    requireDormantWriter(input)
     const r: LedgerRecord = { ...input, id: randomUUID(), created_at: now() }
     this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(r.id, r.action_id ?? null, r.session_id, r.kind, encode(r))
     return r
   }
   record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }): LedgerRecord {
+    requireDormantWriter(input)
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     if (!["claim", "result", "concern", "assessment", "qa"].includes(input.kind)) throw new Error("Only the host observer may record observations")
     const statement = nonempty(input.statement, "statement")
@@ -316,6 +333,7 @@ export class Store {
     return this.transaction(() => {
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
       for (const id of ids) {
+        this.requireLegacyScope({ record_id: id })
         const row = this.db.prepare(`SELECT ${guardedData()} FROM ledger WHERE id=?`).get(id)
         const r = row ? parse<LedgerRecord>(row) : undefined
         // No cross-Action or cross-Session evidence borrowing. Session-only
@@ -359,6 +377,10 @@ export class Store {
     if (query.record_kinds) { where += ` AND kind IN (${query.record_kinds.map(() => "?").join(",")})`; params.push(...query.record_kinds) }
     if (query.node_id) { where += " AND json_extract(data,'$.node_id')=?"; params.push(uid(query.node_id)) }
     if (query.record_id) { where += " AND id=?"; params.push(uid(query.record_id)) }
+    // Admit the complete selected owner root before page membership or content
+    // filters. An explicit original ID is independently scoped.
+    this.requireLegacyScope({ action_id: query.action_id, session_id: query.action_id ? query.source_session_id : session,
+      record_id: query.record_id, through: query.through })
     // Freeze page membership in small metadata, not a potentially huge array of bodies.
     const rows = this.db.prepare(`SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE ${where} ORDER BY seq LIMIT ?`).all(...params, limit + 1) as LedgerCandidate[]
     const page = rows.slice(0, limit)
@@ -384,7 +406,7 @@ export class Store {
       bounded AS MATERIALIZED (
         SELECT ledger.seq,ledger.id,ledger.action_id,ledger.session_id,ledger.kind,octet_length(ledger.data) AS stored_bytes,
           CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes THEN
-            CASE WHEN length(ledger.data)<=${PROCESSING_LIMITS.recordChars} AND json_valid(ledger.data) THEN ledger.data END END AS source
+            CASE WHEN length(ledger.data)<=${PROCESSING_LIMITS.recordChars} AND json_valid(ledger.data) AND NOT (${requiredSemanticSQL("ledger.data")}) THEN ledger.data END END AS source
         FROM wanted JOIN ledger ON ledger.seq=wanted.seq
       )
       SELECT seq,CASE WHEN json_type(source)='object' AND json_type(source,'$.data')='object'
@@ -446,12 +468,16 @@ export class Store {
     // Recheck each reservation in SQL. Even a same-user external writer growing
     // a body between queries cannot make the driver materialize unreserved text.
     const rows = this.db.prepare(`WITH wanted(seq,max_bytes) AS (VALUES ${candidates.map(() => "(?,?)").join(",")})
-      SELECT ledger.seq, CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes THEN ledger.data END AS data
+      SELECT ledger.seq, CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes AND NOT (${requiredSemanticSQL("ledger.data")}) THEN ledger.data END AS data
       FROM wanted JOIN ledger ON ledger.seq=wanted.seq`)
       .all(...candidates.flatMap(row => [row.seq, row.data_bytes])) as { seq: number; data: string }[]
     if (rows.length !== candidates.length) throw new Error("Selected ledger records disappeared during retrieval")
     const bySeq = new Map(rows.map(row => [row.seq, row]))
-    return candidates.map(candidate => ({ sequence: candidate.seq, ...parse<LedgerRecord>(bySeq.get(candidate.seq)) }))
+    return candidates.map(candidate => {
+      const record = parse<LedgerRecord>(bySeq.get(candidate.seq))
+      requireLegacyRecord(record)
+      return { sequence: candidate.seq, ...record }
+    })
   }
 
   /** One read-only snapshot; the callback must stay synchronous and never write. */
@@ -472,6 +498,7 @@ export class Store {
    */
   contextRecords(actionID: string, nodeIDs?: string[]) {
     uid(actionID)
+    this.requireLegacyScope({ action_id: actionID })
     if (nodeIDs && (!Array.isArray(nodeIDs) || nodeIDs.length > RETRIEVAL_LIMITS.contextNodes)) throw new ProcessingLimitError("context scope list exceeds 300 nodes")
     if (nodeIDs) for (const id of nodeIDs) uid(id, "node id")
     const kinds = ["result", "qa", "assessment", "claim", "concern"] as const

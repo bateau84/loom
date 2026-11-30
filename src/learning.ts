@@ -107,6 +107,7 @@ export class Learning {
     const since = input.since_at === undefined ? undefined : value(input.since_at, "since_at", 40)
     const until = input.until_at === undefined ? undefined : value(input.until_at, "until_at", 40)
     if ((since && !Number.isFinite(Date.parse(since))) || (until && !Number.isFinite(Date.parse(until))) || (since && until && Date.parse(since) > Date.parse(until))) throw new Error("Invalid insights time window")
+    this.store.requireLegacyScope({ action_id: input.action_id })
     const action = input.action_id === undefined ? "" : " AND action_id=?"
     const params: unknown[] = [before]
     if (input.action_id !== undefined) params.push(input.action_id)
