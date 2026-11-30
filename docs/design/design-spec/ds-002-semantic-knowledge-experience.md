@@ -191,7 +191,7 @@ Analytical path check: question→finding→original and return; correction↔fi
 
 ## References
 
-- [Integrated S01 overview](/docs/requirements/semantic-engineering/index.md); [Anchor PR #265](https://github.com/bateau84/loom/pull/265); [specification PR #266](https://github.com/bateau84/loom/pull/266).
+- [Anchor PR #265](https://github.com/bateau84/loom/pull/265); [specification PR #266](https://github.com/bateau84/loom/pull/266).
 - [DS-001 — Session and accumulated learning](/docs/design/design-spec/ds-001-session-learning.md) (preserved).
 - [ARD-004 — Context relevance](/docs/architecture/design/ard-004-context-relevance.md); [ARD-008 — Layered history](/docs/architecture/design/ard-008-learning-engineering-history.md); [ARD-009 — Connected trajectories](/docs/architecture/design/ard-009-learning-connected-trajectories.md); [ARS-003 — Native source handoff](/docs/architecture/spec/ars-003-learning-native-source-handoff.md) (design/authority, not runtime qualification).
 - R04, Semantic engineering experience, §§2, 4–13 (research, acceptance artifacts in §1); R03/R05/R06 technical questions as reconciled by S01 D1–D7.
