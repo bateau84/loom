@@ -9,6 +9,8 @@ timestamp: 2026-11-30T00:00:00Z
 
 ## 2026-11-30
 
+- S01.2: clarified only the proposed shared-turn [OC-001 amendment](/docs/requirements/obligation-contracts/learning-retrospectives/oc-001-host-observation-and-dispatch-provenance.md) and [QS-001 controls](/docs/requirements/quality-scenarios/learning-retrospectives/qs-001-concurrent-execution-attribution.md) to distinguish positive admission, separate delivery and actual participation. An admitted-only or delivered-but-unattributed input does not certify an engineering attempt. Previously accepted wording and shared-turn invariants preserved.
+
 - Added proposed S01 shared-turn clarification to [OC-001](/docs/requirements/obligation-contracts/learning-retrospectives/oc-001-host-observation-and-dispatch-provenance.md) and [QS-001](/docs/requirements/quality-scenarios/learning-retrospectives/qs-001-concurrent-execution-attribution.md) without changing their accepted baseline wording. Distinct native admissions can contribute to one shared outcome; no exclusive assignment-to-result inference or new learning eligibility is authorized.
 
 ## 2026-11-27
