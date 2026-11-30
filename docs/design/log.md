@@ -3,8 +3,12 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-11-30T00:00:00Z
 ---
+
+## 2026-11-30
+
+- Added [DS-002](/docs/design/design-spec/ds-002-semantic-knowledge-experience.md) and [US-001–007](/docs/design/user-stories/index.md), [SC-001–007](/docs/design/scenarios/index.md) mapped from R04. Reconciled accepted S01, QS-001/002 consumer witnesses and A01 dependencies. Updated design inventories; no requirements, profile, runtime, learning or architecture changes and no delivered usability/accessibility claim.
 
 ## 2026-11-28
 
