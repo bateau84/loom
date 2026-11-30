@@ -88,8 +88,8 @@ def run(args):
                     "permissions": [{"action": "*", "resource": "*", "effect": "deny"}]},
                 "question-selective": {"description": "search-specific denial control", "mode": "primary",
                     "model": "question-fixture/reader", "system": "Follow deterministic fixture.",
-                    "permissions": [{"action": "opencode.session.search", "resource": "*", "effect": "deny"},
-                                    {"action": "opencode.session.read", "resource": "*", "effect": "deny"}]},
+                    "permissions": [{"action": "opencode_session_search", "resource": "*", "effect": "deny"},
+                                    {"action": "opencode_session_read", "resource": "*", "effect": "deny"}]},
             }
             config = {"plugins": ["*", str(repo / "tests/r06-history-host")], "agents": agents,
                 "model": "question-fixture/reader", "update": "disable", "share": "disabled",
@@ -167,11 +167,30 @@ def run(args):
                 good = [e for e in own if e.get("status") == "completed" and "result" in e]
                 result = good[0]["result"] if len(good) == 1 else None
                 return result, outer, own
+            def outer_payload(outer):
+                if len(outer) != 1 or outer[0].get("status") != "completed":
+                    return None
+                raw = outer[0].get("result", {}).get("output", {}).get("output")
+                if not isinstance(raw, str):
+                    return None
+                try:
+                    return json.loads(raw)
+                except ValueError:
+                    return None
+
+            def unavailable(outer, name):
+                value = outer_payload(outer)
+                return isinstance(value, dict) and "Unknown tool 'opencode.session." + name + "'" in value.get("r06Caught", "")
+
             def result(sid, name, params, label):
                 value, outer, inner = native(sid, name, params, label)
-                check(label + "-native-invoked", value is not None and len(outer) == 1,
-                      {"inner": [{"tool": e.get("tool"), "id": e.get("id"), "status": e.get("status")} for e in inner]})
-                return value
+                payload = value.get("output") if isinstance(value, dict) else None
+                check(label + "-native-invoked", isinstance(payload, dict) and len(inner) == 1
+                      and inner[0].get("tool") == "opencode_session_" + name
+                      and inner[0].get("input") == params and outer_payload(outer) == payload,
+                      {"inner": [{"tool": e.get("tool"), "id": e.get("id"), "status": e.get("status")} for e in inner],
+                       "outer_result_matches_inner": isinstance(payload, dict) and outer_payload(outer) == payload})
+                return payload
             def contains(value, marker):
                 return marker in packed(value)
             host = boot("flag-disabled", False)
@@ -194,7 +213,8 @@ def run(args):
                 {"user": u["id"], "assistant": a["id"], "tool_parts": [{"message": mid, "id": p["id"],
                     "status": p["state"]["status"]} for mid, p in parts]})
             value, outer, inner = native(reader, "search", {"query": user_marker}, "flag-disabled-search")
-            check("flag-disabled-no-success", value is None and bool(outer), {"inner_calls": len(inner)})
+            check("flag-disabled-no-success", value is None and not inner and unavailable(outer, "search"),
+                  {"inner_calls": len(inner), "outer_payload": outer_payload(outer)})
             host.close()
             host = boot("flag-enabled", True)
             first_results = []
@@ -214,14 +234,26 @@ def run(args):
             for m in [u, a, *tool_messages]:
                 v = result(reader, "read", {"sessionID": source, "messageID": m["id"], "limit": 1, "full": True},
                            "before-read-" + m["id"])
-                check("historical-anchor-" + m["id"], contains(v, m["id"]))
+                rows = v.get("messages", []) if isinstance(v, dict) else []
+                expected_text = m.get("text") if m["type"] == "user" else "\n".join(
+                    p["text"] for p in m.get("content", []) if p.get("type") == "text")
+                check("historical-anchor-" + m["id"], len(rows) == 1
+                      and rows[0].get("messageID") == m["id"] and rows[0].get("type") == m["type"]
+                      and (not expected_text or rows[0].get("text") == expected_text))
             for mid, p in parts:
                 v = result(reader, "read", {"sessionID": source, "messageID": mid, "limit": 1, "full": True},
                            "tool-read-" + p["id"])
                 state = p["state"]
-                marker = file_marker if state["status"] == "completed" else "missing.txt"
-                check("tool-projection-" + p["id"], contains(v, marker) and contains(v, state["status"]),
-                      {"part_id_returned": contains(v, p["id"]), "exact_original": p})
+                rows = v.get("messages", []) if isinstance(v, dict) else []
+                matching = [c for row in rows if row.get("messageID") == mid for c in row.get("calls", [])
+                            if c.get("name") == p["name"] and c.get("status") == state["status"]
+                            and json.loads(c.get("input", "null")) == state["input"]]
+                expected = ("output", "\n".join(c["text"] for c in state.get("content", []) if c.get("type") == "text")) \
+                    if state["status"] == "completed" else ("error", state["error"]["message"])
+                check("tool-projection-" + p["id"], len(matching) == 1 and matching[0].get(expected[0]) == expected[1]
+                      and not contains(v, p["id"]),
+                      {"part_id_returned": contains(v, p["id"]), "exact_original": p,
+                       "matching_projection": matching})
             start = event_count(root)
             request(host, "POST", f"/api/session/{source}/compact", {})
             idle(host, [source])
@@ -231,7 +263,7 @@ def run(args):
             postactive = sdk(source, "context")
             save("active-after-compaction", postactive)
             check("compaction-original-survives", sdk(source, "get", u["id"]) == u and
-                all(sdk(source, "get", m["id"]) == m for m in tool_messages), {"context_contains_original": contains(postactive, u["id"])})
+                all(sdk(source, "get", m["id"]) == m for m in [a, *tool_messages]), {"context_contains_original": contains(postactive, u["id"])})
             check("compaction-context-boundary", not contains(postactive, u["id"]))
             v = result(reader, "search", {"query": user_marker}, "post-compaction-search")
             check("post-compaction-search", contains(v, u["id"]))
@@ -263,13 +295,17 @@ def run(args):
             denied = session(projects[0], "switched")
             v, outer, inner = native(denied, "read", {"sessionID": source, "messageID": u["id"], "full": True}, "deny-all-read")
             denied_history = originals(denied, "deny-all-history")
-            check("deny-all-native-read", v is None and not contains(denied_history, user_marker),
-                  {"outer": outer, "inner": inner})
+            denied_errors = [p.get("state", {}).get("error", {}).get("message", "")
+                for m in denied_history for p in m.get("content", []) if p.get("type") == "tool" and p.get("name") == "execute"]
+            check("deny-all-native-read", v is None and not inner and not contains(denied_history, user_marker)
+                  and any('No tool named "execute" is currently available' in error for error in denied_errors),
+                  {"outer": outer, "inner": inner, "persisted_errors": denied_errors})
             selective = session(projects[0], "selective")
             for name, params in (("search", {"query": user_marker}), ("read", {"sessionID": source, "messageID": u["id"], "full": True})):
                 v, outer, inner = native(selective, name, params, "selective-denial-" + name)
-                check("selective-tool-denial-" + name, v is None and bool(outer),
-                      {"inner": inner, "note": "General action deny, not source-level ACL"})
+                check("selective-tool-denial-" + name, v is None and not inner and unavailable(outer, name),
+                      {"inner": inner, "outer_payload": outer_payload(outer),
+                       "note": "Exact native registered action deny, not source-level ACL"})
             interrupted = session(projects[0])
             mark = "r06interrupted" + secrets.token_hex(8)
             key, start = job(interrupted, {"code": "return 1", "hold": "before"}, mark)
