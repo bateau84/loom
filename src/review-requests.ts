@@ -1,3 +1,4 @@
+import { requireLegacyLedger } from "./semantic-reader.js"
 import { randomUUID } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, type Actor, type LedgerRecord } from "./model.js"
@@ -253,6 +254,7 @@ export class ReviewRequests {
         .get(requestID, relationshipID) as { id: string; sequence: number; data: string } | undefined
       if (!row) throw new ReviewRequestError("source-missing", "Review relationship unavailable")
       const parsed = relationshipBody(json(row))
+      this.store.requireLegacyScope({ record_id: parsed.source_record_id, session_id: actor.session_id })
       if (parsed.request_id !== requestID || parsed.member_ids.some(id => !request.members.some(member => member.member_id === id)))
         throw new ReviewRequestError("history-unavailable", "Relationship no longer identifies the frozen request membership")
       return { id: row.id, sequence: row.sequence, ...parsed }
@@ -448,6 +450,8 @@ export class ReviewRequests {
     const recordIDs = selection.record_ids?.map(id => uid(id))
     const ledgerWhere = selection.action_id !== undefined ? "action_id=?" : selection.session_id !== undefined ? "session_id=?" : "1"
     const ledgerArgs = selection.action_id !== undefined ? [selection.action_id] : selection.session_id !== undefined ? [selection.session_id] : []
+    if (recordIDs === undefined) requireLegacyLedger(this.db, ledgerWhere, ledgerArgs)
+    else if (recordIDs.length) requireLegacyLedger(this.db, ledgerWhere + " AND id IN (SELECT value FROM json_each(?))", [...ledgerArgs, JSON.stringify(recordIDs)])
     const ledgerMax = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE ${ledgerWhere}`).get(...ledgerArgs) as { n: number }
     const through = selection.through ?? ledgerMax.n
     if (through > ledgerMax.n) throw new ReviewRequestError("history-unavailable", "Review history ledger boundary unavailable")
@@ -706,6 +710,7 @@ export class ReviewRequests {
     })
   }
   private sourceRecord(actor: Actor, id: string, optional = false): LedgerRecord | undefined {
+    this.store.requireLegacyScope({ record_id: id, session_id: actor.session_id })
     const row = this.db.prepare(`SELECT ${guarded} FROM ledger WHERE id=? AND session_id=?`).get(uid(id), actor.session_id)
     if (!row) {
       if (optional) return undefined

@@ -1,3 +1,4 @@
+import { requireLegacyLedger, requireLegacyRecord } from "./semantic-reader.js"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
@@ -50,6 +51,7 @@ export class LearningSources {
    * insertion boundary. This is not a claim of an atomic cross-store timestamp. */
   captureFrontier(session: string): LearningFrontier {
     uid(session, "learning Session")
+    this.store.requireLegacyScope({ session_id: session })
     const max = (db: SQL, sql: string) => (db.prepare(sql).get(session) as { n: number }).n
     const current = { ledger: max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE session_id=?"),
       objectives: max(this.learningDB, "SELECT COALESCE(MAX(rowid),0) AS n FROM learning_objectives WHERE author_session=?"),
@@ -99,6 +101,7 @@ export class LearningSources {
     const max = (db: SQL, sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n
     let ledger: number
     if (target.kind === "session" || target.kind === "action") {
+      this.store.requireLegacyScope(target.kind === "session" ? { session_id: target.id, through: namespace.ledger } : { action_id: target.id, through: namespace.ledger })
       if (target.kind === "action") this.store.action(target.id)
       ledger = max(this.actionDB, `SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE ${target.kind}_id=? AND seq<=?`, target.id, namespace.ledger)
     } else {
@@ -118,6 +121,7 @@ export class LearningSources {
   /** Source-owner routing metadata only. Callers authorize this exact record
    * before recordedCompletion parses or hashes the original content. */
   recordedCompletionScope(input: EvaluationTarget, id: string): { id: string; session_id: string } {
+    this.store.requireLegacyScope({ record_id: uid(id) })
     const target = evaluationTarget(input), row = this.actionDB.prepare("SELECT session_id,action_id,kind FROM ledger WHERE id=?")
       .get(uid(id)) as { session_id: string; action_id: string | null; kind: string } | undefined
     if (!row || row.kind !== "completion" || target.kind === "session" && row.session_id !== target.id
@@ -168,6 +172,7 @@ export class LearningSources {
    * interleaving prevents one busy source family from starving the others. */
   selectIncrement(session: string, afterInput: LearningFrontier, upperInput: LearningFrontier, limit = 128, startOwner = 0, excludePrivateReviews = false) {
     uid(session); const after = evaluationFrontier(afterInput), upper = evaluationFrontier(upperInput), through = { ...after }
+    requireLegacyLedger(this.actionDB, "session_id=? AND seq<=?", [session, upper.ledger])
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("Invalid incremental source limit")
     if (!Number.isSafeInteger(startOwner) || startOwner < 0 || startOwner > 4) throw new Error("Invalid incremental owner cursor")
     for (const key of Object.keys(upper) as Array<keyof LearningFrontier>) if (after[key] > upper[key]) throw new Error("Increment cursor exceeds source boundary")
@@ -213,6 +218,7 @@ export class LearningSources {
    * original. A settled dispatch is an interval, never the child's whole history. */
   participantReferences(participant: EvaluationParticipant): EvaluationSourceRef[] {
     const { session_id: session, after, through } = participant
+    requireLegacyLedger(this.actionDB, "session_id=? AND seq>? AND seq<=?", [session, after.ledger, through.ledger])
     const query = (db: SQL, sql: string, axis: keyof LearningFrontier, kind: string) =>
       (db.prepare(sql).all(session, after[axis], through[axis], SOURCE_LIMIT + 1) as Array<{ id: string; sequence: number }>).map(row => ({
         kind, id: row.id, session_id: session, revision: String(row.sequence), required: true }))
@@ -240,11 +246,13 @@ export class LearningSources {
   }
 
   private ledger(session: string, id: string): LearningSource | null {
+    this.store.requireLegacyScope({ session_id: session, record_id: id })
     const row = this.actionDB.prepare(`SELECT seq,${guarded} FROM ledger WHERE id=? AND session_id=?`)
       .get(id, session) as { seq: number; data: string | null } | undefined
     if (!row) return null
     if (typeof row.data !== "string" || row.data.length > PROCESSING_LIMITS.recordChars) throw new Error("Learning source exceeds processing limit")
     const value = JSON.parse(row.data) as Record<string, unknown>
+    requireLegacyRecord(value)
     if (value.id !== id || value.session_id !== session) throw new Error("Learning source identity mismatch")
     return { ref: { kind: "ledger-record", id, session_id: session, revision: String(row.seq), sha256: digest(value), required: true }, value, sequence: row.seq }
   }
@@ -311,6 +319,7 @@ export class LearningSources {
       // Separate read snapshots form a vector boundary, not a cross-database
       // atomic snapshot. Publication and every reader revalidate original hashes.
       for (const db of connections) { db.exec("BEGIN"); opened.push(db) }
+      this.store.requireLegacyScope({ session_id: session })
       const rows = this.actionDB.prepare("SELECT id,seq FROM ledger WHERE session_id=? ORDER BY seq LIMIT ?")
         .all(session, SOURCE_LIMIT + 1) as Array<{ id: string; seq: number }>
       if (rows.length > SOURCE_LIMIT) throw new Error("Learning population exceeds processing limit; no prefix was published")

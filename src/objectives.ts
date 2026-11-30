@@ -1,3 +1,4 @@
+import { requireLegacyLedger } from "./semantic-reader.js"
 import { createHash, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, ProcessingLimitError, type Actor } from "./model.js"
 import type { SQL } from "./store.js"
@@ -192,6 +193,7 @@ export class ObjectiveIndex {
 
   /** Resolve a real ledger row by ID without materializing its private body. */
   ledgerSource(recordID: string): ObjectiveSource {
+    requireLegacyLedger(this.actionDB, "id=?", [simple(recordID, "record_id")])
     // CASE guards are inside SQL: malformed or oversized scalars must never be
     // copied into the driver, even when the whole original record is bounded.
     const row = this.actionDB.prepare(`WITH bounded AS (
@@ -256,6 +258,7 @@ export class ObjectiveIndex {
     if (input.relation !== undefined && !OBJECTIVE_RELATIONS.includes(input.relation)) throw new Error("Invalid authored objective relation")
     if (input.relation !== undefined && (input.phase === "link-correction" || input.related_sequence === undefined || input.source.type !== "ledger-record"))
       throw new Error("An authored relation needs two original ledger sources; link-correction retains association-only meaning")
+    if (input.source.type === "ledger-record") requireLegacyLedger(this.actionDB, "id=?", [simple(input.source.id, "record_id")])
     const source = input.relation === undefined ? input.source : this.ledgerSource(input.source.id), key = objectiveSourceKey(source)
     const confidence = input.confidence ?? "supported"
     if (!["supported", "uncertain"].includes(confidence)) throw new Error("Invalid relationship confidence")
@@ -427,6 +430,7 @@ export class ObjectiveIndex {
     const linkBound = selection.link_through ?? currentLink.n
     if (linkBound > currentLink.n) throw new Error("Objective history link boundary is unavailable")
     const scoped = selection.action_id !== undefined || selection.session_id !== undefined
+    if (scoped) requireLegacyLedger(this.actionDB, selection.action_id !== undefined ? "action_id=?" : "session_id=?", [selection.action_id ?? selection.session_id])
     const currentLedger = this.actionDB.prepare(`SELECT COALESCE(MAX(seq),0) AS n FROM ledger${selection.action_id !== undefined ? " WHERE action_id=?" : selection.session_id !== undefined ? " WHERE session_id=?" : ""}`)
       .get(...(selection.action_id !== undefined ? [selection.action_id] : selection.session_id !== undefined ? [selection.session_id] : [])) as { n: number }
     const ledgerBound = selection.ledger_through ?? currentLedger.n
@@ -492,6 +496,7 @@ export class ObjectiveIndex {
       const sourceIDs = [...new Set(raw.filter(row => row.source_type === "ledger-record").map(row => simple(row.source_id, "source record_id")))]
       for (let start = 0; start < sourceIDs.length; start += 500) {
         const chunk = sourceIDs.slice(start, start + 500)
+        requireLegacyLedger(this.actionDB, "id IN (SELECT value FROM json_each(?)) AND seq<=?", [JSON.stringify(chunk), ledgerBound])
         const rows = this.actionDB.prepare(`SELECT ${historyLedgerColumns} FROM ledger WHERE seq<=? AND id IN (${chunk.map(() => "?").join(",")})`)
           .all(ledgerBound, ...chunk) as Array<HistoryLedger & { action_valid: number }>
         rememberLedger(rows)

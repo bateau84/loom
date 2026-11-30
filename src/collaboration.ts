@@ -1,3 +1,4 @@
+import { requireLegacyLedger } from "./semantic-reader.js"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode,
   canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 import type { SQL, Store } from "./store.js"
@@ -196,6 +197,7 @@ export class Collaboration {
     return this.store.hydrateLedger(rows)
   }
   private record(id: string, kind: "question", allowance: ReadAllowance = { bytes: 0 }): LedgerRecord {
+    this.store.requireLegacyScope({ record_id: id })
     const candidates = this.candidates("SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE id=? AND kind=?", [uid(id), kind])
     const record = this.load(candidates, allowance)[0]
     if (!record) throw new Error(`Unknown ${kind}: ${id}`)
@@ -368,6 +370,7 @@ export class Collaboration {
       asking_session_id: question.session_id } }
   }
   private latest(action: string, node: string, allowance: ReadAllowance = { bytes: 0 }) {
+    requireLegacyLedger(this.db, "action_id=? AND kind IN ('completion','reopen')", [action])
     const rows = this.candidates(`SELECT seq,octet_length(data) AS data_bytes FROM ledger
       WHERE action_id=? AND json_extract(data,'$.node_id')=? AND kind IN ('completion','reopen') ORDER BY seq DESC LIMIT 1`, [action, node])
     return this.load(rows, allowance)[0]
@@ -402,6 +405,7 @@ export class Collaboration {
   }
   private questionRows(q: QuestionQuery, relevant?: string[], agent?: string, newest = false) {
     uid(q.action_id)
+    requireLegacyLedger(this.db, "action_id=? AND kind IN ('question','answer')", [q.action_id])
     const { after, limit } = page(q.after, q.limit)
     if (q.node_id !== undefined) uid(q.node_id)
     if (q.respondent !== undefined) text(q.respondent, "respondent", 100)
@@ -426,6 +430,7 @@ export class Collaboration {
     return this.candidates(`SELECT q.seq,octet_length(q.data) AS data_bytes FROM ledger q WHERE ${filter} ORDER BY ${order} LIMIT ?`, [...params, limit + 1])
   }
   private answerRows(question: LedgerRecord, after: number, limit: number, newest = false) {
+    requireLegacyLedger(this.db, "action_id IS ? AND kind='answer'", [question.action_id ?? null])
     return this.candidates(`SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE action_id IS ? AND kind='answer'
       AND json_extract(data,'$.data.question_id')=? AND seq>? ORDER BY seq ${newest ? "DESC" : "ASC"} LIMIT ?`, [question.action_id ?? null, question.id, after, limit + 1])
   }
@@ -461,6 +466,7 @@ export class Collaboration {
     const pageRequest = page(after, limit)
     return this.atomic(false, () => {
       const allowance = { bytes: 0 }
+      requireLegacyLedger(this.db, "kind IN ('question','answer')")
       // IN keeps the outer TEXT column's affinity from disabling the existing
       // question-id expression index. Persisted question IDs are strings.
       const answerExists = `EXISTS (SELECT 1 FROM ledger a WHERE a.kind='answer' AND
