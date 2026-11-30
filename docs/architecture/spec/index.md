@@ -21,3 +21,6 @@
 - [learning-stage4-host-evidence.json](evidence/learning-stage4-host-evidence.json)
 
 - [Session learning interfaces and checkpoints](ars-015-session-learning.md) — Subject, source, cursor and interpretation contracts.
+
+- [ARS-016 — Ordinary semantic engineering knowledge and associations](ars-016-semantic-engineering-knowledge.md)
+- [ARS-017 — Authorized semantic discovery and decision foundation](ars-017-semantic-engineering-access.md)
