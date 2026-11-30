@@ -20,9 +20,10 @@ An engineer records a diagnosis once, with the scope and evidence already availa
 
 ## Depends on
 
-- [Ordinary access and selection contract](ars-017-semantic-engineering-access.md) (authorization of this specification's material).
 - [ARS-003](ars-003-learning-native-source-handoff.md), [ARS-009](ars-009-retrieval-limits.md), [ARS-010](ars-010-read-consistency.md), [ARS-015](ars-015-session-learning.md).
 - [Learning OC-002](/docs/requirements/obligation-contracts/learning-retrospectives/oc-002-review-admission-and-evidence-basis.md), [Learning OC-003](/docs/requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md).
+
+The [ordinary access and selection contract](ars-017-semantic-engineering-access.md) defines authorization of the material specified here.
 
 ## 1. Scope and owner seams
 
@@ -123,6 +124,7 @@ type EvidenceStage =
   "verification-reported" | "verification-established";
 type EvidenceUse = {
   ref: Reference; role: EvidenceRole; stage: EvidenceStage;
+  strength: "reported" | "owner-established";
   actor: Actor | null; scope: string; basis: readonly SourcePin[]
 };
 type MaterialDependency =
@@ -173,7 +175,41 @@ type KnowledgeV1 = {
 };
 ~~~
 
-Input versus retained value: the logical KnowledgeV1 is the normalized owner record extension. At the untrusted author input boundary accept only authored meaning, qualified locators or references from supported source handles, and reported/claimed/cited stages and standing, not owner-issued basis, verified strength, actual author, scope grants or evidence-status attestations. The owner resolves and validates declared pins independently; owner-backed facts/stages enter only via trusted owner constructors. An author may cite another actor's established evidence with its actual role but cannot manufacture that actor's inspection or verify a proposition by claiming a stage. For an authored check force strength reported; an owner-established check requires positive evidence of the particular proposition, subject/version, method, conditions, result and coverage, not merely an exit code, status or author report. Owner facts from existing specialized contracts retain their own provenance; do not flatten their stage history to the strongest enum or assume progression. For unknown fields of historical material use null/empty with explicit limitation; never convert unreported information to a negative assertion.
+**Author input contract.** The strict draft is distinct from normalized owner output. All other field and array bounds are shared with the retained type; no trusted constructor or attestation is accepted from the author.
+
+~~~
+type DraftReference = { kind: "locator"; locator: string } |
+  { kind: "exact"; handle: SourcePin };
+type DraftSubject = { kind: "source"; ref: DraftReference } |
+  { kind: "work"; ref: WorkRef } | { kind: "described"; description: string };
+type DraftEvidence = { ref: DraftReference; role: EvidenceRole;
+  stage: Exclude<EvidenceStage, "inspection-supported" | "verification-established">;
+  scope: string };
+type DraftDependency = { kind: "source"; ref: DraftReference } |
+  { kind: "claim"; claim: ClaimKey };
+type DraftDependencies = { required: readonly DraftDependency[];
+  qualification: "identified" | "unknown" };
+type DraftTarget = { kind: "prior-claim"; claim: ClaimKey } |
+  { kind: "source"; ref: DraftReference } | { kind: "local-claim"; slot: KnowledgeSlot };
+type DraftRelation = { kind: RelationKind; target: DraftTarget; scope: string;
+  basis: readonly DraftEvidence[]; dependencies: DraftDependencies; qualification: string };
+type DraftMeaning = {
+  scope: { subjects: readonly DraftSubject[]; conditions: string | null; proposition: string | null };
+  evidence: readonly DraftEvidence[]; relations: readonly DraftRelation[];
+  limitations: readonly string[]; open_questions: readonly string[];
+  next_discriminating_check: string | null;
+  checks: readonly (Omit<Check, "subject" | "basis" | "strength"> & {
+    subject: DraftSubject; basis: readonly DraftEvidence[] })[];
+  authority: (Omit<Authority, "basis" | "qualification"> & { basis: readonly DraftEvidence[] }) | null;
+  applicability: readonly (Omit<Applicability, "subject" | "basis" | "qualification"> & {
+    subject: DraftSubject; basis: readonly DraftEvidence[] })[];
+  dependencies: DraftDependencies;
+};
+type KnowledgeDraftV1 = { version: 1; statement: DraftMeaning;
+  additional: readonly { statement: string; meaning: DraftMeaning }[] };
+~~~
+
+Input versus retained value: the logical KnowledgeV1 is the normalized owner record extension. At the untrusted author input boundary accept only authored meaning, qualified locators or references from supported source handles, and reported/claimed/cited stages and standing, not owner-issued basis, verified strength, actual author, scope grants or evidence-status attestations. The owner resolves and validates declared pins independently; owner-backed facts/stages enter only via trusted owner constructors. For a DraftEvidence the writer sets strength reported, actor to the actual author (the reported actor), not to an alleged examiner; source-owner stage evidence may be separately included with strength owner-established, actual actor where established and nonempty provenance. A report that a source was supplied/retrieved is not an owner-attested supply/retrieval event. An author may cite another actor's established evidence with its actual role but cannot manufacture that actor's inspection or verify a proposition by claiming a stage. Authority/applicability from drafts remain attributed, even when their standing claims accepted/governing/applies. Normalize draft subject and target via owner validation; a requested exact handle or prior-claim key that cannot be established fails the exact enriched request safely, whereas a non-exact locator may remain qualified under §3. To preserve an uncertain relation to an unresolved prior statement, use a qualified source locator, not a fabricated ClaimKey. For an authored check force strength reported; an owner-established check requires positive evidence of the particular proposition, subject/version, method, conditions, result and coverage, not merely an exit code, status or author report. Owner facts from existing specialized contracts retain their own provenance; do not flatten their stage history to the strongest enum or assume progression. For unknown fields of historical material use null/empty with explicit limitation; never convert unreported information to a negative assertion.
 
 **Validation and retention order:**
 
@@ -181,7 +217,7 @@ Input versus retained value: the logical KnowledgeV1 is the normalized owner rec
 2. Owner validates exact reference requests; a proven wrong revision, namespace, source kind or forged host provenance fails the enriched operation, rather than quietly accepting as exact. For a non-exact authored citation whose owner cannot establish a pin, retain a qualified locator only when retention and disclosure are authorized. A denied/unknown protected reference does not become a public string or a visible link; where the write cannot safely retain the intended material, fail closed without a partial append. Distinguish an honest unresolved hypothesis from invalid exactness.
 3. Establish actual dependency units for the base statement (slot 0), each additional proposition, relation, evidence/authority/applicability/check and any owner-derived representation. Each dependency unit includes the originating owner/source and its actual required input closure. A source used only as a subject or citation is not automatically evidence of the proposition or independent support; if its content or metadata is needed to disclose the proposition, it is a required dependency. For a dependent interpretation retain required protected pins; include their transitive required dependencies. Do not rely on a caller declaring an empty list to declassify material. An owner that cannot establish an independently disclosable representation must retain the applicable whole-unit restriction or withhold derived material. Unknown basis is never proof that no dependency exists. Existing source/capture restrictions are not changed for legacy records; no new authority is inferred from old prose.
 4. Apply the existing Store transaction (including scope/evidence validation) and persist normalized enrichment with the new ordinary record in the same transaction; no external I/O in the SQLite transaction or observer hooks. Local owner constraints/pins are rechecked inside the transaction before append; externally established immutable pins preserve their historical fact, not a perpetual access decision. Failure/cancellation before commit leaves neither record nor enrichment; if cancellation races after durable commit, do not claim rollback or automatically replay. The caller may inspect its permitted retained result using existing mechanisms. No new exactly-once write/retry guarantee. Source-derived inverse indices are rebuildable from retained owner data, not separately authoritative; an index update cannot publish an orphan association.
-5. New data is additive to the existing LedgerRecord owner. The optional versioned member is data.semantic_v1, unless required dependency enforcement needs a source-local private representation not returned by legacy record projections; the logical result is identical. The normative atomic boundary is the existing Store append transaction, not a new store. Never modify existing bytes, digest, ID or scope. If a legacy projection can expose a protected base statement or extension without the required dependency check, the producer must not emit it under that deployment's unsupported read contract. Do not strip dependencies and retry. All enabled release paths capable of reading the new material (including exact record, context, history, review/learning consumption, exports) must enforce the same owner/dependency rules before protected emission. An independently authorized narrower representation requires an explicit owner basis, not reader-side redaction. A source-local private representation must not leak through diagnostics or a legacy export. Existing old readers retain their old semantics for genuinely legacy data. No change to specialized admission or freeze contracts.
+5. New data is additive to the existing LedgerRecord owner. The optional versioned member is data.semantic_v1 on newly appended LedgerRecord data. Its slot and dependency fields are normative for this version, with source-local derived indices permitted. Neither whole-record retrieval nor the legacy data mapping is an automatically independently authorized representation of that extension. The normative atomic boundary is the existing Store append transaction, not a new store. Never modify existing bytes, digest, ID or scope. If a legacy projection can expose a protected base statement or extension without the required dependency check, the producer must not emit it under that deployment's unsupported read contract. Do not strip dependencies and retry. All enabled release paths capable of reading the new material (including exact record, context, history, review/learning consumption, exports) must enforce the same owner/dependency rules before protected emission. An independently authorized narrower representation requires an explicit owner basis, not reader-side redaction. A source-local private representation must not leak through diagnostics or a legacy export. Existing old readers retain their old semantics for genuinely legacy data. No change to specialized admission or freeze contracts.
 6. Retain existing author attribution, revision/fingerprint, created_at, immutable statement and work scope. Derive ClaimKey after append from actual record pin and slot; local-claim target becomes that slot of the same record on read, never a circular digest stored in its own bytes. No mutation by a later author. Use supported owner/source identity for any replayed captured facts; absence of a qualified replay identity cannot be used for deduplication or exactly-once assertions.
 
 ## 4. Qualified relationship composition
@@ -207,7 +243,7 @@ type Relation =
 
 The closed first-increment fact kinds above do not replace specialized existing native/work/review relation kinds. owner-established delegates only an already supported specific factual relation with the owning contract's exact kind, scope and provenance in its basis; it is not an extension hook for arbitrary new facts. Endpoints/roles must match the kind: references-commit connects an actual record/review/source reference to its established CommitKey with subject or citation role, workflow-head connects an exact CI attempt/job pin to a CommitKey with workflow-head role; references-document connects a source/claim to the exact DocumentKey, retaining authored citation/alignment separately. document-continuity connects two distinct exact documentary representations only with explicit positive authority evidence. Incompatible kind/endpoint/role or empty factual provenance rejects an established relation. A candidate never becomes factual or authored simply because text, chronology, a shared version or similarity match. Known native owner facts retain ARS-001/003 semantics; D1 unresolved joins remain qualified.
 
-Use one immutable relation identity, canonical tuple of meaning, kind, ordered typed endpoints, provenance identity (and source-local relation ordinal where authored), role, and exact scope. Duplicate discovery of the same relation is one relation, not multiple independent evidence. If identical identity produces inconsistent basis, invalidate the affected owner selection; never choose the newest explanation. Reverse traversal returns same relation and provenance with direction reversed for navigation, not a reversed proposition or another witness. Persist irreconstructible permitted facts only in the capture owner. Compose transient adjacency; common subject is a hub with individual reference edges, not all possible pairwise edges.
+Use one immutable relation identity, canonical tuple of meaning, kind, ordered typed endpoints, provenance identity (and source-local relation ordinal where authored), role, and exact scope. For an ordinary authored relation the ordinal is its zero-based position in the originating slot's relations array; for specialized relations use the owner's existing stable relation ID/sequence. For source facts with no authored ordinal, identity is based on the exact source-proven role and owner receipt pins, not transient discovery order. Candidate relation identity uses its admitted endpoints and candidate kind, not a false provenance receipt. Duplicate discovery of the same relation is one relation, not multiple independent evidence. If identical identity produces inconsistent basis, invalidate the affected owner selection; never choose the newest explanation. Reverse traversal returns same relation and provenance with direction reversed for navigation, not a reversed proposition or another witness. Persist irreconstructible permitted facts only in the capture owner. Compose transient adjacency; common subject is a hub with individual reference edges, not all possible pairwise edges.
 
 Dependencies apply to endpoints, provenance, scoped relation, and displayed basis including any derived meaning. Expansion requires current authorization for all material dependencies; a relation to an unadmitted endpoint is not navigable, countable or rankable. Material closure may be cyclic: compute a visited-set closure over validated dependency identities, charge budget, and treat a cyclic connected group as indivisible for authorization; unresolved required dependency or exhausted closure withholds its dependent unit rather than silently stopping at the first visited node. Do not hydrate a target before its discovery/inspection checks. When the author recorded a supersession, preserve it as attributed; established authority and applicability are separately evidenced. A correction may address one proposition without resolving another; no newest-wins merge, A verification of B, automatic verdict inheritance, or transitive proof along edges.
 
@@ -222,6 +258,18 @@ resolveReference(locator, requestedRevision?, requestedRepresentation?): Referen
 findCommitEvidence(subject: CommitKey, continuation?): OwnerPage<CIReference>
 findRecordedReferences(subject: CommitKey | DocumentKey, continuation?):
   OwnerPage<RecordedReference>
+
+type CIReference = {
+  key: Extract<CIKey, { kind: "ci-attempt" | "ci-job" }>;
+  workflow_head: CommitKey; head_repository: GitRepo;
+  basis: readonly SourcePin[]; // required for established edge, may be empty for candidate
+  qualification: "candidate" | "owner-established";
+};
+type RecordedReference = {
+  origin: SourcePin; slot: KnowledgeSlot | null; // null for specialized owner
+  role: "subject" | "citation"; ref: Reference;
+  basis: readonly SourcePin[];
+};
 ~~~
 
 All are asynchronous where needed; results distinguish established, qualified gap and terminal error; OwnerPage and safe continuation are defined by ARS-017. CIReference contains candidate exact run/attempt or job identity, repository/head repository and full head; source metadata is not content retrieval. RecordedReference contains retained record/review/optional-objective source pin, slot/role and actual reference basis; it is a candidate until resolved. Calls accept only a validated typed subject and owner-constructed endpoint, not arbitrary URL/query/shell/account.
