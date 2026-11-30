@@ -159,17 +159,31 @@ def run(args):
             def session(role="reader", project=projects[0]):
                 return request(host, "POST", "/api/session", {"agent": "h1-" + role, "title": "Synthetic H1 " + role,
                     "model": {"providerID": "question-fixture", "id": "direct" if role == "direct" else "reader"}, "location": {"directory": str(project)}})["id"]
-            def sdk(sid, operation, mid=None):
+            def sdk(sid, operation, mid=None, cursor=None):
                 inp = {"url": host.url, "authorization": base64.b64encode(f"opencode:{host.password}".encode()).decode(),
-                       "sdkRoot": str(sdk_root), "sessionID": sid, "operation": operation, "messageID": mid}
+                       "sdkRoot": str(sdk_root), "sessionID": sid, "operation": operation, "messageID": mid, "cursor": cursor}
                 run = subprocess.run(["bun", str(repo / "tests/h1-report-sdk.ts")], input=json.dumps(inp), text=True, capture_output=True, timeout=30, env=env)
                 require(run.returncode == 0, "Public SDK read failed: " + run.stderr[:1000])
                 return json.loads(run.stdout)
             def history(sid, label):
-                result = sdk(sid, "list")
-                save(label, result)
-                require(isinstance(result.get("data"), list) and not result.get("cursor", {}).get("next"), "Fixture history exceeded one page or unexpected shape")
-                return result["data"]
+                pages, messages, seen, cursor = [], [], set(), None
+                for _ in range(10):
+                    value = sdk(sid, "list", cursor=cursor)
+                    pages.append(value)
+                    save(label, {"data": messages, "pages": pages, "complete": False})
+                    require(isinstance(value.get("data"), list), "Invalid SDK list representation")
+                    for m in value["data"]:
+                        require(m["id"] not in seen, "Duplicate SDK message across pages")
+                        seen.add(m["id"])
+                        messages.append(m)
+                    previous, cursor = cursor, value.get("cursor", {}).get("next")
+                    if not cursor:
+                        break
+                    require(cursor != previous, "Non-advancing SDK cursor")
+                else:
+                    raise RuntimeError("Fixture historical inventory exceeded 10 SDK pages")
+                save(label, {"data": messages, "pages": pages, "complete": True})
+                return messages
             def start(sid, payload, direct=False, native_read=False):
                 key = secrets.token_hex(8)
                 jobs[key] = {"direct": direct, ("nativeRead" if native_read else "request"): payload}
