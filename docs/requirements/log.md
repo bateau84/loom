@@ -8,6 +8,7 @@ timestamp: 2026-11-30T00:00:00Z
 
 ## 2026-11-30
 
+- Reconciled the [S01 semantic engineering proposal](/docs/requirements/semantic-engineering/index.md) with merged R01 and R05/R06 research; preserved the seven proposed artifacts and learning provenance/concurrency amendments. Clarified documentary and original-source semantics and affected architectural dependencies without accepting the draft or expanding capture/disclosure.
 - Added proposed [semantic engineering requirements](/docs/requirements/semantic-engineering/index.md), type indexes and topic history; proposed additive clarifications to the existing learning provenance and concurrency contracts. No accepted baseline wording removed; Anchor PR files untouched.
 
 ## 2026-11-27

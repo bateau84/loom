@@ -1,5 +1,4 @@
 # Anchors
 
-No standalone anchor or first-principles document exists in the current corpus. This area provides a home for those documents when they are authored.
-
+- [Trustworthy semantic engineering knowledge](semantic-engineering.md) — Maintainer-accepted product direction; integrated through #265. Implementation and qualification remain separate.
 - [Anchors documentation history](log.md)
