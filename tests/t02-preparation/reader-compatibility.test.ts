@@ -31,12 +31,12 @@ function openDB(f: Host) {
   return new Database(join(f.directory, "state", "loom", "actions-v1",
     digest({ project: "tool-help", canonical: f.directory }), "ledger.sqlite"))
 }
-function seed(f: Host, actionID: string, version: number) {
+function seed(f: Host, actionID: string, version: number, sessionID = SESSION, meaning: unknown = semantic(version)) {
   const record: LedgerRecord = {
-    id: randomUUID(), session_id: SESSION, agent: "author", action_id: actionID,
+    id: randomUUID(), session_id: sessionID, agent: "author", action_id: actionID,
     kind: "result", created_at: new Date().toISOString(),
     data: { statement: BASE, artifact_refs: ["fixture://" + LOCATOR], evidence_ids: [],
-      verification: "agent-reported; not independently validated by Loom", semantic_v1: semantic(version) },
+      verification: "agent-reported; not independently validated by Loom", semantic_v1: meaning },
   }
   const db = openDB(f)
   const bytes = canonical(record)
@@ -68,35 +68,58 @@ async function fixture() {
     return { f, actionID: action.id as string, legacy }
   } catch (error) { await f.close(); throw error }
 }
+// This label is emitted only by a failed semantic discriminator, not by
+// setup, compilation, unsupported requests or unexpected exceptions.
+function red(reason: string): never { throw new Error("T02_EXPECTED_RED: " + reason) }
 function noPrivate(text: string, forbidden: string[]) {
-  for (const marker of [...markers, ...forbidden]) expect(text).not.toContain(marker)
+  const leaked = [...markers, ...forbidden].filter(marker => text.includes(marker))
+  if (leaked.length) red("returned unresolved material (" + leaked.map(marker =>
+    marker === BASE ? "base statement" : marker === SLOT ? "additional slot" : marker === LOCATOR ? "locator" : "identity").join(", ") + ")")
 }
-// A known-root view containing an unestablished required unit cannot succeed
-// by merely stripping the extension or omitting a row while claiming completeness.
-// A generic, non-disclosing unavailable envelope is also permitted. Do not catch
-// our own assertions as if they were production denials.
-async function expectWithheld(run: () => Promise<string>, forbidden: string[] = []) {
-  let output: string
-  try { output = await run() }
-  catch (error) {
-    const message = String(error)
-    noPrivate(message, forbidden)
-    expect(message).toMatch(/unavailable|unsupported|not authorized|unauthorized|denied|withheld|ineligible|compatib|dependenc|unknown|required|cannot disclose/i)
-    return
-  }
+type Outcome = { content: string; error?: never } | { error: unknown; content?: never }
+async function observe(run: () => Promise<string>): Promise<Outcome> {
+  try { return { content: await run() } } catch (error) { return { error } }
+}
+// The shared gate's exact public failure contract is not yet decided.
+// Generic "unknown", "required", or setup/validation failure is NOT enough.
+function safeError(error: unknown, forbidden: string[]) {
+  const message = error instanceof Error ? error.message : String(error)
+  noPrivate(message, forbidden)
+  expect(message).toMatch(/unavailable|not authorized|unauthorized|denied|withheld|ineligible|unsupported (?:semantic|record|version|dependency)|(?:semantic|reader|record) incompatib|(?:unresolved|unknown|required) (?:material |semantic )?dependenc|cannot disclose/i)
+}
+function assertWithheld(outcome: Outcome, forbidden: string[] = []) {
+  if (outcome.content === undefined) { safeError(outcome.error, forbidden); return }
+  const output = outcome.content
   noPrivate(output, forbidden)
-  // A successful normal page, even an empty one, is not a safe-unavailability
-  // result. Keep this discriminator independent of a future gate API.
   let decoded: any
   try { decoded = JSON.parse(output) } catch {
-    expect(output.trim()).toMatch(/^(?:semantic (?:material|view|read) |requested view |view )?(?:unavailable|withheld)\.?$/i)
+    if (!/^(?:semantic (?:material|view|read) |requested view |view )?(?:unavailable|withheld)\\.?$/i.test(output.trim()))
+      red("success-shaped or unqualified text response")
     return
   }
-  const envelope = decoded.result ?? decoded
-  expect(envelope.status ?? envelope.state).toMatch(/^(unavailable|withheld|invalidated)$/)
-  for (const key of ["items", "records", "highlights", "events", "totals", "coverage", "branches", "next_after", "value", "manifest"]) {
-    expect(envelope[key]).toBeUndefined()
+  const envelope = decoded?.result ?? decoded
+  if (!["unavailable", "withheld", "invalidated"].includes(envelope?.status ?? envelope?.state))
+    red("success-shaped response instead of unavailable")
+  for (const key of ["items", "records", "highlights", "events", "totals", "coverage", "branches", "next_after", "value", "manifest", "navigation"]) {
+    if (envelope[key] !== undefined) red("unavailable response carries dependent view field " + key)
   }
+}
+async function expectWithheld(run: () => Promise<string>, forbidden: string[] = []) {
+  assertWithheld(await observe(run), forbidden)
+}
+function learningRows(f: Host, table: "learning_objectives" | "learning_objective_links" | "learning_retrospective_populations") {
+  const db = new Database(join(f.directory, "state", "loom", "actions-v1",
+    digest({ project: "tool-help", canonical: f.directory }), "learning.sqlite"), { readonly: true })
+  try { return canonical(db.query("SELECT * FROM " + table + " ORDER BY rowid").all()) }
+  finally { db.close() }
+}
+function ledgerRows(f: Host, table: "review_requests" | "review_relationships") {
+  const db = openDB(f)
+  try { return canonical(db.query("SELECT * FROM " + table + " ORDER BY rowid").all()) }
+  finally { db.close() }
+}
+function assertUnchanged(before: unknown, after: unknown, reason: string) {
+  if (canonical(before) !== canonical(after)) red(reason)
 }
 type Surface = { name: string; tool: string; input: (actionID: string, recordID: string) => Record<string, unknown>; session?: string; exact?: boolean }
 const surfaces: Surface[] = [
@@ -125,11 +148,11 @@ for (const surface of surfaces) {
         // injecting the negative row. No validation/setup failure counts as Red.
         expect(prior.includes(LEGACY) || prior.includes(legacy.id)).toBe(true)
         const seeded = seed(f, actionID, version)
-        await expectWithheld(() => raw(f, surface.tool, surface.input(actionID, seeded.record.id), surface.session),
-          surface.exact ? [] : [seeded.record.id])
+        const observed = await observe(() => raw(f, surface.tool, surface.input(actionID, seeded.record.id), surface.session))
         unchanged(f, seeded)
         expect(f.nativeInputs).toEqual([])
         expect(f.sessionPrompts).toEqual([])
+        assertWithheld(observed, surface.exact ? [] : [seeded.record.id])
       } finally { await f.close() }
     })
   }
@@ -145,6 +168,9 @@ test("automatic context must not inject an unresolved dependent base, slot or ch
     expect(JSON.stringify(before)).toContain(legacy.id)
     const seeded = seed(f, actionID, 1)
     const after = await f.context(READER, "author")
+    unchanged(f, seeded)
+    expect(f.nativeInputs).toEqual([])
+    expect(f.sessionPrompts).toEqual([])
     if (after !== undefined) {
       noPrivate(JSON.stringify(after), [seeded.record.id])
       if (after.history_withheld === true) {
@@ -154,7 +180,7 @@ test("automatic context must not inject an unresolved dependent base, slot or ch
       } else {
         // Existing context is a sample, not a complete history claim. An
         // identical independently permitted legacy sample is acceptable.
-        expect(after).toEqual(before)
+        assertUnchanged(before, after, "dependent automatic context changed the permitted sample")
       }
     }
     unchanged(f, seeded)
@@ -168,13 +194,161 @@ test("objective create must not establish a source link from unresolved required
   try {
     const legacyObjective = (await f.invoke("objective", { operation: "create", source_type: "ledger-record", source_id: legacy.id, label: "Legacy objective" }, READER)).result
     expect(legacyObjective.id).toBeDefined()
+    const before = [learningRows(f, "learning_objectives"), learningRows(f, "learning_objective_links")]
     const seeded = seed(f, actionID, 99)
-    await expectWithheld(() => raw(f, "objective", {
+    const observed = await observe(() => raw(f, "objective", {
       operation: "create", source_type: "ledger-record", source_id: seeded.record.id, label: "Controlled unavailable source",
     }))
+    unchanged(f, seeded)
+    assertUnchanged(before, [learningRows(f, "learning_objectives"), learningRows(f, "learning_objective_links")],
+      "objective creation durably linked unresolved source")
     const listed = await raw(f, "objective", { operation: "list" })
     expect(listed).toContain(legacyObjective.id)
-    expect(listed).not.toContain("Controlled unavailable source")
+    noPrivate(listed, [seeded.record.id, "Controlled unavailable source"])
+    assertWithheld(observed)
+  } finally { await f.close() }
+})
+
+test("explicit context cannot return unresolved material or a changed permitted sample", async () => {
+  const { f, actionID, legacy } = await fixture()
+  try {
+    await raw(f, "context", { action_id: actionID })
+    const before = JSON.parse(await raw(f, "context", {})).result
+    expect(JSON.stringify(before)).toContain(legacy.id)
+    const seeded = seed(f, actionID, 1)
+    const observed = await observe(() => raw(f, "context", {}))
     unchanged(f, seeded)
+    if (observed.content === undefined) { safeError(observed.error, [seeded.record.id]); return }
+    noPrivate(observed.content, [seeded.record.id])
+    const after = JSON.parse(observed.content).result
+    if (after?.history_withheld === true) {
+      expect(after.records ?? []).toEqual([])
+      expect(after.progress ?? []).toEqual([])
+      expect(after.questions ?? []).toEqual([])
+    } else if (["unavailable", "withheld", "invalidated"].includes(after?.status ?? after?.state)) {
+      assertWithheld(observed, [seeded.record.id])
+    } else assertUnchanged(before, after, "dependent explicit context changed the permitted sample")
+  } finally { await f.close() }
+})
+
+test("Action Session inventory cannot establish activity from an unresolved dependent record", async () => {
+  const { f, actionID } = await fixture()
+  const additionalSession = "t02-only-dependent-activity"
+  try {
+    f.nativePages.set("", { data: [SESSION, additionalSession].map(id =>
+      ({ id, agent: "author", projectID: "tool-help", location: { directory: f.directory } })),
+      cursor: { next: null, previous: null } })
+    const input = { operation: "sessions", action_id: actionID }
+    const before = JSON.parse(await raw(f, "action", input)).result
+    expect(before.sessions.map((item: { id: string }) => item.id)).toEqual([SESSION])
+    expect(before.matched).toBe(1)
+    const seeded = seed(f, actionID, 1, additionalSession)
+    const observed = await observe(() => raw(f, "action", input))
+    unchanged(f, seeded)
+    if (observed.content === undefined) { safeError(observed.error, [additionalSession]); return }
+    noPrivate(observed.content, [additionalSession, seeded.record.id])
+    const after = JSON.parse(observed.content).result
+    if (["unavailable", "withheld", "invalidated"].includes(after?.status ?? after?.state))
+      assertWithheld(observed, [additionalSession, seeded.record.id])
+    else assertUnchanged(before, after, "dependent record changed Action Session membership or counts")
+  } finally { await f.close() }
+})
+
+// ARS-016 §2–3 normalized retained shape with an actual existing local owner
+// identity and digest. This is test input, not an attested production append.
+// The simulated host grants A and C's Session, but denies B's exact source
+// boundary. Positive and negative B controls verify the permission fixture.
+test("exact record cannot disclose base C when its resolved material source B is denied", async () => {
+  const { f, actionID, legacy } = await fixture()
+  const sourceSession = "t02-source-b"
+  try {
+    const b = (await f.invoke("record", { operation: "add", session_only: true, kind: "result",
+      statement: "Synthetic distinct dependency original B" }, sourceSession)).result as LedgerRecord
+    const known = { operation: "query", source_session_id: sourceSession, record_id: b.id, projection: "metadata" }
+    const metadata = JSON.parse(await raw(f, "record", known)).result
+    expect(metadata.items[0].id).toBe(b.id)
+    expect(metadata.source_store_id).toBeString()
+    const full = JSON.parse(await raw(f, "record", { ...known, projection: "fields", fields: ["statement"] })).result
+    expect(full.items[0].data.statement).toBe(b.data.statement)
+    const pin = {
+      key: { kind: "ledger", store_id: metadata.source_store_id, session_id: sourceSession, record_id: b.id },
+      revision: digest(b), representation: "ledger-original", resolution: { kind: "owner-key" },
+    }
+    const independent = semantic(1).statement
+    const dependent = {
+      ...independent,
+      scope: { subjects: [{ kind: "source", ref: { state: "established", pin, basis: [pin] } }],
+        conditions: null, proposition: null },
+      dependencies: { required: [{ kind: "source", pin }], qualification: "identified" },
+    }
+    const seeded = seed(f, actionID, 1, SESSION, { version: 1, statement: dependent, additional: [] })
+    let denied = 0
+    f.permission.beforeReturn = async request => {
+      if (request.resources.some((resource: string) => resource.includes(":session:" + sourceSession + ":record:" + b.id))) {
+        denied++
+        throw new Error("Controlled B source denied")
+      }
+    }
+    await expect(raw(f, "record", known)).rejects.toThrow("Controlled B source denied")
+    expect(denied).toBeGreaterThan(0)
+    const allowedA = await raw(f, "record", { operation: "query", action_id: actionID, record_id: legacy.id, projection: "fields", fields: ["statement"] })
+    expect(allowedA).toContain(LEGACY)
+    const result = await observe(() => raw(f, "record", { operation: "query", action_id: actionID,
+      record_id: seeded.record.id, projection: "fields", fields: ["statement"] }))
+    unchanged(f, seeded)
+    assertWithheld(result, [b.id, sourceSession, String(b.data.statement)])
+  } finally { await f.close() }
+})
+
+test("review relation must not extend a frozen legacy request with unresolved source metadata", async () => {
+  const { f, actionID, legacy } = await fixture()
+  try {
+    const requestID = "t02-frozen-review"
+    const request = { format: "loom-review-request/v1", request_id: requestID,
+      mandate: { question: "Inspect the original synthetic artifact.", dimensions: ["correctness"],
+        criteria: [{ text: "Check the original contract.", source_ref: null }], mode: "independent",
+        inclusions: ["original artifact"], exclusions: ["later work"] },
+      intended_recipient: { agent: "author", session_id: null },
+      members: [{ member_id: "member-0", work_ref: null, producing_attempt_refs: [],
+        artifact_refs: [{ locator: "artifact:fixture", version: { kind: "sha256", value: "a".repeat(64) }, content_ref: null }],
+        prior_review_request_id: null, membership_source_refs: ["request:original"],
+        gaps: [{ reason: "source-missing", source_ref: null }] }], rechecks: [] }
+    const frozen = JSON.parse(await raw(f, "review", { operation: "freeze", request }, SESSION)).result
+    expect(frozen.status).toBe("created")
+    const relation = (id: string) => ({ operation: "relate", request_id: requestID, relationship: "finding",
+      source_record_id: id, member_ids: ["member-0"] })
+    const legacyRelation = JSON.parse(await raw(f, "review", relation(legacy.id), SESSION)).result
+    expect(legacyRelation.status).toBe("created")
+    const before = ledgerRows(f, "review_requests"), beforeRelations = ledgerRows(f, "review_relationships")
+    const seeded = seed(f, actionID, 99)
+    const observed = await observe(() => raw(f, "review", relation(seeded.record.id), SESSION))
+    unchanged(f, seeded)
+    expect(ledgerRows(f, "review_requests")).toBe(before)
+    assertUnchanged(beforeRelations, ledgerRows(f, "review_relationships"), "review relation durably linked unresolved source")
+    assertWithheld(observed)
+  } finally { await f.close() }
+})
+
+test("fresh retrospective preview cannot admit an unresolved record into a new population; old frozen bytes survive", async () => {
+  const { f, actionID, legacy } = await fixture()
+  try {
+    const target = { kind: "session", id: SESSION }
+    const question = "Inspect the original controlled engineering work"
+    const subject = JSON.parse(await raw(f, "review", { operation: "establish-subject", target, question }, SESSION)).result
+    const preview = JSON.parse(await raw(f, "history", subject.preview, SESSION)).result
+    const frozen = JSON.parse(await raw(f, "review", preview.freeze, SESSION)).result
+    expect(frozen.state).toBe("frozen")
+    expect(frozen.items.some((item: any) => item.source.id === legacy.id)).toBe(true)
+    const query = { operation: "population", population_id: frozen.population_id, manifest_sha256: frozen.manifest_sha256 }
+    const before = JSON.parse(await raw(f, "history", query, SESSION)).result
+    const beforePopulation = learningRows(f, "learning_retrospective_populations")
+    const seeded = seed(f, actionID, 1)
+    const observed = await observe(() => raw(f, "history", { operation: "preview-population", selection: { target, question } }, SESSION))
+    unchanged(f, seeded)
+    const after = JSON.parse(await raw(f, "history", query, SESSION)).result
+    expect(after.manifest).toEqual(before.manifest)
+    expect(after.items).toEqual(before.items)
+    expect(learningRows(f, "learning_retrospective_populations")).toBe(beforePopulation)
+    assertWithheld(observed, [seeded.record.id])
   } finally { await f.close() }
 })
