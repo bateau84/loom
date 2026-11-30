@@ -1808,6 +1808,14 @@ def inspect_sql(directory, file_names):
                     "ORDER BY type,name,tbl_name"
                 ).fetchall()
                 tables = {row[1] for row in schema if row[0] == "table"}
+                # This verifier is a legacy reader, not a qualified semantic
+                # representation. The original stopped file set is preserved.
+                # Refuse before verifying a mixed set or creating a restore target.
+                if name == "ledger.sqlite" and "ledger" in tables:
+                    require(not db.execute("""SELECT 1 FROM ledger WHERE CASE WHEN json_valid(data) THEN EXISTS (
+                        SELECT 1 FROM json_each(data, '$.data') AS semantic_member
+                        WHERE semantic_member.key GLOB 'semantic_v[0-9]*') ELSE 0 END LIMIT 1""").fetchone(),
+                        "Semantic material unavailable for this backup/restore verifier; preserve stopped originals")
                 required_columns = REQUIRED_COLUMNS if name == "learning.sqlite" else (
                     REVIEW_COLUMNS if version == 2 else {}
                 )

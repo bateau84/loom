@@ -27,6 +27,15 @@ schema compatibility.
 
 ## Prerequisites and boundaries
 
+The dormant semantic-reader release does not write enriched records. Existing
+schema 1/2 is not an old-binary exclusion boundary. The opaque stopped file-copy
+procedure may preserve an authorized original file set, but the raw-row report
+and paired backup/restore verifier refuse required semantic extensions. Do not
+start an older reader on an affected original, backup or restore. Preserve a
+separate pre-enrichment legacy snapshot. The candidate refuses affected state at
+startup; this does not fence another binary or make existing native copies
+recallable. No enriched-store deployment or downgrade is authorized.
+
 - Stop **every writer and SQLite connection** to this project Store, including
   other OpenCode hosts, plugins and inspection tools. Prevent automatic restart
   until copying finishes. A quiet UI or `ledger.capture: off` is not enough.
@@ -178,6 +187,13 @@ with ExitStack() as stack:
     require({"actions", "plans", "ledger", "focus", "action_versions", "primary_deliveries"}.issubset(tables), "Missing Store tables")
     if versions[0] == 2:
         require({"review_store_identity", "review_requests", "review_relationships", "review_issue_intents", "review_issue_outcomes"}.issubset(tables), "Missing review state tables")
+    # This raw-row report is not a qualified semantic reader. Check both
+    # copies before emitting any row, including unrelated legacy rows.
+    for db in databases:
+        require(not db.execute("""SELECT 1 FROM ledger WHERE CASE WHEN json_valid(data) THEN EXISTS (
+            SELECT 1 FROM json_each(data, '$.data') AS semantic_member
+            WHERE semantic_member.key GLOB 'semantic_v[0-9]*') ELSE 0 END LIMIT 1""").fetchone(),
+            "Semantic material unavailable for this backup verifier; preserve stopped originals")
     for table in tables:
         # Quote identifiers discovered from sqlite_schema, never interpolate raw input.
         quoted = '"' + table.replace('"', '""') + '"'

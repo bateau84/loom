@@ -30,15 +30,25 @@ jobs:
           bun --version | tee "$RUNNER_TEMP/t02-candidate/bun.txt"
           bun install --frozen-lockfile
           git diff --exit-code -- package.json bun.lock
+      - uses: actions/checkout@v4
+        with:
+          ref: 7ba2c646e512782d6a865cfb8371ae08a2acfc71
+          path: historical-t02
+          persist-credentials: false
       - name: Explicit typecheck including nested candidate tests
         run: |
           set -o pipefail
-          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
+          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
       - name: Candidate reader regressions (must now pass)
         if: success() || failure()
         run: |
           set -o pipefail
           bun test tests/t02-preparation/reader-compatibility.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/readers.log"
+      - name: Exact owner and storage compatibility controls
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          LOOM_T02_BASELINE_BACKUP="$GITHUB_WORKSPACE/historical-t02/tools/learning-state-backup.py" bun test tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/admission.log"
       - name: Legacy positive controls
         if: success() || failure()
         run: |
@@ -49,12 +59,6 @@ jobs:
         run: |
           set -o pipefail
           bun run test:core 2>&1 | tee "$RUNNER_TEMP/t02-candidate/core.log"
-      - uses: actions/checkout@v4
-        if: success() || failure()
-        with:
-          ref: 7ba2c646e512782d6a865cfb8371ae08a2acfc71
-          path: historical-t02
-          persist-credentials: false
       - name: Historical rollback characterization on original reader only
         if: success() || failure()
         working-directory: historical-t02
