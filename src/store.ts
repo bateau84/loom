@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -200,6 +200,10 @@ export class Store {
       clauses.push("seq<=?"); params.push(scope.through)
     }
     requireLegacyLedger(this.db, clauses.join(" AND ") || "1", params)
+  }
+  /** Internal dormant exact-owner composition; not exposed by native registration. */
+  readAdmittedLocalBase(pin: unknown, authority: RetainedOwnerAuthority, signal: AbortSignal) {
+    return readAdmittedLocalBase(this.db, this.reviews.storeID, pin, authority, signal)
   }
   /** Read-only activity hint. A recorded contribution does not mean that a Session is running. */
   hasActionActivity(actionID: string, sessionID: string): boolean {
