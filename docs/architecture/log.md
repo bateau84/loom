@@ -3,8 +3,12 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-11-30T00:00:00Z
 ---
+
+## 2026-11-30
+
+- Added [ARD-019](design/ard-019-semantic-engineering-knowledge.md) and [ADR-002](decisions/adr-002-compose-qualified-engineering-relationships.md) for independent A01 architecture review. Retain canonical source ownership and qualified composition; separate ordinary knowledge access from retrospective admission. Incorporate the bounded R06.1 historical discovery qualification without changing source-release authority or selecting a native lineage mechanism. No runtime, requirements or execution-policy change.
 
 ## 2026-11-28
 
