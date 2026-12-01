@@ -2155,18 +2155,66 @@ def sql_content_digest(directory, file_names):
     return result
 
 
+def reject_open_state(directory, names):
+    """Supplement the operator's enforced stop boundary with Linux process
+    evidence. Detect visible open descriptors by inode, including aliases.
+    This check does not prevent new connections or establish process admission.
+    Deployment must separately exclude cross-identity inherited descriptors
+    and unobservable processes."""
+    proc = Path("/proc")
+    require(proc.is_dir() and (proc / "self" / "fd").is_dir(),
+            "Offline promotion requires a visible Linux process domain")
+    targets = set()
+    for name in names:
+        info = (directory / name).stat()
+        targets.add((info.st_dev, info.st_ino))
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        owner = None
+        try:
+            owner = entry.stat().st_uid
+            descriptors = list((entry / "fd").iterdir())
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            # Foreign domains are excluded by the enforced deployment
+            # precondition, not this check. Refuse an uninspectable process
+            # of the same admitted identity.
+            require(owner is not None and owner != os.geteuid(), "Unable to verify admitted process descriptors")
+            continue
+        for fd in descriptors:
+            try:
+                info = fd.stat()
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                require(owner != os.geteuid(), "Unable to verify admitted process descriptor")
+                continue
+            if (info.st_dev, info.st_ino) in targets:
+                raise ValueError("Offline promotion refused: existing state connection is still open")
+
+
 def do_promote(args):
     """Offline copy-only stage; deliberately does not publish an active host.
     Actual connection stop, exclusive executable admission and prevention of
     restarts remain the deployment owner's enforced preconditions."""
     stopped()
+    source = location(args.source_dir, existing=True)
     backup = location(args.backup_dir, existing=True)
     destination = location(args.destination_dir)
     protected_directory(destination.parent)
     data, files = validate_backup(backup, args)
     require(data["learning"] == "present" and data["databases"]["ledger.sqlite"]["user_version"] == 2,
             "Promotion requires a verified paired version-2 legacy recovery set")
-    require(destination.name == data["project"]["scope"], "Destination must match the manifest project scope")
+    require(source.name == data["project"]["scope"] and destination.name == data["project"]["scope"],
+            "Source and destination must match the manifest project scope")
+    require(source != backup and not destination.is_relative_to(source) and not source.is_relative_to(destination),
+            "Promotion requires independent source, recovery and destination")
+    source_files = inventory(source)
+    reject_open_state(source, source_files.keys())
+    reject_open_state(backup, files.keys())
+    require(source_files == files, "Legacy source differs from the verified recovery set")
     require(not destination.exists() and not destination.is_symlink()
             and not destination.is_relative_to(backup) and not backup.is_relative_to(destination),
             "Promotion requires a new isolated working copy; no in-place migration")
@@ -2176,6 +2224,9 @@ def do_promote(args):
     require(inventory(destination) == files and inventory(backup, manifest=True) == files,
             "Promotion working copy differs from verified recovery set")
     protected_files(destination, files.keys())
+    reject_open_state(source, files.keys())
+    reject_open_state(backup, files.keys())
+    reject_open_state(destination, files.keys())
     # Only the new protected working ledger is opened for mutation. The old
     # source/recovery set never receives v3 and no ordinary startup promotes.
     with closing(sqlite3.connect((destination / "ledger.sqlite").as_uri() + "?mode=rw", uri=True)) as db:
@@ -2196,7 +2247,7 @@ def do_promote(args):
     expected = {name: dict(value) for name, value in data["databases"].items()}
     expected["ledger.sqlite"]["user_version"] = 3
     require(verified == expected and sql_content_digest(destination, after.keys()) == original
-            and inventory(backup, manifest=True) == files,
+            and inventory(backup, manifest=True) == files and inventory(source) == files,
             "Promotion changed SQL content, paired consistency or recovery set")
     print("PROMOTION VERIFIED: protected dormant v3 working copy; not an active deployment")
     print("Independent legacy recovery set preserved; no enriched writer authorized.")
@@ -2218,6 +2269,8 @@ def main():
         else:
             action.add_argument("--backup-dir", required=True)
             action.add_argument("--destination-dir", required=True)
+            if name == "promote-v3":
+                action.add_argument("--source-dir", required=True)
     args = parser.parse_args()
     require(args.project_id and args.project_canonical.startswith("/"),
             "Provide native project ID and absolute canonical project path")

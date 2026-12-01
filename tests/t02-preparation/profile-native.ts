@@ -1,6 +1,7 @@
 // Qualification-only instrumentation, preloaded outside both historical
 // checkouts. No source data/SQL text or parameter values are logged.
 import { Database } from "bun:sqlite"
+import { afterAll } from "bun:test"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 const metrics = { statements: 0, sql_ms: 0, admission_statements: 0, admission_ms: 0, prepares: 0, prepare_ms: 0, participant_enumerations: 0 }
@@ -37,4 +38,4 @@ LearningSources.prototype.participantReferences = function (...args: any[]) {
   metrics.participant_enumerations++
   return participants.apply(this,args)
 }
-process.on("exit",()=>console.log("T02_PROFILE",JSON.stringify(metrics)))
+afterAll(()=>console.log("T02_PROFILE",JSON.stringify(metrics)))

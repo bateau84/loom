@@ -426,13 +426,17 @@ matching reviewed checkout and existing offline arguments:
 
 ```sh
 python3 tools/learning-state-backup.py promote-v3 \
+  --source-dir "$SOURCE_DIR" \
   --backup-dir "$BACKUP_DIR" \
   --destination-dir "$RESTORE_HOME/loom/actions-v1/$SCOPE" \
   --project-id "$PROJECT_ID" --project-canonical "$PROJECT_CANONICAL" \
   --loom-revision "$REVISION" --package-version "$PACKAGE_VERSION"
 ```
 
-The command checks the existing manifest and file hashes, copies only to
+The command checks the existing manifest and file hashes against the stopped
+source. It rejects visible open descriptors by inode in the Linux process
+namespace; the operator must enforce connection prevention and complete
+process visibility/exclusion independently. It copies only to
 the new protected working location, commits application version 3 in a
 transaction, then compares complete SQL state on private copies. The
 independent legacy backup remains untouched. A failed or interrupted staging

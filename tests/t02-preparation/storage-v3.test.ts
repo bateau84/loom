@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createHash, randomUUID } from "node:crypto"
@@ -40,7 +40,28 @@ test("F01 F06 F07 F08 F09 F10 F11: real paired dormant promotion, old binaries, 
     const legacyBefore=fileSet(legacyBackup)
     const protectedParent=join(root,"protected");mkdirSync(protectedParent,{mode:0o700})
     const active=join(protectedParent,scope)
-    good(run(["python3",tool,"promote-v3","--backup-dir",legacyBackup,"--destination-dir",active,...flags]))
+    const promote = (from: string, destination: string) =>
+      ["promote-v3","--source-dir",from,"--backup-dir",legacyBackup,"--destination-dir",destination,...flags]
+    // F02/F03: actual baseline Store reads v2 and pauses before initialization.
+    // Test on another copy, not the preserved source/recovery set.
+    const blockedParent=join(root,"old-open");mkdirSync(blockedParent)
+    const blockedSource=join(blockedParent,scope);cpSync(source,blockedSource,{recursive:true})
+    const ready=join(root,"old-open-ready")
+    const old= Bun.spawn([process.execPath,"-e",`import {Database} from "bun:sqlite";import {Store} from ${JSON.stringify(join(roots[0]!,"src/store.ts"))};import {writeFileSync} from "node:fs";
+      const db=new Database(${JSON.stringify(join(blockedSource,"ledger.sqlite"))});
+      const sql={exec:s=>db.exec(s),prepare(s){const stmt=db.prepare(s);return {get(...args){const value=stmt.get(...args);if(s==="PRAGMA user_version"){writeFileSync(${JSON.stringify(ready)},JSON.stringify(value));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0)}return value},all:(...a)=>stmt.all(...a),run:(...a)=>stmt.run(...a)}}};new Store(sql);`],{stdout:"ignore",stderr:"pipe"})
+    try{
+      const deadline=Date.now()+4000
+      while(!existsSync(ready)){if(Date.now()>deadline)throw new Error("Old initializer did not reach actual version read");await Bun.sleep(5)}
+      expect(JSON.parse(readFileSync(ready,"utf8"))).toEqual({user_version:2})
+      const refused=run(["python3",tool,...promote(blockedSource,active)])
+      expect(refused.exitCode).not.toBe(0)
+      expect(refused.stderr.toString()).toContain("existing state connection is still open")
+      expect(existsSync(active)).toBe(false)
+    }finally{old.kill("SIGKILL");await old.exited}
+    // The stopped original is unchanged; a failed attempt never publishes a
+    // destination. A real deployment must prevent new process admission too.
+    good(run(["python3",tool,...promote(source,active)]))
     expect(version(active)).toEqual({user_version:3})
     expect(fileSet(source)).toEqual(sourceBefore)
     expect(fileSet(legacyBackup)).toEqual(legacyBefore)
@@ -61,10 +82,17 @@ test("F01 F06 F07 F08 F09 F10 F11: real paired dormant promotion, old binaries, 
       expect(state.ledger.query("SELECT data FROM ledger WHERE id=?").get(original.id)).toEqual({data:canonical(original)})
     }finally{state.close()}
     const activeBefore=fileSet(active)
-    for(const root of roots){
-      const attempt=oldRead(root,active,false)
+    for(const oldRoot of roots){
+      // Opening SQLite itself can create sidecars even if the Store refuses
+      // initialization. Keep the protected source unopened; use a disposable copy.
+      const inspection=join(protectedParent,"old-reader-"+randomUUID())
+      cpSync(active,inspection,{recursive:true})
+      const before=sha(readFileSync(join(inspection,"ledger.sqlite")))
+      const attempt=oldRead(oldRoot,inspection,false)
       expect(attempt.exitCode).not.toBe(0)
       expect(attempt.stderr.toString()).toContain("Unsupported Loom Action database version")
+      expect(sha(readFileSync(join(inspection,"ledger.sqlite")))).toBe(before)
+      expect(version(inspection)).toEqual({user_version:3})
     }
     expect(fileSet(active)).toEqual(activeBefore)
     const v3backup=join(protectedParent,"v3-backup")
