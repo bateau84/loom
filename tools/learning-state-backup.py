@@ -21,6 +21,15 @@ import sys
 import tempfile
 from uuid import uuid4
 
+# Match the Store classifier: inspect all enclosing data members, not a
+# JSON path with duplicate-member semantics. No raw output is permitted.
+REQUIRED_SEMANTIC = """CASE WHEN json_valid(data) THEN
+    (SELECT count(*) FROM json_each(data) AS enclosing WHERE enclosing.key='data')>1
+    OR EXISTS (
+        SELECT 1 FROM json_each(data) AS enclosing
+        JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+        WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*'
+    ) ELSE 0 END"""
 FORMAT = "loom-stopped-state/v1"
 MANIFEST = "loom-state-manifest.json"
 DATABASES = ("ledger.sqlite", "learning.sqlite")
@@ -1780,6 +1789,22 @@ def copy_files(src, dst, names):
         (dst / name).chmod(0o600)
 
 
+def protected_directory(directory):
+    info = directory.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o077 and directory.resolve(strict=True) == directory,
+            "Protected state requires a private canonical directory owned by the admitted OS identity")
+
+
+def protected_files(directory, names):
+    protected_directory(directory)
+    for name in names:
+        info = (directory / name).lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o077 and info.st_nlink == 1,
+                "Protected state requires private regular files without alternate hardlinks")
+
+
 def inspect_sql(directory, file_names):
     # SQLite can recover a WAL or create/change -shm even for reads. Never
     # run it on source, backup, or restored state; only on private scratch.
@@ -1796,7 +1821,7 @@ def inspect_sql(directory, file_names):
             with closing(sqlite3.connect(uri, uri=True)) as db:
                 db.execute("PRAGMA query_only=ON")
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                supported_versions = (1, 2) if name == "ledger.sqlite" else (0,)
+                supported_versions = (1, 2, 3) if name == "ledger.sqlite" else (0,)
                 require(version in supported_versions,
                         f"Unsupported {name} user_version={version}; expected one of {supported_versions}")
                 require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
@@ -1808,16 +1833,17 @@ def inspect_sql(directory, file_names):
                     "ORDER BY type,name,tbl_name"
                 ).fetchall()
                 tables = {row[1] for row in schema if row[0] == "table"}
-                # This verifier is a legacy reader, not a qualified semantic
-                # representation. The original stopped file set is preserved.
-                # Refuse before verifying a mixed set or creating a restore target.
+                # v3 is opaque preservation under the existing stopped-storage
+                # authority, never permission to render a semantic record.
+                # The actual deployment owner must exclude unqualified executables.
                 if name == "ledger.sqlite" and "ledger" in tables:
-                    require(not db.execute("""SELECT 1 FROM ledger WHERE CASE WHEN json_valid(data) THEN EXISTS (
-                        SELECT 1 FROM json_each(data, '$.data') AS semantic_member
-                        WHERE semantic_member.key GLOB 'semantic_v[0-9]*') ELSE 0 END LIMIT 1""").fetchone(),
-                        "Semantic material unavailable for this backup/restore verifier; preserve stopped originals")
+                    if version == 3:
+                        protected_files(directory, file_names)
+                    else:
+                        require(not db.execute("SELECT 1 FROM ledger WHERE " + REQUIRED_SEMANTIC + " LIMIT 1").fetchone(),
+                                "Semantic material unavailable for this backup/restore verifier; preserve stopped originals")
                 required_columns = REQUIRED_COLUMNS if name == "learning.sqlite" else (
-                    REVIEW_COLUMNS if version == 2 else {}
+                    REVIEW_COLUMNS if version >= 2 else {}
                 )
                 has_evaluation = name == "learning.sqlite" and any(
                     table.startswith("learning_evaluation_") for table in tables
@@ -1955,7 +1981,7 @@ def inspect_sql(directory, file_names):
                 if has_evaluation:
                     incremental_integrity(db, ledger_store_id, subjects, preparations, issues)
                     retrospective_interpretation_integrity(db, preparations, has_execution)
-                if name == "ledger.sqlite" and version == 2:
+                if name == "ledger.sqlite" and version >= 2:
                     identity = db.execute(
                         "SELECT singleton,store_id FROM review_store_identity"
                     ).fetchall()
@@ -2040,11 +2066,18 @@ def do_backup(args):
     require(learning_present != args.legacy_no_learning,
             "If learning.sqlite is absent, explicitly use --legacy-no-learning; "
             "if present, omit that flag")
+    # Determine compatibility on private scratch BEFORE copying into a
+    # destination. v3 copies require protected ancestry and fresh files.
+    source_sql = inspect_sql(source, before.keys())
+    if source_sql["ledger.sqlite"]["user_version"] == 3:
+        protected_files(source, before)
+        protected_directory(backup.parent)
     backup.mkdir(mode=0o700)
     copy_files(source, backup, before)
     require(inventory(source) == before, "Source changed during snapshot; reject partial copy")
     require(inventory(backup) == before, "File copy differs; reject partial copy")
     sql = inspect_sql(backup, before.keys())
+    require(sql == source_sql, "Copied SQLite state changed during snapshot")
     # Recheck after inspection. The stopped-writers condition, not these hashes,
     # is the cross-database consistency guarantee.
     require(inventory(source) == before and inventory(backup) == before,
@@ -2082,6 +2115,9 @@ def do_restore(args):
     require(destination.name == scope,
             "Restore destination must end in the manifest project scope")
     # No destination is created before manifest, checksum and SQL validation.
+    if data["databases"]["ledger.sqlite"]["user_version"] == 3:
+        protected_files(backup, [*before, MANIFEST])
+        protected_directory(destination.parent)
     destination.mkdir(mode=0o700)
     copy_files(backup, destination, before)
     require(inventory(backup, manifest=True) == before,
@@ -2096,10 +2132,76 @@ def do_restore(args):
     print("Isolated result only; no work has been resumed or authorized.")
 
 
+def sql_content_digest(directory, file_names):
+    """Compare complete SQL state on private disposable copies, without output.
+    user_version is deliberately not part of SQLite's SQL dump."""
+    result = {}
+    with tempfile.TemporaryDirectory(prefix="loom-state-compare-") as scratch:
+        copy_files(directory, Path(scratch), file_names)
+        for name in DATABASES:
+            if name not in file_names:
+                continue
+            with closing(sqlite3.connect((Path(scratch) / name).as_uri() + "?mode=rw", uri=True)) as db:
+                digest = hashlib.sha256()
+                for statement in db.iterdump():
+                    value = statement.encode("utf-8")
+                    digest.update(len(value).to_bytes(8, "big"))
+                    digest.update(value)
+                result[name] = digest.hexdigest()
+    return result
+
+
+def do_promote(args):
+    """Offline copy-only stage; deliberately does not publish an active host.
+    Actual connection stop, exclusive executable admission and prevention of
+    restarts remain the deployment owner's enforced preconditions."""
+    stopped()
+    backup = location(args.backup_dir, existing=True)
+    destination = location(args.destination_dir)
+    protected_directory(destination.parent)
+    data, files = validate_backup(backup, args)
+    require(data["learning"] == "present" and data["databases"]["ledger.sqlite"]["user_version"] == 2,
+            "Promotion requires a verified paired version-2 legacy recovery set")
+    require(destination.name == data["project"]["scope"], "Destination must match the manifest project scope")
+    require(not destination.exists() and not destination.is_symlink()
+            and not destination.is_relative_to(backup) and not backup.is_relative_to(destination),
+            "Promotion requires a new isolated working copy; no in-place migration")
+    original = sql_content_digest(backup, files.keys())
+    destination.mkdir(mode=0o700)
+    copy_files(backup, destination, files)
+    require(inventory(destination) == files and inventory(backup, manifest=True) == files,
+            "Promotion working copy differs from verified recovery set")
+    protected_files(destination, files.keys())
+    # Only the new protected working ledger is opened for mutation. The old
+    # source/recovery set never receives v3 and no ordinary startup promotes.
+    with closing(sqlite3.connect((destination / "ledger.sqlite").as_uri() + "?mode=rw", uri=True)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            require(db.execute("PRAGMA user_version").fetchone() == (2,),
+                    "Promotion requires version 2 inside its transaction")
+            require(not db.execute("SELECT 1 FROM ledger WHERE " + REQUIRED_SEMANTIC + " LIMIT 1").fetchone(),
+                    "Unexpected required semantic material in legacy recovery set")
+            db.execute("PRAGMA user_version=3")
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+    after = inventory(destination)
+    protected_files(destination, after.keys())
+    verified = inspect_sql(destination, after.keys())
+    expected = {name: dict(value) for name, value in data["databases"].items()}
+    expected["ledger.sqlite"]["user_version"] = 3
+    require(verified == expected and sql_content_digest(destination, after.keys()) == original
+            and inventory(backup, manifest=True) == files,
+            "Promotion changed SQL content, paired consistency or recovery set")
+    print("PROMOTION VERIFIED: protected dormant v3 working copy; not an active deployment")
+    print("Independent legacy recovery set preserved; no enriched writer authorized.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("backup", "restore"):
+    for name in ("backup", "restore", "promote-v3"):
         action = sub.add_parser(name)
         action.add_argument("--project-id", required=True)
         action.add_argument("--project-canonical", required=True)
@@ -2120,8 +2222,10 @@ def main():
     require(bool(args.package_version.strip()), "Package version required")
     if args.command == "backup":
         do_backup(args)
-    else:
+    elif args.command == "restore":
         do_restore(args)
+    else:
+        do_promote(args)
 
 
 if __name__ == "__main__":

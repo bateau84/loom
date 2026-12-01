@@ -110,9 +110,10 @@ Enriched recording is disabled. The current reader rejects required semantic
 extensions in the existing ledger at startup; legacy projections cannot ignore
 them. Do not remove descriptors, rewrite records or run an older Action Store
 binary against an affected schema-2 file. Restore only a separately preserved,
-verified legacy snapshot under its recorded compatible revision. A new storage
-version fence or enforceable deployment isolation for enriched state requires an
-explicit owner decision before activation. The stopped backup does not cover
+verified legacy snapshot under its recorded compatible revision. Version 3 is reserved for semantic-capable state and requires enforced isolation
+and offline copy-only promotion as described in the manual backup/restore guide.
+The deployment owner must still establish actual executable and connection
+exclusion before activation. The stopped backup does not cover
 native OpenCode history or revoke already retained content.
 
 The Action runtime uses a separate `actions-v1` database path. It does not mutate,

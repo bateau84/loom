@@ -27,14 +27,13 @@ schema compatibility.
 
 ## Prerequisites and boundaries
 
-The dormant semantic-reader release does not write enriched records. Existing
-schema 1/2 is not an old-binary exclusion boundary. The opaque stopped file-copy
-procedure may preserve an authorized original file set, but the raw-row report
-and paired backup/restore verifier refuse required semantic extensions. Do not
-start an older reader on an affected original, backup or restore. Preserve a
-separate pre-enrichment legacy snapshot. The candidate refuses affected state at
-startup; this does not fence another binary or make existing native copies
-recallable. No enriched-store deployment or downgrade is authorized.
+The dormant semantic-reader release does not write enriched records. The
+raw-row verifier is legacy-only; the paired backup tool accepts protected v3
+copies for opaque preservation, not semantic disclosure. Legacy-version sets
+with required extensions or duplicate enclosing data are refused. Never
+downgrade v3. A v3 version check does not fence already-open connections or
+arbitrary SQL readers. Use an independently verified legacy recovery set for
+old-runtime rollback. No enriched-store deployment is authorized.
 
 - Stop **every writer and SQLite connection** to this project Store, including
   other OpenCode hosts, plugins and inspection tools. Prevent automatic restart
@@ -188,9 +187,12 @@ with ExitStack() as stack:
     # This raw-row report is not a qualified semantic reader. Check both
     # copies before emitting any row, including unrelated legacy rows.
     for db in databases:
-        require(not db.execute("""SELECT 1 FROM ledger WHERE CASE WHEN json_valid(data) THEN EXISTS (
-            SELECT 1 FROM json_each(data, '$.data') AS semantic_member
-            WHERE semantic_member.key GLOB 'semantic_v[0-9]*') ELSE 0 END LIMIT 1""").fetchone(),
+        require(not db.execute("""SELECT 1 FROM ledger WHERE CASE WHEN json_valid(data) THEN
+            (SELECT count(*) FROM json_each(data) AS enclosing WHERE enclosing.key='data')>1
+            OR EXISTS (SELECT 1 FROM json_each(data) AS enclosing
+                JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+                WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*')
+            ELSE 0 END LIMIT 1""").fetchone(),
             "Semantic material unavailable for this backup verifier; preserve stopped originals")
     require({"actions", "plans", "ledger", "focus", "action_versions", "primary_deliveries"}.issubset(tables), "Missing Store tables")
     if versions[0] == 2:
@@ -404,3 +406,39 @@ a restored state for operation, independently inspect real Action evidence,
 external artifacts and native Session history under existing permissions.
 The manifest fingerprints bytes, not the content of external references, and
 cannot establish whether an agent actually consumed an instruction.
+
+### Dormant version-3 staging (A02.7)
+
+Only the deployment owner may perform promotion, under an enforced stopped
+connection and executable-admission boundary. A dedicated OS identity or
+existing filesystem/process sandbox must exclude incompatible runtimes,
+raw SQL tools, unqualified observers, alternate paths/mounts and inherited
+descriptors from all protected state, inspection and backup copies. No
+automatic restarts or other writers. A directory mode, environment variable
+or SQLite lock alone does not prove this. The tool does not establish these
+external controls or launch a host.
+
+After stopping the existing installation and verifying a separate paired
+version-2 recovery backup, prepare a **new** private canonical destination
+parent owned by the admitted identity (0700); the destination is the project
+scope and must not exist. No symlink or hardlink aliases. Then use the
+matching reviewed checkout and existing offline arguments:
+
+```sh
+python3 tools/learning-state-backup.py promote-v3 \
+  --backup-dir "$BACKUP_DIR" \
+  --destination-dir "$RESTORE_HOME/loom/actions-v1/$SCOPE" \
+  --project-id "$PROJECT_ID" --project-canonical "$PROJECT_CANONICAL" \
+  --loom-revision "$REVISION" --package-version "$PACKAGE_VERSION"
+```
+
+The command checks the existing manifest and file hashes, copies only to
+the new protected working location, commits application version 3 in a
+transaction, then compares complete SQL state on private copies. The
+independent legacy backup remains untouched. A failed or interrupted staging
+destination is not an active continuation; keep it isolated for diagnosis.
+No automatic downgrade or publication. Reopen under the compatible runtime
+and verify before any separately authorized deployment. Version 3 is
+preserved even with the writer disabled. Paired v3 backups use the unchanged
+manifest format and a protected source and destination; raw row reports
+remain legacy-only.
