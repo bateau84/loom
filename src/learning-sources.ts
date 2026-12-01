@@ -1,5 +1,5 @@
 import { requireLegacyObjectiveBasis } from "./objectives.js"
-import { requireLegacyLedger, requireLegacyRecord, requiredSemanticSQL, semanticCandidateSQL, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyRecord, classifiedLedgerSQL, assertClassification, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
@@ -254,12 +254,14 @@ export class LearningSources {
   }
 
   private ledger(session: string, id: string): LearningSource | null {
+    return withOwnerSnapshots([this.actionDB],()=>{
+    assertClassification(this.actionDB)
     // Exact owner resolution uses one snapshot/statement. Avoid a second
     // classification query for every repeated frozen-reference resolution.
     const statement = this.ledgerStatement ??= this.actionDB.prepare(`WITH selected AS MATERIALIZED (
-        SELECT seq,${guarded} FROM ledger WHERE id=? AND session_id=?
+        SELECT seq,${guarded},${classifiedLedgerSQL("ledger")} AS affected FROM ledger WHERE id=? AND session_id=?
       ), checked AS MATERIALIZED (
-        SELECT seq,data,CASE WHEN ${semanticCandidateSQL("data")} THEN ${requiredSemanticSQL("data")} ELSE 0 END AS affected FROM selected
+        SELECT seq,data,affected FROM selected
       ) SELECT seq,affected,CASE WHEN affected=0 THEN data END AS data FROM checked`)
     const row = statement.get(id, session) as { seq: number; data: string | null; affected: number } | undefined
     if (!row) return null
@@ -269,6 +271,7 @@ export class LearningSources {
     requireLegacyRecord(value)
     if (value.id !== id || value.session_id !== session) throw new Error("Learning source identity mismatch")
     return { ref: { kind: "ledger-record", id, session_id: session, revision: String(row.seq), sha256: digest(value), required: true }, value, sequence: row.seq }
+    })
   }
 
   resolve(ref: EvaluationSourceRef, namespace: string): LearningSource | null {

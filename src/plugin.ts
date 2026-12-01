@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireDormantWriter, hasCurrentSemanticIndex, withOwnerSnapshots } from "./semantic-reader.js"
+import { requireDormantWriter, withOwnerSnapshots } from "./semantic-reader.js"
 import { Plugin } from "@opencode/plugin"
 import { Database } from "bun:sqlite"
 import { sqliteConnection } from "./sqlite-connection.js"
@@ -373,11 +373,8 @@ export default Plugin.define({
       actionSQL = sqliteConnection(db)
       // Restored mixed/unknown required formats have no qualified production
       // route in this release. Reject before Store initialization or tool registration.
-      stage = "reader-compatibility"
-      if (actionSQL.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ledger'").get())
-        requireLegacyLedger(actionSQL, "1", [], hasCurrentSemanticIndex(actionSQL))
       stage = "store-initialization"
-      store = new Store(actionSQL, projectScope)
+      store = new Store(actionSQL, projectScope, true)
       stage = "observer-initialization"
       observer = new Observer(store)
     } catch (error) {

@@ -28,7 +28,10 @@ class EvaluatorBackupMarkersTest(unittest.TestCase):
         with closing(sqlite3.connect(self.source / "ledger.sqlite")) as db, db:
             db.execute("PRAGMA user_version=1")
             for table in backup_tool.REQUIRED_TABLES["ledger.sqlite"]:
-                db.execute(f'CREATE TABLE "{table}" (id TEXT)')
+                if table == "ledger":
+                    db.execute("CREATE TABLE ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL)")
+                else:
+                    db.execute(f'CREATE TABLE "{table}" (id TEXT)')
         with closing(sqlite3.connect(self.source / "learning.sqlite")) as db, db:
             for table, columns in {**backup_tool.REQUIRED_COLUMNS, **backup_tool.EVALUATION_COLUMNS}.items():
                 fields = ", ".join(f'"{column}"' for column in sorted(columns))

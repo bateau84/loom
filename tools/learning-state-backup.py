@@ -30,6 +30,92 @@ REQUIRED_SEMANTIC = """CASE WHEN json_valid(data) THEN
         JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
         WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*'
     ) ELSE 0 END"""
+CLASSIFICATION_TABLE = "ledger_semantic_classification"
+CLASSIFICATION_DEFINITIONS = {
+    "ledger_semantic_classification": "CREATE TABLE ledger_semantic_classification(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL)",
+    "ledger_semantic_classification_action": "CREATE INDEX ledger_semantic_classification_action ON ledger_semantic_classification(action_id,seq)",
+    "ledger_semantic_classification_session": "CREATE INDEX ledger_semantic_classification_session ON ledger_semantic_classification(session_id,seq)",
+    "ledger_semantic_classification_insert": "CREATE TRIGGER ledger_semantic_classification_insert AFTER INSERT ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+    "ledger_semantic_classification_update": "CREATE TRIGGER ledger_semantic_classification_update AFTER UPDATE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id OR seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+    "ledger_semantic_classification_delete": "CREATE TRIGGER ledger_semantic_classification_delete AFTER DELETE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id; END"
+}
+RETIRED_CLASSIFICATION = {
+    "ledger_semantic_candidates": [
+        "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+        "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+        "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+    ],
+    "ledger_semantic_action": [
+        "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+        "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+        "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+    ],
+    "ledger_semantic_session": [
+        "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+        "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+        "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+    ]
+}
+
+
+def classification_objects(db):
+    return db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name GLOB 'ledger_semantic_*' OR tbl_name=? ORDER BY name", (CLASSIFICATION_TABLE,)).fetchall()
+
+
+def normalized_sql(sql):
+    return re.sub(r"\s+", " ", sql.strip())
+
+
+def validate_ledger_shape(db):
+    columns = db.execute("PRAGMA table_info(ledger)").fetchall()
+    require([(row[1], row[2], row[3], row[5]) for row in columns] ==
+            [("seq", "INTEGER", 0, 1), ("id", "TEXT", 1, 0), ("action_id", "TEXT", 0, 0),
+             ("session_id", "TEXT", 1, 0), ("kind", "TEXT", 1, 0), ("data", "TEXT", 1, 0)],
+            "Unsupported authoritative ledger schema")
+    require(any(row[2] == 1 and row[4] == 0 and
+                [column[2] for column in db.execute("SELECT * FROM pragma_index_info(?)", (row[1],))] == ["id"]
+                for row in db.execute("PRAGMA index_list(ledger)")),
+            "Unsupported authoritative ledger identity")
+
+
+def validate_classification(db, install=False):
+    validate_ledger_shape(db)
+    objects = classification_objects(db)
+    retired = [row for row in objects if row[1] in RETIRED_CLASSIFICATION]
+    current = [row for row in objects if row[1] not in RETIRED_CLASSIFICATION]
+    require(all(row[0] == "index" and row[2] == "ledger" and row[3] is not None and
+                normalized_sql(row[3]) in [normalized_sql(sql) for sql in RETIRED_CLASSIFICATION[row[1]]]
+                for row in retired), "Unknown retired semantic classification definition")
+    if install and not current:
+        for row in retired:
+            db.execute("DROP INDEX " + row[1])
+        for sql in CLASSIFICATION_DEFINITIONS.values():
+            db.execute(sql)
+        db.execute("INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) "
+                   "SELECT seq,id,action_id,session_id FROM ledger WHERE " + REQUIRED_SEMANTIC)
+        current = classification_objects(db)
+        retired = []
+    if current:
+        require(not retired and len(current) == len(CLASSIFICATION_DEFINITIONS) + 1,
+                "Incomplete semantic classification definitions")
+        actual = {row[1]: row for row in current}
+        for name, sql in CLASSIFICATION_DEFINITIONS.items():
+            require(name in actual and actual[name][3] is not None and
+                    normalized_sql(actual[name][3]) == normalized_sql(sql), "Wrong semantic classification definition")
+        require(actual.get("sqlite_autoindex_ledger_semantic_classification_1") ==
+                ("index", "sqlite_autoindex_ledger_semantic_classification_1", CLASSIFICATION_TABLE, None),
+                "Wrong semantic classification identity")
+        predicate = REQUIRED_SEMANTIC.replace("json_valid(data)", "json_valid(ledger.data)").replace("json_each(data)", "json_each(ledger.data)")
+        require(not db.execute("SELECT 1 FROM ledger LEFT JOIN ledger_semantic_classification c ON c.seq=ledger.seq "
+                               "WHERE ((" + predicate + ") IS NOT (c.seq IS NOT NULL)) "
+                               "OR (c.seq IS NOT NULL AND (c.id IS NOT ledger.id OR c.action_id IS NOT ledger.action_id "
+                               "OR c.session_id IS NOT ledger.session_id)) LIMIT 1").fetchone(),
+                "Semantic classification differs from authoritative originals")
+        require(not db.execute("SELECT 1 FROM ledger_semantic_classification c LEFT JOIN ledger ON ledger.seq=c.seq "
+                               "WHERE ledger.seq IS NULL LIMIT 1").fetchone(), "Orphan semantic classification")
+    return bool(current)
+
+
 FORMAT = "loom-stopped-state/v1"
 MANIFEST = "loom-state-manifest.json"
 DATABASES = ("ledger.sqlite", "learning.sqlite")
@@ -1871,7 +1957,8 @@ def inspect_sql(directory, file_names, known_version=None):
                 # v3 is opaque preservation under the existing stopped-storage
                 # authority, never permission to render a semantic record.
                 # The actual deployment owner must exclude unqualified executables.
-                if name == "ledger.sqlite" and "ledger" in tables:
+                if name == "ledger.sqlite":
+                    validate_classification(db)
                     if version == 3:
                         protected_files(directory, file_names)
                     else:
@@ -2186,6 +2273,19 @@ def sql_content_digest(directory, file_names):
                 continue
             with closing(sqlite3.connect((Path(scratch) / name).as_uri() + "?mode=rw", uri=True)) as db:
                 digest = hashlib.sha256()
+                # In promotion comparisons only, remove exactly the approved
+                # derived objects from the disposable copy after validation.
+                if name == "ledger.sqlite":
+                    validate_classification(db)
+                    for row in classification_objects(db):
+                        if row[0] == "trigger":
+                            db.execute("DROP TRIGGER " + row[1])
+                    for row in classification_objects(db):
+                        if row[1] in RETIRED_CLASSIFICATION:
+                            db.execute("DROP INDEX " + row[1])
+                    if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (CLASSIFICATION_TABLE,)).fetchone():
+                        db.execute("DROP TABLE " + CLASSIFICATION_TABLE)
+                    db.commit()
                 for statement in db.iterdump():
                     value = statement.encode("utf-8")
                     digest.update(len(value).to_bytes(8, "big"))
@@ -2275,6 +2375,7 @@ def do_promote(args):
                     "Promotion requires version 2 inside its transaction")
             require(not db.execute("SELECT 1 FROM ledger WHERE " + REQUIRED_SEMANTIC + " LIMIT 1").fetchone(),
                     "Unexpected required semantic material in legacy recovery set")
+            validate_classification(db, install=True)
             db.execute("PRAGMA user_version=3")
             db.commit()
         except BaseException:
@@ -2285,6 +2386,10 @@ def do_promote(args):
     verified = inspect_sql(destination, after.keys(), 3)
     expected = {name: dict(value) for name, value in data["databases"].items()}
     expected["ledger.sqlite"]["user_version"] = 3
+    # The only permitted schema change is the validated classification delta.
+    # The complete SQL dump with precisely those objects removed also binds
+    # every unrelated definition, authoritative row and sqlite_sequence.
+    expected["ledger.sqlite"]["schema_sha256"] = verified["ledger.sqlite"]["schema_sha256"]
     require(verified == expected and sql_content_digest(destination, after.keys()) == original
             and inventory(backup, manifest=True) == files and inventory(source) == files,
             "Promotion changed SQL content, paired consistency or recovery set")

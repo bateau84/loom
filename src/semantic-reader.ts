@@ -11,44 +11,108 @@ export class SemanticReaderUnavailable extends Error {
   constructor() { super("Semantic material unavailable for this reader"); this.name = "SemanticReaderUnavailable" }
 }
 
-// A sparse conservative candidate index avoids repeatedly parsing clean legacy
-// JSON. ASCII key names can be escaped via Unicode escapes. An escaped key,
-// repeated literal data member or reserved prefix makes a row a candidate.
-// False positives are classified strictly below. SQLite maintains this
-// derived acceleration on INSERT/UPDATE/DELETE, including older writers.
-export const semanticCandidateSQL = (column: string) =>
-  `(instr(${column}, '"semantic_v')>0 OR instr(${column}, char(92)||'u')>0
-    OR instr(substr(${column},instr(${column},'"data"')+6),'"data"')>0)`
-// Ordinary prose and artifact values are not extension keys. On a raw
-// suspect, discard only fixed nonsemantic value paths. Check duplicate
-// enclosing data independently; never remove an unknown extension member.
-// The strict json_each classifier still decides every remaining candidate.
-export const semanticIndexPredicate = (column: string) => {
-  const rest = `json_remove(${column},'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict')`
-  return `CASE WHEN ${semanticCandidateSQL(column)} AND json_valid(${column}) THEN ${semanticCandidateSQL(rest)} ELSE 0 END`
+// A02.8: persistent exact classification. The relation is derived, never
+// authority. SQLite maintains both conflict identities even with recursive
+// triggers disabled. Definitions are mirrored in the offline verifier.
+const classificationTable = "ledger_semantic_classification"
+const classificationDefinitions: Readonly<Record<string,string>> = {
+  "ledger_semantic_classification": "CREATE TABLE ledger_semantic_classification(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL)",
+  "ledger_semantic_classification_action": "CREATE INDEX ledger_semantic_classification_action ON ledger_semantic_classification(action_id,seq)",
+  "ledger_semantic_classification_session": "CREATE INDEX ledger_semantic_classification_session ON ledger_semantic_classification(session_id,seq)",
+  "ledger_semantic_classification_insert": "CREATE TRIGGER ledger_semantic_classification_insert AFTER INSERT ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+  "ledger_semantic_classification_update": "CREATE TRIGGER ledger_semantic_classification_update AFTER UPDATE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id OR seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+  "ledger_semantic_classification_delete": "CREATE TRIGGER ledger_semantic_classification_delete AFTER DELETE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id; END"
 }
-export const SEMANTIC_INDEX = "ledger_semantic_candidates"
-const semanticIndexes = [
-  [SEMANTIC_INDEX, "id,session_id,action_id,seq"],
-  ["ledger_semantic_action", "action_id,seq"],
-  ["ledger_semantic_session", "session_id,seq"],
-]
-export const semanticIndexDDL = semanticIndexes.map(([name, keys]) =>
-  `CREATE INDEX IF NOT EXISTS ${name} ON ledger(${keys}) WHERE ${semanticIndexPredicate("data")}`).join(";")
-
-/** Rebuild only the three derived acceleration indexes, atomically with
- * existing initialization. An older predicate is not a compatible index. */
-export function installSemanticIndexes(db: SQL): void {
-  for (const [name, keys] of semanticIndexes) {
-    const existing = db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(name) as { sql: string } | undefined
-    const expected = `CREATE INDEX ${name} ON ledger(${keys}) WHERE ${semanticIndexPredicate("data")}`
-    if (existing && existing.sql !== expected) db.exec("DROP INDEX " + name)
+const retiredDefinitions: Readonly<Record<string,readonly string[]>> = {
+  "ledger_semantic_candidates": [
+    "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+    "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+    "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+  ],
+  "ledger_semantic_action": [
+    "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+    "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+    "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+  ],
+  "ledger_semantic_session": [
+    "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+    "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+    "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+  ]
+}
+const normalizedSQL = (sql:string) => sql.trim().replace(/\s+/g," ")
+type SchemaObject={type:string;name:string;tbl_name:string;sql:string|null}
+const schemaObjects=(db:SQL)=>db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name GLOB 'ledger_semantic_*' OR tbl_name=? ORDER BY name").all(classificationTable) as SchemaObject[]
+const generation=(db:SQL)=>(classificationStatement(db,"PRAGMA schema_version").get() as {schema_version:number}).schema_version
+const validated=new WeakMap<SQL,number>()
+function assertLedgerShape(db:SQL) {
+  const cols=db.prepare("PRAGMA table_info(ledger)").all() as {name:string;type:string;notnull:number;pk:number}[]
+  const expected=[["seq","INTEGER",0,1],["id","TEXT",1,0],["action_id","TEXT",0,0],["session_id","TEXT",1,0],["kind","TEXT",1,0],["data","TEXT",1,0]]
+  if(JSON.stringify(cols.map(c=>[c.name,c.type,c.notnull,c.pk]))!==JSON.stringify(expected))
+    throw new SemanticReaderUnavailable()
+  const indexes=db.prepare("PRAGMA index_list(ledger)").all() as {name:string;unique:number;partial:number}[]
+  if(!indexes.some(i=>i.unique===1&&i.partial===0&&
+    JSON.stringify((db.prepare("PRAGMA index_info('"+i.name.replaceAll("'","''")+"')").all() as {name:string}[]).map(c=>c.name))==='["id"]'))throw new SemanticReaderUnavailable()
+}
+function verifyDefinitions(objects:SchemaObject[]):void {
+  const expected=Object.entries(classificationDefinitions)
+  if(objects.length!==expected.length+1)throw new SemanticReaderUnavailable()
+  for(const [name,sql] of expected) {
+    const row=objects.find(o=>o.name===name)
+    if(!row||row.sql===null||normalizedSQL(row.sql)!==normalizedSQL(sql))throw new SemanticReaderUnavailable()
   }
-  db.exec(semanticIndexDDL)
+  const auto=objects.find(o=>o.name==="sqlite_autoindex_"+classificationTable+"_1")
+  if(!auto||auto.type!=="index"||auto.tbl_name!==classificationTable||auto.sql!==null)throw new SemanticReaderUnavailable()
 }
-export function hasCurrentSemanticIndex(db: SQL): boolean {
-  const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(SEMANTIC_INDEX) as { sql: string } | undefined
-  return !!row && row.sql === `CREATE INDEX ${SEMANTIC_INDEX} ON ledger(id,session_id,action_id,seq) WHERE ${semanticIndexPredicate("data")}`
+function verifyEquality(db:SQL):void {
+  // Both directions: compare all authoritative rows to exact derived presence
+  // and binding; separately detect orphans. EXISTS streams without a corpus
+  // result or an arbitrary total-row/byte limit.
+  const row=db.prepare(`SELECT EXISTS(SELECT 1 FROM ledger LEFT JOIN ${classificationTable} c ON c.seq=ledger.seq
+    WHERE ((${requiredSemanticSQL("ledger.data")}) IS NOT (c.seq IS NOT NULL))
+      OR (c.seq IS NOT NULL AND (c.id IS NOT ledger.id OR c.action_id IS NOT ledger.action_id OR c.session_id IS NOT ledger.session_id)))
+    OR EXISTS(SELECT 1 FROM ${classificationTable} c LEFT JOIN ledger ON ledger.seq=c.seq WHERE ledger.seq IS NULL) AS invalid`).get() as {invalid:number}
+  if(row.invalid!==0)throw new SemanticReaderUnavailable()
+}
+export function initializeClassification(db:SQL, refuseAffected=false):void {
+  // Caller owns the Store initialization transaction, not a live rebuild.
+  assertLedgerShape(db)
+  const objects=schemaObjects(db), old=objects.filter(o=>Object.hasOwn(retiredDefinitions,o.name))
+  const current=objects.filter(o=>!Object.hasOwn(retiredDefinitions,o.name))
+  if(old.some(o=>o.type!=="index"||o.tbl_name!=="ledger"||o.sql===null||
+    !retiredDefinitions[o.name]!.some(sql=>normalizedSQL(sql)===normalizedSQL(o.sql!))))throw new SemanticReaderUnavailable()
+  if(current.length) {
+    if(old.length)throw new SemanticReaderUnavailable()
+    verifyDefinitions(current)
+  } else {
+    for(const row of old)db.exec("DROP INDEX "+row.name)
+    for(const sql of Object.values(classificationDefinitions))db.exec(sql)
+    // One complete INSERT SELECT streams ledger rows. It allocates no
+    // unbounded application array, does not change original rows or sequences.
+    db.exec(`INSERT INTO ${classificationTable}(seq,id,action_id,session_id)
+      SELECT seq,id,action_id,session_id FROM ledger WHERE ${requiredSemanticSQL("data")}`)
+  }
+  verifyDefinitions(schemaObjects(db))
+  verifyEquality(db)
+  if(refuseAffected&&db.prepare("SELECT 1 FROM "+classificationTable+" LIMIT 1").get())throw new SemanticReaderUnavailable()
+}
+/** Publish the generation captured in the successful owner initialization
+ * transaction, not a later observation of a possibly changed schema. */
+export function classificationGeneration(db:SQL):number {return generation(db)}
+export function admitClassification(db:SQL, gen:number):void {validated.set(db,gen)}
+/** Called inside the same read/write snapshot as material selection. An
+ * independent reader or changed generation must validate definitions AND
+ * equality before an absent classification can be trusted. */
+export function assertClassification(db:SQL):void {
+  const gen=generation(db)
+  if(validated.get(db)===gen)return
+  assertLedgerShape(db)
+  verifyDefinitions(schemaObjects(db))
+  verifyEquality(db)
+  validated.set(db,gen)
+}
+export function classifiedLedgerSQL(alias="ledger"):string {
+  return `EXISTS(SELECT 1 FROM ${classificationTable} WHERE seq=${alias}.seq)`
 }
 
 /** Synchronous, nestable owner snapshots; never hold one across an await.
@@ -87,7 +151,7 @@ export function withOwnerWrite<T>(db: SQL, write: () => T): T {
 // Inspect enclosing members, not $.data (SQLite and JS disagree on duplicate
 // keys). Explicit null, unsupported versions and ambiguous data are not legacy.
 // Invalid legacy JSON retains the existing owner's corruption behavior.
-export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source") =>
+export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source" | "NEW.data") =>
   `CASE WHEN json_valid(${column}) THEN
     (SELECT count(*) FROM json_each(${column}) AS enclosing WHERE enclosing.key='data')>1
     OR EXISTS (
@@ -112,20 +176,16 @@ function classificationStatement(db: SQL, sql: string) {
   if (statements.size < 32) statements.set(sql, prepared)
   return prepared
 }
-export function requireLegacyLedger(db: SQL, where: string, params: readonly unknown[] = [], indexed = true): void {
-  const index = /\bid\s*(?:=\?|IN\s*\()/i.test(where) ? SEMANTIC_INDEX : where.includes("session_id=?") ? "ledger_semantic_session"
-    : where.includes("action_id=?") || where.includes("action_id IS ?") ? "ledger_semantic_action" : SEMANTIC_INDEX
-  const table = indexed ? "ledger INDEXED BY " + index : "ledger"
-  const condition = `(${semanticIndexPredicate("data")}) AND (${where})`
-  // Both the bounded candidate set and its exact classifier share this
-  // statement snapshot; no separate probe/classification race.
-  const row = classificationStatement(db, `WITH suspected AS MATERIALIZED (
-      SELECT seq,octet_length(data) AS bytes FROM ${table} WHERE ${condition} LIMIT 2001
-    ), allowance AS (SELECT count(*) AS n,coalesce(sum(bytes),0) AS total,coalesce(max(bytes),0) AS largest FROM suspected)
-    SELECT CASE WHEN n>2000 OR total>67108864 OR largest>393216 THEN 1
-      ELSE EXISTS(SELECT 1 FROM suspected JOIN ledger USING(seq) WHERE ${requiredSemanticSQL("ledger.data")}) END AS unavailable
-    FROM allowance`).get(...params) as { unavailable: number }
-  if (row.unavailable !== 0) throw new SemanticReaderUnavailable()
+export function requireLegacyLedger(db: SQL, where: string, params: readonly unknown[] = []): void {
+  withOwnerSnapshots([db],()=>{
+    assertClassification(db)
+    // All predicates are owner-authored. The sparse scope bindings are exact;
+    // kind is the only non-derived field used by callers, so consult the
+    // authoritative row by seq without scanning clean bodies.
+    const predicate=where.replace(/\bkind\b/g,"(SELECT kind FROM ledger WHERE seq=ledger_semantic_classification.seq)")
+    if(classificationStatement(db,`SELECT 1 FROM ${classificationTable} WHERE (${predicate}) LIMIT 1`).get(...params))
+      throw new SemanticReaderUnavailable()
+  })
 }
 
 /** A bounded, already-authorized owner selection of exact ledger identities.

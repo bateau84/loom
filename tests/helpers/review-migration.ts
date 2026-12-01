@@ -5,6 +5,7 @@ import { snapshot, type Snapshot } from "../fixtures/baseline-c9ffcfa/oracle.js"
 // Explicit additive allowances, independent of production DDL. Every pre-existing
 // SQL declaration and stored row must still match the untouched v1 snapshot.
 const columns: Record<string, string[]> = {
+  ledger_semantic_classification: ["seq", "id", "action_id", "session_id"],
   review_store_identity: ["singleton", "store_id"],
   review_requests: ["request_id", "requester_session", "data", "membership_data", "created_at"],
   review_relationships: ["sequence", "id", "request_id", "data"],
@@ -13,9 +14,9 @@ const columns: Record<string, string[]> = {
   review_issue_outcomes: ["sequence", "attempt_id", "status", "source_ref", "reason", "recorded_at"],
 }
 const indexes: Array<{ name: string; table: string; columns: string[]; unique: number }> = [
-  { name: "ledger_semantic_action", table: "ledger", columns: ["action_id", "seq"], unique: 0 },
-  { name: "ledger_semantic_candidates", table: "ledger", columns: ["id", "session_id", "action_id", "seq"], unique: 0 },
-  { name: "ledger_semantic_session", table: "ledger", columns: ["session_id", "seq"], unique: 0 },
+  { name: "ledger_semantic_classification_action", table: "ledger_semantic_classification", columns: ["action_id", "seq"], unique: 0 },
+  { name: "ledger_semantic_classification_session", table: "ledger_semantic_classification", columns: ["session_id", "seq"], unique: 0 },
+  { name: "sqlite_autoindex_ledger_semantic_classification_1", table: "ledger_semantic_classification", columns: ["id"], unique: 1 },
   { name: "review_requests_requester", table: "review_requests", columns: ["requester_session", "request_id"], unique: 0 },
   { name: "review_relationships_request", table: "review_relationships", columns: ["request_id", "sequence"], unique: 0 },
   { name: "review_issue_request", table: "review_issue_intents", columns: ["request_id", "sequence"], unique: 0 },
@@ -44,6 +45,7 @@ export function assertReviewMigration(db: Database, original: Snapshot, expected
   const allowed = [
     ...Object.keys(columns).map(name => ({ type: "table", name, tbl_name: name })),
     ...indexes.map(index => ({ type: "index", name: index.name, tbl_name: index.table })),
+    ...["insert","update","delete"].map(op=>({type:"trigger",name:"ledger_semantic_classification_"+op,tbl_name:"ledger"})),
     { type: "index", name: "ledger_question_inbox", tbl_name: "ledger" },
   ].sort((a, b) => identity(a).localeCompare(identity(b)))
   assert.deepEqual(extra, allowed, "Migration added unexpected schema objects")
@@ -60,17 +62,17 @@ export function assertReviewMigration(db: Database, original: Snapshot, expected
     const list = db.query('PRAGMA index_list("' + expected.table + '")').all() as Array<{ name: string; unique: number }>
     assert.equal(list.find(index => index.name === expected.name)?.unique, expected.unique)
   }
-  // The approved compatibility acceleration is additive only. Independently
-  // assert the exact partial predicates: no new persistent classified state,
-  // unconditional index, or change to a pre-existing schema declaration.
-  const raw = `(instr(data, '"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'"data"')+6),'"data"')>0)`
-  const remaining = "json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict')"
-  const predicate = `CASE WHEN ${raw} AND json_valid(data) THEN (instr(${remaining}, '"semantic_v')>0 OR instr(${remaining}, char(92)||'u')>0 OR instr(substr(${remaining},instr(${remaining},'"data"')+6),'"data"')>0) ELSE 0 END`
-  for (const expected of indexes.filter(index => index.name.startsWith("ledger_semantic_"))) {
-    const row = current.schema.find(row => row.type === "index" && row.name === expected.name)
-    assert.equal(row?.sql?.replace(/\s+/g, " ").trim(),
-      "CREATE INDEX " + expected.name + " ON ledger(" + expected.columns.join(",") + ") WHERE " + predicate)
-  }
+  // Exact approved additive schema, independently asserted against fixed SQL.
+  const expectedDefinitions:Record<string,string> = {
+  "ledger_semantic_classification": "CREATE TABLE ledger_semantic_classification(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL)",
+  "ledger_semantic_classification_action": "CREATE INDEX ledger_semantic_classification_action ON ledger_semantic_classification(action_id,seq)",
+  "ledger_semantic_classification_session": "CREATE INDEX ledger_semantic_classification_session ON ledger_semantic_classification(session_id,seq)",
+  "ledger_semantic_classification_insert": "CREATE TRIGGER ledger_semantic_classification_insert AFTER INSERT ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+  "ledger_semantic_classification_update": "CREATE TRIGGER ledger_semantic_classification_update AFTER UPDATE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id OR seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+  "ledger_semantic_classification_delete": "CREATE TRIGGER ledger_semantic_classification_delete AFTER DELETE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id; END"
+}
+  for(const [name,sql] of Object.entries(expectedDefinitions))
+    assert.equal(current.schema.find(row=>row.name===name)?.sql?.trim().replace(/\s+/g," "),sql.trim().replace(/\s+/g," "))
   const inbox = current.schema.find(row => row.type === "index" && row.name === "ledger_question_inbox")
   assert.equal(inbox?.sql?.replace(/\s+/g, " ").trim(),
     "CREATE INDEX ledger_question_inbox ON ledger(json_extract(data,'$.data.expected_session'),seq) WHERE kind='question' AND json_extract(data,'$.data.format')='loom-question/v2'")

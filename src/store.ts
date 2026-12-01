@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL, installSemanticIndexes, withOwnerSnapshots, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -85,7 +85,7 @@ export class Store {
   readonly history: FullHistory
   readonly engineeringHistory: EngineeringHistory
   readonly reviews: ReviewRequests
-  constructor(private db: SQL, _projectScope = "") {
+  constructor(private db: SQL, _projectScope = "", refuseAffected = false) {
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
     if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
     db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
@@ -114,13 +114,15 @@ export class Store {
       CREATE INDEX IF NOT EXISTS ledger_observation_action ON ledger(action_id, seq) WHERE kind='observation';
       CREATE INDEX IF NOT EXISTS ledger_observation_scope ON ledger(action_id, json_extract(data,'$.node_id'), seq) WHERE kind='observation';
       `)
-      installSemanticIndexes(db)
+      initializeClassification(db, refuseAffected)
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
       this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
       this.engineeringHistory = new EngineeringHistory(this, db)
       if (version.user_version < 2) db.exec("PRAGMA user_version=2")
+      const generation=classificationGeneration(db)
       db.exec("COMMIT")
+      admitClassification(db,generation)
     } catch (error) { db.exec("ROLLBACK"); throw error }
   }
   /** Stable within a host lifetime, even when a replacement opens a new connection. */
@@ -432,7 +434,7 @@ export class Store {
       bounded AS MATERIALIZED (
         SELECT ledger.seq,ledger.id,ledger.action_id,ledger.session_id,ledger.kind,octet_length(ledger.data) AS stored_bytes,
           CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes THEN
-            CASE WHEN length(ledger.data)<=${PROCESSING_LIMITS.recordChars} AND json_valid(ledger.data) AND NOT (${requiredSemanticSQL("ledger.data")}) THEN ledger.data END END AS source
+            CASE WHEN length(ledger.data)<=${PROCESSING_LIMITS.recordChars} AND json_valid(ledger.data) AND NOT (${classifiedLedgerSQL("ledger")}) THEN ledger.data END END AS source
         FROM wanted JOIN ledger ON ledger.seq=wanted.seq
       )
       SELECT seq,CASE WHEN json_type(source)='object' AND json_type(source,'$.data')='object'
@@ -489,12 +491,14 @@ export class Store {
   }
   /** Read only already-selected immutable records, after reserving their byte sizes. */
   hydrateLedger(candidates: LedgerCandidate[]) {
+    return withOwnerSnapshots([this.db],()=>{
+    assertClassification(this.db)
     reserveLedger(candidates)
     if (!candidates.length) return []
     // Recheck each reservation in SQL. Even a same-user external writer growing
     // a body between queries cannot make the driver materialize unreserved text.
     const rows = this.db.prepare(`WITH wanted(seq,max_bytes) AS (VALUES ${candidates.map(() => "(?,?)").join(",")})
-      SELECT ledger.seq, CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes AND NOT (${requiredSemanticSQL("ledger.data")}) THEN ledger.data END AS data
+      SELECT ledger.seq, CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes AND NOT (${classifiedLedgerSQL("ledger")}) THEN ledger.data END AS data
       FROM wanted JOIN ledger ON ledger.seq=wanted.seq`)
       .all(...candidates.flatMap(row => [row.seq, row.data_bytes])) as { seq: number; data: string }[]
     if (rows.length !== candidates.length) throw new Error("Selected ledger records disappeared during retrieval")
@@ -503,6 +507,7 @@ export class Store {
       const record = parse<LedgerRecord>(bySeq.get(candidate.seq))
       requireLegacyRecord(record)
       return { sequence: candidate.seq, ...record }
+    })
     })
   }
 
