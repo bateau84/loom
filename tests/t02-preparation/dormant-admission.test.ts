@@ -159,7 +159,7 @@ test("unqualified route, unknown shape, unresolved pin and changed dependency ca
   } finally { f.close() }
 })
 
-test("registered legacy exact read remains permitted, affected root is withheld before a permission prompt and producer stays disabled", async () => {
+test("registered legacy exact read preserves authority before affected classification; producer stays disabled", async () => {
   const f = await registeredLoom()
   try {
     const action = (await f.invoke("action",{ operation:"create", title:"Legacy",goal:"Preserve independent reads" },actor.session_id)).result
@@ -169,12 +169,20 @@ test("registered legacy exact read remains permitted, affected root is withheld 
       const record = inject(db,"SYNTHETIC PRIVATE",semantic(),actor,action.id)
       const allowed = await f.invoke("record",{ operation:"query",action_id:action.id,record_id:legacy.id,projection:"fields",fields:["statement"] })
       expect(allowed.result.items[0].data.statement).toBe("Legacy positive")
+      const denied = new Error("controlled existing source denial")
+      f.permission.beforeReturn = async () => { throw denied }
+      for (const id of [legacy.id,randomUUID(),record.id]) {
+        const prior = f.permissionRequests.length
+        await expect(f.invoke("record",{operation:"query",action_id:action.id,record_id:id,projection:"fields",fields:["statement"]})).rejects.toThrow(denied.message)
+        expect(f.permissionRequests.length-prior).toBe(1)
+      }
       const prior = f.permissionRequests.length
-      await expect(f.invoke("record",{ operation:"query",action_id:action.id,record_id:record.id,projection:"fields",fields:["statement"] })).rejects.toThrow("Semantic material unavailable")
-      await expect(f.invoke("history",{ operation:"read",action_id:action.id })).rejects.toThrow("Semantic material unavailable")
-      expect(f.permissionRequests.length).toBe(prior)
+      await expect(f.invoke("history",{operation:"read",action_id:action.id})).rejects.toThrow(denied.message)
+      expect(f.permissionRequests.length-prior).toBe(1)
+      f.permission.beforeReturn = undefined
+      await expect(f.invoke("record",{operation:"query",action_id:action.id,record_id:record.id,projection:"fields",fields:["statement"]})).rejects.toThrow("Semantic material unavailable")
       const count = db.query("SELECT COUNT(*) AS n FROM ledger").get()
-      await expect(f.invoke("record",{ operation:"add",action_id:action.id,kind:"result",statement:"No append",semantic:{version:1} })).rejects.toThrow("Semantic material unavailable")
+      await expect(f.invoke("record",{operation:"add",action_id:action.id,kind:"result",statement:"No append",semantic:{version:1}})).rejects.toThrow("Semantic material unavailable")
       expect(db.query("SELECT COUNT(*) AS n FROM ledger").get()).toEqual(count)
     } finally { db.close() }
   } finally { await f.close() }
@@ -250,4 +258,76 @@ test("legacy rollback copy stays readable; candidate raw report and paired resto
     try { expect(db.query("SELECT data FROM ledger WHERE id=?").get(affected.id)).toEqual({data:canonical(affected)}) }
     finally { db.close() }
   } finally { rmSync(root,{recursive:true,force:true}) }
+})
+
+test("M02: duplicate enclosing data and escaped required extension cannot pass metadata or exact field projection", () => {
+  const db = new Database(":memory:")
+  try {
+    const store = new Store(db)
+    const action = store.create("Compatibility", "Ambiguity must not be legacy", actor)
+    const good = store.record(actor,{ action_id: action.id },{kind:"result",statement:"Legacy positive"})
+    const body = canonical(good), originalData = canonical(good.data)
+    for (const replacement of [
+      '"data":'+originalData+',"data":{"semantic_v1":{},"statement":"SECOND PRIVATE"}',
+      '"data":'+originalData+',"d\\u0061ta":{"semantic_v1":{}}',
+      '"data":{"semant\\u0069c_v1":null,"statement":"ESCAPED PRIVATE"}',
+      '"data":'+originalData+',"data":'+originalData,
+    ]) {
+      db.query("UPDATE ledger SET data=? WHERE id=?").run(body.replace('"data":'+originalData,replacement),good.id)
+      for (const projection of ["metadata","fields"] as const)
+        expect(() => store.records({action_id:action.id,record_id:good.id,projection,...(projection==="fields"?{fields:["statement" as const]}:{})})).toThrow("Semantic material unavailable")
+    }
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(body,good.id)
+    expect(store.records({action_id:action.id,record_id:good.id,projection:"fields",fields:["statement"]}).items[0]?.data.statement).toBe("Legacy positive")
+  } finally { db.close() }
+})
+
+test("M03: immutable historical scope remains readable after an unrelated or later required-semantic append", async () => {
+  const f = await registeredLoom()
+  try {
+    const a = (await f.invoke("action",{operation:"create",title:"Historical",goal:"Read pinned legacy"},actor.session_id)).result
+    const b = (await f.invoke("action",{operation:"create",title:"Other",goal:"Outside selection"},actor.session_id)).result
+    const original = (await f.invoke("record",{operation:"add",action_id:a.id,kind:"result",statement:"Prior legacy"},actor.session_id)).result
+    const first = (await f.invoke("history",{operation:"read",action_id:a.id})).result
+    const db = new Database(join(f.directory,"state","loom","actions-v1",digest({project:"tool-help",canonical:f.directory}),"ledger.sqlite"))
+    try {
+      inject(db,"OTHER PRIVATE",semantic(),actor,b.id)
+      inject(db,"LATER PRIVATE",semantic(),actor,a.id)
+      const pinned = (await f.invoke("history",{operation:"read",action_id:a.id,
+        through:first.boundary.observed_through})).result
+      expect(pinned.totals).toEqual(first.totals)
+      expect(JSON.stringify(pinned)).not.toContain("PRIVATE")
+      const exact = (await f.invoke("record",{operation:"query",action_id:a.id,record_id:original.id,projection:"fields",fields:["statement"]})).result
+      expect(exact.items[0].data.statement).toBe("Prior legacy")
+      await expect(f.invoke("history",{operation:"read",action_id:a.id})).rejects.toThrow(/unavailable/i)
+    } finally { db.close() }
+  } finally { await f.close() }
+})
+
+test("records page classification, membership/lookahead and hydration share a file-backed read snapshot", () => {
+  const root = mkdtempSync(join(tmpdir(),"loom-t02-read-snapshot-"))
+  const path = join(root,"ledger.sqlite"), writerDB = new Database(path), readerDB = new Database(path)
+  try {
+    const writer = new Store(writerDB)
+    const a = writer.create("Snapshot","Coherent old page",actor)
+    const original = writer.record(actor,{action_id:a.id},{kind:"result",statement:"Independent original"})
+    let injected = false
+    const sql: SQL = {exec: text => readerDB.exec(text),prepare(text) {
+      const statement = readerDB.prepare(text)
+      return {get:(...args)=>statement.get(...args),run:(...args)=>statement.run(...args),all:(...args)=>{
+        // Independent writer changes only membership after classification.
+        if (!injected && /^SELECT seq,octet_length\\(data\\)/.test(text)) {
+          injected = true
+          inject(writerDB,"LOOKAHEAD PRIVATE",semantic(),actor,a.id)
+        }
+        return statement.all(...args)
+      }}
+    }}
+    const reader = new Store(sql)
+    const before = reader.records({action_id:a.id,limit:1,projection:"metadata"})
+    expect(injected).toBe(true)
+    expect(before.items.map(item=>item.id)).toEqual([original.id])
+    expect(before.next_after).toBeNull()
+    expect(()=>reader.records({action_id:a.id,limit:1,projection:"metadata"})).toThrow(/unavailable/i)
+  } finally { readerDB.close();writerDB.close();rmSync(root,{recursive:true,force:true}) }
 })
