@@ -36,7 +36,14 @@ export function projectReceipt(tool: string, inputValue: unknown, resultValue: u
   const text = resultText(resultValue)
   if (!text) return undefined
   let result: Obj
-  try { result = object(object(JSON.parse(text)).result) } catch { return undefined }
+  try {
+    const parsed = JSON.parse(text)
+    // The registered legacy text contract is compact JSON.stringify output.
+    // Reject ambiguous/non-original encodings rather than accepting the last
+    // duplicate member (which could erase required semantics).
+    if (JSON.stringify(parsed) !== text) return undefined
+    result = object(object(parsed).result)
+  } catch { return undefined }
   if (["loom_record", "loom.record"].includes(tool)) {
     const operation = input.operation
     let record: Obj

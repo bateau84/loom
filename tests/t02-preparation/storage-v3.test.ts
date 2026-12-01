@@ -65,17 +65,46 @@ test("F01 F06 F07 F08 F09 F10 F11: real paired dormant promotion, old binaries, 
     expect(version(active)).toEqual({user_version:3})
     expect(fileSet(source)).toEqual(sourceBefore)
     expect(fileSet(legacyBackup)).toEqual(legacyBefore)
+    // Interrupt the real promotion subprocess at both sides of the SQLite
+    // durable commit. These are protected staging copies, never published.
+    for(const phase of ["before","after"]){
+      const parent=join(protectedParent,"crash-"+phase);mkdirSync(parent,{mode:0o700})
+      const destination=join(parent,scope)
+      const crash=run(["python3","-c",`import importlib.util,os,pathlib,sqlite3,sys
+tool,phase,destination=sys.argv[1:4]
+spec=importlib.util.spec_from_file_location("promotion_under_test",tool)
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+original=sqlite3.connect
+target=(pathlib.Path(destination)/"ledger.sqlite").as_uri()+"?mode=rw"
+class Interrupted(sqlite3.Connection):
+ def commit(self):
+  if phase=="before": os._exit(71)
+  super().commit();os._exit(72)
+def connect(path,*args,**kwargs):
+ if path==target: kwargs["factory"]=Interrupted
+ return original(path,*args,**kwargs)
+sqlite3.connect=connect
+sys.argv=[tool]+sys.argv[4:]
+module.main()
+`,tool,phase,destination,...promote(source,destination)])
+      expect(crash.exitCode).toBe(phase==="before"?71:72)
+      expect(version(destination)).toEqual({user_version:phase==="before"?2:3})
+      expect(crash.stdout.toString()).not.toContain("PROMOTION VERIFIED")
+      expect(fileSet(source)).toEqual(sourceBefore);expect(fileSet(legacyBackup)).toEqual(legacyBefore)
+    }
     const state=openState(active)
     const original={id:randomUUID(),...actor,created_at:new Date().toISOString(),kind:"result",data:{
       statement:"PRIVATE SYNTHETIC UNKNOWN SEMANTIC",artifact_refs:[],evidence_ids:[],verification:"agent-reported; not independently validated by Loom",
       semantic_v1:{version:99}
     }} as LedgerRecord
+    const retainedPin={key:{kind:"ledger",store_id:storeID,session_id:legacy.session_id,record_id:legacy.id},revision:digest(legacy),representation:"ledger-original",resolution:{kind:"owner-key"}}
+    const normalized: LedgerRecord={id:randomUUID(),...actor,created_at:new Date().toISOString(),kind:"result",data:{statement:"Normalized retained dependency",artifact_refs:[],evidence_ids:[],verification:"agent-reported; not independently validated by Loom",semantic_v1:{version:1,additional:[],statement:{scope:{subjects:[],conditions:null,proposition:null},evidence:[],relations:[],limitations:[],open_questions:[],next_discriminating_check:null,checks:[],authority:null,applicability:[],dependencies:{qualification:"identified",required:[{kind:"source",pin:retainedPin}]}}}}}
     try{
       expect(state.store.reviews.storeID).toBe(storeID)
       expect(canonical(state.learning.automatic.history.report(learned.batch_id!,actor.session_id))).toBe(frozen)
       expect(state.store.records({session_id:actor.session_id,record_id:legacy.id}).items[0]?.data.statement).toBe(legacy.data.statement)
       // Fixture bypasses the disabled producer, never a production write.
-      state.ledger.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(original.id,null,actor.session_id,original.kind,canonical(original))
+      for(const row of [original,normalized])state.ledger.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(row.id,null,actor.session_id,row.kind,canonical(row))
       expect(()=>state.store.records({session_id:actor.session_id,record_id:original.id})).toThrow(/unavailable/i)
       expect(()=>state.store.append({...actor,kind:"result",data:{statement:"not authorized",semantic_v1:{version:1}}})).toThrow(/unavailable/i)
       expect(state.ledger.query("PRAGMA user_version").get()).toEqual({user_version:3})
@@ -112,7 +141,7 @@ test("F01 F06 F07 F08 F09 F10 F11: real paired dormant promotion, old binaries, 
     try{
       expect(compatible.store.reviews.storeID).toBe(storeID)
       expect(compatible.ledger.query("PRAGMA user_version").get()).toEqual({user_version:3})
-      expect(compatible.ledger.query("SELECT data FROM ledger WHERE id=?").get(original.id)).toEqual({data:canonical(original)})
+      for(const row of [original,normalized])expect(compatible.ledger.query("SELECT data FROM ledger WHERE id=?").get(row.id)).toEqual({data:canonical(row)})
       expect(canonical(compatible.learning.automatic.history.report(learned.batch_id!,actor.session_id))).toBe(frozen)
       expect(()=>compatible.store.records({session_id:actor.session_id})).toThrow(/unavailable/i)
     }finally{compatible.close()}

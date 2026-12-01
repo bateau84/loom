@@ -23,6 +23,15 @@ test("observer hashes exact public records and rejects mismatched query or trunc
   expect(projectReceipt("loom.record", { operation: "add", kind: "result" }, wrapped({ status: "PASS" }))).toBeUndefined()
 })
 
+test("observer refuses required or ambiguous record material before producing a receipt",()=>{
+  const input={operation:"add",kind:"result"}
+  expect(projectReceipt("loom.record",input,wrapped({...record,data:{...record.data,semantic_v1:null}}))).toBeUndefined()
+  const text=JSON.stringify({result:record})
+  const ambiguous=text.replace('"data":'+JSON.stringify(record.data),'"data":{"semantic_v1":{}},"data":'+JSON.stringify(record.data))
+  expect(ambiguous).not.toBe(text)
+  expect(projectReceipt("loom.record",input,{content:ambiguous})).toBeUndefined()
+})
+
 test("observer preserves tool result identity without copying skill, trace or subagent text", () => {
   const skill = projectReceipt("skill", { id: "agent-run-audit" }, { content: "PRIVATE skill" })
   expect(skill?.delivered_result_sha256).toMatch(/^[a-f0-9]{64}$/)

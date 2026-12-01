@@ -72,7 +72,12 @@ jobs:
         if: success() || failure()
         run: |
           set -o pipefail
-          LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" LOOM_T02_REVIEWED="$RUNNER_TEMP/t02-reviewed-reader" bun test tests/t02-preparation/storage-v3.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/storage-v3.log"
+          # Disposable hosted runner only: actual process visibility and separate
+          # UID access checks. No repository credentials or secrets are passed.
+          sudo -n -- unshare --mount --pid --fork --mount-proc env \
+            LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" \
+            LOOM_T02_REVIEWED="$RUNNER_TEMP/t02-reviewed-reader" \
+            "$(command -v bun)" test tests/t02-preparation/storage-v3.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/storage-v3.log"
       - name: Comparable native performance witnesses (unchanged 5s test budget)
         if: success() || failure()
         run: |
