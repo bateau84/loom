@@ -133,19 +133,22 @@ export class LearningSources {
   recordedCompletion(input: EvaluationTarget, id: string): LearningSource {
     const owner = this.recordedCompletionScope(input, id)
     const source = this.ledger(owner.session_id, owner.id)
-    if (!source || this.isEvaluation(source.ref)) throw new Error("Engineering completion original unavailable")
+    if (!source || this.evaluationPurpose(source.ref, source)) throw new Error("Engineering completion original unavailable")
     return source
   }
 
   /** Native parts identify the wrapper, while observed inner tools can share
    * its IDs. Never treat that group identity as unique inner-call provenance. */
   isEvaluation(ref: EvaluationSourceRef): boolean {
+    return this.evaluationPurpose(ref)
+  }
+  private evaluationPurpose(ref: EvaluationSourceRef, original?: LearningSource): boolean {
     if (!ref.session_id) return false
     if (evaluationSessionActivity(this.learningDB, ref.session_id)) return true
     if (ref.kind === "native-call" && ref.message_id)
       return evaluationInvocationActivity(this.learningDB, { session_id: ref.session_id, message_id: ref.message_id, call_id: ref.id })
     if (ref.kind !== "ledger-record") return false
-    const source = this.ledger(ref.session_id, ref.id)
+    const source = original ?? this.ledger(ref.session_id, ref.id)
     if (!source || source.ref.revision !== ref.revision || source.ref.sha256 !== ref.sha256) return false
     const data = source.value.data
     if (!data || typeof data !== "object" || Array.isArray(data)) return false
@@ -201,7 +204,7 @@ export class LearningSources {
           : candidate.kind === "objective" || candidate.kind === "objective-link" ? this.objectiveSource(session, candidate.kind, candidate.id)
           : this.reviewSource(session, candidate.kind as "review-request" | "review-relationship", candidate.id)
         if (!source) throw new Error("Increment original unavailable")
-        if (this.isEvaluation(source.ref) || !this.isEngineeringEligible(source.ref)) { excluded++; break }
+        if (this.evaluationPurpose(source.ref, source) || !this.isEngineeringEligible(source.ref)) { excluded++; break }
         canonical(source.value, budget); selected.push(source.ref)
         break
       }
@@ -273,7 +276,7 @@ export class LearningSources {
     const source = ref.kind === "ledger-record" ? this.ledger(ref.session_id, ref.id)
       : ref.kind === "objective" || ref.kind === "objective-link" ? this.objectiveSource(ref.session_id, ref.kind, ref.id)
       : ref.kind === "review-request" || ref.kind === "review-relationship" ? this.reviewSource(ref.session_id, ref.kind, ref.id) : null
-    return source && source.ref.sha256 === ref.sha256 && source.ref.revision === ref.revision && !this.isEvaluation(ref)
+    return source && source.ref.sha256 === ref.sha256 && source.ref.revision === ref.revision && !this.evaluationPurpose(ref, source)
       && this.isEngineeringEligible(ref) ? source : null
   }
 

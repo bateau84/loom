@@ -433,3 +433,21 @@ test("T02.2 cached objective and related-link originals cannot outlive affected 
     expect(state.learning.trends.compare(query).population.excluded.undated_origin_registration_candidates).toBe(1)
   }finally{state.close();rmSync(root,{recursive:true,force:true})}
 })
+
+
+test("T02.2 affected specialized objective basis leaves no incremental subject or frozen batch",async()=>{
+  const root=mkdtempSync(join(tmpdir(),"loom-t02-subject-basis-")),state=openState(root)
+  const snapshot=()=>canonical((state.derived.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all() as {name:string}[])
+    .map(({name})=>({name,rows:state.derived.query('SELECT * FROM "'+name.replace(/"/g,'""')+'"').all().map(row=>canonical(row)).sort()})))
+  try{
+    const source=state.store.record({session_id:"basis-owner",agent:"author"},undefined,{kind:"result",statement:"Independent earlier basis"})
+    const index=state.learning.objectives
+    index.create(actor,index.ledgerSource(source.id),"Authored objective")
+    state.ledger.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...source,data:{...source.data,semantic_v1:{version:99}}}),source.id)
+    const before=snapshot()
+    await expect(state.learning.automatic.run(actor.session_id,async()=>{},signal(),{incremental:true})).rejects.toThrow(/unavailable/i)
+    expect(snapshot()).toBe(before)
+    state.ledger.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(source),source.id)
+    expect((await state.learning.automatic.run(actor.session_id,async()=>{},signal(),{incremental:true})).state).toBe("complete")
+  }finally{state.close();rmSync(root,{recursive:true,force:true})}
+})

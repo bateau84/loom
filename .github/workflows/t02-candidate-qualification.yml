@@ -66,7 +66,12 @@ jobs:
           cd "$RUNNER_TEMP/t02-residual-baseline"
           git rev-parse HEAD
           bun install --frozen-lockfile
+          # Historical witness is diagnostic, including its original timeout.
+          set +e
           bun test --preload "$GITHUB_WORKSPACE/tests/t02-preparation/profile-native.ts" --test-name-pattern "a settled parent with 260 descendants" tests/engineering-participant-lifecycle-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/residual-baseline-profile.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "Residual baseline exit=$status" | tee -a "$RUNNER_TEMP/t02-candidate/residual-baseline-profile.log"
       - name: Explicit typecheck including nested candidate tests
         run: |
           set -o pipefail

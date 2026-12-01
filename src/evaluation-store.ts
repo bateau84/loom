@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { canonical, digest, ProcessingBudget, uid, type Actor } from "./model.js"
 import type { SQL } from "./store.js"
+import { withOwnerSnapshots, withOwnerWrite } from "./semantic-reader.js"
 import { IsolatedLearningSessions } from "./isolated-learning-session.js"
 import { evaluatorMethod, parseEvaluatorMethod, type EvaluatorMethodManifest } from "./evaluator-method.js"
 import { assertEvaluatorReceiptProgress, evaluatorEnrollmentKey, parseEvaluatorAdmission, parseEvaluatorReceipt,
@@ -189,9 +190,7 @@ export class EvaluationStore {
   }
 
   private transaction<T>(run: () => T, mode: "read" | "write" = "write"): T {
-    this.db.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE")
-    try { const result = run(); this.db.exec("COMMIT"); return result }
-    catch (error) { try { this.db.exec("ROLLBACK") } catch { /* A lost COMMIT acknowledgement may follow a durable commit. */ } throw error }
+    return mode === "read" ? withOwnerSnapshots([this.db], run) : withOwnerWrite(this.db, run)
   }
   private row(id: string, owner?: string): BatchRow {
     const row = this.db.prepare("SELECT * FROM learning_evaluation_batches WHERE id=?").get(text(id, "batch ID", 200)) as BatchRow | undefined

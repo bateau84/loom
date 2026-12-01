@@ -1,5 +1,6 @@
 import { canonical, digest, ProcessingBudget, uid, type Actor } from "./model.js"
 import type { SQL } from "./store.js"
+import { withOwnerWrite } from "./semantic-reader.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
 import type { LearningFrontier, LearningSources } from "./learning-sources.js"
 import { parseEvaluatorAdmission } from "./evaluator-execution-contract.js"
@@ -273,8 +274,7 @@ export class EvaluationSubjects {
   private save(proposal: EvaluationSubjectProposal): EvaluationSubject {
     canonical(proposal, new ProcessingBudget(160000))
     const subject_id = "subject-" + digest(proposal)
-    this.db.exec("BEGIN IMMEDIATE")
-    try {
+    return withOwnerWrite(this.db, () => {
       this.schema(true)
       const existing = this.db.prepare("SELECT 1 FROM learning_subject_subjects WHERE id=?").get(subject_id)
       if (!existing) {
@@ -284,9 +284,8 @@ export class EvaluationSubjects {
       const saved = this.read(subject_id, proposal.owner_session)
       const { subject_id: _id, sha256: _sha, created_at: _time, ...actual } = saved
       if (canonical(actual) !== canonical(proposal)) throw new Error("Evaluation subject immutable identity conflict")
-      this.db.exec("COMMIT")
       return saved
-    } catch (error) { this.db.exec("ROLLBACK"); throw error }
+    })
   }
 
   establish(actor: Actor, input: EvaluationSubjectInput, origin?: EvaluationInvocation): EvaluationSubject {

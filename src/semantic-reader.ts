@@ -66,6 +66,24 @@ export function withOwnerSnapshots<T>(connections: readonly SQL[], read: () => T
   }
 }
 
+// A synchronous transaction belongs to the learning owner only. Nested owner
+// writes use savepoints; no transaction or source admission spans an await.
+// This is not a cross-database commit or a cached authorization decision.
+const ownerWrites = new WeakSet<SQL>()
+export function withOwnerWrite<T>(db: SQL, write: () => T): T {
+  if (ownerWrites.has(db)) return withOwnerSnapshots([db], write)
+  db.exec("BEGIN IMMEDIATE")
+  ownerWrites.add(db)
+  try {
+    const result = write()
+    db.exec("COMMIT")
+    return result
+  } catch (error) {
+    try { db.exec("ROLLBACK") } catch { /* Preserve the original failure. */ }
+    throw error
+  } finally { ownerWrites.delete(db) }
+}
+
 // Inspect enclosing members, not $.data (SQLite and JS disagree on duplicate
 // keys). Explicit null, unsupported versions and ambiguous data are not legacy.
 // Invalid legacy JSON retains the existing owner's corruption behavior.

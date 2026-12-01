@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { canonical, digest, ProcessingBudget, ProcessingLimitError } from "./model.js"
 import type { SQL, Store } from "./store.js"
+import { withOwnerSnapshots, withOwnerWrite } from "./semantic-reader.js"
 import { EvaluationStore, type EvaluationBatch, type EvaluationMember, type EvaluationReport, type EvaluationSourceRef } from "./evaluation-store.js"
 import { LearningSources, EMPTY_LEARNING_FRONTIER, type LearningFrontier, type LearningSource } from "./learning-sources.js"
 import { EvaluationSubjects, evaluationFrontier, evaluationParticipation, type EvaluationParticipation, type EvaluationSubject, type EvaluationTarget } from "./evaluation-subject.js"
@@ -193,7 +194,7 @@ export class AutomaticLearning {
   readonly subjects: EvaluationSubjects
   readonly dispatches: EngineeringDispatches
   private readonly worker = randomUUID()
-  constructor(db: SQL, store: Store, actionDB: SQL) {
+  constructor(private readonly db: SQL, store: Store, private readonly actionDB: SQL) {
     this.sources = new LearningSources(store, actionDB, db)
     this.dispatches = new EngineeringDispatches(db, this.sources)
     this.sources.bindDispatches(this.dispatches)
@@ -536,10 +537,12 @@ export class AutomaticLearning {
       const observed = captured
       if (sameFrontier(from, observed) && withdrawn.length === 0 && participationUnchanged && participantsComplete)
         return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
-      // Establish a durable exact subject BEFORE selecting or interpreting any
-      // originals. A late append can only be considered by the next increment.
-      // Check only actual unprocessed ledger intervals, not an enumerated
-      // five-owner lifetime population. Committed ancestor context survives.
+      // Establish the subject before selecting originals, but make the
+      // subject and frozen batch durable together. Ledger membership is pinned
+      // in its own read snapshot; a failed specialized basis check cannot
+      // leave a derived subject/cursor behind.
+      try {
+        const admission = withOwnerSnapshots([this.actionDB], () => withOwnerWrite(this.db, () => {
       this.sources.requireLegacyInterval(session, from.ledger, captured.ledger)
       for (const [index, participant] of (participation?.participants ?? []).entries())
         this.sources.requireLegacyInterval(participant.session_id, continuationCursors[index]!.through.ledger, participant.through.ledger)
@@ -549,7 +552,7 @@ export class AutomaticLearning {
       const namespaceThrough = this.sources.namespaceThrough(session, selected.through, subject.namespace_frontier ?? subject.through)
       if (sameFrontier(from, selected.through) && !selected.examined && !withdrawn.length && participationUnchanged
         && canonical(selected.participant_from) === canonical(selected.participant_through))
-        return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
+        return { result: (previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }) as AutomaticResult }
       const boundary: Record<string, number | string> = {
         subject_id: subject.subject_id, subject_sha256: subject.sha256, classification_sequence: classification,
         previous_checkpoint: previous?.id ?? "", new_sources: selected.eligible,
@@ -566,12 +569,15 @@ export class AutomaticLearning {
         withdrawn_sha256: digest(withdrawn), ...encodeFrontier("from", from),
         ...encodeFrontier("through", selected.through), ...encodeFrontier("observed", subject.through),
       }
-      try {
-        batch = this.history.freeze({ owner_session: session, scope_key: INCREMENTAL_SCOPE, source_store_id: this.sources.namespace,
+        const frozen = this.history.freeze({ owner_session: session, scope_key: INCREMENTAL_SCOPE, source_store_id: this.sources.namespace,
           method: INCREMENTAL_METHOD, boundary, expected_previous_batch_id: head?.id ?? null,
           // An increment with no selected sources records cursor progress without
           // inventing evidence or a historical objective.
           members: selected.members.length ? selected.members : [{ key: "session:" + session + ":empty", kind: "session", source_refs: [] }] })
+          return { batch: frozen }
+        }))
+        if (admission.result) return admission.result
+        batch = admission.batch
       } catch (error) {
         if (error instanceof Error && error.message.startsWith("Incremental checkpoint changed")) return { state: "pending" }
         throw error
