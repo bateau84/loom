@@ -378,7 +378,7 @@ export class ReviewRequests {
   /** Metadata-only permission preflight. Owner identity remains the real caller;
    * reserved Evaluator preparation requests are excluded before any projection. */
   historySources(actor: Actor, selection: ReviewHistorySelection): ReviewHistorySources {
-    return this.atomic(false, () => this.historySelection(actor, selection).sources)
+    return this.atomic(false, () => this.historySelection(actor, selection, false).sources)
   }
 
   /** Project captured namespace ceilings into this requester's history domain.
@@ -435,7 +435,7 @@ export class ReviewRequests {
     })
   }
 
-  private historySelection(actor: Actor, selection: ReviewHistorySelection) {
+  private historySelection(actor: Actor, selection: ReviewHistorySelection, classify = true) {
     uid(actor.session_id)
     if (!selection || typeof selection !== "object" || Array.isArray(selection)
       || Object.keys(selection).some(key => !["action_id", "session_id", "record_ids", "through", "request_through", "relationship_through"].includes(key))
@@ -450,11 +450,11 @@ export class ReviewRequests {
     const recordIDs = selection.record_ids?.map(id => uid(id))
     const ledgerWhere = selection.action_id !== undefined ? "action_id=?" : selection.session_id !== undefined ? "session_id=?" : "1"
     const ledgerArgs = selection.action_id !== undefined ? [selection.action_id] : selection.session_id !== undefined ? [selection.session_id] : []
-    if (recordIDs === undefined) requireLegacyLedger(this.db, ledgerWhere, ledgerArgs)
-    else if (recordIDs.length) requireLegacyLedger(this.db, ledgerWhere + " AND id IN (SELECT value FROM json_each(?))", [...ledgerArgs, JSON.stringify(recordIDs)])
     const ledgerMax = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE ${ledgerWhere}`).get(...ledgerArgs) as { n: number }
     const through = selection.through ?? ledgerMax.n
     if (through > ledgerMax.n) throw new ReviewRequestError("history-unavailable", "Review history ledger boundary unavailable")
+    if (classify && recordIDs === undefined) requireLegacyLedger(this.db, ledgerWhere + " AND seq<=?", [...ledgerArgs, through])
+    else if (classify && recordIDs?.length) requireLegacyLedger(this.db, ledgerWhere + " AND seq<=? AND id IN (SELECT value FROM json_each(?))", [...ledgerArgs, through, JSON.stringify(recordIDs)])
     const ledger = new Map<string, ReviewHistoryLedgerRow>()
     const chunks = recordIDs === undefined ? [undefined] : Array.from({ length: Math.ceil(recordIDs.length / 500) }, (_, i) => recordIDs.slice(i * 500, i * 500 + 500))
     let ledgerBytes = 0

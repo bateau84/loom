@@ -316,7 +316,7 @@ test("records page classification, membership/lookahead and hydration share a fi
       const statement = readerDB.prepare(text)
       return {get:(...args)=>statement.get(...args),run:(...args)=>statement.run(...args),all:(...args)=>{
         // Independent writer changes only membership after classification.
-        if (!injected && /^SELECT seq,octet_length\\(data\\)/.test(text)) {
+        if (!injected && /^SELECT seq,octet_length\(data\)/.test(text)) {
           injected = true
           inject(writerDB,"LOOKAHEAD PRIVATE",semantic(),actor,a.id)
         }

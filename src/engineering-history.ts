@@ -391,7 +391,6 @@ export class EngineeringHistory {
   authorizationSessions(query: EngineeringHistoryQuery, objectiveRecords?: string[]): string[] {
     const scope = engineeringHistoryScope(query), sql = scopeSQL(scope, objectiveRecords)
     if ("objective_id" in scope && objectiveRecords === undefined) throw new Error("Objective history needs its authorized source owner")
-    requireLegacyLedger(this.db, sql.where, [sql.id])
     const rows = this.db.prepare(`SELECT DISTINCT session_id FROM ledger WHERE ${sql.where} ORDER BY session_id LIMIT 2001`).all(sql.id) as { session_id: string }[]
     if (rows.length > 2000) throw new ProcessingLimitError("history contributor set exceeds 2000 Sessions; use a narrower Session scope")
     const result = new Set(rows.map(row => uid(row.session_id, "source Session")))
@@ -704,7 +703,6 @@ export class EngineeringHistory {
     const selectedKey = query.branch_ref === undefined ? undefined : this.branchKey(scope, query.branch_ref)
     this.db.exec("BEGIN")
     try {
-      requireLegacyLedger(this.db, sql.where, [sql.id])
       const overview = !connectionPage && !trajectory && query.branch_ref === undefined && query.record_id === undefined
         && !selectionFields.some(name => query[name] !== undefined)
       // The intent read hydrates one Action. Only the overview needs today's
@@ -721,6 +719,7 @@ export class EngineeringHistory {
       const current = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS sequence FROM ledger WHERE ${sql.where}`).get(sql.id) as { sequence: number }
       const through = query.through ?? current.sequence
       if (through > current.sequence) throw new Error("History through boundary exceeds the current scope")
+      requireLegacyLedger(this.db, sql.where + " AND seq<=?", [sql.id, through])
       const reserve = this.db.prepare(`SELECT COUNT(*) AS records,COALESCE(SUM(octet_length(data)),0) AS bytes,
         COALESCE(MAX(octet_length(data)),0) AS max_bytes FROM ledger WHERE ${sql.where} AND seq<=?`).get(sql.id, through) as { records: number; bytes: number; max_bytes: number }
       if (reserve.records > ENGINEERING_HISTORY_LIMITS.records || reserve.bytes > ENGINEERING_HISTORY_LIMITS.storedBytes

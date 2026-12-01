@@ -537,9 +537,12 @@ export class AutomaticLearning {
         return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
       // Establish a durable exact subject BEFORE selecting or interpreting any
       // originals. A late append can only be considered by the next increment.
-      // Participant references are metadata preflight; never create a durable
-      // subject from an affected descendant before the owner checks it.
-      for (const participant of participation?.participants ?? []) this.sources.participantReferences(participant)
+      // Check only actual unprocessed ledger intervals, not an enumerated
+      // five-owner lifetime population. Committed ancestor context survives.
+      this.sources.requireLegacyInterval(session, from.ledger, captured.ledger)
+      const cursors = this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor)
+      for (const [index, participant] of (participation?.participants ?? []).entries())
+        this.sources.requireLegacyInterval(participant.session_id, cursors[index]!.through.ledger, participant.through.ledger)
       const subjectNamespace = this.sources.namespaceThrough(session, captured, current.namespace)
       const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from, captured, subjectNamespace, participation ?? null)
       const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup, prior.cursor)

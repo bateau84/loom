@@ -341,7 +341,7 @@ export class ObjectiveIndex {
   /** Internal permission preflight: no objective label or interpretation note is
    * materialized. The caller authorizes this contributor union before snapshot. */
   historySources(selection: ObjectiveHistorySelection): ObjectiveHistorySources {
-    return this.historyRead(() => this.historySelection(selection).sources)
+    return this.historyRead(() => this.historySelection(selection, false).sources)
   }
 
   /** Metadata for the complete authored association population, including links
@@ -418,7 +418,7 @@ export class ObjectiveIndex {
     }
   }
 
-  private historySelection(selection: ObjectiveHistorySelection) {
+  private historySelection(selection: ObjectiveHistorySelection, classify = true) {
     if (!selection || typeof selection !== "object" || Array.isArray(selection)
       || Object.keys(selection).some(key => !["action_id", "session_id", "objective_id", "ledger_through", "link_through"].includes(key))
       || selection.action_id !== undefined && selection.session_id !== undefined
@@ -430,11 +430,11 @@ export class ObjectiveIndex {
     const linkBound = selection.link_through ?? currentLink.n
     if (linkBound > currentLink.n) throw new Error("Objective history link boundary is unavailable")
     const scoped = selection.action_id !== undefined || selection.session_id !== undefined
-    if (scoped) requireLegacyLedger(this.actionDB, selection.action_id !== undefined ? "action_id=?" : "session_id=?", [selection.action_id ?? selection.session_id])
     const currentLedger = this.actionDB.prepare(`SELECT COALESCE(MAX(seq),0) AS n FROM ledger${selection.action_id !== undefined ? " WHERE action_id=?" : selection.session_id !== undefined ? " WHERE session_id=?" : ""}`)
       .get(...(selection.action_id !== undefined ? [selection.action_id] : selection.session_id !== undefined ? [selection.session_id] : [])) as { n: number }
     const ledgerBound = selection.ledger_through ?? currentLedger.n
     if (ledgerBound > currentLedger.n) throw new Error("Objective history ledger boundary is unavailable")
+    if (classify && scoped) requireLegacyLedger(this.actionDB, (selection.action_id !== undefined ? "action_id=?" : "session_id=?") + " AND seq<=?", [selection.action_id ?? selection.session_id, ledgerBound])
     const ledger = new Map<string, HistoryLedger>()
     const rememberLedger = (rows: Array<HistoryLedger & { action_valid: number }>) => {
       for (const { action_valid, ...row } of rows) {
@@ -496,7 +496,7 @@ export class ObjectiveIndex {
       const sourceIDs = [...new Set(raw.filter(row => row.source_type === "ledger-record").map(row => simple(row.source_id, "source record_id")))]
       for (let start = 0; start < sourceIDs.length; start += 500) {
         const chunk = sourceIDs.slice(start, start + 500)
-        requireLegacyLedger(this.actionDB, "id IN (SELECT value FROM json_each(?)) AND seq<=?", [JSON.stringify(chunk), ledgerBound])
+        if (classify) requireLegacyLedger(this.actionDB, "id IN (SELECT value FROM json_each(?)) AND seq<=?", [JSON.stringify(chunk), ledgerBound])
         const rows = this.actionDB.prepare(`SELECT ${historyLedgerColumns} FROM ledger WHERE seq<=? AND id IN (${chunk.map(() => "?").join(",")})`)
           .all(ledgerBound, ...chunk) as Array<HistoryLedger & { action_valid: number }>
         rememberLedger(rows)

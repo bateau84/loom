@@ -367,8 +367,6 @@ export class ObjectiveTrends {
   }
 
   compare(input: TrendInput) {
-    // This legacy aggregate has no dependency-aware selected representation.
-    requireLegacyLedger(this.actionDB, "1")
     if (input.operation !== "compare") throw new Error("Unknown trends operation")
     const scope = this.scope(input), take = positive(input.limit, 20, 20)
     this.db.exec("BEGIN")
@@ -394,6 +392,8 @@ export class ObjectiveTrends {
           continue
         }
         const links = history.rows
+        const originalIDs = links.filter(link => link.source_type === "ledger-record").map(link => link.source_id)
+        if (originalIDs.length) requireLegacyLedger(this.actionDB, "id IN (SELECT value FROM json_each(?))", [JSON.stringify(originalIDs)])
         const anchor = links.find(l => l.sequence === origin.sequence)
         if (!anchor) { excludedUncertain++; continue }
         const corrections = links.filter(l => l.phase === "link-correction" &&

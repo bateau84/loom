@@ -51,7 +51,6 @@ export class LearningSources {
    * insertion boundary. This is not a claim of an atomic cross-store timestamp. */
   captureFrontier(session: string): LearningFrontier {
     uid(session, "learning Session")
-    this.store.requireLegacyScope({ session_id: session })
     const max = (db: SQL, sql: string) => (db.prepare(sql).get(session) as { n: number }).n
     const current = { ledger: max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE session_id=?"),
       objectives: max(this.learningDB, "SELECT COALESCE(MAX(rowid),0) AS n FROM learning_objectives WHERE author_session=?"),
@@ -172,10 +171,10 @@ export class LearningSources {
    * interleaving prevents one busy source family from starving the others. */
   selectIncrement(session: string, afterInput: LearningFrontier, upperInput: LearningFrontier, limit = 128, startOwner = 0, excludePrivateReviews = false) {
     uid(session); const after = evaluationFrontier(afterInput), upper = evaluationFrontier(upperInput), through = { ...after }
-    requireLegacyLedger(this.actionDB, "session_id=? AND seq<=?", [session, upper.ledger])
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("Invalid incremental source limit")
     if (!Number.isSafeInteger(startOwner) || startOwner < 0 || startOwner > 4) throw new Error("Invalid incremental owner cursor")
     for (const key of Object.keys(upper) as Array<keyof LearningFrontier>) if (after[key] > upper[key]) throw new Error("Increment cursor exceeds source boundary")
+    this.requireLegacyInterval(session, after.ledger, upper.ledger)
     type Candidate = { id: string; sequence: number; kind: string; excluded?: number }
     const queues: Record<keyof LearningFrontier, Candidate[]> = {
       ledger: this.actionDB.prepare("SELECT id,seq AS sequence,'ledger-record' AS kind FROM ledger WHERE session_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?").all(session, after.ledger, upper.ledger, limit + 1) as Candidate[],
@@ -214,11 +213,16 @@ export class LearningSources {
       next_owner: nextOwner, more: keys.some(key => through[key] < upper[key]) }
   }
 
+  requireLegacyInterval(session: string, after: number, through: number) {
+    if (!Number.isSafeInteger(after) || !Number.isSafeInteger(through) || after < 0 || through < after) throw new Error("Invalid ledger interval")
+    if (after !== through) requireLegacyLedger(this.actionDB, "session_id=? AND seq>? AND seq<=?", [uid(session), after, through])
+  }
+
   /** Routing metadata only. Source owners still authorize and resolve every
    * original. A settled dispatch is an interval, never the child's whole history. */
   participantReferences(participant: EvaluationParticipant): EvaluationSourceRef[] {
     const { session_id: session, after, through } = participant
-    requireLegacyLedger(this.actionDB, "session_id=? AND seq>? AND seq<=?", [session, after.ledger, through.ledger])
+    this.requireLegacyInterval(session, after.ledger, through.ledger)
     const query = (db: SQL, sql: string, axis: keyof LearningFrontier, kind: string) =>
       (db.prepare(sql).all(session, after[axis], through[axis], SOURCE_LIMIT + 1) as Array<{ id: string; sequence: number }>).map(row => ({
         kind, id: row.id, session_id: session, revision: String(row.sequence), required: true }))
