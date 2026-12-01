@@ -86,6 +86,11 @@ jobs:
         run: |
           set -o pipefail
           LOOM_T02_BASELINE_BACKUP="$RUNNER_TEMP/historical-t02/tools/learning-state-backup.py" bun test tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/admission.log"
+      - name: Characterize the remaining exact-classification structural decision (not acceptance)
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" bun test tests/t02-preparation/legacy-classifier-gap.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/classifier-known-gap.log"
       - name: Protected offline version-3 conformance
         if: success() || failure()
         run: |

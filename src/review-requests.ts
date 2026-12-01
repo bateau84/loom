@@ -476,11 +476,17 @@ export class ReviewRequests {
       if (ledger.size + reserve.n > HISTORY_LIMITS.ledger || ledgerBytes > 64 * 1024 * 1024 || reserve.max_bytes > 393216)
         throw new ProcessingLimitError("review history ledger source exceeds its bounded read")
       const workExpression = "CASE WHEN json_extract(data,'$.data.work_scope.status')='established' THEN json_extract(data,'$.data.work_scope.work_ref') WHEN kind IN ('completion','reopen') THEN json_extract(data,'$.data.work_ref') END"
+      // For an Action root the work membership check is against the Action
+      // identity, not the union of historical work refs. Only requester-owned
+      // originals can enter the retained relation/attempt digest. Preserve
+      // their exact projection without parsing unrelated Session bodies.
+      const workProjection = `CASE WHEN typeof(data)='text' AND octet_length(data)<=393216 AND json_valid(data)
+          THEN CASE WHEN octet_length(${workExpression})<=2048 THEN ${workExpression} END END`
+      const scopedWork = selection.action_id === undefined ? workProjection : `CASE WHEN session_id=? THEN ${workProjection} END`
       const rows = this.db.prepare(`SELECT id,seq,session_id,action_id,octet_length(data) AS data_bytes,
-        CASE WHEN typeof(data)='text' AND octet_length(data)<=393216 AND json_valid(data)
-          THEN CASE WHEN octet_length(${workExpression})<=2048 THEN ${workExpression} END END AS work_ref
+        ${scopedWork} AS work_ref
         FROM ledger WHERE ${ledgerWhere} AND seq<=?${chunk ? ` AND id IN (${chunk.map(() => "?").join(",")})` : ""} ORDER BY seq LIMIT ?`)
-        .all(...ledgerArgs, through, ...(chunk ?? []), HISTORY_LIMITS.ledger + 1) as ReviewHistoryLedgerRow[]
+        .all(...(selection.action_id === undefined ? [] : [actor.session_id]), ...ledgerArgs, through, ...(chunk ?? []), HISTORY_LIMITS.ledger + 1) as ReviewHistoryLedgerRow[]
       for (const row of rows) ledger.set(row.id, row)
       if (ledger.size > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("review history ledger membership exceeds its bounded read")
     }

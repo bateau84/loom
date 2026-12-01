@@ -182,6 +182,13 @@ module.main()
     }
     expect(fileSet(active)).toEqual(activeBefore);expect(fileSet(v3backup)).toEqual(backupBefore)
     expect(fileSet(legacyBackup)).toEqual(legacyBefore)
+    // Run actual promotion/backup/restore in a separate mount with a fixed
+    // admitted executable and distinct unprivileged service identity.
+    const witness=new URL("./protected-deployment-witness.py",import.meta.url).pathname
+    expect(good(run(["python3",witness,tool,source,legacyBackup,scope,...flags])).stdout.toString())
+      .toContain("Same-UID direct, symlink, proc-root, descriptor and namespace-entry refusal")
+    expect(fileSet(source)).toEqual(sourceBefore)
+    expect(fileSet(legacyBackup)).toEqual(legacyBefore)
     // F04 bounded OS witness: separate UID cannot open the protected file
     // through either direct or alternate symlink path, nor create a hardlink.
     // This does not qualify real deployment executable admission.
