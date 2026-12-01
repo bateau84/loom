@@ -31,7 +31,7 @@ function fixture(run: (f: {
     return value
   }
   const sql: SQL = {
-    exec: text => { if (tripwire.enabled) throw new Error("A projection wrote state"); return original.exec(text) },
+    exec: text => { if (tripwire.enabled && !["SAVEPOINT loom_record_page", "RELEASE loom_record_page", "ROLLBACK TO loom_record_page; RELEASE loom_record_page"].includes(text)) throw new Error("A projection wrote state"); return original.exec(text) },
     prepare: text => {
       const statement = original.prepare(text)
       return {

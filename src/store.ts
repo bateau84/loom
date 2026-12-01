@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL, semanticIndexDDL, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -86,13 +86,16 @@ export class Store {
   readonly engineeringHistory: EngineeringHistory
   readonly reviews: ReviewRequests
   constructor(private db: SQL, _projectScope = "") {
-    const version = db.prepare("PRAGMA user_version").get() as { user_version: number }
-    if (![0, 1, 2].includes(version.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
+    const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
+    if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
     db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
     // Legacy delivery tables are inert history: never migrate, hydrate a queue,
     // or derive authorization from them during initialization.
     db.exec("BEGIN IMMEDIATE")
     try {
+      // Only the version read under the initialization transaction controls writes.
+      const version = db.prepare("PRAGMA user_version").get() as { user_version: number }
+      if (![0, 1, 2, 3].includes(version.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
       db.exec(`CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS plans (action_id TEXT NOT NULL REFERENCES actions(id), revision INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(action_id, revision));
       CREATE TABLE IF NOT EXISTS focus (session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -111,11 +114,12 @@ export class Store {
       CREATE INDEX IF NOT EXISTS ledger_observation_action ON ledger(action_id, seq) WHERE kind='observation';
       CREATE INDEX IF NOT EXISTS ledger_observation_scope ON ledger(action_id, json_extract(data,'$.node_id'), seq) WHERE kind='observation';
       `)
+      db.exec(semanticIndexDDL)
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
-      this.reviews = new ReviewRequests(this, db, version.user_version === 2)
+      this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
       this.engineeringHistory = new EngineeringHistory(this, db)
-      db.exec("PRAGMA user_version=2")
+      if (version.user_version < 2) db.exec("PRAGMA user_version=2")
       db.exec("COMMIT")
     } catch (error) { db.exec("ROLLBACK"); throw error }
   }
@@ -372,6 +376,8 @@ export class Store {
       || query.record_kinds.some(kind => !(RECORD_KINDS as readonly unknown[]).includes(kind)))) throw new Error("Invalid ledger record_kinds")
     const session = query.source_session_id ?? query.session_id
     if (!query.action_id && !session) throw new Error("Ledger queries need an Action or Session")
+    this.db.exec("SAVEPOINT loom_record_page")
+    try {
     if (query.action_id) this.action(query.action_id)
     const column = query.action_id ? "action_id" : "session_id"
     let where = `${column}=? AND seq>?`
@@ -393,9 +399,16 @@ export class Store {
         ...(query.projection === "fields" ? { fields: [...query.fields!] } : {}),
         items: this.projectLedger(page, query), next_after: rows.length > limit ? page.at(-1)!.seq : null }
       canonical(result, new ProcessingBudget(262144))
+      this.db.exec("RELEASE loom_record_page")
       return result
     }
-    return { items: this.hydrateLedger(page), next_after: rows.length > limit ? page.at(-1)!.seq : null }
+    const result = { items: this.hydrateLedger(page), next_after: rows.length > limit ? page.at(-1)!.seq : null }
+    this.db.exec("RELEASE loom_record_page")
+    return result
+    } catch (error) {
+      try { this.db.exec("ROLLBACK TO loom_record_page; RELEASE loom_record_page") } catch { /* Preserve original failure. */ }
+      throw error
+    }
   }
   /** Project selected original fields in SQLite; metadata reads never hydrate a
    * record statement or observation payload through the database driver. */

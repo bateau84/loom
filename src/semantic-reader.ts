@@ -11,22 +11,44 @@ export class SemanticReaderUnavailable extends Error {
   constructor() { super("Semantic material unavailable for this reader"); this.name = "SemanticReaderUnavailable" }
 }
 
-// Explicit null and unsupported versions are required semantics too, not
-// absence. json_each avoids relying on the first occurrence of a duplicate
-// extension member. Existing owners retain their legacy corruption checks.
-export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source") =>
-  `CASE WHEN json_valid(${column}) THEN EXISTS (
-    SELECT 1 FROM json_each(${column},'$.data') AS semantic_member
-    WHERE semantic_member.key GLOB 'semantic_v[0-9]*'
-  ) ELSE 0 END`
+// A sparse conservative candidate index avoids repeatedly parsing clean legacy
+// JSON. ASCII key names can be escaped via Unicode escapes. An escaped key,
+// repeated literal data member or reserved prefix makes a row a candidate.
+// False positives are classified strictly below. SQLite maintains this
+// derived acceleration on INSERT/UPDATE/DELETE, including older writers.
+export const semanticCandidateSQL = (column: string) =>
+  `(instr(${column}, '"semantic_v')>0 OR instr(${column}, char(92)||'u')>0
+    OR instr(substr(${column},instr(${column},'"data"')+6),'"data"')>0)`
+export const SEMANTIC_INDEX = "ledger_semantic_candidates"
+export const semanticIndexDDL = `CREATE INDEX IF NOT EXISTS ${SEMANTIC_INDEX} ON ledger(id,session_id,action_id,seq) WHERE ${semanticCandidateSQL("data")}`
 
-/** Only owner-authored SQL predicates, with bound values, may enter here.
- * No content, identity, counts or dependency descriptors cross the driver.
- * Call before matching/ordering/counting and inside the owning snapshot
- * where there is one. The existing producer must remain disabled. */
-export function requireLegacyLedger(db: SQL, where: string, params: readonly unknown[] = []): void {
-  if (db.prepare(`SELECT 1 AS affected FROM ledger WHERE (${where}) AND (${requiredSemanticSQL("data")}) LIMIT 1`).get(...params))
-    throw new SemanticReaderUnavailable()
+// Inspect enclosing members, not $.data (SQLite and JS disagree on duplicate
+// keys). Explicit null, unsupported versions and ambiguous data are not legacy.
+// Invalid legacy JSON retains the existing owner's corruption behavior.
+export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source") =>
+  `CASE WHEN json_valid(${column}) THEN
+    (SELECT count(*) FROM json_each(${column}) AS enclosing WHERE enclosing.key='data')>1
+    OR EXISTS (
+      SELECT 1 FROM json_each(${column}) AS enclosing
+      JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+      WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*'
+    ) ELSE 0 END`
+
+/** Bound complete suspected membership, then inspect those descriptors.
+ * The limit is a refusal threshold, never successful truncated classification.
+ * Only owner-authored SQL predicates and bound values enter this function.
+ * The sparse index is not an old-binary isolation mechanism. */
+export function requireLegacyLedger(db: SQL, where: string, params: readonly unknown[] = [], indexed = true): void {
+  const table = indexed ? "ledger INDEXED BY " + SEMANTIC_INDEX : "ledger"
+  const condition = `(${semanticCandidateSQL("data")}) AND (${where})`
+  if (!db.prepare(`SELECT 1 AS suspect FROM ${table} WHERE ${condition} LIMIT 1`).get(...params)) return
+  const row = db.prepare(`WITH suspected AS MATERIALIZED (
+      SELECT seq,octet_length(data) AS bytes FROM ${table} WHERE ${condition} LIMIT 2001
+    ), allowance AS (SELECT count(*) AS n,coalesce(sum(bytes),0) AS total,coalesce(max(bytes),0) AS largest FROM suspected)
+    SELECT CASE WHEN n>2000 OR total>67108864 OR largest>393216 THEN 1
+      ELSE EXISTS(SELECT 1 FROM suspected JOIN ledger USING(seq) WHERE ${requiredSemanticSQL("ledger.data")}) END AS unavailable
+    FROM allowance`).get(...params) as { unavailable: number }
+  if (row.unavailable !== 0) throw new SemanticReaderUnavailable()
 }
 
 export function hasRequiredSemantic(data: unknown): boolean {

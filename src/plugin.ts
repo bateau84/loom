@@ -375,7 +375,7 @@ export default Plugin.define({
       // route in this release. Reject before Store initialization or tool registration.
       stage = "reader-compatibility"
       if (actionSQL.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ledger'").get())
-        requireLegacyLedger(actionSQL, "1")
+        requireLegacyLedger(actionSQL, "1", [], !!actionSQL.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='ledger_semantic_candidates'").get())
       stage = "store-initialization"
       store = new Store(actionSQL, projectScope)
       stage = "observer-initialization"
@@ -764,9 +764,6 @@ export default Plugin.define({
             const authorizedHistory = async (requested: EngineeringHistoryQuery, retrospective = false, participation?: EvaluationParticipation) => {
               const query = { ...requested }
               engineeringHistoryScope(query)
-              // Classify the local legacy root before potentially interactive assertions.
-              if (query.action_id !== undefined || query.session_id !== undefined)
-                store.requireLegacyScope({ action_id: query.action_id, session_id: query.session_id })
                 const scope = query.action_id !== undefined
                   ? "action:" + evidenceID(query.action_id, "action_id")
                   : query.session_id !== undefined ? "session:" + evidenceID(query.session_id, "session_id")
@@ -1011,7 +1008,6 @@ export default Plugin.define({
               let query: EngineeringHistoryQuery
               if (selection.mode === "explicit-subject") {
                 const owner = requiredLearning().automatic
-                if (selection.target.kind === "action" || selection.target.kind === "session") store.requireLegacyScope(selection.target.kind === "action" ? { action_id: selection.target.id, through: selection.through } : { session_id: selection.target.id, through: selection.through })
                 await beginEvidence(selection.target.kind + ":" + evidenceID(selection.target.id, "target"), ["retrospective-population"], ["retrospective-population"])
                 evidenceResources.add(filename); evidenceResources.add(learningFilename); await assertEvidence([...evidenceResources])
                 const subject = selection.subject_id ? owner.subjects.read(selection.subject_id, actor.session_id, selection.subject_sha256) : null
@@ -1216,7 +1212,6 @@ export default Plugin.define({
                 await authorizeReview()
                 if (input.operation === "establish-subject") {
                   const target = evaluationTarget(input.target)
-                  if (target.kind === "action" || target.kind === "session") store.requireLegacyScope(target.kind === "action" ? { action_id: target.id } : { session_id: target.id })
                   await beginEvidence(target.kind + ":" + evidenceID(target.id, "target"), ["evaluation-subject"], ["evaluation-subject"])
                   evidenceResources.add(filename); evidenceResources.add(learningFilename); await assertEvidence([...evidenceResources])
                   const cutoff = input.cutoff as EvaluationSubjectInput["cutoff"]
@@ -1925,8 +1920,6 @@ export default Plugin.define({
                     || fields.some(field => !(RECORD_FIELDS as readonly string[]).includes(field)) || new Set(fields).size !== fields.length))
                     throw new Error("Invalid evidence record fields")
                   const recordScope = input.record_id === undefined ? scope : scope + ":record:" + evidenceID(input.record_id, "record_id")
-                  store.requireLegacyScope({ action_id: focus?.action_id, session_id: sourceSession ?? (focus ? undefined : actor.session_id),
-                    record_id: input.record_id as string | undefined, through: input.through as number | undefined })
                   await beginEvidence(recordScope, view === "record-fields" ? (fields ?? []).map(field => "record-" + field) : [view],
                     view === "record-metadata" ? [] : view === "record-fields" ? (fields ?? []).map(field => "record-" + field) : [view])
                   if (sourceSession !== undefined) { await evidenceSession(sourceSession); evidenceSessions.add(sourceSession) }
