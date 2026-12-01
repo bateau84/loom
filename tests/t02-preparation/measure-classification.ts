@@ -18,12 +18,16 @@ try{
   const original=join(root,"legacy.sqlite"),db=new Database(original),old=new LegacyStore(db)
   const baseBatch=measure(()=>{db.exec("BEGIN IMMEDIATE");append(old,n,0);db.exec("COMMIT")}).ms
   const baseSingle=measure(()=>append(old,100,n)).ms
+  const baseComparableBatch=measure(()=>{db.exec("BEGIN IMMEDIATE");append(old,1000,n+100);db.exec("COMMIT")}).ms
   const originalPage=old.records({session_id:actor.session_id,limit:50})
   const engine=db.query("SELECT sqlite_version() AS version,sqlite_source_id() AS source").get()
   db.close()
   const candidatePath=join(root,"candidate.sqlite");copyFileSync(original,candidatePath)
   const candidateDB=new Database(candidatePath),rssBefore=process.memoryUsage().rss
   const installed=measure(()=>new Store(candidateDB)),store=installed.value
+  const cleanPages=candidateDB.query("PRAGMA page_count").get()
+  const basePages=new Database(original,{readonly:true})
+  const legacyPages=basePages.query("PRAGMA page_count").get();basePages.close()
   const rssAfter=process.memoryUsage().rss
   if(JSON.stringify(store.records({session_id:actor.session_id,limit:50}))!==JSON.stringify(originalPage))throw new Error("Legacy page changed")
   const oldAfter=new LegacyStore(candidateDB)
@@ -45,5 +49,5 @@ try{
   const restart=measure(()=>new Store(candidateDB)).ms
   candidateDB.close()
   const size=statSync(candidatePath).size
-  console.log("M05_COST "+JSON.stringify({engine,records:n,baseBatch,baseSingle,install_ms:installed.ms,rss_delta_bytes:rssAfter-rssBefore,oldSingleAfter,oldBatchAfter,candidateSingle,candidateBatch,cleanRead,sparseRead,affectedRead,plan,cleanCount,sparseCount,restart_ms:restart,candidate_file_bytes:size,baseline_file_bytes:statSync(original).size}))
+  console.log("M05_COST "+JSON.stringify({engine,records:n,baseBatch,baseSingle,baseComparableBatch,cleanPages,legacyPages,install_ms:installed.ms,rss_delta_bytes:rssAfter-rssBefore,oldSingleAfter,oldBatchAfter,candidateSingle,candidateBatch,cleanRead,sparseRead,affectedRead,plan,cleanCount,sparseCount,restart_ms:restart,candidate_file_bytes:size,baseline_file_bytes:statSync(original).size}))
 }finally{rmSync(root,{recursive:true,force:true})}

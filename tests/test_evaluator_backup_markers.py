@@ -61,6 +61,15 @@ class EvaluatorBackupMarkersTest(unittest.TestCase):
                 self.assertIn("learning_evaluator_", result.stderr)
                 self.assertFalse((self.backup / backup_tool.MANIFEST).exists())
 
+    def test_refuses_unknown_ledger_shape_before_semantic_inspection(self):
+        with closing(sqlite3.connect(self.source / "ledger.sqlite")) as db, db:
+            db.execute("DROP TABLE ledger")
+            db.execute("CREATE TABLE ledger (id TEXT)")
+        result = self.run_backup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unsupported authoritative ledger schema", result.stderr)
+        self.assertFalse((self.backup / backup_tool.MANIFEST).exists())
+
     def test_accepts_genuine_legacy_evaluation(self):
         result = self.run_backup()
         self.assertEqual(result.returncode, 0, result.stderr)

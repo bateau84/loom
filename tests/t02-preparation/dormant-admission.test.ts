@@ -511,7 +511,7 @@ test("T02.3 subject establishment and first preview admit foreign contributor be
         if(mode==="absent")db.query("DELETE FROM ledger WHERE id=?").run(source.id)
         for(const [name,input,view] of [
           ["review",{operation:"establish-subject",target:{kind:"objective",id:objective.id},question:"What happened?"},"evaluation-subject"],
-          ["insights",{operation:"preview-population",selection:{target:{kind:"objective",id:objective.id},question:"What happened?"}},"retrospective-population"]
+          ["history",{operation:"preview-population",selection:{target:{kind:"objective",id:objective.id},question:"What happened?"}},"retrospective-population"]
         ] as const){
           const resource="loom:evidence:inspect:session:"+producer+":view:"+view
           f.permission.beforeReturn=async request=>{if(request.resources?.includes(resource))throw new Error("controlled subject contributor denial")}

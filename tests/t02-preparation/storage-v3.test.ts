@@ -210,3 +210,60 @@ print("F04 separate UID direct/alternate/hardlink refusal")
     }finally{rmSync(aliasParent,{recursive:true,force:true})}
   }finally{rmSync(root,{recursive:true,force:true})}
 })
+
+
+test("M05-06 actual pre-classification historical paired set restores exactly, then installs only approved derivation during promotion",async()=>{
+  const [baseline]=oldRoots(),root=realpathSync(mkdtempSync(join(tmpdir(),"loom-m05-historical-recovery-")))
+  try{
+    const project=join(root,"project");mkdirSync(project)
+    const scope=digest({project:"m05-old",canonical:project})
+    const source=join(root,"source",scope),legacyBackup=join(root,"legacy-backup")
+    const originalTool=join(baseline!,"tools/learning-state-backup.py")
+    const producer=join(baseline!,"tests/helpers/evaluator-execution-fixture.ts")
+    const output=good(run([process.execPath,"-e",`import {openState} from ${JSON.stringify(producer)};
+      const state=openState(${JSON.stringify(source)});
+      try {const record=state.store.record({session_id:"storage-owner",agent:"author"},undefined,{kind:"result",statement:"Historical no-object original"});
+      console.log(JSON.stringify({record,store_id:state.store.reviews.storeID}));}finally{state.close()}`])).stdout.toString()
+    const original=JSON.parse(output.trim())
+    const before=fileSet(source)
+    const flags=["--project-id","m05-old","--project-canonical",project,"--loom-revision",revision,"--package-version","2.0.0-alpha.1"]
+    good(run(["python3",originalTool,"backup","--source-dir",source,"--backup-dir",legacyBackup,...flags]))
+    const backupBefore=fileSet(legacyBackup)
+    const restoreParent=join(root,"legacy-restored");mkdirSync(restoreParent)
+    const restored=join(restoreParent,scope)
+    good(run(["python3",tool,"restore","--backup-dir",legacyBackup,"--destination-dir",restored,...flags]))
+    expect(fileSet(restored)).toEqual(before)
+    const restoredDB=new Database(join(restored,"ledger.sqlite"),{readonly:true})
+    try{expect(restoredDB.query("SELECT name FROM sqlite_schema WHERE name GLOB 'ledger_semantic_*'").all()).toEqual([])}finally{restoredDB.close()}
+    const protectedParent=join(root,"protected");mkdirSync(protectedParent,{mode:0o700})
+    const active=join(protectedParent,scope)
+    good(run(["python3",tool,"promote-v3","--source-dir",source,"--backup-dir",legacyBackup,"--destination-dir",active,...flags]))
+    expect(version(active)).toEqual({user_version:3})
+    const candidate=openState(active)
+    try{
+      expect(candidate.store.reviews.storeID).toBe(original.store_id)
+      expect(candidate.ledger.query("SELECT data FROM ledger WHERE id=?").get(original.record.id)).toEqual({data:canonical(original.record)})
+      expect(candidate.ledger.query("SELECT * FROM ledger_semantic_classification").all()).toEqual([])
+      expect(candidate.store.records({session_id:"storage-owner",record_id:original.record.id}).items[0]?.id).toBe(original.record.id)
+    }finally{candidate.close()}
+    expect(fileSet(source)).toEqual(before)
+    expect(fileSet(legacyBackup)).toEqual(backupBefore)
+    const newBackup=join(protectedParent,"new-backup")
+    good(run(["python3",tool,"backup","--source-dir",active,"--backup-dir",newBackup,...flags]))
+    const beforeBackup=fileSet(newBackup)
+    // The manifest binds the exact new objects. An invalid derived set is
+    // rejected even if all unrelated SQL and authoritative records survive.
+    const bad=join(protectedParent,"corrupt-working-copy");cpSync(active,bad,{recursive:true})
+    const invalid=new Database(join(bad,"ledger.sqlite"))
+    invalid.exec("DROP TRIGGER ledger_semantic_classification_insert")
+    invalid.close(true)
+    const invalidParent=join(protectedParent,"invalid-source");mkdirSync(invalidParent,{mode:0o700})
+    // Backup insists on the real project scope. Use a separate directory.
+    const invalidSource=join(invalidParent,scope)
+    cpSync(bad,invalidSource,{recursive:true})
+    const rejected=run(["python3",tool,"backup","--source-dir",invalidSource,"--backup-dir",join(protectedParent,"bad-backup"),...flags])
+    expect(rejected.exitCode).not.toBe(0)
+    expect(rejected.stderr.toString()).toContain("semantic classification")
+    expect(fileSet(newBackup)).toEqual(beforeBackup)
+  }finally{rmSync(root,{recursive:true,force:true})}
+})

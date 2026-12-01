@@ -25,7 +25,7 @@ test("M05-01 genuine arbitrary legacy fields remain available after exact classi
     const rows=db.query("SELECT * FROM ledger ORDER BY seq").all()
     const candidate=new Store(db)
     expect(candidate.records({action_id:action.id,limit:2})).toEqual(before)
-    expect(candidate.records({action_id:action.id,limit:2,projection:"metadata"}).items.map(item=>item.id)).toEqual(before.items.map(item=>item.id))
+    expect(candidate.records({action_id:action.id,limit:2,projection:"metadata"}).items.map(item=>item.id)).toEqual(before.items.map((item:{id:string})=>item.id))
     expect(db.query("SELECT * FROM ledger ORDER BY seq").all()).toEqual(rows)
     expect(db.query("SELECT * FROM ledger_semantic_classification").all()).toEqual([])
     const peer=new Database(join(root,"ledger.sqlite"))
