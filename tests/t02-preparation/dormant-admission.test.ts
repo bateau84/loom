@@ -353,3 +353,54 @@ test("M04: affected next increment preserves every committed subject, cursor, me
     expect(state.ledger.query("SELECT data FROM ledger WHERE id=?").get(affected.id)).toEqual({ data: canonical(affected) })
   } finally { state.close(); rmSync(root, { recursive: true, force: true }) }
 })
+
+
+test("T02.2 large genuine legacy history is not a semantic classification capacity error", () => {
+  const root=mkdtempSync(join(tmpdir(),"loom-t02-large-legacy-")), filename=join(root,"ledger.sqlite")
+  const db=new Database(filename), writer=new Store(db), peerDB=new Database(filename), peer=new Store(peerDB)
+  try {
+    const action=writer.create("Literal escapes","Preserve ordinary large history",actor)
+    const originals: LedgerRecord[]=[]
+    for(let i=0;i<2101;i++) originals.push(writer.record(actor,{action_id:action.id},{kind:"result",statement:"Ordinary literal \\u0041 escape "+i}))
+    const before=writer.records({action_id:action.id,limit:2,projection:"metadata"})
+    expect(before.items.map(x=>x.id)).toEqual(originals.slice(0,2).map(x=>x.id))
+    expect(before.next_after).not.toBeNull()
+    const affected=inject(peerDB,"Required material",semantic([], "unknown",99),actor,action.id)
+    expect(()=>writer.records({action_id:action.id,limit:2,projection:"metadata"})).toThrow(/unavailable/i)
+    peerDB.query("DELETE FROM ledger WHERE id=?").run(affected.id)
+    expect(writer.records({action_id:action.id,limit:2,projection:"metadata"})).toEqual(before)
+    const last=originals.at(-1)!
+    peerDB.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...last,data:{...last.data,semantic_v1:null}}),last.id)
+    expect(()=>writer.records({action_id:action.id,limit:2})).toThrow(/unavailable/i)
+    peerDB.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(last),last.id)
+    expect(writer.records({action_id:action.id,limit:2,projection:"metadata"})).toEqual(before)
+  }finally{peerDB.close();db.close();rmSync(root,{recursive:true,force:true})}
+})
+
+test("T02.2 insights retains its pinned before page and refuses only affected scope",()=>{
+  const root=mkdtempSync(join(tmpdir(),"loom-t02-events-")), state=openState(root)
+  try{
+    const action=state.store.create("Events","Pinned observation window",actor)
+    state.store.record(actor,{action_id:action.id},{kind:"result",statement:"Independent original"})
+    const boundary=(state.ledger.query("SELECT MAX(seq)+1 AS n FROM ledger").get() as {n:number}).n
+    const before=state.learning.events({action_id:action.id,before:boundary})
+    inject(state.ledger,"Later affected original",semantic(),actor,action.id)
+    expect(state.learning.events({action_id:action.id,before:boundary})).toEqual(before)
+    expect(()=>state.learning.events({action_id:action.id})).toThrow(/unavailable/i)
+  }finally{state.close();rmSync(root,{recursive:true,force:true})}
+})
+
+test("T02.2 evidence membership failure is independent of foreign required semantics",()=>{
+  const db=new Database(":memory:"),store=new Store(db)
+  try{
+    const foreign=store.record({session_id:"foreign",agent:"author"},undefined,{kind:"result",statement:"Foreign original"})
+    const record=()=>store.record(actor,undefined,{kind:"result",statement:"No unauthorized evidence",evidence_ids:[foreign.id]})
+    const failure=()=>{try{record()}catch(error){return String(error)}throw new Error("unexpected success")}
+    const legacy=failure()
+    expect(legacy).toContain("Evidence must reference an existing observation")
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...foreign,data:{...foreign.data,semantic_v1:{version:99}}}),foreign.id)
+    expect(failure()).toBe(legacy)
+    db.query("DELETE FROM ledger WHERE id=?").run(foreign.id)
+    expect(failure()).toBe(legacy)
+  }finally{db.close()}
+})

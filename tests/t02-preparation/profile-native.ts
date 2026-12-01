@@ -4,14 +4,17 @@ import { Database } from "bun:sqlite"
 import { afterAll } from "bun:test"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-const metrics = { statements: 0, sql_ms: 0, admission_statements: 0, admission_ms: 0, prepares: 0, prepare_ms: 0, participant_enumerations: 0 }
+const metrics = { statements: 0, sql_ms: 0, admission_statements: 0, admission_ms: 0, prepares: 0, prepare_ms: 0, participant_enumerations: 0, owner_prepare_count: 0, owner_prepare_ms: 0, owner_exec_count: 0, owner_exec_ms: 0 }
 const proxies = new WeakMap<object, object>()
 for (const name of ["prepare","query"] as const) {
   const original = Database.prototype[name] as (...args: any[])=>any
   ;(Database.prototype as any)[name] = function (...args: any[]) {
+    const owner = /FROM ledger WHERE id=\? AND session_id=\?/.test(String(args[0])) && /SELECT seq,|AS affected/.test(String(args[0]))
     const start = performance.now()
     const statement = original.apply(this,args)
-    metrics.prepares++; metrics.prepare_ms += performance.now()-start
+    const preparedMs = performance.now()-start
+    metrics.prepares++; metrics.prepare_ms += preparedMs
+    if (owner) {metrics.owner_prepare_count++; metrics.owner_prepare_ms+=preparedMs}
     if (proxies.has(statement)) return proxies.get(statement)
     const classified = /AS affected|semantic_member|semantic_candidates|semantic_action|semantic_session|AS suspect|AS unavailable|enclosing\.key='data'/.test(String(args[0]))
     const proxy = new Proxy(statement,{get(target,key) {
@@ -24,6 +27,7 @@ for (const name of ["prepare","query"] as const) {
         finally {
           const elapsed = performance.now()-before
           metrics.statements++; metrics.sql_ms+=elapsed
+          if(owner) {metrics.owner_exec_count++;metrics.owner_exec_ms+=elapsed}
           if(classified) {metrics.admission_statements++;metrics.admission_ms+=elapsed}
         }
       }

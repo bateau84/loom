@@ -54,6 +54,19 @@ jobs:
             mv "$name" "$RUNNER_TEMP/$name"
             (cd "$RUNNER_TEMP/$name" && git rev-parse HEAD && bun install --frozen-lockfile)
           done
+      - uses: actions/checkout@v4
+        with:
+          ref: 3d71e257ffe3417224b0b44a565711a4df2904d6
+          path: t02-residual-baseline
+          persist-credentials: false
+      - name: Isolate exact residual baseline and profile
+        run: |
+          set -euo pipefail
+          mv t02-residual-baseline "$RUNNER_TEMP/t02-residual-baseline"
+          cd "$RUNNER_TEMP/t02-residual-baseline"
+          git rev-parse HEAD
+          bun install --frozen-lockfile
+          bun test --preload "$GITHUB_WORKSPACE/tests/t02-preparation/profile-native.ts" --test-name-pattern "a settled parent with 260 descendants" tests/engineering-participant-lifecycle-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/residual-baseline-profile.log"
       - name: Explicit typecheck including nested candidate tests
         run: |
           set -o pipefail
