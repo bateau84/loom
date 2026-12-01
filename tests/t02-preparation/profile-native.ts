@@ -16,7 +16,7 @@ for (const name of ["prepare","query"] as const) {
     metrics.prepares++; metrics.prepare_ms += preparedMs
     if (owner) {metrics.owner_prepare_count++; metrics.owner_prepare_ms+=preparedMs}
     if (proxies.has(statement)) return proxies.get(statement)
-    const classified = /AS affected|semantic_member|semantic_candidates|semantic_action|semantic_session|AS suspect|AS unavailable|enclosing\.key='data'/.test(String(args[0]))
+    const classified = /AS affected|semantic_member|semantic_candidates|semantic_action|semantic_session|ledger_semantic_classification|AS suspect|AS unavailable|enclosing\.key='data'/.test(String(args[0]))
     const proxy = new Proxy(statement,{get(target,key) {
       const value = Reflect.get(target,key,target)
       if (typeof value !== "function") return value

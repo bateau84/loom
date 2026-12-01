@@ -75,7 +75,7 @@ jobs:
       - name: Explicit typecheck including nested candidate tests
         run: |
           set -o pipefail
-          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts tests/t02-preparation/dormant-admission.test.ts tests/t02-preparation/storage-v3.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
+          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts tests/t02-preparation/dormant-admission.test.ts tests/t02-preparation/storage-v3.test.ts tests/t02-preparation/exact-classification.test.ts tests/t02-preparation/legacy-classifier-gap.test.ts tests/t02-preparation/measure-classification.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
       - name: Candidate reader regressions (must now pass)
         if: success() || failure()
         run: |
@@ -91,6 +91,12 @@ jobs:
         run: |
           set -o pipefail
           LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" bun test tests/t02-preparation/legacy-classifier-gap.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/classifier-legacy.log"
+      - name: Exact classification integrity, conflict and cost evidence
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/t02-preparation/exact-classification.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/classification.log"
+          LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" bun run tests/t02-preparation/measure-classification.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/classification-cost.log"
       - name: Protected offline version-3 conformance
         if: success() || failure()
         run: |
