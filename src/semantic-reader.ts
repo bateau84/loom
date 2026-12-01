@@ -160,10 +160,6 @@ export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source" | 
       WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*'
     ) ELSE 0 END`
 
-/** Bound complete suspected membership, then inspect those descriptors.
- * The limit is a refusal threshold, never successful truncated classification.
- * Only owner-authored SQL predicates and bound values enter this function.
- * The sparse index is not an old-binary isolation mechanism. */
 // Only compiled owner-authored SQL is retained. Every execution binds current
 // identifiers and reads current membership from the connection's snapshot.
 const classificationStatements = new WeakMap<SQL, Map<string, ReturnType<SQL["prepare"]>>>()

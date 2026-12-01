@@ -37,6 +37,7 @@ import { withToolNavigation } from "./tool-navigation.js"
 import { findTraceSource, readSessionExport, traceTimeline } from "./session-trace.js"
 import { nativeEvidenceDigest, nativeEvidenceParts, nativeEvidenceSource, type NativeEvidenceField, type NativeEvidenceMatchField } from "./native-evidence.js"
 import { retrospectiveProposal, subjectPreviewSelection, type RetrospectiveSourceResolver, type RetrospectivePopulationView } from "./retrospective-populations.js"
+import type { SubjectSourceAdmission } from "./learning-sources.js"
 import { evaluationTarget, type EvaluationSubjectInput, type EvaluationParticipation } from "./evaluation-subject.js"
 import { renderIncrementalLearningHTML, renderIncrementalLearningMarkdown } from "./incremental-learning-view.js"
 import { retrospectiveDigest, retrospectiveBudget, RETROSPECTIVE_ORIGINAL_LIMITS, type RetrospectiveManifest, type RetrospectivePopulation } from "./retrospective-contract.js"
@@ -1026,6 +1027,25 @@ export default Plugin.define({
                 throw new Error(`${reason}. ${hints[reason]}`)
               }
             }
+            // A subject frontier is a source-derived result, not an authority
+            // to inspect foreign originals. Capture the namespace once and
+            // resolve newly encountered evidence owners before material access.
+            const authorizeSubjectSources = async(target:EvaluationSubjectInput["target"],view:"evaluation-subject"|"retrospective-population"):Promise<SubjectSourceAdmission>=>{
+              const sources=requiredLearning().automatic.sources
+              const namespace=sources.captureNamespaceFrontier(), sessions=new Set<string>()
+              const admit=async(ids:readonly string[])=>{
+                if(sessions.size+ids.filter(id=>!sessions.has(id)).length>2000)throw new Error("Evaluation subject unavailable")
+                for(const id of ids)for(const resource of sourceEvidenceResources("session:"+evidenceID(id,"source Session"),[view],[view]))evidenceResources.add(resource)
+                await assertEvidence([...evidenceResources])
+                for(const id of ids)sessions.add(id)
+              }
+              await admit(sources.targetContributors(target,namespace))
+              for(let round=0;round<24;round++){
+                try{sources.targetFrontier(target,actor,namespace,sessions);return {namespace,sessions}}
+                catch(error){if(!(error instanceof HistoryContributorRequired)||sessions.has(error.sessionID))throw error;await admit([error.sessionID])}
+              }
+              throw new Error("Evaluation subject unavailable")
+            }
             const populationPreview = async (raw: unknown): Promise<RetrospectiveManifest> => {
               let selection = populationSelection(raw)
               let query: EngineeringHistoryQuery
@@ -1043,11 +1063,13 @@ export default Plugin.define({
                 // Capture both work positions and their comparable namespace
                 // ceilings before history discovery. A replayed boundary is
                 // never widened by recapturing unrelated owner maxima.
+                const admission=!subject&&!selection.frontier
+                  ? await authorizeSubjectSources(selection.target,"retrospective-population"):undefined
                 const proposal = !subject && !selection.frontier && selection.through === undefined
                   ? owner.subjects.propose(actor, { target: selection.target, question: selection.question,
                     ...(selection.cutoff?.kind === "recorded-completion" ? { cutoff: { kind: "recorded-completion" as const,
-                      record_id: selection.cutoff.record?.id } } : {}) }) : null
-                const frontier = subject?.through ?? selection.frontier ?? proposal?.through ?? owner.sources.targetFrontier(selection.target, actor)
+                      record_id: selection.cutoff.record?.id } } : {}) },undefined,admission) : null
+                const frontier = subject?.through ?? selection.frontier ?? proposal?.through ?? owner.sources.targetFrontier(selection.target, actor,admission?.namespace,admission?.sessions)
                 if (selection.frontier && digest(selection.frontier) !== digest(frontier) || selection.through !== undefined && selection.through !== frontier.ledger)
                   throw new Error("Retrospective subject boundary mismatch")
                 const namespace = subject ? subject.namespace_frontier : selection.namespace_frontier ?? proposal?.namespace_frontier ?? frontier
@@ -1239,8 +1261,9 @@ export default Plugin.define({
                   evidenceResources.add(filename); evidenceResources.add(learningFilename); await assertEvidence([...evidenceResources])
                   const cutoff = input.cutoff as EvaluationSubjectInput["cutoff"]
                   if (cutoff?.kind === "recorded-completion") await authorizeRecordedCompletion(target, cutoff.record_id)
+                  const admission=await authorizeSubjectSources(target,"evaluation-subject")
                   const subject = requiredLearning().automatic.subjects.establish(actor, { target, question: input.question as string,
-                    cutoff }, { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id })
+                    cutoff }, { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id },admission)
                   activitySubject = subject.subject_id
                   await readSubject(subject.subject_id, subject.sha256)
                   const selection = subjectPreviewSelection(subject)

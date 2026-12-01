@@ -371,7 +371,7 @@ export class EngineeringHistory {
         return row
       }
       const references = ledgerReferences(source, target, () => {
-        const id = this.assignmentOriginalID(source, through)
+        const id = this.assignmentOriginalID(source, through,admitted)
         if (!id || !target(id)) return undefined
         return this.db.prepare(`SELECT id,kind,action_id,session_id,${assignmentFields}
           FROM ledger WHERE id=? AND seq<=? AND octet_length(data)<=393216 AND json_valid(data)`)
@@ -391,8 +391,18 @@ export class EngineeringHistory {
 
   /** Check uniqueness in the source's original Action/Session, never just the
    * objective subset: an excluded duplicate must not manufacture identity. */
-  private assignmentOriginalID(source: LedgerRelationshipFields, through: number): string | undefined {
+  private assignmentOriginalID(source: LedgerRelationshipFields, through: number,admitted?:ReadonlySet<string>): string | undefined {
     const scope = scopeSQL(source.action_id ? { action_id: source.action_id } : { session_id: source.session_id })
+    // Assignment uniqueness depends on every eligible original in this
+    // source scope. Admit identity-only owners before matching the assignment
+    // ID or evaluating affected semantics; do not expose duplicate counts.
+    if(admitted){
+      const owners=this.db.prepare(`SELECT DISTINCT session_id FROM ledger WHERE ${scope.where} AND seq<=? AND kind='assignment' ORDER BY session_id LIMIT 2001`)
+        .all(scope.id,through) as {session_id:string}[]
+      if(owners.length>2000)throw new Error("Objective assignment basis unavailable")
+      for(const owner of owners)if(!admitted.has(owner.session_id))throw new HistoryContributorRequired(uid(owner.session_id))
+    }
+    requireLegacyLedger(this.db,scope.where+" AND seq<=? AND kind='assignment'",[scope.id,through])
     const rows = this.db.prepare(`SELECT CASE WHEN typeof(id)='text' AND length(id) BETWEEN 1 AND 120 THEN id END AS id
       FROM ledger WHERE ${scope.where} AND seq<=? AND kind='assignment'
       AND json_type(data,'$.data.assignment_id')='text' AND json_extract(data,'$.data.assignment_id')=? LIMIT 2`)

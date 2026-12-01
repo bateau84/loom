@@ -496,3 +496,30 @@ test("T02.2 actual plugin startup admits the large genuine legacy escape populat
     }finally{await f.close()}
   }finally{rmSync(directory,{recursive:true,force:true})}
 })
+
+
+test("T02.3 subject establishment and first preview admit foreign contributor before affected classification",async()=>{
+  const f=await registeredLoom()
+  try{
+    const producer="subject-source-b"
+    const source=(await f.invoke("record",{operation:"add",kind:"result",statement:"Original foreign basis"},producer)).result
+    const objective=(await f.invoke("objective",{operation:"create",source_type:"ledger-record",source_id:source.id,label:"Subject root"},actor.session_id)).result
+    const db=new Database(join(f.directory,"state","loom","actions-v1",digest({project:"tool-help",canonical:f.directory}),"ledger.sqlite"))
+    try{
+      for(const mode of ["legacy","affected","absent"]){
+        if(mode==="affected")db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...source,data:{...source.data,semantic_v1:{version:99}}}),source.id)
+        if(mode==="absent")db.query("DELETE FROM ledger WHERE id=?").run(source.id)
+        for(const [name,input,view] of [
+          ["review",{operation:"establish-subject",target:{kind:"objective",id:objective.id},question:"What happened?"},"evaluation-subject"],
+          ["insights",{operation:"preview-population",selection:{target:{kind:"objective",id:objective.id},question:"What happened?"}},"retrospective-population"]
+        ] as const){
+          const resource="loom:evidence:inspect:session:"+producer+":view:"+view
+          f.permission.beforeReturn=async request=>{if(request.resources?.includes(resource))throw new Error("controlled subject contributor denial")}
+          const before=f.permissionRequests.length
+          await expect(f.invoke(name,input,actor.session_id)).rejects.toThrow("controlled subject contributor denial")
+          expect(f.permissionRequests.slice(before).some(request=>request.resources.includes(resource))).toBe(true)
+        }
+      }
+    }finally{db.close()}
+  }finally{await f.close()}
+})

@@ -2,7 +2,7 @@ import { canonical, digest, ProcessingBudget, uid, type Actor } from "./model.js
 import type { SQL } from "./store.js"
 import { withOwnerWrite } from "./semantic-reader.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
-import type { LearningFrontier, LearningSources } from "./learning-sources.js"
+import type { LearningFrontier, LearningSources, SubjectSourceAdmission } from "./learning-sources.js"
 import { parseEvaluatorAdmission } from "./evaluator-execution-contract.js"
 import { learningRecipientIdentity } from "./isolated-learning-session.js"
 
@@ -248,11 +248,11 @@ export class EvaluationSubjects {
     return true
   }
 
-  propose(actor: Actor, input: EvaluationSubjectInput, origin?: EvaluationInvocation): EvaluationSubjectProposal {
-    const target = evaluationTarget(input.target), captured = this.sources.captureNamespaceFrontier(), through = this.sources.targetFrontier(target, actor, captured)
+  propose(actor: Actor, input: EvaluationSubjectInput, origin?: EvaluationInvocation, admission?: SubjectSourceAdmission): EvaluationSubjectProposal {
+    const target = evaluationTarget(input.target), captured = admission?.namespace ?? this.sources.captureNamespaceFrontier(), through = this.sources.targetFrontier(target, actor, captured,admission?.sessions)
     let cutoff: EvaluationCutoff = { kind: "point-in-time" }
     if (input.cutoff?.kind === "recorded-completion") {
-      const source = this.sources.recordedCompletion(target, uid(input.cutoff.record_id))
+      const source = this.sources.recordedCompletion(target, uid(input.cutoff.record_id),admission?.sessions)
       through.ledger = source.sequence
       cutoff = { kind: "recorded-completion", record: source.ref }
     } else if (input.cutoff !== undefined && input.cutoff.kind !== "point-in-time") throw new Error("Invalid evaluation cutoff")
@@ -288,8 +288,8 @@ export class EvaluationSubjects {
     })
   }
 
-  establish(actor: Actor, input: EvaluationSubjectInput, origin?: EvaluationInvocation): EvaluationSubject {
-    return this.save(this.propose(actor, input, origin))
+  establish(actor: Actor, input: EvaluationSubjectInput, origin?: EvaluationInvocation, admission?: SubjectSourceAdmission): EvaluationSubject {
+    return this.save(this.propose(actor, input, origin,admission))
   }
 
   establishAutomatic(session: string, method: { id: string; instruction_sha256: string }, after: LearningFrontier, through?: LearningFrontier,

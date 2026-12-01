@@ -1,4 +1,5 @@
 import { requireLegacyObjectiveBasis } from "./objectives.js"
+import { HistoryContributorRequired } from "./engineering-history.js"
 import { requireLegacyLedger, requireLegacyRecord, classifiedLedgerSQL, assertClassification, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
@@ -7,6 +8,7 @@ import { evaluationFrontier, evaluationInvocationActivity, evaluationParticipati
   type EvaluationParticipant, type EvaluationParticipation, type EvaluationTarget } from "./evaluation-subject.js"
 
 export type LearningSource = { ref: EvaluationSourceRef; value: Record<string, unknown>; sequence: number }
+export type SubjectSourceAdmission = { namespace: LearningFrontier; sessions: ReadonlySet<string> }
 export type LearningFrontier = { ledger: number; objectives: number; objective_links: number; review_requests: number; review_relationships: number }
 export const EMPTY_LEARNING_FRONTIER: LearningFrontier = Object.freeze({ ledger: 0, objectives: 0, objective_links: 0, review_requests: 0, review_relationships: 0 })
 export const SOURCE_LIMIT = 20000
@@ -96,9 +98,39 @@ export class LearningSources {
     }
   }
 
-  targetFrontier(input: EvaluationTarget, actor: Actor, namespaceInput?: LearningFrontier): LearningFrontier {
+  /** Routing only, under the existing root discovery grant. The recorded owner
+   * of a missing objective original remains a permission routing identity;
+   * it is never interpreted as a surviving original. */
+  targetContributors(input: EvaluationTarget, namespace: LearningFrontier): string[] {
+    const target=evaluationTarget(input)
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
+      if(target.kind==="session")return [target.id]
+      if(target.kind==="action")return this.store.engineeringHistory.authorizationSessions({action_id:target.id,through:namespace.ledger})
+      const root=this.learningDB.prepare("SELECT author_session FROM learning_objectives WHERE id=?").get(target.id) as {author_session:string}|undefined
+      if(!root)throw new Error("Evaluation objective unavailable")
+      const rows=this.learningDB.prepare("SELECT source_type,source_id,source_session_id,author_session FROM learning_objective_links WHERE objective_id=? AND sequence<=? ORDER BY sequence LIMIT ?")
+        .all(target.id,namespace.objective_links,SOURCE_LIMIT+1) as {source_type:string;source_id:string;source_session_id:string|null;author_session:string}[]
+      if(rows.length>SOURCE_LIMIT)throw new Error("Evaluation subject exceeds source limit")
+      const sessions=new Set([uid(root.author_session)])
+      const actual=this.actionDB.prepare("SELECT session_id FROM ledger WHERE id=? AND seq<=?")
+      for(const row of rows){
+        sessions.add(uid(row.author_session))
+        if(row.source_session_id!==null)sessions.add(uid(row.source_session_id))
+        if(row.source_type==="ledger-record"){
+          const found=actual.get(row.source_id,namespace.ledger) as {session_id:string}|undefined
+          if(found)sessions.add(uid(found.session_id))
+        }
+      }
+      if(sessions.size>2000)throw new Error("Evaluation subject unavailable")
+      return [...sessions].sort()
+    })
+  }
+  targetFrontier(input: EvaluationTarget, actor: Actor, namespaceInput?: LearningFrontier, admitted?: ReadonlySet<string>): LearningFrontier {
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
     const target = evaluationTarget(input)
     const namespace = namespaceInput === undefined ? this.captureNamespaceFrontier() : evaluationFrontier(namespaceInput)
+    if(admitted)for(const session of this.targetContributors(target,namespace))
+      if(!admitted.has(session))throw new HistoryContributorRequired(session)
     const max = (db: SQL, sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n
     let ledger: number
     if (target.kind === "session" || target.kind === "action") {
@@ -111,12 +143,13 @@ export class LearningSources {
         .all(target.id, namespace.objective_links, SOURCE_LIMIT + 1) as Array<{ source_id: string }>
       if (rows.length > SOURCE_LIMIT) throw new Error("Evaluation subject exceeds source limit")
       const ids = rows.map(row => row.source_id)
-      const selected = this.store.engineeringHistory.objectiveEvidenceSources(ids, namespace.ledger)
+      const selected = this.store.engineeringHistory.objectiveEvidenceSources(ids, namespace.ledger, admitted)
       ledger = max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(selected))
     }
     const reviews = this.store.reviews.historyBoundary(actor, { request_through: namespace.review_requests,
       relationship_through: namespace.review_relationships })
     return { ...namespace, ledger, review_requests: reviews.request_through, review_relationships: reviews.relationship_through }
+    })
   }
 
   /** Source-owner routing metadata only. Callers authorize this exact record
@@ -130,11 +163,14 @@ export class LearningSources {
       throw new Error("Recorded completion is unavailable in the selected subject")
     return { id, session_id: row.session_id }
   }
-  recordedCompletion(input: EvaluationTarget, id: string): LearningSource {
+  recordedCompletion(input: EvaluationTarget, id: string, admitted?: ReadonlySet<string>): LearningSource {
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
     const owner = this.recordedCompletionScope(input, id)
+    if(admitted&&!admitted.has(owner.session_id))throw new HistoryContributorRequired(owner.session_id)
     const source = this.ledger(owner.session_id, owner.id)
     if (!source || this.evaluationPurpose(source.ref, source)) throw new Error("Engineering completion original unavailable")
     return source
+    })
   }
 
   /** Native parts identify the wrapper, while observed inner tools can share
