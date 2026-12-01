@@ -8,7 +8,8 @@ import { evaluationFrontier, evaluationInvocationActivity, evaluationParticipati
   type EvaluationParticipant, type EvaluationParticipation, type EvaluationTarget } from "./evaluation-subject.js"
 
 export type LearningSource = { ref: EvaluationSourceRef; value: Record<string, unknown>; sequence: number }
-export type SubjectSourceAdmission = { namespace: LearningFrontier; sessions: ReadonlySet<string> }
+export type CompletionSourceRoute = { id:string; session_id:string; sequence:number }
+export type SubjectSourceAdmission = { namespace: LearningFrontier; sessions: ReadonlySet<string>; completion?:CompletionSourceRoute }
 export type LearningFrontier = { ledger: number; objectives: number; objective_links: number; review_requests: number; review_relationships: number }
 export const EMPTY_LEARNING_FRONTIER: LearningFrontier = Object.freeze({ ledger: 0, objectives: 0, objective_links: 0, review_requests: 0, review_relationships: 0 })
 export const SOURCE_LIMIT = 20000
@@ -142,7 +143,13 @@ export class LearningSources {
       const rows = this.learningDB.prepare("SELECT source_id FROM learning_objective_links WHERE objective_id=? AND source_type='ledger-record' AND sequence<=? ORDER BY sequence LIMIT ?")
         .all(target.id, namespace.objective_links, SOURCE_LIMIT + 1) as Array<{ source_id: string }>
       if (rows.length > SOURCE_LIMIT) throw new Error("Evaluation subject exceeds source limit")
-      const ids = rows.map(row => row.source_id)
+      // Later authoritative records do not belong to a pinned ledger fence;
+      // missing originals still fail through the existing evidence resolver.
+      const sequence=this.actionDB.prepare("SELECT seq FROM ledger WHERE id=?")
+      const ids = rows.filter(row=>{
+        const actual=sequence.get(row.source_id) as {seq:number}|undefined
+        return !actual || actual.seq<=namespace.ledger
+      }).map(row => row.source_id)
       const selected = this.store.engineeringHistory.objectiveEvidenceSources(ids, namespace.ledger, admitted)
       ledger = max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(selected))
     }
@@ -154,18 +161,20 @@ export class LearningSources {
 
   /** Source-owner routing metadata only. Callers authorize this exact record
    * before recordedCompletion parses or hashes the original content. */
-  recordedCompletionScope(input: EvaluationTarget, id: string): { id: string; session_id: string } {
-    const target = evaluationTarget(input), row = this.actionDB.prepare("SELECT session_id,action_id,kind FROM ledger WHERE id=?")
-      .get(uid(id)) as { session_id: string; action_id: string | null; kind: string } | undefined
+  recordedCompletionScope(input: EvaluationTarget, id: string): CompletionSourceRoute {
+    const target = evaluationTarget(input), row = this.actionDB.prepare("SELECT seq,session_id,action_id,kind FROM ledger WHERE id=?")
+      .get(uid(id)) as { seq:number; session_id: string; action_id: string | null; kind: string } | undefined
     if (!row || row.kind !== "completion" || target.kind === "session" && row.session_id !== target.id
       || target.kind === "action" && row.action_id !== target.id
       || target.kind === "objective" && !this.learningDB.prepare("SELECT 1 FROM learning_objective_links WHERE objective_id=? AND source_type='ledger-record' AND source_id=? LIMIT 1").get(target.id, id))
       throw new Error("Recorded completion is unavailable in the selected subject")
-    return { id, session_id: row.session_id }
+    return { id, session_id: row.session_id, sequence:row.seq }
   }
-  recordedCompletion(input: EvaluationTarget, id: string, admitted?: ReadonlySet<string>): LearningSource {
+  subjectSnapshot<T>(read:()=>T):T {return withOwnerSnapshots([this.actionDB,this.learningDB],read)}
+  recordedCompletion(input: EvaluationTarget, id: string, admitted?: ReadonlySet<string>, expected?:CompletionSourceRoute): LearningSource {
     return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
     const owner = this.recordedCompletionScope(input, id)
+    if(expected && canonical(owner)!==canonical(expected))throw new Error("Engineering completion original unavailable")
     if(admitted&&!admitted.has(owner.session_id))throw new HistoryContributorRequired(owner.session_id)
     const source = this.ledger(owner.session_id, owner.id)
     if (!source || this.evaluationPurpose(source.ref, source)) throw new Error("Engineering completion original unavailable")

@@ -702,6 +702,7 @@ export default Plugin.define({
             const authorizeRecordedCompletion = async (target: EvaluationSubjectInput["target"], recordID: unknown) => {
               const source = requiredLearning().automatic.sources.recordedCompletionScope(target, uid(recordID, "completion record"))
               await authorizeCompletionSource(source)
+              return source
             }
             const authorizeReview = async () => {
               // The native source-file read owner is the existing authority for
@@ -1030,9 +1031,11 @@ export default Plugin.define({
             // A subject frontier is a source-derived result, not an authority
             // to inspect foreign originals. Capture the namespace once and
             // resolve newly encountered evidence owners before material access.
-            const authorizeSubjectSources = async(target:EvaluationSubjectInput["target"],view:"evaluation-subject"|"retrospective-population"):Promise<SubjectSourceAdmission>=>{
+            const authorizeSubjectSources = async(target:EvaluationSubjectInput["target"],view:"evaluation-subject"|"retrospective-population",completion?:SubjectSourceAdmission["completion"]):Promise<SubjectSourceAdmission>=>{
               const sources=requiredLearning().automatic.sources
-              const namespace=sources.captureNamespaceFrontier(), sessions=new Set<string>()
+              const captured=sources.captureNamespaceFrontier(), sessions=new Set<string>()
+              if(completion&&completion.sequence>captured.ledger)throw new Error("Engineering completion original unavailable")
+              const namespace=completion?{...captured,ledger:completion.sequence}:captured
               const admit=async(ids:readonly string[])=>{
                 if(sessions.size+ids.filter(id=>!sessions.has(id)).length>2000)throw new Error("Evaluation subject unavailable")
                 for(const id of ids)for(const resource of sourceEvidenceResources("session:"+evidenceID(id,"source Session"),[view],[view]))evidenceResources.add(resource)
@@ -1041,7 +1044,11 @@ export default Plugin.define({
               }
               await admit(sources.targetContributors(target,namespace))
               for(let round=0;round<24;round++){
-                try{sources.targetFrontier(target,actor,namespace,sessions);return {namespace,sessions}}
+                try{
+                  if(completion&&digest(sources.recordedCompletionScope(target,completion.id))!==digest(completion))throw new Error("Engineering completion original unavailable")
+                  sources.targetFrontier(target,actor,namespace,sessions)
+                  return {namespace,sessions,...(completion?{completion}:{})}
+                }
                 catch(error){if(!(error instanceof HistoryContributorRequired)||sessions.has(error.sessionID))throw error;await admit([error.sessionID])}
               }
               throw new Error("Evaluation subject unavailable")
@@ -1057,14 +1064,15 @@ export default Plugin.define({
                 if (subject) activitySubject = subject.subject_id
                 if (subject && (digest(subject.target) !== digest(selection.target) || subject.question !== selection.question))
                   throw new Error("Retrospective subject mismatch")
+                let completion:SubjectSourceAdmission["completion"]
                 if (subject?.cutoff.kind === "recorded-completion") await authorizeCompletionSource(subject.cutoff.record)
                 else if (!subject && selection.cutoff?.kind === "recorded-completion")
-                  await authorizeRecordedCompletion(selection.target, selection.cutoff.record?.id)
+                  completion=await authorizeRecordedCompletion(selection.target, selection.cutoff.record?.id)
                 // Capture both work positions and their comparable namespace
                 // ceilings before history discovery. A replayed boundary is
                 // never widened by recapturing unrelated owner maxima.
                 const admission=!subject&&!selection.frontier
-                  ? await authorizeSubjectSources(selection.target,"retrospective-population"):undefined
+                  ? await authorizeSubjectSources(selection.target,"retrospective-population",completion):undefined
                 const proposal = !subject && !selection.frontier && selection.through === undefined
                   ? owner.subjects.propose(actor, { target: selection.target, question: selection.question,
                     ...(selection.cutoff?.kind === "recorded-completion" ? { cutoff: { kind: "recorded-completion" as const,
@@ -1260,8 +1268,8 @@ export default Plugin.define({
                   await beginEvidence(target.kind + ":" + evidenceID(target.id, "target"), ["evaluation-subject"], ["evaluation-subject"])
                   evidenceResources.add(filename); evidenceResources.add(learningFilename); await assertEvidence([...evidenceResources])
                   const cutoff = input.cutoff as EvaluationSubjectInput["cutoff"]
-                  if (cutoff?.kind === "recorded-completion") await authorizeRecordedCompletion(target, cutoff.record_id)
-                  const admission=await authorizeSubjectSources(target,"evaluation-subject")
+                  const completion=cutoff?.kind === "recorded-completion"?await authorizeRecordedCompletion(target, cutoff.record_id):undefined
+                  const admission=await authorizeSubjectSources(target,"evaluation-subject",completion)
                   const subject = requiredLearning().automatic.subjects.establish(actor, { target, question: input.question as string,
                     cutoff }, { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id },admission)
                   activitySubject = subject.subject_id

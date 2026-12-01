@@ -259,18 +259,20 @@ export class ReviewRequests {
   private admitRequestBasis(actor: Actor, root: ReviewRequest): void {
     const requests = new Set<string>(), relationships = new Set<string>(), ledger = new Set<string>()
     const pending = [root], budget = new ProcessingBudget(HISTORY_LIMITS.bytes)
+    budget.take(canonical(root).length)
     const queued = new Set([root.request_id])
     const enqueue = (id: string) => {
       if (queued.has(id)) return
       if (queued.size >= HISTORY_LIMITS.requests) throw new ProcessingLimitError("review request basis exceeds its bounded read")
       queued.add(id)
-      pending.push(this.readRequestRecord(actor,id))
+      const request=this.readRequestRecord(actor,id)
+      budget.take(canonical(request).length)
+      pending.push(request)
     }
     for (let i=0;i<pending.length;i++) {
       const request=pending[i]!
       if (requests.has(request.request_id)) continue
       requests.add(request.request_id)
-      budget.take(canonical(request).length)
       for (const member of request.members) {
         for (const source of member.producing_attempt_refs) ledger.add(source)
         if (member.prior_review_request_id) enqueue(member.prior_review_request_id)
@@ -386,12 +388,12 @@ export class ReviewRequests {
       }
       for (const r of request.rechecks) {
         this.getRequest(actor, r.request_id)
-        this.admitRelationshipBasis(actor,r.request_id,r.finding_ids)
         for (const findingID of r.finding_ids) {
           const row = this.db.prepare(`SELECT ${guarded} FROM review_relationships WHERE request_id=? AND id=?`).get(r.request_id, findingID)
           if (!row || !["finding", "correction"].includes(relationshipBody(json(row)).relationship))
             throw new ReviewRequestError("source-missing", "Recheck finding must identify an existing finding relationship in the original request")
         }
+        this.admitRelationshipBasis(actor,r.request_id,r.finding_ids)
       }
       this.db.prepare("INSERT INTO review_requests(request_id,requester_session,data,membership_data,created_at) VALUES(?,?,?,?,?)")
         .run(request.request_id, actor.session_id, encoded,

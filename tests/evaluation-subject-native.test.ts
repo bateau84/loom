@@ -302,3 +302,21 @@ test("partial namespace ceilings reject unprocessed own evidence and foreign evi
     expect(() => f.learning.populations.fromSources(checkpoint, [foreignRef])).toThrow("exceeds established subject")
   } finally { f.close() }
 })
+
+test("recorded completion admission preserves the exact route and excludes a later affected original",()=>{
+  const f=fixture()
+  try{
+    f.record("Earlier independent work")
+    const completion=f.store.append({session_id:"work",agent:"engineer",kind:"completion",data:{statement:"Reported scoped completion"}})
+    const later=f.record("Later work")
+    f.action.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...later,data:{...later.data,semantic_v1:null}}),later.id)
+    const target:EvaluationTarget={kind:"session",id:"work"}
+    const route=f.source.recordedCompletionScope(target,completion.id)
+    const cutoff={kind:"recorded-completion" as const,record_id:completion.id}
+    const subject=f.subjects.establish(f.actor,{target,question:"Historical assessment",cutoff})
+    expect(subject.through.ledger).toBe(route.sequence)
+    expect(subject.namespace_frontier!.ledger).toBe(route.sequence)
+    expect(()=>f.subjects.propose(f.actor,{target,question:"Current assessment"})).toThrow(/unavailable/i)
+    expect(()=>f.source.recordedCompletion(target,completion.id,new Set(["work"]),{...route,sequence:route.sequence+1})).toThrow(/unavailable/i)
+  }finally{f.close()}
+})

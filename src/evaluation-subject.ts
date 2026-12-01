@@ -249,13 +249,17 @@ export class EvaluationSubjects {
   }
 
   propose(actor: Actor, input: EvaluationSubjectInput, origin?: EvaluationInvocation, admission?: SubjectSourceAdmission): EvaluationSubjectProposal {
-    const target = evaluationTarget(input.target), captured = admission?.namespace ?? this.sources.captureNamespaceFrontier(), through = this.sources.targetFrontier(target, actor, captured,admission?.sessions)
-    let cutoff: EvaluationCutoff = { kind: "point-in-time" }
+    return this.sources.subjectSnapshot(()=>{
+    const target = evaluationTarget(input.target), captured = admission?.namespace ?? this.sources.captureNamespaceFrontier()
+    let cutoff: EvaluationCutoff = { kind: "point-in-time" }, completionSequence:number|undefined
     if (input.cutoff?.kind === "recorded-completion") {
-      const source = this.sources.recordedCompletion(target, uid(input.cutoff.record_id),admission?.sessions)
-      through.ledger = source.sequence
+      const source = this.sources.recordedCompletion(target, uid(input.cutoff.record_id),admission?.sessions,admission?.completion)
+      if(source.sequence>captured.ledger)throw new Error("Recorded completion is unavailable in the selected subject")
+      completionSequence=source.sequence
       cutoff = { kind: "recorded-completion", record: source.ref }
     } else if (input.cutoff !== undefined && input.cutoff.kind !== "point-in-time") throw new Error("Invalid evaluation cutoff")
+    const through = this.sources.targetFrontier(target,actor,completionSequence===undefined?captured:{...captured,ledger:completionSequence},admission?.sessions)
+    if(completionSequence!==undefined)through.ledger=completionSequence
     const author = { session_id: uid(actor.session_id), agent: bounded(actor.agent, "author", 200) }
     if (origin && origin.session_id !== author.session_id) throw new Error("Evaluation invocation actor mismatch")
     // Manual review fences belong to the requester, who may differ from the
@@ -269,6 +273,7 @@ export class EvaluationSubjects {
       established_by: author, target, question: bounded(input.question, "question"), cutoff, through, namespace_frontier: namespace,
       ...(participation ? { participation } : {}),
       origin: origin ? { kind: "native-invocation", invocation: invocation(origin) } : { kind: "explicit-selection" } }
+    })
   }
 
   private save(proposal: EvaluationSubjectProposal): EvaluationSubject {
