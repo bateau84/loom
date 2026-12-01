@@ -17,7 +17,7 @@ import { Observer } from "./context.js"
 import { resolveContextSelection, workContext } from "./work-context.js"
 import { digest, uid, PROCESSING_LIMITS, type Actor, type Focus } from "./model.js"
 import { renderFullHistory } from "./history-renderer.js"
-import { engineeringHistoryScope, type EngineeringHistoryQuery, type EngineeringHistoryView } from "./engineering-history.js"
+import { HistoryContributorRequired, engineeringHistoryScope, type EngineeringHistoryQuery, type EngineeringHistoryView } from "./engineering-history.js"
 import type { EngineeringHistoryOwners } from "./engineering-trajectories.js"
 import { renderEngineeringHistoryHTML, renderEngineeringHistoryMarkdown, renderRetrospectivePopulationHTML, renderRetrospectivePopulationMarkdown } from "./engineering-history-dashboard.js"
 import { fullThreadMarkdown } from "./response-format.js"
@@ -795,52 +795,71 @@ export default Plugin.define({
                   ...(requested.owner_boundary === undefined ? {} : { request_through: requested.owner_boundary.review_requests,
                     relationship_through: requested.owner_boundary.review_relationships }),
                 })
-                const historyContributors = (requested: EngineeringHistoryQuery) => {
-                  try {
-                    const objectives = learning?.objectives.historySources(objectiveSelection(requested))
-                    const associations = retrospective && requested.objective_id !== undefined
-                      ? requiredLearning().objectives.retrospectiveSources(requested.objective_id, requested.owner_boundary?.objective_links ?? undefined) : undefined
-                    const recordIDs = requested.objective_id !== undefined && objectives
-                      ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through) : objectives?.ledger_record_ids
-                    const reviews = store.reviews.historySources(actor, reviewSelection(requested, recordIDs))
-                    const contributors = new Set([...store.engineeringHistory.authorizationSessions(requested, recordIDs),
-                      ...(objectives?.contributors ?? []), ...reviews.contributors, ...(associations?.contributors ?? []),
-                      ...(participation?.participants.map(item => item.session_id) ?? []),
-                      ...(participation?.unresolved.flatMap(item => item.session_id ? [item.session_id] : []) ?? [])])
-                    if (contributors.size > 2000) throw new Error("History contributor bound exceeded")
-                    return { contributors: [...contributors].sort(), objectives, reviews, recordIDs, associations }
-                  }
-                  // Contributor discovery is an internal permission preflight. Its
-                  // failures must not expose a protected cardinality threshold,
-                  // Plan author or source-store detail before source grants exist.
-                  catch { throw new Error("Engineering history scope unavailable"
-                    + (requested.objective_id === undefined ? "" : ". Use an objective ID from successful authorized find/list/create and check current source permissions. Investigate by Action/Session without an objective; author one only when authorized.")) }
+                // Root authority admits identity discovery, not contributor
+                // material. Pin the initial identity union before classification.
+                const routing = (requested: EngineeringHistoryQuery, recordIDs?: string[]) => {
+                  const objectives=learning?.objectives.historyRouting(objectiveSelection(requested))
+                  const associations=retrospective && requested.objective_id!==undefined
+                    ? requiredLearning().objectives.retrospectiveSources(requested.objective_id,requested.owner_boundary?.objective_links??undefined):undefined
+                  const ids=recordIDs??objectives?.ledger_record_ids
+                  const contributors=new Set([...store.engineeringHistory.authorizationSessions(requested,ids),
+                    ...(objectives?.contributors??[]),...(associations?.contributors??[]),
+                    ...(participation?.participants.map(item=>item.session_id)??[]),
+                    ...(participation?.unresolved.flatMap(item=>item.session_id?[item.session_id]:[])??[])])
+                  if(contributors.size>2000)throw new Error("Engineering history scope unavailable")
+                  return {objectives,associations,contributors:[...contributors].sort(),recordIDs:ids}
                 }
-                const sources = historyContributors(query)
-                if (query.owner_boundary && (query.owner_boundary.objective_links === null) !== (sources.objectives === undefined))
+                const initial=routing(query)
+                if(query.owner_boundary && (query.owner_boundary.objective_links===null)!==(initial.objectives===undefined))
                   throw new Error("History objective owner availability changed; restart the read")
-                // Pin each append owner independently. The resulting live boundary
-                // is explicitly not EvaluationStore membership or an execution grant.
-                query.through ??= sources.objectives?.ledger_through ?? sources.reviews.through
-                query.owner_boundary ??= { objective_links: sources.associations?.link_through ?? sources.objectives?.link_through ?? null,
-                  review_requests: sources.reviews.request_through, review_relationships: sources.reviews.relationship_through }
-                const sourceSessions = sources.contributors
-                // Action discovery permits locating contributors, not disclosing their
-                // content or even derived counts. Each contributing Session must grant
-                // the same derived view before the projector inspects its records.
-                for (const sourceSession of sourceSessions) {
-                  const sourceScope = "session:" + evidenceID(sourceSession, "source Session")
-                  evidenceResources.add(`loom:evidence:discover:${sourceScope}`)
-                  evidenceResources.add(`loom:evidence:inspect:${sourceScope}:view:engineering-history`)
-                  evidenceResources.add(`loom:evidence:disclose:${sourceScope}:view:engineering-history:recipient:${evidenceID(actor.session_id, "recipient Session")}`)
+                const authorizedSessions=new Set<string>()
+                const admit=async(sessions:readonly string[])=>{
+                  for(const session of sessions){
+                    const scope="session:"+evidenceID(session,"source Session")
+                    for(const resource of sourceEvidenceResources(scope,["engineering-history"],["engineering-history"]))evidenceResources.add(resource)
+                  }
+                  await assertEvidence([...evidenceResources])
+                  for(const session of sessions)authorizedSessions.add(session)
+                  if(authorizedSessions.size>2000)throw new Error("Engineering history scope unavailable")
                 }
-                await assertEvidence([...evidenceResources])
-                // Permission hooks can await while records are appended. Never inspect
-                // a newly participating Session under an earlier contributor grant.
-                const authorizedSessions = new Set(sourceSessions)
-                if (store.captureScope() !== historyScope || historyContributors(query).contributors
-                  .some(session => !authorizedSessions.has(session)))
-                  throw new Error("Engineering history source membership changed; restart the read")
+                const verifyRouting=(requested:EngineeringHistoryQuery, recordIDs?:string[])=>{
+                  const routed=routing(requested,recordIDs)
+                  if(store.captureScope()!==historyScope || routed.contributors.some(id=>!authorizedSessions.has(id)))
+                    throw new Error("Engineering history source membership changed; restart the read")
+                  return routed
+                }
+                await admit(initial.contributors)
+                // Only the already-authorized source may reveal a further
+                // reference identity. A newly encountered owner must be
+                // admitted before its material is classified or projected.
+                const historyContributors=(requested:EngineeringHistoryQuery)=>{
+                  const routed=verifyRouting(requested)
+                  const objectives=learning?.objectives.historySources(objectiveSelection(requested))
+                  const recordIDs=requested.objective_id!==undefined && objectives
+                    ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids,objectives.ledger_through,authorizedSessions):objectives?.ledger_record_ids
+                  const complete=verifyRouting(requested,recordIDs)
+                  const reviews=store.reviews.historySources(actor,reviewSelection(requested,recordIDs))
+                  return {...complete,objectives,reviews,recordIDs,associations:routed.associations,
+                    contributors:[...new Set([...complete.contributors,...reviews.contributors])].sort()}
+                }
+                let sources:ReturnType<typeof historyContributors>|undefined
+                for(let round=0;round<24;round++){
+                  try{
+                    sources=historyContributors(query)
+                    const missing=sources.contributors.filter(id=>!authorizedSessions.has(id))
+                    if(missing.length){await admit(missing);continue}
+                    break
+                  }catch(error){
+                    if(!(error instanceof HistoryContributorRequired)||authorizedSessions.has(error.sessionID))throw error
+                    await admit([error.sessionID])
+                  }
+                }
+                if(!sources || sources.contributors.some(id=>!authorizedSessions.has(id)))throw new Error("Engineering history scope unavailable")
+                query.through??=sources.objectives?.ledger_through??sources.reviews.through
+                query.owner_boundary??={objective_links:sources.associations?.link_through??sources.objectives?.link_through??null,
+                  review_requests:sources.reviews.request_through,review_relationships:sources.reviews.relationship_through}
+                const sourceSessions=[...authorizedSessions].sort()
+                verifyRouting(query,sources.recordIDs)
                 const excludedLearningSessions: string[] = []
                 if (retrospective) for (const session of new Set([...sourceSessions, ...(query.session_id ? [query.session_id] : [])])) {
                   const purpose = await sourceLearningPurpose(session)
@@ -850,7 +869,7 @@ export default Plugin.define({
                 const ownerSnapshots = (): EngineeringHistoryOwners => {
                   const objectives = learning?.objectives.historySnapshot(objectiveSelection(query))
                   const recordIDs = query.objective_id !== undefined && objectives
-                    ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through) : objectives?.ledger_record_ids
+                    ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through, authorizedSessions) : objectives?.ledger_record_ids
                   const reviews = store.reviews.historySnapshot(actor, reviewSelection(query, recordIDs))
                   const version = digest({ store: store.reviews.storeID, scope, boundary: query.owner_boundary,
                     objectives: objectives?.content_digest ?? null, reviews: reviews.content_digest,

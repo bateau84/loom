@@ -225,7 +225,7 @@ test('corrupt or unsupported stored records never produce a continuation or rewr
   // Malformed JSON cannot normally pass SQLite expression indexes. Drop only
   // ledger expression indexes in this disposable corruption fixture to model it.
   const indexes = db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='ledger'").all()
-  for (const index of indexes) if (index.sql?.includes('json_extract')) db.exec(`DROP INDEX ${index.name}`)
+  for (const index of indexes) if (index.sql?.includes('json_extract') && !index.name.startsWith('ledger_semantic_')) db.exec(`DROP INDEX ${index.name}`)
   db.prepare('UPDATE ledger SET data=? WHERE id=?').run('{broken', a.id)
   assert.throws(() => store.history.read({ session_id: 'S', cursor }), /malformed JSON/)
   assert.equal(db.prepare('SELECT data FROM ledger WHERE id=?').get(a.id).data, '{broken')

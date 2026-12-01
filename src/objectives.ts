@@ -1,4 +1,4 @@
-import { requireLegacyLedger } from "./semantic-reader.js"
+import { requireLegacyLedger, withOwnerSnapshots } from "./semantic-reader.js"
 import { createHash, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, ProcessingLimitError, type Actor } from "./model.js"
 import type { SQL } from "./store.js"
@@ -340,8 +340,15 @@ export class ObjectiveIndex {
 
   /** Internal permission preflight: no objective label or interpretation note is
    * materialized. The caller authorizes this contributor union before snapshot. */
+  /** Routing only: actual selected identities plus recorded owner identities
+   * for missing objective originals. Never classify or project source content
+   * in order to discover which source grants must be requested. */
+  historyRouting(selection: ObjectiveHistorySelection): ObjectiveHistorySources {
+    return this.historyRead(() => this.historySelection(selection, false, true).sources)
+  }
+
   historySources(selection: ObjectiveHistorySelection): ObjectiveHistorySources {
-    return this.historyRead(() => this.historySelection(selection, false).sources)
+    return this.historyRead(() => this.historySelection(selection).sources)
   }
 
   /** Metadata for the complete authored association population, including links
@@ -418,7 +425,7 @@ export class ObjectiveIndex {
     }
   }
 
-  private historySelection(selection: ObjectiveHistorySelection, classify = true) {
+  private historySelection(selection: ObjectiveHistorySelection, classify = true, routing = false) {
     if (!selection || typeof selection !== "object" || Array.isArray(selection)
       || Object.keys(selection).some(key => !["action_id", "session_id", "objective_id", "ledger_through", "link_through"].includes(key))
       || selection.action_id !== undefined && selection.session_id !== undefined
@@ -435,6 +442,7 @@ export class ObjectiveIndex {
     const ledgerBound = selection.ledger_through ?? currentLedger.n
     if (ledgerBound > currentLedger.n) throw new Error("Objective history ledger boundary is unavailable")
     if (classify && scoped) requireLegacyLedger(this.actionDB, (selection.action_id !== undefined ? "action_id=?" : "session_id=?") + " AND seq<=?", [selection.action_id ?? selection.session_id, ledgerBound])
+    const ledgerColumns = routing ? historyLedgerColumns.replace("octet_length(data) AS data_bytes", "0 AS data_bytes") : historyLedgerColumns
     const ledger = new Map<string, HistoryLedger>()
     const rememberLedger = (rows: Array<HistoryLedger & { action_valid: number }>) => {
       for (const { action_valid, ...row } of rows) {
@@ -446,7 +454,7 @@ export class ObjectiveIndex {
     }
     if (scoped) {
       const where = selection.action_id !== undefined ? "action_id=?" : "session_id=?"
-      const rows = this.actionDB.prepare(`SELECT ${historyLedgerColumns} FROM ledger WHERE ${where} AND seq<=? ORDER BY seq LIMIT ?`)
+      const rows = this.actionDB.prepare(`SELECT ${ledgerColumns} FROM ledger WHERE ${where} AND seq<=? ORDER BY seq LIMIT ?`)
         .all(selection.action_id ?? selection.session_id, ledgerBound, HISTORY_LIMITS.ledger + 1) as Array<HistoryLedger & { action_valid: number }>
       if (rows.length > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("objective history ledger membership exceeds its bounded read")
       rememberLedger(rows)
@@ -466,6 +474,48 @@ export class ObjectiveIndex {
       }
     }
     const ids = [...objectiveIDs].sort()
+    if (routing) {
+      type LinkIdentity = Pick<LinkRow,"sequence"|"objective_id"|"source_type"|"source_id"|"source_session_id"|"author_session">
+      const links = ids.length ? this.db.prepare(`SELECT sequence,objective_id,source_type,source_id,source_session_id,author_session
+        FROM learning_objective_links WHERE objective_id IN (${ids.map(() => "?").join(",")}) AND sequence<=? ORDER BY sequence LIMIT ?`)
+        .all(...ids, linkBound, HISTORY_LIMITS.links + 1) as LinkIdentity[] : []
+      if (links.length > HISTORY_LIMITS.links) throw new ProcessingLimitError("Objective routing membership exceeds its bounded read")
+      if (!scoped) {
+        const originals = [...new Set(links.filter(link=>link.source_type==="ledger-record").map(link=>simple(link.source_id,"source record")))]
+        for(let i=0;i<originals.length;i+=500) {
+          const chunk=originals.slice(i,i+500)
+          rememberLedger(this.actionDB.prepare(`SELECT ${ledgerColumns} FROM ledger WHERE seq<=? AND id IN (${chunk.map(()=>"?").join(",")})`)
+            .all(ledgerBound,...chunk) as Array<HistoryLedger & {action_valid:number}>)
+        }
+      }
+      const contributors=new Set<string>(), used=new Set<string>(), visible=new Set<string>()
+      let last=0
+      for(const link of links) {
+        if(link.source_type==="ledger-record") {
+          const actual=ledger.get(link.source_id)
+          if(!actual) {
+            // Missing originals remain unavailable, not an authority. The
+            // recorded owner identity is a routing input for an exact objective.
+            if(!scoped && link.source_session_id!==null) contributors.add(simple(link.source_session_id,"recorded source Session"))
+            continue
+          }
+          used.add(actual.id); contributors.add(actual.session_id)
+        } else {
+          if(selection.action_id!==undefined || selection.session_id!==undefined && link.source_session_id!==selection.session_id)continue
+          if(link.source_session_id!==null)contributors.add(simple(link.source_session_id,"source Session"))
+        }
+        contributors.add(simple(link.author_session,"association author Session"))
+        visible.add(link.objective_id);last=Math.max(last,link.sequence)
+      }
+      for(const id of ids.filter(id=>visible.has(id)||id===selection.objective_id)) {
+        const owner=this.db.prepare("SELECT author_session FROM learning_objectives WHERE id=?").get(id) as {author_session:string}|undefined
+        if(!owner)throw new Error("Objective history scope unavailable")
+        contributors.add(simple(owner.author_session,"objective author Session"))
+      }
+      const effectiveLedger=selection.ledger_through ?? (scoped?ledgerBound:Math.max(0,...[...used].map(id=>ledger.get(id)!.seq)))
+      const identity={contributors:[...contributors].sort(),ledger_record_ids:[...used].sort(),ledger_through:effectiveLedger,link_through:selection.link_through??last}
+      return {sources:{...identity,digest:historyDigest(identity)},objectives:[] as Array<Omit<ObjectiveRow,"source_key"|"label">>,metadata:[] as HistoryLink[]}
+    }
     const reserved = ids.length ? this.db.prepare(`SELECT COUNT(*) AS n,COALESCE(SUM(${historyLinkBytes}),0) AS bytes,COALESCE(MAX(${historyLinkBytes}),0) AS max_bytes
       FROM learning_objective_links WHERE objective_id IN (${ids.map(() => "?").join(",")}) AND sequence<=?`)
       .get(...ids, linkBound) as { n: number; bytes: number; max_bytes: number } : { n: 0, bytes: 0, max_bytes: 0 }
