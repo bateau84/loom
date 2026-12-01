@@ -1784,9 +1784,11 @@ def inventory(directory, manifest=False):
 
 def copy_files(src, dst, names):
     for name in names:
-        with (src / name).open("rb") as reader, (dst / name).open("xb") as writer:
-            shutil.copyfileobj(reader, writer)
-        (dst / name).chmod(0o600)
+        # Create privately, not a chmod after exposing the original bytes.
+        with (src / name).open("rb") as reader:
+            fd = os.open(dst / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as writer:
+                shutil.copyfileobj(reader, writer)
 
 
 def protected_directory(directory):
@@ -1805,13 +1807,46 @@ def protected_files(directory, names):
                 "Protected state requires private regular files without alternate hardlinks")
 
 
-def inspect_sql(directory, file_names):
+def inspection_scratch(directory, file_names, prefix, known_version=None):
+    """Never use a generic temp root for potentially protected SQLite copies.
+    A main-file header is only a positive hint: a committed WAL may carry a
+    newer application version. Do not infer legacy from that hint alone.
+
+    A protected parent is the normal staging/inspection domain. Where the
+    ordinary legacy layout lacks one, a private child stays within the source
+    directory's existing filesystem boundary. Actual process/mount admission
+    and restart prevention are still the deployment owner's preconditions.
+    """
+    with (directory / "ledger.sqlite").open("rb") as reader:
+        header = reader.read(64)
+    hinted_v3 = len(header) == 64 and int.from_bytes(header[60:64], "big") == 3
+    if known_version == 3 or hinted_v3:
+        protected_files(directory, file_names)
+        protected_directory(directory.parent)
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=directory.parent)
+    # Do not trust a v1/v2 hint if WAL or journal recovery is necessary.
+    # Inspect within the existing private parent, or within the source itself.
+    # For stopped legacy files with no recovery sidecars, retain the existing
+    # read-only-source workflow and ordinary private scratch behavior.
+    header_legacy = (len(header) == 64 and header[:16] == b"SQLite format 3\x00"
+                     and int.from_bytes(header[60:64], "big") in (1, 2))
+    if header_legacy and not any(name in file_names for name in ("ledger.sqlite-wal", "ledger.sqlite-journal")):
+        return tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        protected_directory(directory.parent)
+        parent = directory.parent
+    except ValueError:
+        parent = directory
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+
+
+def inspect_sql(directory, file_names, known_version=None):
     # SQLite can recover a WAL or create/change -shm even for reads. Never
     # run it on source, backup, or restored state; only on private scratch.
     results = {}
     ledger_store_id = None
     issues = {}
-    with tempfile.TemporaryDirectory(prefix="loom-state-inspect-") as scratch:
+    with inspection_scratch(directory, file_names, "loom-state-inspect-", known_version) as scratch:
         inspected = Path(scratch)
         copy_files(directory, inspected, file_names)
         for name in DATABASES:
@@ -2039,7 +2074,10 @@ def validate_backup(backup, args):
     require(isinstance(expected, dict) and
             set(expected) == (set(DATABASES) if learning_present else {"ledger.sqlite"}),
             "Backup database membership is incomplete")
-    actual_sql = inspect_sql(backup, actual.keys())
+    if expected["ledger.sqlite"].get("user_version") == 3:
+        protected_files(backup, [*actual, MANIFEST])
+        protected_directory(backup.parent)
+    actual_sql = inspect_sql(backup, actual.keys(), expected["ledger.sqlite"].get("user_version"))
     require(actual_sql == expected,
             "Backup SQLite format/schema differs from manifest; incompatible set")
     return data, actual
@@ -2068,19 +2106,20 @@ def do_backup(args):
             "if present, omit that flag")
     # Determine compatibility on private scratch BEFORE copying into a
     # destination. v3 copies require protected ancestry and fresh files.
-    with tempfile.TemporaryDirectory(prefix="loom-state-version-") as scratch:
+    with inspection_scratch(source, before, "loom-state-version-") as scratch:
         copy_files(source, Path(scratch), [name for name in before if name.startswith("ledger.sqlite")])
         with closing(sqlite3.connect((Path(scratch) / "ledger.sqlite").as_uri() + "?mode=rw", uri=True)) as probe:
             source_version = probe.execute("PRAGMA user_version").fetchone()[0]
     require(source_version in (1, 2, 3), f"Unsupported ledger.sqlite user_version={source_version}")
     if source_version == 3:
         protected_files(source, before)
+        protected_directory(source.parent)
         protected_directory(backup.parent)
     backup.mkdir(mode=0o700)
     copy_files(source, backup, before)
     require(inventory(source) == before, "Source changed during snapshot; reject partial copy")
     require(inventory(backup) == before, "File copy differs; reject partial copy")
-    sql = inspect_sql(backup, before.keys())
+    sql = inspect_sql(backup, before.keys(), source_version)
     require(sql["ledger.sqlite"]["user_version"] == source_version, "Copied SQLite application version changed during snapshot")
     # Recheck after inspection. The stopped-writers condition, not these hashes,
     # is the cross-database consistency guarantee.
@@ -2128,7 +2167,7 @@ def do_restore(args):
             "Backup changed during restore; reject incomplete destination")
     require(inventory(destination) == before,
             "Restored files differ from backup; reject incomplete destination")
-    require(inspect_sql(destination, before.keys()) == data["databases"],
+    require(inspect_sql(destination, before.keys(), data["databases"]["ledger.sqlite"]["user_version"]) == data["databases"],
             "Restored SQL format/schema differs; reject incomplete destination")
     require(inventory(destination) == before, "Restored files changed during verification")
     print("RESTORE VERIFIED", data["set_id"], data["learning"],
@@ -2140,7 +2179,7 @@ def sql_content_digest(directory, file_names):
     """Compare complete SQL state on private disposable copies, without output.
     user_version is deliberately not part of SQLite's SQL dump."""
     result = {}
-    with tempfile.TemporaryDirectory(prefix="loom-state-compare-") as scratch:
+    with inspection_scratch(directory, file_names, "loom-state-compare-") as scratch:
         copy_files(directory, Path(scratch), file_names)
         for name in DATABASES:
             if name not in file_names:
@@ -2243,7 +2282,7 @@ def do_promote(args):
             raise
     after = inventory(destination)
     protected_files(destination, after.keys())
-    verified = inspect_sql(destination, after.keys())
+    verified = inspect_sql(destination, after.keys(), 3)
     expected = {name: dict(value) for name, value in data["databases"].items()}
     expected["ledger.sqlite"]["user_version"] = 3
     require(verified == expected and sql_content_digest(destination, after.keys()) == original

@@ -125,11 +125,39 @@ module.main()
     }
     expect(fileSet(active)).toEqual(activeBefore)
     const v3backup=join(protectedParent,"v3-backup")
-    good(run(["python3",tool,"backup","--source-dir",active,"--backup-dir",v3backup,...flags]))
+    // Observe real copy locations without substituting the verifier or SQLite.
+    // A v3 source must be checked before the first copy; all inspection roots
+    // must be inside its protected parent, even with an ambient temp override.
+    const ambient=join(root,"ambient-temp");mkdirSync(ambient,{mode:0o700})
+    const instrumented=(args:string[])=>run(["python3","-c",`import importlib.util,os,pathlib,sys
+tool,root,ambient=sys.argv[1:4]
+spec=importlib.util.spec_from_file_location("backup_under_test",tool)
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+os.environ["TMPDIR"]=ambient
+original=module.copy_files
+def observed(src,dst,names):
+ if not pathlib.Path(dst).resolve().is_relative_to(pathlib.Path(root)):
+  raise AssertionError("protected copy escaped its inspection root")
+ print("PROTECTED COPY",pathlib.Path(dst).name,flush=True)
+ return original(src,dst,names)
+module.copy_files=observed
+sys.argv=[tool]+sys.argv[4:]
+module.main()
+`,tool,protectedParent,ambient,...args])
+    const bad=join(active,"ledger.sqlite");chmodSync(bad,0o644)
+    const refusedInspection=instrumented(["backup","--source-dir",active,"--backup-dir",v3backup,...flags])
+    expect(refusedInspection.exitCode).not.toBe(0)
+    expect(refusedInspection.stderr.toString()).toContain("Protected state")
+    expect(refusedInspection.stdout.toString()).not.toContain("PROTECTED COPY")
+    expect(existsSync(v3backup)).toBe(false)
+    chmodSync(bad,0o600)
+    expect(good(instrumented(["backup","--source-dir",active,"--backup-dir",v3backup,...flags])).stdout.toString()).toContain("PROTECTED COPY")
+    expect(readdirSync(ambient)).toEqual([])
     const backupBefore=fileSet(v3backup)
     const v3restoreParent=join(protectedParent,"restored");mkdirSync(v3restoreParent,{mode:0o700})
     const restored=join(v3restoreParent,scope)
-    good(run(["python3",tool,"restore","--backup-dir",v3backup,"--destination-dir",restored,...flags]))
+    good(instrumented(["restore","--backup-dir",v3backup,"--destination-dir",restored,...flags]))
+    expect(readdirSync(ambient)).toEqual([])
     expect(fileSet(restored)).toEqual(activeBefore)
     for(const root of roots){
       const forbidden=join(protectedParent,"old-"+randomUUID());mkdirSync(forbidden,{mode:0o700})

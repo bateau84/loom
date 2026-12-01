@@ -451,3 +451,48 @@ test("T02.2 affected specialized objective basis leaves no incremental subject o
     expect((await state.learning.automatic.run(actor.session_id,async()=>{},signal(),{incremental:true})).state).toBe("complete")
   }finally{state.close();rmSync(root,{recursive:true,force:true})}
 })
+
+
+test("T02.2 registered objective contributor denial is independent of absent, legacy or enriched basis",async()=>{
+  const f=await registeredLoom()
+  try{
+    const owner={session_id:"basis-owner",agent:"author"}
+    const source=(await f.invoke("record",{operation:"add",kind:"result",statement:"Foreign objective basis"},owner.session_id)).result
+    const objective=(await f.invoke("objective",{operation:"create",source_type:"ledger-record",source_id:source.id,label:"Authored root"},actor.session_id)).result
+    const db=new Database(join(f.directory,"state","loom","actions-v1",digest({project:"tool-help",canonical:f.directory}),"ledger.sqlite"))
+    try{
+      const denied=new Error("controlled contributor denial")
+      f.permission.beforeReturn=async request=>{
+        if(request.resources?.includes("loom:evidence:inspect:session:basis-owner:view:engineering-history"))throw denied
+      }
+      const run=async()=>{
+        const start=f.permissionRequests.length
+        await expect(f.invoke("history",{operation:"read",objective_id:objective.id},actor.session_id)).rejects.toThrow(denied.message)
+        return f.permissionRequests.slice(start).map(r=>({action:r.action,resources:[...r.resources].sort()}))
+      }
+      const ordinary=await run()
+      expect(ordinary.flatMap(x=>x.resources)).toContain("loom:evidence:inspect:session:basis-owner:view:engineering-history")
+      db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...source,data:{...source.data,semantic_v1:{version:99}}}),source.id)
+      expect(await run()).toEqual(ordinary)
+      db.query("DELETE FROM ledger WHERE id=?").run(source.id)
+      expect(await run()).toEqual(ordinary)
+    }finally{db.close()}
+  }finally{await f.close()}
+})
+
+test("T02.2 actual plugin startup admits the large genuine legacy escape population",async()=>{
+  const directory=realpathSync(mkdtempSync(join(tmpdir(),"loom-t02-large-startup-")))
+  try{
+    const folder=join(directory,"state","loom","actions-v1",digest({project:"tool-help",canonical:directory}))
+    mkdirSync(folder,{recursive:true})
+    const db=new Database(join(folder,"ledger.sqlite")),store=new Store(db)
+    let id=""
+    for(let i=0;i<2101;i++)id=store.record(actor,undefined,{kind:"result",statement:"Ordinary literal \\u0041 escape "+i}).id
+    db.close(true)
+    const f=await registeredLoom([],{directory,versionedHost:true})
+    try{
+      const result=await f.invoke("record",{operation:"query",record_id:id,projection:"fields",fields:["statement"]},actor.session_id)
+      expect(result.result.items[0].data.statement).toContain("Ordinary literal")
+    }finally{await f.close()}
+  }finally{rmSync(directory,{recursive:true,force:true})}
+})

@@ -409,6 +409,16 @@ cannot establish whether an agent actually consumed an instruction.
 
 ### Dormant version-3 staging (A02.7)
 
+Protected v3 inspection copies are created privately within the existing
+protected parent, not the ambient temporary-file location. The verifier checks
+known v3 source/manifest file protection before copying. A main-file version
+hint cannot exclude a committed WAL version change: uncertain versions are
+probed within the source filesystem boundary, and the actual recovered version
+is checked before backup publication. Interrupted inspection may leave a
+private scratch directory; retain it inside that boundary until the deployment
+owner safely cleans it up. These checks supplement, never replace, enforced
+process and executable admission.
+
 Only the deployment owner may perform promotion, under an enforced stopped
 connection and executable-admission boundary. A dedicated OS identity or
 existing filesystem/process sandbox must exclude incompatible runtimes,
