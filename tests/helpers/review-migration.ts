@@ -13,6 +13,9 @@ const columns: Record<string, string[]> = {
   review_issue_outcomes: ["sequence", "attempt_id", "status", "source_ref", "reason", "recorded_at"],
 }
 const indexes: Array<{ name: string; table: string; columns: string[]; unique: number }> = [
+  { name: "ledger_semantic_action", table: "ledger", columns: ["action_id", "seq"], unique: 0 },
+  { name: "ledger_semantic_candidates", table: "ledger", columns: ["id", "session_id", "action_id", "seq"], unique: 0 },
+  { name: "ledger_semantic_session", table: "ledger", columns: ["session_id", "seq"], unique: 0 },
   { name: "review_requests_requester", table: "review_requests", columns: ["requester_session", "request_id"], unique: 0 },
   { name: "review_relationships_request", table: "review_relationships", columns: ["request_id", "sequence"], unique: 0 },
   { name: "review_issue_request", table: "review_issue_intents", columns: ["request_id", "sequence"], unique: 0 },
@@ -56,6 +59,15 @@ export function assertReviewMigration(db: Database, original: Snapshot, expected
     assert.deepEqual(actual.map(column => column.name), expected.columns)
     const list = db.query('PRAGMA index_list("' + expected.table + '")').all() as Array<{ name: string; unique: number }>
     assert.equal(list.find(index => index.name === expected.name)?.unique, expected.unique)
+  }
+  // The approved compatibility acceleration is additive only. Independently
+  // assert the exact partial predicates: no new persistent classified state,
+  // unconditional index, or change to a pre-existing schema declaration.
+  const predicate = `(instr(data, '"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'"data"')+6),'"data"')>0)`
+  for (const expected of indexes.filter(index => index.name.startsWith("ledger_semantic_"))) {
+    const row = current.schema.find(row => row.type === "index" && row.name === expected.name)
+    assert.equal(row?.sql?.replace(/\s+/g, " ").trim(),
+      "CREATE INDEX " + expected.name + " ON ledger(" + expected.columns.join(",") + ") WHERE " + predicate)
   }
   const inbox = current.schema.find(row => row.type === "index" && row.name === "ledger_question_inbox")
   assert.equal(inbox?.sql?.replace(/\s+/g, " ").trim(),

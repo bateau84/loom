@@ -2072,7 +2072,7 @@ def do_backup(args):
         copy_files(source, Path(scratch), [name for name in before if name.startswith("ledger.sqlite")])
         with closing(sqlite3.connect((Path(scratch) / "ledger.sqlite").as_uri() + "?mode=rw", uri=True)) as probe:
             source_version = probe.execute("PRAGMA user_version").fetchone()[0]
-    require(source_version in (1, 2, 3), "Unsupported ledger SQLite application version")
+    require(source_version in (1, 2, 3), f"Unsupported ledger.sqlite user_version={source_version}")
     if source_version == 3:
         protected_files(source, before)
         protected_directory(backup.parent)
