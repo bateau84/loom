@@ -43,6 +43,8 @@ export function projectReceipt(tool: string, inputValue: unknown, resultValue: u
     if (operation === "add" && input.kind === "result") record = result
     else if (operation === "query" && identifier(input.record_id) && Array.isArray(result.items) && result.items.length === 1) record = object(result.items[0])
     else return undefined
+    // Only ordinary legacy record results are qualified for this auxiliary receipt.
+    if (Object.keys(object(record.data)).some(key => /^semantic_v[0-9]/.test(key))) return undefined
     const id = identifier(record.id), action = identifier(record.action_id), writer = identifier(record.session_id), agent = identifier(record.agent)
     if (!id || !action || !writer || !agent || record.kind !== "result" || object(record.data).truncated === true ||
         typeof object(record.data).statement !== "string" || !Array.isArray(object(record.data).artifact_refs) ||

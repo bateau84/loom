@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyRecord } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyRecord, requiredSemanticSQL, semanticCandidateSQL, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
@@ -250,10 +250,16 @@ export class LearningSources {
   }
 
   private ledger(session: string, id: string): LearningSource | null {
-    this.store.requireLegacyScope({ session_id: session, record_id: id })
-    const row = this.actionDB.prepare(`SELECT seq,${guarded} FROM ledger WHERE id=? AND session_id=?`)
-      .get(id, session) as { seq: number; data: string | null } | undefined
+    // Exact owner resolution uses one snapshot/statement. Avoid a second
+    // classification query for every repeated frozen-reference resolution.
+    const row = this.actionDB.prepare(`WITH selected AS MATERIALIZED (
+        SELECT seq,${guarded} FROM ledger WHERE id=? AND session_id=?
+      ), checked AS MATERIALIZED (
+        SELECT seq,data,CASE WHEN ${semanticCandidateSQL("data")} THEN ${requiredSemanticSQL("data")} ELSE 0 END AS affected FROM selected
+      ) SELECT seq,affected,CASE WHEN affected=0 THEN data END AS data FROM checked`)
+      .get(id, session) as { seq: number; data: string | null; affected: number } | undefined
     if (!row) return null
+    if (row.affected) throw new SemanticReaderUnavailable()
     if (typeof row.data !== "string" || row.data.length > PROCESSING_LIMITS.recordChars) throw new Error("Learning source exceeds processing limit")
     const value = JSON.parse(row.data) as Record<string, unknown>
     requireLegacyRecord(value)

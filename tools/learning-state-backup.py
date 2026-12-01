@@ -2068,8 +2068,12 @@ def do_backup(args):
             "if present, omit that flag")
     # Determine compatibility on private scratch BEFORE copying into a
     # destination. v3 copies require protected ancestry and fresh files.
-    source_sql = inspect_sql(source, before.keys())
-    if source_sql["ledger.sqlite"]["user_version"] == 3:
+    with tempfile.TemporaryDirectory(prefix="loom-state-version-") as scratch:
+        copy_files(source, Path(scratch), [name for name in before if name.startswith("ledger.sqlite")])
+        with closing(sqlite3.connect((Path(scratch) / "ledger.sqlite").as_uri() + "?mode=rw", uri=True)) as probe:
+            source_version = probe.execute("PRAGMA user_version").fetchone()[0]
+    require(source_version in (1, 2, 3), "Unsupported ledger SQLite application version")
+    if source_version == 3:
         protected_files(source, before)
         protected_directory(backup.parent)
     backup.mkdir(mode=0o700)
@@ -2077,7 +2081,7 @@ def do_backup(args):
     require(inventory(source) == before, "Source changed during snapshot; reject partial copy")
     require(inventory(backup) == before, "File copy differs; reject partial copy")
     sql = inspect_sql(backup, before.keys())
-    require(sql == source_sql, "Copied SQLite state changed during snapshot")
+    require(sql["ledger.sqlite"]["user_version"] == source_version, "Copied SQLite application version changed during snapshot")
     # Recheck after inspection. The stopped-writers condition, not these hashes,
     # is the cross-database consistency guarantee.
     require(inventory(source) == before and inventory(backup) == before,

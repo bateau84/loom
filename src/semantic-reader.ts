@@ -20,7 +20,11 @@ export const semanticCandidateSQL = (column: string) =>
   `(instr(${column}, '"semantic_v')>0 OR instr(${column}, char(92)||'u')>0
     OR instr(substr(${column},instr(${column},'"data"')+6),'"data"')>0)`
 export const SEMANTIC_INDEX = "ledger_semantic_candidates"
-export const semanticIndexDDL = `CREATE INDEX IF NOT EXISTS ${SEMANTIC_INDEX} ON ledger(id,session_id,action_id,seq) WHERE ${semanticCandidateSQL("data")}`
+export const semanticIndexDDL = [
+  [SEMANTIC_INDEX, "id,session_id,action_id,seq"],
+  ["ledger_semantic_action", "action_id,seq"],
+  ["ledger_semantic_session", "session_id,seq"],
+].map(([name, keys]) => `CREATE INDEX IF NOT EXISTS ${name} ON ledger(${keys}) WHERE ${semanticCandidateSQL("data")}`).join(";")
 
 // Inspect enclosing members, not $.data (SQLite and JS disagree on duplicate
 // keys). Explicit null, unsupported versions and ambiguous data are not legacy.
@@ -39,7 +43,9 @@ export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source") =
  * Only owner-authored SQL predicates and bound values enter this function.
  * The sparse index is not an old-binary isolation mechanism. */
 export function requireLegacyLedger(db: SQL, where: string, params: readonly unknown[] = [], indexed = true): void {
-  const table = indexed ? "ledger INDEXED BY " + SEMANTIC_INDEX : "ledger"
+  const index = /\bid\s*(?:=\?|IN\s*\()/i.test(where) ? SEMANTIC_INDEX : where.includes("session_id=?") ? "ledger_semantic_session"
+    : where.includes("action_id=?") || where.includes("action_id IS ?") ? "ledger_semantic_action" : SEMANTIC_INDEX
+  const table = indexed ? "ledger INDEXED BY " + index : "ledger"
   const condition = `(${semanticCandidateSQL("data")}) AND (${where})`
   if (!db.prepare(`SELECT 1 AS suspect FROM ${table} WHERE ${condition} LIMIT 1`).get(...params)) return
   const row = db.prepare(`WITH suspected AS MATERIALIZED (

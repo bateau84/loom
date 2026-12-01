@@ -500,7 +500,8 @@ export class AutomaticLearning {
       classification: this.sources.classificationBoundary(session), namespace: this.sources.captureNamespaceFrontier() }
     const dispatchWindow = current ? this.participationWindow(session, current.namespace, prior) : null
     const participation = dispatchWindow?.participation
-    const participantsComplete = current && this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor).every(cursor =>
+    const continuationCursors = current ? this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor) : []
+    const participantsComplete = current && continuationCursors.every(cursor =>
       sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
     const participationUnchanged = canonical(participation) === canonical(prior.participation)
       && canonical(dispatchWindow?.through ?? prior.cursor) === canonical(prior.cursor)
@@ -540,9 +541,8 @@ export class AutomaticLearning {
       // Check only actual unprocessed ledger intervals, not an enumerated
       // five-owner lifetime population. Committed ancestor context survives.
       this.sources.requireLegacyInterval(session, from.ledger, captured.ledger)
-      const cursors = this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor)
       for (const [index, participant] of (participation?.participants ?? []).entries())
-        this.sources.requireLegacyInterval(participant.session_id, cursors[index]!.through.ledger, participant.through.ledger)
+        this.sources.requireLegacyInterval(participant.session_id, continuationCursors[index]!.through.ledger, participant.through.ledger)
       const subjectNamespace = this.sources.namespaceThrough(session, captured, current.namespace)
       const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from, captured, subjectNamespace, participation ?? null)
       const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup, prior.cursor)
