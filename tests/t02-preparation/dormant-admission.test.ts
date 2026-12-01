@@ -331,3 +331,25 @@ test("records page classification, membership/lookahead and hydration share a fi
     expect(()=>reader.records({action_id:a.id,limit:1,projection:"metadata"})).toThrow(/unavailable/i)
   } finally { readerDB.close();writerDB.close();rmSync(root,{recursive:true,force:true}) }
 })
+
+
+test("M04: affected next increment preserves every committed subject, cursor, member and derived row", async () => {
+  const root = mkdtempSync(join(tmpdir(), "loom-t02-subject-atomic-"))
+  const state = openState(root)
+  const snapshot = () => canonical((state.derived.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all() as { name: string }[])
+    .map(({ name }) => ({ name, rows: state.derived.query('SELECT * FROM "' + name.replace(/"/g, '""') + '"').all().map(row => canonical(row)).sort() })))
+  try {
+    const original = state.store.record(actor, undefined, { kind: "result", statement: "Independent committed ancestor" })
+    const run = () => state.learning.automatic.run(actor.session_id, async () => {}, signal(), { incremental: true })
+    const first = await run()
+    expect(first.state).toBe("complete")
+    expect(first.batch_id).toBeString()
+    expect(state.learning.automatic.history.report(first.batch_id!, actor.session_id)?.source_refs.some(ref => ref.id === original.id)).toBe(true)
+    const affected = inject(state.ledger, "Unresolved next interval", semantic([], "unknown", 99))
+    const before = snapshot(), ledgerBefore = state.ledger.query("SELECT * FROM ledger ORDER BY seq").all()
+    await expect(run()).rejects.toThrow(/unavailable/i)
+    expect(snapshot()).toBe(before)
+    expect(state.ledger.query("SELECT * FROM ledger ORDER BY seq").all()).toEqual(ledgerBefore)
+    expect(state.ledger.query("SELECT data FROM ledger WHERE id=?").get(affected.id)).toEqual({ data: canonical(affected) })
+  } finally { state.close(); rmSync(root, { recursive: true, force: true }) }
+})

@@ -107,6 +107,11 @@ jobs:
         run: |
           set -o pipefail
           bun test tests/record-evidence-native.test.ts tests/engineering-history-tools-native.test.ts tests/context-handoff-native.test.ts tests/connected-history-owners-native.test.ts tests/manual-backup-restore.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/legacy.log"
+      - name: Re-execute prior full-suite failure surfaces and auxiliary observer
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/full-history-native.test.ts tests/full-thread-native.test.ts tests/review-recovery-native.test.ts tests/historical-preservation-native.test.ts tests/okf-native.test.ts tests/fixtures/baseline-c9ffcfa/candidate-preservation.test.ts tests/native-evaluator-observer-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/standard-regression.log"
       - name: Existing core regressions
         if: success() || failure()
         run: |
