@@ -470,10 +470,34 @@ export class ObjectiveIndex {
     }
     if (scoped) {
       const where = selection.action_id !== undefined ? "action_id=?" : "session_id=?"
-      const rows = this.actionDB.prepare(`SELECT ${ledgerColumns} FROM ledger WHERE ${where} AND seq<=? ORDER BY seq LIMIT ?`)
-        .all(selection.action_id ?? selection.session_id, ledgerBound, HISTORY_LIMITS.ledger + 1) as Array<HistoryLedger & { action_valid: number }>
-      if (rows.length > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("objective history ledger membership exceeds its bounded read")
-      rememberLedger(rows)
+      const root = selection.action_id ?? selection.session_id
+      // Most histories contain far more ledger rows than authored links.
+      // Probe only link identities, not their material. An over-cap probe is
+      // never a partial result: use the existing complete scoped enumeration.
+      const candidates = this.db.prepare(`SELECT DISTINCT
+          CASE WHEN typeof(source_id)='text' AND octet_length(source_id) BETWEEN 1 AND 120 THEN source_id END AS id
+        FROM learning_objective_links WHERE source_type='ledger-record' AND sequence<=? LIMIT ?`)
+        .all(linkBound, HISTORY_LIMITS.links + 1) as { id: string | null }[]
+      if (candidates.length <= HISTORY_LIMITS.links && candidates.every(row => row.id !== null)) {
+        const count = this.actionDB.prepare(`SELECT count(*) AS n FROM
+          (SELECT seq FROM ledger WHERE ${where} AND seq<=? LIMIT ?)`)
+          .get(root, ledgerBound, HISTORY_LIMITS.ledger + 1) as { n: number }
+        if (count.n > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("objective history ledger membership exceeds its bounded read")
+        // Verify membership against actual ledger owner keys, not cached link
+        // scope. Only exact intersecting original IDs reach material reading.
+        for (let start = 0; start < candidates.length; start += 500) {
+          const chunk = candidates.slice(start, start + 500).map(row => row.id!)
+          const rows = this.actionDB.prepare(`SELECT ${ledgerColumns} FROM ledger WHERE ${where} AND seq<=?
+            AND id IN (${chunk.map(() => "?").join(",")}) ORDER BY seq`)
+            .all(root, ledgerBound, ...chunk) as Array<HistoryLedger & { action_valid: number }>
+          rememberLedger(rows)
+        }
+      } else {
+        const rows = this.actionDB.prepare(`SELECT ${ledgerColumns} FROM ledger WHERE ${where} AND seq<=? ORDER BY seq LIMIT ?`)
+          .all(root, ledgerBound, HISTORY_LIMITS.ledger + 1) as Array<HistoryLedger & { action_valid: number }>
+        if (rows.length > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("objective history ledger membership exceeds its bounded read")
+        rememberLedger(rows)
+      }
     }
     const objectiveIDs = new Set<string>()
     if (selection.objective_id !== undefined) {

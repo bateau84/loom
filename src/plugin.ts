@@ -877,6 +877,8 @@ export default Plugin.define({
                   const recordIDs = query.objective_id !== undefined && objectives
                     ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through, authorizedSessions) : objectives?.ledger_record_ids
                   const reviews = store.reviews.historySnapshot(actor, reviewSelection(query, recordIDs))
+                  if ([...(objectives?.contributors ?? []), ...reviews.contributors].some(id => !authorizedSessions.has(id)))
+                    throw new Error("Engineering history source membership changed; restart the read")
                   const version = digest({ store: store.reviews.storeID, scope, boundary: query.owner_boundary,
                     objectives: objectives?.content_digest ?? null, reviews: reviews.content_digest,
                     ...(query.objective_id === undefined ? {} : { original_evidence: recordIDs }),

@@ -100,13 +100,26 @@ export const requiredSemanticSQL = (column: "data" | "ledger.data" | "source") =
  * The limit is a refusal threshold, never successful truncated classification.
  * Only owner-authored SQL predicates and bound values enter this function.
  * The sparse index is not an old-binary isolation mechanism. */
+// Only compiled owner-authored SQL is retained. Every execution binds current
+// identifiers and reads current membership from the connection's snapshot.
+const classificationStatements = new WeakMap<SQL, Map<string, ReturnType<SQL["prepare"]>>>()
+function classificationStatement(db: SQL, sql: string) {
+  let statements = classificationStatements.get(db)
+  if (!statements) classificationStatements.set(db, statements = new Map())
+  const existing = statements.get(sql)
+  if (existing) return existing
+  const prepared = db.prepare(sql)
+  if (statements.size < 32) statements.set(sql, prepared)
+  return prepared
+}
 export function requireLegacyLedger(db: SQL, where: string, params: readonly unknown[] = [], indexed = true): void {
   const index = /\bid\s*(?:=\?|IN\s*\()/i.test(where) ? SEMANTIC_INDEX : where.includes("session_id=?") ? "ledger_semantic_session"
     : where.includes("action_id=?") || where.includes("action_id IS ?") ? "ledger_semantic_action" : SEMANTIC_INDEX
   const table = indexed ? "ledger INDEXED BY " + index : "ledger"
   const condition = `(${semanticIndexPredicate("data")}) AND (${where})`
-  if (!db.prepare(`SELECT 1 AS suspect FROM ${table} WHERE ${condition} LIMIT 1`).get(...params)) return
-  const row = db.prepare(`WITH suspected AS MATERIALIZED (
+  // Both the bounded candidate set and its exact classifier share this
+  // statement snapshot; no separate probe/classification race.
+  const row = classificationStatement(db, `WITH suspected AS MATERIALIZED (
       SELECT seq,octet_length(data) AS bytes FROM ${table} WHERE ${condition} LIMIT 2001
     ), allowance AS (SELECT count(*) AS n,coalesce(sum(bytes),0) AS total,coalesce(max(bytes),0) AS largest FROM suspected)
     SELECT CASE WHEN n>2000 OR total>67108864 OR largest>393216 THEN 1
