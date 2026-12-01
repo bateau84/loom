@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireDormantWriter, hasCurrentSemanticIndex } from "./semantic-reader.js"
+import { requireLegacyLedger, requireDormantWriter, hasCurrentSemanticIndex, withOwnerSnapshots } from "./semantic-reader.js"
 import { Plugin } from "@opencode/plugin"
 import { Database } from "bun:sqlite"
 import { sqliteConnection } from "./sqlite-connection.js"
@@ -360,7 +360,7 @@ export default Plugin.define({
     let filename = join(state, "ledger.sqlite")
     let stage = "state-directory"
     let db: Database | undefined, learningDB: Database | undefined
-    let actionSQL: SQL
+    let actionSQL: SQL, learningSQL: SQL | undefined
     let store: Store, observer: Observer, learning: Learning | undefined
     try {
       await mkdir(state, { recursive: true, mode: 0o700 })
@@ -398,13 +398,15 @@ export default Plugin.define({
       learningFilename = await realpath(learningPath)
       learningDB = new Database(learningFilename)
       learningStage = "learning-initialization"
-      learning = new Learning(sqliteConnection(learningDB), store, actionSQL)
+      learningSQL = sqliteConnection(learningDB)
+      learning = new Learning(learningSQL, store, actionSQL)
     } catch (error) {
       learningFailure = learningStage
       try { console.warn(`Loom optional learning unavailable (${learningStage}): ${error instanceof Error ? error.message : String(error)}`) }
       catch { /* Diagnostic sink failure cannot disable core startup or its native deny guard. */ }
       try { learningDB?.close(true) } catch { /* Keep the original learning failure. */ }
       learningDB = undefined
+      learningSQL = undefined
       learning = undefined
     }
     const learningStatus = () => learning
@@ -797,7 +799,9 @@ export default Plugin.define({
                 })
                 // Root authority admits identity discovery, not contributor
                 // material. Pin the initial identity union before classification.
+                const ownerRead = <T>(run:()=>T):T => withOwnerSnapshots(learningSQL?[actionSQL,learningSQL]:[actionSQL],run)
                 const routing = (requested: EngineeringHistoryQuery, recordIDs?: string[]) => {
+                  try {
                   const objectives=learning?.objectives.historyRouting(objectiveSelection(requested))
                   const associations=retrospective && requested.objective_id!==undefined
                     ? requiredLearning().objectives.retrospectiveSources(requested.objective_id,requested.owner_boundary?.objective_links??undefined):undefined
@@ -808,8 +812,9 @@ export default Plugin.define({
                     ...(participation?.unresolved.flatMap(item=>item.session_id?[item.session_id]:[])??[])])
                   if(contributors.size>2000)throw new Error("Engineering history scope unavailable")
                   return {objectives,associations,contributors:[...contributors].sort(),recordIDs:ids}
+                  } catch { throw new Error("Engineering history scope unavailable" + (requested.objective_id===undefined?"":". Use an objective ID from successful authorized find/list/create and check current source permissions. Investigate by Action/Session without an objective; author one only when authorized.")) }
                 }
-                const initial=routing(query)
+                const initial=ownerRead(()=>routing(query))
                 if(query.owner_boundary && (query.owner_boundary.objective_links===null)!==(initial.objectives===undefined))
                   throw new Error("History objective owner availability changed; restart the read")
                 const authorizedSessions=new Set<string>()
@@ -832,34 +837,34 @@ export default Plugin.define({
                 // Only the already-authorized source may reveal a further
                 // reference identity. A newly encountered owner must be
                 // admitted before its material is classified or projected.
-                const historyContributors=(requested:EngineeringHistoryQuery)=>{
+                const historyContributors=(requested:EngineeringHistoryQuery)=>ownerRead(()=>{
                   const routed=verifyRouting(requested)
-                  const objectives=learning?.objectives.historySources(objectiveSelection(requested))
+                  const objectives=routed.objectives
                   const recordIDs=requested.objective_id!==undefined && objectives
                     ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids,objectives.ledger_through,authorizedSessions):objectives?.ledger_record_ids
-                  const complete=verifyRouting(requested,recordIDs)
+                  const extra=requested.objective_id!==undefined?store.engineeringHistory.authorizationSessions(requested,recordIDs):[]
+                  if(extra.some(id=>!authorizedSessions.has(id)))throw new Error("Engineering history source membership changed; restart the read")
                   const reviews=store.reviews.historySources(actor,reviewSelection(requested,recordIDs))
-                  return {...complete,objectives,reviews,recordIDs,associations:routed.associations,
-                    contributors:[...new Set([...complete.contributors,...reviews.contributors])].sort()}
-                }
-                let sources:ReturnType<typeof historyContributors>|undefined
+                  return {...routed,objectives,reviews,recordIDs,
+                    contributors:[...new Set([...routed.contributors,...extra,...reviews.contributors])].sort()}
+                })
+                let sources:ReturnType<typeof historyContributors>|undefined, ready=false
                 for(let round=0;round<24;round++){
                   try{
                     sources=historyContributors(query)
                     const missing=sources.contributors.filter(id=>!authorizedSessions.has(id))
                     if(missing.length){await admit(missing);continue}
-                    break
+                    ready=true;break
                   }catch(error){
                     if(!(error instanceof HistoryContributorRequired)||authorizedSessions.has(error.sessionID))throw error
                     await admit([error.sessionID])
                   }
                 }
-                if(!sources || sources.contributors.some(id=>!authorizedSessions.has(id)))throw new Error("Engineering history scope unavailable")
+                if(!ready || !sources || sources.contributors.some(id=>!authorizedSessions.has(id)))throw new Error("Engineering history scope unavailable")
                 query.through??=sources.objectives?.ledger_through??sources.reviews.through
                 query.owner_boundary??={objective_links:sources.associations?.link_through??sources.objectives?.link_through??null,
                   review_requests:sources.reviews.request_through,review_relationships:sources.reviews.relationship_through}
                 const sourceSessions=[...authorizedSessions].sort()
-                verifyRouting(query,sources.recordIDs)
                 const excludedLearningSessions: string[] = []
                 if (retrospective) for (const session of new Set([...sourceSessions, ...(query.session_id ? [query.session_id] : [])])) {
                   const purpose = await sourceLearningPurpose(session)
@@ -867,6 +872,7 @@ export default Plugin.define({
                   if (purpose === "learning") excludedLearningSessions.push(session)
                 }
                 const ownerSnapshots = (): EngineeringHistoryOwners => {
+                  const routed=verifyRouting(query)
                   const objectives = learning?.objectives.historySnapshot(objectiveSelection(query))
                   const recordIDs = query.objective_id !== undefined && objectives
                     ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through, authorizedSessions) : objectives?.ledger_record_ids
@@ -874,17 +880,16 @@ export default Plugin.define({
                   const version = digest({ store: store.reviews.storeID, scope, boundary: query.owner_boundary,
                     objectives: objectives?.content_digest ?? null, reviews: reviews.content_digest,
                     ...(query.objective_id === undefined ? {} : { original_evidence: recordIDs }),
-                    ...(retrospective ? { retrospective_associations: historyContributors(query).associations?.digest } : {}) })
+                    ...(retrospective ? { retrospective_associations: routed.associations?.digest } : {}) })
                   return { objectives, reviews, record_ids: recordIDs, boundary: query.owner_boundary!, version }
                 }
-                const owners = ownerSnapshots()
-                const view = store.engineeringHistory.read(query, owners)
-                evidenceSourceCheck = async () => {
-                  if (store.captureScope() !== historyScope || historyContributors({ ...query,
-                    through: view.boundary.observed_through }).contributors.some(session => !authorizedSessions.has(session)))
-                    throw new Error("Engineering history source membership changed; restart the read")
+                const {owners,view}=ownerRead(()=>{
+                  const owners=ownerSnapshots()
+                  return {owners,view:store.engineeringHistory.read(query,owners)}
+                })
+                evidenceSourceCheck = async () => ownerRead(()=>{
                   if (ownerSnapshots().version !== owners.version) throw new Error("Engineering history relationship sources changed; restart the read")
-                }
+                })
               return { query, view, owners, associations: sources.associations, contributors: sourceSessions,
                 ...(excludedLearningSessions.length ? { excluded_learning_sessions: excludedLearningSessions } : {}) }
             }

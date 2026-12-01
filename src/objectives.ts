@@ -411,18 +411,7 @@ export class ObjectiveIndex {
   }
 
   private historyRead<T>(read: () => T): T {
-    const opened: SQL[] = []
-    try {
-      // Reuse the source owners' vector-snapshot convention: one read snapshot
-      // per existing database, not a claim of cross-database atomicity or freeze.
-      for (const db of new Set([this.db, this.actionDB])) { db.exec("BEGIN"); opened.push(db) }
-      const result = read()
-      for (const db of [...opened].reverse()) db.exec("COMMIT")
-      return result
-    } catch (error) {
-      for (const db of [...opened].reverse()) try { db.exec("ROLLBACK") } catch { /* Preserve the original source failure. */ }
-      throw error
-    }
+    return withOwnerSnapshots([this.db,this.actionDB],read)
   }
 
   private historySelection(selection: ObjectiveHistorySelection, classify = true, routing = false) {

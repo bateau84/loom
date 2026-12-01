@@ -715,8 +715,7 @@ export class EngineeringHistory {
     if (query.owner_version && query.owner_version !== owners?.version) throw new Error("History relationship sources changed; restart the read")
     const trajectory = query.related === true || "objective_id" in scope && query.branch_ref === undefined && query.record_id === undefined
     const selectedKey = query.branch_ref === undefined ? undefined : this.branchKey(scope, query.branch_ref)
-    this.db.exec("BEGIN")
-    try {
+    return withOwnerSnapshots([this.db],()=>{
       const overview = !connectionPage && !trajectory && query.branch_ref === undefined && query.record_id === undefined
         && !selectionFields.some(name => query[name] !== undefined)
       // The intent read hydrates one Action. Only the overview needs today's
@@ -874,9 +873,8 @@ export class EngineeringHistory {
       try { encoded = canonical(view, new ProcessingBudget(ENGINEERING_HISTORY_LIMITS.responseBytes)) }
       catch (error) { if (error instanceof ProcessingLimitError) throw oversized(); throw error }
       if (Buffer.byteLength(encoded, "utf8") > ENGINEERING_HISTORY_LIMITS.responseBytes) throw oversized()
-      this.db.exec("COMMIT")
       return view
-    } catch (error) { this.db.exec("ROLLBACK"); throw error }
+    })
   }
 
   /** Resolve explicit ledger relationships in both directions. The fixed field

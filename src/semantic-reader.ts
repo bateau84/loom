@@ -24,11 +24,8 @@ export const semanticCandidateSQL = (column: string) =>
 // enclosing data independently; never remove an unknown extension member.
 // The strict json_each classifier still decides every remaining candidate.
 export const semanticIndexPredicate = (column: string) => {
-  const rest = `json_extract(json_remove(${column},'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data')`
-  return `CASE WHEN ${semanticCandidateSQL(column)} AND json_valid(${column}) THEN
-    json_type(json_remove(${column},'$.data'),'$.data') IS NOT NULL
-    OR (json_type(${column},'$.data')='object' AND (instr(${rest}, '"semantic_v')>0 OR instr(${rest}, char(92)||'u')>0))
-    ELSE 0 END`
+  const rest = `json_remove(${column},'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict')`
+  return `CASE WHEN ${semanticCandidateSQL(column)} AND json_valid(${column}) THEN ${semanticCandidateSQL(rest)} ELSE 0 END`
 }
 export const SEMANTIC_INDEX = "ledger_semantic_candidates"
 const semanticIndexes = [

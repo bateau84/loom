@@ -1,4 +1,4 @@
-import { requireLegacyLedger } from "./semantic-reader.js"
+import { requireLegacyLedger, withOwnerSnapshots } from "./semantic-reader.js"
 import { randomUUID } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, type Actor, type LedgerRecord } from "./model.js"
@@ -224,7 +224,8 @@ export class ReviewRequests {
     this.issues = new ReviewIssues(db, { request: (actor, id) => this.getRequest(actor, id), checkFresh: request => this.checkFresh(request) })
   }
   private atomic<T>(write: boolean, fn: () => T): T {
-    this.db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN")
+    if (!write) return withOwnerSnapshots([this.db], fn)
+    this.db.exec("BEGIN IMMEDIATE")
     try { const result = fn(); this.db.exec("COMMIT"); return result } catch (error) {
       // A lost acknowledgement after COMMIT is not permission to create anew.
       try { this.db.exec("ROLLBACK") } catch { /* Preserve the original failure. */ }
@@ -455,6 +456,15 @@ export class ReviewRequests {
     if (through > ledgerMax.n) throw new ReviewRequestError("history-unavailable", "Review history ledger boundary unavailable")
     if (classify && recordIDs === undefined) requireLegacyLedger(this.db, ledgerWhere + " AND seq<=?", [...ledgerArgs, through])
     else if (classify && recordIDs?.length) requireLegacyLedger(this.db, ledgerWhere + " AND seq<=? AND id IN (SELECT value FROM json_each(?))", [...ledgerArgs, through, JSON.stringify(recordIDs)])
+    // No requester-owned ordinary mandate can contribute any ledger-derived
+    // review relation. Preserve the exact empty owner fence without scanning
+    // and projecting the whole ledger merely to establish an empty registry.
+    if ((selection.request_through??0)===0 && (selection.relationship_through??0)===0 &&
+      !this.db.prepare(`SELECT 1 FROM review_requests WHERE requester_session=? AND ${historyClassification()} LIMIT 1`).get(actor.session_id)) {
+      const sources:ReviewHistorySources={contributors:[],ledger_record_ids:[],through,request_through:0,relationship_through:0,
+        digest:historyHash({store_id:this.storeID,through,request_through:0,relationship_through:0,requests:[],relationships:[],records:[]})}
+      return {sources,requests:[] as ReviewHistoryRequestRow[],relationships:[] as ReviewHistoryRelationshipRow[],ledger:new Map<string,ReviewHistoryLedgerRow>()}
+    }
     const ledger = new Map<string, ReviewHistoryLedgerRow>()
     const chunks = recordIDs === undefined ? [undefined] : Array.from({ length: Math.ceil(recordIDs.length / 500) }, (_, i) => recordIDs.slice(i * 500, i * 500 + 500))
     let ledgerBytes = 0
