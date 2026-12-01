@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL, semanticIndexDDL, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, requiredSemanticSQL, installSemanticIndexes, withOwnerSnapshots, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -114,7 +114,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS ledger_observation_action ON ledger(action_id, seq) WHERE kind='observation';
       CREATE INDEX IF NOT EXISTS ledger_observation_scope ON ledger(action_id, json_extract(data,'$.node_id'), seq) WHERE kind='observation';
       `)
-      db.exec(semanticIndexDDL)
+      installSemanticIndexes(db)
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
       this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
@@ -212,9 +212,11 @@ export class Store {
   /** Read-only activity hint. A recorded contribution does not mean that a Session is running. */
   hasActionActivity(actionID: string, sessionID: string): boolean {
     const action = uid(actionID, "action_id"), session = uid(sessionID, "session_id")
-    this.requireLegacyScope({ action_id: action, session_id: session })
-    return !!this.db.prepare("SELECT 1 FROM ledger WHERE action_id=? AND session_id=? LIMIT 1").get(action, session)
-      || !!this.db.prepare("SELECT 1 FROM plans WHERE action_id=? AND json_extract(data,'$.saved_by.session_id')=? LIMIT 1").get(action, session)
+    return withOwnerSnapshots([this.db], () => {
+      this.requireLegacyScope({ action_id: action, session_id: session })
+      return !!this.db.prepare("SELECT 1 FROM ledger WHERE action_id=? AND session_id=? LIMIT 1").get(action, session)
+        || !!this.db.prepare("SELECT 1 FROM plans WHERE action_id=? AND json_extract(data,'$.saved_by.session_id')=? LIMIT 1").get(action, session)
+    })
   }
   /** Validate and save the reference atomically; later plan edits may invalidate it. */
   select(session: string, focus?: Focus) {
@@ -341,6 +343,13 @@ export class Store {
     return this.transaction(() => {
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
       for (const id of ids) {
+        // Route by the existing evidence membership first; a foreign or
+        // absent observation must not expose a semantic classification.
+        const identity = this.db.prepare("SELECT action_id,session_id,kind FROM ledger WHERE id=?").get(id) as
+          {action_id:string|null;session_id:string;kind:string}|undefined
+        if (!identity || identity.kind !== "observation" ||
+          (focus ? identity.action_id !== focus.action_id : identity.action_id !== null || identity.session_id !== actor.session_id))
+          throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
         this.requireLegacyScope({ record_id: id })
         const row = this.db.prepare(`SELECT ${guardedData()} FROM ledger WHERE id=?`).get(id)
         const r = row ? parse<LedgerRecord>(row) : undefined

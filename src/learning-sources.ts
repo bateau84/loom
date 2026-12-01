@@ -20,6 +20,7 @@ export class LearningSources {
   private dispatches?: { snapshot(session: string, namespace: LearningFrontier): EvaluationParticipation;
     isEngineeringSession(session: string): boolean; sourceEligible(ref: EvaluationSourceRef): boolean;
     settledFrontier(session: string): LearningFrontier | null }
+  private ledgerStatement?: ReturnType<SQL["prepare"]>
   constructor(private readonly store: Store, private readonly actionDB: SQL, private readonly learningDB: SQL) {}
   bindDispatches(owner: NonNullable<LearningSources["dispatches"]>): void {
     if (this.dispatches && this.dispatches !== owner) throw new Error("Engineering dispatch owner already bound")
@@ -120,7 +121,6 @@ export class LearningSources {
   /** Source-owner routing metadata only. Callers authorize this exact record
    * before recordedCompletion parses or hashes the original content. */
   recordedCompletionScope(input: EvaluationTarget, id: string): { id: string; session_id: string } {
-    this.store.requireLegacyScope({ record_id: uid(id) })
     const target = evaluationTarget(input), row = this.actionDB.prepare("SELECT session_id,action_id,kind FROM ledger WHERE id=?")
       .get(uid(id)) as { session_id: string; action_id: string | null; kind: string } | undefined
     if (!row || row.kind !== "completion" || target.kind === "session" && row.session_id !== target.id
@@ -252,12 +252,12 @@ export class LearningSources {
   private ledger(session: string, id: string): LearningSource | null {
     // Exact owner resolution uses one snapshot/statement. Avoid a second
     // classification query for every repeated frozen-reference resolution.
-    const row = this.actionDB.prepare(`WITH selected AS MATERIALIZED (
+    const statement = this.ledgerStatement ??= this.actionDB.prepare(`WITH selected AS MATERIALIZED (
         SELECT seq,${guarded} FROM ledger WHERE id=? AND session_id=?
       ), checked AS MATERIALIZED (
         SELECT seq,data,CASE WHEN ${semanticCandidateSQL("data")} THEN ${requiredSemanticSQL("data")} ELSE 0 END AS affected FROM selected
       ) SELECT seq,affected,CASE WHEN affected=0 THEN data END AS data FROM checked`)
-      .get(id, session) as { seq: number; data: string | null; affected: number } | undefined
+    const row = statement.get(id, session) as { seq: number; data: string | null; affected: number } | undefined
     if (!row) return null
     if (row.affected) throw new SemanticReaderUnavailable()
     if (typeof row.data !== "string" || row.data.length > PROCESSING_LIMITS.recordChars) throw new Error("Learning source exceeds processing limit")

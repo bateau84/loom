@@ -19,12 +19,55 @@ export class SemanticReaderUnavailable extends Error {
 export const semanticCandidateSQL = (column: string) =>
   `(instr(${column}, '"semantic_v')>0 OR instr(${column}, char(92)||'u')>0
     OR instr(substr(${column},instr(${column},'"data"')+6),'"data"')>0)`
+// Ordinary prose and artifact values are not extension keys. On a raw
+// suspect, discard only fixed nonsemantic value paths. Check duplicate
+// enclosing data independently; never remove an unknown extension member.
+// The strict json_each classifier still decides every remaining candidate.
+export const semanticIndexPredicate = (column: string) => {
+  const rest = `json_extract(json_remove(${column},'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data')`
+  return `CASE WHEN ${semanticCandidateSQL(column)} AND json_valid(${column}) THEN
+    json_type(json_remove(${column},'$.data'),'$.data') IS NOT NULL
+    OR (json_type(${column},'$.data')='object' AND (instr(${rest}, '"semantic_v')>0 OR instr(${rest}, char(92)||'u')>0))
+    ELSE 0 END`
+}
 export const SEMANTIC_INDEX = "ledger_semantic_candidates"
-export const semanticIndexDDL = [
+const semanticIndexes = [
   [SEMANTIC_INDEX, "id,session_id,action_id,seq"],
   ["ledger_semantic_action", "action_id,seq"],
   ["ledger_semantic_session", "session_id,seq"],
-].map(([name, keys]) => `CREATE INDEX IF NOT EXISTS ${name} ON ledger(${keys}) WHERE ${semanticCandidateSQL("data")}`).join(";")
+]
+export const semanticIndexDDL = semanticIndexes.map(([name, keys]) =>
+  `CREATE INDEX IF NOT EXISTS ${name} ON ledger(${keys}) WHERE ${semanticIndexPredicate("data")}`).join(";")
+
+/** Rebuild only the three derived acceleration indexes, atomically with
+ * existing initialization. An older predicate is not a compatible index. */
+export function installSemanticIndexes(db: SQL): void {
+  for (const [name, keys] of semanticIndexes) {
+    const existing = db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(name) as { sql: string } | undefined
+    const expected = `CREATE INDEX ${name} ON ledger(${keys}) WHERE ${semanticIndexPredicate("data")}`
+    if (existing && existing.sql !== expected) db.exec("DROP INDEX " + name)
+  }
+  db.exec(semanticIndexDDL)
+}
+export function hasCurrentSemanticIndex(db: SQL): boolean {
+  const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(SEMANTIC_INDEX) as { sql: string } | undefined
+  return !!row && row.sql === `CREATE INDEX ${SEMANTIC_INDEX} ON ledger(id,session_id,action_id,seq) WHERE ${semanticIndexPredicate("data")}`
+}
+
+/** Synchronous, nestable owner snapshots; never hold one across an await.
+ * Each connection retains its own snapshot, not a cross-store timestamp. */
+export function withOwnerSnapshots<T>(connections: readonly SQL[], read: () => T): T {
+  const opened: SQL[] = []
+  try {
+    for (const db of new Set(connections)) { db.exec("SAVEPOINT loom_owner_read"); opened.push(db) }
+    const value = read()
+    for (const db of opened.reverse()) db.exec("RELEASE loom_owner_read")
+    return value
+  } catch (error) {
+    for (const db of opened.reverse()) try { db.exec("ROLLBACK TO loom_owner_read; RELEASE loom_owner_read") } catch { /* Preserve source failure. */ }
+    throw error
+  }
+}
 
 // Inspect enclosing members, not $.data (SQLite and JS disagree on duplicate
 // keys). Explicit null, unsupported versions and ambiguous data are not legacy.
@@ -46,7 +89,7 @@ export function requireLegacyLedger(db: SQL, where: string, params: readonly unk
   const index = /\bid\s*(?:=\?|IN\s*\()/i.test(where) ? SEMANTIC_INDEX : where.includes("session_id=?") ? "ledger_semantic_session"
     : where.includes("action_id=?") || where.includes("action_id IS ?") ? "ledger_semantic_action" : SEMANTIC_INDEX
   const table = indexed ? "ledger INDEXED BY " + index : "ledger"
-  const condition = `(${semanticCandidateSQL("data")}) AND (${where})`
+  const condition = `(${semanticIndexPredicate("data")}) AND (${where})`
   if (!db.prepare(`SELECT 1 AS suspect FROM ${table} WHERE ${condition} LIMIT 1`).get(...params)) return
   const row = db.prepare(`WITH suspected AS MATERIALIZED (
       SELECT seq,octet_length(data) AS bytes FROM ${table} WHERE ${condition} LIMIT 2001

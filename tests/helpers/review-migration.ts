@@ -63,7 +63,9 @@ export function assertReviewMigration(db: Database, original: Snapshot, expected
   // The approved compatibility acceleration is additive only. Independently
   // assert the exact partial predicates: no new persistent classified state,
   // unconditional index, or change to a pre-existing schema declaration.
-  const predicate = `(instr(data, '"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'"data"')+6),'"data"')>0)`
+  const raw = `(instr(data, '"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'"data"')+6),'"data"')>0)`
+  const remaining = "json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data')"
+  const predicate = `CASE WHEN ${raw} AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(${remaining}, '"semantic_v')>0 OR instr(${remaining}, char(92)||'u')>0)) ELSE 0 END`
   for (const expected of indexes.filter(index => index.name.startsWith("ledger_semantic_"))) {
     const row = current.schema.find(row => row.type === "index" && row.name === expected.name)
     assert.equal(row?.sql?.replace(/\s+/g, " ").trim(),

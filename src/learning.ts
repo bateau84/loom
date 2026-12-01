@@ -1,3 +1,4 @@
+import { withOwnerSnapshots } from "./semantic-reader.js"
 import { createHash, randomUUID } from "node:crypto"
 import type { Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
@@ -107,7 +108,8 @@ export class Learning {
     const since = input.since_at === undefined ? undefined : value(input.since_at, "since_at", 40)
     const until = input.until_at === undefined ? undefined : value(input.until_at, "until_at", 40)
     if ((since && !Number.isFinite(Date.parse(since))) || (until && !Number.isFinite(Date.parse(until))) || (since && until && Date.parse(since) > Date.parse(until))) throw new Error("Invalid insights time window")
-    this.store.requireLegacyScope({ action_id: input.action_id })
+    return withOwnerSnapshots([this.actionDB], () => {
+    this.store.requireLegacyScope({ action_id: input.action_id, through: before - 1 })
     const action = input.action_id === undefined ? "" : " AND action_id=?"
     const params: unknown[] = [before]
     if (input.action_id !== undefined) params.push(input.action_id)
@@ -152,6 +154,7 @@ export class Learning {
         ...(r.skill_id ? { skill_id: r.skill_id } : {}), ...(r.rendered_sha256 ? { rendered_sha256: r.rendered_sha256 } : {}), ...(r.content_sha256 ? { content_sha256: r.content_sha256 } : {}) })),
       note: "Counts describe bounded Loom ledger evidence, NOT independent objectives, final correctness, verified exposure, or causal skill effects. Follow pages and inspect authorized original Sessions/children and real outcome checks before evaluating trends. Missing native history cannot be inferred from this table.",
     }
+    })
   }
 
   propose(actor: Actor, input: { target_kind: string; target_id: string; base_sha256: string; candidate_content: string; hypothesis: string; evidence_refs?: string[]; revised_from?: string }) {

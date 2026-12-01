@@ -1,4 +1,4 @@
-import { requireLegacyLedger } from "./semantic-reader.js"
+import { requireLegacyLedger, withOwnerSnapshots } from "./semantic-reader.js"
 import type { SQL } from "./store.js"
 
 // Read-only, bounded comparisons over ObjectiveIndex's exact source-linked contract.
@@ -369,8 +369,7 @@ export class ObjectiveTrends {
   compare(input: TrendInput) {
     if (input.operation !== "compare") throw new Error("Unknown trends operation")
     const scope = this.scope(input), take = positive(input.limit, 20, 20)
-    this.db.exec("BEGIN")
-    try {
+    return withOwnerSnapshots([this.db, this.actionDB], () => {
       const current = {
         max_objective: (this.db.prepare("SELECT COALESCE(MAX(rowid),0) AS n FROM learning_objectives").get() as { n: number }).n,
         max_link: (this.db.prepare("SELECT COALESCE(MAX(sequence),0) AS n FROM learning_objective_links").get() as { n: number }).n,
@@ -491,8 +490,6 @@ export class ObjectiveTrends {
           source_history: "explicitly linked only; original Sessions and independent checks need authorized inspection",
           analysis: "association, not causation; no universal agent score or automatic instruction promotion" },
       }
-    } finally {
-      this.db.exec("ROLLBACK") // release the read snapshot; no write occurs
-    }
+    })
   }
 }
