@@ -37,10 +37,27 @@ jobs:
           persist-credentials: false
       - name: Isolate historical checkout from candidate test discovery
         run: mv historical-t02 "$RUNNER_TEMP/historical-t02"
+      - uses: actions/checkout@v4
+        with:
+          ref: 673ebbfbb82170e7683a337bfc4e63d300fa1120
+          path: t02-exact-baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 6b721b77c035601f73d7f532eede698f218520ed
+          path: t02-reviewed-reader
+          persist-credentials: false
+      - name: Prepare exact comparative checkouts outside test discovery
+        run: |
+          set -euo pipefail
+          for name in t02-exact-baseline t02-reviewed-reader; do
+            mv "$name" "$RUNNER_TEMP/$name"
+            (cd "$RUNNER_TEMP/$name" && git rev-parse HEAD && bun install --frozen-lockfile)
+          done
       - name: Explicit typecheck including nested candidate tests
         run: |
           set -o pipefail
-          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
+          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts tests/t02-preparation/dormant-admission.test.ts tests/t02-preparation/storage-v3.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
       - name: Candidate reader regressions (must now pass)
         if: success() || failure()
         run: |
@@ -51,6 +68,35 @@ jobs:
         run: |
           set -o pipefail
           LOOM_T02_BASELINE_BACKUP="$RUNNER_TEMP/historical-t02/tools/learning-state-backup.py" bun test tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/admission.log"
+      - name: Protected offline version-3 conformance
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" LOOM_T02_REVIEWED="$RUNNER_TEMP/t02-reviewed-reader" bun test tests/t02-preparation/storage-v3.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/storage-v3.log"
+      - name: Comparable native performance witnesses (unchanged 5s test budget)
+        if: success() || failure()
+        run: |
+          set -u
+          log="$RUNNER_TEMP/t02-candidate/performance.log"
+          pattern='a settled parent with 260 descendants|24,000-record controlled trajectory'
+          files=(tests/engineering-participant-lifecycle-native.test.ts tests/engineering-history-trajectories-native.test.ts)
+          failed=0
+          for root in "$RUNNER_TEMP/t02-exact-baseline" "$RUNNER_TEMP/t02-reviewed-reader" "$GITHUB_WORKSPACE"; do
+            (
+              cd "$root"
+              echo "=== exact revision $(git rev-parse HEAD) ==="
+              bun --version
+              bun -e 'import {Database} from "bun:sqlite"; const db=new Database(":memory:"); console.log(db.query("SELECT sqlite_version() AS version").get()); db.close()'
+              bun test --test-name-pattern "$pattern" "${files[@]}"
+              echo "Uninstrumented exit=$?"
+              bun test --preload "$GITHUB_WORKSPACE/tests/t02-preparation/profile-native.ts" --test-name-pattern "$pattern" "${files[@]}"
+              echo "Instrumented exit=$?"
+            ) 2>&1 | tee -a "$log"
+          done
+          # Diagnostics above may reproduce reviewed timeouts. The final
+          # candidate must separately pass the original uninstrumented tests.
+          set -o pipefail
+          bun test --test-name-pattern "$pattern" "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/t02-candidate/performance-candidate.log"
       - name: Legacy positive controls
         if: success() || failure()
         run: |

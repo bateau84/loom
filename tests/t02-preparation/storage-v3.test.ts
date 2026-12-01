@@ -1,0 +1,120 @@
+import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { createHash, randomUUID } from "node:crypto"
+import { Store } from "../../src/store.js"
+import { canonical, digest, type LedgerRecord } from "../../src/model.js"
+import { openState } from "../helpers/evaluator-execution-fixture.js"
+
+const sha = (v: Uint8Array) => createHash("sha256").update(v).digest("hex")
+const actor = {session_id:"storage-owner",agent:"author"}
+const tool = new URL("../../tools/learning-state-backup.py",import.meta.url).pathname
+const revision = "673ebbfbb82170e7683a337bfc4e63d300fa1120"
+const run = (args: string[]) => Bun.spawnSync(args,{env:{...process.env,LOOM_WRITERS_STOPPED:"yes"},stdout:"pipe",stderr:"pipe"})
+const good = (r: ReturnType<typeof run>) => { if(r.exitCode!==0) throw new Error(r.stderr.toString()+"\n"+r.stdout.toString()); return r }
+const fileSet = (p: string) => Object.fromEntries(readdirSync(p).sort().map(name=>[name,sha(readFileSync(join(p,name)))]))
+const version = (path: string) => { const db=new Database(join(path,"ledger.sqlite"),{readonly:true});try{return db.query("PRAGMA user_version").get()}finally{db.close()} }
+const oldRead = (root:string,path:string,read:boolean) => run([process.execPath,"-e",`import {Database} from "bun:sqlite";import {Store} from ${JSON.stringify(join(root,"src/store.ts"))}; const db=new Database(${JSON.stringify(join(path,"ledger.sqlite"))});try{const store=new Store(db); if(${read})console.log(JSON.stringify(store.records({session_id:"storage-owner"})));}finally{db.close()}`])
+const oldRoots = () => [process.env.LOOM_T02_BASELINE,process.env.LOOM_T02_REVIEWED].map(path=>{
+  if(!path || !existsSync(join(path,"src/store.ts")))throw new Error("Exact historical checkouts required")
+  return path
+})
+test("F01 F06 F07 F08 F09 F10 F11: real paired dormant promotion, old binaries, protected restore and legacy recovery",async()=>{
+  const roots=oldRoots(), root=realpathSync(mkdtempSync(join(tmpdir(),"loom-v3-conformance-")))
+  try {
+    const project=join(root,"project");mkdirSync(project)
+    const scope=digest({project:"t02-v3",canonical:project}), source=join(root,"source",scope)
+    const f=openState(source)
+    const legacy=f.store.record(actor,undefined,{kind:"result",statement:"Independent pre-enrichment original"})
+    const storeID=f.store.reviews.storeID
+    const learned=await f.learning.automatic.run(actor.session_id,async()=>{},new AbortController().signal)
+    expect(learned.state).toBe("complete");expect(learned.batch_id).toBeString()
+    const frozen=canonical(f.learning.automatic.history.report(learned.batch_id!,actor.session_id))
+    f.close()
+    const sourceBefore=fileSet(source)
+    const legacyBackup=join(root,"legacy-backup")
+    const flags=["--project-id","t02-v3","--project-canonical",project,"--loom-revision",revision,"--package-version","2.0.0-alpha.1"]
+    good(run(["python3",tool,"backup","--source-dir",source,"--backup-dir",legacyBackup,...flags]))
+    const legacyBefore=fileSet(legacyBackup)
+    const protectedParent=join(root,"protected");mkdirSync(protectedParent,{mode:0o700})
+    const active=join(protectedParent,scope)
+    good(run(["python3",tool,"promote-v3","--backup-dir",legacyBackup,"--destination-dir",active,...flags]))
+    expect(version(active)).toEqual({user_version:3})
+    expect(fileSet(source)).toEqual(sourceBefore)
+    expect(fileSet(legacyBackup)).toEqual(legacyBefore)
+    const state=openState(active)
+    const original={id:randomUUID(),...actor,created_at:new Date().toISOString(),kind:"result",data:{
+      statement:"PRIVATE SYNTHETIC UNKNOWN SEMANTIC",artifact_refs:[],evidence_ids:[],verification:"agent-reported; not independently validated by Loom",
+      semantic_v1:{version:99}
+    }} as LedgerRecord
+    try{
+      expect(state.store.reviews.storeID).toBe(storeID)
+      expect(canonical(state.learning.automatic.history.report(learned.batch_id!,actor.session_id))).toBe(frozen)
+      expect(state.store.records({session_id:actor.session_id,record_id:legacy.id}).items[0]?.data.statement).toBe(legacy.data.statement)
+      // Fixture bypasses the disabled producer, never a production write.
+      state.ledger.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(original.id,null,actor.session_id,original.kind,canonical(original))
+      expect(()=>state.store.records({session_id:actor.session_id,record_id:original.id})).toThrow(/unavailable/i)
+      expect(()=>state.store.append({...actor,kind:"result",data:{statement:"not authorized",semantic_v1:{version:1}}})).toThrow(/unavailable/i)
+      expect(state.ledger.query("PRAGMA user_version").get()).toEqual({user_version:3})
+      expect(state.ledger.query("SELECT data FROM ledger WHERE id=?").get(original.id)).toEqual({data:canonical(original)})
+    }finally{state.close()}
+    const activeBefore=fileSet(active)
+    for(const root of roots){
+      const attempt=oldRead(root,active,false)
+      expect(attempt.exitCode).not.toBe(0)
+      expect(attempt.stderr.toString()).toContain("Unsupported Loom Action database version")
+    }
+    expect(fileSet(active)).toEqual(activeBefore)
+    const v3backup=join(protectedParent,"v3-backup")
+    good(run(["python3",tool,"backup","--source-dir",active,"--backup-dir",v3backup,...flags]))
+    const backupBefore=fileSet(v3backup)
+    const v3restoreParent=join(protectedParent,"restored");mkdirSync(v3restoreParent,{mode:0o700})
+    const restored=join(v3restoreParent,scope)
+    good(run(["python3",tool,"restore","--backup-dir",v3backup,"--destination-dir",restored,...flags]))
+    expect(fileSet(restored)).toEqual(activeBefore)
+    for(const root of roots){
+      const forbidden=join(protectedParent,"old-"+randomUUID());mkdirSync(forbidden,{mode:0o700})
+      const refusal=run(["python3",join(root,"tools/learning-state-backup.py"),"restore","--backup-dir",v3backup,"--destination-dir",join(forbidden,scope),...flags])
+      expect(refusal.exitCode).not.toBe(0);expect(refusal.stderr.toString()).toContain("Unsupported ledger.sqlite user_version=3")
+      expect(existsSync(join(forbidden,scope))).toBe(false)
+    }
+    const compatible=openState(restored)
+    try{
+      expect(compatible.store.reviews.storeID).toBe(storeID)
+      expect(compatible.ledger.query("PRAGMA user_version").get()).toEqual({user_version:3})
+      expect(compatible.ledger.query("SELECT data FROM ledger WHERE id=?").get(original.id)).toEqual({data:canonical(original)})
+      expect(canonical(compatible.learning.automatic.history.report(learned.batch_id!,actor.session_id))).toBe(frozen)
+      expect(()=>compatible.store.records({session_id:actor.session_id})).toThrow(/unavailable/i)
+    }finally{compatible.close()}
+    for(const rootPath of roots){
+      const recoveryParent=join(root,"recovery-"+randomUUID());mkdirSync(recoveryParent)
+      const recovery=join(recoveryParent,scope)
+      good(run(["python3",join(rootPath,"tools/learning-state-backup.py"),"restore","--backup-dir",legacyBackup,"--destination-dir",recovery,...flags]))
+      expect(good(oldRead(rootPath,recovery,true)).stdout.toString()).toContain("Independent pre-enrichment original")
+      expect(version(recovery)).toEqual({user_version:2})
+    }
+    expect(fileSet(active)).toEqual(activeBefore);expect(fileSet(v3backup)).toEqual(backupBefore)
+    expect(fileSet(legacyBackup)).toEqual(legacyBefore)
+    // F04 bounded OS witness: separate UID cannot open the protected file
+    // through either direct or alternate symlink path, nor create a hardlink.
+    // This does not qualify real deployment executable admission.
+    const aliasParent=realpathSync(mkdtempSync(join(tmpdir(),"loom-v3-alias-")))
+    try{
+      chmodSync(aliasParent,0o777)
+      const alias=join(aliasParent,"alias.sqlite");symlinkSync(join(active,"ledger.sqlite"),alias)
+      good(run(["sudo","-n","-u","nobody","--","python3","-c",`import os,sqlite3,sys
+for path in sys.argv[1:3]:
+ try:
+  sqlite3.connect("file:"+path+"?mode=ro",uri=True).execute("SELECT data FROM ledger").fetchone()
+ except sqlite3.OperationalError: pass
+ else: raise SystemExit("incompatible UID read protected data")
+try: os.link(sys.argv[1],sys.argv[3])
+except OSError: pass
+else: raise SystemExit("created alternate hardlink")
+print("F04 separate UID direct/alternate/hardlink refusal")
+`,join(active,"ledger.sqlite"),alias,join(aliasParent,"hardlink.sqlite")]))
+    }finally{rmSync(aliasParent,{recursive:true,force:true})}
+  }finally{rmSync(root,{recursive:true,force:true})}
+})
