@@ -234,8 +234,15 @@ export class ReviewRequests {
   }
   /** Internal read: caller owns snapshot/transaction; ownership never comes from tool input. */
   getRequest(actor: Actor, id: string): ReviewRequest {
+    return withOwnerSnapshots([this.db], () => {
+      const request = this.readRequestRecord(actor,id)
+      this.admitRequestBasis(actor,request)
+      return request
+    })
+  }
+  private readRequestRecord(actor: Actor, id: string): ReviewRequest {
     const requestID = uid(id)
-    const row = this.db.prepare(`SELECT requester_session,${guarded} FROM review_requests WHERE request_id=?`).get(requestID) as { requester_session: string; data: string } | undefined
+    const row = this.db.prepare(`SELECT requester_session,${guarded} FROM review_requests WHERE request_id=? AND requester_session=?`).get(requestID,actor.session_id) as { requester_session: string; data: string } | undefined
     // Unknown and denied identifiers have the same public error; no metadata oracle.
     if (!row || row.requester_session !== actor.session_id) throw new ReviewRequestError("not-authorized", "Review request is unavailable to this Session")
     const parsed = object(json(row), "stored request"), requester = object(parsed.requester, "stored requester")
@@ -246,6 +253,63 @@ export class ReviewRequests {
     this.frozenWork(request)
     return request
   }
+  /** Freeze and reads share the same exact, requester-owned basis. A later
+   * unrelated finding is not part of a previously frozen request. Missing
+   * original ledger receipts retain the existing gap semantics. */
+  private admitRequestBasis(actor: Actor, root: ReviewRequest): void {
+    const requests = new Set<string>(), relationships = new Set<string>(), ledger = new Set<string>()
+    const pending = [root], budget = new ProcessingBudget(HISTORY_LIMITS.bytes)
+    const queued = new Set([root.request_id])
+    const enqueue = (id: string) => {
+      if (queued.has(id)) return
+      if (queued.size >= HISTORY_LIMITS.requests) throw new ProcessingLimitError("review request basis exceeds its bounded read")
+      queued.add(id)
+      pending.push(this.readRequestRecord(actor,id))
+    }
+    for (let i=0;i<pending.length;i++) {
+      const request=pending[i]!
+      if (requests.has(request.request_id)) continue
+      requests.add(request.request_id)
+      budget.take(canonical(request).length)
+      for (const member of request.members) {
+        for (const source of member.producing_attempt_refs) ledger.add(source)
+        if (member.prior_review_request_id) enqueue(member.prior_review_request_id)
+      }
+      for (const recheck of request.rechecks) {
+        enqueue(recheck.request_id)
+        for (const id of recheck.finding_ids) this.collectRelationshipBasis(actor,recheck.request_id,id,relationships,ledger,budget)
+      }
+      if (ledger.size > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("review ledger basis exceeds its bounded read")
+    }
+    this.admitLedgerBasis(actor,ledger)
+  }
+  private admitLedgerBasis(actor:Actor, ledger:ReadonlySet<string>):void {
+    const ids=[...ledger]
+    for(let offset=0;offset<ids.length;offset+=500)
+      requireLegacyLedger(this.db,"session_id=? AND id IN (SELECT value FROM json_each(?))",[actor.session_id,JSON.stringify(ids.slice(offset,offset+500))])
+  }
+  private collectRelationshipBasis(actor:Actor,requestID:string,id:string,seen:Set<string>,ledger:Set<string>,budget:ProcessingBudget):void {
+    let current:string|undefined=uid(id)
+    while(current!==undefined) {
+      const key=JSON.stringify([requestID,current])
+      if(seen.has(key)) return
+      if(seen.size>=HISTORY_LIMITS.relationships) throw new ProcessingLimitError("review relationship basis exceeds its bounded read")
+      seen.add(key)
+      const row=this.db.prepare(`SELECT ${guarded} FROM review_relationships WHERE request_id=? AND id=?`).get(requestID,current)
+      if(!row) throw new ReviewRequestError("source-missing","Review relationship unavailable")
+      const relation=relationshipBody(json(row))
+      if(relation.request_id!==requestID || relation.author.session_id!==actor.session_id || relation.source_producer.session_id!==actor.session_id)
+        throw new ReviewRequestError("not-authorized","Review relationship unavailable")
+      budget.take(canonical(relation).length)
+      ledger.add(relation.source_record_id)
+      current=relation.supersedes
+    }
+  }
+  private admitRelationshipBasis(actor:Actor,requestID:string,ids:readonly string[]):void {
+    const seen=new Set<string>(), ledger=new Set<string>(), budget=new ProcessingBudget(HISTORY_LIMITS.bytes)
+    for(const id of ids) this.collectRelationshipBasis(actor,requestID,id,seen,ledger,budget)
+    this.admitLedgerBasis(actor,ledger)
+  }
   /** Internal original-source projection. Caller owns the read snapshot and native
    * source permission; the existing requester check is never bypassed. */
   evaluationSource(actor: Actor, requestID: string, relationshipID?: string): Record<string, unknown> {
@@ -255,7 +319,7 @@ export class ReviewRequests {
         .get(requestID, relationshipID) as { id: string; sequence: number; data: string } | undefined
       if (!row) throw new ReviewRequestError("source-missing", "Review relationship unavailable")
       const parsed = relationshipBody(json(row))
-      this.store.requireLegacyScope({ record_id: parsed.source_record_id, session_id: actor.session_id })
+      this.admitRelationshipBasis(actor,requestID,[relationshipID])
       if (parsed.request_id !== requestID || parsed.member_ids.some(id => !request.members.some(member => member.member_id === id)))
         throw new ReviewRequestError("history-unavailable", "Relationship no longer identifies the frozen request membership")
       return { id: row.id, sequence: row.sequence, ...parsed }
@@ -322,6 +386,7 @@ export class ReviewRequests {
       }
       for (const r of request.rechecks) {
         this.getRequest(actor, r.request_id)
+        this.admitRelationshipBasis(actor,r.request_id,r.finding_ids)
         for (const findingID of r.finding_ids) {
           const row = this.db.prepare(`SELECT ${guarded} FROM review_relationships WHERE request_id=? AND id=?`).get(r.request_id, findingID)
           if (!row || !["finding", "correction"].includes(relationshipBody(json(row)).relationship))
@@ -684,6 +749,9 @@ export class ReviewRequests {
       const fullRequest = this.getRequest(actor, id), { members, ...request } = fullRequest
       const membership = this.frozenWork(fullRequest), selectedMembers = members.slice(after, after + limit)
       const rows = this.db.prepare(`SELECT id,sequence,${guarded} FROM review_relationships WHERE request_id=? AND sequence>? ORDER BY sequence LIMIT ?`).all(id, relationshipAfter, limit + 1)
+      // The lookahead determines the public continuation; admit its exact
+      // source basis too, not only the visible page.
+      this.admitRelationshipBasis(actor,id,rows.map(row=>(row as {id:string}).id))
       const relationships = rows.slice(0, limit).map(row => {
         const parsed = relationshipBody(json(row)), relation = row as { id: string; sequence: number }
         if (parsed.request_id !== id || parsed.member_ids.some(memberID => !members.some(m => m.member_id === memberID)))
@@ -776,6 +844,7 @@ export class ReviewRequests {
         throw new ReviewRequestError("validation", "Authored evidence relationships require an original result or finding")
       if (input.supersedes !== undefined && !this.db.prepare("SELECT 1 FROM review_relationships WHERE request_id=? AND id=?").get(id, uid(input.supersedes)))
         throw new ReviewRequestError("not-found", "Correction must preserve an existing relationship in this request")
+      if (input.supersedes !== undefined) this.admitRelationshipBasis(actor,id,[uid(input.supersedes)])
       const body = { format: "loom-review-relationship/v1", request_id: id, relationship, source_record_id: sourceID,
         member_ids: memberIDs, author: { ...actor }, source_producer: { session_id: source.session_id, agent: source.agent },
         relationship_attribution: relationship === "retrieved" ? { status: "established", basis: "original-source-return" }

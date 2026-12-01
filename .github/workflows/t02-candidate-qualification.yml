@@ -107,6 +107,11 @@ jobs:
             LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" \
             LOOM_T02_REVIEWED="$RUNNER_TEMP/t02-reviewed-reader" \
             "$(command -v bun)" test tests/t02-preparation/storage-v3.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/storage-v3.log"
+      - name: Evaluator marker and historical schema verifier regressions
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s tests -p test_evaluator_backup_markers.py -v 2>&1 | tee "$RUNNER_TEMP/t02-candidate/python-evaluator-markers.log"
       - name: Comparable native performance witnesses (unchanged 5s test budget)
         if: success() || failure()
         run: |
@@ -140,7 +145,7 @@ jobs:
         if: success() || failure()
         run: |
           set -o pipefail
-          bun test tests/full-history-native.test.ts tests/full-thread-native.test.ts tests/review-recovery-native.test.ts tests/historical-preservation-native.test.ts tests/okf-native.test.ts tests/fixtures/baseline-c9ffcfa/candidate-preservation.test.ts tests/native-evaluator-observer-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/standard-regression.log"
+          bun test tests/full-history-native.test.ts tests/full-thread-native.test.ts tests/review-requests-native.test.ts tests/review-recovery-native.test.ts tests/historical-preservation-native.test.ts tests/okf-native.test.ts tests/fixtures/baseline-c9ffcfa/candidate-preservation.test.ts tests/native-evaluator-observer-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/standard-regression.log"
       - name: Existing core regressions
         if: success() || failure()
         run: |

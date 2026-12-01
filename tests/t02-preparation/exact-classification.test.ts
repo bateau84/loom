@@ -157,3 +157,24 @@ test("M05-04 failed atomic installation rolls back derived objects, never rewrit
     expect(db.query(query).all()).toEqual([])
   }finally{db.close();rmSync(root,{recursive:true,force:true})}
 })
+
+test("M05-04 explicitly isolated rebuild reconstructs only derived objects",()=>fixture((db,path,store)=>{
+  const clean=store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"Historical original"})
+  db.query(insert).run(...insertArgs(50,"affected",affected,null,"foreign"))
+  const originals=db.query("SELECT * FROM ledger ORDER BY seq").all(), before=db.query(query).all()
+  const peer=new Database(path)
+  try{
+    // An explicit disposal of the approved objects in a qualification copy,
+    // not an implicit repair of incomplete production state.
+    peer.exec("BEGIN IMMEDIATE")
+    for(const name of ["insert","update","delete"])peer.exec("DROP TRIGGER "+table+"_"+name)
+    peer.exec("DROP TABLE "+table)
+    peer.exec("COMMIT")
+    expect(()=>store.records({session_id:"s",record_id:clean.id})).toThrow(/unavailable/i)
+    const rebuilt=new Store(peer)
+    expect(peer.query("SELECT * FROM ledger ORDER BY seq").all()).toEqual(originals)
+    expect(peer.query(query).all()).toEqual(before)
+    expect(rebuilt.records({session_id:"s",record_id:clean.id}).items[0]?.id).toBe(clean.id)
+    expect(()=>rebuilt.records({session_id:"foreign",record_id:"affected"})).toThrow(/unavailable/i)
+  }finally{peer.close()}
+}))

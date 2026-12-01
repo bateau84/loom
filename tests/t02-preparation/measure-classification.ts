@@ -38,6 +38,8 @@ try{
   const cleanRead=measure(()=>{for(let i=0;i<100;i++)store.records({session_id:actor.session_id,limit:50,projection:"metadata"})}).ms
   const plan=candidateDB.query("EXPLAIN QUERY PLAN SELECT 1 FROM "+table+" WHERE session_id=? AND seq<=? LIMIT 1").all(actor.session_id,n)
   const cleanCount=candidateDB.query("SELECT count(*) AS n FROM "+table).get()
+  const derivedSize=()=>candidateDB.query("SELECT name,count(*) AS pages,sum(pgsize) AS bytes FROM dbstat WHERE name LIKE 'ledger_semantic_classification%' OR name='sqlite_autoindex_ledger_semantic_classification_1' GROUP BY name ORDER BY name").all()
+  const cleanDerivedSize=derivedSize()
   // Add sparse affected rows in a different permitted root, not a real writer.
   const put=candidateDB.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,NULL,?,'result',?)")
   candidateDB.exec("BEGIN")
@@ -46,8 +48,9 @@ try{
   const sparseRead=measure(()=>{for(let i=0;i<100;i++)store.records({session_id:actor.session_id,limit:50,projection:"metadata"})}).ms
   const affectedRead=measure(()=>{for(let i=0;i<100;i++){let refused=false;try{store.records({session_id:"affected-other",limit:1})}catch(e){if(!String(e).includes("Semantic material unavailable"))throw e;refused=true}if(!refused)throw new Error("affected root disclosed")}}).ms
   const sparseCount=candidateDB.query("SELECT count(*) AS n FROM "+table).get()
+  const sparseDerivedSize=derivedSize()
   const restart=measure(()=>new Store(candidateDB)).ms
   candidateDB.close()
   const size=statSync(candidatePath).size
-  console.log("M05_COST "+JSON.stringify({engine,records:n,baseBatch,baseSingle,baseComparableBatch,cleanPages,legacyPages,install_ms:installed.ms,rss_delta_bytes:rssAfter-rssBefore,oldSingleAfter,oldBatchAfter,candidateSingle,candidateBatch,cleanRead,sparseRead,affectedRead,plan,cleanCount,sparseCount,restart_ms:restart,candidate_file_bytes:size,baseline_file_bytes:statSync(original).size}))
+  console.log("M05_COST "+JSON.stringify({engine,records:n,baseBatch,baseSingle,baseComparableBatch,cleanPages,legacyPages,install_ms:installed.ms,rss_delta_bytes:rssAfter-rssBefore,oldSingleAfter,oldBatchAfter,candidateSingle,candidateBatch,cleanRead,sparseRead,affectedRead,plan,cleanCount,sparseCount,cleanDerivedSize,sparseDerivedSize,restart_ms:restart,candidate_file_bytes:size,baseline_file_bytes:statSync(original).size}))
 }finally{rmSync(root,{recursive:true,force:true})}

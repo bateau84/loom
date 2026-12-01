@@ -85,6 +85,9 @@ export class Store {
   readonly history: FullHistory
   readonly engineeringHistory: EngineeringHistory
   readonly reviews: ReviewRequests
+  // One connection-owned INSERT recipe. Persistent triggers still run on every
+  // execution; neither original material nor classification results are cached.
+  private appendStatement?: ReturnType<SQL["prepare"]>
   constructor(private db: SQL, _projectScope = "", refuseAffected = false) {
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
     if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
@@ -329,7 +332,8 @@ export class Store {
     requireLegacyRecord(input)
     requireDormantWriter(input)
     const r: LedgerRecord = { ...input, id: randomUUID(), created_at: now() }
-    this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(r.id, r.action_id ?? null, r.session_id, r.kind, encode(r))
+    const insert = this.appendStatement ??= this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)")
+    insert.run(r.id, r.action_id ?? null, r.session_id, r.kind, encode(r))
     return r
   }
   record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }): LedgerRecord {
