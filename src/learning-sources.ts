@@ -1,4 +1,5 @@
-import { requireLegacyLedger, requireLegacyRecord, requiredSemanticSQL, semanticCandidateSQL, SemanticReaderUnavailable } from "./semantic-reader.js"
+import { requireLegacyObjectiveBasis } from "./objectives.js"
+import { requireLegacyLedger, requireLegacyRecord, requiredSemanticSQL, semanticCandidateSQL, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
@@ -286,30 +287,28 @@ export class LearningSources {
       return this.reviewSource(sourceSession, kind, id)
     }
     if (kind !== "objective" && kind !== "objective-link") return null
-    const row = (kind === "objective"
-      ? this.learningDB.prepare("SELECT rowid AS sequence,* FROM learning_objectives WHERE id=? AND author_session=?").get(id, sourceSession)
-      : this.learningDB.prepare("SELECT l.* FROM learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id WHERE l.sequence=? AND l.author_session=?").get(id, sourceSession)) as Record<string, unknown> | undefined
-    if (!row) return null
-    if (kind === "objective-link" && row.relation === null) delete row.relation
-    const sequence = Number(row.sequence)
-    if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error("Retrospective source unavailable")
-    return { ref: { kind, id, session_id: sourceSession, revision: String(sequence), sha256: digest(row), required: true }, value: row, sequence }
+    return this.objectiveSource(sourceSession,kind,id,true)
   }
 
-  private objectiveSource(session: string, kind: "objective" | "objective-link", id: string): LearningSource | null {
-    // A file-read permission does not turn another Session's authored index into
-    // this worker's source population. Both parent and link authors must match.
-    const row = (kind === "objective"
-      ? this.learningDB.prepare("SELECT rowid AS sequence,* FROM learning_objectives WHERE id=? AND author_session=?").get(id, session)
-      : this.learningDB.prepare("SELECT l.* FROM learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id WHERE l.sequence=? AND l.author_session=? AND o.author_session=?").get(id, session, session)) as Record<string, unknown> | undefined
-    if (!row) return null
-    // The additive ObjectiveIndex column adds no meaning to historical links
-    // when absent. Preserve their exact pre-migration canonical source bytes,
-    // so a completed Stage 3 batch does not lose otherwise unchanged originals.
-    // Explicit typed relations remain part of a new source's identity.
-    if (kind === "objective-link" && row.relation === null) delete row.relation
-    const sequence = Number(row.sequence)
-    return { ref: { kind, id, session_id: session, revision: String(sequence), sha256: digest(row), required: true }, value: row, sequence }
+  private objectiveSource(session:string,kind:"objective"|"objective-link",id:string,retrospective=false):LearningSource|null {
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
+      // Preserve distinct Stage 3 and retrospective author domains. The
+      // original owner identities are selected before cached material.
+      const where=kind==="objective"?"id=? AND author_session=?":
+        "l.sequence=? AND l.author_session=?"+(retrospective?"":" AND o.author_session=?")
+      const args=kind==="objective"||retrospective?[id,session]:[id,session,session]
+      const from=kind==="objective"?"learning_objectives":"learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id"
+      const identity=this.learningDB.prepare("SELECT "+(kind==="objective"?"id AS objective_id,rowid AS sequence":"l.objective_id,l.sequence")+" FROM "+from+" WHERE "+where).get(...args) as {objective_id:string;sequence:number}|undefined
+      if(!identity)return null
+      requireLegacyObjectiveBasis(this.learningDB,this.actionDB,[identity.objective_id],kind==="objective-link"?[identity.sequence]:[])
+      const row=this.learningDB.prepare("SELECT "+(kind==="objective"?"rowid AS sequence,*":"l.*")+" FROM "+from+" WHERE "+where).get(...args) as Record<string,unknown>|undefined
+      if(!row)throw new Error("Objective source unavailable")
+      // Preserve original pre-migration canonical bytes for absent relations.
+      if(kind==="objective-link"&&row.relation===null)delete row.relation
+      const sequence=Number(row.sequence)
+      if(!Number.isSafeInteger(sequence)||sequence<1)throw new Error("Objective source unavailable")
+      return {ref:{kind,id,session_id:session,revision:String(sequence),sha256:digest(row),required:true},value:row,sequence}
+    })
   }
 
   private reviewSource(session: string, kind: "review-request" | "review-relationship", id: string): LearningSource | null {

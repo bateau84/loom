@@ -97,6 +97,14 @@ export function requireLegacyLedger(db: SQL, where: string, params: readonly unk
   if (row.unavailable !== 0) throw new SemanticReaderUnavailable()
 }
 
+/** A bounded, already-authorized owner selection of exact ledger identities.
+ * Batch identifiers only, never cache material or authorization. */
+export function requireLegacyLedgerIDs(db:SQL, ids:readonly string[]):void {
+  const unique=[...new Set(ids)]
+  for(let offset=0;offset<unique.length;offset+=500)
+    requireLegacyLedger(db,"id IN (SELECT value FROM json_each(?))",[JSON.stringify(unique.slice(offset,offset+500))])
+}
+
 export function hasRequiredSemantic(data: unknown): boolean {
   return !!data && typeof data === "object" && !Array.isArray(data) &&
     Object.keys(data).some(key => /^semantic_v[0-9]/.test(key))

@@ -404,3 +404,32 @@ test("T02.2 evidence membership failure is independent of foreign required seman
     expect(failure()).toBe(legacy)
   }finally{db.close()}
 })
+
+
+test("T02.2 cached objective and related-link originals cannot outlive affected exact basis",()=>{
+  const root=mkdtempSync(join(tmpdir(),"loom-t02-objective-basis-")),state=openState(root)
+  try{
+    const first=state.store.record(actor,undefined,{kind:"result",statement:"Original objective anchor"})
+    const second=state.store.record(actor,undefined,{kind:"result",statement:"Independent later original"})
+    const index=state.learning.objectives
+    const objective=index.create(actor,index.ledgerSource(first.id),"Prior authored objective")
+    const anchor=index.read(objective.id).entries[0]!
+    const link=index.link(actor,{objective_id:objective.id,phase:"coordination",source:index.ledgerSource(second.id),related_sequence:anchor.sequence,relation:"addresses"})
+    const sources=state.learning.automatic.sources
+    const frozen=sources.retrospectiveOriginal("objective-link",String(link.sequence),actor.session_id,actor.session_id)
+    expect(frozen).not.toBeNull()
+    state.ledger.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...first,data:{...first.data,semantic_v1:{version:99}}}),first.id)
+    expect(()=>sources.retrospectiveOriginal("objective",objective.id,actor.session_id,actor.session_id)).toThrow(/unavailable/i)
+    expect(()=>sources.retrospectiveOriginal("objective-link",String(link.sequence),actor.session_id,actor.session_id)).toThrow(/unavailable/i)
+    expect(()=>index.read(objective.id)).toThrow(/unavailable/i)
+    expect(()=>index.list()).toThrow(/unavailable/i)
+    const day=new Date(first.created_at),since=new Date(day.getTime()-86400000).toISOString(),until=new Date(day.getTime()+86400000).toISOString()
+    const query={operation:"compare" as const,population:"selected" as const,objective_ids:[objective.id],since_at:since,until_at:until,as_of_at:until}
+    expect(()=>state.learning.trends.compare(query)).toThrow(/unavailable/i)
+    state.derived.query("UPDATE learning_objective_links SET source_at_ms=NULL WHERE sequence=?").run(anchor.sequence)
+    expect(()=>state.learning.trends.compare(query)).toThrow(/unavailable/i)
+    state.ledger.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(first),first.id)
+    expect(sources.retrospectiveOriginal("objective-link",String(link.sequence),actor.session_id,actor.session_id)).not.toBeNull()
+    expect(state.learning.trends.compare(query).population.excluded.undated_origin_registration_candidates).toBe(1)
+  }finally{state.close();rmSync(root,{recursive:true,force:true})}
+})
