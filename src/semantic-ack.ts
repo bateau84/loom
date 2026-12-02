@@ -176,6 +176,8 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       assertMaterial:(pin,required)=>authority.assertMaterial(pin,required),
       assertFinal:(material,hash)=>authority.assertFinal(material,hash),
       ...(authority.assertWork?{assertWork:ref=>authority.assertWork!(ref)}:{}),
+      ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>authority.assertObservation!(actor,focus,id)}:{}),
+      ...(authority.assertArtifactReference?{assertArtifactReference:ref=>authority.assertArtifactReference!(ref)}:{}),
       ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
       assertWrite:async(proposal,material)=>{
         // The exact origin and complete original dependency closure must be

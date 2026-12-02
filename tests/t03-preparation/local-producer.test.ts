@@ -244,3 +244,41 @@ test("T03 sparse author rejects self relations, invalid slot, forged verificatio
 test("T03 registered ordinary concern to correction uses distinct recipient-bound returned claim reference",async()=>{
   await registeredProducerJourney()
 },15000)
+
+test("T03 enriched assessment retains ordinary observation evidence, verdict and authorized artifact reference",async()=>{
+  const f=fixture()
+  try{
+    const observation=f.store.observe(actor,undefined,{text:"Synthetic observed original"})
+    const pin=pinOf(f.store,observation)
+    f.expected.set(observation.id,{pin,required:[]})
+    f.control.required=[pin]
+    const artifact="fixture://declared-artifact"
+    const authority={...f.authority,
+      assertObservation(a:typeof actor,focus:unknown,id:string){
+        if(canonical(a)!==canonical(actor)||focus!==undefined||id!==observation.id)unavailable()
+      },
+      assertArtifactReference(locator:string){if(locator!==artifact)unavailable()}
+    }
+    const input={kind:"assessment",statement:f.control.statement,verdict:"pass",
+      evidence_ids:[observation.id],artifact_refs:[artifact],semantic:{version:1}}
+    const before=count(f.db)
+    await expect(f.store.recordAdmittedLocalBase(actor,undefined,input,f.authority,signal())).rejects.toThrow()
+    await expect(f.store.recordAdmittedLocalBase(actor,undefined,{...input,evidence_ids:[f.sourcePin.key.record_id]},
+      {...authority,assertObservation(){}},signal())).rejects.toThrow()
+    await expect(f.store.recordAdmittedLocalBase(actor,undefined,{...input,artifact_refs:["unknown"]},authority,signal())).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    const retained=await f.store.recordAdmittedLocalBase(actor,undefined,input,authority,signal())
+    const record=JSON.parse(raw(f.db,retained.key.record_id))
+    expect(record.kind).toBe("assessment");expect(record.data.verdict).toBe("pass")
+    expect(record.data.evidence_ids).toEqual([observation.id])
+    expect(record.data.artifact_refs).toEqual([artifact])
+    expect(record.data.semantic_v1.statement.dependencies.required).toEqual([{kind:"source",pin}])
+    f.expected.set(record.id,{pin:retained,required:[pin]})
+    expect(JSON.parse(await f.store.readAdmittedLocalBase(retained,authority,signal())).claim.revision).toBe(retained.revision)
+    await expect(f.store.readAdmittedLocalBase(retained,{...authority,
+      assertMetadata(p:LocalResolvedLedgerPin){if(p.key.record_id===observation.id)unavailable();authority.assertMetadata(p)}
+    },signal())).rejects.toThrow()
+    expect(raw(f.db,observation.id)).toBe(canonical(observation))
+    expect(count(f.db)).toBe(before+1)
+  }finally{f.close()}
+})

@@ -281,13 +281,17 @@ const keys = (path: string, allowed: readonly string[], complete = true) => {
 const empty = (path: string) => "(" + jt(path, "array") + " AND json_array_length(data,'" + path + "')=0)"
 const normal = "$.data.semantic_v1", meaning = normal + ".statement", scope = meaning + ".scope", basis = meaning + ".dependencies"
 const dataFields = ["statement", "evidence_ids", "artifact_refs", "verification"]
-const rootHeader = [keys("$", ["id", "session_id", "agent", "kind", "created_at", "action_id", "node_id", "fingerprint", "data"], false),
+const rootIdentity = [keys("$", ["id", "session_id", "agent", "kind", "created_at", "action_id", "node_id", "fingerprint", "data"], false),
   jt("$.id", "text"), jt("$.session_id", "text"), jt("$.kind", "text"), jt("$.agent", "text"), jt("$.created_at", "text"),
   "json_extract(data,'$.id')=id", "json_extract(data,'$.session_id')=session_id", "json_extract(data,'$.kind')=kind",
-  "json_extract(data,'$.action_id') IS action_id",
-  jt("$.data.statement", "text"), jt("$.data.verification", "text"), empty("$.data.evidence_ids"), empty("$.data.artifact_refs")].join(" AND ")
+  "json_extract(data,'$.action_id') IS action_id"].join(" AND ")
+const rootHeader=[rootIdentity,jt("$.data.statement","text"),jt("$.data.verification","text"),empty("$.data.evidence_ids"),empty("$.data.artifact_refs")].join(" AND ")
+const stringArray=(path:string,count:number,max:number)=>
+  "("+jt(path,"array")+" AND json_array_length(data,'"+path+"')<="+count+
+  " AND NOT EXISTS(SELECT 1 FROM json_each(data,'"+path+"') WHERE type!='text' OR length(value)>"+max+"))"
 const rootShape=rootHeader+" AND kind IN ('claim','result','concern')"
-const richShape=[rootHeader,"kind IN ('claim','result','concern','assessment','qa')",
+const richShape=[rootIdentity,jt("$.data.statement","text"),jt("$.data.verification","text"),
+  stringArray("$.data.evidence_ids",100,120),stringArray("$.data.artifact_refs",50,2000),"kind IN ('claim','result','concern','assessment','qa')",
   keys("$.data",[...dataFields,"semantic_v1","verdict"],false),
   jt(normal,"object"),jt(normal+".version","integer"),"json_extract(data,'"+normal+".version')=1",
   "((kind NOT IN ('assessment','qa') AND json_type(data,'$.data.verdict') IS NULL) OR json_extract(data,'$.data.verdict') IN ('pass','fail','inconclusive'))"
@@ -299,22 +303,49 @@ const normalizedShape = [keys("$.data", [...dataFields, "semantic_v1"]), keys(no
   ...["evidence", "relations", "limitations", "open_questions", "checks", "applicability"].map(k => empty(meaning + "." + k)),
   jt(meaning + ".next_discriminating_check", "null"), jt(meaning + ".authority", "null"), keys(basis, ["required", "qualification"]),
   "json_extract(data,'" + basis + ".qualification')='identified'", jt(basis + ".required", "array"),
-  "json_array_length(data,'" + basis + ".required')<=100"].join(" AND ")
+  "json_array_length(data,'" + basis + ".required')<=100",
+  "NOT EXISTS(SELECT 1 FROM json_each(data,'"+basis+".required') WHERE json_extract(value,'$.kind') IS NOT 'source')"].join(" AND ")
 const profileSQL = "CASE WHEN json_valid(data) THEN CASE WHEN " + rootShape + " AND " + keys("$.data",dataFields) + " THEN 'legacy'"
   + " WHEN " + rootShape + " AND " + normalizedShape + " THEN 'v1-base'"
-  + " WHEN " + richShape + " THEN 'v1-rich' END END"
+  + " WHEN " + richShape + " THEN 'v1-rich'"
+  + " WHEN " + rootIdentity + " AND kind='observation' AND "+jt("$.data","object")+" AND NOT ("+requiredSemanticSQL("data")+") THEN 'observation' END END"
 const metadataSQL = "WITH selected AS MATERIALIZED (SELECT data," + profileSQL
-  + " AS profile FROM ledger WHERE id=? AND session_id=? AND typeof(data)='text' AND octet_length(data)<=393216 AND length(data)<=131072), "
-  + "descriptor AS MATERIALIZED (SELECT data,profile,CASE WHEN profile='v1-base' THEN json_extract(data,'" + basis + ".required') WHEN profile='legacy' THEN '[]' WHEN profile='v1-rich' THEN "+richDescriptorSQL+" END AS dependencies FROM selected) "
-type Descriptor = { profile: "legacy" | "v1-base" | "v1-rich"; dependencies: string }
+  + " AS profile,session_id,action_id FROM ledger WHERE id=? AND session_id=? AND typeof(data)='text' AND octet_length(data)<=393216 AND length(data)<=131072), "
+  + "descriptor AS MATERIALIZED (SELECT data,profile,CASE WHEN profile='v1-base' THEN json_extract(data,'" + basis + ".required') WHEN profile='legacy' THEN '[]' WHEN profile='v1-rich' THEN json_object('nodes',json("+richDescriptorSQL+"),'session_id',session_id,'action_id',action_id,'evidence_ids',json_extract(data,'$.data.evidence_ids')) WHEN profile='observation' THEN json_object('session_id',session_id,'action_id',action_id) END AS dependencies FROM selected) "
+type Descriptor = { profile: "legacy" | "v1-base" | "v1-rich" | "observation"; dependencies: string }
 function descriptor(db: SQL, pin: LocalResolvedLedgerPin): Descriptor {
   const row = db.prepare(metadataSQL + "SELECT profile,dependencies FROM descriptor").get(pin.key.record_id, pin.key.session_id) as Descriptor | undefined
-  if (!row || (row.profile !== "legacy" && row.profile !== "v1-base" && row.profile !== "v1-rich") || typeof row.dependencies !== "string"
+  if (!row || (row.profile !== "legacy" && row.profile !== "v1-base" && row.profile !== "v1-rich" && row.profile !== "observation") || typeof row.dependencies !== "string"
     || row.dependencies.length > (row.profile==="v1-rich"?4194304:PROCESSING_LIMITS.recordChars)) return unavailable()
   return row
 }
+function richMeta(meta:Descriptor){
+  let value:unknown
+  try{value=JSON.parse(meta.dependencies)}catch{return unavailable()}
+  if(!exact(value,["nodes","session_id","action_id","evidence_ids"])||!Array.isArray(value.nodes)
+    ||!Array.isArray(value.evidence_ids)||value.evidence_ids.length>100)return unavailable()
+  return {nodes:JSON.stringify(value.nodes),session:identifier(value.session_id),
+    action:value.action_id===null?null:identifier(value.action_id),ids:value.evidence_ids.map(identifier)}
+}
+function observationMeta(meta:Descriptor){
+  let value:unknown
+  try{value=JSON.parse(meta.dependencies)}catch{return unavailable()}
+  if(!exact(value,["session_id","action_id"]))return unavailable()
+  return {session:identifier(value.session_id),action:value.action_id===null?null:identifier(value.action_id)}
+}
+function checkObservationTargets(meta:Descriptor,staged:ReadonlyMap<string,{pin:LocalResolvedLedgerPin;meta:Descriptor}>){
+  if(meta.profile!=="v1-rich")return
+  const rich=richMeta(meta)
+  for(const id of rich.ids){
+    const target=[...staged.values()].find(t=>t.pin.key.record_id===id)
+    if(!target||target.meta.profile!=="observation")return unavailable()
+    const observed=observationMeta(target.meta)
+    if(rich.action===null?(observed.action!==null||observed.session!==rich.session):observed.action!==rich.action)return unavailable()
+  }
+}
 function dependencies(meta: Descriptor, storeID: string): readonly LocalResolvedLedgerPin[] {
-  if(meta.profile==="v1-rich")return parseRichDescriptor(meta.dependencies,storeID).roots
+  if(meta.profile==="observation"){observationMeta(meta);return []}
+  if(meta.profile==="v1-rich")return parseRichDescriptor(richMeta(meta).nodes,storeID).roots
   let value: unknown
   try { value = JSON.parse(meta.dependencies) } catch { return unavailable() }
   if (!Array.isArray(value) || value.length > 100 || canonical(value, new ProcessingBudget(PROCESSING_LIMITS.recordChars)) !== meta.dependencies) return unavailable()
@@ -326,10 +357,10 @@ function dependencies(meta: Descriptor, storeID: string): readonly LocalResolved
   return Object.freeze(pins)
 }
 function descriptorClaims(meta:Descriptor,storeID:string):readonly LocalClaimKey[]{
-  return meta.profile==="v1-rich"?parseRichDescriptor(meta.dependencies,storeID).claims:[]
+  return meta.profile==="v1-rich"?parseRichDescriptor(richMeta(meta).nodes,storeID).claims:[]
 }
 function descriptorSlots(meta:Descriptor,storeID:string):number{
-  return meta.profile==="v1-rich"?parseRichDescriptor(meta.dependencies,storeID).slots:1
+  return meta.profile==="observation"?0:meta.profile==="v1-rich"?parseRichDescriptor(richMeta(meta).nodes,storeID).slots:1
 }
 function checkClaimTarget(claim:LocalClaimKey,storeID:string,staged:ReadonlyMap<string,{pin:LocalResolvedLedgerPin;meta:Descriptor}>):void{
   const pin=claimPin(claim,storeID), target=staged.get(canonical(pin.key))
@@ -345,8 +376,12 @@ function original(db: SQL, pin: LocalResolvedLedgerPin, meta: Descriptor): Ledge
   try { record = JSON.parse(row.data) as LedgerRecord } catch { return unavailable() }
   if (canonical(record, new ProcessingBudget(PROCESSING_LIMITS.recordChars)) !== row.data || digest(record) !== pin.revision
     || record.id !== pin.key.record_id || record.session_id !== pin.key.session_id
-    || typeof record.agent !== "string" || !record.agent || typeof record.created_at !== "string" || !record.created_at
-    || typeof record.data.statement !== "string" || !record.data.statement.trim()
+    || typeof record.agent !== "string" || !record.agent || typeof record.created_at !== "string" || !record.created_at) return unavailable()
+  if(meta.profile==="observation"){
+    if(record.kind!=="observation"||hasRequiredSemantic(record.data))return unavailable()
+    return record
+  }
+  if(typeof record.data.statement !== "string" || !record.data.statement.trim()
     || record.data.verification !== "agent-reported; not independently validated by Loom") return unavailable()
   if(meta.profile==="v1-rich"){
     const checked=inspectLocalMeaning(record.data.semantic_v1,pin.key.store_id,{session_id:record.session_id,agent:record.agent})
@@ -369,8 +404,14 @@ export function localBaseContent(root:LocalResolvedLedgerPin,selected:LedgerReco
  * are internal composition evidence, not a registered semantic history response.
  * No partial result on denial, unsupported shape, revocation or cancellation.
  * Separate exact calls are independent, not a fallback after failed group admission. */
-export async function readAdmittedLocalBase(db: SQL, storeID: string, requested: unknown,
-  authority: RetainedOwnerAuthority, signal: AbortSignal): Promise<string> {
+export function readAdmittedLocalBase(db:SQL,storeID:string,requested:unknown,authority:RetainedOwnerAuthority,signal:AbortSignal){
+  return readLocalMaterial(db,storeID,requested,authority,signal,false)
+}
+export function readAdmittedLocalOriginal(db:SQL,storeID:string,requested:unknown,authority:RetainedOwnerAuthority,signal:AbortSignal){
+  return readLocalMaterial(db,storeID,requested,authority,signal,true)
+}
+async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
+  authority: RetainedOwnerAuthority, signal: AbortSignal,exactOriginal:boolean): Promise<string> {
   signal.throwIfAborted()
   const root = localPin(requested, storeID)
   await authority.assertRoute()
@@ -395,10 +436,12 @@ export async function readAdmittedLocalBase(db: SQL, storeID: string, requested:
     const meta = descriptor(db, pin), required = dependencies(meta, storeID)
     for (const dep of required) await stage(dep)
     for(const claim of descriptorClaims(meta,storeID))checkClaimTarget(claim,storeID,staged)
+    checkObservationTargets(meta,staged)
     await boundary(() => authority.assertMaterial(pin, required))
     pending.delete(key); staged.set(key, { pin, meta })
   }
   await stage(root)
+  if(!exactOriginal&&staged.get(canonical(root.key))?.meta.profile==="observation")return unavailable()
   await authority.assertRoute()
   signal.throwIfAborted()
   // All source work is synchronous after route revalidation and before final
@@ -412,7 +455,7 @@ export async function readAdmittedLocalBase(db: SQL, storeID: string, requested:
     if (canonical(pin.key) === canonical(root.key)) selected = record
   }
   if (!selected) return unavailable()
-  const content = localBaseContent(root,selected)
+  const content = exactOriginal?canonical(selected,new ProcessingBudget(PROCESSING_LIMITS.recordChars)):localBaseContent(root,selected)
   const material = Object.freeze([...staged.values()].map(unit => unit.pin))
   const sha256 = createHash("sha256").update(content, "utf8").digest("hex")
   signal.throwIfAborted()
@@ -444,6 +487,7 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
     return {pin,meta}
   })
   const byKey=new Map(staged.map(unit=>[canonical(unit.pin.key),unit]))
+  for(const unit of staged)checkObservationTargets(unit.meta,byKey)
   for(const claim of [...claims,...staged.flatMap(unit=>descriptorClaims(unit.meta,storeID))])checkClaimTarget(claim,storeID,byKey)
   let bytes=0
   for(const {pin,meta} of staged){

@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
 import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolver } from "./semantic-meaning.js"
@@ -251,8 +251,20 @@ export class Store {
       await boundary(()=>authority.assertWork!(ref))
       withOwnerSnapshots([this.db],()=>this.collaboration.resolveWork(ref))
     }
-    const material=await resolveLocalBaseMaterial(roots,storeID,authority,boundary,
-      (pin,owner,cancel)=>this.readAdmittedLocalBase(pin,owner,cancel),signal)
+    const observationRoots:LocalResolvedLedgerPin[]=[]
+    for(const id of ordinary.evidence_ids??[]){
+      if(!authority.assertObservation)throw new SemanticReaderUnavailable()
+      await boundary(()=>authority.assertObservation!(actualActor,actualFocus,id))
+      const record=withOwnerSnapshots([this.db],()=>this.validatedObservation(actualActor,actualFocus,id))
+      observationRoots.push({key:{kind:"ledger",store_id:storeID,session_id:record.session_id,record_id:record.id},
+        revision:digest(record),representation:"ledger-original",resolution:{kind:"owner-key"}})
+    }
+    for(const locator of ordinary.artifact_refs??[]){
+      if(!authority.assertArtifactReference)throw new SemanticReaderUnavailable()
+      await boundary(()=>authority.assertArtifactReference!(locator))
+    }
+    const material=await resolveLocalBaseMaterial([...roots,...observationRoots],storeID,authority,boundary,
+      (pin,owner,cancel)=>readAdmittedLocalOriginal(this.db,storeID,pin,owner,cancel),signal)
     const value=attachLocalMaterial(draft,material)
     inspectLocalMeaning(value,storeID,actualActor)
     await boundary(()=>authority.assertRoute())
@@ -416,6 +428,25 @@ export class Store {
     requireDormantWriter(input)
     return this.recordOrdinary(actor,focus,input)
   }
+  private validatedObservation(actor:Actor,focus:Focus|undefined,id:string):LedgerRecord {
+    // Route by the existing evidence membership first; a foreign or
+    // absent observation must not expose a semantic classification.
+    const identity = this.db.prepare("SELECT action_id,session_id,kind FROM ledger WHERE id=?").get(id) as
+      {action_id:string|null;session_id:string;kind:string}|undefined
+    if (!identity || identity.kind !== "observation" ||
+      (focus ? identity.action_id !== focus.action_id : identity.action_id !== null || identity.session_id !== actor.session_id))
+      throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
+    this.requireLegacyScope({ record_id: id })
+    const row = this.db.prepare(`SELECT ${guardedData()} FROM ledger WHERE id=?`).get(id)
+    const r = row ? parse<LedgerRecord>(row) : undefined
+    // No cross-Action or cross-Session evidence borrowing. Session-only
+    // records may cite only unscoped observations from the calling Session.
+    const inScope = focus ? r?.action_id === focus.action_id
+      : r?.action_id === undefined && r?.session_id === actor.session_id
+    if (!r || r.kind !== "observation" || !inScope)
+      throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
+    return r
+  }
   private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit):LedgerRecord {
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     if (!["claim", "result", "concern", "assessment", "qa"].includes(input.kind)) throw new Error("Only the host observer may record observations")
@@ -436,22 +467,9 @@ export class Store {
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
       if(semantic&&fingerprint!==semantic.fingerprint)throw new SemanticReaderUnavailable()
       for (const id of ids) {
-        // Route by the existing evidence membership first; a foreign or
-        // absent observation must not expose a semantic classification.
-        const identity = this.db.prepare("SELECT action_id,session_id,kind FROM ledger WHERE id=?").get(id) as
-          {action_id:string|null;session_id:string;kind:string}|undefined
-        if (!identity || identity.kind !== "observation" ||
-          (focus ? identity.action_id !== focus.action_id : identity.action_id !== null || identity.session_id !== actor.session_id))
-          throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
-        this.requireLegacyScope({ record_id: id })
-        const row = this.db.prepare(`SELECT ${guardedData()} FROM ledger WHERE id=?`).get(id)
-        const r = row ? parse<LedgerRecord>(row) : undefined
-        // No cross-Action or cross-Session evidence borrowing. Session-only
-        // records may cite only unscoped observations from the calling Session.
-        const inScope = focus ? r?.action_id === focus.action_id
-          : r?.action_id === undefined && r?.session_id === actor.session_id
-        if (!r || r.kind !== "observation" || !inScope)
-          throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
+        const r=this.validatedObservation(actor,focus,id)
+        if(semantic&&!semantic.material.some(pin=>pin.key.record_id===r.id&&pin.key.session_id===r.session_id&&pin.revision===digest(r)))
+          throw new SemanticReaderUnavailable()
       }
       const original:Omit<LedgerRecord,"id"|"created_at"> = { ...actor, ...(focus ?? {}), ...(fingerprint === undefined ? {} : { fingerprint }),
         kind: input.kind, data: { statement, evidence_ids: ids, ...(input.verdict ? { verdict: input.verdict } : {}), artifact_refs: artifacts, verification: "agent-reported; not independently validated by Loom" } }
