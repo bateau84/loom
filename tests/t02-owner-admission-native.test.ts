@@ -238,7 +238,7 @@ test("M05-05 registered question queries admit the requested node and respondent
     await f.invoke("plan",{operation:"save",action_id:action.id,expected_revision:0,nodes:[
       {id:"node-a",kind:"task",title:"A"},{id:"node-b",kind:"task",title:"B"}
     ]},actor.session_id)
-    const ask=(node_id:string,to_agent:string,question:string)=>invoke({operation:"ask",action_id:action.id,node_id,to_agent,question,blocking:false})
+    const ask=(node_id:string,to_agent:string,question:string)=>invoke({operation:"ask",reference:{action_id:action.id,kind:"task",id:node_id},to_agent,question,blocking:false})
     const first=await ask("node-a","investigator","First legacy question")
     const otherNode=await ask("node-b","investigator","Other node")
     const otherRespondent=await ask("node-a","other","Other respondent")
@@ -268,6 +268,15 @@ test("M05-05 registered question queries admit the requested node and respondent
     // The first enclosing object alone appears out of scope. The duplicate
     // enclosing member still names the requested respondent.
     ambiguous(db,second,{...second.data,to_agent:"other"})
+    await expect(invoke({...selection,limit:1})).rejects.toThrow(/unavailable/i)
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(second),second.id)
+    // Duplicate decoded root node identity and nested typed recipient identity
+    // can also make an affected question relevant despite the first JSON path.
+    const affectedNode=canonical({...second,node_id:"node-b",data:{...second.data,semantic_v1:null}})
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(affectedNode.slice(0,-1)+',"node_id":"node-a"}',second.id)
+    await expect(invoke({...selection,limit:1})).rejects.toThrow(/unavailable/i)
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(second),second.id)
+    ambiguous(db,{...second,data:{...second.data,to_agent:"other",recipient:{kind:"role",id:"investigator"}}},{...second.data,to_agent:"other"})
     await expect(invoke({...selection,limit:1})).rejects.toThrow(/unavailable/i)
     db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(second),second.id)
     affect(db,response)
