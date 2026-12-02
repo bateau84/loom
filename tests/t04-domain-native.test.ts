@@ -6,7 +6,7 @@ import { canonical, digest, type LedgerRecord } from "../src/model.js"
 import { createHash } from "node:crypto"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
-import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, executeExactReadSelection, resumeExactContinuation, resumeExactOrigin, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, executeExactReadSelection, resumeExactContinuation, resumeExactOrigin, stageExactOrigin, stageCurrentLedgerRead, finishLocalLedgerRead, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -400,5 +400,39 @@ test("standalone original origin binds exact stream, target, purpose and recipie
     borrowed.releaseBinding()
     db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...row,data:{...row.data,statement:"Changed"}}),row.id)
     await expect(resumeExactContinuation(store,registry,actual,authority,signal(),next!,()=>true)).rejects.toBeInstanceOf(SemanticReadInvalidated)
+  }finally{registry.clear();db.close()}
+})
+
+// The origin and target are staged under one budget; their actual dependency
+// resources are retained in the final union even when only the target is
+// projected. A failed origin cannot be replaced by an independently found row.
+test("standalone origin and targeted local selection share one final material union",async()=>{
+  const db=new Database(":memory:"),store=new Store(db),registry=new SemanticAcknowledgements()
+  try{
+    const row=store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Origin"})
+    const other=store.record({session_id:"b",agent:"author"},undefined,{kind:"result",statement:"Target"})
+    const pin:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,session_id:"a",record_id:row.id},revision:digest(row),
+      representation:"ledger-original",resolution:{kind:"owner-key"}}
+    const actual={actor:{session_id:invocation.sessionID,agent:invocation.agent},message_id:invocation.messageID,call_id:invocation.callID,
+      store_instance_id:registry.instance,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"}}
+    const o=owner(),authority={...o.authority,assertBasis(){}}
+    const streamHash=digest(row)
+    const result=await executeExactReadSelection(store,registry,actual,authority,signal(),pin,1,()=>({
+      stream_sha256:streamHash,from:0,to:1,intents:[{purpose:"expand",target:{kind:"source",pin},direction:"incoming",role:null,question:"Related work?",limit:8}],
+      serialize:tokens=>JSON.stringify({tokens})
+    }))
+    const token=JSON.parse(result).tokens[0] as string, before=o.calls.length
+    const budget=new SemanticReadBudget(signal(),limits)
+    const origin=await stageExactOrigin(store,registry,actual,authority,budget,token,"expand",(record,origin)=>digest(record)===origin.stream_sha256)
+    try{
+      const target=await stageCurrentLedgerRead(store,authority,budget,localReadScope({kind:"domains",domains:[{kind:"session",session_id:"b"}]}))
+      const read=await finishLocalLedgerRead(store,authority,budget.signal,target,0,undefined,undefined,[origin])
+      expect(read.candidates.map(c=>c.record.id)).toEqual([other.id])
+      expect(read.material.map(p=>p.key.record_id).sort()).toEqual([row.id,other.id].sort())
+      await read.release("{}",0)
+      expect(o.calls.slice(before).at(-1)).toContain("loom:evidence:discover:session:a:record:"+row.id)
+      expect(o.calls.slice(before).at(-1)).toContain(resource("b"))
+      expect(budget.accounting().permissionCalls).toBe(o.calls.length-before)
+    }finally{origin.releaseBinding()}
   }finally{registry.clear();db.close()}
 })

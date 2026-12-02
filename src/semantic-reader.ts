@@ -819,6 +819,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
   // Origin reuse verifies the exact old closure under current authority
   // before any subsequent target lookup or fresh selection. This is
   // owner preflight, not relevance matching or a reusable receipt.
+  let verifiedOrigin:LedgerRecord|undefined
   if(expected){
     const units=candidates[0]?.units??[]
     if(units.length!==expected.size)return unavailable()
@@ -827,8 +828,10 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
       for(const unit of units){
         const row=candidateBytes(db,unit,through,budget,"preflight")
         if(expected.get(canonical(row.pin.key))?.revision!==row.pin.revision)return unavailable()
+        if(canonical(row.pin.key)===canonical(exactRoot!.key))verifiedOrigin=row.record
       }
     })
+    if(!verifiedOrigin)return unavailable()
   }
   // Measure only admitted representations and repeated exact dependencies;
   // denied Session/record bodies and degree do not spend the admitted lanes.
@@ -900,5 +903,5 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
       }
     })
   }
-  return {hydrate,revalidate,verifyCurrent,cost,scannedSessions:Object.freeze([...allowed].sort())}
+  return {hydrate,revalidate,verifyCurrent,cost,verifiedOrigin,scannedSessions:Object.freeze([...allowed].sort())}
 }

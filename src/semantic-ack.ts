@@ -77,7 +77,7 @@ const recipient=(i:SemanticInvocation)=>canonical({session:i.actor.session_id,ag
 const handle=()=> "sk1_"+randomBytes(24).toString("base64url")
 const shape=(v:object,keys:readonly string[])=>Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k))
 const validHash=(v:string)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)
-const validNeed=(question:string,limit:number)=>typeof question==="string"&&!!question.trim()&&question.length<=8000&&Number.isSafeInteger(limit)&&limit>0&&limit<=200
+const validNeed=(question:string,limit:number)=>typeof question==="string"&&!!question.trim()&&question.length<=8000&&Number.isSafeInteger(limit)&&limit>0&&limit<=20
 const evidenceRoles=new Set(["subject","citation","support","challenge","method","conditions","verification-result","authority-basis","applicability-basis","continuity-basis","tested-checkout","workflow-head"])
 function selectionTarget(selection:LocalReadSelection,target:LocalReadTarget){
   if(!target||typeof target!=="object")return false
@@ -179,7 +179,7 @@ export class SemanticAcknowledgements{
   stageExactSelection(reservation:Reservation,origin:ExactReadOrigin,intents:readonly ExactReadIntent[]){
     if(!shape(origin,["source","material","representation_sha256","stream_sha256","from","to"])||
       !validHash(origin.representation_sha256)||origin.representation_sha256!==origin.source.revision||!validHash(origin.stream_sha256)||
-      !Number.isSafeInteger(origin.from)||origin.from<0||!Number.isSafeInteger(origin.to)||origin.to<=origin.from||
+      !Number.isSafeInteger(origin.from)||origin.from<0||!Number.isSafeInteger(origin.to)||origin.to<=origin.from||origin.to-origin.from>8192||
       !origin.material.some(p=>canonical(p)===canonical(origin.source))||!intents.length||intents.length>20)return refuse()
     for(const intent of intents){
       if(intent.purpose==="original-next"){

@@ -218,18 +218,44 @@ export async function prepareExactLedgerRead(store:Store,authority:LedgerReadAut
   const staged=await stageExactLedgerRead(store,authority,budget,root,expected)
   return finishLocalLedgerRead(store,authority,signal,staged,offers,expected,options)
 }
-async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
-  signal:AbortSignal,staged:Awaited<ReturnType<typeof stageCurrentLedgerRead>>,offers:number,
-  expected?:readonly LocalResolvedLedgerPin[],options?:LocalReadOptions){
-  const {admitted,plan,resources,budget}=staged
+type StagedLocalRead=Awaited<ReturnType<typeof stageCurrentLedgerRead>>
+type StagedLocalOrigin=StagedLocalRead&Readonly<{current():boolean}>
+/** Finalize already staged local origins and a target selection with one
+ * actual reservation, material union and native final decision. T05 owns
+ * projection and releases the borrowed origin binding in its finally path. */
+export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  signal:AbortSignal,staged:StagedLocalRead,offers:number,
+  expected?:readonly LocalResolvedLedgerPin[],options?:LocalReadOptions,origins:readonly StagedLocalOrigin[]=[]){
+  const {admitted,plan,budget}=staged
+  const stages=[...origins,staged]
+  if(budget.signal!==signal||new Set(stages.map(s=>s.plan)).size!==stages.length||
+    stages.some(s=>s.budget!==budget||s.admitted.storeID!==admitted.storeID||s.admitted.location!==admitted.location||
+      canonical(s.admitted.invocation)!==canonical(authority.invocation)))return unavailable()
+  const checkOrigins=()=>{if(origins.some(origin=>!origin.current()))throw new SemanticReadInvalidated()}
+  checkOrigins()
+  const resources=distinct(stages.flatMap(s=>s.resources))
   budget.reserveFinal(resources,offers)
-  const c=plan.cost
+  const c=stages.reduce((cost,s)=>({
+    significantRows:cost.significantRows+s.plan.cost.significantRows,dependencyRows:cost.dependencyRows+s.plan.cost.dependencyRows,
+    significantVisits:cost.significantVisits+s.plan.cost.significantVisits,dependencyVisits:cost.dependencyVisits+s.plan.cost.dependencyVisits,
+    storedBytes:cost.storedBytes+s.plan.cost.storedBytes
+  }),{significantRows:0,dependencyRows:0,significantVisits:0,dependencyVisits:0,storedBytes:0})
+  budget.ensureHydration(c.significantRows+c.dependencyRows,c.storedBytes,c.significantVisits+c.dependencyVisits)
   budget.allocateLanes(options?.lanes??{
     significant:{candidates:Math.max(1,c.significantRows),visits:Math.max(1,c.significantVisits)},
     dependencies:{candidates:Math.max(1,c.dependencyRows),visits:Math.max(1,c.dependencyVisits)},
     subject:{candidates:1,visits:1},chronology:{candidates:1,visits:1}})
   await authority.assertRoute();budget.check()
+  checkOrigins()
+  const originMaterials=origins.flatMap(origin=>origin.plan.hydrate().material)
   const selected=plan.hydrate()
+  const union=new Map<string,LocalResolvedLedgerPin>()
+  for(const pin of [...originMaterials,...selected.material]){
+    const key=canonical(pin.key),old=union.get(key)
+    if(old&&old.revision!==pin.revision)throw new SemanticReadInvalidated()
+    union.set(key,pin)
+  }
+  const material=Object.freeze([...union.values()])
   if(expected&&canonical(selected.material.map(pin=>canonical(pin)).sort())!==canonical(expected.map(pin=>canonical(pin)).sort()))throw new SemanticReadInvalidated()
   const status=selected.candidates.length?"available" as const:"insufficient" as const
   let released=false
@@ -247,9 +273,12 @@ async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&L
     try{
       await authority.assertRoute();budget.check()
       if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
-      for(const domain of admitted.domains){await authority.assertSession(domain.sessionID);budget.check()}
-      await plan.revalidate();budget.check()
-      checkLimits()
+      checkOrigins()
+      for(const sessionID of new Set(stages.flatMap(s=>s.admitted.domains.map(d=>d.sessionID)))){
+        await authority.assertSession(sessionID);budget.check()
+      }
+      for(const stage of stages){await stage.plan.revalidate();budget.check()}
+      checkOrigins();checkLimits()
       await budget.final(resources,content,actualOffers,
         digest=>authority.assertAudience(request(admitted.invocation,resources,digest)),
         async digest=>{
@@ -259,7 +288,8 @@ async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&L
           // Same already admitted identities, no async work, new material,
           // policy inference or post-decision owner I/O.
           if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
-          checkLimits();plan.verifyCurrent()
+          checkOrigins();checkLimits()
+          for(const stage of stages)stage.plan.verifyCurrent()
         })
       signal.throwIfAborted()
       return content
@@ -269,7 +299,7 @@ async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&L
       throw error
     }
   }
-  return {budget,boundary:admitted,candidates:selected.candidates,material:selected.material,resources,release,status}
+  return {budget,boundary:admitted,candidates:selected.candidates,material,resources,release,status}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"
@@ -461,6 +491,29 @@ export async function stageAcknowledgementOrigin(store:Store,registry:SemanticAc
     const staged=await stageExactLedgerRead(store,authority,budget,origin.record,origin.material)
     if(!borrowed.current())throw new SemanticReadInvalidated()
     return {...staged,origin,target,current:borrowed.current,releaseBinding:borrowed.release}
+  }catch(error){
+    borrowed.release();budget.signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
+}
+
+
+/** Verify the standalone original's actual immutable representation basis
+ * before target admission; stream validation belongs to its trusted encoder.
+ * The plan is staged, not finalized: it shares the target request budget. */
+export async function stageExactOrigin(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,budget:SemanticReadBudget,token:string,purpose:ExactReadIntent["purpose"],
+  verifyStream:(record:NonNullable<StagedLocalRead["plan"]["verifiedOrigin"]>,origin:ExactReadOrigin)=>boolean,targetKind?:"source"){
+  budget.check();verifyRecipient(registry,invocation,authority)
+  let borrowed:ReturnType<SemanticAcknowledgements["borrowExactOrigin"]>
+  try{borrowed=registry.borrowExactOrigin(invocation,token,purpose,targetKind)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
+  try{
+    const {origin,intent}=borrowed.binding
+    const staged=await stageExactLedgerRead(store,authority,budget,origin.source,origin.material)
+    if(!borrowed.current()||!staged.plan.verifiedOrigin||!verifyStream(staged.plan.verifiedOrigin,origin))throw new SemanticReadInvalidated()
+    return {...staged,origin,intent,current:borrowed.current,releaseBinding:borrowed.release}
   }catch(error){
     borrowed.release();budget.signal.throwIfAborted()
     if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
