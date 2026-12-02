@@ -1,5 +1,7 @@
 import { canonical, PROCESSING_LIMITS, ProcessingBudget, type Actor, type Focus } from "./model.js"
 import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { normalizeLocalMeaning, type LocalSemanticValue, type LocalClaimKey, type ReturnedReferenceResolver } from "./semantic-meaning.js"
+import type { WorkRef } from "./collaboration.js"
 
 /** Internal controlled owner composition only. No native invocation, config,
  * user input or version flag establishes this authority. Storage admission is
@@ -9,8 +11,12 @@ export type LocalBaseWriteAuthority = RetainedOwnerAuthority & {
   // The actual owner must establish completeness of this material set, even
   // when empty; a declared dependency list alone is never sufficient.
   assertWrite(proposal: string, material: readonly LocalResolvedLedgerPin[]): void | Promise<void>
+  // Optional only because the earlier exact local-base profile has none.
+  // Missing authority never makes a qualified locator or work ref eligible.
+  assertQualifiedLocator?(locator:string):void|Promise<void>
+  assertWork?(ref:WorkRef):void|Promise<void>
 }
-type OrdinaryBase = { kind: "claim" | "result" | "concern"; statement: string }
+type OrdinaryBase = { kind: "claim" | "result" | "concern" | "assessment" | "qa"; statement: string; verdict?:string }
 const unavailable = (): never => { throw new SemanticReaderUnavailable() }
 
 function shape(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
@@ -33,46 +39,21 @@ function entries(value: unknown, max: number): readonly unknown[] {
   }
   return value
 }
-function source(value: unknown, storeID: string): LocalResolvedLedgerPin {
-  const dep=shape(value,["kind","ref"])
-  if(dep.kind!=="source")return unavailable()
-  const input=shape(dep.ref,["kind","ref"])
-  if(input.kind!=="known")return unavailable()
-  const known=shape(input.ref,["kind"],["store_id","session_id","record_id","revision","pin"])
-  if(known.kind==="record") {
-    const ref=shape(known,["kind","store_id","session_id","record_id","revision"])
-    return localPin({key:{kind:"ledger",store_id:ref.store_id,session_id:ref.session_id,record_id:ref.record_id},
-      revision:ref.revision,representation:"ledger-original",resolution:{kind:"owner-key"}},storeID)
-  }
-  if(known.kind==="pin") {
-    const ref=shape(known,["kind","pin"])
-    const pin=shape(ref.pin,["key","revision","representation"])
-    const key=shape(pin.key,["kind","store_id","session_id","record_id"])
-    return localPin({key,revision:pin.revision,representation:pin.representation,resolution:{kind:"owner-key"}},storeID)
-  }
-  return unavailable()
-}
-
-/** First supported internal slice of the accepted sparse author contract:
- * exact local ledger-original source dependencies, whole base statement.
- * Everything outside the T02 exact-local-base reader profile is unavailable,
- * never stripped to a legacy append. In particular, no author-supplied
- * normalized pin, actor, authority, verified status, or private resolution. */
-export function parseLocalBaseWrite(value: unknown, storeID: string) {
-  // Existing depth, value and serialized-character limits precede copying.
+/** Parse the existing ordinary fields and the accepted sparse semantic form
+ * before any source lookup. This controlled local owner still refuses legacy
+ * evidence/artifact references that lack its admitted exact owner path. */
+export function parseLocalBaseWrite(value: unknown, storeID: string, actor:Actor, resolve?:ReturnedReferenceResolver) {
   canonical(value,new ProcessingBudget(PROCESSING_LIMITS.recordChars))
-  const input=shape(value,["kind","statement","semantic"],["evidence_ids","artifact_refs"])
+  const input=shape(value,["kind","statement","semantic"],["evidence_ids","artifact_refs","verdict"])
   const kind=input.kind, statement=input.statement
-  if((kind!=="claim"&&kind!=="result"&&kind!=="concern")
+  if((kind!=="claim"&&kind!=="result"&&kind!=="concern"&&kind!=="assessment"&&kind!=="qa")
     ||typeof statement!=="string"||!statement.trim()||statement.length>16000)return unavailable()
   if(Object.hasOwn(input,"evidence_ids")&&entries(input.evidence_ids,100).length
     ||Object.hasOwn(input,"artifact_refs")&&entries(input.artifact_refs,50).length)return unavailable()
-  const semantic=shape(input.semantic,["version"],["dependencies"])
-  if(semantic.version!==1)return unavailable()
-  const roots=(Object.hasOwn(semantic,"dependencies")?entries(semantic.dependencies,100):[]).map(d=>source(d,storeID))
-  if(new Set(roots.map(p=>canonical(p.key))).size!==roots.length)return unavailable()
-  const ordinary:OrdinaryBase={kind,statement:statement.trim()}
-  return {ordinary,roots:Object.freeze(roots)}
+  if((kind==="assessment"||kind==="qa")&&!["pass","fail","inconclusive"].includes(String(input.verdict)))return unavailable()
+  if(Object.hasOwn(input,"verdict")&&(typeof input.verdict!=="string"||!["pass","fail","inconclusive"].includes(input.verdict)))return unavailable()
+  const ordinary:OrdinaryBase={kind,statement:statement.trim(),...(typeof input.verdict==="string"?{verdict:input.verdict}:{})}
+  return {ordinary,...normalizeLocalMeaning(input.semantic,storeID,actor,ordinary.statement,resolve)}
 }
 
 /** The same total bounded serial owner work includes route/storage and the
@@ -125,18 +106,9 @@ export async function resolveLocalBaseMaterial(roots: readonly LocalResolvedLedg
   return Object.freeze([...ordered.values()])
 }
 
-export function normalizedLocalBase(material:readonly LocalResolvedLedgerPin[]) {
-  // The value is only persistable after the complete retention assertion for
-  // the actual authored proposal. Empty material is not a grant.
-  return {version:1 as const,additional:[],statement:{
-    scope:{subjects:[],conditions:null,proposition:null},evidence:[],relations:[],limitations:[],open_questions:[],
-    next_discriminating_check:null,checks:[],authority:null,applicability:[],
-    dependencies:{qualification:"identified" as const,required:material.map(pin=>({kind:"source" as const,pin}))}
-  }}
-}
 export type LocalBaseCommit = {
   storeID:string; material:readonly LocalResolvedLedgerPin[];
-  value:ReturnType<typeof normalizedLocalBase>; signal:AbortSignal; fingerprint:string|undefined
+  value:LocalSemanticValue; signal:AbortSignal; fingerprint:string|undefined; claims:readonly LocalClaimKey[]; workRefs:readonly WorkRef[]
 }
 export function localBaseProposal(actor:Actor,focus:Focus|undefined,fingerprint:string|undefined,ordinary:OrdinaryBase,value:LocalBaseCommit["value"]):string {
   return canonical({actor,focus:focus??null,fingerprint:fingerprint??null,...ordinary,semantic:value},new ProcessingBudget(PROCESSING_LIMITS.recordChars))

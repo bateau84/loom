@@ -1,6 +1,7 @@
 import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
-import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, normalizedLocalBase, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
+import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
+import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
@@ -224,12 +225,16 @@ export class Store {
       throw new SemanticReaderUnavailable()
   }
   async recordAdmittedLocalBase(actor: Actor, focus: Focus|undefined, input: unknown,
-    authority: LocalBaseWriteAuthority, signal:AbortSignal):Promise<LocalResolvedLedgerPin> {
+    authority: LocalBaseWriteAuthority, signal:AbortSignal,resolve?:ReturnedReferenceResolver):Promise<LocalResolvedLedgerPin> {
+    return (await this.recordAdmittedSemantic(actor,focus,input,authority,signal,resolve)).pin
+  }
+  async recordAdmittedSemantic(actor:Actor,focus:Focus|undefined,input:unknown,authority:LocalBaseWriteAuthority,
+    signal:AbortSignal,resolve?:ReturnedReferenceResolver){
     signal.throwIfAborted()
     const storeID=this.reviews.storeID
-    const {ordinary,roots}=parseLocalBaseWrite(input,storeID)
     nonempty(actor.agent,"agent")
     const actualActor:Actor={session_id:uid(actor.session_id),agent:actor.agent}
+    const {ordinary,roots,value:draft,priorClaims,workRefs,qualified}=parseLocalBaseWrite(input,storeID,actualActor,resolve)
     const actualFocus=focus?{action_id:uid(focus.action_id),...(focus.node_id===undefined?{}:{node_id:uid(focus.node_id)})}:undefined
     const boundary=writeBoundary(signal)
     await boundary(()=>authority.assertRoute())
@@ -237,9 +242,19 @@ export class Store {
     const location=this.captureScope()
     if(typeof location!=="string")throw new SemanticReaderUnavailable()
     await boundary(()=>authority.assertStorage(storeID,location))
+    for(const locator of qualified){
+      if(!authority.assertQualifiedLocator)throw new SemanticReaderUnavailable()
+      await boundary(()=>authority.assertQualifiedLocator!(locator))
+    }
+    for(const ref of workRefs){
+      if(!authority.assertWork)throw new SemanticReaderUnavailable()
+      await boundary(()=>authority.assertWork!(ref))
+      withOwnerSnapshots([this.db],()=>this.collaboration.resolveWork(ref))
+    }
     const material=await resolveLocalBaseMaterial(roots,storeID,authority,boundary,
       (pin,owner,cancel)=>this.readAdmittedLocalBase(pin,owner,cancel),signal)
-    const value=normalizedLocalBase(material)
+    const value=attachLocalMaterial(draft,material)
+    inspectLocalMeaning(value,storeID,actualActor)
     await boundary(()=>authority.assertRoute())
     this.requireLocalBaseWriter(storeID)
     if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
@@ -249,12 +264,13 @@ export class Store {
     await boundary(()=>authority.assertWrite(proposal,material))
     if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
     signal.throwIfAborted()
-    const record=this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint})
+    const record=this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs})
     // Cancellation after the durable transaction withholds the internal
     // receipt. It is NOT a rollback or an automatic replay instruction.
     signal.throwIfAborted()
-    return {key:{kind:"ledger",store_id:storeID,session_id:record.session_id,record_id:record.id},
+    const pin:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:storeID,session_id:record.session_id,record_id:record.id},
       revision:digest(record),representation:"ledger-original",resolution:{kind:"owner-key"}}
+    return {pin,record,material,value}
   }
   /** Read-only activity hint. A recorded contribution does not mean that a Session is running. */
   hasActionActivity(actionID: string, sessionID: string): boolean {
@@ -414,7 +430,8 @@ export class Store {
         semantic.signal.throwIfAborted()
         this.requireLocalBaseWriter(semantic.storeID)
         assertClassification(this.db)
-        recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material)
+        recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material,semantic.claims)
+        for(const ref of semantic.workRefs)this.collaboration.resolveWork(ref)
       }
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
       if(semantic&&fingerprint!==semantic.fingerprint)throw new SemanticReaderUnavailable()

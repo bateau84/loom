@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord } from "./model.js"
 import type { SQL } from "./store.js"
+import { inspectLocalMeaning, parseRichDescriptor, richDescriptorSQL, claimPin, type LocalClaimKey } from "./semantic-meaning.js"
 
 /** Dormant reader boundary. No production host profile is qualified to release
  * required semantic material. Legacy readers cannot interpret even its base
@@ -280,11 +281,17 @@ const keys = (path: string, allowed: readonly string[], complete = true) => {
 const empty = (path: string) => "(" + jt(path, "array") + " AND json_array_length(data,'" + path + "')=0)"
 const normal = "$.data.semantic_v1", meaning = normal + ".statement", scope = meaning + ".scope", basis = meaning + ".dependencies"
 const dataFields = ["statement", "evidence_ids", "artifact_refs", "verification"]
-const rootShape = [keys("$", ["id", "session_id", "agent", "kind", "created_at", "action_id", "node_id", "fingerprint", "data"], false),
+const rootHeader = [keys("$", ["id", "session_id", "agent", "kind", "created_at", "action_id", "node_id", "fingerprint", "data"], false),
   jt("$.id", "text"), jt("$.session_id", "text"), jt("$.kind", "text"), jt("$.agent", "text"), jt("$.created_at", "text"),
   "json_extract(data,'$.id')=id", "json_extract(data,'$.session_id')=session_id", "json_extract(data,'$.kind')=kind",
-  "json_extract(data,'$.action_id') IS action_id", "kind IN ('claim','result','concern')",
+  "json_extract(data,'$.action_id') IS action_id",
   jt("$.data.statement", "text"), jt("$.data.verification", "text"), empty("$.data.evidence_ids"), empty("$.data.artifact_refs")].join(" AND ")
+const rootShape=rootHeader+" AND kind IN ('claim','result','concern')"
+const richShape=[rootHeader,"kind IN ('claim','result','concern','assessment','qa')",
+  keys("$.data",[...dataFields,"semantic_v1","verdict"],false),
+  jt(normal,"object"),jt(normal+".version","integer"),"json_extract(data,'"+normal+".version')=1",
+  "((kind NOT IN ('assessment','qa') AND json_type(data,'$.data.verdict') IS NULL) OR json_extract(data,'$.data.verdict') IN ('pass','fail','inconclusive'))"
+].join(" AND ")
 const normalizedShape = [keys("$.data", [...dataFields, "semantic_v1"]), keys(normal, ["version", "statement", "additional"]),
   jt(normal + ".version", "integer"), "json_extract(data,'" + normal + ".version')=1", empty(normal + ".additional"),
   keys(meaning, ["scope", "evidence", "relations", "limitations", "open_questions", "next_discriminating_check", "checks", "authority", "applicability", "dependencies"]),
@@ -293,20 +300,21 @@ const normalizedShape = [keys("$.data", [...dataFields, "semantic_v1"]), keys(no
   jt(meaning + ".next_discriminating_check", "null"), jt(meaning + ".authority", "null"), keys(basis, ["required", "qualification"]),
   "json_extract(data,'" + basis + ".qualification')='identified'", jt(basis + ".required", "array"),
   "json_array_length(data,'" + basis + ".required')<=100"].join(" AND ")
-const profileSQL = "CASE WHEN json_valid(data) THEN CASE WHEN " + rootShape
-  + " THEN CASE WHEN " + keys("$.data", dataFields) + " THEN 'legacy'"
-  + " WHEN " + normalizedShape + " THEN 'v1-base' END END END"
+const profileSQL = "CASE WHEN json_valid(data) THEN CASE WHEN " + rootShape + " AND " + keys("$.data",dataFields) + " THEN 'legacy'"
+  + " WHEN " + rootShape + " AND " + normalizedShape + " THEN 'v1-base'"
+  + " WHEN " + richShape + " THEN 'v1-rich' END END"
 const metadataSQL = "WITH selected AS MATERIALIZED (SELECT data," + profileSQL
   + " AS profile FROM ledger WHERE id=? AND session_id=? AND typeof(data)='text' AND octet_length(data)<=393216 AND length(data)<=131072), "
-  + "descriptor AS MATERIALIZED (SELECT data,profile,CASE WHEN profile='v1-base' THEN json_extract(data,'" + basis + ".required') WHEN profile='legacy' THEN '[]' END AS dependencies FROM selected) "
-type Descriptor = { profile: "legacy" | "v1-base"; dependencies: string }
+  + "descriptor AS MATERIALIZED (SELECT data,profile,CASE WHEN profile='v1-base' THEN json_extract(data,'" + basis + ".required') WHEN profile='legacy' THEN '[]' WHEN profile='v1-rich' THEN "+richDescriptorSQL+" END AS dependencies FROM selected) "
+type Descriptor = { profile: "legacy" | "v1-base" | "v1-rich"; dependencies: string }
 function descriptor(db: SQL, pin: LocalResolvedLedgerPin): Descriptor {
   const row = db.prepare(metadataSQL + "SELECT profile,dependencies FROM descriptor").get(pin.key.record_id, pin.key.session_id) as Descriptor | undefined
-  if (!row || (row.profile !== "legacy" && row.profile !== "v1-base") || typeof row.dependencies !== "string"
-    || row.dependencies.length > PROCESSING_LIMITS.recordChars) return unavailable()
+  if (!row || (row.profile !== "legacy" && row.profile !== "v1-base" && row.profile !== "v1-rich") || typeof row.dependencies !== "string"
+    || row.dependencies.length > (row.profile==="v1-rich"?4194304:PROCESSING_LIMITS.recordChars)) return unavailable()
   return row
 }
 function dependencies(meta: Descriptor, storeID: string): readonly LocalResolvedLedgerPin[] {
+  if(meta.profile==="v1-rich")return parseRichDescriptor(meta.dependencies,storeID).roots
   let value: unknown
   try { value = JSON.parse(meta.dependencies) } catch { return unavailable() }
   if (!Array.isArray(value) || value.length > 100 || canonical(value, new ProcessingBudget(PROCESSING_LIMITS.recordChars)) !== meta.dependencies) return unavailable()
@@ -316,6 +324,16 @@ function dependencies(meta: Descriptor, storeID: string): readonly LocalResolved
   })
   if (new Set(pins.map(pin => canonical(pin))).size !== pins.length) return unavailable()
   return Object.freeze(pins)
+}
+function descriptorClaims(meta:Descriptor,storeID:string):readonly LocalClaimKey[]{
+  return meta.profile==="v1-rich"?parseRichDescriptor(meta.dependencies,storeID).claims:[]
+}
+function descriptorSlots(meta:Descriptor,storeID:string):number{
+  return meta.profile==="v1-rich"?parseRichDescriptor(meta.dependencies,storeID).slots:1
+}
+function checkClaimTarget(claim:LocalClaimKey,storeID:string,staged:ReadonlyMap<string,{pin:LocalResolvedLedgerPin;meta:Descriptor}>):void{
+  const pin=claimPin(claim,storeID), target=staged.get(canonical(pin.key))
+  if(!target||target.pin.revision!==pin.revision||claim.slot>=descriptorSlots(target.meta,storeID))return unavailable()
 }
 function original(db: SQL, pin: LocalResolvedLedgerPin, meta: Descriptor): LedgerRecord {
   // Revalidate the structural descriptor in the SAME SQLite statement as body
@@ -330,6 +348,11 @@ function original(db: SQL, pin: LocalResolvedLedgerPin, meta: Descriptor): Ledge
     || typeof record.agent !== "string" || !record.agent || typeof record.created_at !== "string" || !record.created_at
     || typeof record.data.statement !== "string" || !record.data.statement.trim()
     || record.data.verification !== "agent-reported; not independently validated by Loom") return unavailable()
+  if(meta.profile==="v1-rich"){
+    const checked=inspectLocalMeaning(record.data.semantic_v1,pin.key.store_id,{session_id:record.session_id,agent:record.agent})
+    if(canonical(checked.roots)!==canonical(dependencies(meta,pin.key.store_id))||
+      canonical(checked.claims)!==canonical(descriptorClaims(meta,pin.key.store_id)))return unavailable()
+  }
   return record
 }
 
@@ -371,6 +394,7 @@ export async function readAdmittedLocalBase(db: SQL, storeID: string, requested:
     if (actual?.store_id !== storeID) return unavailable()
     const meta = descriptor(db, pin), required = dependencies(meta, storeID)
     for (const dep of required) await stage(dep)
+    for(const claim of descriptorClaims(meta,storeID))checkClaimTarget(claim,storeID,staged)
     await boundary(() => authority.assertMaterial(pin, required))
     pending.delete(key); staged.set(key, { pin, meta })
   }
@@ -401,7 +425,7 @@ export async function readAdmittedLocalBase(db: SQL, storeID: string, requested:
 /** Revalidate the complete already-admitted exact local closure under the
  * producer's existing synchronous Store transaction. No external I/O or new
  * authorization; a new/changed/unadmitted dependency is a failed write. */
-export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:readonly LocalResolvedLedgerPin[]):void {
+export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:readonly LocalResolvedLedgerPin[],claims:readonly LocalClaimKey[]=[]):void {
   if(material.length>9)return unavailable()
   const actual=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
   if(actual?.store_id!==storeID)return unavailable()
@@ -419,6 +443,8 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
     }
     return {pin,meta}
   })
+  const byKey=new Map(staged.map(unit=>[canonical(unit.pin.key),unit]))
+  for(const claim of [...claims,...staged.flatMap(unit=>descriptorClaims(unit.meta,storeID))])checkClaimTarget(claim,storeID,byKey)
   let bytes=0
   for(const {pin,meta} of staged){
     const record=original(db,pin,meta)

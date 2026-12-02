@@ -14,7 +14,7 @@ const object=(properties:Record<string,Grammar>,required=Object.keys(properties)
   type:"object",properties,required,additionalProperties:false
 })
 const array=(items:Grammar,maxItems=100):Grammar=>({type:"array",items,maxItems})
-const string=(maxLength=PROCESSING_LIMITS.recordChars):Grammar=>({type:"string",minLength:1,maxLength})
+const string=(maxLength:number=PROCESSING_LIMITS.recordChars):Grammar=>({type:"string",minLength:1,maxLength})
 const literal=(value:string|number):Grammar=>({const:value})
 const choices=(...values:string[]):Grammar=>({type:"string",enum:values})
 const union=(...oneOf:Grammar[]):Grammar=>({oneOf})
@@ -153,7 +153,7 @@ export function normalizeLocalMeaning(input:unknown,storeID:string,actor:Actor,s
   canonical(input,new ProcessingBudget(PROCESSING_LIMITS.recordChars))
   if(!matches(input,localSemanticInputSchema))return refuse()
   const raw=map(input), additional=list(raw.additional), count=1+additional.length
-  const roots=new Map<string,LocalResolvedLedgerPin>(), priorClaims=new Map<string,LocalClaimKey>(), workRefs=new Map<string,WorkReference>()
+  const roots=new Map<string,LocalResolvedLedgerPin>(), priorClaims=new Map<string,LocalClaimKey>(), workRefs=new Map<string,WorkReference>(), qualified=new Set<string>()
   function admit(pin:LocalResolvedLedgerPin){
     const checked=localPin(pin,storeID), id=canonical(checked.key), previous=roots.get(id)
     if(previous&&previous.revision!==checked.revision)return refuse()
@@ -167,7 +167,7 @@ export function normalizeLocalMeaning(input:unknown,storeID:string,actor:Actor,s
   }
   function reference(v:unknown):LocalReference{
     const r=map(v)
-    if(r.kind==="locator")return {state:"qualified",locator:text(r.locator),reason:"unqualified"}
+    if(r.kind==="locator"){const locator=text(r.locator);qualified.add(locator);return {state:"qualified",locator,reason:"unqualified"}}
     const pin=r.kind==="known"?knownPin(r.ref,storeID):(()=>{
       const binding=returned(r,"source");if(binding.kind!=="source")return refuse();return binding.pin
     })()
@@ -239,7 +239,7 @@ export function normalizeLocalMeaning(input:unknown,storeID:string,actor:Actor,s
   const value:LocalSemanticValue={version:1,statement:normalize(raw,0,statement),additional:additional.map((a,i)=>{
     const item=map(a),statement=text(item.statement);return {statement,meaning:normalize(item,i+1,statement)}
   })}
-  return {value,roots:Object.freeze([...roots.values()]),priorClaims:Object.freeze([...priorClaims.values()]),workRefs:Object.freeze([...workRefs.values()])}
+  return {value,roots:Object.freeze([...roots.values()]),priorClaims:Object.freeze([...priorClaims.values()]),workRefs:Object.freeze([...workRefs.values()]),qualified:Object.freeze([...qualified])}
 }
 
 /** Conservatively retain the exact source closure for the indivisible record.
