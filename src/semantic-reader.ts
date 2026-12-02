@@ -675,13 +675,15 @@ function candidateBytes(db:SQL,unit:CandidateMetadata,through:number,budget:Sema
 /** A legacy evidence ID may identify an observation only within the recorded
  * Action or unscoped Session. Even this identity query applies the positively
  * admitted Session filter; a foreign/denied row is never resolved. */
-function candidateObservationKey(db:SQL,storeID:string,through:number,allowed:readonly string[],
+function candidateObservationKey(db:SQL,storeID:string,through:number,allowed:readonly string[]|undefined,
   scope:ReturnType<typeof legacyMeta>,id:string):LedgerKey{
-  if(!allowed.length)return unavailable()
+  // Exact reads resolve only the scoped observation identity after the
+  // observation-owner check; native exact checks precede its descriptor/body.
+  if(allowed!==undefined&&!allowed.length)return unavailable()
+  const filter=allowed===undefined?"":"AND session_id IN ("+allowed.map(()=>"?").join(",")+") "
   const row=db.prepare("SELECT session_id FROM ledger WHERE id=? AND kind='observation' AND seq<=? "+
-    "AND session_id IN ("+allowed.map(()=>"?").join(",")+") AND "+
-    (scope.action===null?"action_id IS NULL AND session_id=?":"action_id=?"))
-    .get(id,through,...allowed,scope.action??scope.session) as {session_id:unknown}|undefined
+    filter+"AND "+(scope.action===null?"action_id IS NULL AND session_id=?":"action_id=?"))
+    .get(id,through,...(allowed??[]),scope.action??scope.session) as {session_id:unknown}|undefined
   if(!row)return unavailable()
   return Object.freeze({kind:"ledger",store_id:storeID,session_id:identifier(row.session_id),record_id:id})
 }
@@ -701,13 +703,19 @@ function checkCandidateObservations(meta:Descriptor,units:ReadonlyMap<string,Can
  * original and dependency validators. Legacy observation pin acquisition is
  * separately owner-authorized and charged before admitting the parent.
  * No matching/hydration of a parent until all required material qualifies. */
+export type ExactLocalCandidate=Readonly<{
+  root:LocalResolvedLedgerPin
+  admit(key:LocalResolvedLedgerPin["key"]):Promise<void>
+}>
 export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:number,sessions:readonly string[],
-  budget:SemanticReadBudget,authority:LocalCandidateAuthority){
+  budget:SemanticReadBudget,authority:LocalCandidateAuthority,exact?:ExactLocalCandidate){
   budget.check()
   if(!Number.isSafeInteger(through)||through<0||!authority||typeof authority.assertBasis!=="function")return unavailable()
   const allowed=new Set(sessions.map(identifier)),allowedIDs=[...allowed].sort()
   const roots:LedgerKey[]=[]
-  for(const session of allowedIDs){
+  const exactRoot=exact?localPin(exact.root,storeID):undefined
+  if(exactRoot){budget.preflight(1,0);roots.push(exactRoot.key)}
+  for(const session of exactRoot?[]:allowedIDs){
     budget.check()
     const rows=withOwnerSnapshots([db],()=>{
       candidateIdentity(db,storeID)
@@ -733,15 +741,16 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
     const staged=new Map<string,CandidateMetadata>(),pending=new Set<string>()
     async function stage(key:LedgerKey,revision:string|null,isRoot=false):Promise<boolean>{
       budget.check()
-      if(!allowed.has(key.session_id))return false
+      if(!exact&&!allowed.has(key.session_id))return false
       const id=canonical(key),previous=staged.get(id)
       if(previous)return revision===null||previous.revision===revision
       if(pending.has(id)||staged.size+pending.size>=10)return false
       if(!isRoot)budget.preflight(1,0)
       pending.add(id)
       try{
+        if(exact){await exact.admit(key);budget.check();allowed.add(key.session_id)}
         const meta=withOwnerSnapshots([db],()=>{candidateIdentity(db,storeID);return candidateMetadata(db,key,through)})
-        if(isRoot&&meta.profile==="observation")return false
+        if(isRoot&&meta.profile==="observation"&&!exact)return false
         const required=[...dependencies(meta,storeID)]
         for(const dep of required){
           budget.preflight(0,1)
@@ -753,7 +762,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
             budget.preflight(0,1)
             if(!authority.assertObservation)return false
             await authority.assertObservation(scope.actor,scope.focus,evidence);budget.check()
-            const observed=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,allowedIDs,scope,evidence))
+            const observed=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,exact?undefined:allowedIDs,scope,evidence))
             if(!await stage(observed,null))return false
             const keyID=canonical(observed),unit=staged.get(keyID)
             if(!unit||unit.meta.profile!=="observation")return false
@@ -793,7 +802,8 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         throw error
       }
     }
-    if(await stage(root,null,true))candidates.push({root,units:Object.freeze([...staged.values()])})
+    if(await stage(root,exactRoot?.revision??null,true))candidates.push({root,units:Object.freeze([...staged.values()])})
+    else if(exact)return unavailable()
   }
   // Measure only admitted representations and repeated exact dependencies;
   // denied Session/record bodies and degree do not spend the admitted lanes.
@@ -845,7 +855,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         for(const id of new Set(scope.ids)){
           if(!authority.assertObservation)return unavailable()
           await authority.assertObservation(scope.actor,scope.focus,id);budget.check()
-          const key=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,allowedIDs,scope,id))
+          const key=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,exact?[...allowed].sort():allowedIDs,scope,id))
           if(!unit.required.some(pin=>canonical(pin.key)===canonical(key)))return unavailable()
         }
       }
@@ -865,5 +875,5 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
       }
     })
   }
-  return {hydrate,revalidate,verifyCurrent,cost,scannedSessions:Object.freeze(allowedIDs)}
+  return {hydrate,revalidate,verifyCurrent,cost,scannedSessions:Object.freeze([...allowed].sort())}
 }

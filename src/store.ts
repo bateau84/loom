@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority, stageLocalLedgerCandidates, type LocalCandidateAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority, stageLocalLedgerCandidates, type LocalCandidateAuthority, type ExactLocalCandidate } from "./semantic-reader.js"
 import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
@@ -238,9 +238,9 @@ export class Store {
     })
   }
   /** Trusted owner path, never a public input or stored permission receipt. */
-  stageSemanticLedgerCandidates(boundary:{storeID:string;location:string|object;through:number},sessions:readonly string[],budget:SemanticReadBudget,authority:LocalCandidateAuthority){
+  stageSemanticLedgerCandidates(boundary:{storeID:string;location:string|object;through:number},sessions:readonly string[],budget:SemanticReadBudget,authority:LocalCandidateAuthority,exact?:ExactLocalCandidate){
     if(boundary.storeID!==this.reviews.storeID||boundary.location!==this.captureScope())throw new SemanticReaderUnavailable()
-    return stageLocalLedgerCandidates(this.db,boundary.storeID,boundary.through,sessions,budget,authority)
+    return stageLocalLedgerCandidates(this.db,boundary.storeID,boundary.through,sessions,budget,authority,exact)
   }
   readAdmittedLocalBase(pin: unknown, authority: RetainedOwnerAuthority, signal: AbortSignal) {
     return readAdmittedLocalBase(this.db, this.reviews.storeID, pin, authority, signal)

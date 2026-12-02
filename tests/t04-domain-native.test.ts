@@ -6,7 +6,7 @@ import { canonical, digest, type LedgerRecord } from "../src/model.js"
 import { createHash } from "node:crypto"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
-import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -344,4 +344,28 @@ test("coherent empty admitted scope is insufficient, not unresolved admission",a
     expect(read.status).toBe("insufficient")
     await read.release("{}",0)
   }finally{f.db.close()}
+})
+
+
+test("exact independent ordinary original resolves scoped observation without scanning Session and refuses a required exact dependency indivisibly",async()=>{
+  const db=new Database(":memory:"),store=new Store(db)
+  try{
+    const actor={session_id:"a",agent:"author"}
+    const obs=store.observe(actor,undefined,{statement:"Exact observed basis"})
+    const row=store.record(actor,undefined,{kind:"qa",statement:"Exact requested",verdict:"pass",evidence_ids:[obs.id]})
+    const unrelated=store.record(actor,undefined,{kind:"result",statement:"Unrelated"})
+    const pin:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,session_id:"a",record_id:row.id},
+      revision:digest(row),representation:"ledger-original",resolution:{kind:"owner-key"}}
+    const o=owner(),authority={...o.authority,assertBasis(){},assertObservation(){}}
+    const read=await prepareExactLedgerRead(store,authority,signal(),pin,0)
+    expect(read.candidates.map(c=>c.record.id)).toEqual([row.id])
+    expect(read.material.map(p=>p.key.record_id).sort()).toEqual([row.id,obs.id].sort())
+    expect(o.calls.flat().every(r=>!r.includes(unrelated.id))).toBe(true)
+    await read.release("{}",0)
+    const denied=owner(["loom:evidence:discover:session:a:record:"+obs.id])
+    await expect(prepareExactLedgerRead(store,{...denied.authority,assertBasis(){},assertObservation(){}},signal(),pin,0))
+      .rejects.toBeInstanceOf(SemanticReaderUnavailable)
+    expect(denied.calls.flat().every(r=>!r.includes(unrelated.id))).toBe(true)
+    expect(denied.calls.filter(call=>call.includes("loom:evidence:discover:session:a:record:"+obs.id)).length).toBe(1)
+  }finally{db.close()}
 })
