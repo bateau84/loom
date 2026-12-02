@@ -1,9 +1,10 @@
+import { SemanticAcknowledgements } from "../src/semantic-ack.js"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Store } from "../src/store.js"
 import { SemanticReaderUnavailable } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
-import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -141,4 +142,41 @@ test("revoked final authorization does not release the old view",async()=>{
     expect(final).toBe(true)
     await expect(read.release("{}",0)).rejects.toBeInstanceOf(SemanticReaderUnavailable)
   }finally{f.db.close()}
+})
+
+
+test("local read selection is opaque, recipient/purpose bound and reauthorizes its pinned material",async()=>{
+  const f=fixture(["a","b","c"])
+  const registry=new SemanticAcknowledgements()
+  const actor={session_id:invocation.sessionID,agent:invocation.agent}
+  const actual={actor,message_id:invocation.messageID,call_id:invocation.callID,store_instance_id:registry.instance,
+    location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"}}
+  try{
+    const o=owner([resource("b")]),authority={...o.authority,assertBasis(){}}
+    const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),"current-location","Synthetic question",2,read=>({
+      ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),
+      intents:[{purpose:"continue-foundation",position:1},{purpose:"inspect",target:read.candidates[0]!.pin}],
+      serialize(tokens){return JSON.stringify({tokens})}
+    }))
+    const token=JSON.parse(content).tokens[0] as string
+    expect(token).toMatch(/^sk1_[A-Za-z0-9_-]{32}$/)
+    const count=o.calls.length
+    await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"inspect")).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+    expect(o.calls.length).toBe(count)
+    const foreign={...actual,actor:{...actor,session_id:"foreign"}}
+    const foreignAuthority={...authority,invocation:{...invocation,sessionID:"foreign"}}
+    await expect(resumeLocalReadSelection(f.store,registry,foreign,foreignAuthority,signal(),token,"continue-foundation")).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+    expect(o.calls.length).toBe(count)
+    f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Later append"})
+    const resumed=await resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")
+    try{
+      expect(resumed.read.candidates.map(c=>c.record.session_id)).toEqual(["a","c"])
+      expect(resumed.intent).toEqual({purpose:"continue-foundation",position:1})
+      await resumed.read.release("{}",0)
+    }finally{resumed.releaseBinding()}
+    const denied=owner([resource("a")])
+    await expect(resumeLocalReadSelection(f.store,registry,actual,{...denied.authority,assertBasis(){}},signal(),token,"continue-foundation")).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+    registry.clear()
+    await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+  }finally{registry.clear();f.db.close()}
 })

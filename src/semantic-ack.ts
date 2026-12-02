@@ -40,7 +40,25 @@ type Target={kind:"claim";claim:LocalClaimKey}|{kind:"source";pin:LocalResolvedL
 type Intent="record-reference"|"inspect"|"expand"
 type Origin={record:LocalResolvedLedgerPin;claims:readonly LocalClaimKey[];material:readonly LocalResolvedLedgerPin[]}
 type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
-type Entry={binding:Binding;bytes:number;borrowed:number}
+/** Private local read subset of ARS-018 §4. No cached authority or response
+ * bytes. Full public page/action variants and their projection are T05. */
+export type LocalReadSelection=Readonly<{
+  question:string;scope:"current-location"|"current-session";storeID:string;through:number;asOf:string;
+  sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
+  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[]}>[]
+}>
+export type LocalReadIntent=
+  | Readonly<{purpose:"continue-foundation";position:number}>
+  | Readonly<{purpose:"inspect";target:LocalResolvedLedgerPin}>
+type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
+type Entry={binding:Binding|LocalReadBinding;bytes:number;borrowed:number;group?:string}
+function immutable<T>(value:T):T{
+  if(value&&typeof value==="object"){
+    for(const child of Object.values(value))immutable(child)
+    Object.freeze(value)
+  }
+  return value
+}
 type Reservation={recipient:string;count:number;bytes:number;active:boolean;victims:readonly string[]}
 const BINDING_BYTES=131072, CAPACITY=8388608
 const recipient=(i:SemanticInvocation)=>canonical({session:i.actor.session_id,agent:i.actor.agent,location:i.location,instance:i.store_instance_id,format:1})
@@ -56,7 +74,7 @@ export class SemanticAcknowledgements{
   private disposed=false
   clear(){this.disposed=true;this.entries.clear();this.reservations.clear()}
   reserve(invocation:SemanticInvocation,count:number):Reservation{
-    if(this.disposed||invocation.store_instance_id!==this.instance)return refuse()
+    if(this.disposed||invocation.store_instance_id!==this.instance||!Number.isSafeInteger(count)||count<1||count>20)return refuse()
     const owner=recipient(invocation),bytes=count*BINDING_BYTES
     const victims:string[]=[]
     const fits=()=>{
@@ -72,7 +90,10 @@ export class SemanticAcknowledgements{
     const alreadyReserved=new Set([...this.reservations].flatMap(r=>r.victims))
     for(const [token,entry] of this.entries){
       if(fits())break
-      if(entry.binding.recipient===owner&&!entry.borrowed&&!alreadyReserved.has(token))victims.push(token)
+      if(entry.binding.recipient!==owner||victims.includes(token))continue
+      const group=entry.group?[...this.entries].filter(([,e])=>e.group===entry.group):[[token,entry] as const]
+      if(group.every(([key,e])=>e.binding.recipient===owner&&!e.borrowed&&!alreadyReserved.has(key)))
+        victims.push(...group.map(([key])=>key))
     }
     if(!fits())return refuse()
     const reservation={recipient:owner,count,bytes,active:true,victims:Object.freeze(victims)}
@@ -84,12 +105,41 @@ export class SemanticAcknowledgements{
   borrow(invocation:SemanticInvocation,token:string,intent:Intent,kind:"source"|"claim"){
     if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
     const entry=this.entries.get(token)
-    if(!entry||entry.binding.recipient!==recipient(invocation)||entry.binding.intent!==intent||entry.binding.target.kind!==kind)return refuse()
+    if(!entry||"kind" in entry.binding||entry.binding.recipient!==recipient(invocation)||entry.binding.intent!==intent||entry.binding.target.kind!==kind)return refuse()
     entry.borrowed++
     let released=false
     return {binding:entry.binding,release(){if(!released){released=true;entry.borrowed--}}}
   }
   stage(reservation:Reservation,bindings:readonly Binding[]){
+    return this.stageBindings(reservation,bindings)
+  }
+  stageLocalSelection(reservation:Reservation,selection:LocalReadSelection,intents:readonly LocalReadIntent[]){
+    if(!intents.length||intents.length>20)return refuse()
+    const material=new Set(selection.material.map(pin=>canonical(pin)))
+    if(!selection.question.trim()||selection.question.length>8000||!Number.isSafeInteger(selection.through)||selection.through<0||
+      selection.ordered.some(member=>!material.has(canonical(member.pin))||member.basis.some(pin=>!material.has(canonical(pin))))||
+      new Set(selection.ordered.map(member=>canonical(member.pin.key))).size!==selection.ordered.length)return refuse()
+    for(const intent of intents){
+      if(intent.purpose==="continue-foundation"){
+        if(!Number.isSafeInteger(intent.position)||intent.position<0||intent.position>=selection.ordered.length)return refuse()
+      }else if(intent.purpose==="inspect"){
+        if(!selection.ordered.some(member=>canonical(member.pin)===canonical(intent.target)))return refuse()
+      }else return refuse()
+    }
+    const bindings:LocalReadBinding[]=intents.map(intent=>({kind:"local-read",recipient:reservation.recipient,selection,intent}))
+    return this.stageBindings(reservation,bindings,randomUUID())
+  }
+  borrowLocalSelection(invocation:SemanticInvocation,token:string,purpose:LocalReadIntent["purpose"]){
+    if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
+    const entry=this.entries.get(token)
+    if(!entry||!("kind" in entry.binding)||entry.binding.kind!=="local-read"||
+      entry.binding.recipient!==recipient(invocation)||entry.binding.intent.purpose!==purpose)return refuse()
+    const binding=entry.binding
+    entry.borrowed++
+    let released=false
+    return {binding,release(){if(!released){released=true;entry.borrowed--}}}
+  }
+  private stageBindings(reservation:Reservation,bindings:readonly (Binding|LocalReadBinding)[],group?:string){
     if(this.disposed||!reservation.active||!this.reservations.has(reservation)||bindings.length>reservation.count)return refuse()
     const staged=new Map<string,Entry>()
     for(const binding of bindings){
@@ -98,7 +148,7 @@ export class SemanticAcknowledgements{
       if(bytes>BINDING_BYTES)return refuse()
       let token=handle();while(this.entries.has(token)||staged.has(token))token=handle()
       // No mutable caller object retained in a process binding.
-      staged.set(token,{binding:JSON.parse(serialized) as Binding,bytes,borrowed:0})
+      staged.set(token,{binding:immutable(JSON.parse(serialized) as Binding|LocalReadBinding),bytes,borrowed:0,...(group?{group}:{})})
     }
     return {tokens:[...staged.keys()],publish:()=>{
       if(this.disposed||!reservation.active||!this.reservations.has(reservation))return refuse()
