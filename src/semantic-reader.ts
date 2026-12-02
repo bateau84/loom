@@ -333,6 +333,15 @@ function original(db: SQL, pin: LocalResolvedLedgerPin, meta: Descriptor): Ledge
   return record
 }
 
+/** The writer must not commit a whole-base record that exceeds the same
+ * exact projection boundary as its admitted reader. No disclosure here. */
+export function localBaseContent(root:LocalResolvedLedgerPin,selected:LedgerRecord):string {
+  const content = canonical({ claim: { record: root.key, revision: root.revision, slot: 0 }, statement: selected.data.statement,
+    actor: { session_id: selected.session_id, agent: selected.agent }, qualification: "agent-reported; not independently validated by Loom" })
+  if (Buffer.byteLength(content, "utf8") > 32768) return unavailable()
+  return content
+}
+
 /** One independently requested exact whole-base projection. The returned bytes
  * are internal composition evidence, not a registered semantic history response.
  * No partial result on denial, unsupported shape, revocation or cancellation.
@@ -379,9 +388,7 @@ export async function readAdmittedLocalBase(db: SQL, storeID: string, requested:
     if (canonical(pin.key) === canonical(root.key)) selected = record
   }
   if (!selected) return unavailable()
-  const content = canonical({ claim: { record: root.key, revision: root.revision, slot: 0 }, statement: selected.data.statement,
-    actor: { session_id: selected.session_id, agent: selected.agent }, qualification: "agent-reported; not independently validated by Loom" })
-  if (Buffer.byteLength(content, "utf8") > 32768) return unavailable()
+  const content = localBaseContent(root,selected)
   const material = Object.freeze([...staged.values()].map(unit => unit.pin))
   const sha256 = createHash("sha256").update(content, "utf8").digest("hex")
   signal.throwIfAborted()

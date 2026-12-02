@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, recheckLocalBaseMaterial, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, normalizedLocalBase, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
 import { FullHistory } from "./history.js"
@@ -441,6 +441,8 @@ export class Store {
       if(!semantic)return this.append(original)
       semantic.signal.throwIfAborted()
       const retained=this.insertLedger({...original,data:{...original.data,semantic_v1:semantic.value}})
+      localBaseContent({key:{kind:"ledger",store_id:semantic.storeID,session_id:retained.session_id,record_id:retained.id},
+        revision:digest(retained),representation:"ledger-original",resolution:{kind:"owner-key"}},retained)
       semantic.signal.throwIfAborted()
       return retained
     })

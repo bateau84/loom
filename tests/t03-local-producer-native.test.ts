@@ -55,7 +55,7 @@ function fixture() {
     const allowed=(pin:LocalResolvedLedgerPin)=>{
       if(canonical(expected.get(pin.key.record_id)?.pin??null)!==canonical(pin))unavailable()
     }
-    const control={route:true,write:true,beforeCommit:undefined as undefined|(()=>void),required:[sourcePin]}
+    const control={route:true,write:true,beforeCommit:undefined as undefined|(()=>void),required:[sourcePin],statement:"Synthetic dependent concern"}
     const authority={
       assertRoute(){if(!control.route)unavailable()},
       assertStorage(id:string,location:string){
@@ -74,7 +74,7 @@ function fixture() {
         if(!control.write||!control.route)unavailable()
         const parsed=JSON.parse(proposal)
         if(parsed.actor.session_id!==actor.session_id||parsed.actor.agent!==actor.agent
-          ||parsed.statement!=="Synthetic dependent concern"
+          ||parsed.statement!==control.statement
           ||canonical(required)!==canonical(control.required))unavailable()
         control.beforeCommit?.()
       }
@@ -260,4 +260,16 @@ test("T03 cancellation "+phase+" distinguishes rollback from durable append with
       expect(JSON.parse(await store.readAdmittedLocalBase(pin,f.authority,signal())).claim.revision).toBe(pin.revision)
     }
   } finally {db.close(true);f.close()}
+})
+
+test("T03 reader projection byte limit also bounds the writer before commit",async()=>{
+  const f=fixture()
+  try {
+    f.control.statement="界".repeat(15000)
+    await expect(f.store.recordAdmittedLocalBase(actor,undefined,{
+      ...request(f.sourcePin),statement:f.control.statement
+    },f.authority,signal())).rejects.toThrow(SemanticReaderUnavailable)
+    expect(count(f.db)).toBe(1)
+    expect(f.db.query("SELECT id FROM ledger_semantic_classification").all()).toEqual([])
+  } finally {f.close()}
 })
