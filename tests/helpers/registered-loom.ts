@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import plugin from "../../server.js"
 
 /** Actual public plugin setup/storage with a simulated registration host, not a live CLI. */
-export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; directory?: string; stateHome?: string; permissionHooks?: boolean } = {}) {
+export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "loom-tool-help-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = options.stateHome ?? join(directory, "state")
@@ -152,7 +152,7 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
     // Discovery must not depend on an agent role, injected guide or selected Action.
     await writeFile(join(directory, ".loom.yaml"), "agents: {}\ninstructions: {enabled: false}\nledger: {capture: off}\n")
     await options.beforeSetup?.(directory)
-    dispose = await (plugin as any).setup(ctx)
+    dispose = await ((options.core ?? plugin) as any).setup(ctx)
     return {
       tools, namespaces, close, directory, hooks, sessions, skills, reloadSkills, nativeInputs, sessionReads, nativeListRequests, nativePages, nativeContexts,
       nativeAgents, sessionCreates, sessionPrompts, nativeSubagent, nativeSynthetic,

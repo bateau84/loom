@@ -1,4 +1,6 @@
-import { requireDormantWriter, withOwnerSnapshots } from "./semantic-reader.js"
+import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
+import { localSemanticInputSchema } from "./semantic-meaning.js"
+import { SemanticAcknowledgements, executeSemanticRecord, semanticRecordInput, SEMANTIC_RECORD_FIELDS, type SemanticDeployment, type SemanticRecordingOwner } from "./semantic-ack.js"
 import { Plugin } from "@opencode/plugin"
 import { Database } from "bun:sqlite"
 import { sqliteConnection } from "./sqlite-connection.js"
@@ -328,7 +330,9 @@ const specs = [
     ] } },
 ] as const
 
-export default Plugin.define({
+// Only trusted code composition supplies an owner. The packaged plugin below
+// always constructs the default unavailable semantic route.
+export function createLoomCore(semanticOwner?:SemanticRecordingOwner){return Plugin.define({
   id: "loom",
   async setup(ctx) {
     // A real OpenCode host may keep running after plugin setup fails.
@@ -359,11 +363,16 @@ export default Plugin.define({
     const projectScope = digest({ project: ctx.location.project.id, canonical: ctx.location.project.canonical })
     const state = join(stateHome, "loom", "actions-v1", projectScope)
     let filename = join(state, "ledger.sqlite")
+    const semanticDeployment:SemanticDeployment={directory,project_id:ctx.location.project.id,workspace_id:ctx.location.workspaceID??null,state_path:filename}
+    const semanticAcknowledgements=semanticOwner?new SemanticAcknowledgements():undefined
     let stage = "state-directory"
     let db: Database | undefined, learningDB: Database | undefined
     let actionSQL: SQL, learningSQL: SQL | undefined
     let store: Store, observer: Observer, learning: Learning | undefined
     try {
+      // The controlled owner must establish actual deployment exclusion before
+      // any protected working state is opened. No flag or inferred host profile.
+      if(semanticOwner)await semanticOwner.assertDeployment(semanticDeployment)
       await mkdir(state, { recursive: true, mode: 0o700 })
       stage = "database-file"
       const handle = await open(filename, "a", 0o600); await handle.close()
@@ -375,7 +384,11 @@ export default Plugin.define({
       // Restored mixed/unknown required formats have no qualified production
       // route in this release. Reject before Store initialization or tool registration.
       stage = "store-initialization"
-      store = new Store(actionSQL, projectScope, true)
+      if(semanticOwner){
+        if(filename!==semanticDeployment.state_path || (actionSQL.prepare("PRAGMA user_version").get() as {user_version:number}).user_version!==3)
+          throw new SemanticReaderUnavailable()
+      }
+      store = new Store(actionSQL, projectScope, !semanticOwner)
       stage = "observer-initialization"
       observer = new Observer(store)
     } catch (error) {
@@ -572,11 +585,25 @@ export default Plugin.define({
         editor.namespace({ name: "loom", description: LOOM_NAMESPACE_HELP })
         for (const spec of specs) editor.add({
           name: spec.name, description: spec.description,
-          input: operationInputSchema(spec.name, spec.input) as Parameters<typeof editor.add>[0]["input"],
+          input: operationInputSchema(spec.name, semanticOwner&&spec.name==="record"?{
+            ...spec.input,properties:{...(spec.input.properties as Record<string,unknown>),semantic:localSemanticInputSchema},
+            allOf:[...("allOf" in spec.input?spec.input.allOf:[]),{if:{required:["semantic"]},then:{properties:{operation:{const:"add"}},propertyNames:{enum:SEMANTIC_RECORD_FIELDS}}}]
+          }:spec.input) as Parameters<typeof editor.add>[0]["input"],
           options: { namespace: "loom", codemode: true },
           execute: async (raw, toolContext) => {
             if (!await owns(toolContext.sessionID)) throw new Error("This Loom instance does not own the Session location")
             const input = payload(raw), actor: Actor = { session_id: toolContext.sessionID, agent: toolContext.agent }
+            if(spec.name==="record"&&Object.hasOwn(input,"semantic")){
+              if(!semanticOwner||!semanticAcknowledgements)throw new SemanticReaderUnavailable()
+              const record=semanticRecordInput(input)
+              const invocation={actor,message_id:toolContext.messageID,call_id:toolContext.id,
+                location:semanticDeployment,store_instance_id:semanticAcknowledgements.instance}
+              const authority=semanticOwner.forInvocation(invocation)
+              const signal=AbortSignal.any([toolContext.signal,lifetime.signal])
+              const content=await executeSemanticRecord(store,semanticAcknowledgements,invocation,
+                ()=>input.session_only===true?undefined:focusFor(input,actor.session_id),record,authority,signal)
+              return {content}
+            }
             if (spec.name === "record" && input.operation === "add") requireDormantWriter(input)
             const activityPhase = spec.name === "history" && ["subject", "subject-activities", "preview-population", "preview-source", "population", "population-source"].includes(String(input.operation)) ? "evidence-retrieval"
               : spec.name === "insights" && ([...EVALUATION_READS, ...INTERPRETATION_READS] as readonly unknown[]).includes(input.operation)
@@ -2358,6 +2385,7 @@ export default Plugin.define({
       }))
     } catch (error) {
       lifetime.abort()
+      semanticAcknowledgements?.clear()
       await Promise.allSettled(disposers.map(d => d.dispose()))
       try { learningDatabase?.close(true) } finally { database.close(true) }
       throw error
@@ -2460,6 +2488,7 @@ export default Plugin.define({
     return Object.assign(async () => {
       startupDispatch = "deny"
       lifetime.abort()
+      semanticAcknowledgements?.clear()
       await Promise.allSettled(disposers.map(d => d.dispose()))
       // Bun's default close defers cleanup to statement finalizers. This owner
       // must finish closing both databases before stopped-state backup can begin.
@@ -2493,4 +2522,6 @@ export default Plugin.define({
       return async () => { startupDispatch = "deny"; await disposeStartupGuard() }
     }
   },
-})
+})}
+
+export default createLoomCore()
