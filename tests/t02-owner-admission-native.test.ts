@@ -228,3 +228,88 @@ test("R1.2-02 and 05 complete and incremental processing refuse an affected spec
     }finally{state.close();rmSync(root,{recursive:true,force:true})}
   }
 })
+
+test("M05-05 registered question queries admit the requested node and respondent scope, including ambiguous candidates and lookahead",async()=>{
+  const f=await registeredLoom()
+  let peer:Database|undefined
+  try{
+    const invoke=async(input:Record<string,unknown>)=>(await f.invoke("record",input,actor.session_id,actor.agent)).result
+    const action=(await f.invoke("action",{operation:"create",title:"Scoped questions",goal:"Preserve independent queries"},actor.session_id)).result
+    await f.invoke("plan",{operation:"save",action_id:action.id,expected_revision:0,nodes:[
+      {id:"node-a",kind:"task",title:"A"},{id:"node-b",kind:"task",title:"B"}
+    ]},actor.session_id)
+    const ask=(node_id:string,to_agent:string,question:string)=>invoke({operation:"ask",action_id:action.id,node_id,to_agent,question,blocking:false})
+    const first=await ask("node-a","investigator","First legacy question")
+    const otherNode=await ask("node-b","investigator","Other node")
+    const otherRespondent=await ask("node-a","other","Other respondent")
+    const second=await ask("node-a","investigator","Second legacy question")
+    const response=(await f.invoke("record",{operation:"answer",question_id:first.id,answer:"Legacy response"},respondent.session_id,respondent.agent)).result
+    peer=new Database(join(f.directory,"state","loom","actions-v1",digest({project:"tool-help",canonical:f.directory}),"ledger.sqlite"))
+    const db=peer, selection={operation:"query",view:"questions",action_id:action.id,node_id:"node-a",respondent:"investigator",question_state:"all"}
+    const clean=await invoke({...selection,limit:1})
+    expect(clean.items.map((item:any)=>item.question_id)).toEqual([first.id])
+    expect(clean.items[0].answer.record_id).toBe(response.id)
+    expect(clean.next_after).not.toBeNull()
+    affect(db,otherNode); affect(db,otherRespondent)
+    const before=rows(db)
+    expect(await invoke({...selection,limit:1})).toEqual(clean)
+    const next=await invoke({...selection,after:clean.next_after,limit:1})
+    expect(next.items.map((item:any)=>item.question_id)).toEqual([second.id])
+    expect(next.next_after).toBeNull()
+    expect((await invoke({...selection,question_state:"open"})).items.map((item:any)=>item.question_id)).toEqual([second.id])
+    expect((await invoke({...selection,question_state:"answered"})).items.map((item:any)=>item.question_id)).toEqual([first.id])
+    await expect(invoke({...selection,node_id:"node-b"})).rejects.toThrow(/unavailable/i)
+    await expect(invoke({...selection,respondent:"other"})).rejects.toThrow(/unavailable/i)
+    expect(rows(db)).toEqual(before)
+    // The second matching question is lookahead, not the visible first item.
+    affect(db,second)
+    await expect(invoke({...selection,limit:1})).rejects.toThrow(/unavailable/i)
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(second),second.id)
+    // The first enclosing object alone appears out of scope. The duplicate
+    // enclosing member still names the requested respondent.
+    ambiguous(db,second,{...second.data,to_agent:"other"})
+    await expect(invoke({...selection,limit:1})).rejects.toThrow(/unavailable/i)
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(second),second.id)
+    affect(db,response)
+    await expect(invoke({...selection,question_state:"open"})).rejects.toThrow(/unavailable/i)
+    // Affected answer can influence the state filter even when its question
+    // would not be in the final open page.
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(response),response.id)
+    expect(await invoke({...selection,limit:1})).toEqual(clean)
+  }finally{peer?.close();await f.close()}
+})
+
+test("M05-05 registered thread pagination admits only answers after its cursor while preserving lookahead and mutation dependencies",async()=>{
+  const f=await registeredLoom()
+  let peer:Database|undefined
+  try{
+    const question=(await f.invoke("record",{operation:"ask",to_agent:respondent.agent,question:"Paged unscoped thread",blocking:false},actor.session_id,actor.agent)).result
+    const answer=async(text:string)=>(await f.invoke("record",{operation:"answer",question_id:question.id,answer:text},respondent.session_id,respondent.agent)).result
+    const earlier=await answer("Earlier legacy answer"), later=await answer("Later legacy answer"), last=await answer("Lookahead legacy answer")
+    const query={operation:"query",view:"thread",question_id:question.id,limit:1}
+    const read=async(extra:Record<string,unknown>={})=>(await f.invoke("record",{...query,...extra},actor.session_id,actor.agent)).result
+    const initial=await read()
+    expect(initial.answers.map((item:LedgerRecord)=>item.id)).toEqual([earlier.id])
+    expect(initial.next_after).not.toBeNull()
+    const page=await read({after:initial.next_after})
+    expect(page.answers.map((item:LedgerRecord)=>item.id)).toEqual([later.id])
+    expect(page.next_after).not.toBeNull()
+    peer=new Database(join(f.directory,"state","loom","actions-v1",digest({project:"tool-help",canonical:f.directory}),"ledger.sqlite"))
+    const db=peer
+    affect(db,earlier)
+    const before=rows(db), notices=f.nativeInputs.length
+    expect(await read({after:initial.next_after})).toEqual(page)
+    const tail=await read({after:page.next_after})
+    expect(tail.answers.map((item:LedgerRecord)=>item.id)).toEqual([last.id])
+    expect(tail.next_after).toBeNull()
+    await expect(read()).rejects.toThrow(/unavailable/i)
+    await expect(answer("Must still admit earlier answers before mutation")).rejects.toThrow(/unavailable/i)
+    expect(rows(db)).toEqual(before)
+    expect(f.nativeInputs).toHaveLength(notices)
+    // An affected lookahead cannot become an apparently complete prefix.
+    ambiguous(db,last,{...last.data,question_id:"unrelated"})
+    await expect(read({after:initial.next_after})).rejects.toThrow(/unavailable/i)
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(last),last.id)
+    expect(await read({after:initial.next_after})).toEqual(page)
+  }finally{peer?.close();await f.close()}
+})
