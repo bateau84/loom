@@ -1,11 +1,12 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, recheckLocalBaseMaterial, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
+import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, normalizedLocalBase, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
 import { randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
-import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
+import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, digest, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 
 export interface SQL { exec(sql: string): unknown; prepare(sql: string): { get(...params: any[]): unknown; all(...params: any[]): unknown[]; run(...params: any[]): unknown } }
 /** Local work association, never a native dispatch/admission attestation. */
@@ -88,7 +89,7 @@ export class Store {
   // One connection-owned INSERT recipe. Persistent triggers still run on every
   // execution; neither original material nor classification results are cached.
   private appendStatement?: ReturnType<SQL["prepare"]>
-  constructor(private db: SQL, _projectScope = "", refuseAffected = false) {
+  constructor(private db: SQL, _projectScope = "", private refuseAffected = false) {
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
     if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
     db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
@@ -213,6 +214,45 @@ export class Store {
   /** Internal dormant exact-owner composition; not exposed by native registration. */
   readAdmittedLocalBase(pin: unknown, authority: RetainedOwnerAuthority, signal: AbortSignal) {
     return readAdmittedLocalBase(this.db, this.reviews.storeID, pin, authority, signal)
+  }
+  /** No registered tool or production configuration composes this dormant
+   * owner path. Version 3 is necessary but never positive storage authority. */
+  private requireLocalBaseWriter(storeID:string) {
+    const version=this.db.prepare("PRAGMA user_version").get() as {user_version:number}|undefined
+    const identity=this.db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
+    if(this.refuseAffected||version?.user_version!==3||identity?.store_id!==storeID)
+      throw new SemanticReaderUnavailable()
+  }
+  async recordAdmittedLocalBase(actor: Actor, focus: Focus|undefined, input: unknown,
+    authority: LocalBaseWriteAuthority, signal:AbortSignal):Promise<LocalResolvedLedgerPin> {
+    signal.throwIfAborted()
+    const storeID=this.reviews.storeID
+    const {ordinary,roots}=parseLocalBaseWrite(input,storeID)
+    const actualActor:Actor={session_id:uid(actor.session_id),agent:nonempty(actor.agent,"agent")}
+    const actualFocus=focus?{action_id:uid(focus.action_id),...(focus.node_id===undefined?{}:{node_id:uid(focus.node_id)})}:undefined
+    const boundary=writeBoundary(signal)
+    await boundary(()=>authority.assertRoute())
+    this.requireLocalBaseWriter(storeID)
+    const location=this.captureScope()
+    if(typeof location!=="string")throw new SemanticReaderUnavailable()
+    await boundary(()=>authority.assertStorage(storeID,location))
+    const material=await resolveLocalBaseMaterial(roots,storeID,authority,boundary,
+      (pin,owner,cancel)=>this.readAdmittedLocalBase(pin,owner,cancel),signal)
+    const value=normalizedLocalBase(material)
+    const proposal=localBaseProposal(actualActor,actualFocus,ordinary,value)
+    await boundary(()=>authority.assertRoute())
+    this.requireLocalBaseWriter(storeID)
+    if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
+    await boundary(()=>authority.assertStorage(storeID,location))
+    await boundary(()=>authority.assertWrite(proposal,material))
+    if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
+    signal.throwIfAborted()
+    const record=this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal})
+    // Cancellation after the durable transaction withholds the internal
+    // receipt. It is NOT a rollback or an automatic replay instruction.
+    signal.throwIfAborted()
+    return {key:{kind:"ledger",store_id:storeID,session_id:record.session_id,record_id:record.id},
+      revision:digest(record),representation:"ledger-original",resolution:{kind:"owner-key"}}
   }
   /** Read-only activity hint. A recorded contribution does not mean that a Session is running. */
   hasActionActivity(actionID: string, sessionID: string): boolean {
@@ -343,6 +383,12 @@ export class Store {
   append(input: Omit<LedgerRecord, "id" | "created_at">): LedgerRecord {
     requireLegacyRecord(input)
     requireDormantWriter(input)
+    return this.insertLedger(input)
+  }
+  /** Both ordinary writes use the same canonical INSERT and classification
+   * triggers. Only recordOrdinary's admitted transaction may call this with
+   * normalized semantic bytes; public append still refuses them. */
+  private insertLedger(input: Omit<LedgerRecord,"id"|"created_at">):LedgerRecord {
     const r: LedgerRecord = { ...input, id: randomUUID(), created_at: now() }
     const insert = this.appendStatement ??= this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)")
     insert.run(r.id, r.action_id ?? null, r.session_id, r.kind, encode(r))
@@ -350,6 +396,9 @@ export class Store {
   }
   record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }): LedgerRecord {
     requireDormantWriter(input)
+    return this.recordOrdinary(actor,focus,input)
+  }
+  private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit):LedgerRecord {
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     if (!["claim", "result", "concern", "assessment", "qa"].includes(input.kind)) throw new Error("Only the host observer may record observations")
     const statement = nonempty(input.statement, "statement")
@@ -359,6 +408,12 @@ export class Store {
     const artifacts = input.artifact_refs ?? []
     if (!Array.isArray(artifacts) || artifacts.length > 50 || artifacts.some(x => typeof x !== "string" || x.length > 2000)) throw new Error("Invalid artifact_refs")
     return this.transaction(() => {
+      if(semantic){
+        semantic.signal.throwIfAborted()
+        this.requireLocalBaseWriter(semantic.storeID)
+        assertClassification(this.db)
+        recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material)
+      }
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
       for (const id of ids) {
         // Route by the existing evidence membership first; a foreign or
@@ -378,8 +433,13 @@ export class Store {
         if (!r || r.kind !== "observation" || !inScope)
           throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
       }
-      return this.append({ ...actor, ...(focus ?? {}), ...(fingerprint === undefined ? {} : { fingerprint }),
-        kind: input.kind, data: { statement, evidence_ids: ids, ...(input.verdict ? { verdict: input.verdict } : {}), artifact_refs: artifacts, verification: "agent-reported; not independently validated by Loom" } })
+      const original:Omit<LedgerRecord,"id"|"created_at"> = { ...actor, ...(focus ?? {}), ...(fingerprint === undefined ? {} : { fingerprint }),
+        kind: input.kind, data: { statement, evidence_ids: ids, ...(input.verdict ? { verdict: input.verdict } : {}), artifact_refs: artifacts, verification: "agent-reported; not independently validated by Loom" } }
+      if(!semantic)return this.append(original)
+      semantic.signal.throwIfAborted()
+      const retained=this.insertLedger({...original,data:{...original.data,semantic_v1:semantic.value}})
+      semantic.signal.throwIfAborted()
+      return retained
     })
   }
   records(query: RecordQuery & { projection: "metadata" }): RecordPage<RecordMetadata> & { projection: "metadata" }

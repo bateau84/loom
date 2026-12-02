@@ -255,7 +255,7 @@ const identifier = (v: unknown): string => {
   if (typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$/.test(v)) return unavailable()
   return v
 }
-function localPin(value: unknown, storeID: string): LocalResolvedLedgerPin {
+export function localPin(value: unknown, storeID: string): LocalResolvedLedgerPin {
   if (!exact(value, ["key", "revision", "representation", "resolution"])
     || !exact(value.key, ["kind", "store_id", "session_id", "record_id"])
     || value.key.kind !== "ledger" || value.key.store_id !== storeID
@@ -388,4 +388,34 @@ export async function readAdmittedLocalBase(db: SQL, storeID: string, requested:
   await authority.assertFinal(material, sha256)
   signal.throwIfAborted()
   return content
+}
+
+
+/** Revalidate the complete already-admitted exact local closure under the
+ * producer's existing synchronous Store transaction. No external I/O or new
+ * authorization; a new/changed/unadmitted dependency is a failed write. */
+export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:readonly LocalResolvedLedgerPin[]):void {
+  if(material.length>9)return unavailable()
+  const actual=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
+  if(actual?.store_id!==storeID)return unavailable()
+  const expected=new Map<string,LocalResolvedLedgerPin>()
+  for(const value of material){
+    const pin=localPin(value,storeID), key=canonical(pin.key)
+    if(expected.has(key))return unavailable()
+    expected.set(key,pin)
+  }
+  const staged=[...expected.values()].map(pin=>{
+    const meta=descriptor(db,pin)
+    for(const dep of dependencies(meta,storeID)){
+      const existing=expected.get(canonical(dep.key))
+      if(!existing||canonical(existing)!==canonical(dep))return unavailable()
+    }
+    return {pin,meta}
+  })
+  let bytes=0
+  for(const {pin,meta} of staged){
+    const record=original(db,pin,meta)
+    bytes+=Buffer.byteLength(canonical(record),"utf8")
+    if(bytes>4194304)return unavailable()
+  }
 }
