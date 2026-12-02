@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,8 +76,24 @@ def controller(bun, repo):
     with tempfile.TemporaryDirectory(prefix="loom-t03-private-mount-") as outer:
         root = Path(outer);root.chmod(0o755)
         mount = root / "storage";mount.mkdir(mode=0o755)
+        # The runner's home is not traversable by the dedicated UID. Stage
+        # only test code and pinned dependencies, never credentials or state.
+        # Keep the staging tree root-owned and non-writable by the test UID.
+        staged = root / "program";staged.mkdir()
+        for relative in ("src", "tests/helpers", "tests/t03-preparation", "node_modules", "tools"):
+            dest = staged / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(Path(repo) / relative, dest)
+        for relative in ("server.ts", "package.json"):
+            shutil.copy2(Path(repo) / relative, staged / relative)
+        executable = staged / "bun"
+        shutil.copyfile(bun, executable)
+        for path in staged.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        staged.chmod(0o755)
+        executable.chmod(0o755)
         child = subprocess.Popen(["unshare", "--mount", "--propagation", "private", sys.executable,
-                                  __file__, "--admitted", bun, repo, str(mount)],
+                                  __file__, "--admitted", str(executable), str(staged), str(mount)],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, bufsize=1)
         try:
