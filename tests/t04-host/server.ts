@@ -56,6 +56,7 @@ export default Plugin.define({
 
     const packageRoot=process.env.LOOM_T04_PACKAGE
     if(!packageRoot||!root)throw new Error("Exact installed package required")
+    const fixtureRoot=root
     // Import the installed candidate, not a fixture implementation of its
     // admission behavior. Static types below are from the same checked tree.
     const load=async(name:string)=>import(pathToFileURL(join(packageRoot,"src",name+".ts")).href)
@@ -73,7 +74,7 @@ export default Plugin.define({
       const existing=stores.get(size)
       if(existing)return existing
       if(![3,25,300].includes(size)||ids.length!==size||new Set(ids).size!==size)throw Error("Invalid synthetic inventory")
-      const filename=join(root,"ledger-"+size+".sqlite")
+      const filename=join(fixtureRoot,"ledger-"+size+".sqlite")
       const db=new Database(filename);chmodSync(filename,0o600)
       const store=new Store(db),registry=new SemanticAcknowledgements()
       const actor=(id:string)=>({session_id:id,agent:"general"})
@@ -117,7 +118,7 @@ export default Plugin.define({
           options: { namespace: "qualification", codemode: true },
           async execute(input,tc){
             const config=manifest(),caseSpec=config.readers[tc.sessionID]
-            if(!caseSpec||input.question!==question||config.ids.length!==300||config.ids.includes(tc.sessionID))throw Error("Unowned fixture call")
+            if(!caseSpec||!input||typeof input!=="object"||!("question" in input)||input.question!==question||config.ids.length!==300||config.ids.includes(tc.sessionID))throw Error("Unowned fixture call")
             const state=source(caseSpec.size,config.ids.slice(0,caseSpec.size))
             const {store,db,registry}=state,known=new Set(state.ids)
             if(caseSpec.vary){

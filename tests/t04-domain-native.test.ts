@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite"
 import { Store, type SQL } from "../src/store.js"
 import { canonical, digest, type LedgerRecord } from "../src/model.js"
 import { createHash } from "node:crypto"
-import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
+import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
 import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
@@ -306,5 +306,42 @@ test("explicit local domain request admits only those identities; unsupported mi
     expect(o.calls.flat()).not.toContain(resource("b"))
     expect(()=>localReadScope({kind:"domains",domains:[{kind:"session",session_id:"a"},{kind:"repository",locator:"https://github.com/example/synthetic"}]})).toThrow(SemanticReaderUnavailable)
     expect(()=>localReadScope({kind:"domains",domains:[{kind:"session",session_id:"a"},{kind:"session",session_id:"a"}]})).toThrow(SemanticReaderUnavailable)
+  }finally{f.db.close()}
+})
+
+// The actual final native check can be interactive. A local original
+// replaced while it is pending cannot silently become the old result.
+test("mutation during final permission wait invalidates the complete current material",async()=>{
+  const f=fixture(["a"])
+  try{
+    const o=owner()
+    let record:LedgerRecord|undefined
+    const read=await prepareCurrentLedgerRead(f.store,{...o.authority,assertBasis(){},assertNative(request){
+      if(request.metadata.view_sha256&&record)f.db.query("UPDATE ledger SET data=? WHERE id=?")
+        .run(canonical({...record,data:{...record.data,statement:"Changed during final"}}),record.id)
+    }},signal(),"current-location",0)
+    record=read.candidates[0]!.record
+    await expect(read.release("{}",0)).rejects.toBeInstanceOf(SemanticReadInvalidated)
+  }finally{f.db.close()}
+})
+test("lower lane can use only finished higher reservation and cannot consume final revalidation capacity",()=>{
+  const b=new SemanticReadBudget(signal(),limits)
+  b.reserveRevalidation({candidates:4,storedBytes:8,units:4,visits:4})
+  b.reserveFinal(["a"],0)
+  b.allocateLanes({significant:{candidates:4,visits:4},dependencies:{candidates:1,visits:1},subject:{candidates:1,visits:1},chronology:{candidates:1,visits:1}})
+  b.candidate("significant",1,4,1)
+  b.finishLane("significant");b.transferUnused("significant","dependencies")
+  b.candidate("dependencies",4,4,4)
+  b.revalidation(2,1)
+  expect(b.accounting().recordCandidates).toBe(6)
+  expect(b.accounting().storedBytes).toBe(10)
+  expect(b.accounting().preflightUnits).toBe(1)
+})
+test("coherent empty admitted scope is insufficient, not unresolved admission",async()=>{
+  const f=fixture([])
+  try{
+    const o=owner(),read=await prepareCurrentLedgerRead(f.store,{...o.authority,assertBasis(){}},signal(),"current-session",0)
+    expect(read.status).toBe("insufficient")
+    await read.release("{}",0)
   }finally{f.db.close()}
 })

@@ -1,8 +1,8 @@
 import { uid, canonical } from "./model.js"
 import type { SemanticAcknowledgements, SemanticInvocation, LocalReadSelection, LocalReadIntent } from "./semantic-ack.js"
-import { SemanticReaderUnavailable, type LocalCandidateAuthority } from "./semantic-reader.js"
+import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalCandidateAuthority } from "./semantic-reader.js"
 import type { Store } from "./store.js"
-import { SemanticReadBudget, type SemanticReadLimits } from "./semantic-read-budget.js"
+import { SemanticReadBudget, type SemanticReadLimits, type LaneAllocation } from "./semantic-read-budget.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
 type Invocation=LedgerReadInvocation
@@ -133,54 +133,91 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
 }
 
 
-/** Dormant T05 composition seam, not a registered tool route. The complete
- * local owner inventory is admitted before matching. The conservative
- * whole-record profile withholds unsupported units. Candidate records and
- * pins are internal material, not wire output. */
-export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
-  signal:AbortSignal,scope:LocalReadScope,offers:number,pinned?:LocalReadSelection){
-  const budget=new SemanticReadBudget(signal,authority.limits)
+/** A shared owner preflight: T05–T07 can compose independent eligible
+ * owners using ONE budget, reserve the complete resource/cost union, then
+ * hydrate. No caller-selected/pre-admitted rows or parallel allowances. */
+export async function stageCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  budget:SemanticReadBudget,scope:LocalReadScope,pinned?:LocalReadSelection){
   const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned)
   const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,authority)
-  // All admitted domains influence the completeness of this restricted
-  // scope. No failed domain or optional owner enters the final union.
-  const resources=distinct([...admitted.common,...admitted.domains.flatMap(d=>d.resources)])
+  const used=new Set(plan.scannedSessions)
+  // All actually scanned admitted scopes influence bounded coverage, even
+  // a coherent zero-candidate scope. No failed/pending/unused owner enters.
+  const resources=distinct([...admitted.common,...admitted.domains.filter(d=>used.has(d.sessionID)).flatMap(d=>d.resources)])
   if(pinned&&canonical(resources)!==canonical(pinned.resources))return unavailable()
+  const {significantRows,dependencyRows,significantVisits,dependencyVisits,storedBytes}=plan.cost
+  const rows=significantRows+dependencyRows,visits=significantVisits+dependencyVisits
+  // Exact local originals must still match immediately before and after
+  // the potentially interactive final decision. No asynchronous source
+  // access follows that decision and no atomic outer-release claim.
+  budget.reserveRevalidation({candidates:2*rows,storedBytes:2*storedBytes,units:2*rows,visits:2*visits})
+  budget.ensureHydration(rows,storedBytes,visits)
+  return {admitted,plan,resources,budget}
+}
+export type LocalReadOptions=Readonly<{budget?:SemanticReadBudget;lanes?:LaneAllocation}>
+/** Local-only composition for T05. General owner composition stages each
+ * qualified owner above, then reserves the actual union and lane allocation.
+ * Only owner hydration is allocated by default; future matching/traversal
+ * consumers supply their intended bounded lane plan on the same budget. */
+export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  signal:AbortSignal,scope:LocalReadScope,offers:number,pinned?:LocalReadSelection,options?:LocalReadOptions){
+  const budget=options?.budget??new SemanticReadBudget(signal,authority.limits)
+  if(budget.signal!==signal)return unavailable()
+  const {admitted,plan,resources}=await stageCurrentLedgerRead(store,authority,budget,scope,pinned)
   budget.reserveFinal(resources,offers)
-  // Reserve each lane; this local whole-record reader only hydrates in the
-  // significant lane. T05 owns ranking/traversal and the remaining lanes.
-  budget.allocateLanes({significant:{candidates:97000,visits:2000},
-    dependencies:{candidates:1000,visits:2000},subject:{candidates:1000,visits:2000},chronology:{candidates:1000,visits:2000}})
+  const c=plan.cost
+  budget.allocateLanes(options?.lanes??{
+    significant:{candidates:Math.max(1,c.significantRows),visits:Math.max(1,c.significantVisits)},
+    dependencies:{candidates:Math.max(1,c.dependencyRows),visits:Math.max(1,c.dependencyVisits)},
+    subject:{candidates:1,visits:1},chronology:{candidates:1,visits:1}})
+  await authority.assertRoute();budget.check()
   const selected=plan.hydrate()
-  if(pinned&&canonical(selected.material)!==canonical(pinned.material))return unavailable()
+  if(pinned&&canonical(selected.material)!==canonical(pinned.material))throw new SemanticReadInvalidated()
+  const status=selected.candidates.length?"available" as const:"insufficient" as const
   let released=false
   const release=async(content:string,actualOffers:number)=>{
-    if(released)return unavailable()
+    if(released)throw new SemanticReadInvalidated()
     released=true
     budget.check()
-    await authority.assertRoute();budget.check()
-    if(store.captureScope()!==admitted.location)return unavailable()
-    for(const domain of admitted.domains){await authority.assertSession(domain.sessionID);budget.check()}
-    await plan.revalidate();budget.check()
-    // Any reduction in qualified delivery capacity invalidates this read.
-    const current=authority.limits
-    if(!current||[current.maxResources,current.maxResourceBytes,current.maxResponseBytes,current.maxResponseLines].some(n=>!Number.isSafeInteger(n)||n<1)||
-      current.maxResponseBytes<Buffer.byteLength(content,"utf8")||
-      current.maxResponseLines<content.split("\n").length||current.maxResources<resources.length||
-      current.maxResourceBytes<Buffer.byteLength(JSON.stringify(resources),"utf8"))return unavailable()
-    await budget.final(resources,content,actualOffers,
-      digest=>authority.assertAudience(request(admitted.invocation,resources,digest)),
-      async digest=>{
-        try{await authority.assertNative(request(admitted.invocation,resources,digest))}
-        catch(error){signal.throwIfAborted();if(recoverable(error))return unavailable();throw error}
-      })
-    // No asynchronous source access after the final decision.
-    signal.throwIfAborted()
-    return content
+    const checkLimits=()=>{
+      const current=authority.limits
+      if(!current||[current.maxResources,current.maxResourceBytes,current.maxResponseBytes,current.maxResponseLines].some(n=>!Number.isSafeInteger(n)||n<1)||
+        current.maxResponseBytes<Buffer.byteLength(content,"utf8")||
+        current.maxResponseLines<content.split("\n").length||current.maxResources<resources.length||
+        current.maxResourceBytes<Buffer.byteLength(JSON.stringify(resources),"utf8"))throw new SemanticReadInvalidated()
+    }
+    try{
+      await authority.assertRoute();budget.check()
+      if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
+      for(const domain of admitted.domains){await authority.assertSession(domain.sessionID);budget.check()}
+      await plan.revalidate();budget.check()
+      checkLimits()
+      await budget.final(resources,content,actualOffers,
+        digest=>authority.assertAudience(request(admitted.invocation,resources,digest)),
+        async digest=>{
+          try{await authority.assertNative(request(admitted.invocation,resources,digest))}
+          catch(error){signal.throwIfAborted();if(recoverable(error))throw new SemanticReadInvalidated();throw error}
+        },()=>{
+          // Same already admitted identities, no async work, new material,
+          // policy inference or post-decision owner I/O.
+          if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
+          checkLimits();plan.verifyCurrent()
+        })
+      signal.throwIfAborted()
+      return content
+    }catch(error){
+      signal.throwIfAborted()
+      if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+      throw error
+    }
   }
-  return {budget,boundary:admitted,candidates:selected.candidates,material:selected.material,resources,release}
+  return {budget,boundary:admitted,candidates:selected.candidates,material:selected.material,resources,release,status}
 }
-
+export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
+  if(error instanceof SemanticReadInvalidated)return "invalidated"
+  if(error instanceof SemanticReaderUnavailable)return "scope-unavailable"
+  throw error
+}
 
 function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticInvocation,authority:LedgerReadAuthority){
   const actual=authority.invocation
@@ -202,7 +239,7 @@ export async function executeLocalReadSelection(store:Store,registry:SemanticAck
   question:string,offers:number,project:LocalProjector){
   signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
   if(typeof question!=="string"||!question.trim()||question.length>8000)return unavailable()
-  const reservation=registry.reserve(invocation,offers)
+  const reservation=offers?registry.reserve(invocation,offers):undefined
   try{
     const read=await prepareCurrentLedgerRead(store,authority,signal,scope,offers)
     const view=project(read)
@@ -215,11 +252,13 @@ export async function executeLocalReadSelection(store:Store,registry:SemanticAck
     const selection:LocalReadSelection={question,scope:read.boundary.scope,storeID:read.boundary.storeID,through:read.boundary.through,
       asOf:read.boundary.asOf,sessions:read.boundary.domains.map(d=>d.sessionID),resources:read.resources,
       material:read.material,ordered}
-    const staged=registry.stageLocalSelection(reservation,selection,view.intents)
-    const content=view.serialize(staged.tokens)
-    await read.release(content,staged.tokens.length)
+    if(view.intents.length>offers)return unavailable()
+    const staged=reservation&&view.intents.length?registry.stageLocalSelection(reservation,selection,view.intents):undefined
+    const tokens=staged?.tokens??[]
+    const content=view.serialize(tokens)
+    await read.release(content,tokens.length)
     signal.throwIfAborted()
-    staged.publish()
+    staged?.publish()
     return content
   }finally{registry.release(reservation)}
 }
@@ -232,16 +271,22 @@ export async function resumeLocalReadSelection(store:Store,registry:SemanticAckn
   authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,token:string,purpose:LocalReadIntent["purpose"]){
   signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
   // Invalid token, wrong recipient or purpose fails before any source lookup.
-  const borrowed=registry.borrowLocalSelection(invocation,token,purpose)
+  let borrowed:ReturnType<SemanticAcknowledgements["borrowLocalSelection"]>
+  try{borrowed=registry.borrowLocalSelection(invocation,token,purpose)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
   try{
     const {selection,intent}=borrowed.binding
     const read=await prepareCurrentLedgerRead(store,authority,signal,selection.scope,0,selection)
-    if(!borrowed.current())return unavailable()
+    if(!borrowed.current())throw new SemanticReadInvalidated()
     return {read:{...read,release:async(content:string,offers:number)=>{
-      if(!borrowed.current())return unavailable()
+      if(!borrowed.current())throw new SemanticReadInvalidated()
       const result=await read.release(content,offers)
-      if(!borrowed.current())return unavailable()
+      if(!borrowed.current())throw new SemanticReadInvalidated()
       return result
     }},selection,intent,releaseBinding:borrowed.release}
-  }catch(error){borrowed.release();throw error}
+  }catch(error){
+    borrowed.release();signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
 }

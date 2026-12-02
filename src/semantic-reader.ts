@@ -12,6 +12,10 @@ import { inspectLocalMeaning, parseRichDescriptor, richDescriptorSQL, claimPin, 
 export class SemanticReaderUnavailable extends Error {
   constructor() { super("Semantic material unavailable for this reader"); this.name = "SemanticReaderUnavailable" }
 }
+/** Safe read-lifecycle disposition. No protected identifier or prior view. */
+export class SemanticReadInvalidated extends SemanticReaderUnavailable {
+  constructor(){super();this.name="SemanticReadInvalidated"}
+}
 
 // A02.8: persistent exact classification. The relation is derived, never
 // authority. SQLite maintains both conflict identities even with recursive
@@ -612,7 +616,7 @@ export type LocalCandidateAuthority = {
 }
 type CandidateLocator=Readonly<{kind:"artifact"|"qualified";locator:string}>
 type CandidateMetadata = Readonly<{key:LedgerKey;meta:Descriptor;required:readonly LocalResolvedLedgerPin[];
-  revision:string|null;locators:readonly CandidateLocator[]}>
+  revision:string|null;locators:readonly CandidateLocator[];visits:number}>
 const candidateKinds="('claim','result','concern','assessment','qa')"
 function candidateIdentity(db:SQL,storeID:string){
   const row=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
@@ -648,17 +652,22 @@ function candidateLocators(db:SQL,key:LedgerKey,meta:Descriptor,through:number):
 function candidatePin(key:LedgerKey,revision:string):LocalResolvedLedgerPin{
   return localPin({key,revision,representation:"ledger-original",resolution:{kind:"owner-key"}},key.store_id)
 }
-function candidateBytes(db:SQL,unit:CandidateMetadata,through:number,budget:SemanticReadBudget,preflight=false){
+function candidateSize(db:SQL,key:LedgerKey,through:number){
+  const row=db.prepare("SELECT octet_length(data) AS bytes FROM ledger WHERE id=? AND session_id=? AND seq<=?")
+    .get(key.record_id,key.session_id,through) as {bytes:number}|undefined
+  if(!row||!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>393216)return unavailable()
+  return row.bytes
+}
+function candidateBytes(db:SQL,unit:CandidateMetadata,through:number,budget:SemanticReadBudget,mode:"preflight"|"significant"|"dependencies"|"revalidate"="significant"){
   const current=candidateMetadata(db,unit.key,through)
   if(current.profile!==unit.meta.profile||current.dependencies!==unit.meta.dependencies||
     canonical(candidateLocators(db,unit.key,current,through))!==canonical(unit.locators))return unavailable()
-  const row=db.prepare("SELECT octet_length(data) AS bytes FROM ledger WHERE id=? AND session_id=? AND seq<=?")
-    .get(unit.key.record_id,unit.key.session_id,through) as {bytes:number}|undefined
-  if(!row||!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>393216)return unavailable()
-  if(preflight)budget.preflightHydration(row.bytes)
-  else budget.candidate("significant",1,row.bytes,0)
+  const size=candidateSize(db,unit.key,through)
+  if(mode==="preflight")budget.preflightHydration(size)
+  else if(mode==="revalidate")budget.revalidation(size,unit.visits)
+  else budget.candidate(mode,1,size,unit.visits)
   const bytes=originalBytes(db,unit.key,unit.meta)
-  if(Buffer.byteLength(bytes,"utf8")!==row.bytes)return unavailable()
+  if(Buffer.byteLength(bytes,"utf8")!==size)return unavailable()
   const pin=candidatePin(unit.key,createHash("sha256").update(bytes,"utf8").digest("hex"))
   if(unit.revision!==null&&unit.revision!==pin.revision)return unavailable()
   return {pin,record:decodeOriginal(bytes,pin,unit.meta)}
@@ -750,13 +759,16 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
             if(!unit||unit.meta.profile!=="observation")return false
             // Only this independently admitted scoped original is acquired
             // here; never read the parent's body to learn a dependency pin.
-            const row=withOwnerSnapshots([db],()=>candidateBytes(db,unit,through,budget,true))
+            const row=withOwnerSnapshots([db],()=>candidateBytes(db,unit,through,budget,"preflight"))
             staged.set(keyID,Object.freeze({...unit,revision:row.pin.revision}))
             required.push(row.pin)
           }
         }
+        const claims=descriptorClaims(meta,storeID)
+        const evidenceCount=meta.profile==="legacy"?legacyMeta(meta).ids.length:meta.profile==="v1-rich"?richMeta(meta).ids.length:0
+        budget.preflight(0,evidenceCount+claims.length)
         checkCandidateObservations(meta,staged)
-        for(const claim of descriptorClaims(meta,storeID)){
+        for(const claim of claims){
           const pin=claimPin(claim,storeID),target=staged.get(canonical(pin.key))
           if(!target||target.revision!==pin.revision||claim.slot>=descriptorSlots(target.meta,storeID))return false
         }
@@ -771,7 +783,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         budget.preflight(0,locators.length)
         for(const locator of locators)await authorizeLocator(locator)
         pending.delete(id)
-        staged.set(id,Object.freeze({key,meta,required:Object.freeze(required),revision,locators}))
+        staged.set(id,Object.freeze({key,meta,required:Object.freeze(required),revision,locators,visits:required.length+evidenceCount+claims.length+locators.length}))
         return true
       }catch(error){
         // Exhausted shared budget or live cancellation must not turn into a
@@ -783,6 +795,20 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
     }
     if(await stage(root,null,true))candidates.push({root,units:Object.freeze([...staged.values()])})
   }
+  // Measure only admitted representations and repeated exact dependencies;
+  // denied Session/record bodies and degree do not spend the admitted lanes.
+  const cost=withOwnerSnapshots([db],()=>{
+    candidateIdentity(db,storeID)
+    const value={significantRows:0,dependencyRows:0,significantVisits:0,dependencyVisits:0,storedBytes:0}
+    for(const candidate of candidates)for(const unit of candidate.units){
+      budget.check()
+      const root=canonical(unit.key)===canonical(candidate.root)
+      if(root){value.significantRows++;value.significantVisits+=unit.visits}
+      else{value.dependencyRows++;value.dependencyVisits+=unit.visits}
+      value.storedBytes+=candidateSize(db,unit.key,through)
+    }
+    return Object.freeze(value)
+  })
   let hydrated=false
   let material:readonly LocalResolvedLedgerPin[]|undefined
   const hydrate=()=>{
@@ -796,8 +822,9 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         const closure:LocalResolvedLedgerPin[]=[]
         let selected:{pin:LocalResolvedLedgerPin;record:LedgerRecord}|undefined
         for(const unit of candidate.units){
-          const row=candidateBytes(db,unit,through,budget)
-          const id=canonical(unit.key),prior=pins.get(id)
+          const id=canonical(unit.key)
+          const row=candidateBytes(db,unit,through,budget,id===canonical(candidate.root)?"significant":"dependencies")
+          const prior=pins.get(id)
           if(prior&&prior.revision!==row.pin.revision)return unavailable()
           pins.set(id,row.pin);closure.push(row.pin)
           if(id===canonical(candidate.root))selected=row
@@ -825,14 +852,18 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
       await authority.assertBasis(unit.key,unit.required);budget.check()
       for(const locator of unit.locators)await authorizeLocator(locator)
     }
+    verifyCurrent()
+  }
+  const verifyCurrent=()=>{
+    if(!material)return unavailable()
     const expected=new Map(material.map(pin=>[canonical(pin.key),pin]))
     withOwnerSnapshots([db],()=>{
       candidateIdentity(db,storeID)
       for(const candidate of candidates)for(const unit of candidate.units){
-        const row=candidateBytes(db,unit,through,budget)
+        const row=candidateBytes(db,unit,through,budget,"revalidate")
         if(expected.get(canonical(row.pin.key))?.revision!==row.pin.revision)return unavailable()
       }
     })
   }
-  return {hydrate,revalidate}
+  return {hydrate,revalidate,verifyCurrent,cost,scannedSessions:Object.freeze(allowedIDs)}
 }

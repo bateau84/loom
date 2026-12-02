@@ -25,8 +25,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: git diff --exit-code -- bun.lock
       - run: bun run typecheck
-      - name: T04.1 defining evidence-bearing read regression
-        run: bun test tests/t04-domain-native.test.ts --test-name-pattern 'evidence-bearing ordinary assessment'
       - name: Typecheck external provider and audit fixtures (not production code)
         run: >-
           ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext

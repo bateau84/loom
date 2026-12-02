@@ -17,8 +17,9 @@ export type SemanticReadLimits=Readonly<{
   maxResources:number;maxResourceBytes:number;maxResponseBytes:number;maxResponseLines:number
 }>
 type Stage="common"|"source"|"preflight"
-type Lane="significant"|"dependencies"|"subject"|"chronology"
-type LaneAllocation=Readonly<Record<Lane,Readonly<{candidates:number;visits:number}>>>
+export type Lane="significant"|"dependencies"|"subject"|"chronology"
+export type LaneAllocation=Readonly<Record<Lane,Readonly<{candidates:number;visits:number}>>>
+export type RevalidationCost=Readonly<{candidates:number;storedBytes:number;units:number;visits:number}>
 const lanes:readonly Lane[]=["significant","dependencies","subject","chronology"]
 const positive=(n:number)=>{if(!Number.isSafeInteger(n)||n<1)return unavailable();return n}
 const nonnegative=(n:number)=>{if(!Number.isSafeInteger(n)||n<0)return unavailable();return n}
@@ -45,7 +46,9 @@ export class SemanticReadBudget {
   private failed=false
   private closed=false
   private finalReservation:Readonly<{measure:ResourceMeasure;offers:number}>|undefined
-  private allocation:LaneAllocation|undefined
+  private allocation:Record<Lane,{candidates:number;visits:number}>|undefined
+  private readonly finishedLanes=new Set<Lane>()
+  private reserved={candidates:0,storedBytes:0,units:0,visits:0}
   private laneUse=new Map<Lane,{candidates:number;visits:number}>()
   private exactCalls=new Map<string,number>()
   private used={permissionCalls:0,permissionResources:0,permissionBytes:0,permissionChars:0,permissionValues:0,
@@ -79,17 +82,47 @@ export class SemanticReadBudget {
   }
   remainingInventory(){this.check();return SEMANTIC_READ_LIMITS.inventoryUnits-this.used.inventoryUnits}
   inventory(units:number){this.add("inventoryUnits",units,SEMANTIC_READ_LIMITS.inventoryUnits)}
-  remainingPreflight(){this.check();return SEMANTIC_READ_LIMITS.preflightUnits-this.used.preflightUnits}
+  remainingPreflight(){this.check();return SEMANTIC_READ_LIMITS.preflightUnits-this.used.preflightUnits-this.reserved.units}
   preflight(units:number,visits:number){
-    this.add("preflightUnits",units,SEMANTIC_READ_LIMITS.preflightUnits)
-    this.add("preflightVisits",visits,SEMANTIC_READ_LIMITS.preflightVisits)
+    this.add("preflightUnits",units,SEMANTIC_READ_LIMITS.preflightUnits-this.reserved.units)
+    this.add("preflightVisits",visits,SEMANTIC_READ_LIMITS.preflightVisits-this.reserved.visits)
   }
   /** Legacy observation IDs need an actual exact owner pin before their
    * parent can be admitted. This permitted original acquisition is charged
    * separately from relevance lanes, never reset at matching. */
   preflightHydration(storedBytes:number){
+    this.add("recordCandidates",1,SEMANTIC_READ_LIMITS.recordCandidates-this.reserved.candidates)
+    this.add("storedBytes",storedBytes,SEMANTIC_READ_LIMITS.storedBytes-this.reserved.storedBytes)
+  }
+  /** Each owner contributes actual final revalidation cost before matching.
+   * The same reservation protects later owner work and admitted lanes. */
+  reserveRevalidation(cost:RevalidationCost){
+    this.check()
+    if(this.finalReservation||this.busy)return this.fail()
+    const next={candidates:this.reserved.candidates+nonnegative(cost.candidates),
+      storedBytes:this.reserved.storedBytes+nonnegative(cost.storedBytes),
+      units:this.reserved.units+nonnegative(cost.units),visits:this.reserved.visits+nonnegative(cost.visits)}
+    if(next.candidates>SEMANTIC_READ_LIMITS.recordCandidates-this.used.recordCandidates||
+      next.storedBytes>SEMANTIC_READ_LIMITS.storedBytes-this.used.storedBytes||
+      next.units>SEMANTIC_READ_LIMITS.preflightUnits-this.used.preflightUnits||
+      next.visits>SEMANTIC_READ_LIMITS.preflightVisits-this.used.preflightVisits)return this.fail()
+    this.reserved=next
+  }
+  ensureHydration(candidates:number,storedBytes:number,visits:number){
+    this.check()
+    if(nonnegative(candidates)>SEMANTIC_READ_LIMITS.recordCandidates-this.used.recordCandidates-this.reserved.candidates||
+      nonnegative(storedBytes)>SEMANTIC_READ_LIMITS.storedBytes-this.used.storedBytes-this.reserved.storedBytes||
+      nonnegative(visits)>SEMANTIC_READ_LIMITS.admittedVisits-this.used.admittedVisits)return this.fail()
+  }
+  revalidation(storedBytes:number,visits:number){
+    this.check()
+    if(!this.finalReservation||this.reserved.candidates<1||this.reserved.units<1||
+      nonnegative(storedBytes)>this.reserved.storedBytes||nonnegative(visits)>this.reserved.visits)return this.fail()
+    this.reserved.candidates--;this.reserved.units--;this.reserved.storedBytes-=storedBytes;this.reserved.visits-=visits
     this.add("recordCandidates",1,SEMANTIC_READ_LIMITS.recordCandidates)
     this.add("storedBytes",storedBytes,SEMANTIC_READ_LIMITS.storedBytes)
+    this.add("preflightUnits",1,SEMANTIC_READ_LIMITS.preflightUnits)
+    this.add("preflightVisits",visits,SEMANTIC_READ_LIMITS.preflightVisits)
   }
   canStage(calls:number){
     this.check();nonnegative(calls)
@@ -153,18 +186,34 @@ export class SemanticReadBudget {
     if(this.allocation||!this.finalReservation)return this.fail()
     let candidates=0,visits=0
     for(const lane of lanes){candidates+=positive(plan[lane].candidates);visits+=positive(plan[lane].visits)}
-    if(candidates>SEMANTIC_READ_LIMITS.recordCandidates||visits>SEMANTIC_READ_LIMITS.admittedVisits)return this.fail()
-    this.allocation=Object.freeze(Object.fromEntries(lanes.map(l=>[l,Object.freeze({...plan[l]})])) as LaneAllocation)
+    if(candidates>SEMANTIC_READ_LIMITS.recordCandidates-this.used.recordCandidates-this.reserved.candidates||
+      visits>SEMANTIC_READ_LIMITS.admittedVisits-this.used.admittedVisits)return this.fail()
+    this.allocation=Object.fromEntries(lanes.map(l=>[l,{...plan[l]}])) as Record<Lane,{candidates:number;visits:number}>
   }
   candidate(lane:Lane,candidates:number,storedBytes:number,visits:number){
     this.check()
-    if(!this.allocation||!this.finalReservation)return this.fail()
+    if(!this.allocation||!this.finalReservation||this.finishedLanes.has(lane))return this.fail()
     const cap=this.allocation[lane],use=this.laneUse.get(lane)??{candidates:0,visits:0}
     if(!cap||nonnegative(candidates)>cap.candidates-use.candidates||nonnegative(visits)>cap.visits-use.visits)return this.fail()
-    this.add("recordCandidates",candidates,SEMANTIC_READ_LIMITS.recordCandidates)
-    this.add("storedBytes",storedBytes,SEMANTIC_READ_LIMITS.storedBytes)
+    this.add("recordCandidates",candidates,SEMANTIC_READ_LIMITS.recordCandidates-this.reserved.candidates)
+    this.add("storedBytes",storedBytes,SEMANTIC_READ_LIMITS.storedBytes-this.reserved.storedBytes)
     this.add("admittedVisits",visits,SEMANTIC_READ_LIMITS.admittedVisits)
     this.laneUse.set(lane,{candidates:use.candidates+candidates,visits:use.visits+visits})
+  }
+  /** Lower-priority lanes may borrow only an explicitly finished higher
+   * lane's unused reservation. Charging remains monotonic across owners. */
+  finishLane(lane:Lane){
+    this.check()
+    if(!this.allocation||!lanes.includes(lane)||this.finishedLanes.has(lane))return this.fail()
+    this.finishedLanes.add(lane)
+  }
+  transferUnused(from:Lane,to:Lane){
+    this.check()
+    if(!this.allocation||!this.finishedLanes.has(from)||this.finishedLanes.has(to)||
+      lanes.indexOf(from)<0||lanes.indexOf(to)<=lanes.indexOf(from))return this.fail()
+    const used=this.laneUse.get(from)??{candidates:0,visits:0},cap=this.allocation[from],target=this.allocation[to]
+    target.candidates+=cap.candidates-used.candidates;target.visits+=cap.visits-used.visits
+    cap.candidates=used.candidates;cap.visits=used.visits
   }
   /** Future qualified owners must enforce the supplied byte ceiling during
    * acquisition, not just return a length after unbounded I/O. This method
@@ -196,7 +245,7 @@ export class SemanticReadBudget {
   /** Actual final union and exact serialized digest. No source work after the
    * final native decision; this is not atomic outer host result custody. */
   async final(resources:readonly string[],content:string,offers:number,
-    audience:(sha256:string)=>void|Promise<void>,native:(sha256:string)=>void|Promise<void>){
+    audience:(sha256:string)=>void|Promise<void>,native:(sha256:string)=>void|Promise<void>,verifyCurrent?:()=>void){
     this.check()
     const reserved=this.finalReservation
     if(this.busy||!reserved||nonnegative(offers)>reserved.offers)return this.fail()
@@ -207,8 +256,13 @@ export class SemanticReadBudget {
     if(typeof content!=="string"||bytes(content)>this.limits.maxResponseBytes||
       content.split("\n").length>this.limits.maxResponseLines)return this.fail()
     const sha=createHash("sha256").update(content,"utf8").digest("hex")
-    try{await this.invoke(m,()=>audience(sha),()=>native(sha))}
-    finally{this.closed=true}
+    try{
+      await this.invoke(m,()=>audience(sha),()=>native(sha))
+      // Only a synchronous consistency check on already-authorized exact
+      // material, never another lookup/owner grant or awaited source call.
+      verifyCurrent?.()
+      this.check()
+    }finally{this.closed=true}
     return sha
   }
 }
