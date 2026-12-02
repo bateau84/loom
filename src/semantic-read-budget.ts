@@ -116,7 +116,8 @@ export class SemanticReadBudget {
       try{await native()}
       finally{this.permissionWait+=performance.now()-start;this.waitingSince=null}
       this.check()
-    }finally{this.busy=false;this.signal.throwIfAborted()}
+    }catch(error){this.failed=true;throw error}
+    finally{this.busy=false;this.signal.throwIfAborted()}
   }
   async permission(resources:readonly string[],stage:Stage,units:number,
     audience:()=>void|Promise<void>,native:()=>void|Promise<void>){

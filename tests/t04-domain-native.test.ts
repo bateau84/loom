@@ -1,8 +1,10 @@
 import { SemanticAcknowledgements } from "../src/semantic-ack.js"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { Store } from "../src/store.js"
-import { SemanticReaderUnavailable } from "../src/semantic-reader.js"
+import { Store, type SQL } from "../src/store.js"
+import { canonical, digest, type LedgerRecord } from "../src/model.js"
+import { createHash } from "node:crypto"
+import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
 import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
@@ -48,15 +50,15 @@ for (const n of [25,300]) test("complete "+n+" Session inventory uses exact same
   const ids=Array.from({length:n},(_,i)=>"s"+String(i).padStart(3,"0"))
   const f=fixture(ids)
   try{
-    const o=owner(),budget=new SemanticReadBudget(signal(),limits)
-    const result=await admitCurrentLedgerDomains(f.store,o.authority,budget)
-    expect(result.domains.map(d=>d.sessionID)).toEqual(ids)
+    const o=owner()
+    const result=await prepareCurrentLedgerRead(f.store,{...o.authority,assertBasis(){}},signal(),"current-location",0)
+    expect(result.boundary.domains.map(d=>d.sessionID)).toEqual(ids)
+    expect(result.candidates.map(c=>c.record.session_id)).toEqual(ids)
     expect(o.calls.map(c=>c.length)).toEqual([2,n,2*n])
-    const final=[...common,...result.domains.flatMap(d=>d.resources)]
-    budget.reserveFinal(final,1)
-    await budget.final(final,JSON.stringify({result:"synthetic"}),1,async()=>{},async()=>{})
-    expect(budget.accounting().permissionCalls).toBe(4)
-    expect(budget.accounting().permissionResources).toBe(4+6*n)
+    await result.release(JSON.stringify({result:"synthetic"}),0)
+    expect(o.calls.map(c=>c.length)).toEqual([2,n,2*n,2+3*n])
+    expect(result.budget.accounting().permissionCalls).toBe(4)
+    expect(result.budget.accounting().permissionResources).toBe(4+6*n)
   }finally{f.db.close()}
 })
 test("large refused group supplies no independent decision and is never split",async()=>{
@@ -179,4 +181,81 @@ test("local read selection is opaque, recipient/purpose bound and reauthorizes i
     registry.clear()
     await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")).rejects.toBeInstanceOf(SemanticReaderUnavailable)
   }finally{registry.clear();f.db.close()}
+})
+
+
+function syntheticMeaning(required:readonly LocalResolvedLedgerPin[]){
+  return {version:1,additional:[],statement:{scope:{subjects:[],conditions:null,proposition:null},
+    evidence:[],relations:[],limitations:[],open_questions:[],next_discriminating_check:null,checks:[],
+    authority:null,applicability:[],dependencies:{required:required.map(pin=>({kind:"source",pin})),qualification:"identified"}}}
+}
+test("actual Store dependency preflight withholds B and B-dependent C before hydration; shared basis survives hidden changes",async()=>{
+  const db=new Database(":memory:")
+  const reads:{kind:string;id:string}[]=[]
+  const sql:SQL={exec:s=>db.exec(s),prepare(s){
+    const q=db.prepare(s)
+    return {get:(...args)=>{
+      if(s.includes("SELECT profile,dependencies FROM descriptor"))reads.push({kind:"metadata",id:String(args[0])})
+      if(s.includes("THEN data END AS data FROM descriptor"))reads.push({kind:"body",id:String(args[0])})
+      return q.get(...args)
+    },all:(...args)=>q.all(...args),run:(...args)=>q.run(...args)}
+  }}
+  const store=new Store(sql)
+  const pin=(row:LedgerRecord):LocalResolvedLedgerPin=>({key:{kind:"ledger",store_id:store.reviews.storeID,session_id:row.session_id,record_id:row.id},
+    revision:digest(row),representation:"ledger-original",resolution:{kind:"owner-key"}})
+  const x=store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Shared X"})
+  const hidden=store.record({session_id:"b",agent:"author"},undefined,{kind:"result",statement:"Private B"})
+  function inject(id:string,session:string,statement:string,required:readonly LocalResolvedLedgerPin[]){
+    const row:LedgerRecord={id,session_id:session,agent:"author",kind:"result",created_at:"2026-12-02T12:00:00.000Z",
+      data:{statement,evidence_ids:[],artifact_refs:[],verification:"agent-reported; not independently validated by Loom",semantic_v1:syntheticMeaning(required)}}
+    db.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(id,null,session,"result",canonical(row))
+    return row
+  }
+  const ca=inject("dependent-a","a","Independent A",[pin(x)])
+  const cc=inject("dependent-c","c","Independent C",[pin(x)])
+  const cb=inject("withheld-c","c","Private B-dependent C",[pin(hidden),pin(x)])
+  try{
+    const run=async()=>{
+      reads.length=0
+      const o=owner([resource("b")])
+      const final:{resources:readonly string[];sha:string}[]=[]
+      const base=o.authority.assertNative.bind(o.authority)
+      const read=await prepareCurrentLedgerRead(store,{...o.authority,assertBasis(){},
+        assertNative(req){base(req);if(req.metadata.view_sha256)final.push({resources:req.resources,sha:req.metadata.view_sha256})}},signal(),"current-location",0)
+      const rows=read.candidates.map(c=>({statement:c.record.data.statement,basis:c.basis.map(p=>p.key.record_id)}))
+      expect(rows.map(r=>r.statement).sort()).toEqual(["Independent A","Independent C","Shared X"])
+      expect(rows.filter(r=>r.statement!=="Shared X").every(r=>r.basis.includes(x.id))).toBe(true)
+      expect(reads.some(r=>r.id===hidden.id)).toBe(false)
+      expect(reads.some(r=>r.kind==="body"&&r.id===cb.id)).toBe(false)
+      const content=JSON.stringify(rows)
+      await read.release(content,0)
+      expect(final[0]?.sha).toBe(createHash("sha256").update(content,"utf8").digest("hex"))
+      expect(final[0]?.resources).not.toContain(resource("b"))
+      expect(reads.some(r=>r.id===hidden.id||r.kind==="body"&&r.id===cb.id)).toBe(false)
+      return {rows,final,calls:o.calls,work:read.budget.accounting()}
+    }
+    const before=await run()
+    // Vary denied body, cardinality, dependency degree and relative order.
+    db.query("DELETE FROM ledger WHERE id=?").run(hidden.id)
+    db.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(hidden.id,null,"b","result",canonical({...hidden,data:{...hidden.data,statement:"Different hidden text"}}))
+    for(let i=0;i<12;i++)inject("hidden-"+i,"b","More private material "+i,[pin(x),pin(ca),pin(cc)])
+    const after=await run()
+    expect(after.rows).toEqual(before.rows)
+    expect(after.final).toEqual(before.final)
+    expect(after.calls).toEqual(before.calls)
+    expect(after.work.recordCandidates).toBe(before.work.recordCandidates)
+    expect(after.work.admittedVisits).toBe(before.work.admittedVisits)
+    expect(after.work.preflightUnits).toBe(before.work.preflightUnits)
+  }finally{db.close()}
+})
+test("changed pinned material before final assertion invalidates without release",async()=>{
+  const f=fixture(["a"])
+  try{
+    const o=owner(),read=await prepareCurrentLedgerRead(f.store,{...o.authority,assertBasis(){}},signal(),"current-location",0)
+    const record=read.candidates[0]!.record
+    f.db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...record,data:{...record.data,statement:"Changed"}}),record.id)
+    const calls=o.calls.length
+    await expect(read.release("{}",0)).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+    expect(o.calls.length).toBe(calls)
+  }finally{f.db.close()}
 })

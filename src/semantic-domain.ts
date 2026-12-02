@@ -139,7 +139,8 @@ export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadA
     await plan.revalidate();budget.check()
     // Any reduction in qualified delivery capacity invalidates this read.
     const current=authority.limits
-    if(!current||current.maxResponseBytes<Buffer.byteLength(content,"utf8")||
+    if(!current||[current.maxResources,current.maxResourceBytes,current.maxResponseBytes,current.maxResponseLines].some(n=>!Number.isSafeInteger(n)||n<1)||
+      current.maxResponseBytes<Buffer.byteLength(content,"utf8")||
       current.maxResponseLines<content.split("\n").length||current.maxResources<resources.length||
       current.maxResourceBytes<Buffer.byteLength(JSON.stringify(resources),"utf8"))return unavailable()
     await budget.final(resources,content,actualOffers,
@@ -210,6 +211,12 @@ export async function resumeLocalReadSelection(store:Store,registry:SemanticAckn
   try{
     const {selection,intent}=borrowed.binding
     const read=await prepareCurrentLedgerRead(store,authority,signal,selection.scope,0,selection)
-    return {read,selection,intent,releaseBinding:borrowed.release}
+    if(!borrowed.current())return unavailable()
+    return {read:{...read,release:async(content:string,offers:number)=>{
+      if(!borrowed.current())return unavailable()
+      const result=await read.release(content,offers)
+      if(!borrowed.current())return unavailable()
+      return result
+    }},selection,intent,releaseBinding:borrowed.release}
   }catch(error){borrowed.release();throw error}
 }

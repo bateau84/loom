@@ -137,7 +137,7 @@ export class SemanticAcknowledgements{
     const binding=entry.binding
     entry.borrowed++
     let released=false
-    return {binding,release(){if(!released){released=true;entry.borrowed--}}}
+    return {binding,current:()=>!released&&!this.disposed&&this.entries.get(token)===entry,release(){if(!released){released=true;entry.borrowed--}}}
   }
   private stageBindings(reservation:Reservation,bindings:readonly (Binding|LocalReadBinding)[],group?:string){
     if(this.disposed||!reservation.active||!this.reservations.has(reservation)||bindings.length>reservation.count)return refuse()
