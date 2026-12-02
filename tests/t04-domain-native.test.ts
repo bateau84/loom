@@ -259,3 +259,24 @@ test("changed pinned material before final assertion invalidates without release
     expect(o.calls.length).toBe(calls)
   }finally{f.db.close()}
 })
+
+
+test("evidence-bearing ordinary assessment retains its exact observation and eligible locator basis",async()=>{
+  const db=new Database(":memory:"),store=new Store(db)
+  try{
+    const actor={session_id:"a",agent:"author"}
+    const obs=store.observe(actor,undefined,{statement:"Synthetic observed result"})
+    const locator="https://github.com/example/synthetic/commit/"+"a".repeat(40)
+    const root=store.record(actor,undefined,{kind:"assessment",statement:"Synthetic assessment",verdict:"pass",evidence_ids:[obs.id],artifact_refs:[locator]})
+    const o=owner(),observations:string[]=[],locators:string[]=[]
+    const authority={...o.authority,assertBasis(){},assertObservation(_actor:unknown,_focus:unknown,id:string){observations.push(id)},
+      assertArtifactReference(value:string){locators.push(value)}}
+    const read=await prepareCurrentLedgerRead(store,authority,signal(),"current-location",0)
+    const selected=read.candidates.find(c=>c.pin.key.record_id===root.id)
+    expect(selected?.record.data.verdict).toBe("pass")
+    expect(selected?.basis.map(p=>p.key.record_id).sort()).toEqual([obs.id,root.id].sort())
+    expect(observations).toContain(obs.id)
+    expect(locators).toContain(locator)
+    await read.release(JSON.stringify({result:"controlled"}),0)
+  }finally{db.close()}
+})
