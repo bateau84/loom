@@ -5,6 +5,8 @@ import { Store, type SQL } from "../../src/store.js"
 import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "../../src/semantic-reader.js"
 import { actor, signal, pinOf, dependency, count, raw, unavailable, fixture } from "./fixture.js"
 import { registeredProducerJourney } from "./registered-journey.js"
+import { registeredLoom } from "../helpers/registered-loom.js"
+import { createLoomCore } from "../../src/plugin.js"
 
 const request=(p:LocalResolvedLedgerPin)=>({kind:"concern",statement:"Synthetic dependent concern",
   semantic:{version:1,dependencies:[dependency(p)]}})
@@ -282,3 +284,148 @@ test("T03 enriched assessment retains ordinary observation evidence, verdict and
     expect(count(f.db)).toBe(before+1)
   }finally{f.close()}
 })
+
+
+test("T03.2 M01 complete registered acknowledgement respects UTF-8, escaping and qualified delivery bounds before append",async()=>{
+  const f=fixture(true)
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
+  let limits:{maxBytes:number;maxLines:number}|null={maxBytes:32768,maxLines:1000}
+  let writes=0,releases=0
+  const owner={
+    assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){
+      return {...f.authority,
+        acknowledgementLimits:limits,
+        assertWrite(proposal:string,material:readonly LocalResolvedLedgerPin[]){
+          writes++;f.authority.assertWrite(proposal,material)
+        },
+        assertAcknowledgement(material:readonly LocalResolvedLedgerPin[],sha:string){
+          releases++;expect(material.length).toBeGreaterThan(0);expect(sha).toMatch(/^[a-f0-9]{64}$/)
+        }
+      }
+    }
+  }
+  try{
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,core:createLoomCore(owner)})
+    f.control.required=[]
+    const add=async(semantic:unknown)=>host!.tools.get("record").execute({
+      operation:"add",kind:"concern",statement:f.control.statement,semantic
+    },{sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:signal()})
+    // Fit within the 32 KiB limit including the entire envelope, not just the conditions.
+    const first=await add({version:1,conditions:"x".repeat(26000)})
+    expect(Buffer.byteLength(first.content,"utf8")).toBeLessThanOrEqual(32768)
+    const acknowledged=JSON.parse(first.content).result
+    expect(acknowledged.claims[0].scope.conditions.length).toBe(26000)
+    expect(acknowledged.navigation).toHaveLength(2)
+    const offer=acknowledged.record_references.find((r:any)=>r.target.kind==="claim").reference
+    const previous=JSON.parse(raw(f.db,acknowledged.record.key.record_id)) as LedgerRecord
+    const pin=pinOf(f.store,previous)
+    f.expected.set(previous.id,{pin,required:[]})
+    const before=count(f.db), beforeWrites=writes,beforeReleases=releases
+    for(const [conditions,delivery] of [
+      ["x".repeat(60000),{maxBytes:262144,maxLines:2000}],
+      ["界".repeat(11000),{maxBytes:32768,maxLines:1000}],
+      ["\u0001".repeat(6000),{maxBytes:32768,maxLines:1000}],
+      ["x".repeat(8000),{maxBytes:4096,maxLines:1000}],
+      ["small",null],
+      ["small",{maxBytes:32768,maxLines:0}]
+    ] as const){
+      limits=delivery
+      await expect(add({version:1,conditions})).rejects.toThrow()
+      expect(count(f.db)).toBe(before)
+      expect(writes).toBe(beforeWrites)
+      expect(releases).toBe(beforeReleases)
+    }
+    // Failed predictable preflight did not consume or publish acknowledgement
+    // capacity: the previous exact recipient-bound offer remains usable.
+    limits={maxBytes:32768,maxLines:1}
+    f.control.required=[pin]
+    const corrected=await add({version:1,relations:[{kind:"addresses",target:offer,scope:"Synthetic correction"}]})
+    expect(corrected.content.split("\n")).toHaveLength(1)
+    expect(Buffer.byteLength(corrected.content,"utf8")).toBeLessThanOrEqual(32768)
+    expect(count(f.db)).toBe(before+1)
+    expect(raw(f.db,previous.id)).toBe(canonical(previous))
+  }finally{await host?.close();f.close()}
+},15000)
+
+test("T03.2 M02 registered reference to ordinary legacy assessment and QA retains observation closure and existing originals",async()=>{
+  const f=fixture(true)
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
+  let observationDenied=false,artifactDenied=false
+  const obs=f.store.observe(actor,undefined,{text:"Synthetic legacy evidence"})
+  const obsPin=pinOf(f.store,obs), artifact="fixture://legacy-artifact"
+  const assessment=f.store.record(actor,undefined,{kind:"assessment",statement:"Legacy assessment",verdict:"pass",
+    evidence_ids:[obs.id],artifact_refs:[artifact]})
+  const qa=f.store.record(actor,undefined,{kind:"qa",statement:"Legacy QA",verdict:"inconclusive",artifact_refs:[artifact]})
+  const claim=f.store.record(actor,undefined,{kind:"claim",statement:"Legacy claim",evidence_ids:[obs.id]})
+  const assessmentPin=pinOf(f.store,assessment),qaPin=pinOf(f.store,qa),claimPin=pinOf(f.store,claim)
+  for(const [pin,required] of [[obsPin,[]],[assessmentPin,[obsPin]],[qaPin,[]],[claimPin,[obsPin]]] as const)
+    f.expected.set(pin.key.record_id,{pin,required:[...required]})
+  const authority={...f.authority,
+    assertObservation(a:typeof actor,focus:unknown,id:string){
+      if(observationDenied||canonical(a)!==canonical(actor)||focus!==undefined||id!==obs.id)unavailable()
+    },
+    assertArtifactReference(locator:string){if(artifactDenied||locator!==artifact)unavailable()},
+    assertMetadata(p:LocalResolvedLedgerPin){
+      if(observationDenied&&p.key.record_id===obs.id)unavailable()
+      f.authority.assertMetadata(p)
+    },
+    acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+    assertAcknowledgement(){}
+  }
+  const owner={
+    assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return authority}
+  }
+  try{
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,core:createLoomCore(owner)})
+    const add=(p:LocalResolvedLedgerPin)=>host!.invoke("record",{operation:"add",...request(p)},actor.session_id,actor.agent)
+    const originals=[obs,assessment,qa,claim].map(record=>[record.id,raw(f.db,record.id)] as const)
+    const before=count(f.db)
+    f.control.required=[assessmentPin,obsPin]
+    observationDenied=true
+    await expect(add(assessmentPin)).rejects.toThrow()
+    await expect(f.store.readAdmittedLocalBase(assessmentPin,authority,signal())).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    observationDenied=false;artifactDenied=true
+    await expect(add(assessmentPin)).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    artifactDenied=false
+    // Genuine original bytes, not an injected semantic descriptor, are the
+    // root. Read and retain each independently admitted closure.
+    for(const [pin,required] of [[assessmentPin,[obsPin]],[qaPin,[]],[claimPin,[obsPin]]] as const){
+      f.control.required=[pin,...required]
+      const reply=(await add(pin)).result
+      const saved=JSON.parse(raw(f.db,reply.record.key.record_id)) as LedgerRecord
+      const savedPin=pinOf(f.store,saved)
+      expect(saved.data.semantic_v1).toBeDefined()
+      expect((saved.data.semantic_v1 as any).statement.dependencies.required).toEqual(
+        [pin,...required].map(pin=>({kind:"source",pin})))
+      f.expected.set(saved.id,{pin:savedPin,required:[pin,...required]})
+      expect(JSON.parse(await f.store.readAdmittedLocalBase(savedPin,authority,signal())).claim.revision).toBe(savedPin.revision)
+    }
+    expect(count(f.db)).toBe(before+3)
+    for(const [id,bytes] of originals)expect(raw(f.db,id)).toBe(bytes)
+    // Required legacy observation may disappear, change scope, or change
+    // after the asynchronous owner grant. No dependent append is allowed.
+    f.control.required=[assessmentPin,obsPin]
+    const stable=count(f.db)
+    f.db.query("UPDATE ledger SET session_id=?,data=? WHERE id=?").run("wrong-session",canonical({...obs,session_id:"wrong-session"}),obs.id)
+    await expect(add(assessmentPin)).rejects.toThrow()
+    expect(count(f.db)).toBe(stable)
+    f.db.query("UPDATE ledger SET session_id=?,data=? WHERE id=?").run(obs.session_id,canonical(obs),obs.id)
+    f.control.beforeCommit=()=>f.db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...obs,data:{text:"Changed legacy evidence"}}),obs.id)
+    await expect(add(assessmentPin)).rejects.toThrow()
+    expect(count(f.db)).toBe(stable)
+    f.control.beforeCommit=undefined
+    f.db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(obs),obs.id)
+    f.db.query("DELETE FROM ledger WHERE id=?").run(obs.id)
+    await expect(add(assessmentPin)).rejects.toThrow()
+    expect(count(f.db)).toBe(stable-1)
+    // No overbroad refusal of an unrelated independently admitted legacy QA.
+    f.control.required=[qaPin]
+    expect((await add(qaPin)).result.format).toBe("loom-semantic-record/v1")
+    expect(count(f.db)).toBe(stable)
+    for(const [id,bytes] of originals.slice(1))expect(raw(f.db,id)).toBe(bytes)
+  }finally{await host?.close();f.close()}
+},15000)
