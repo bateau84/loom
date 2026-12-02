@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { canonical, ProcessingBudget, PROCESSING_LIMITS, type Actor, type Focus } from "./model.js"
+import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type Focus } from "./model.js"
 import type { Store } from "./store.js"
 import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "./semantic-reader.js"
 import type { LocalBaseWriteAuthority } from "./semantic-record.js"
@@ -36,7 +36,7 @@ type Intent="record-reference"|"inspect"|"expand"
 type Origin={record:LocalResolvedLedgerPin;claims:readonly LocalClaimKey[];material:readonly LocalResolvedLedgerPin[]}
 type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
 type Entry={binding:Binding;bytes:number;borrowed:number}
-type Reservation={recipient:string;count:number;bytes:number;active:boolean}
+type Reservation={recipient:string;count:number;bytes:number;active:boolean;victims:readonly string[]}
 const BINDING_BYTES=131072, CAPACITY=8388608
 const recipient=(i:SemanticInvocation)=>canonical({session:i.actor.session_id,agent:i.actor.agent,location:i.location,instance:i.store_instance_id,format:1})
 const handle=()=> "sk1_"+randomBytes(24).toString("base64url")
@@ -53,25 +53,24 @@ export class SemanticAcknowledgements{
   reserve(invocation:SemanticInvocation,count:number):Reservation{
     if(this.disposed||invocation.store_instance_id!==this.instance)return refuse()
     const owner=recipient(invocation),bytes=count*BINDING_BYTES
+    const victims:string[]=[]
     const fits=()=>{
-      const local=[...this.entries.values()].filter(e=>e.binding.recipient===owner).length+
+      const retained=[...this.entries.entries()].filter(([token])=>!victims.includes(token)).map(([,entry])=>entry)
+      const local=retained.filter(e=>e.binding.recipient===owner).length+
         [...this.reservations].filter(r=>r.recipient===owner).reduce((n,r)=>n+r.count,0)
-      const total=this.entries.size+[...this.reservations].reduce((n,r)=>n+r.count,0)
-      const size=[...this.entries.values()].reduce((n,e)=>n+e.bytes,0)+[...this.reservations].reduce((n,r)=>n+r.bytes,0)
+      const total=retained.length+[...this.reservations].reduce((n,r)=>n+r.count,0)
+      const size=retained.reduce((n,e)=>n+e.bytes,0)+[...this.reservations].reduce((n,r)=>n+r.bytes,0)
       return local+count<=64&&total+count<=256&&size+bytes<=CAPACITY
     }
-    // Stage the choice of evictions first; a failed reservation must not
-    // advance or destroy existing handles.
-    const removed:[string,Entry][]=[]
+    // Reserve capacity without deleting old handles. Another pending
+    // reservation's eviction cannot be counted as free capacity.
+    const alreadyReserved=new Set([...this.reservations].flatMap(r=>r.victims))
     for(const [token,entry] of this.entries){
       if(fits())break
-      if(entry.binding.recipient===owner&&!entry.borrowed){removed.push([token,entry]);this.entries.delete(token)}
+      if(entry.binding.recipient===owner&&!entry.borrowed&&!alreadyReserved.has(token))victims.push(token)
     }
-    if(!fits()){
-      // Restore issuance order on refusal.
-      this.entries=new Map([...removed,...this.entries]);return refuse()
-    }
-    const reservation={recipient:owner,count,bytes,active:true}
+    if(!fits())return refuse()
+    const reservation={recipient:owner,count,bytes,active:true,victims:Object.freeze(victims)}
     this.reservations.add(reservation);return reservation
   }
   release(reservation:Reservation|undefined){
@@ -98,7 +97,8 @@ export class SemanticAcknowledgements{
     }
     return {tokens:[...staged.keys()],publish:()=>{
       if(this.disposed||!reservation.active||!this.reservations.has(reservation))return refuse()
-      if([...staged.keys()].some(token=>this.entries.has(token)))return refuse()
+      if([...staged.keys()].some(token=>this.entries.has(token))||reservation.victims.some(token=>(this.entries.get(token)?.borrowed??0)>0))return refuse()
+      for(const token of reservation.victims)this.entries.delete(token)
       this.release(reservation)
       for(const [token,entry] of staged)this.entries.set(token,entry)
     }}
@@ -131,6 +131,24 @@ function envelope(result:ReturnType<typeof acknowledgement>){
   const content=JSON.stringify({result})
   if(Buffer.byteLength(content,"utf8")>262144)return refuse()
   return content
+}
+
+export const SEMANTIC_RECORD_FIELDS=["operation","kind","statement","action_id","node_id","session_only","evidence_ids","artifact_refs","verdict","semantic"] as const
+export function semanticRecordInput(input:unknown){
+  canonical(input,new ProcessingBudget(PROCESSING_LIMITS.recordChars))
+  if(!input||typeof input!=="object"||Array.isArray(input)||![Object.prototype,null].includes(Object.getPrototypeOf(input)))return refuse()
+  const request=input as Record<string,unknown>
+  for(const key of Reflect.ownKeys(request)){
+    const field=Object.getOwnPropertyDescriptor(request,key)
+    if(typeof key!=="string"||!(SEMANTIC_RECORD_FIELDS as readonly string[]).includes(key)||!field||!field.enumerable||!("value" in field)||field.value===undefined)return refuse()
+  }
+  if(request.operation!=="add"||!Object.hasOwn(request,"semantic")||!Object.hasOwn(request,"kind")||!Object.hasOwn(request,"statement"))return refuse()
+  if(Object.hasOwn(request,"action_id"))uid(request.action_id)
+  if(Object.hasOwn(request,"node_id")){uid(request.node_id);if(!Object.hasOwn(request,"action_id"))return refuse()}
+  if(Object.hasOwn(request,"session_only")&&(typeof request.session_only!=="boolean"||
+    request.session_only===true&&(Object.hasOwn(request,"action_id")||Object.hasOwn(request,"node_id"))))return refuse()
+  const {operation:_,action_id:__,node_id:___,session_only:____,...record}=request
+  return record
 }
 
 /** Actual registered add delegates here only after a trusted owner has been

@@ -58,11 +58,11 @@ export function parseLocalBaseWrite(value: unknown, storeID: string, actor:Actor
 
 /** The same total bounded serial owner work includes route/storage and the
  * final retention decision. No retry/split/fallback when the allowance ends. */
-export function writeBoundary(signal: AbortSignal) {
+export function writeBoundary(signal: AbortSignal,maxCalls=24) {
   let calls=0
   return async (check:()=>void|Promise<void>)=>{
     signal.throwIfAborted()
-    if(++calls>24)return unavailable()
+    if(++calls>maxCalls)return unavailable()
     await check()
     signal.throwIfAborted()
   }

@@ -229,19 +229,19 @@ export class Store {
     return (await this.recordAdmittedSemantic(actor,focus,input,authority,signal,resolve)).pin
   }
   async recordAdmittedSemantic(actor:Actor,focus:Focus|undefined,input:unknown,authority:LocalBaseWriteAuthority,
-    signal:AbortSignal,resolve?:ReturnedReferenceResolver){
+    signal:AbortSignal,resolve?:ReturnedReferenceResolver,maxOwnerCalls=24){
     signal.throwIfAborted()
     const storeID=this.reviews.storeID
     nonempty(actor.agent,"agent")
     const actualActor:Actor={session_id:uid(actor.session_id),agent:actor.agent}
-    const {ordinary,roots,value:draft,priorClaims,workRefs,qualified}=parseLocalBaseWrite(input,storeID,actualActor,resolve)
     const actualFocus=focus?{action_id:uid(focus.action_id),...(focus.node_id===undefined?{}:{node_id:uid(focus.node_id)})}:undefined
-    const boundary=writeBoundary(signal)
+    const boundary=writeBoundary(signal,maxOwnerCalls)
     await boundary(()=>authority.assertRoute())
     this.requireLocalBaseWriter(storeID)
     const location=this.captureScope()
     if(typeof location!=="string")throw new SemanticReaderUnavailable()
     await boundary(()=>authority.assertStorage(storeID,location))
+    const {ordinary,roots,value:draft,priorClaims,workRefs,qualified}=parseLocalBaseWrite(input,storeID,actualActor,resolve)
     for(const locator of qualified){
       if(!authority.assertQualifiedLocator)throw new SemanticReaderUnavailable()
       await boundary(()=>authority.assertQualifiedLocator!(locator))
