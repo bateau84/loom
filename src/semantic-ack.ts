@@ -1,0 +1,204 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { canonical, ProcessingBudget, PROCESSING_LIMITS, type Actor, type Focus } from "./model.js"
+import type { Store } from "./store.js"
+import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "./semantic-reader.js"
+import type { LocalBaseWriteAuthority } from "./semantic-record.js"
+import { inspectLocalMeaning, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
+
+/** Trusted composition seam, not a native eligibility detector. No default
+ * production implementation, configuration switch, or caller grant exists. */
+export type SemanticDeployment = Readonly<{directory:string;project_id:string;workspace_id:string|null;state_path:string}>
+export type SemanticInvocation = Readonly<{actor:Actor;message_id:string;call_id:string;location:SemanticDeployment;store_instance_id:string}>
+export type SemanticRecordingAuthority = LocalBaseWriteAuthority & {
+  // Actual recipient/provider/result/retention authority for these exact
+  // acknowledgement bytes, independent from the earlier Store retention.
+  assertAcknowledgement(material:readonly LocalResolvedLedgerPin[],contentSHA256:string):void|Promise<void>
+}
+export type SemanticRecordingOwner = {
+  assertDeployment(location:SemanticDeployment):void|Promise<void>
+  forInvocation(invocation:SemanticInvocation):SemanticRecordingAuthority
+}
+const refuse=():never=>{throw new SemanticReaderUnavailable()}
+const sha=(content:string)=>createHash("sha256").update(content,"utf8").digest("hex")
+const publicPin=(pin:LocalResolvedLedgerPin)=>({key:pin.key,revision:pin.revision,representation:pin.representation})
+type Scope=LocalSemanticValue["statement"]["scope"]
+function publicScope(scope:Scope){
+  return {conditions:scope.conditions,proposition:scope.proposition,subjects:scope.subjects.map(subject=>{
+    if(subject.kind==="described")return {kind:"described",description:subject.description}
+    if(subject.kind==="work")return {kind:"work",ref:subject.ref}
+    const ref=subject.ref
+    return {kind:"source",ref:ref.state==="qualified"?{state:"qualified",locator:ref.locator,reason:ref.reason}:
+      {state:"established",pin:publicPin(ref.pin),basis:ref.basis.map(publicPin)}}
+  })}
+}
+type Target={kind:"claim";claim:LocalClaimKey}|{kind:"source";pin:LocalResolvedLedgerPin}
+type Intent="record-reference"|"inspect"|"expand"
+type Origin={record:LocalResolvedLedgerPin;claims:readonly LocalClaimKey[];material:readonly LocalResolvedLedgerPin[]}
+type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
+type Entry={binding:Binding;bytes:number;borrowed:number}
+type Reservation={recipient:string;count:number;bytes:number;active:boolean}
+const BINDING_BYTES=131072, CAPACITY=8388608
+const recipient=(i:SemanticInvocation)=>canonical({session:i.actor.session_id,agent:i.actor.agent,location:i.location,instance:i.store_instance_id,format:1})
+const handle=()=> "sk1_"+randomBytes(24).toString("base64url")
+
+/** Process-local standalone acknowledgement bindings. Only published entries
+ * are resolvable. Reservation never evicts a different recipient or an
+ * in-flight entry. Disposal invalidates all tokens. */
+export class SemanticAcknowledgements{
+  readonly instance=randomUUID()
+  private entries=new Map<string,Entry>()
+  private reservations=new Set<Reservation>()
+  private disposed=false
+  clear(){this.disposed=true;this.entries.clear();this.reservations.clear()}
+  reserve(invocation:SemanticInvocation,count:number):Reservation{
+    if(this.disposed||invocation.store_instance_id!==this.instance)return refuse()
+    const owner=recipient(invocation),bytes=count*BINDING_BYTES
+    const fits=()=>{
+      const local=[...this.entries.values()].filter(e=>e.binding.recipient===owner).length+
+        [...this.reservations].filter(r=>r.recipient===owner).reduce((n,r)=>n+r.count,0)
+      const total=this.entries.size+[...this.reservations].reduce((n,r)=>n+r.count,0)
+      const size=[...this.entries.values()].reduce((n,e)=>n+e.bytes,0)+[...this.reservations].reduce((n,r)=>n+r.bytes,0)
+      return local+count<=64&&total+count<=256&&size+bytes<=CAPACITY
+    }
+    // Stage the choice of evictions first; a failed reservation must not
+    // advance or destroy existing handles.
+    const removed:[string,Entry][]=[]
+    for(const [token,entry] of this.entries){
+      if(fits())break
+      if(entry.binding.recipient===owner&&!entry.borrowed){removed.push([token,entry]);this.entries.delete(token)}
+    }
+    if(!fits()){
+      // Restore issuance order on refusal.
+      this.entries=new Map([...removed,...this.entries]);return refuse()
+    }
+    const reservation={recipient:owner,count,bytes,active:true}
+    this.reservations.add(reservation);return reservation
+  }
+  release(reservation:Reservation|undefined){
+    if(reservation){reservation.active=false;this.reservations.delete(reservation)}
+  }
+  borrow(invocation:SemanticInvocation,token:string,intent:Intent,kind:"source"|"claim"){
+    if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
+    const entry=this.entries.get(token)
+    if(!entry||entry.binding.recipient!==recipient(invocation)||entry.binding.intent!==intent||entry.binding.target.kind!==kind)return refuse()
+    entry.borrowed++
+    let released=false
+    return {binding:entry.binding,release(){if(!released){released=true;entry.borrowed--}}}
+  }
+  stage(reservation:Reservation,bindings:readonly Binding[]){
+    if(this.disposed||!reservation.active||!this.reservations.has(reservation)||bindings.length>reservation.count)return refuse()
+    const staged=new Map<string,Entry>()
+    for(const binding of bindings){
+      if(binding.recipient!==reservation.recipient)return refuse()
+      const serialized=canonical(binding,new ProcessingBudget(BINDING_BYTES)),bytes=Buffer.byteLength(serialized,"utf8")
+      if(bytes>BINDING_BYTES)return refuse()
+      let token=handle();while(this.entries.has(token)||staged.has(token))token=handle()
+      // No mutable caller object retained in a process binding.
+      staged.set(token,{binding:JSON.parse(serialized) as Binding,bytes,borrowed:0})
+    }
+    return {tokens:[...staged.keys()],publish:()=>{
+      if(this.disposed||!reservation.active||!this.reservations.has(reservation))return refuse()
+      if([...staged.keys()].some(token=>this.entries.has(token)))return refuse()
+      this.release(reservation)
+      for(const [token,entry] of staged)this.entries.set(token,entry)
+    }}
+  }
+}
+
+function claims(pin:LocalResolvedLedgerPin,value:LocalSemanticValue){
+  return [value.statement,...value.additional.map(a=>a.meaning)].map((meaning,slot)=>({
+    id:{record:pin.key,revision:pin.revision,slot},qualification:"authored" as const,scope:publicScope(meaning.scope)
+  }))
+}
+const placeholderTokens=Array.from({length:4},(_,i)=>"sk1_"+String(i).repeat(32))
+function acknowledgement(pin:LocalResolvedLedgerPin,value:LocalSemanticValue,tokens:readonly string[]){
+  const all=claims(pin,value),base=all[0]!.id,source=publicPin(pin)
+  return {format:"loom-semantic-record/v1" as const,record:source,claims:all,
+    navigation:[
+      {purpose:"inspect",label:"Inspect recorded original",description:"Read this exact recorded source under current authority.",
+        tool:"loom.history",target:source,input:{operation:"inspect",handle:tokens[0]}},
+      {purpose:"expand",label:"Find related work",description:"Start a fresh authorized selection for this exact authored claim.",
+        tool:"loom.history",target:{kind:"proposition",id:base},direction:"both",role:null,input:{operation:"expand",handle:tokens[1]}}
+    ],
+    record_references:[
+      {label:"Reference recorded claim",description:"Use this reference in a later ordinary claim relation or dependency.",
+        target:{kind:"claim",claim:base},reference:{kind:"returned",target_kind:"claim",handle:tokens[2]}},
+      {label:"Reference recorded source",description:"Cite this exact recorded source in ordinary recording.",
+        target:{kind:"source",pin:source},reference:{kind:"returned",target_kind:"source",handle:tokens[3]}}
+    ]}
+}
+function envelope(result:ReturnType<typeof acknowledgement>){
+  const content=JSON.stringify({result})
+  if(Buffer.byteLength(content,"utf8")>262144)return refuse()
+  return content
+}
+
+/** Actual registered add delegates here only after a trusted owner has been
+ * composed. It is still the ordinary Store record transaction. No new tool,
+ * formal work prerequisite, learning execution, or automatic replay. */
+export async function executeSemanticRecord(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  focus:()=>Focus|undefined,input:unknown,authority:SemanticRecordingAuthority,signal:AbortSignal):Promise<string>{
+  signal.throwIfAborted()
+  await authority.assertRoute()
+  signal.throwIfAborted()
+  const actualFocus=focus()
+  const borrowed:ReturnType<SemanticAcknowledgements["borrow"]>[]=[]
+  let reservation:Reservation|undefined
+  const resolve:ReturnedReferenceResolver=(kind,token)=>{
+    const entry=registry.borrow(invocation,token,"record-reference",kind);borrowed.push(entry)
+    return entry.binding.target
+  }
+  try{
+    // Explicit delegation retains class-backed owner methods and their
+    // receiver. No author field can supply any of these callbacks.
+    const wrapped:LocalBaseWriteAuthority={
+      assertRoute:()=>authority.assertRoute(),
+      assertStorage:(id,path)=>authority.assertStorage(id,path),
+      assertMetadata:pin=>authority.assertMetadata(pin),
+      assertMaterial:(pin,required)=>authority.assertMaterial(pin,required),
+      assertFinal:(material,hash)=>authority.assertFinal(material,hash),
+      ...(authority.assertWork?{assertWork:ref=>authority.assertWork!(ref)}:{}),
+      ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
+      assertWrite:async(proposal,material)=>{
+        // The exact origin and complete original dependency closure must be
+        // included in the freshly resolved material, not a cached handle grant.
+        const current=new Set(material.map(p=>canonical(p)))
+        for(const {binding} of borrowed)
+          if(binding.origin.material.some(p=>!current.has(canonical(p))))return refuse()
+        const parsed=JSON.parse(proposal) as {semantic:unknown}
+        const value=inspectLocalMeaning(parsed.semantic,store.reviews.storeID,invocation.actor).semantic
+        const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
+          session_id:invocation.actor.session_id,record_id:"00000000-0000-0000-0000-000000000000"},
+          revision:"0".repeat(64),representation:"ledger-original",resolution:{kind:"owner-key"}}
+        envelope(acknowledgement(preview,value,placeholderTokens))
+        reservation=registry.reserve(invocation,4)
+        await authority.assertWrite(proposal,material)
+      },
+    }
+    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22)
+    signal.throwIfAborted()
+    if(!reservation)return refuse()
+    const {pin,value}=committed
+    const all=claims(pin,value),base=all[0]!.id
+    const material=Object.freeze([...committed.material,pin])
+    const origin={record:pin,claims:all.map(c=>c.id),material}
+    const common={recipient:recipient(invocation),origin}
+    const staged=registry.stage(reservation,[
+      {...common,intent:"inspect",target:{kind:"source",pin}},
+      {...common,intent:"expand",target:{kind:"claim",claim:base}},
+      {...common,intent:"record-reference",target:{kind:"claim",claim:base}},
+      {...common,intent:"record-reference",target:{kind:"source",pin}}
+    ])
+    const content=envelope(acknowledgement(pin,value,staged.tokens))
+    signal.throwIfAborted()
+    // Separate, current actual-recipient final release. A failure here
+    // withholds acknowledgement and tokens; append is already durable.
+    await authority.assertAcknowledgement(material,sha(content))
+    signal.throwIfAborted()
+    staged.publish()
+    return content
+  }finally{
+    registry.release(reservation)
+    for(const entry of borrowed)entry.release()
+  }
+}
