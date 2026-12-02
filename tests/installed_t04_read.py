@@ -142,113 +142,157 @@ def run(args):
                 require(revoked["value"]=={"status":"unavailable"} and revoked["assertions"]==4,"Final revocation did not withhold")
                 excluded=perform("excluded-audience",3,excluded=True)
                 require(excluded["value"]=={"status":"unavailable"} and excluded["assertions"]==0,"Unqualified route made a potentially asking assertion")
-                # Distinct operator stop while the real final permission
-                # request is pending, not a permission rejection or a fixture
-                # AbortController. Reuse the existing three-source Store.
-                sid=session()
-                manifest["readers"][sid]={"size":3,"cancel":True}
-                (root/"manifest.json").write_text(json.dumps(manifest))
-                policy(sid,"reader",ask_a,"ask")
-                start=event_count(root)
-                request(host,"POST",f"/api/session/{sid}/prompt",{"text":QUESTION})
+                def cancel_read(mode):
+                    # Two distinct boundaries: stop before the final native
+                    # assertion, and stop while that assertion is pending.
+                    # A native pending-wait limitation must remain explicit.
+                    sid=session()
+                    manifest["readers"][sid]={"size":3,"cancel":mode}
+                    (root/"manifest.json").write_text(json.dumps(manifest))
+                    if mode=="pending":
+                        policy(sid,"reader",ask_a,"ask")
+                    else:
+                        policy(sid,"reader")
+                    start=event_count(root)
+                    request(host,"POST",f"/api/session/{sid}/prompt",{"text":QUESTION})
+                    def rows():
+                        return events(root,after=start)
+                    def records(kind):
+                        return [e["data"] for e in rows() if e["type"]==kind and e["data"].get("sessionID")==sid]
+                    def native(kind):
+                        return [e["data"]["data"] for e in rows() if e["type"]=="native-event" and e["data"].get("type")==kind
+                                and e["data"].get("data",{}).get("sessionID")==sid]
+                    def pending():
+                        return request(host,"GET",f"/api/session/{sid}/permission")
+                    def until(predicate,message):
+                        deadline=time.monotonic()+30
+                        while time.monotonic()<deadline:
+                            value=predicate()
+                            if value:
+                                return value
+                            time.sleep(.05)
+                        raise RuntimeError(message)
+                    def wait_pending(final):
+                        def match():
+                            items=[p for p in pending() if p.get("metadata",{}).get("purpose")=="historical-engineering-evidence"]
+                            require(len(items)<=1,"Parallel T04 permission waits")
+                            return items[0] if items and bool(items[0]["metadata"].get("view_sha256"))==final else None
+                        return until(match,"Expected actual T04 "+("final" if final else "stage")+" permission wait")
 
-                def wait_pending(final):
-                    deadline=time.monotonic()+30
-                    while time.monotonic()<deadline:
-                        pending=request(host,"GET",f"/api/session/{sid}/permission")
-                        match=[p for p in pending if p.get("metadata",{}).get("purpose")=="historical-engineering-evidence"]
-                        if match:
-                            require(len(match)==1,"Parallel T04 permission waits")
-                            item=match[0]
-                            if bool(item["metadata"].get("view_sha256"))==final:
-                                return item
-                        time.sleep(.05)
-                    raise RuntimeError("Expected actual T04 "+("final" if final else "stage")+" permission wait")
+                    stage=final=None
+                    if mode=="pending":
+                        stage=wait_pending(False)
+                        request(host,"POST",f"/api/session/{sid}/permission/{stage['id']}/reply",{"decision":"once"})
+                        final=wait_pending(True)
+                        require(stage["id"]!=final["id"],"Final decision must be a distinct native request")
+                        digest=final["metadata"]["view_sha256"]
+                    else:
+                        ready=until(lambda:records("cancel-ready"),"Missing pre-final audience barrier")
+                        require(len(ready)==1 and not pending(),"Pre-final barrier already made a native permission request")
+                        digest=ready[0]["sha256"]
+                    staged=records("cancel-staged")
+                    require(len(staged)==1 and len(staged[0]["tokens"])==2 and staged[0]["sha256"]==digest,
+                            "Real selection was not staged before native stop")
+                    receipt={"name":"native-cancellation-"+mode,"status":"UNPROVEN","stage_request":stage,
+                             "final_request":final,"staged":staged[0],"interrupt":None,"cleanup_reply":None}
+                    report["cases"].append(receipt)
+                    interrupted=request(host,"POST",f"/api/session/{sid}/interrupt?resume=false")
+                    receipt["interrupt"]=interrupted
+                    require(interrupted=={"interrupted":True},"Native operator stop did not interrupt active execution")
+                    until(lambda:records("cancel-signal") and native("session.execution.interrupted"),
+                          "Native signal or user interruption terminal receipt missing")
+                    idle(host,[sid],timeout=30)
+                    # OpenCode 2.4.2 can terminate the outer call and abort
+                    # ToolContext while its Promise permission.assert remains
+                    # pending. The first T04.2 run observed this for 30s.
+                    # Do not hide this by reporting a decline as cancellation.
+                    # Record the state after native settlement, then use an
+                    # explicit operator rejection only to clean up the orphan.
+                    residual=pending()
+                    receipt["pending_after_native_interrupt"]=residual
+                    receipt["product_settled_before_cleanup"]=records("cancel-settled")
+                    if residual:
+                        require(mode=="pending" and len(residual)==1 and residual[0]["id"]==final["id"],
+                                "Unexpected pending request after native stop")
+                        require(not receipt["product_settled_before_cleanup"],
+                                "Product completed while native permission still pending")
+                        receipt["cleanup_reply"]={"request_id":final["id"],"decision":"reject",
+                                                  "purpose":"operator cleanup after actual native user interruption"}
+                        request(host,"POST",f"/api/session/{sid}/permission/{final['id']}/reply",{"decision":"reject"})
+                    until(lambda:records("cancel-settled") and not pending(),"Product or native permission did not settle")
+                    context=records("actual-context")
+                    outer=[e for e in records("tool-before") if e.get("tool")=="execute"]
+                    inner=[e for e in records("tool-before") if e.get("tool")=="qualification_read"]
+                    signal=records("cancel-signal")
+                    settled=records("cancel-settled")
+                    native_events=[e["data"] for e in rows() if e["type"]=="native-event" and e["data"].get("data",{}).get("sessionID")==sid]
+                    assertions=records("assertion")
+                    after=records("tool-after")
+                    evaluations=[e for e in records("permission-evaluate") if e.get("metadata",{}).get("purpose")=="historical-engineering-evidence"]
+                    receipt.update(context=context,outer=outer,inner=inner,signal=signal,settlement=settled,
+                                   native_events=native_events,assertions=assertions,permission_evaluations=evaluations,
+                                   tool_after=after,pending_after=pending())
+                    require(not any(e["type"]=="observer-failure" for e in rows()),"Passive native observer failed")
+                    require(len(context)==len(outer)==len(inner)==len(signal)==len(settled)==1 and context[0]["codemode"],
+                            "Missing or retried actual native Code Mode invocation/cancellation/settlement")
+                    actual=context[0]
+                    require(inner[0]["id"]==actual["id"] and inner[0]["messageID"]==outer[0]["messageID"]==actual["messageID"],
+                            "Native inner/outer invocation identity differs")
+                    require(all(e["callID"]==actual["id"] and e["messageID"]==actual["messageID"] and e["agent"]==actual["agent"]
+                                for e in signal+settled+assertions),"Invocation changed across the cancellation boundary")
+                    source={"type":"tool","messageID":outer[0]["messageID"],"id":outer[0]["id"]}
+                    require(all(e.get("source")==source for e in evaluations),"Native permission evaluation is not owned by outer invocation")
+                    if mode=="pending":
+                        require(final.get("source")==source and final.get("sessionID")==sid,"Native final request has foreign owner")
+                        asked=[e for e in native("permission.asked") if e.get("id")==final["id"]]
+                        require(len(asked)==1 and asked[0]==final,"Final wait was not observed in native asked event")
+                        replies=[e for e in native("permission.replied") if e.get("requestID")==final["id"]]
+                        require(not any(e.get("reply") in ("once","always") for e in replies),"Cancelled final request acquired a positive grant")
+                        if residual:
+                            require(len(replies)==1 and replies[0]["reply"]=="reject","Operator cleanup rejection not observed")
+                        require(len(evaluations)==8 and evaluations[-1]["effect"]=="ask","Expected distinct final permission wait")
+                    else:
+                        require(not native("permission.asked") and len(evaluations)==7 and
+                                not any(e.get("metadata",{}).get("view_sha256") for e in evaluations),
+                                "Pre-final cancellation reached native final assertion")
+                    terminal=native("session.execution.interrupted")
+                    require(len(terminal)==1 and terminal[0]["reason"]=="user","No native user interruption terminal receipt")
+                    aborted=[e for e in native("session.tool.failed") if e.get("id")==outer[0]["id"] and e.get("assistantMessageID")==outer[0]["messageID"]]
+                    require(len(aborted)==1 and aborted[0].get("error",{}).get("type")=="aborted","No aborted outer tool terminal receipt")
+                    require(signal[0]["hostAborted"] and not signal[0]["lifetimeAborted"],"Actual ToolContext signal did not carry operator stop")
+                    end=settled[0]
+                    require(end["hostAborted"] and not end["lifetimeAborted"] and not end["productResolved"] and end["productThrewNativeReason"],
+                            "Actual product path did not propagate native cancellation")
+                    require(signal[0]["bindings"]==end["bindings"]==["unavailable","unavailable"],"Cancelled read published staged bindings")
+                    require(signal[0]["before"]==signal[0]["atAbort"]==end["before"]==end["after"] and end["workAfterAbort"]==[],
+                            "Cancelled read performed protected owner work or durable mutation")
+                    require(len(assertions)==8 and assertions[-1]["metadata"].get("view_sha256")==digest,
+                            "Cancellation retried admission or entered another authorization stage")
+                    require(not receipt["pending_after"],"Native pending permission request did not settle")
+                    require(not native("session.retry.scheduled"),"Native execution retried after stop")
+                    require(not any(e.get("status")=="completed" and e.get("tool") in ("qualification_read","execute") for e in after),
+                            "Cancelled inner/outer tool completed successfully")
+                    require(not any(e.get("id")==outer[0]["id"] and e.get("assistantMessageID")==outer[0]["messageID"] for e in native("session.tool.success")),
+                            "Cancelled outer invocation persisted native success")
+                    visible=json.dumps({"after":after,"native_terminal":native("session.tool.success")+native("session.tool.failed"),
+                                        "provider_prompts":[e["data"].get("prompt") for e in rows() if e["type"]=="provider-request"
+                                                            and e["data"].get("headers",{}).get("x-opencode-session-id")==sid]})
+                    require(not any(value in visible for value in ["A independently admitted","C independently admitted",
+                                "HIDDEN_C_DEPENDS_ON_B","HIDDEN_B_RECORD",*staged[0]["tokens"]]),
+                            "Cancellation leaked staged material through native result/error/provider input")
+                    receipt["status"]="HOST_PENDING_SETTLEMENT_UNAVAILABLE" if residual else "PASS"
+                    print("T04 native-cancellation "+json.dumps({"mode":mode,"status":receipt["status"],"sessionID":sid,
+                          "inner":actual["id"],"outer":outer[0]["id"],"final_request":final["id"] if final else None,
+                          "native_evaluations":len(evaluations),"bindings":end["bindings"],"native_signal":end["hostAborted"],
+                          "work_after_abort":end["workAfterAbort"],"durable_unchanged":end["before"]==end["after"],
+                          "pending_after_interrupt":len(residual),"pending_after_cleanup":len(receipt["pending_after"])}),flush=True)
+                    return receipt["status"]
 
-                stage=wait_pending(False)
-                request(host,"POST",f"/api/session/{sid}/permission/{stage['id']}/reply",{"decision":"once"})
-                final=wait_pending(True)
-                require(stage["id"]!=final["id"],"Final decision must be a distinct native request")
-                rows=events(root,after=start)
-                staged=[e["data"] for e in rows if e["type"]=="cancel-staged" and e["data"]["sessionID"]==sid]
-                require(len(staged)==1 and len(staged[0]["tokens"])==2 and
-                        staged[0]["sha256"]==final["metadata"]["view_sha256"],"Real selection was not staged before pending final authorization")
-                # Preserve the pre-stop evidence even if host settlement fails.
-                receipt={"name":"native-cancellation","status":"UNPROVEN","stage_request":stage,"final_request":final,
-                         "staged":staged[0],"interrupt":None}
-                report["cases"].append(receipt)
-                interrupted=request(host,"POST",f"/api/session/{sid}/interrupt?resume=false")
-                receipt["interrupt"]=interrupted
-                require(interrupted=={"interrupted":True},"Native operator stop did not interrupt active execution")
-                deadline=time.monotonic()+30
-                while time.monotonic()<deadline:
-                    rows=events(root,after=start)
-                    settled=[e["data"] for e in rows if e["type"]=="cancel-settled" and e["data"]["sessionID"]==sid]
-                    terminal=[e["data"] for e in rows if e["type"]=="native-event"
-                              and e["data"].get("type")=="session.execution.interrupted"
-                              and e["data"].get("data",{}).get("sessionID")==sid]
-                    if settled and terminal and request(host,"GET",f"/api/session/{sid}/permission")==[]:
-                        break
-                    time.sleep(.05)
-                idle(host,[sid],timeout=30)
-                rows=events(root,after=start)
-                context=[e["data"] for e in rows if e["type"]=="actual-context" and e["data"]["sessionID"]==sid]
-                outer=[e["data"] for e in rows if e["type"]=="tool-before" and e["data"].get("sessionID")==sid and e["data"].get("tool")=="execute"]
-                inner=[e["data"] for e in rows if e["type"]=="tool-before" and e["data"].get("sessionID")==sid and e["data"].get("tool")=="qualification_read"]
-                signal=[e["data"] for e in rows if e["type"]=="cancel-signal" and e["data"]["sessionID"]==sid]
-                settled=[e["data"] for e in rows if e["type"]=="cancel-settled" and e["data"]["sessionID"]==sid]
-                native_events=[e["data"] for e in rows if e["type"]=="native-event" and e["data"].get("data",{}).get("sessionID")==sid]
-                assertions=[e["data"] for e in rows if e["type"]=="assertion" and e["data"]["sessionID"]==sid]
-                after=[e["data"] for e in rows if e["type"]=="tool-after" and e["data"].get("sessionID")==sid]
-                evaluations=[e["data"] for e in rows if e["type"]=="permission-evaluate" and e["data"].get("sessionID")==sid
-                             and e["data"].get("metadata",{}).get("purpose")=="historical-engineering-evidence"]
-                pending=request(host,"GET",f"/api/session/{sid}/permission")
-                receipt.update(context=context,outer=outer,inner=inner,signal=signal,settlement=settled,
-                               native_events=native_events,assertions=assertions,permission_evaluations=evaluations,
-                               tool_after=after,pending_after=pending)
-                require(not any(e["type"]=="observer-failure" for e in rows),"Passive native observer failed")
-                require(len(context)==len(outer)==len(inner)==len(signal)==len(settled)==1 and context[0]["codemode"],
-                        "Missing or retried actual native Code Mode invocation/cancellation/settlement")
-                actual=context[0]
-                require(inner[0]["id"]==actual["id"] and inner[0]["messageID"]==outer[0]["messageID"]==actual["messageID"],
-                        "Native inner/outer invocation identity differs")
-                require(final.get("source")=={"type":"tool","messageID":outer[0]["messageID"],"id":outer[0]["id"]}
-                        and final.get("sessionID")==sid,"Native final request is not owned by actual outer invocation")
-                require(all(e["callID"]==actual["id"] and e["messageID"]==actual["messageID"] and e["agent"]==actual["agent"]
-                            for e in signal+settled+assertions),"Invocation changed across the cancellation boundary")
-                asked=[e["data"] for e in native_events if e["type"]=="permission.asked" and e["data"].get("id")==final["id"]]
-                require(len(asked)==1 and asked[0]==final,"Final wait was not observed in native asked event")
-                terminal=[e["data"] for e in native_events if e["type"]=="session.execution.interrupted"]
-                require(len(terminal)==1 and terminal[0]["reason"]=="user","No native user interruption terminal receipt")
-                require(signal[0]["hostAborted"] and not signal[0]["lifetimeAborted"],"Native ToolContext signal did not carry operator stop")
-                end=settled[0]
-                require(end["hostAborted"] and not end["lifetimeAborted"] and not end["productResolved"] and end["productThrewNativeReason"],
-                        "Actual product path did not propagate native cancellation")
-                require(end["bindings"]==["unavailable","unavailable"],"Cancelled read published staged selection bindings")
-                require(end["before"]==end["after"] and end["workAfterAbort"]==[],"Cancelled read performed protected owner work or durable mutation")
-                require(len(assertions)==8 and assertions[-1]["metadata"].get("view_sha256")==final["metadata"]["view_sha256"],
-                        "Cancellation retried admission or reached another native assertion")
-                require(not pending,"Native pending permission request did not settle")
-                require(not any(e["type"]=="permission.replied" and e["data"].get("requestID")==final["id"]
-                                and e["data"].get("reply") in ("once","always") for e in native_events),
-                        "Cancelled final request acquired a positive native grant")
-                require(not any(e["type"]=="session.retry.scheduled" for e in native_events),"Native execution retried after stop")
-                require(not any(e.get("status")=="completed" and e.get("tool") in ("qualification_read","execute") for e in after),
-                        "Cancelled inner/outer tool completed successfully")
-                require(not any(e["type"]=="session.tool.success" and e["data"].get("id")==outer[0]["id"]
-                                and e["data"].get("assistantMessageID")==outer[0]["messageID"] for e in native_events),
-                        "Cancelled outer invocation persisted a native success")
-                visible=json.dumps({"after":after,"native_terminal":[e for e in native_events if e["type"] in ("session.tool.success","session.tool.failed")],
-                                    "provider_prompts":[e["data"].get("prompt") for e in rows if e["type"]=="provider-request"
-                                                        and e["data"].get("headers",{}).get("x-opencode-session-id")==sid]})
-                require(not any(value in visible for value in ["A independently admitted","C independently admitted",
-                            "HIDDEN_C_DEPENDS_ON_B","HIDDEN_B_RECORD",*staged[0]["tokens"]]),
-                        "Cancellation leaked staged material through native result/error/provider input")
-                receipt["status"]="PASS"
-                print("T04 native-cancellation "+json.dumps({"status":"PASS","sessionID":sid,"inner":actual["id"],
-                      "outer":outer[0]["id"],"final_request":final["id"],"assertions":len(assertions),"bindings":end["bindings"],
-                      "native_signal":end["hostAborted"],"work_after_abort":end["workAfterAbort"],"durable_unchanged":end["before"]==end["after"]}),flush=True)
-                report["status"]="CONTROLLED PRODUCT/NATIVE WITNESS PASS"
+                before_final=cancel_read("before-final")
+                pending_wait=cancel_read("pending")
+                report["native_cancellation"]={"before_final":before_final,"pending_assertion":pending_wait}
+                require(before_final=="PASS","Pre-final native cancellation not qualified")
+                report["status"]="CONTROLLED PRODUCT/NATIVE WITNESS PASS" if pending_wait=="PASS" else "CONTROLLED PRODUCT/NATIVE WITNESS PASS; NATIVE PENDING ASSERTION SETTLEMENT UNAVAILABLE"
             finally:
                 if host:host.close();host=None
                 if (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")

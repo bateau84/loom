@@ -13,7 +13,7 @@ import type { Store as StoreType, SQL } from "../../src/store.js"
 import type { LedgerRecord } from "../../src/model.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 import type { SemanticInvocation } from "../../src/semantic-ack.js"
-type Case={size:number;oracle?:boolean;vary?:boolean;revoke?:boolean;excluded?:boolean;exact?:boolean;cancel?:boolean}
+type Case={size:number;oracle?:boolean;vary?:boolean;revoke?:boolean;excluded?:boolean;exact?:boolean;cancel?:"pending"|"before-final"}
 type CancelTrace={signal:AbortSignal;afterAbort:string[];tokens:string[];invocation?:SemanticInvocation;resolved:boolean;nativeReason:boolean}
 type CancelMonitor={active?:CancelTrace}
 type Manifest={ids:string[];readers:Record<string,Case>}
@@ -173,7 +173,15 @@ export default Plugin.define({
             const original=trace?inventory():undefined
             const nativeIdentity={sessionID:tc.sessionID,agent:tc.agent,messageID:tc.messageID,callID:tc.id}
             const observedWork=(kind:string)=>{if(trace?.signal.aborted)trace.afterAbort.push(kind)}
-            const onAbort=()=>audit("cancel-signal",{...nativeIdentity,hostAborted:tc.signal.aborted,lifetimeAborted:lifetime.signal.aborted})
+            const bindings=()=>trace?.tokens.map((token,index)=>{
+              if(!trace.invocation)return "missing-invocation"
+              try{
+                const entry=registry.borrowLocalSelection(trace.invocation,token,index===0?"inspect":"continue-foundation")
+                entry.release();return "published"
+              }catch(error){return error instanceof SemanticReaderUnavailable?"unavailable":"unexpected-error"}
+            })??[]
+            const onAbort=()=>audit("cancel-signal",{...nativeIdentity,hostAborted:tc.signal.aborted,lifetimeAborted:lifetime.signal.aborted,
+              bindings:bindings(),before:original,atAbort:inventory()})
             const enc=encodeURIComponent
             const allowedResources=new Set([state.path,...state.ids.flatMap(id=>[
               "loom:evidence:discover:session:"+enc(id),
@@ -205,6 +213,21 @@ export default Plugin.define({
                 if(request.resources.some(value=>!allowedResources.has(value)))throw new SemanticReaderUnavailable()
                 audit("assertion", {sessionID:tc.sessionID,agent:tc.agent,messageID:tc.messageID,callID:tc.id,
                   codemode:actual.codemode,resources:request.resources,metadata:request.metadata})
+                if(caseSpec.cancel==="before-final"&&request.metadata.view_sha256){
+                  // The fixture only pauses the normal owner audience check.
+                  // Native interruption wakes it; returning normally lets the
+                  // actual adapter/budget reject the aborted invocation.
+                  audit("cancel-ready",{...nativeIdentity,sha256:request.metadata.view_sha256})
+                  await new Promise<void>((resolve,reject)=>{
+                    const done=()=>{clearTimeout(timer);actual.signal.removeEventListener("abort",done);resolve()}
+                    const timer=setTimeout(()=>{
+                      actual.signal.removeEventListener("abort",done)
+                      reject(Error("Native cancellation barrier timed out"))
+                    },30000)
+                    actual.signal.addEventListener("abort",done,{once:true})
+                    if(actual.signal.aborted)done()
+                  })
+                }
                 if(caseSpec.revoke&&request.metadata.view_sha256){
                   audit("final-ready",{sessionID:tc.sessionID})
                   for(let i=0;!existsSync(join(root,"release-final"));i++){
@@ -289,16 +312,9 @@ export default Plugin.define({
                 // executeLocalReadSelection has settled, including its finally.
                 // Probe actual staged tokens through the real registry API.
                 // No product read or authorization is performed by these probes.
-                const bindings=trace.tokens.map((token,index)=>{
-                  if(!trace.invocation)return "missing-invocation"
-                  try{
-                    const entry=registry.borrowLocalSelection(trace.invocation,token,index===0?"inspect":"continue-foundation")
-                    entry.release();return "published"
-                  }catch(error){return error instanceof SemanticReaderUnavailable?"unavailable":"unexpected-error"}
-                })
                 audit("cancel-settled",{...nativeIdentity,hostAborted:tc.signal.aborted,lifetimeAborted:lifetime.signal.aborted,
                   productResolved:trace.resolved,productThrewNativeReason:trace.nativeReason,
-                  workAfterAbort:trace.afterAbort,bindings,before:original,after:inventory()})
+                  workAfterAbort:trace.afterAbort,bindings:bindings(),before:original,after:inventory()})
                 tc.signal.removeEventListener("abort",onAbort)
                 state.monitor.active=undefined
               }
