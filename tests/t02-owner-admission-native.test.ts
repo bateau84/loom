@@ -6,7 +6,9 @@ import { join } from "node:path"
 import { Observer } from "../src/context.js"
 import { Store, type SQL } from "../src/store.js"
 import { ObjectiveIndex } from "../src/objectives.js"
-import { canonical, type LedgerRecord } from "../src/model.js"
+import { LearningSources } from "../src/learning-sources.js"
+import { registeredLoom } from "./helpers/registered-loom.js"
+import { canonical, digest, type LedgerRecord } from "../src/model.js"
 import { openState } from "./helpers/evaluator-execution-fixture.js"
 
 const actor = {session_id:"owner",agent:"author"}
@@ -135,4 +137,94 @@ test("R1.2-05 objective original metadata does not mix admission with a competin
     expect(changed).toBe(true)
     expect(()=>index.ledgerSource(record.id)).toThrow(/unavailable/i)
   }finally{derived.close();peer.close();db.close();rmSync(root,{recursive:true,force:true})}
+})
+
+test("R1.2-03 registered answer withholds postcommit continuation and annotation when the pinned basis changes during native target verification",async()=>{
+  const f=await registeredLoom()
+  let peer:Database|undefined
+  try{
+    const q=(await f.invoke("record",{operation:"ask",to_agent:respondent.agent,question:"Blocking question",blocking:true},actor.session_id,actor.agent)).result as LedgerRecord
+    peer=new Database(join(f.directory,"state","loom","actions-v1",digest({project:"tool-help",canonical:f.directory}),"ledger.sqlite"))
+    const db=peer
+    let changed=false
+    // Only the native target lookup after the answer commit changes the
+    // fixture. All owner reads and writes use actual file-backed SQLite.
+    f.sessions.set(actor.session_id,{get id(){
+      if(!changed && db.query("SELECT 1 FROM ledger WHERE kind='answer'").get()){
+        changed=true;affect(db,q)
+      }
+      return actor.session_id
+    },projectID:"tool-help",location:{directory:f.directory}})
+    await expect(f.invoke("record",{operation:"answer",question_id:q.id,answer:"Committed response"},respondent.session_id,respondent.agent)).rejects.toThrow(/unavailable/i)
+    expect(changed).toBe(true)
+    expect(f.nativeInputs).toHaveLength(0)
+    expect(db.query("SELECT count(*) AS n FROM ledger WHERE kind='answer'").get()).toEqual({n:1})
+    expect(db.query("SELECT count(*) AS n FROM ledger WHERE json_extract(data,'$.data.format')='loom-answer-resume/v1'").get()).toEqual({n:0})
+    const clean=(await f.invoke("record",{operation:"ask",to_agent:respondent.agent,question:"Independent blocking question",blocking:true},actor.session_id,actor.agent)).result
+    const allowed=(await f.invoke("record",{operation:"answer",question_id:clean.id,answer:"Independent"},respondent.session_id,respondent.agent)).result
+    expect(allowed.resume.attempted).toBe(true)
+    expect(f.nativeInputs).toHaveLength(1)
+  }finally{peer?.close();await f.close()}
+})
+
+test("R1.2-02 and 05 purpose selection and original resolution share the source snapshot",()=>{
+  const root=mkdtempSync(join(tmpdir(),"loom-purpose-snapshot-")),state=openState(root)
+  const peer=new Database(join(root,"ledger.sqlite"))
+  try{
+    const observer=new Observer(state.store), e=event("snapshot"), start=observer.before(e), done=observer.after(finish(e))!
+    const base=state.learning.automatic.sources
+    const ref=base.retrospectiveOriginal("ledger-record",start.id,actor.session_id,actor.session_id)!.ref
+    let changed=false
+    const sql:SQL={exec:s=>state.ledger.exec(s),prepare(s){
+      const stmt=state.ledger.prepare(s)
+      return {get(...args){
+        if(!changed&&s.includes("SELECT id FROM ledger WHERE session_id=? AND kind='observation'")&&s.includes("learning_purpose")){
+          changed=true;affect(peer,done,{...done.data,learning_purpose:"contains-evaluation"})
+        }
+        return stmt.get(...args)
+      },all:(...args)=>stmt.all(...args),run:(...args)=>stmt.run(...args)}
+    }}
+    const sources=new LearningSources(state.store,sql,state.derived)
+    expect(sources.resolve(ref,sources.namespace)?.ref).toEqual(ref)
+    expect(changed).toBe(true)
+    expect(()=>sources.resolve(ref,sources.namespace)).toThrow(/unavailable/i)
+  }finally{peer.close();state.close();rmSync(root,{recursive:true,force:true})}
+})
+
+test("R1.2-04 transitive non-anchor ancestry and idempotent objective returns refuse affected originals",()=>{
+  const root=mkdtempSync(join(tmpdir(),"loom-objective-ancestry-")),state=openState(root)
+  try{
+    const index=state.learning.objectives, make=(statement:string)=>state.store.record(actor,undefined,{kind:"result",statement})
+    const anchor=make("Anchor"), prior=make("Prior"), next=make("Next"), last=make("Last")
+    const original=index.ledgerSource(anchor.id)
+    const goal=index.create(actor,original,"Goal")
+    const first=index.link(actor,{objective_id:goal.id,phase:"coordination",source:index.ledgerSource(prior.id)})
+    const second=index.link(actor,{objective_id:goal.id,phase:"continuation",source:index.ledgerSource(next.id),related_sequence:first.sequence})
+    affect(state.ledger,prior)
+    const before=state.derived.query("SELECT * FROM learning_objective_links ORDER BY sequence").all()
+    expect(()=>index.link(actor,{objective_id:goal.id,phase:"coordination",source:index.ledgerSource(last.id),related_sequence:second.sequence,relation:"addresses"})).toThrow(/unavailable/i)
+    expect(state.derived.query("SELECT * FROM learning_objective_links ORDER BY sequence").all()).toEqual(before)
+    affect(state.ledger,anchor)
+    expect(()=>index.create(actor,original,"Goal")).toThrow(/unavailable/i)
+    expect(state.derived.query("SELECT * FROM learning_objective_links ORDER BY sequence").all()).toEqual(before)
+  }finally{state.close();rmSync(root,{recursive:true,force:true})}
+})
+
+test("R1.2-02 and 05 complete and incremental processing refuse an affected specialized basis without successful derived mutation",async()=>{
+  for(const incremental of [false,true]){
+    const root=mkdtempSync(join(tmpdir(),"loom-population-admission-")),state=openState(root)
+    try{
+      const foreign=state.store.record({session_id:"foreign",agent:"author"},undefined,{kind:"result",statement:"Historical anchor"})
+      const index=state.learning.objectives
+      index.create(actor,index.ledgerSource(foreign.id),"Existing authored objective")
+      affect(state.ledger,foreign)
+      const snapshot=()=>canonical((state.derived.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all() as {name:string}[])
+        .map(({name})=>({name,rows:state.derived.query('SELECT * FROM "'+name.replaceAll('"','""')+'"').all().map(row=>canonical(row)).sort()})))
+      const before=snapshot()
+      await expect(state.learning.automatic.run(actor.session_id,async()=>{},new AbortController().signal,{incremental})).rejects.toThrow(/unavailable/i)
+      expect(snapshot()).toBe(before)
+      state.ledger.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(foreign),foreign.id)
+      expect((await state.learning.automatic.run(actor.session_id,async()=>{},new AbortController().signal,{incremental})).state).toBe("complete")
+    }finally{state.close();rmSync(root,{recursive:true,force:true})}
+  }
 })

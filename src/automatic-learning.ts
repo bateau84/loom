@@ -199,7 +199,7 @@ export class AutomaticLearning {
     this.dispatches = new EngineeringDispatches(db, this.sources)
     this.sources.bindDispatches(this.dispatches)
     this.subjects = new EvaluationSubjects(db, this.sources)
-    this.history = new EvaluationStore(db, (ref, namespace) => this.sources.resolve(ref, namespace) !== null)
+    this.history = new EvaluationStore(db, (ref, namespace) => this.sources.resolve(ref, namespace) !== null, Date.now, actionDB)
   }
 
   private analyze(member: EvaluationMember): MemberBody {
@@ -372,10 +372,14 @@ export class AutomaticLearning {
       batch = null
     }
     if (!batch) {
-      const frozen = this.sources.snapshot(session)
-      if (!frozen.members.length) return { state: "empty" }
-      batch = this.history.freeze({ owner_session: session, scope_key: "permitted-session-evidence", source_store_id: this.sources.namespace,
-        boundary: frozen.boundary, method: DESCRIPTIVE_METHOD, members: frozen.members })
+      // The final purpose/eligibility selection and frozen membership commit
+      // share the same owner vector, as in incremental establishment.
+      batch=withOwnerSnapshots([this.actionDB].filter(db=>db!==this.db),()=>withOwnerWrite(this.db,()=>{
+        const frozen=this.sources.snapshot(session)
+        return frozen.members.length?this.history.freeze({owner_session:session,scope_key:"permitted-session-evidence",
+          source_store_id:this.sources.namespace,boundary:frozen.boundary,method:DESCRIPTIVE_METHOD,members:frozen.members}):null
+      }))
+      if(!batch)return {state:"empty"}
     }
     if (batch.previous_batch_id) this.history.invalidate(batch.previous_batch_id, session, "later-authorized-source-boundary")
     const acquisition = this.history.claim(batch.id, this.worker)

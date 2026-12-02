@@ -386,11 +386,9 @@ export class LearningSources {
   /** Freeze the entire permitted population or fail; a safety cap is never a successful prefix. */
   snapshot(session: string): { members: EvaluationMember[]; boundary: Record<string, number | string> } {
     uid(session, "learning Session")
-    const connections = [...new Set([this.actionDB, this.learningDB])], opened: SQL[] = []
-    try {
-      // Separate read snapshots form a vector boundary, not a cross-database
-      // atomic snapshot. Publication and every reader revalidate original hashes.
-      for (const db of connections) { db.exec("BEGIN"); opened.push(db) }
+    // The caller can retain the vector through its own learning write. No
+    // cross-database timestamp is claimed; publication revalidates originals.
+    return this.subjectSnapshot(()=>{
       this.store.requireLegacyScope({ session_id: session })
       const rows = this.actionDB.prepare("SELECT id,seq FROM ledger WHERE session_id=? ORDER BY seq LIMIT ?")
         .all(session, SOURCE_LIMIT + 1) as Array<{ id: string; seq: number }>
@@ -438,8 +436,7 @@ export class LearningSources {
         group("review:" + review.request_id, "session", refs)
       }
       const eligible = members.map(member => ({ ...member, source_refs: member.source_refs.filter(ref => !this.evaluationPurpose(ref) && this.isEngineeringEligible(ref)) })).filter(member => member.source_refs.length)
-      for (const db of opened.reverse()) db.exec("COMMIT")
       return { members: eligible, boundary: { ledger: rows.at(-1)?.seq ?? 0, objectives: objectives.at(-1)?.sequence ?? 0, objective_links: linkBoundary, review_requests: reviews.at(-1)?.sequence ?? 0, review_relationships: relationshipBoundary } }
-    } catch (error) { for (const db of opened.reverse()) { try { db.exec("ROLLBACK") } catch {} } throw error }
+    })
   }
 }

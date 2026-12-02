@@ -215,7 +215,7 @@ export class ObjectiveIndex {
   private transaction<T>(fn: () => T): T {
     // Keep the original-owner admission and all derived reads in one ledger
     // snapshot while the objective owner commits its own atomic write.
-    return withOwnerSnapshots([this.actionDB],()=>{
+    return withOwnerSnapshots([this.actionDB].filter(db=>db!==this.db),()=>{
       this.db.exec("BEGIN IMMEDIATE")
       try { const result = fn(); this.db.exec("COMMIT"); return result }
       catch (error) { this.db.exec("ROLLBACK"); throw error }

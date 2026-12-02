@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode,
   canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 import type { SQL, Store } from "./store.js"
@@ -25,6 +25,8 @@ export function questionRecipient(raw: unknown): QuestionRecipient {
 /** Ephemeral post-COMMIT handoff only. Never stored, exposed by reads, or reconstructed. */
 export type AnswerCommit = { record: LedgerRecord;
   resume?: { question_id: string; answer_id: string; asking_session_id: string }
+  /** Private immediate handoff; never persisted or returned as native result. */
+  resume_basis?: { question_sha256: string; answer_sequence: number }
   continuation?: { owner: "native-subagent-execution"; question_id: string; reason: "direct-native-subagent" }
 }
 export const QUESTION_DISPATCH = { status: "not-attempted", reason: "policy-capability-unavailable" } as const
@@ -294,9 +296,10 @@ export class Collaboration {
   questionForRouting(questionID:string): LedgerRecord {
     return this.atomic(false,()=>this.record(questionID,"question"))
   }
-  private admitBindingBasis(question:LedgerRecord): void {
-    requireLegacyAffectedRows(this.db,"l.kind='result' AND "+affectedPayloadMember("question_id")+" AND "+
-      affectedPayloadMember("format"),[question.id,"loom-question-respondent-binding/v1"])
+  private admitBindingBasis(question:LedgerRecord, through?:number): void {
+    requireLegacyAffectedRows(this.db,"l.kind='result'"+
+      (through===undefined?"":" AND c.seq<=?")+" AND "+affectedPayloadMember("question_id")+" AND "+
+      affectedPayloadMember("format"),[...(through===undefined?[]:[through]),question.id,"loom-question-respondent-binding/v1"])
   }
   private admitAnswerBasis(question:LedgerRecord, through?:number): void {
     requireLegacyAffectedRows(this.db,"l.kind='answer' AND c.action_id IS ?"+
@@ -368,7 +371,9 @@ export class Collaboration {
           verification: question.data.format === "loom-question/v2"
             ? "Intended respondent identity checked; response only, not resolution, approval, user provenance or execution permission"
             : "Response only; not resolution, approval or execution permission" } })
-      return { record, question, first: !prior }
+      const position=this.db.prepare("SELECT seq FROM ledger WHERE id=?").get(record.id) as {seq:number}|undefined
+      if(!position||!Number.isSafeInteger(position.seq))throw new Error("Committed answer position unavailable")
+      return { record, question, first: !prior, position:position.seq }
     })
     // atomic() has returned only after COMMIT succeeded. No callback or native I/O
     // runs inside the transaction. Later answers never inherit a lost handoff.
@@ -385,7 +390,44 @@ export class Collaboration {
       return { record, continuation: { owner: "native-subagent-execution", question_id: question.id,
         reason: "direct-native-subagent" } }
     return { record, resume: { question_id: question.id, answer_id: record.id,
-      asking_session_id: question.session_id } }
+      asking_session_id: question.session_id },
+      resume_basis:{question_sha256:digest(question),answer_sequence:committed.position} }
+  }
+  /** Recheck the exact already-committed basis after the native target lookup.
+   * Later independent answers cannot change which answer was first at its
+   * commit boundary. This is not a new permission or native delivery grant. */
+  private admitAnswerHandoff(committed:AnswerCommit):void {
+    const {resume,basis,record}={resume:committed.resume,basis:committed.resume_basis,record:committed.record}
+    if(!resume||!basis||resume.answer_id!==record.id)throw new SemanticReaderUnavailable()
+    const question=this.record(resume.question_id,"question")
+    if(digest(question)!==basis.question_sha256||question.session_id!==resume.asking_session_id)
+      throw new SemanticReaderUnavailable()
+    this.store.requireLegacyScope({record_id:record.id,session_id:record.session_id})
+    this.admitAnswerBasis(question,basis.answer_sequence)
+    const candidate=this.candidates("SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE id=? AND session_id=? AND kind='answer' AND seq=?",
+      [record.id,record.session_id,basis.answer_sequence])
+    const actual=this.load(candidate,{bytes:0})[0]
+    if(!actual)throw new SemanticReaderUnavailable()
+    const {sequence:_sequence,...original}=actual
+    if(digest(original)!==digest(record))throw new SemanticReaderUnavailable()
+    if(question.data.format==="loom-question/v2"&&typeof question.data.expected_agent==="string"){
+      this.admitBindingBasis(question,basis.answer_sequence)
+      const bound=this.db.prepare(`SELECT json_extract(data,'$.data.session_id') AS session_id FROM ledger
+        WHERE kind='result' AND json_extract(data,'$.data.format')='loom-question-respondent-binding/v1'
+        AND json_extract(data,'$.data.question_id')=? AND seq<=? LIMIT 1`).get(question.id,basis.answer_sequence) as {session_id?:string}|undefined
+      if(bound?.session_id!==record.session_id)throw new SemanticReaderUnavailable()
+    }
+  }
+  assertAnswerHandoff(committed:AnswerCommit):void {
+    this.atomic(false,()=>this.admitAnswerHandoff(committed))
+  }
+  annotateAnswerHandoff(committed:AnswerCommit,data:Record<string,unknown>):LedgerRecord {
+    return this.atomic(true,()=>{
+      this.admitAnswerHandoff(committed)
+      const record=committed.record
+      return this.store.append({session_id:record.session_id,agent:"system",kind:"result",
+        ...(record.action_id?{action_id:record.action_id}:{}),...(record.node_id?{node_id:record.node_id}:{}),data})
+    })
   }
   private latest(action: string, node: string, allowance: ReadAllowance = { bytes: 0 }) {
     requireLegacyLedger(this.db, "action_id=? AND kind IN ('completion','reopen')", [action])
