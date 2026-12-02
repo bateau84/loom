@@ -1,4 +1,5 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority, stageLocalLedgerCandidates, type LocalCandidateAuthority } from "./semantic-reader.js"
+import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
 import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolver } from "./semantic-meaning.js"
@@ -231,6 +232,11 @@ export class Store {
       return Object.freeze({storeID:actual.store_id,location:this.captureScope(),through:ceiling.through,
         asOf:new Date().toISOString(),sessions:Object.freeze(rows.map(row=>uid(row.session_id,"source Session")))})
     })
+  }
+  /** Trusted owner path, never a public input or stored permission receipt. */
+  stageSemanticLedgerCandidates(boundary:{storeID:string;location:string|object;through:number},sessions:readonly string[],budget:SemanticReadBudget,authority:LocalCandidateAuthority){
+    if(boundary.storeID!==this.reviews.storeID||boundary.location!==this.captureScope())throw new SemanticReaderUnavailable()
+    return stageLocalLedgerCandidates(this.db,boundary.storeID,boundary.through,sessions,budget,authority)
   }
   readAdmittedLocalBase(pin: unknown, authority: RetainedOwnerAuthority, signal: AbortSignal) {
     return readAdmittedLocalBase(this.db, this.reviews.storeID, pin, authority, signal)

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord, type Actor, type Focus } from "./model.js"
 import type { SQL } from "./store.js"
+import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import { inspectLocalMeaning, parseRichDescriptor, richDescriptorSQL, claimPin, type LocalClaimKey } from "./semantic-meaning.js"
 
 /** Dormant reader boundary. No production host profile is qualified to release
@@ -593,4 +594,155 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
     bytes+=Buffer.byteLength(canonical(record),"utf8")
     if(bytes>4194304)return unavailable()
   }
+}
+
+
+/** A source owner must independently establish complete actual material and
+ * intended-use eligibility for this metadata unit. No positive production
+ * implementation is supplied. These callbacks are non-interactive owner
+ * checks, not native assertions or a new permission mechanism. An empty
+ * dependency list or stored qualification does not establish independence. */
+export type LocalCandidateAuthority = {
+  assertBasis(key:LedgerKey, required:readonly LocalResolvedLedgerPin[]):void|Promise<void>
+}
+type CandidateMetadata = Readonly<{key:LedgerKey;meta:Descriptor;required:readonly LocalResolvedLedgerPin[];revision:string|null}>
+const candidateKinds="('claim','result','concern','assessment','qa')"
+function candidateIdentity(db:SQL,storeID:string){
+  const row=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
+  if(row?.store_id!==storeID)return unavailable()
+}
+/** Restricted whole-record discovery profile. Legacy observation-ID and
+ * locator material, observations and qualified non-ledger references require
+ * their existing separate owners; they cannot be approximated by this path. */
+function candidateMetadata(db:SQL,key:LedgerKey,through:number):Descriptor{
+  const row=db.prepare("SELECT CASE WHEN json_valid(data) THEN CASE WHEN "+
+    empty("$.data.evidence_ids")+" AND "+empty("$.data.artifact_refs")+
+    " AND NOT EXISTS (SELECT 1 FROM json_tree(data,'$.data.semantic_v1') WHERE key='state' AND atom='qualified') "+
+    "THEN 1 ELSE 0 END ELSE 0 END AS eligible FROM ledger WHERE id=? AND session_id=? AND seq<=? "+
+    "AND kind IN "+candidateKinds+" AND typeof(data)='text' AND octet_length(data)<=393216")
+    .get(key.record_id,key.session_id,through) as {eligible:number}|undefined
+  if(row?.eligible!==1)return unavailable()
+  const meta=descriptor(db,key)
+  if(meta.profile==="observation")return unavailable()
+  return Object.freeze(meta)
+}
+function candidatePin(key:LedgerKey,revision:string):LocalResolvedLedgerPin{
+  return localPin({key,revision,representation:"ledger-original",resolution:{kind:"owner-key"}},key.store_id)
+}
+function candidateBytes(db:SQL,unit:CandidateMetadata,through:number,budget:SemanticReadBudget){
+  const current=candidateMetadata(db,unit.key,through)
+  if(current.profile!==unit.meta.profile||current.dependencies!==unit.meta.dependencies)return unavailable()
+  const row=db.prepare("SELECT octet_length(data) AS bytes FROM ledger WHERE id=? AND session_id=? AND seq<=?")
+    .get(unit.key.record_id,unit.key.session_id,through) as {bytes:number}|undefined
+  if(!row||!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>393216)return unavailable()
+  // Charge the actual stored byte count before protected bytes cross SQL.
+  budget.candidate("significant",1,row.bytes,0)
+  const bytes=originalBytes(db,unit.key,unit.meta)
+  if(Buffer.byteLength(bytes,"utf8")!==row.bytes)return unavailable()
+  const pin=candidatePin(unit.key,createHash("sha256").update(bytes,"utf8").digest("hex"))
+  if(unit.revision!==null&&unit.revision!==pin.revision)return unavailable()
+  return {pin,record:decodeOriginal(bytes,pin,unit.meta)}
+}
+/** Internal coherent metadata preflight over already admitted Sessions. No
+ * matching, content hydration or returned result before all eligible closures
+ * and final capacity have been established. Each candidate has a private
+ * staged closure; failed units cannot donate grants or dependency metadata. */
+export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:number,sessions:readonly string[],
+  budget:SemanticReadBudget,authority:LocalCandidateAuthority){
+  budget.check()
+  if(!Number.isSafeInteger(through)||through<0||!authority||typeof authority.assertBasis!=="function")return unavailable()
+  const allowed=new Set(sessions.map(identifier))
+  const roots:LedgerKey[]=[]
+  for(const session of [...allowed].sort()){
+    budget.check()
+    const rows=withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      return db.prepare("SELECT id FROM ledger WHERE session_id=? AND seq<=? AND kind IN "+candidateKinds+
+        " ORDER BY id LIMIT ?").all(session,through,budget.remainingPreflight()+1) as {id:unknown}[]
+    })
+    // Refuse an incomplete bounded inventory, never a truncated success.
+    budget.preflight(rows.length,0)
+    for(const row of rows)roots.push(Object.freeze({kind:"ledger",store_id:storeID,session_id:session,record_id:identifier(row.id)}))
+  }
+  const candidates:{root:LedgerKey;units:readonly CandidateMetadata[]}[]=[]
+  for(const root of roots){
+    const staged=new Map<string,CandidateMetadata>(),pending=new Set<string>()
+    async function stage(key:LedgerKey,revision:string|null,isRoot=false):Promise<boolean>{
+      budget.check()
+      // No metadata lookup, row count or body query in an unadmitted Session.
+      if(!allowed.has(key.session_id))return false
+      const id=canonical(key),previous=staged.get(id)
+      if(previous)return previous.revision===revision
+      if(pending.has(id)||staged.size+pending.size>=10)return false
+      if(!isRoot)budget.preflight(1,0)
+      pending.add(id)
+      let meta:Descriptor,required:readonly LocalResolvedLedgerPin[]
+      try{
+        meta=withOwnerSnapshots([db],()=>{candidateIdentity(db,storeID);return candidateMetadata(db,key,through)})
+        required=dependencies(meta,storeID)
+      }catch(error){if(error instanceof SemanticReaderUnavailable)return false;throw error}
+      for(const dep of required){
+        budget.preflight(0,1)
+        if(!await stage(dep.key,dep.revision))return false
+      }
+      // A source owner decides the actual whole-record basis, separately
+      // from its Session admission. Unknown and terminal errors propagate.
+      try{
+        const claims=descriptorClaims(meta,storeID)
+        for(const claim of claims){
+          const pin=claimPin(claim,storeID),target=staged.get(canonical(pin.key))
+          if(!target||target.revision!==pin.revision||claim.slot>=descriptorSlots(target.meta,storeID))return false
+        }
+        await authority.assertBasis(key,required)
+      }catch(error){budget.check();if(error instanceof SemanticReaderUnavailable)return false;throw error}
+      budget.check()
+      pending.delete(id)
+      staged.set(id,Object.freeze({key,meta,required,revision}))
+      return true
+    }
+    if(await stage(root,null,true))candidates.push({root,units:Object.freeze([...staged.values()])})
+  }
+  // The private material plan cannot be reused for a later invocation.
+  let hydrated=false
+  let material:readonly LocalResolvedLedgerPin[]|undefined
+  const hydrate=()=>{
+    if(hydrated)return unavailable()
+    hydrated=true
+    return withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      const result:{pin:LocalResolvedLedgerPin;record:LedgerRecord;basis:readonly LocalResolvedLedgerPin[]}[]=[]
+      const pins=new Map<string,LocalResolvedLedgerPin>()
+      for(const candidate of candidates){
+        const closure:LocalResolvedLedgerPin[]=[]
+        let selected:{pin:LocalResolvedLedgerPin;record:LedgerRecord}|undefined
+        for(const unit of candidate.units){
+          const row=candidateBytes(db,unit,through,budget)
+          const id=canonical(unit.key),prior=pins.get(id)
+          if(prior&&prior.revision!==row.pin.revision)return unavailable()
+          pins.set(id,row.pin);closure.push(row.pin)
+          if(id===canonical(candidate.root))selected=row
+        }
+        if(!selected)return unavailable()
+        result.push({...selected,basis:Object.freeze(closure)})
+      }
+      material=Object.freeze([...pins.values()])
+      return {candidates:Object.freeze(result),material}
+    })
+  }
+  const revalidate=async()=>{
+    if(!material)return unavailable()
+    // Current owner eligibility for the complete material, not old grants.
+    for(const candidate of candidates)for(const unit of candidate.units){
+      budget.check();await authority.assertBasis(unit.key,unit.required);budget.check()
+    }
+    const expected=new Map(material.map(pin=>[canonical(pin.key),pin]))
+    withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      for(const candidate of candidates)for(const unit of candidate.units){
+        const row=candidateBytes(db,unit,through,budget)
+        if(expected.get(canonical(row.pin.key))?.revision!==row.pin.revision)return unavailable()
+      }
+    })
+  }
+  return {hydrate,revalidate}
 }

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { Store } from "../src/store.js"
 import { SemanticReaderUnavailable } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
-import { admitCurrentLedgerDomains, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -110,4 +110,35 @@ test("cancellation after actual assertion prevents subsequent work and final rel
   const reason=new Error("cancel")
   await expect(b.permission(["a"],"common",0,async()=>{},async()=>{ctl.abort(reason)})).rejects.toBe(reason)
   expect(()=>b.reserveFinal(["a"],1)).toThrow(reason)
+})
+
+
+test("real local candidate preflight and final assertion exclude denied Session content",async()=>{
+  const f=fixture(["a","b","c"])
+  try{
+    const o=owner([resource("b")])
+    const checks:string[]=[]
+    const read=await prepareCurrentLedgerRead(f.store,{...o.authority,assertBasis(key){checks.push(key.session_id)}},
+      signal(),"current-location",0)
+    expect(read.candidates.map(c=>c.record.session_id)).toEqual(["a","c"])
+    expect(read.material.map(p=>p.key.session_id)).toEqual(["a","c"])
+    expect(checks).toEqual(["a","c"])
+    const content=JSON.stringify({result:read.candidates.map(c=>c.record.data.statement)})
+    expect(await read.release(content,0)).toBe(content)
+    expect(o.calls.at(-1)).not.toContain(resource("b"))
+    expect(o.calls.at(-1)).toContain(resource("a"))
+    expect(o.calls.at(-1)).toContain(resource("c"))
+  }finally{f.db.close()}
+})
+test("revoked final authorization does not release the old view",async()=>{
+  const f=fixture(["a"])
+  try{
+    const o=owner()
+    let final=false
+    const read=await prepareCurrentLedgerRead(f.store,{...o.authority,assertBasis(){},
+      assertNative(request){if(request.metadata.view_sha256){final=true;throw refusal()}}},signal(),"current-location",0)
+    await expect(read.release("{}",0)).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+    expect(final).toBe(true)
+    await expect(read.release("{}",0)).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+  }finally{f.db.close()}
 })

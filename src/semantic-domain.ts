@@ -1,5 +1,5 @@
 import { uid } from "./model.js"
-import { SemanticReaderUnavailable } from "./semantic-reader.js"
+import { SemanticReaderUnavailable, type LocalCandidateAuthority } from "./semantic-reader.js"
 import type { Store } from "./store.js"
 import { SemanticReadBudget, type SemanticReadLimits } from "./semantic-read-budget.js"
 
@@ -101,4 +101,50 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
   // yet; this result is private to the in-flight controlled composition.
   return Object.freeze({invocation,scope,storeID:boundary.storeID,location:boundary.location,
     through:boundary.through,asOf:boundary.asOf,common,domains:Object.freeze(admitted)})
+}
+
+
+/** Dormant T05 composition seam, not a registered tool route. The complete
+ * local owner inventory is admitted before matching. The conservative
+ * whole-record profile withholds unsupported units. Candidate records and
+ * pins are internal material, not wire output. */
+export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  signal:AbortSignal,scope:"current-location"|"current-session",offers:number){
+  const budget=new SemanticReadBudget(signal,authority.limits)
+  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope)
+  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,authority)
+  // All admitted domains influence the completeness of this restricted
+  // scope. No failed domain or optional owner enters the final union.
+  const resources=distinct([...admitted.common,...admitted.domains.flatMap(d=>d.resources)])
+  budget.reserveFinal(resources,offers)
+  // Reserve each lane; this local whole-record reader only hydrates in the
+  // significant lane. T05 owns ranking/traversal and the remaining lanes.
+  budget.allocateLanes({significant:{candidates:97000,visits:2000},
+    dependencies:{candidates:1000,visits:2000},subject:{candidates:1000,visits:2000},chronology:{candidates:1000,visits:2000}})
+  const selected=plan.hydrate()
+  let released=false
+  const release=async(content:string,actualOffers:number)=>{
+    if(released)return unavailable()
+    released=true
+    budget.check()
+    await authority.assertRoute();budget.check()
+    if(store.captureScope()!==admitted.location)return unavailable()
+    for(const domain of admitted.domains){await authority.assertSession(domain.sessionID);budget.check()}
+    await plan.revalidate();budget.check()
+    // Any reduction in qualified delivery capacity invalidates this read.
+    const current=authority.limits
+    if(!current||current.maxResponseBytes<Buffer.byteLength(content,"utf8")||
+      current.maxResponseLines<content.split("\n").length||current.maxResources<resources.length||
+      current.maxResourceBytes<Buffer.byteLength(JSON.stringify(resources),"utf8"))return unavailable()
+    await budget.final(resources,content,actualOffers,
+      digest=>authority.assertAudience(request(admitted.invocation,resources,digest)),
+      async digest=>{
+        try{await authority.assertNative(request(admitted.invocation,resources,digest))}
+        catch(error){signal.throwIfAborted();if(recoverable(error))return unavailable();throw error}
+      })
+    // No asynchronous source access after the final decision.
+    signal.throwIfAborted()
+    return content
+  }
+  return {budget,boundary:admitted,candidates:selected.candidates,material:selected.material,release}
 }

@@ -53,7 +53,7 @@ export class SemanticReadBudget {
     recordCandidates:0,storedBytes:0,admittedVisits:0,ownerCalls:0,externalBytes:0}
   readonly limits:SemanticReadLimits
   constructor(readonly signal:AbortSignal,limits:SemanticReadLimits){
-    if(!limits)return unavailable()
+    if(!limits)throw new SemanticReaderUnavailable()
     this.limits=Object.freeze({
       maxResources:Math.min(positive(limits.maxResources),PROCESSING_LIMITS.values-1),
       maxResourceBytes:Math.min(positive(limits.maxResourceBytes),PROCESSING_LIMITS.valueChars),
@@ -79,6 +79,7 @@ export class SemanticReadBudget {
   }
   remainingInventory(){this.check();return SEMANTIC_READ_LIMITS.inventoryUnits-this.used.inventoryUnits}
   inventory(units:number){this.add("inventoryUnits",units,SEMANTIC_READ_LIMITS.inventoryUnits)}
+  remainingPreflight(){this.check();return SEMANTIC_READ_LIMITS.preflightUnits-this.used.preflightUnits}
   preflight(units:number,visits:number){
     this.add("preflightUnits",units,SEMANTIC_READ_LIMITS.preflightUnits)
     this.add("preflightVisits",visits,SEMANTIC_READ_LIMITS.preflightVisits)
