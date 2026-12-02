@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -273,17 +273,28 @@ export class Store {
       return this.observe(actor, focus, { ...data, work_scope: workScope }, fingerprint)
     })
   }
-  private observationBoundary(key: string, phase: string, limit: number): LedgerRecord[] {
+  private admitObservationBasis(key: string, session?: string): void {
+    // The correlation key includes the actual host Session. An affected
+    // start/finish (including one hidden by duplicate enclosing data) cannot
+    // establish absence, ambiguity, attribution or wrapper eligibility.
+    requireLegacyAffectedRows(this.db, "l.kind='observation'"+
+      (session === undefined ? "" : " AND c.session_id=?")+" AND "+affectedPayloadMember("correlation_key"),
+      session === undefined ? [key] : [session,key])
+  }
+  private observationBoundary(key: string, phase: string, limit: number, session?: string): LedgerRecord[] {
     return this.db.prepare(`SELECT ${guardedData()} FROM ledger WHERE kind='observation'
       AND json_extract(data,'$.data.correlation_key')=?
-      AND json_extract(data,'$.data.phase')=? ORDER BY seq LIMIT ?`)
-      .all(key, phase, limit).map(row => parse<LedgerRecord>(row))
+      AND json_extract(data,'$.data.phase')=?${session===undefined?"":" AND session_id=?"} ORDER BY seq LIMIT ?`)
+      .all(key, phase, ...(session===undefined?[]:[session]), limit).map(row => parse<LedgerRecord>(row))
   }
   /** Eligibility only, not proof of pairing; finishObservation rechecks atomically. */
   hasUnfinishedObservationStart(key: string, actor?: Actor): boolean {
-    const starts = this.observationBoundary(key, "started", 2)
-    return starts.length === 1 && this.observationBoundary(key, "finished", 1).length === 0
-      && (!actor || starts[0]!.session_id === actor.session_id && starts[0]!.agent === actor.agent)
+    return withOwnerSnapshots([this.db], () => {
+      this.admitObservationBasis(key,actor?.session_id)
+      const starts = this.observationBoundary(key, "started", 2,actor?.session_id)
+      return starts.length === 1 && this.observationBoundary(key, "finished", 1,actor?.session_id).length === 0
+        && (!actor || starts[0]!.session_id === actor.session_id && starts[0]!.agent === actor.agent)
+    })
   }
   /**
    * At most two starts and one finish are read through an index. Counts/order,
@@ -293,8 +304,9 @@ export class Store {
   finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true): LedgerRecord | undefined {
     return this.transaction(() => {
       const key = String(data.correlation_key)
-      const starts = this.observationBoundary(key, "started", 2)
-      const finished = this.observationBoundary(key, "finished", 1).length > 0
+      this.admitObservationBasis(key,actor.session_id)
+      const starts = this.observationBoundary(key, "started", 2,actor.session_id)
+      const finished = this.observationBoundary(key, "finished", 1,actor.session_id).length > 0
       const start = starts[0]
       const reason = !allowPairing ? "capture-gap"
         : starts.length > 1 ? "ambiguous-host-call"

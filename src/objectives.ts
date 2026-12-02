@@ -213,13 +213,18 @@ export class ObjectiveIndex {
   }
 
   private transaction<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE")
-    try { const result = fn(); this.db.exec("COMMIT"); return result }
-    catch (error) { this.db.exec("ROLLBACK"); throw error }
+    // Keep the original-owner admission and all derived reads in one ledger
+    // snapshot while the objective owner commits its own atomic write.
+    return withOwnerSnapshots([this.actionDB],()=>{
+      this.db.exec("BEGIN IMMEDIATE")
+      try { const result = fn(); this.db.exec("COMMIT"); return result }
+      catch (error) { this.db.exec("ROLLBACK"); throw error }
+    })
   }
 
   /** Resolve a real ledger row by ID without materializing its private body. */
   ledgerSource(recordID: string): ObjectiveSource {
+    return withOwnerSnapshots([this.actionDB],()=>{
     requireLegacyLedger(this.actionDB, "id=?", [simple(recordID, "record_id")])
     // CASE guards are inside SQL: malformed or oversized scalars must never be
     // copied into the driver, even when the whole original record is bounded.
@@ -254,6 +259,7 @@ export class ObjectiveIndex {
       ...(Number.isSafeInteger(occurred) && occurred >= 0 ? { occurred_at_ms: occurred } : {}),
       ...(row.action_id ? { action_id: row.action_id } : {}),
       ...(row.node_id ? { node_id: row.node_id } : {}) }
+    })
   }
 
   create(actor: Actor, source: ObjectiveSource, label: string, unitKey = "whole") {
@@ -261,6 +267,8 @@ export class ObjectiveIndex {
     return this.transaction(() => {
       const previous = this.db.prepare("SELECT * FROM learning_objectives WHERE source_key=? AND unit_key=?").get(key, unit) as ObjectiveRow | undefined
       if (previous) {
+        requireLegacyObjectiveBasis(this.db,this.actionDB,[previous.id])
+        if (source.type==="ledger-record") requireLegacyLedger(this.actionDB,"id=?",[simple(source.id,"record_id")])
         if (previous.label !== title) throw new Error("Objective anchor already exists with another label; use its original ID")
         return { ...previous, existing: true, authority: "source-linked interpretation, not a proof of outcome" }
       }
@@ -306,10 +314,14 @@ export class ObjectiveIndex {
       if (input.related_sequence === undefined) throw new Error("This relationship requires an earlier linked source sequence")
     }
     const related = input.related_sequence === undefined ? null : input.related_sequence
+    if (related !== null && (!Number.isSafeInteger(related) || related < 1 ||
+        !this.db.prepare("SELECT 1 FROM learning_objective_links WHERE objective_id=? AND sequence=?").get(objective, related)))
+      throw new Error("Related source must be an earlier link in this objective")
+    // The anchor and complete existing related ancestry determine the meaning
+    // of this write, including an idempotent return. An independent incoming
+    // original does not authorize a dependent legacy association.
+    requireLegacyObjectiveBasis(this.db,this.actionDB,[objective],related===null?[]:[related])
     if (related !== null) {
-      if (!Number.isSafeInteger(related) || related < 1 ||
-          !this.db.prepare("SELECT 1 FROM learning_objective_links WHERE objective_id=? AND sequence=?").get(objective, related))
-        throw new Error("Related source must be an earlier link in this objective")
       if (input.relation !== undefined) {
         const target = this.db.prepare("SELECT source_type,source_id,related_sequence FROM learning_objective_links WHERE objective_id=? AND sequence=?")
           .get(objective, related) as { source_type: string; source_id: string; related_sequence: number | null }

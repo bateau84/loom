@@ -1,4 +1,4 @@
-import { requireLegacyLedger } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember } from "./semantic-reader.js"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode,
   canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 import type { SQL, Store } from "./store.js"
@@ -288,6 +288,21 @@ export class Collaboration {
         context, context_attachments, reference, ...revisions } })
     })
   }
+  // Routing preflight reads the exact question, not unrelated answer pages.
+  // The actual mutation rechecks the same question and its dependencies after
+  // native verification, inside the owner transaction.
+  questionForRouting(questionID:string): LedgerRecord {
+    return this.atomic(false,()=>this.record(questionID,"question"))
+  }
+  private admitBindingBasis(question:LedgerRecord): void {
+    requireLegacyAffectedRows(this.db,"l.kind='result' AND "+affectedPayloadMember("question_id")+" AND "+
+      affectedPayloadMember("format"),[question.id,"loom-question-respondent-binding/v1"])
+  }
+  private admitAnswerBasis(question:LedgerRecord, through?:number): void {
+    requireLegacyAffectedRows(this.db,"l.kind='answer' AND c.action_id IS ?"+
+      (through===undefined?"":" AND c.seq<=?")+" AND "+affectedPayloadMember("question_id"),
+      [question.action_id??null,...(through===undefined?[]:[through]),question.id])
+  }
   /** Bind one verified native child before allowing it to receive or answer the question. */
   bindRespondent(questionID: string, sessionID: string, agent: string, dispatcherSession?: string): LedgerRecord {
     uid(sessionID, "respondent Session"); uid(questionID, "question ID")
@@ -296,6 +311,7 @@ export class Collaboration {
       if (question.data.format !== "loom-question/v2" || question.data.expected_agent !== agent ||
           question.data.expected_session || question.data.expected_parent_session !== dispatcherSession)
         throw new Error("Question is not owned by this dispatching Session or respondent")
+      this.admitBindingBasis(question)
       const bound = this.db.prepare(`SELECT 1 FROM ledger WHERE kind='result'
         AND json_extract(data,'$.data.format')='loom-question-respondent-binding/v1'
         AND json_extract(data,'$.data.question_id')=? LIMIT 1`).get(questionID)
@@ -328,6 +344,7 @@ export class Collaboration {
             verifiedParentSession !== question.data.expected_parent_session)
           throw new Error("Answering Session is not a verified child of the dispatching Session")
         if (expectedAgent) {
+          this.admitBindingBasis(question)
           const bound = this.db.prepare(`SELECT json_extract(data,'$.data.session_id') AS session_id
             FROM ledger WHERE kind='result'
             AND json_extract(data,'$.data.format')='loom-question-respondent-binding/v1'
@@ -342,7 +359,8 @@ export class Collaboration {
           throw new Error("Answering Session does not match the intended respondent")
       }
       const answer = answerContent(question.data, input)
-      const prior = this.db.prepare("SELECT 1 FROM ledger WHERE kind='answer' AND json_extract(data,'$.data.question_id')=? LIMIT 1").get(question.id)
+      this.admitAnswerBasis(question)
+      const prior = this.db.prepare("SELECT 1 FROM ledger WHERE kind='answer' AND action_id IS ? AND json_extract(data,'$.data.question_id')=? LIMIT 1").get(question.action_id??null,question.id)
       // No selection, current node, Plan or host availability is required to preserve an answer.
       const record = this.store.append({ ...actor, action_id: question.action_id, node_id: question.node_id, kind: "answer",
         data: { format: question.data.format === "loom-question/v2" ? "loom-answer/v2" : "loom-answer/v1",
@@ -405,8 +423,8 @@ export class Collaboration {
   }
   private questionRows(q: QuestionQuery, relevant?: string[], agent?: string, newest = false) {
     uid(q.action_id)
-    requireLegacyLedger(this.db, "action_id=? AND kind IN ('question','answer')", [q.action_id])
     const { after, limit } = page(q.after, q.limit)
+    requireLegacyLedger(this.db, "action_id=? AND seq>? AND kind='question'", [q.action_id,after])
     if (q.node_id !== undefined) uid(q.node_id)
     if (q.respondent !== undefined) text(q.respondent, "respondent", 100)
     const state = q.state ?? "open"
@@ -422,6 +440,12 @@ export class Collaboration {
       filter += ` AND (json_extract(q.data,'$.node_id') IS NULL${relevant.length ? ` OR json_extract(q.data,'$.node_id') IN (${relevant.map(() => "?").join(",")})` : ""}${agent ? ` OR ${agentRecipient}` : ""})`
       params.push(...relevant); if (agent) params.push(...Array(3).fill(agent))
     }
+    // Admit all answers that can affect this filtered question selection,
+    // including its state predicate, ordering and lookahead, not every answer
+    // in the Action. The question candidates have already been admitted.
+    requireLegacyAffectedRows(this.db,"l.kind='answer' AND c.action_id=? AND "+
+      affectedPayloadMember("question_id",`member.value IN (SELECT q.id FROM ledger q WHERE ${filter})`),
+      [q.action_id,...params])
     if (state !== "all") filter += ` AND ${state === "open" ? "NOT " : ""}EXISTS (SELECT 1 FROM ledger a
       WHERE a.kind='answer' AND a.action_id=q.action_id AND json_extract(a.data,'$.data.question_id')=q.id)`
     const order = newest && state === "answered"
@@ -430,7 +454,7 @@ export class Collaboration {
     return this.candidates(`SELECT q.seq,octet_length(q.data) AS data_bytes FROM ledger q WHERE ${filter} ORDER BY ${order} LIMIT ?`, [...params, limit + 1])
   }
   private answerRows(question: LedgerRecord, after: number, limit: number, newest = false) {
-    requireLegacyLedger(this.db, "action_id IS ? AND kind='answer'", [question.action_id ?? null])
+    this.admitAnswerBasis(question)
     return this.candidates(`SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE action_id IS ? AND kind='answer'
       AND json_extract(data,'$.data.question_id')=? AND seq>? ORDER BY seq ${newest ? "DESC" : "ASC"} LIMIT ?`, [question.action_id ?? null, question.id, after, limit + 1])
   }
@@ -466,7 +490,12 @@ export class Collaboration {
     const pageRequest = page(after, limit)
     return this.atomic(false, () => {
       const allowance = { bytes: 0 }
-      requireLegacyLedger(this.db, "kind IN ('question','answer')")
+      requireLegacyAffectedRows(this.db,"l.kind='question' AND c.seq>? AND "+
+        affectedPayloadMember("expected_session"),[pageRequest.after,sessionID])
+      requireLegacyAffectedRows(this.db,"l.kind='answer' AND "+
+        affectedPayloadMember("question_id",`member.value IN (SELECT q.id FROM ledger q WHERE q.kind='question'
+          AND q.action_id IS c.action_id AND q.seq>? AND json_extract(q.data,'$.data.format')='loom-question/v2'
+          AND json_extract(q.data,'$.data.expected_session')=?)`),[pageRequest.after,sessionID])
       // IN keeps the outer TEXT column's affinity from disabling the existing
       // question-id expression index. Persisted question IDs are strings.
       const answerExists = `EXISTS (SELECT 1 FROM ledger a WHERE a.kind='answer' AND

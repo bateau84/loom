@@ -315,6 +315,7 @@ export class ReviewRequests {
   /** Internal original-source projection. Caller owns the read snapshot and native
    * source permission; the existing requester check is never bypassed. */
   evaluationSource(actor: Actor, requestID: string, relationshipID?: string): Record<string, unknown> {
+    return this.atomic(false,()=>{
     const request = this.getRequest(actor, requestID)
     if (relationshipID !== undefined) {
       const row = this.db.prepare(`SELECT id,sequence,${guarded} FROM review_relationships WHERE request_id=? AND id=?`)
@@ -332,6 +333,7 @@ export class ReviewRequests {
       if (!histories.has(key)) histories.set(key, this.store.collaboration.resolveWork(ref))
     }
     return { request, frozen_work_membership: membership, historical_work: [...histories.values()] }
+    })
   }
   freeze(actor: Actor, raw: unknown) {
     return this.freezeRequest(actor, raw, false)

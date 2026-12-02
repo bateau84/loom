@@ -184,6 +184,31 @@ export function requireLegacyLedger(db: SQL, where: string, params: readonly unk
   })
 }
 
+/** Membership predicates for affected originals only. A JSON path is not
+ * sufficient for an ambiguous stored envelope: inspect every decoded data
+ * object and every immediate member of the named identity field. The key
+ * and predicate are owner-authored SQL, never caller-supplied expressions.
+ * A match across duplicate objects is a possible dependency, not authority. */
+export function affectedPayloadMember(key: "correlation_key" | "start_id" | "tool" | "question_id" | "format" | "expected_session",
+  predicate = "member.value=?"): string {
+  return `EXISTS (SELECT 1 FROM json_each(l.data) AS enclosing
+    JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+    WHERE enclosing.key='data' AND member.key='${key}' AND member.type='text' AND (${predicate}))`
+}
+
+/** The owner already established its authority and holds the selection
+ * snapshot. Search only sparse affected identities, never clean bodies.
+ * Ambiguous affected material cannot participate in a match or a negative
+ * existence/count decision merely because SQLite's JSON path skips it. */
+export function requireLegacyAffectedRows(db: SQL, where: string, params: readonly unknown[] = []): void {
+  withOwnerSnapshots([db], () => {
+    assertClassification(db)
+    if (classificationStatement(db, `SELECT 1 FROM ${classificationTable} c
+      CROSS JOIN ledger l ON l.seq=c.seq WHERE (${where}) LIMIT 1`).get(...params))
+      throw new SemanticReaderUnavailable()
+  })
+}
+
 /** A bounded, already-authorized owner selection of exact ledger identities.
  * Batch identifiers only, never cache material or authorization. */
 export function requireLegacyLedgerIDs(db:SQL, ids:readonly string[]):void {

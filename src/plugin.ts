@@ -1979,7 +1979,7 @@ export default Plugin.define({
                   if (sourceSession !== undefined) { await evidenceSession(sourceSession); evidenceSessions.add(sourceSession) }
                 }
                 if (input.operation === "bind-respondent") {
-                  const question = store.collaboration.thread(String(input.question_id)).question
+                  const question = store.collaboration.questionForRouting(String(input.question_id))
                   if (question.data.format !== "loom-question/v2" ||
                       typeof question.data.expected_agent !== "string" ||
                       typeof question.data.expected_parent_session !== "string")
@@ -1997,7 +1997,7 @@ export default Plugin.define({
                 }
                 if (input.operation === "answer") {
                   const { operation: _operation, ...answer } = input
-                  const original = store.collaboration.thread(String(input.question_id)).question
+                  const original = store.collaboration.questionForRouting(String(input.question_id))
                   let verifiedParent: string | undefined
                   if (original.data.format === "loom-question/v2" &&
                       typeof original.data.expected_parent_session === "string") {
