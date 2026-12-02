@@ -53,7 +53,7 @@ for (const n of [25,300]) test("complete "+n+" Session inventory uses exact same
     expect(o.calls.map(c=>c.length)).toEqual([2,n,2*n])
     const final=[...common,...result.domains.flatMap(d=>d.resources)]
     budget.reserveFinal(final,1)
-    await budget.final(final,JSON.stringify({result:"synthetic"}),1,async()=>{})
+    await budget.final(final,JSON.stringify({result:"synthetic"}),1,async()=>{},async()=>{})
     expect(budget.accounting().permissionCalls).toBe(4)
     expect(budget.accounting().permissionResources).toBe(4+6*n)
   }finally{f.db.close()}
@@ -94,7 +94,7 @@ test("permission budget keeps final call and actual exact-set capacity reserved"
   for(let i=0;i<23;i++)await b.permission(["x"],"common",0,async()=>{},async()=>{})
   expect(b.canStage(1)).toBe(false)
   b.reserveFinal(["x","y"],1)
-  await expect(b.final(["x","z"],"{}",1,async()=>{})).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+  await expect(b.final(["x","z"],"{}",1,async()=>{},async()=>{})).rejects.toBeInstanceOf(SemanticReaderUnavailable)
   expect(b.accounting().permissionCalls).toBe(23)
 })
 test("final resource capacity and complete serialized delivery bounds are enforced before release",async()=>{
@@ -102,7 +102,7 @@ test("final resource capacity and complete serialized delivery bounds are enforc
   expect(()=>b.reserveFinal(["a","b","c"],1)).toThrow(SemanticReaderUnavailable)
   const c=new SemanticReadBudget(signal(),{...limits,maxResponseBytes:8})
   c.reserveFinal(["a"],1)
-  await expect(c.final(["a"],"øøøøø",1,async()=>{})).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+  await expect(c.final(["a"],"øøøøø",1,async()=>{},async()=>{})).rejects.toBeInstanceOf(SemanticReaderUnavailable)
   expect(c.accounting().permissionCalls).toBe(0)
 })
 test("cancellation after actual assertion prevents subsequent work and final release",async()=>{

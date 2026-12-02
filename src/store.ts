@@ -213,6 +213,25 @@ export class Store {
     requireLegacyLedger(this.db, clauses.join(" AND ") || "1", params)
   }
   /** Internal dormant exact-owner composition; not exposed by native registration. */
+  /** Internal identity-only inventory. Its caller must establish actual
+   * route, inventory and physical-file authority before invoking it. No
+   * body predicate, count, title, classification or output belongs here. */
+  semanticLedgerInventory(session: string|undefined, limit: number) {
+    if(!Number.isSafeInteger(limit)||limit<0||limit>2000)throw new SemanticReaderUnavailable()
+    if(session!==undefined)uid(session,"source Session")
+    return withOwnerSnapshots([this.db],()=>{
+      const actual=this.db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
+      if(actual?.store_id!==this.reviews.storeID)throw new SemanticReaderUnavailable()
+      const ceiling=this.db.prepare("SELECT COALESCE(MAX(seq),0) AS through FROM ledger").get() as {through:number}|undefined
+      if(!ceiling||!Number.isSafeInteger(ceiling.through)||ceiling.through<0)throw new SemanticReaderUnavailable()
+      const rows=this.db.prepare("SELECT DISTINCT session_id FROM ledger WHERE seq<=?"+
+        (session===undefined?"":" AND session_id=?")+" ORDER BY session_id LIMIT ?")
+        .all(ceiling.through,...(session===undefined?[]:[session]),limit+1) as {session_id:unknown}[]
+      if(rows.length>limit)throw new SemanticReaderUnavailable()
+      return Object.freeze({storeID:actual.store_id,location:this.captureScope(),through:ceiling.through,
+        asOf:new Date().toISOString(),sessions:Object.freeze(rows.map(row=>uid(row.session_id,"source Session")))})
+    })
+  }
   readAdmittedLocalBase(pin: unknown, authority: RetainedOwnerAuthority, signal: AbortSignal) {
     return readAdmittedLocalBase(this.db, this.reviews.storeID, pin, authority, signal)
   }
