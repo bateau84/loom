@@ -15,7 +15,7 @@ export type LocalBaseWriteAuthority = RetainedOwnerAuthority & {
   // Missing authority never makes a qualified locator or work ref eligible.
   assertQualifiedLocator?(locator:string):void|Promise<void>
   assertWork?(ref:WorkRef):void|Promise<void>
- }
+}
 type OrdinaryBase = { kind: "claim" | "result" | "concern" | "assessment" | "qa"; statement: string; verdict?:string; evidence_ids?:string[]; artifact_refs?:string[] }
 const unavailable = (): never => { throw new SemanticReaderUnavailable() }
 

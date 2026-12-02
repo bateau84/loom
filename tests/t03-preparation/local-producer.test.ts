@@ -291,16 +291,19 @@ test("T03.2 M01 complete registered acknowledgement respects UTF-8, escaping and
   let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
   let limits:{maxBytes:number;maxLines:number}|null={maxBytes:32768,maxLines:1000}
   let writes=0,releases=0
+  let changeBeforeCommit=false,changeAtRelease=false
   const owner={
     assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
     forInvocation(){
       return {...f.authority,
-        acknowledgementLimits:limits,
+        get acknowledgementLimits(){return limits},
         assertWrite(proposal:string,material:readonly LocalResolvedLedgerPin[]){
           writes++;f.authority.assertWrite(proposal,material)
+          if(changeBeforeCommit)limits={maxBytes:4096,maxLines:1000}
         },
         assertAcknowledgement(material:readonly LocalResolvedLedgerPin[],sha:string){
           releases++;expect(material.length).toBeGreaterThan(0);expect(sha).toMatch(/^[a-f0-9]{64}$/)
+          if(changeAtRelease)limits={maxBytes:4096,maxLines:1000}
         }
       }
     }
@@ -336,6 +339,21 @@ test("T03.2 M01 complete registered acknowledgement respects UTF-8, escaping and
       expect(writes).toBe(beforeWrites)
       expect(releases).toBe(beforeReleases)
     }
+    limits={maxBytes:32768,maxLines:1000}
+    changeBeforeCommit=true
+    await expect(add({version:1,conditions:"x".repeat(8000)})).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    expect(writes).toBe(beforeWrites+1)
+    expect(releases).toBe(beforeReleases)
+    changeBeforeCommit=false
+    // A change at final release is genuinely after the durable append.
+    limits={maxBytes:32768,maxLines:1000}
+    changeAtRelease=true
+    await expect(add({version:1,conditions:"x".repeat(8000)})).rejects.toThrow()
+    expect(count(f.db)).toBe(before+1)
+    expect(writes).toBe(beforeWrites+2)
+    expect(releases).toBe(beforeReleases+1)
+    changeAtRelease=false
     // Failed predictable preflight did not consume or publish acknowledgement
     // capacity: the previous exact recipient-bound offer remains usable.
     limits={maxBytes:32768,maxLines:1}
@@ -343,7 +361,7 @@ test("T03.2 M01 complete registered acknowledgement respects UTF-8, escaping and
     const corrected=await add({version:1,relations:[{kind:"addresses",target:offer,scope:"Synthetic correction"}]})
     expect(corrected.content.split("\n")).toHaveLength(1)
     expect(Buffer.byteLength(corrected.content,"utf8")).toBeLessThanOrEqual(32768)
-    expect(count(f.db)).toBe(before+1)
+    expect(count(f.db)).toBe(before+2)
     expect(raw(f.db,previous.id)).toBe(canonical(previous))
   }finally{await host?.close();f.close()}
 },15000)

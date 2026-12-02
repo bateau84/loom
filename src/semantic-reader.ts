@@ -232,7 +232,7 @@ export function requireDormantWriter(input: unknown): void {
 }
 
 /** Internal exact local-owner seam. It is deliberately NOT registered as a tool
- * or composed with any production native authority. The supported slice is a
+ * or composed with any production native authority. The supported slice is
  * local ordinary records and observations, with exact required local-original
  * dependencies. Unsupported normalized shapes are unavailable, not downgraded.
  * Source metadata permission, complete material/retention admission and final

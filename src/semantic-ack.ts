@@ -140,12 +140,14 @@ function qualifiedLimits(authority:SemanticRecordingAuthority):AcknowledgementLi
   return {maxBytes:Math.min(limit.maxBytes,ACKNOWLEDGEMENT_LIMITS.maxBytes),
     maxLines:Math.min(limit.maxLines,ACKNOWLEDGEMENT_LIMITS.maxLines)}
 }
-function envelope(result:ReturnType<typeof acknowledgement>,limit:AcknowledgementLimits){
-  const content=JSON.stringify({result})
+function checkEnvelope(content:string,limit:AcknowledgementLimits){
   // Count delivered bytes and lines, after escaping, across the complete
   // envelope. Never truncate the JSON or spill protected material.
   if(Buffer.byteLength(content,"utf8")>limit.maxBytes||content.split("\n").length>limit.maxLines)return refuse()
   return content
+}
+function envelope(result:ReturnType<typeof acknowledgement>){
+  return JSON.stringify({result})
 }
 
 export const SEMANTIC_RECORD_FIELDS=["operation","kind","statement","action_id","node_id","session_only","evidence_ids","artifact_refs","verdict","semantic"] as const
@@ -175,6 +177,10 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
   await authority.assertRoute()
   signal.throwIfAborted()
   const limits=qualifiedLimits(authority)
+  const currentLimits=()=> {
+    const current=qualifiedLimits(authority)
+    return {maxBytes:Math.min(limits.maxBytes,current.maxBytes),maxLines:Math.min(limits.maxLines,current.maxLines)}
+  }
   const actualFocus=focus()
   const borrowed:ReturnType<SemanticAcknowledgements["borrow"]>[]=[]
   let reservation:Reservation|undefined
@@ -206,9 +212,13 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
         const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
           session_id:invocation.actor.session_id,record_id:"00000000-0000-0000-0000-000000000000"},
           revision:"0".repeat(64),representation:"ledger-original",resolution:{kind:"owner-key"}}
-        envelope(acknowledgement(preview,value,placeholderTokens),limits)
+        const previewContent=envelope(acknowledgement(preview,value,placeholderTokens))
+        checkEnvelope(previewContent,currentLimits())
         reservation=registry.reserve(invocation,4)
         await authority.assertWrite(proposal,material)
+        // A lower effective bound known before the synchronous append is
+        // still a precommit refusal, not an acknowledgement race.
+        checkEnvelope(previewContent,currentLimits())
       },
     }
     const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22)
@@ -225,14 +235,13 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       {...common,intent:"record-reference",target:{kind:"claim",claim:base}},
       {...common,intent:"record-reference",target:{kind:"source",pin}}
     ])
-    const currentLimits=qualifiedLimits(authority)
-    const content=envelope(acknowledgement(pin,value,staged.tokens),{
-      maxBytes:Math.min(limits.maxBytes,currentLimits.maxBytes),maxLines:Math.min(limits.maxLines,currentLimits.maxLines)})
+    const content=checkEnvelope(envelope(acknowledgement(pin,value,staged.tokens)),currentLimits())
     signal.throwIfAborted()
     // Separate, current actual-recipient final release. A failure here
     // withholds acknowledgement and tokens; append is already durable.
     await authority.assertAcknowledgement(material,sha(content))
     signal.throwIfAborted()
+    checkEnvelope(content,currentLimits())
     staged.publish()
     return content
   }finally{
