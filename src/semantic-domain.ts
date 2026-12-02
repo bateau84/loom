@@ -416,3 +416,54 @@ export async function resumeExactOrigin(store:Store,registry:SemanticAcknowledge
     throw error
   }
 }
+
+
+/** Trusted representation projector; source identity, material, recipient,
+ * reservation and final decision are derived by the shared owner path. */
+export async function executeExactReadSelection(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,root:unknown,offers:number,
+  project:(read:Awaited<ReturnType<typeof prepareExactLedgerRead>>)=>Readonly<{
+    stream_sha256:string;from:number;to:number;intents:readonly ExactReadIntent[];serialize(tokens:readonly string[]):string
+  }>){
+  signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
+  const reservation=offers?registry.reserve(invocation,offers):undefined
+  try{
+    const read=await prepareExactLedgerRead(store,authority,signal,root,offers)
+    const selected=read.candidates[0];if(!selected||read.candidates.length!==1)return unavailable()
+    const view=project(read);read.budget.check()
+    if(view.intents.length>offers)return unavailable()
+    const origin:ExactReadOrigin={source:selected.pin,material:read.material,representation_sha256:selected.pin.revision,
+      stream_sha256:view.stream_sha256,from:view.from,to:view.to}
+    const staged=reservation&&view.intents.length?registry.stageExactSelection(reservation,origin,view.intents):undefined
+    const tokens=staged?.tokens??[],content=view.serialize(tokens)
+    await read.release(content,tokens.length)
+    signal.throwIfAborted();staged?.publish()
+    return content
+  }finally{registry.release(reservation)}
+}
+
+/** Standalone-origin expansion preflight shares the actual request budget
+ * with target selection. Return only a staged owner plan, never a grant.
+ * The consumer must include its complete cost, material and resources in
+ * the single aggregate reservation and final release. */
+export async function stageAcknowledgementOrigin(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,budget:SemanticReadBudget,token:string,purpose:"inspect"|"expand"|"record-reference",
+  targetKind:"source"|"claim"){
+  budget.check();verifyRecipient(registry,invocation,authority)
+  let borrowed:ReturnType<SemanticAcknowledgements["borrow"]>
+  try{borrowed=registry.borrow(invocation,token,purpose,targetKind)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
+  try{
+    const {origin,target}=borrowed.binding
+    const targetPin=target.kind==="source"?target.pin:claimPin(target.claim,store.reviews.storeID)
+    if(canonical(targetPin)!==canonical(origin.record)||(target.kind==="claim"&&!origin.claims.some(c=>canonical(c)===canonical(target.claim))))
+      throw new SemanticReadInvalidated()
+    const staged=await stageExactLedgerRead(store,authority,budget,origin.record,origin.material)
+    if(!borrowed.current())throw new SemanticReadInvalidated()
+    return {...staged,origin,target,current:borrowed.current,releaseBinding:borrowed.release}
+  }catch(error){
+    borrowed.release();budget.signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
+}
