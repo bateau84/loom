@@ -705,6 +705,7 @@ function checkCandidateObservations(meta:Descriptor,units:ReadonlyMap<string,Can
  * No matching/hydration of a parent until all required material qualifies. */
 export type ExactLocalCandidate=Readonly<{
   root:LocalResolvedLedgerPin
+  expected?:readonly LocalResolvedLedgerPin[]
   admit(key:LocalResolvedLedgerPin["key"]):Promise<void>
 }>
 export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:number,sessions:readonly string[],
@@ -714,6 +715,8 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
   const allowed=new Set(sessions.map(identifier)),allowedIDs=[...allowed].sort()
   const roots:LedgerKey[]=[]
   const exactRoot=exact?localPin(exact.root,storeID):undefined
+  const expected=exact?.expected?new Map(exact.expected.map(value=>{const pin=localPin(value,storeID);return [canonical(pin.key),pin] as const})):undefined
+  if(expected&&(expected.size!==exact!.expected!.length||!exactRoot||canonical(expected.get(canonical(exactRoot.key)))!==canonical(exactRoot)))return unavailable()
   if(exactRoot){budget.preflight(1,0);roots.push(exactRoot.key)}
   for(const session of exactRoot?[]:allowedIDs){
     budget.check()
@@ -743,6 +746,11 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
       budget.check()
       if(!exact&&!allowed.has(key.session_id))return false
       const id=canonical(key),previous=staged.get(id)
+      if(expected){
+        const prior=expected.get(id)
+        if(!prior||(revision!==null&&prior.revision!==revision))return false
+        revision=prior.revision
+      }
       if(previous)return revision===null||previous.revision===revision
       if(pending.has(id)||staged.size+pending.size>=10)return false
       if(!isRoot)budget.preflight(1,0)
@@ -762,7 +770,10 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
             budget.preflight(0,1)
             if(!authority.assertObservation)return false
             await authority.assertObservation(scope.actor,scope.focus,evidence);budget.check()
-            const observed=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,exact?undefined:allowedIDs,scope,evidence))
+            const expectedObservation=expected?[...expected.values()].find(pin=>pin.key.record_id===evidence):undefined
+            if(expected&&!expectedObservation)return false
+            const observed=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,
+              expectedObservation?[expectedObservation.key.session_id]:exact?undefined:allowedIDs,scope,evidence))
             if(!await stage(observed,null))return false
             const keyID=canonical(observed),unit=staged.get(keyID)
             if(!unit||unit.meta.profile!=="observation")return false
@@ -804,6 +815,20 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
     }
     if(await stage(root,exactRoot?.revision??null,true))candidates.push({root,units:Object.freeze([...staged.values()])})
     else if(exact)return unavailable()
+  }
+  // Origin reuse verifies the exact old closure under current authority
+  // before any subsequent target lookup or fresh selection. This is
+  // owner preflight, not relevance matching or a reusable receipt.
+  if(expected){
+    const units=candidates[0]?.units??[]
+    if(units.length!==expected.size)return unavailable()
+    withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      for(const unit of units){
+        const row=candidateBytes(db,unit,through,budget,"preflight")
+        if(expected.get(canonical(row.pin.key))?.revision!==row.pin.revision)return unavailable()
+      }
+    })
   }
   // Measure only admitted representations and repeated exact dependencies;
   // denied Session/record bodies and degree do not spend the admitted lanes.

@@ -1,5 +1,5 @@
 import { uid, canonical } from "./model.js"
-import type { SemanticAcknowledgements, SemanticInvocation, LocalReadSelection, LocalReadIntent } from "./semantic-ack.js"
+import type { SemanticAcknowledgements, SemanticInvocation, LocalReadSelection, LocalReadIntent, ExactReadIntent, ExactReadOrigin } from "./semantic-ack.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin } from "./semantic-meaning.js"
 import type { Store } from "./store.js"
@@ -159,7 +159,7 @@ export async function stageCurrentLedgerRead(store:Store,authority:LedgerReadAut
  * independently requested owner key and its actual required descriptors.
  * Never enumerate the surrounding Session, split a refusal or reuse a grant. */
 export async function stageExactLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
-  budget:SemanticReadBudget,requested:unknown){
+  budget:SemanticReadBudget,requested:unknown,expected?:readonly LocalResolvedLedgerPin[]){
   const root=localPin(requested,store.reviews.storeID)
   const invocation=Object.freeze({...authority.invocation})
   const scope:LocalReadScope=localReadScope({kind:"domains",domains:[{kind:"session",session_id:root.key.session_id}]})
@@ -189,7 +189,7 @@ export async function stageExactLedgerRead(store:Store,authority:LedgerReadAutho
     await assert(views,"preflight",1)
     admittedKeys.set(id,distinct([discover,...views]));sessions.add(key.session_id)
   }
-  const plan=await store.stageSemanticLedgerCandidates(boundary,[],budget,authority,{root,admit})
+  const plan=await store.stageSemanticLedgerCandidates(boundary,[],budget,authority,{root,admit,...(expected?{expected}:{})})
   const resources=distinct([...common,...[...admittedKeys.values()].flat()])
   const domains=Object.freeze([...sessions].sort().map(sessionID=>Object.freeze({sessionID,resources:Object.freeze([] as string[])})))
   const admitted=Object.freeze({...boundary,scope,invocation,common,domains})
@@ -215,7 +215,7 @@ export async function prepareExactLedgerRead(store:Store,authority:LedgerReadAut
   signal:AbortSignal,root:unknown,offers:number,expected?:readonly LocalResolvedLedgerPin[],options?:LocalReadOptions){
   const budget=options?.budget??new SemanticReadBudget(signal,authority.limits)
   if(budget.signal!==signal)return unavailable()
-  const staged=await stageExactLedgerRead(store,authority,budget,root)
+  const staged=await stageExactLedgerRead(store,authority,budget,root,expected)
   return finishLocalLedgerRead(store,authority,signal,staged,offers,expected,options)
 }
 async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
@@ -389,11 +389,16 @@ export async function resumeAcknowledgementRead(store:Store,registry:SemanticAck
  * The verifier is trusted representation-specific code, never a model input. */
 export async function resumeExactContinuation(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
   authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,token:string,
-  verifyStream:(read:Awaited<ReturnType<typeof prepareExactLedgerRead>>,origin:ReturnType<SemanticAcknowledgements["borrowExactContinuation"]>["binding"]["origin"])=>boolean,
+  verifyStream:(read:Awaited<ReturnType<typeof prepareExactLedgerRead>>,origin:ExactReadOrigin)=>boolean,
   offers=0){
+  return resumeExactOrigin(store,registry,invocation,authority,signal,token,"original-next",verifyStream,undefined,offers)
+}
+export async function resumeExactOrigin(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,token:string,purpose:ExactReadIntent["purpose"],
+  verifyStream:(read:Awaited<ReturnType<typeof prepareExactLedgerRead>>,origin:ExactReadOrigin)=>boolean,targetKind?:"source",offers=0){
   signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
   let borrowed:ReturnType<SemanticAcknowledgements["borrowExactContinuation"]>
-  try{borrowed=registry.borrowExactContinuation(invocation,token)}
+  try{borrowed=registry.borrowExactOrigin(invocation,token,purpose,targetKind)}
   catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
   try{
     const {origin,intent}=borrowed.binding

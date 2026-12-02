@@ -57,7 +57,10 @@ export type LocalReadIntent=
   | Readonly<{purpose:"record-reference";target:LocalReadTarget}>
 export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
   representation_sha256:string;stream_sha256:string;from:number;to:number}>
-export type ExactReadIntent=Readonly<{purpose:"original-next";offset:number;fragment_bound:number}>
+export type ExactReadIntent=
+  | Readonly<{purpose:"original-next";offset:number;fragment_bound:number}>
+  | Readonly<{purpose:"expand";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>;direction:"incoming"|"both";role:string|null;question:string;limit:number}>
+  | Readonly<{purpose:"record-reference";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>}>
 type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin;intent:ExactReadIntent}
 type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
@@ -170,19 +173,38 @@ export class SemanticAcknowledgements{
   }
   /** Exact fragment handles remain separate from page positions and record
    * acknowledgements. No bytes or authorization receipt enter the binding. */
-  stageExactContinuation(reservation:Reservation,origin:ExactReadOrigin,intent:ExactReadIntent){
+  stageExactContinuation(reservation:Reservation,origin:ExactReadOrigin,intent:Extract<ExactReadIntent,{purpose:"original-next"}>){
+    return this.stageExactSelection(reservation,origin,[intent])
+  }
+  stageExactSelection(reservation:Reservation,origin:ExactReadOrigin,intents:readonly ExactReadIntent[]){
     if(!shape(origin,["source","material","representation_sha256","stream_sha256","from","to"])||
-      !shape(intent,["purpose","offset","fragment_bound"])||intent.purpose!=="original-next"||
-      !validHash(origin.representation_sha256)||!validHash(origin.stream_sha256)||
+      !validHash(origin.representation_sha256)||origin.representation_sha256!==origin.source.revision||!validHash(origin.stream_sha256)||
       !Number.isSafeInteger(origin.from)||origin.from<0||!Number.isSafeInteger(origin.to)||origin.to<=origin.from||
-      intent.offset!==origin.to||!Number.isSafeInteger(intent.fragment_bound)||intent.fragment_bound<1||intent.fragment_bound>32768||
-      !origin.material.some(p=>canonical(p)===canonical(origin.source)))return refuse()
-    return this.stageBindings(reservation,[{kind:"exact-read",recipient:reservation.recipient,origin,intent}])
+      !origin.material.some(p=>canonical(p)===canonical(origin.source))||!intents.length||intents.length>20)return refuse()
+    for(const intent of intents){
+      if(intent.purpose==="original-next"){
+        if(!shape(intent,["purpose","offset","fragment_bound"])||intent.offset!==origin.to||
+          !Number.isSafeInteger(intent.fragment_bound)||intent.fragment_bound<1||intent.fragment_bound>8192)return refuse()
+      }else if(intent.purpose==="expand"){
+        if(!shape(intent,["purpose","target","direction","role","question","limit"])||!shape(intent.target,["kind","pin"])||
+          intent.target.kind!=="source"||canonical(intent.target.pin)!==canonical(origin.source)||
+          !["incoming","both"].includes(intent.direction)||(intent.role!==null&&!evidenceRoles.has(intent.role))||
+          !validNeed(intent.question,intent.limit))return refuse()
+      }else if(intent.purpose==="record-reference"){
+        if(!shape(intent,["purpose","target"])||!shape(intent.target,["kind","pin"])||
+          intent.target.kind!=="source"||canonical(intent.target.pin)!==canonical(origin.source))return refuse()
+      }else return refuse()
+    }
+    return this.stageBindings(reservation,intents.map(intent=>({kind:"exact-read" as const,recipient:reservation.recipient,origin,intent})))
   }
   borrowExactContinuation(invocation:SemanticInvocation,token:string){
+    return this.borrowExactOrigin(invocation,token,"original-next")
+  }
+  borrowExactOrigin(invocation:SemanticInvocation,token:string,purpose:ExactReadIntent["purpose"],targetKind?:"source"){
     if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
     const entry=this.entries.get(token)
-    if(!entry||!("kind" in entry.binding)||entry.binding.kind!=="exact-read"||entry.binding.recipient!==recipient(invocation))return refuse()
+    if(!entry||!("kind" in entry.binding)||entry.binding.kind!=="exact-read"||entry.binding.recipient!==recipient(invocation)||
+      entry.binding.intent.purpose!==purpose||(purpose==="record-reference"?targetKind!=="source":targetKind!==undefined))return refuse()
     const binding=entry.binding
     entry.borrowed++
     let released=false

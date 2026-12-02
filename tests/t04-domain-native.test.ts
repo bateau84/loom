@@ -6,7 +6,7 @@ import { canonical, digest, type LedgerRecord } from "../src/model.js"
 import { createHash } from "node:crypto"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
-import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, executeExactReadSelection, resumeExactContinuation, resumeExactOrigin, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -368,4 +368,37 @@ test("exact independent ordinary original resolves scoped observation without sc
     expect(denied.calls.flat().every(r=>!r.includes(unrelated.id))).toBe(true)
     expect(denied.calls.filter(call=>call.includes("loom:evidence:discover:session:a:record:"+obs.id)).length).toBe(1)
   }finally{db.close()}
+})
+
+
+test("standalone original origin binds exact stream, target, purpose and recipient, reauthorizes without unrelated discovery",async()=>{
+  const db=new Database(":memory:"),store=new Store(db),registry=new SemanticAcknowledgements()
+  try{
+    const row=store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Exact standalone"})
+    store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Unrelated"})
+    const pin:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,session_id:"a",record_id:row.id},revision:digest(row),
+      representation:"ledger-original",resolution:{kind:"owner-key"}}
+    const actual={actor:{session_id:invocation.sessionID,agent:invocation.agent},message_id:invocation.messageID,call_id:invocation.callID,
+      store_instance_id:registry.instance,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"}}
+    const o=owner(),authority={...o.authority,assertBasis(){}}
+    const streamHash=createHash("sha256").update(canonical(row),"utf8").digest("hex")
+    const content=await executeExactReadSelection(store,registry,actual,authority,signal(),pin,2,read=>({
+      stream_sha256:streamHash,from:0,to:1,
+      intents:[{purpose:"original-next",offset:1,fragment_bound:8192},{purpose:"record-reference",target:{kind:"source",pin:read.candidates[0]!.pin}}],
+      serialize:tokens=>JSON.stringify({tokens})
+    }))
+    const [next,ref]=JSON.parse(content).tokens as string[]
+    const count=o.calls.length
+    await expect(resumeExactContinuation(store,registry,actual,authority,signal(),ref!,()=>true)).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    await expect(resumeLocalReadSelection(store,registry,actual,authority,signal(),next!,"continue-foundation")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    expect(o.calls.length).toBe(count)
+    const resumed=await resumeExactContinuation(store,registry,actual,authority,signal(),next!,(read,origin)=>
+      read.candidates[0]?.pin.revision===origin.representation_sha256&&origin.stream_sha256===streamHash)
+    try{expect(resumed.intent).toEqual({purpose:"original-next",offset:1,fragment_bound:8192});await resumed.read.release("{}",0)}
+    finally{resumed.releaseBinding()}
+    const borrowed=await resumeExactOrigin(store,registry,actual,authority,signal(),ref!,"record-reference",(_,origin)=>origin.stream_sha256===streamHash,"source")
+    borrowed.releaseBinding()
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical({...row,data:{...row.data,statement:"Changed"}}),row.id)
+    await expect(resumeExactContinuation(store,registry,actual,authority,signal(),next!,()=>true)).rejects.toBeInstanceOf(SemanticReadInvalidated)
+  }finally{registry.clear();db.close()}
 })

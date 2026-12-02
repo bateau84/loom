@@ -12,7 +12,7 @@ import { providerIdentity } from "../question-host/review-script.js"
 import type { Store as StoreType } from "../../src/store.js"
 import type { LedgerRecord } from "../../src/model.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
-type Case={size:number;oracle?:boolean;vary?:boolean;revoke?:boolean;excluded?:boolean}
+type Case={size:number;oracle?:boolean;vary?:boolean;revoke?:boolean;excluded?:boolean;exact?:boolean}
 type Manifest={ids:string[];readers:Record<string,Case>}
 const provider = "question-fixture"
 const providerPackage = "aisdk:" + new URL("../question-host/provider.mjs", import.meta.url).href
@@ -65,10 +65,10 @@ export default Plugin.define({
     const {SemanticAcknowledgements}=await load("semantic-ack") as typeof import("../../src/semantic-ack.js")
     const {SemanticReaderUnavailable}=await load("semantic-reader") as typeof import("../../src/semantic-reader.js")
     const {nativeLedgerReadAuthority}=await load("semantic-native-read") as typeof import("../../src/semantic-native-read.js")
-    const {prepareCurrentLedgerRead,executeLocalReadSelection,localReadScope}=await load("semantic-domain") as typeof import("../../src/semantic-domain.js")
+    const {prepareCurrentLedgerRead,prepareExactLedgerRead,executeLocalReadSelection,localReadScope}=await load("semantic-domain") as typeof import("../../src/semantic-domain.js")
     const lifetime=new AbortController()
     const stores=new Map<number,{db:Database;store:StoreType;path:string;ids:string[];
-      hidden?:LedgerRecord;action?:string;shared?:LedgerRecord;registry:InstanceType<typeof SemanticAcknowledgements>}>()
+      hidden?:LedgerRecord;action?:string;shared?:LedgerRecord;exactRoot?:LedgerRecord;registry:InstanceType<typeof SemanticAcknowledgements>}>()
     const manifest=():Manifest=>JSON.parse(readFileSync(join(root,"manifest.json"),"utf8"))
     function source(size:number,ids:string[]){
       const existing=stores.get(size)
@@ -78,7 +78,7 @@ export default Plugin.define({
       const db=new Database(filename);chmodSync(filename,0o600)
       const store=new Store(db),registry=new SemanticAcknowledgements()
       const actor=(id:string)=>({session_id:id,agent:"general"})
-      let hidden:LedgerRecord|undefined,shared:LedgerRecord|undefined,action:string|undefined
+      let hidden:LedgerRecord|undefined,shared:LedgerRecord|undefined,exactRoot:LedgerRecord|undefined,action:string|undefined
       if(size===3){
         const a=actor(ids[0]!),b=actor(ids[1]!),c=actor(ids[2]!)
         action=store.create("Synthetic shared scope","Exercise real observation dependency admission",a).id
@@ -87,10 +87,10 @@ export default Plugin.define({
         hidden=store.observe(b,focus,{statement:"HIDDEN_B_OBSERVATION"})
         store.record(a,focus,{kind:"assessment",statement:"A independently admitted",verdict:"pass",evidence_ids:[shared.id]})
         store.record(b,focus,{kind:"result",statement:"HIDDEN_B_RECORD",evidence_ids:[hidden.id]})
-        store.record(c,focus,{kind:"qa",statement:"C independently admitted",verdict:"pass",evidence_ids:[shared.id]})
+        exactRoot=store.record(c,focus,{kind:"qa",statement:"C independently admitted",verdict:"pass",evidence_ids:[shared.id]})
         store.record(c,focus,{kind:"concern",statement:"HIDDEN_C_DEPENDS_ON_B",evidence_ids:[hidden.id,shared.id]})
       }else for(const id of ids)store.record(actor(id),undefined,{kind:"result",statement:"Synthetic ordinary result "+id})
-      const value={db,store,path:realpathSync(filename),ids:[...ids],hidden,shared,action,registry}
+      const value={db,store,path:realpathSync(filename),ids:[...ids],hidden,shared,action,exactRoot,registry}
       stores.set(size,value);return value
     }
     try {
@@ -142,6 +142,14 @@ export default Plugin.define({
               "loom:evidence:inspect:session:"+enc(id)+":view:engineering-history",
               "loom:evidence:disclose:session:"+enc(id)+":view:engineering-history:recipient:"+enc(tc.sessionID)
             ])])
+            if(caseSpec.exact){
+              if(!state.exactRoot||!state.shared)throw Error("Exact root fixture unavailable")
+              for(const record of [state.exactRoot,state.shared]){
+                const scope="session:"+enc(record.session_id)+":record:"+enc(record.id)
+                for(const resource of ["loom:evidence:discover:"+scope,"loom:evidence:inspect:"+scope+":view:record-full",
+                  "loom:evidence:disclose:"+scope+":view:record-full:recipient:"+enc(tc.sessionID)])allowedResources.add(resource)
+              }
+            }
             // The isolated controller owns this disposable set, the single
             // scripted local provider and its reachable fixture logs/history.
             // Native assertion effects remain entirely OpenCode's decisions.
@@ -183,7 +191,16 @@ export default Plugin.define({
               const native=nativeLedgerReadAuthority(ctx,tc,store,deployment,registry,owner,lifetime.signal)
               const scope=caseSpec.oracle?localReadScope({kind:"domains",domains:[state.ids[0],state.ids[2]].map(id=>({kind:"session",session_id:id}))}):"current-location"
               let content:string
-              if(caseSpec.size===3){
+              if(caseSpec.exact){
+                if(!state.exactRoot)throw Error("Missing exact root")
+                const root=state.exactRoot
+                const pin={key:{kind:"ledger",store_id:store.reviews.storeID,session_id:root.session_id,record_id:root.id},
+                  revision:digest(root),representation:"ledger-original",resolution:{kind:"owner-key"}}
+                const read=await prepareExactLedgerRead(store,native.authority,native.signal,pin,0)
+                content=await read.release(JSON.stringify({result:{status:"available",selected:read.candidates.map(c=>c.pin.key.record_id),
+                  material:read.material.map(p=>p.key.record_id).sort()}}),0)
+                audit("accounting",{sessionID:tc.sessionID,accounting:read.budget.accounting()})
+              }else if(caseSpec.size===3){
                 content=await executeLocalReadSelection(store,registry,native.invocation,native.authority,native.signal,scope,question,2,read=>{
                   const candidates=read.candidates.map(c=>({pin:c.pin.key.record_id,revision:c.pin.revision,
                     statement:c.record.data.statement,basis:c.basis.map(p=>({id:p.key.record_id,revision:p.revision}))})).sort((a,b)=>a.pin.localeCompare(b.pin))
