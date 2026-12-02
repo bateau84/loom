@@ -136,8 +136,8 @@ export function normalizedLocalBase(material:readonly LocalResolvedLedgerPin[]) 
 }
 export type LocalBaseCommit = {
   storeID:string; material:readonly LocalResolvedLedgerPin[];
-  value:ReturnType<typeof normalizedLocalBase>; signal:AbortSignal
+  value:ReturnType<typeof normalizedLocalBase>; signal:AbortSignal; fingerprint:string|undefined
 }
-export function localBaseProposal(actor:Actor,focus:Focus|undefined,ordinary:OrdinaryBase,value:LocalBaseCommit["value"]):string {
-  return canonical({actor,focus:focus??null,...ordinary,semantic:value},new ProcessingBudget(PROCESSING_LIMITS.recordChars))
+export function localBaseProposal(actor:Actor,focus:Focus|undefined,fingerprint:string|undefined,ordinary:OrdinaryBase,value:LocalBaseCommit["value"]):string {
+  return canonical({actor,focus:focus??null,fingerprint:fingerprint??null,...ordinary,semantic:value},new ProcessingBudget(PROCESSING_LIMITS.recordChars))
 }

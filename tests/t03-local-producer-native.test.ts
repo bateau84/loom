@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { canonical, digest, type LedgerRecord } from "../src/model.js"
-import { Store } from "../src/store.js"
+import { Store, type SQL } from "../src/store.js"
 import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { openState } from "./helpers/evaluator-execution-fixture.js"
 
@@ -55,7 +55,7 @@ function fixture() {
     const allowed=(pin:LocalResolvedLedgerPin)=>{
       if(canonical(expected.get(pin.key.record_id)?.pin??null)!==canonical(pin))unavailable()
     }
-    const control={route:true,write:true,beforeCommit:undefined as undefined|(()=>void)}
+    const control={route:true,write:true,beforeCommit:undefined as undefined|(()=>void),required:[sourcePin]}
     const authority={
       assertRoute(){if(!control.route)unavailable()},
       assertStorage(id:string,location:string){
@@ -75,12 +75,14 @@ function fixture() {
         const parsed=JSON.parse(proposal)
         if(parsed.actor.session_id!==actor.session_id||parsed.actor.agent!==actor.agent
           ||parsed.statement!=="Synthetic dependent concern"
-          ||canonical(required)!==canonical([sourcePin]))unavailable()
+          ||canonical(required)!==canonical(control.required))unavailable()
         control.beforeCommit?.()
       }
     }
-    return {root,db,store,path,original,sourcePin,expected,control,authority,
-      close(){db.close(true);rmSync(root,{recursive:true,force:true})}}
+    let closed=false
+    const closeConnection=()=>{if(!closed){db.close(true);closed=true}}
+    return {root,db,store,path,original,sourcePin,expected,control,authority,closeConnection,
+      close(){closeConnection();rmSync(root,{recursive:true,force:true})}}
   } catch(error) {rmSync(root,{recursive:true,force:true});throw error}
 }
 
@@ -109,6 +111,7 @@ test("T03 controlled ordinary append persists resolved pins atomically and reads
     expect(f.db.query("SELECT id FROM ledger_semantic_classification").all()).toEqual([{id:record.id}])
     expect(()=>f.store.records({session_id:actor.session_id,record_id:record.id})).toThrow(SemanticReaderUnavailable)
     f.expected.set(record.id,{pin,required:[f.sourcePin]})
+    f.closeConnection()
     const restartedDB=new Database(f.path)
     try {
       const restarted=new Store(restartedDB)
@@ -183,4 +186,78 @@ test("T03 version-2 store refuses controlled writer before any source metadata o
     expect(count(db)).toBe(1)
     expect(db.query("PRAGMA user_version").get()).toEqual({user_version:2})
   } finally {db.close(true)}
+})
+
+test("T03 transitive material remains durably pinned and public local pin input resolves privately",async()=>{
+  const f=fixture()
+  try {
+    const first=await f.store.recordAdmittedLocalBase(actor,undefined,request(f.sourcePin),f.authority,signal())
+    f.expected.set(first.key.record_id,{pin:first,required:[f.sourcePin]})
+    f.control.required=[first,f.sourcePin]
+    const second=await f.store.recordAdmittedLocalBase(actor,undefined,{
+      kind:"concern",statement:"Synthetic dependent concern",semantic:{version:1,dependencies:[{kind:"source",ref:{kind:"known",ref:{
+        kind:"pin",pin:{key:first.key,revision:first.revision,representation:first.representation}
+      }}}]}
+    },f.authority,signal())
+    const stored=JSON.parse(raw(f.db,second.key.record_id))
+    expect(stored.data.semantic_v1.statement.dependencies.required).toEqual(
+      [first,f.sourcePin].map(pin=>({kind:"source",pin})))
+    expect(count(f.db)).toBe(3)
+    f.expected.set(second.key.record_id,{pin:second,required:[first,f.sourcePin]})
+    expect(JSON.parse(await f.store.readAdmittedLocalBase(second,f.authority,signal())).claim.revision).toBe(second.revision)
+  } finally {f.close()}
+})
+
+test("T03 plan changed after the owner admitted the write cannot silently change its fingerprint",async()=>{
+  const f=fixture()
+  try {
+    const action=f.store.create("Synthetic action","Initial scope",actor)
+    f.store.savePlan(action.id,0,[{id:"task",kind:"task",title:"Original task"}],actor)
+    const focus={action_id:action.id,node_id:"task"}
+    f.control.beforeCommit=()=>{f.store.savePlan(action.id,1,[{id:"task",kind:"task",title:"Different task"}],actor)}
+    await expect(f.store.recordAdmittedLocalBase(actor,focus,request(f.sourcePin),f.authority,signal())).rejects.toThrow(SemanticReaderUnavailable)
+    expect(count(f.db)).toBe(1)
+    expect(f.db.query("SELECT id FROM ledger_semantic_classification").all()).toEqual([])
+  } finally {f.close()}
+})
+
+for(const phase of ["before-commit","after-commit"] as const)
+test("T03 cancellation "+phase+" distinguishes rollback from durable append with withheld receipt",async()=>{
+  const f=fixture(), controller=new AbortController()
+  let armed=false
+  const db=new Database(f.path)
+  const sql:SQL={
+    exec(text){
+      const result=db.exec(text)
+      if(armed&&phase==="after-commit"&&text==="COMMIT")controller.abort()
+      return result
+    },
+    prepare(text){
+      const statement=db.prepare(text)
+      return {
+        get:(...args)=>statement.get(...args),all:(...args)=>statement.all(...args),
+        run:(...args)=>{
+          const result=statement.run(...args)
+          if(armed&&phase==="before-commit"&&text.startsWith("INSERT INTO ledger("))controller.abort()
+          return result
+        }
+      }
+    }
+  }
+  try {
+    const store=new Store(sql);armed=true
+    await expect(store.recordAdmittedLocalBase(actor,undefined,request(f.sourcePin),f.authority,controller.signal)).rejects.toThrow()
+    expect(controller.signal.aborted).toBe(true)
+    const committed=phase==="after-commit"
+    expect(count(f.db)).toBe(committed?2:1)
+    const classified=f.db.query("SELECT id FROM ledger_semantic_classification").all() as {id:string}[]
+    expect(classified.length).toBe(committed?1:0)
+    if(committed){
+      const record=JSON.parse(raw(f.db,classified[0]!.id)) as LedgerRecord
+      expect(record.data.statement).toBe("Synthetic dependent concern")
+      const pin=pinOf(store,record)
+      f.expected.set(record.id,{pin,required:[f.sourcePin]})
+      expect(JSON.parse(await store.readAdmittedLocalBase(pin,f.authority,signal())).claim.revision).toBe(pin.revision)
+    }
+  } finally {db.close(true);f.close()}
 })

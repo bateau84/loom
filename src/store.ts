@@ -228,7 +228,8 @@ export class Store {
     signal.throwIfAborted()
     const storeID=this.reviews.storeID
     const {ordinary,roots}=parseLocalBaseWrite(input,storeID)
-    const actualActor:Actor={session_id:uid(actor.session_id),agent:nonempty(actor.agent,"agent")}
+    nonempty(actor.agent,"agent")
+    const actualActor:Actor={session_id:uid(actor.session_id),agent:actor.agent}
     const actualFocus=focus?{action_id:uid(focus.action_id),...(focus.node_id===undefined?{}:{node_id:uid(focus.node_id)})}:undefined
     const boundary=writeBoundary(signal)
     await boundary(()=>authority.assertRoute())
@@ -239,15 +240,16 @@ export class Store {
     const material=await resolveLocalBaseMaterial(roots,storeID,authority,boundary,
       (pin,owner,cancel)=>this.readAdmittedLocalBase(pin,owner,cancel),signal)
     const value=normalizedLocalBase(material)
-    const proposal=localBaseProposal(actualActor,actualFocus,ordinary,value)
     await boundary(()=>authority.assertRoute())
     this.requireLocalBaseWriter(storeID)
     if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
     await boundary(()=>authority.assertStorage(storeID,location))
+    const fingerprint=actualFocus?withOwnerSnapshots([this.db],()=>subject(this.action(actualFocus.action_id),this.plan(actualFocus.action_id),actualFocus.node_id)):undefined
+    const proposal=localBaseProposal(actualActor,actualFocus,fingerprint,ordinary,value)
     await boundary(()=>authority.assertWrite(proposal,material))
     if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
     signal.throwIfAborted()
-    const record=this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal})
+    const record=this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint})
     // Cancellation after the durable transaction withholds the internal
     // receipt. It is NOT a rollback or an automatic replay instruction.
     signal.throwIfAborted()
@@ -415,6 +417,7 @@ export class Store {
         recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material)
       }
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
+      if(semantic&&fingerprint!==semantic.fingerprint)throw new SemanticReaderUnavailable()
       for (const id of ids) {
         // Route by the existing evidence membership first; a foreign or
         // absent observation must not expose a semantic classification.
