@@ -3,10 +3,10 @@ import { Database } from "bun:sqlite"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { canonical, digest, type LedgerRecord } from "../src/model.js"
-import { Store, type SQL } from "../src/store.js"
-import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
-import { openState } from "./helpers/evaluator-execution-fixture.js"
+import { canonical, digest, type LedgerRecord } from "../../src/model.js"
+import { Store, type SQL } from "../../src/store.js"
+import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "../../src/semantic-reader.js"
+import { openState } from "../helpers/evaluator-execution-fixture.js"
 
 const actor = { session_id: "t03-author", agent: "author" }
 const signal = () => new AbortController().signal
@@ -39,7 +39,7 @@ function fixture() {
     } finally { legacy.close() }
     const parent=join(root,"protected");mkdirSync(parent,{mode:0o700})
     const destination=join(parent,scope)
-    const script=new URL("../tools/learning-state-backup.py",import.meta.url).pathname
+    const script=new URL("../../tools/learning-state-backup.py",import.meta.url).pathname
     const flags=["--project-id","t03-local","--project-canonical",project,
       "--loom-revision","8fa6a779c994a7e2652f3c1be5c709db7fe32337","--package-version","2.0.0-alpha.1"]
     const run=(args:string[])=>{
