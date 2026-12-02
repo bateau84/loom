@@ -604,105 +604,185 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
  * dependency list or stored qualification does not establish independence. */
 export type LocalCandidateAuthority = {
   assertBasis(key:LedgerKey, required:readonly LocalResolvedLedgerPin[]):void|Promise<void>
+  /** Same scoped observation owner contract as the retained exact reader. */
+  assertObservation?(actor:Actor,focus:Focus|undefined,id:string):void|Promise<void>
+  /** Authority to use a retained locator, NOT authority to fetch an external original. */
+  assertArtifactReference?(locator:string):void|Promise<void>
+  assertQualifiedLocator?(locator:string):void|Promise<void>
 }
-type CandidateMetadata = Readonly<{key:LedgerKey;meta:Descriptor;required:readonly LocalResolvedLedgerPin[];revision:string|null}>
+type CandidateLocator=Readonly<{kind:"artifact"|"qualified";locator:string}>
+type CandidateMetadata = Readonly<{key:LedgerKey;meta:Descriptor;required:readonly LocalResolvedLedgerPin[];
+  revision:string|null;locators:readonly CandidateLocator[]}>
 const candidateKinds="('claim','result','concern','assessment','qa')"
 function candidateIdentity(db:SQL,storeID:string){
   const row=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
   if(row?.store_id!==storeID)return unavailable()
 }
-/** Restricted whole-record discovery profile. Legacy observation-ID and
- * locator material, observations and qualified non-ledger references require
- * their existing separate owners; they cannot be approximated by this path. */
 function candidateMetadata(db:SQL,key:LedgerKey,through:number):Descriptor{
-  const row=db.prepare("SELECT CASE WHEN json_valid(data) THEN CASE WHEN "+
-    empty("$.data.evidence_ids")+" AND "+empty("$.data.artifact_refs")+
-    " AND NOT EXISTS (SELECT 1 FROM json_tree(data,'$.data.semantic_v1') WHERE key='state' AND atom='qualified') "+
-    "THEN 1 ELSE 0 END ELSE 0 END AS eligible FROM ledger WHERE id=? AND session_id=? AND seq<=? "+
-    "AND kind IN "+candidateKinds+" AND typeof(data)='text' AND octet_length(data)<=393216")
-    .get(key.record_id,key.session_id,through) as {eligible:number}|undefined
-  if(row?.eligible!==1)return unavailable()
-  const meta=descriptor(db,key)
-  if(meta.profile==="observation")return unavailable()
-  return Object.freeze(meta)
+  // Membership and owner boundary before descriptor extraction. No new row
+  // outside the admitted append boundary can substitute for an old unit.
+  if(!db.prepare("SELECT 1 FROM ledger WHERE id=? AND session_id=? AND seq<=?")
+    .get(key.record_id,key.session_id,through))return unavailable()
+  return Object.freeze(descriptor(db,key))
+}
+function candidateLocators(db:SQL,key:LedgerKey,meta:Descriptor,through:number):readonly CandidateLocator[]{
+  if(meta.profile==="observation"||meta.profile==="v1-base")return []
+  // Called only after the required owner/dependency closure is admitted.
+  // Return only actual locator identities, not statements or arbitrary values.
+  // The validated closed descriptor grammar precedes this projection.
+  const rows=db.prepare("WITH selected AS MATERIALIZED (SELECT data FROM ledger WHERE id=? AND session_id=? AND seq<=? "+
+    "AND typeof(data)='text' AND octet_length(data)<=393216), "+
+    "locators AS (SELECT 'artifact' AS kind, value AS locator FROM selected,json_each(data,'$.data.artifact_refs') "+
+    "UNION ALL SELECT 'qualified',json_extract(CASE WHEN node.type='object' THEN node.value ELSE '{}' END,'$.locator') "+
+    "FROM selected,json_tree(data,'$.data.semantic_v1') AS node "+
+    "WHERE node.type='object' AND json_extract(CASE WHEN node.type='object' THEN node.value ELSE '{}' END,'$.state')='qualified') "+
+    "SELECT kind,locator FROM locators ORDER BY kind,locator LIMIT 2001")
+    .all(key.record_id,key.session_id,through) as {kind:unknown;locator:unknown}[]
+  if(rows.length>2000)return unavailable()
+  return Object.freeze(rows.map(row=>{
+    if((row.kind!=="artifact"&&row.kind!=="qualified")||typeof row.locator!=="string"||
+      row.locator.length>(row.kind==="artifact"?2000:PROCESSING_LIMITS.recordChars))return unavailable()
+    return Object.freeze({kind:row.kind,locator:row.locator})
+  }))
 }
 function candidatePin(key:LedgerKey,revision:string):LocalResolvedLedgerPin{
   return localPin({key,revision,representation:"ledger-original",resolution:{kind:"owner-key"}},key.store_id)
 }
-function candidateBytes(db:SQL,unit:CandidateMetadata,through:number,budget:SemanticReadBudget){
+function candidateBytes(db:SQL,unit:CandidateMetadata,through:number,budget:SemanticReadBudget,preflight=false){
   const current=candidateMetadata(db,unit.key,through)
-  if(current.profile!==unit.meta.profile||current.dependencies!==unit.meta.dependencies)return unavailable()
+  if(current.profile!==unit.meta.profile||current.dependencies!==unit.meta.dependencies||
+    canonical(candidateLocators(db,unit.key,current,through))!==canonical(unit.locators))return unavailable()
   const row=db.prepare("SELECT octet_length(data) AS bytes FROM ledger WHERE id=? AND session_id=? AND seq<=?")
     .get(unit.key.record_id,unit.key.session_id,through) as {bytes:number}|undefined
   if(!row||!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>393216)return unavailable()
-  // Charge the actual stored byte count before protected bytes cross SQL.
-  budget.candidate("significant",1,row.bytes,0)
+  if(preflight)budget.preflightHydration(row.bytes)
+  else budget.candidate("significant",1,row.bytes,0)
   const bytes=originalBytes(db,unit.key,unit.meta)
   if(Buffer.byteLength(bytes,"utf8")!==row.bytes)return unavailable()
   const pin=candidatePin(unit.key,createHash("sha256").update(bytes,"utf8").digest("hex"))
   if(unit.revision!==null&&unit.revision!==pin.revision)return unavailable()
   return {pin,record:decodeOriginal(bytes,pin,unit.meta)}
 }
-/** Internal coherent metadata preflight over already admitted Sessions. No
- * matching, content hydration or returned result before all eligible closures
- * and final capacity have been established. Each candidate has a private
- * staged closure; failed units cannot donate grants or dependency metadata. */
+/** A legacy evidence ID may identify an observation only within the recorded
+ * Action or unscoped Session. Even this identity query applies the positively
+ * admitted Session filter; a foreign/denied row is never resolved. */
+function candidateObservationKey(db:SQL,storeID:string,through:number,allowed:readonly string[],
+  scope:ReturnType<typeof legacyMeta>,id:string):LedgerKey{
+  if(!allowed.length)return unavailable()
+  const row=db.prepare("SELECT session_id FROM ledger WHERE id=? AND kind='observation' AND seq<=? "+
+    "AND session_id IN ("+allowed.map(()=>"?").join(",")+") AND "+
+    (scope.action===null?"action_id IS NULL AND session_id=?":"action_id=?"))
+    .get(id,through,...allowed,scope.action??scope.session) as {session_id:unknown}|undefined
+  if(!row)return unavailable()
+  return Object.freeze({kind:"ledger",store_id:storeID,session_id:identifier(row.session_id),record_id:id})
+}
+function checkCandidateObservations(meta:Descriptor,units:ReadonlyMap<string,CandidateMetadata>){
+  if(meta.profile!=="legacy"&&meta.profile!=="v1-rich")return
+  const scope=meta.profile==="legacy"?legacyMeta(meta):richMeta(meta)
+  for(const id of scope.ids){
+    const target=[...units.values()].find(unit=>unit.key.record_id===id)
+    if(!target||target.meta.profile!=="observation"||target.revision===null)return unavailable()
+    const observed=observationMeta(target.meta)
+    if(scope.action===null?(observed.action!==null||observed.session!==scope.session):observed.action!==scope.action)
+      return unavailable()
+  }
+}
+/** Internal coherent metadata preflight over already admitted Sessions.
+ * Every complete whole-record unit uses the existing exact reader's shape,
+ * original and dependency validators. Legacy observation pin acquisition is
+ * separately owner-authorized and charged before admitting the parent.
+ * No matching/hydration of a parent until all required material qualifies. */
 export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:number,sessions:readonly string[],
   budget:SemanticReadBudget,authority:LocalCandidateAuthority){
   budget.check()
   if(!Number.isSafeInteger(through)||through<0||!authority||typeof authority.assertBasis!=="function")return unavailable()
-  const allowed=new Set(sessions.map(identifier))
+  const allowed=new Set(sessions.map(identifier)),allowedIDs=[...allowed].sort()
   const roots:LedgerKey[]=[]
-  for(const session of [...allowed].sort()){
+  for(const session of allowedIDs){
     budget.check()
     const rows=withOwnerSnapshots([db],()=>{
       candidateIdentity(db,storeID)
       return db.prepare("SELECT id FROM ledger WHERE session_id=? AND seq<=? AND kind IN "+candidateKinds+
         " ORDER BY id LIMIT ?").all(session,through,budget.remainingPreflight()+1) as {id:unknown}[]
     })
-    // Refuse an incomplete bounded inventory, never a truncated success.
     budget.preflight(rows.length,0)
     for(const row of rows)roots.push(Object.freeze({kind:"ledger",store_id:storeID,session_id:session,record_id:identifier(row.id)}))
+  }
+  async function authorizeLocator(ref:CandidateLocator){
+    budget.check()
+    if(ref.kind==="artifact"){
+      if(!authority.assertArtifactReference)return unavailable()
+      await authority.assertArtifactReference(ref.locator)
+    }else{
+      if(!authority.assertQualifiedLocator)return unavailable()
+      await authority.assertQualifiedLocator(ref.locator)
+    }
+    budget.check()
   }
   const candidates:{root:LedgerKey;units:readonly CandidateMetadata[]}[]=[]
   for(const root of roots){
     const staged=new Map<string,CandidateMetadata>(),pending=new Set<string>()
     async function stage(key:LedgerKey,revision:string|null,isRoot=false):Promise<boolean>{
       budget.check()
-      // No metadata lookup, row count or body query in an unadmitted Session.
       if(!allowed.has(key.session_id))return false
       const id=canonical(key),previous=staged.get(id)
-      if(previous)return previous.revision===revision
+      if(previous)return revision===null||previous.revision===revision
       if(pending.has(id)||staged.size+pending.size>=10)return false
       if(!isRoot)budget.preflight(1,0)
       pending.add(id)
-      let meta:Descriptor,required:readonly LocalResolvedLedgerPin[]
       try{
-        meta=withOwnerSnapshots([db],()=>{candidateIdentity(db,storeID);return candidateMetadata(db,key,through)})
-        required=dependencies(meta,storeID)
-      }catch(error){if(error instanceof SemanticReaderUnavailable)return false;throw error}
-      for(const dep of required){
-        budget.preflight(0,1)
-        if(!await stage(dep.key,dep.revision))return false
-      }
-      // A source owner decides the actual whole-record basis, separately
-      // from its Session admission. Unknown and terminal errors propagate.
-      try{
-        const claims=descriptorClaims(meta,storeID)
-        for(const claim of claims){
+        const meta=withOwnerSnapshots([db],()=>{candidateIdentity(db,storeID);return candidateMetadata(db,key,through)})
+        if(isRoot&&meta.profile==="observation")return false
+        const required=[...dependencies(meta,storeID)]
+        for(const dep of required){
+          budget.preflight(0,1)
+          if(!await stage(dep.key,dep.revision))return false
+        }
+        if(meta.profile==="legacy"){
+          const scope=legacyMeta(meta)
+          for(const evidence of new Set(scope.ids)){
+            budget.preflight(0,1)
+            if(!authority.assertObservation)return false
+            await authority.assertObservation(scope.actor,scope.focus,evidence);budget.check()
+            const observed=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,allowedIDs,scope,evidence))
+            if(!await stage(observed,null))return false
+            const keyID=canonical(observed),unit=staged.get(keyID)
+            if(!unit||unit.meta.profile!=="observation")return false
+            // Only this independently admitted scoped original is acquired
+            // here; never read the parent's body to learn a dependency pin.
+            const row=withOwnerSnapshots([db],()=>candidateBytes(db,unit,through,budget,true))
+            staged.set(keyID,Object.freeze({...unit,revision:row.pin.revision}))
+            required.push(row.pin)
+          }
+        }
+        checkCandidateObservations(meta,staged)
+        for(const claim of descriptorClaims(meta,storeID)){
           const pin=claimPin(claim,storeID),target=staged.get(canonical(pin.key))
           if(!target||target.revision!==pin.revision||claim.slot>=descriptorSlots(target.meta,storeID))return false
         }
-        await authority.assertBasis(key,required)
-      }catch(error){budget.check();if(error instanceof SemanticReaderUnavailable)return false;throw error}
-      budget.check()
-      pending.delete(id)
-      staged.set(id,Object.freeze({key,meta,required,revision}))
-      return true
+        await authority.assertBasis(key,Object.freeze(required));budget.check()
+        // The complete record basis qualifies before locator identities are
+        // extracted; no external source is fetched or inferred exact.
+        const locators=withOwnerSnapshots([db],()=>{
+          const current=candidateMetadata(db,key,through)
+          if(current.profile!==meta.profile||current.dependencies!==meta.dependencies)return unavailable()
+          return candidateLocators(db,key,meta,through)
+        })
+        budget.preflight(0,locators.length)
+        for(const locator of locators)await authorizeLocator(locator)
+        pending.delete(id)
+        staged.set(id,Object.freeze({key,meta,required:Object.freeze(required),revision,locators}))
+        return true
+      }catch(error){
+        // Exhausted shared budget or live cancellation must not turn into a
+        // recoverably excluded candidate/partial inventory.
+        budget.check()
+        if(error instanceof SemanticReaderUnavailable)return false
+        throw error
+      }
     }
     if(await stage(root,null,true))candidates.push({root,units:Object.freeze([...staged.values()])})
   }
-  // The private material plan cannot be reused for a later invocation.
   let hydrated=false
   let material:readonly LocalResolvedLedgerPin[]|undefined
   const hydrate=()=>{
@@ -731,9 +811,19 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
   }
   const revalidate=async()=>{
     if(!material)return unavailable()
-    // Current owner eligibility for the complete material, not old grants.
     for(const candidate of candidates)for(const unit of candidate.units){
-      budget.check();await authority.assertBasis(unit.key,unit.required);budget.check()
+      budget.check()
+      if(unit.meta.profile==="legacy"){
+        const scope=legacyMeta(unit.meta)
+        for(const id of new Set(scope.ids)){
+          if(!authority.assertObservation)return unavailable()
+          await authority.assertObservation(scope.actor,scope.focus,id);budget.check()
+          const key=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,allowedIDs,scope,id))
+          if(!unit.required.some(pin=>canonical(pin.key)===canonical(key)))return unavailable()
+        }
+      }
+      await authority.assertBasis(unit.key,unit.required);budget.check()
+      for(const locator of unit.locators)await authorizeLocator(locator)
     }
     const expected=new Map(material.map(pin=>[canonical(pin.key),pin]))
     withOwnerSnapshots([db],()=>{

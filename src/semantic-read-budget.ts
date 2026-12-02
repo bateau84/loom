@@ -84,6 +84,13 @@ export class SemanticReadBudget {
     this.add("preflightUnits",units,SEMANTIC_READ_LIMITS.preflightUnits)
     this.add("preflightVisits",visits,SEMANTIC_READ_LIMITS.preflightVisits)
   }
+  /** Legacy observation IDs need an actual exact owner pin before their
+   * parent can be admitted. This permitted original acquisition is charged
+   * separately from relevance lanes, never reset at matching. */
+  preflightHydration(storedBytes:number){
+    this.add("recordCandidates",1,SEMANTIC_READ_LIMITS.recordCandidates)
+    this.add("storedBytes",storedBytes,SEMANTIC_READ_LIMITS.storedBytes)
+  }
   canStage(calls:number){
     this.check();nonnegative(calls)
     return calls<=SEMANTIC_READ_LIMITS.permissionCalls-1-this.used.permissionCalls

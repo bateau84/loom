@@ -280,3 +280,16 @@ test("evidence-bearing ordinary assessment retains its exact observation and eli
     await read.release(JSON.stringify({result:"controlled"}),0)
   }finally{db.close()}
 })
+
+test("unknown retained locator eligibility withholds only its whole dependent ordinary representation",async()=>{
+  const db=new Database(":memory:"),store=new Store(db)
+  try{
+    const actor={session_id:"a",agent:"author"}
+    store.record(actor,undefined,{kind:"result",statement:"Independent"})
+    store.record(actor,undefined,{kind:"qa",statement:"Private locator basis",verdict:"pass",artifact_refs:["synthetic:unknown"]})
+    const o=owner()
+    const read=await prepareCurrentLedgerRead(store,{...o.authority,assertBasis(){}},signal(),"current-location",0)
+    expect(read.candidates.map(c=>c.record.data.statement)).toEqual(["Independent"])
+    await read.release("{}",0)
+  }finally{db.close()}
+})
