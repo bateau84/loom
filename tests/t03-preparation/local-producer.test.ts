@@ -273,3 +273,50 @@ test("T03 reader projection byte limit also bounds the writer before commit",asy
     expect(f.db.query("SELECT id FROM ledger_semantic_classification").all()).toEqual([])
   } finally {f.close()}
 })
+
+
+test("T03 sparse authored meaning and additional claims are retained together and remain admitted as one unit",async()=>{
+  const f=fixture()
+  try {
+    const input={...request(f.sourcePin),semantic:{
+      ...request(f.sourcePin).semantic,conditions:"Isolated experiment",limitations:["No production inference"],
+      evidence:[{ref:dependency(f.sourcePin).ref,role:"citation"}],
+      checks:[{proposition:"Experiment conclusion",subject:{kind:"described",description:"Synthetic fixture"},result:"observed"}],
+      authority:{standing:"governing"},applicability:[{subject:{kind:"described",description:"Fixture"},standing:"unknown"}],
+      additional:[{statement:"Separate observation",relations:[{kind:"supports",target:{kind:"local-claim",slot:0},scope:"Fixture only"}]}]
+    }}
+    const pin=await f.store.recordAdmittedLocalBase(actor,undefined,input,f.authority,signal())
+    const record=JSON.parse(raw(f.db,pin.key.record_id))
+    const v=record.data.semantic_v1
+    expect(v.version).toBe(1);expect(v.statement.scope.conditions).toBe("Isolated experiment")
+    expect(v.statement.limitations).toEqual(["No production inference"])
+    expect(v.statement.evidence[0]).toEqual({ref:{state:"established",pin:f.sourcePin,basis:[f.sourcePin]},
+      role:"citation",stage:"cited",strength:"reported",actor,scope:"Synthetic dependent concern",basis:[]})
+    expect(v.statement.checks[0].strength).toBe("reported")
+    expect(v.statement.authority.qualification).toBe("attributed")
+    expect(v.statement.applicability[0].qualification).toBe("attributed")
+    expect(v.additional[0].statement).toBe("Separate observation")
+    expect(v.additional[0].meaning.relations[0].target).toEqual({kind:"local-claim",slot:0})
+    f.expected.set(record.id,{pin,required:[f.sourcePin]})
+    expect(JSON.parse(await f.store.readAdmittedLocalBase(pin,f.authority,signal())).claim.revision).toBe(pin.revision)
+    const denied={...f.authority,assertMetadata(p:LocalResolvedLedgerPin){if(p.key.record_id===f.sourcePin.key.record_id)unavailable();f.authority.assertMetadata(p)}}
+    await expect(f.store.readAdmittedLocalBase(pin,denied,signal())).rejects.toThrow(SemanticReaderUnavailable)
+  } finally {f.close()}
+})
+
+test("T03 sparse author rejects self relations, invalid slot, forged verification and unknown nested fields",async()=>{
+  const f=fixture()
+  try {
+    const input=request(f.sourcePin)
+    for(const semantic of [
+      {...input.semantic,relations:[{kind:"supports",target:{kind:"local-claim",slot:0},scope:"Self"}]},
+      {...input.semantic,additional:[{statement:"Second",dependencies:[{kind:"local-claim",slot:2}]}]},
+      {...input.semantic,evidence:[{ref:dependency(f.sourcePin).ref,role:"citation",stage:"verification-established"}]},
+      {...input.semantic,checks:[{proposition:"p",subject:{kind:"described",description:"s"},result:"pass",strength:"owner-established"}]},
+      {...input.semantic,additional:[{statement:"Second",unknown_field:true}]}
+    ]){
+      await expect(f.store.recordAdmittedLocalBase(actor,undefined,{...input,semantic},f.authority,signal())).rejects.toThrow()
+      expect(count(f.db)).toBe(1)
+    }
+  } finally {f.close()}
+})
