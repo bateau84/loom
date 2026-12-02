@@ -30,6 +30,10 @@ jobs:
           bun --version | tee "$RUNNER_TEMP/t02-candidate/bun.txt"
           bun install --frozen-lockfile
           git diff --exit-code -- package.json bun.lock
+      - name: T02.4 specialized owner admission regressions
+        run: |
+          set -o pipefail
+          bun test tests/t02-owner-admission-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/specialized-owners.log"
       - uses: actions/checkout@v4
         with:
           ref: 7ba2c646e512782d6a865cfb8371ae08a2acfc71
