@@ -154,6 +154,21 @@ type ReadAllowance = { bytes: number }
 type Candidate = { seq: number; data_bytes: number }
 type QuestionQuery = { action_id: string; node_id?: string; respondent?: string; state?: "open" | "answered" | "all"; after?: number; limit?: number }
 
+// Membership checks on sparse affected rows must consider every decoded
+// candidate identity, not only the first JSON path in an ambiguous envelope.
+const affectedQuestionNode = (predicate = "1") =>
+  `EXISTS (SELECT 1 FROM json_each(l.data) AS node WHERE node.key='node_id' AND (${predicate}))`
+function affectedQuestionRespondent(includeRecipient: boolean): string {
+  return `EXISTS (SELECT 1 FROM json_each(l.data) AS enclosing
+    JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+    WHERE enclosing.key='data' AND (
+      (member.key IN ('to_agent','respondent','expected_agent') AND member.type='text' AND member.value=?)
+      ${includeRecipient ? `OR (member.key='recipient' AND EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN member.type='object' THEN member.value ELSE '{}' END) AS recipient
+        WHERE recipient.key='id' AND recipient.type='text' AND recipient.value=?))` : ""}
+    ))`
+}
+
 /** All progress and question/answer events are append-only ledger records. */
 export class Collaboration {
   constructor(private store: Store, private db: SQL) {
@@ -301,10 +316,11 @@ export class Collaboration {
       (through===undefined?"":" AND c.seq<=?")+" AND "+affectedPayloadMember("question_id")+" AND "+
       affectedPayloadMember("format"),[...(through===undefined?[]:[through]),question.id,"loom-question-respondent-binding/v1"])
   }
-  private admitAnswerBasis(question:LedgerRecord, through?:number): void {
+  private admitAnswerBasis(question:LedgerRecord, bounds: { through?: number; after?: number } = {}): void {
+    const { through, after } = bounds
     requireLegacyAffectedRows(this.db,"l.kind='answer' AND c.action_id IS ?"+
-      (through===undefined?"":" AND c.seq<=?")+" AND "+affectedPayloadMember("question_id"),
-      [question.action_id??null,...(through===undefined?[]:[through]),question.id])
+      (through===undefined?"":" AND c.seq<=?")+(after===undefined?"":" AND c.seq>?")+" AND "+affectedPayloadMember("question_id"),
+      [question.action_id??null,...(through===undefined?[]:[through]),...(after===undefined?[]:[after]),question.id])
   }
   /** Bind one verified native child before allowing it to receive or answer the question. */
   bindRespondent(questionID: string, sessionID: string, agent: string, dispatcherSession?: string): LedgerRecord {
@@ -403,7 +419,7 @@ export class Collaboration {
     if(digest(question)!==basis.question_sha256||question.session_id!==resume.asking_session_id)
       throw new SemanticReaderUnavailable()
     this.store.requireLegacyScope({record_id:record.id,session_id:record.session_id})
-    this.admitAnswerBasis(question,basis.answer_sequence)
+    this.admitAnswerBasis(question,{through:basis.answer_sequence})
     const candidate=this.candidates("SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE id=? AND session_id=? AND kind='answer' AND seq=?",
       [record.id,record.session_id,basis.answer_sequence])
     const actual=this.load(candidate,{bytes:0})[0]
@@ -466,22 +482,41 @@ export class Collaboration {
   private questionRows(q: QuestionQuery, relevant?: string[], agent?: string, newest = false) {
     uid(q.action_id)
     const { after, limit } = page(q.after, q.limit)
-    requireLegacyLedger(this.db, "action_id=? AND seq>? AND kind='question'", [q.action_id,after])
     if (q.node_id !== undefined) uid(q.node_id)
     if (q.respondent !== undefined) text(q.respondent, "respondent", 100)
     const state = q.state ?? "open"
     if (!["open", "answered", "all"].includes(state)) throw new Error("Question state must be open, answered or all")
-    const params: unknown[] = [q.action_id, after]
+    const params: unknown[] = [q.action_id, after], affectedParams: unknown[] = [...params]
     let filter = "q.action_id=? AND q.kind='question' AND q.seq>?"
-    if (q.node_id !== undefined) { filter += " AND json_extract(q.data,'$.node_id')=?"; params.push(q.node_id) }
+    let affectedFilter = "c.action_id=? AND l.kind='question' AND c.seq>?"
+    if (q.node_id !== undefined) {
+      filter += " AND json_extract(q.data,'$.node_id')=?"; params.push(q.node_id)
+      affectedFilter += " AND " + affectedQuestionNode("node.type='text' AND node.value=?")
+      affectedParams.push(q.node_id)
+    }
     const recipient = "(json_extract(q.data,'$.data.to_agent')=? OR json_extract(q.data,'$.data.respondent')=? OR json_extract(q.data,'$.data.recipient.id')=? OR json_extract(q.data,'$.data.expected_agent')=?)"
     const agentRecipient = "(json_extract(q.data,'$.data.to_agent')=? OR json_extract(q.data,'$.data.respondent')=? OR json_extract(q.data,'$.data.expected_agent')=?)"
-    if (q.respondent !== undefined) { filter += ` AND ${recipient}`; params.push(...Array(4).fill(q.respondent)) }
+    if (q.respondent !== undefined) {
+      filter += ` AND ${recipient}`; params.push(...Array(4).fill(q.respondent))
+      affectedFilter += " AND " + affectedQuestionRespondent(true)
+      affectedParams.push(q.respondent,q.respondent)
+    }
     if (relevant !== undefined) {
       if (relevant.length > 300) throw new ProcessingLimitError("question context exceeds 300 nodes")
       filter += ` AND (json_extract(q.data,'$.node_id') IS NULL${relevant.length ? ` OR json_extract(q.data,'$.node_id') IN (${relevant.map(() => "?").join(",")})` : ""}${agent ? ` OR ${agentRecipient}` : ""})`
       params.push(...relevant); if (agent) params.push(...Array(3).fill(agent))
+      const possible = ["NOT " + affectedQuestionNode(), affectedQuestionNode("node.type='null'")]
+      if (relevant.length) {
+        possible.push(affectedQuestionNode(`node.type='text' AND node.value IN (${relevant.map(() => "?").join(",")})`))
+        affectedParams.push(...relevant)
+      }
+      if (agent) { possible.push(affectedQuestionRespondent(false)); affectedParams.push(agent) }
+      affectedFilter += ` AND (${possible.join(" OR ")})`
     }
+    // Admit the complete possible question membership before applying state,
+    // ordering or the visible page limit. Unrelated nodes/respondents must
+    // not affect this decision; ambiguous matching candidates still withhold it.
+    requireLegacyAffectedRows(this.db,affectedFilter,affectedParams)
     // Admit all answers that can affect this filtered question selection,
     // including its state predicate, ordering and lookahead, not every answer
     // in the Action. The question candidates have already been admitted.
@@ -496,7 +531,9 @@ export class Collaboration {
     return this.candidates(`SELECT q.seq,octet_length(q.data) AS data_bytes FROM ledger q WHERE ${filter} ORDER BY ${order} LIMIT ?`, [...params, limit + 1])
   }
   private answerRows(question: LedgerRecord, after: number, limit: number, newest = false) {
-    this.admitAnswerBasis(question)
+    // A thread continuation does not derive state from earlier answer pages.
+    // Mutations and question summaries still admit their full required basis.
+    this.admitAnswerBasis(question,{after})
     return this.candidates(`SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE action_id IS ? AND kind='answer'
       AND json_extract(data,'$.data.question_id')=? AND seq>? ORDER BY seq ${newest ? "DESC" : "ASC"} LIMIT ?`, [question.action_id ?? null, question.id, after, limit + 1])
   }
