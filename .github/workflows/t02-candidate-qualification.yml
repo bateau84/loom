@@ -1,0 +1,172 @@
+name: T02 dormant reader qualification
+on:
+  push:
+    branches: [t02-dormant-reader-compatibility]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NO_COLOR: "1"
+      FORCE_COLOR: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exact candidate and locked toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/t02-candidate"
+          git rev-parse HEAD | tee "$RUNNER_TEMP/t02-candidate/head.txt"
+          bun --version | tee "$RUNNER_TEMP/t02-candidate/bun.txt"
+          bun install --frozen-lockfile
+          git diff --exit-code -- package.json bun.lock
+      - name: T02.4 specialized owner admission regressions
+        run: |
+          set -o pipefail
+          bun test tests/t02-owner-admission-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/specialized-owners.log"
+      - uses: actions/checkout@v4
+        with:
+          ref: 7ba2c646e512782d6a865cfb8371ae08a2acfc71
+          path: historical-t02
+          persist-credentials: false
+      - name: Isolate historical checkout from candidate test discovery
+        run: mv historical-t02 "$RUNNER_TEMP/historical-t02"
+      - uses: actions/checkout@v4
+        with:
+          ref: 673ebbfbb82170e7683a337bfc4e63d300fa1120
+          path: t02-exact-baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 6b721b77c035601f73d7f532eede698f218520ed
+          path: t02-reviewed-reader
+          persist-credentials: false
+      - name: Prepare exact comparative checkouts outside test discovery
+        run: |
+          set -euo pipefail
+          for name in t02-exact-baseline t02-reviewed-reader; do
+            mv "$name" "$RUNNER_TEMP/$name"
+            (cd "$RUNNER_TEMP/$name" && git rev-parse HEAD && bun install --frozen-lockfile)
+          done
+      - uses: actions/checkout@v4
+        with:
+          ref: 3d71e257ffe3417224b0b44a565711a4df2904d6
+          path: t02-residual-baseline
+          persist-credentials: false
+      - name: Isolate exact residual baseline and profile
+        run: |
+          set -euo pipefail
+          mv t02-residual-baseline "$RUNNER_TEMP/t02-residual-baseline"
+          cd "$RUNNER_TEMP/t02-residual-baseline"
+          git rev-parse HEAD
+          bun install --frozen-lockfile
+          # Historical witness is diagnostic, including its original timeout.
+          set +e
+          bun test --preload "$GITHUB_WORKSPACE/tests/t02-preparation/profile-native.ts" --test-name-pattern "a settled parent with 260 descendants" tests/engineering-participant-lifecycle-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/residual-baseline-profile.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "Residual baseline exit=$status" | tee -a "$RUNNER_TEMP/t02-candidate/residual-baseline-profile.log"
+      - name: Explicit typecheck including nested candidate tests
+        run: |
+          set -o pipefail
+          ./node_modules/.bin/tsc --noEmit --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --types bun,node tests/t02-preparation/reader-compatibility.test.ts tests/t02-preparation/dormant-admission.test.ts tests/t02-preparation/storage-v3.test.ts tests/t02-preparation/exact-classification.test.ts tests/t02-preparation/legacy-classifier-gap.test.ts tests/t02-preparation/measure-classification.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/typecheck.log"
+      - name: Candidate reader regressions (must now pass)
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/t02-preparation/reader-compatibility.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/readers.log"
+      - name: Exact owner and storage compatibility controls
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          LOOM_T02_BASELINE_BACKUP="$RUNNER_TEMP/historical-t02/tools/learning-state-backup.py" bun test tests/t02-preparation/dormant-admission.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/admission.log"
+      - name: Exact classification legacy and historical writer conformance
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" bun test tests/t02-preparation/legacy-classifier-gap.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/classifier-legacy.log"
+      - name: Exact classification integrity, conflict and cost evidence
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/t02-preparation/exact-classification.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/classification.log"
+          LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" bun run tests/t02-preparation/measure-classification.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/classification-cost.log"
+      - name: Protected offline version-3 conformance
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          # Disposable hosted runner only: actual process visibility and separate
+          # UID access checks. No repository credentials or secrets are passed.
+          sudo -n -- unshare --mount --pid --fork --mount-proc env \
+            LOOM_T02_BASELINE="$RUNNER_TEMP/t02-exact-baseline" \
+            LOOM_T02_REVIEWED="$RUNNER_TEMP/t02-reviewed-reader" \
+            "$(command -v bun)" test tests/t02-preparation/storage-v3.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/storage-v3.log"
+      - name: Evaluator marker and historical schema verifier regressions
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s tests -p test_evaluator_backup_markers.py -v 2>&1 | tee "$RUNNER_TEMP/t02-candidate/python-evaluator-markers.log"
+      - name: Comparable native performance witnesses (unchanged 5s test budget)
+        if: success() || failure()
+        run: |
+          set -u
+          log="$RUNNER_TEMP/t02-candidate/performance.log"
+          pattern='a settled parent with 260 descendants|24,000-record controlled trajectory'
+          files=(tests/engineering-participant-lifecycle-native.test.ts tests/engineering-history-trajectories-native.test.ts)
+          failed=0
+          for root in "$RUNNER_TEMP/t02-exact-baseline" "$RUNNER_TEMP/t02-reviewed-reader" "$GITHUB_WORKSPACE"; do
+            (
+              cd "$root"
+              echo "=== exact revision $(git rev-parse HEAD) ==="
+              bun --version
+              bun -e 'import {Database} from "bun:sqlite"; const db=new Database(":memory:"); console.log(db.query("SELECT sqlite_version() AS version").get()); db.close()'
+              bun test --test-name-pattern "$pattern" "${files[@]}"
+              echo "Uninstrumented exit=$?"
+              bun test --preload "$GITHUB_WORKSPACE/tests/t02-preparation/profile-native.ts" --test-name-pattern "$pattern" "${files[@]}"
+              echo "Instrumented exit=$?"
+            ) 2>&1 | tee -a "$log"
+          done
+          # Diagnostics above may reproduce reviewed timeouts. The final
+          # candidate must separately pass the original uninstrumented tests.
+          set -o pipefail
+          bun test --test-name-pattern "$pattern" "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/t02-candidate/performance-candidate.log"
+      - name: Legacy positive controls
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/record-evidence-native.test.ts tests/engineering-history-tools-native.test.ts tests/context-handoff-native.test.ts tests/connected-history-owners-native.test.ts tests/manual-backup-restore.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/legacy.log"
+      - name: Re-execute prior full-suite failure surfaces and auxiliary observer
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun test tests/full-history-native.test.ts tests/full-thread-native.test.ts tests/evaluation-subject-native.test.ts tests/review-requests-native.test.ts tests/review-recovery-native.test.ts tests/historical-preservation-native.test.ts tests/okf-native.test.ts tests/fixtures/baseline-c9ffcfa/candidate-preservation.test.ts tests/native-evaluator-observer-native.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/standard-regression.log"
+      - name: Existing core regressions
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          bun run test:core 2>&1 | tee "$RUNNER_TEMP/t02-candidate/core.log"
+      - name: Historical rollback characterization on original reader only
+        if: success() || failure()
+        working-directory: ${{ runner.temp }}/historical-t02
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7ba2c646e512782d6a865cfb8371ae08a2acfc71
+          bun install --frozen-lockfile
+          bun test tests/t02-preparation/baseline-rollback-witness.test.ts 2>&1 | tee "$RUNNER_TEMP/t02-candidate/historical-rollback.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t02-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/t02-candidate/
+          if-no-files-found: error
+          retention-days: 30

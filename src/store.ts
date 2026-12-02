@@ -1,3 +1,4 @@
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -84,14 +85,20 @@ export class Store {
   readonly history: FullHistory
   readonly engineeringHistory: EngineeringHistory
   readonly reviews: ReviewRequests
-  constructor(private db: SQL, _projectScope = "") {
-    const version = db.prepare("PRAGMA user_version").get() as { user_version: number }
-    if (![0, 1, 2].includes(version.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
+  // One connection-owned INSERT recipe. Persistent triggers still run on every
+  // execution; neither original material nor classification results are cached.
+  private appendStatement?: ReturnType<SQL["prepare"]>
+  constructor(private db: SQL, _projectScope = "", refuseAffected = false) {
+    const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
+    if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
     db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
     // Legacy delivery tables are inert history: never migrate, hydrate a queue,
     // or derive authorization from them during initialization.
     db.exec("BEGIN IMMEDIATE")
     try {
+      // Only the version read under the initialization transaction controls writes.
+      const version = db.prepare("PRAGMA user_version").get() as { user_version: number }
+      if (![0, 1, 2, 3].includes(version.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
       db.exec(`CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS plans (action_id TEXT NOT NULL REFERENCES actions(id), revision INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(action_id, revision));
       CREATE TABLE IF NOT EXISTS focus (session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -110,12 +117,15 @@ export class Store {
       CREATE INDEX IF NOT EXISTS ledger_observation_action ON ledger(action_id, seq) WHERE kind='observation';
       CREATE INDEX IF NOT EXISTS ledger_observation_scope ON ledger(action_id, json_extract(data,'$.node_id'), seq) WHERE kind='observation';
       `)
+      initializeClassification(db, refuseAffected)
       this.collaboration = new Collaboration(this, db)
       this.history = new FullHistory(this, db)
-      this.reviews = new ReviewRequests(this, db, version.user_version === 2)
+      this.reviews = new ReviewRequests(this, db, version.user_version >= 2)
       this.engineeringHistory = new EngineeringHistory(this, db)
-      db.exec("PRAGMA user_version=2")
+      if (version.user_version < 2) db.exec("PRAGMA user_version=2")
+      const generation=classificationGeneration(db)
       db.exec("COMMIT")
+      admitClassification(db,generation)
     } catch (error) { db.exec("ROLLBACK"); throw error }
   }
   /** Stable within a host lifetime, even when a replacement opens a new connection. */
@@ -188,11 +198,30 @@ export class Store {
     return row ? parse<Focus | null>(row) ?? undefined : undefined
   }
   hasSelection(session: string): boolean { return !!this.db.prepare("SELECT 1 FROM focus WHERE session_id=?").get(session) }
+  /** Owner-local classification only. No protected bytes or identifiers returned. */
+  requireLegacyScope(scope: { action_id?: string; session_id?: string; record_id?: string; through?: number }) {
+    const clauses: string[] = [], params: unknown[] = []
+    for (const [key, column] of [["action_id", "action_id"], ["session_id", "session_id"], ["record_id", "id"]] as const) {
+      if (scope[key] !== undefined) { clauses.push(column + "=?"); params.push(uid(scope[key], key)) }
+    }
+    if (scope.through !== undefined) {
+      if (!Number.isSafeInteger(scope.through) || scope.through < 0) throw new Error("Invalid legacy reader boundary")
+      clauses.push("seq<=?"); params.push(scope.through)
+    }
+    requireLegacyLedger(this.db, clauses.join(" AND ") || "1", params)
+  }
+  /** Internal dormant exact-owner composition; not exposed by native registration. */
+  readAdmittedLocalBase(pin: unknown, authority: RetainedOwnerAuthority, signal: AbortSignal) {
+    return readAdmittedLocalBase(this.db, this.reviews.storeID, pin, authority, signal)
+  }
   /** Read-only activity hint. A recorded contribution does not mean that a Session is running. */
   hasActionActivity(actionID: string, sessionID: string): boolean {
     const action = uid(actionID, "action_id"), session = uid(sessionID, "session_id")
-    return !!this.db.prepare("SELECT 1 FROM ledger WHERE action_id=? AND session_id=? LIMIT 1").get(action, session)
-      || !!this.db.prepare("SELECT 1 FROM plans WHERE action_id=? AND json_extract(data,'$.saved_by.session_id')=? LIMIT 1").get(action, session)
+    return withOwnerSnapshots([this.db], () => {
+      this.requireLegacyScope({ action_id: action, session_id: session })
+      return !!this.db.prepare("SELECT 1 FROM ledger WHERE action_id=? AND session_id=? LIMIT 1").get(action, session)
+        || !!this.db.prepare("SELECT 1 FROM plans WHERE action_id=? AND json_extract(data,'$.saved_by.session_id')=? LIMIT 1").get(action, session)
+    })
   }
   /** Validate and save the reference atomically; later plan edits may invalidate it. */
   select(session: string, focus?: Focus) {
@@ -244,17 +273,28 @@ export class Store {
       return this.observe(actor, focus, { ...data, work_scope: workScope }, fingerprint)
     })
   }
-  private observationBoundary(key: string, phase: string, limit: number): LedgerRecord[] {
+  private admitObservationBasis(key: string, session?: string): void {
+    // The correlation key includes the actual host Session. An affected
+    // start/finish (including one hidden by duplicate enclosing data) cannot
+    // establish absence, ambiguity, attribution or wrapper eligibility.
+    requireLegacyAffectedRows(this.db, "l.kind='observation'"+
+      (session === undefined ? "" : " AND c.session_id=?")+" AND "+affectedPayloadMember("correlation_key"),
+      session === undefined ? [key] : [session,key])
+  }
+  private observationBoundary(key: string, phase: string, limit: number, session?: string): LedgerRecord[] {
     return this.db.prepare(`SELECT ${guardedData()} FROM ledger WHERE kind='observation'
       AND json_extract(data,'$.data.correlation_key')=?
-      AND json_extract(data,'$.data.phase')=? ORDER BY seq LIMIT ?`)
-      .all(key, phase, limit).map(row => parse<LedgerRecord>(row))
+      AND json_extract(data,'$.data.phase')=?${session===undefined?"":" AND session_id=?"} ORDER BY seq LIMIT ?`)
+      .all(key, phase, ...(session===undefined?[]:[session]), limit).map(row => parse<LedgerRecord>(row))
   }
   /** Eligibility only, not proof of pairing; finishObservation rechecks atomically. */
   hasUnfinishedObservationStart(key: string, actor?: Actor): boolean {
-    const starts = this.observationBoundary(key, "started", 2)
-    return starts.length === 1 && this.observationBoundary(key, "finished", 1).length === 0
-      && (!actor || starts[0]!.session_id === actor.session_id && starts[0]!.agent === actor.agent)
+    return withOwnerSnapshots([this.db], () => {
+      this.admitObservationBasis(key,actor?.session_id)
+      const starts = this.observationBoundary(key, "started", 2,actor?.session_id)
+      return starts.length === 1 && this.observationBoundary(key, "finished", 1,actor?.session_id).length === 0
+        && (!actor || starts[0]!.session_id === actor.session_id && starts[0]!.agent === actor.agent)
+    })
   }
   /**
    * At most two starts and one finish are read through an index. Counts/order,
@@ -264,8 +304,9 @@ export class Store {
   finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true): LedgerRecord | undefined {
     return this.transaction(() => {
       const key = String(data.correlation_key)
-      const starts = this.observationBoundary(key, "started", 2)
-      const finished = this.observationBoundary(key, "finished", 1).length > 0
+      this.admitObservationBasis(key,actor.session_id)
+      const starts = this.observationBoundary(key, "started", 2,actor.session_id)
+      const finished = this.observationBoundary(key, "finished", 1,actor.session_id).length > 0
       const start = starts[0]
       const reason = !allowPairing ? "capture-gap"
         : starts.length > 1 ? "ambiguous-host-call"
@@ -300,11 +341,15 @@ export class Store {
   }
   /** Internal append; collaboration callers own their transaction. Not a host tool. */
   append(input: Omit<LedgerRecord, "id" | "created_at">): LedgerRecord {
+    requireLegacyRecord(input)
+    requireDormantWriter(input)
     const r: LedgerRecord = { ...input, id: randomUUID(), created_at: now() }
-    this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(r.id, r.action_id ?? null, r.session_id, r.kind, encode(r))
+    const insert = this.appendStatement ??= this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)")
+    insert.run(r.id, r.action_id ?? null, r.session_id, r.kind, encode(r))
     return r
   }
   record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }): LedgerRecord {
+    requireDormantWriter(input)
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     if (!["claim", "result", "concern", "assessment", "qa"].includes(input.kind)) throw new Error("Only the host observer may record observations")
     const statement = nonempty(input.statement, "statement")
@@ -316,6 +361,14 @@ export class Store {
     return this.transaction(() => {
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined
       for (const id of ids) {
+        // Route by the existing evidence membership first; a foreign or
+        // absent observation must not expose a semantic classification.
+        const identity = this.db.prepare("SELECT action_id,session_id,kind FROM ledger WHERE id=?").get(id) as
+          {action_id:string|null;session_id:string;kind:string}|undefined
+        if (!identity || identity.kind !== "observation" ||
+          (focus ? identity.action_id !== focus.action_id : identity.action_id !== null || identity.session_id !== actor.session_id))
+          throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
+        this.requireLegacyScope({ record_id: id })
         const row = this.db.prepare(`SELECT ${guardedData()} FROM ledger WHERE id=?`).get(id)
         const r = row ? parse<LedgerRecord>(row) : undefined
         // No cross-Action or cross-Session evidence borrowing. Session-only
@@ -350,6 +403,8 @@ export class Store {
       || query.record_kinds.some(kind => !(RECORD_KINDS as readonly unknown[]).includes(kind)))) throw new Error("Invalid ledger record_kinds")
     const session = query.source_session_id ?? query.session_id
     if (!query.action_id && !session) throw new Error("Ledger queries need an Action or Session")
+    this.db.exec("SAVEPOINT loom_record_page")
+    try {
     if (query.action_id) this.action(query.action_id)
     const column = query.action_id ? "action_id" : "session_id"
     let where = `${column}=? AND seq>?`
@@ -359,6 +414,10 @@ export class Store {
     if (query.record_kinds) { where += ` AND kind IN (${query.record_kinds.map(() => "?").join(",")})`; params.push(...query.record_kinds) }
     if (query.node_id) { where += " AND json_extract(data,'$.node_id')=?"; params.push(uid(query.node_id)) }
     if (query.record_id) { where += " AND id=?"; params.push(uid(query.record_id)) }
+    // Admit the complete selected owner root before page membership or content
+    // filters. An explicit original ID is independently scoped.
+    this.requireLegacyScope({ action_id: query.action_id, session_id: query.action_id ? query.source_session_id : session,
+      record_id: query.record_id, through: query.through })
     // Freeze page membership in small metadata, not a potentially huge array of bodies.
     const rows = this.db.prepare(`SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE ${where} ORDER BY seq LIMIT ?`).all(...params, limit + 1) as LedgerCandidate[]
     const page = rows.slice(0, limit)
@@ -367,9 +426,16 @@ export class Store {
         ...(query.projection === "fields" ? { fields: [...query.fields!] } : {}),
         items: this.projectLedger(page, query), next_after: rows.length > limit ? page.at(-1)!.seq : null }
       canonical(result, new ProcessingBudget(262144))
+      this.db.exec("RELEASE loom_record_page")
       return result
     }
-    return { items: this.hydrateLedger(page), next_after: rows.length > limit ? page.at(-1)!.seq : null }
+    const result = { items: this.hydrateLedger(page), next_after: rows.length > limit ? page.at(-1)!.seq : null }
+    this.db.exec("RELEASE loom_record_page")
+    return result
+    } catch (error) {
+      try { this.db.exec("ROLLBACK TO loom_record_page; RELEASE loom_record_page") } catch { /* Preserve original failure. */ }
+      throw error
+    }
   }
   /** Project selected original fields in SQLite; metadata reads never hydrate a
    * record statement or observation payload through the database driver. */
@@ -384,7 +450,7 @@ export class Store {
       bounded AS MATERIALIZED (
         SELECT ledger.seq,ledger.id,ledger.action_id,ledger.session_id,ledger.kind,octet_length(ledger.data) AS stored_bytes,
           CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes THEN
-            CASE WHEN length(ledger.data)<=${PROCESSING_LIMITS.recordChars} AND json_valid(ledger.data) THEN ledger.data END END AS source
+            CASE WHEN length(ledger.data)<=${PROCESSING_LIMITS.recordChars} AND json_valid(ledger.data) AND NOT (${classifiedLedgerSQL("ledger")}) THEN ledger.data END END AS source
         FROM wanted JOIN ledger ON ledger.seq=wanted.seq
       )
       SELECT seq,CASE WHEN json_type(source)='object' AND json_type(source,'$.data')='object'
@@ -441,17 +507,24 @@ export class Store {
   }
   /** Read only already-selected immutable records, after reserving their byte sizes. */
   hydrateLedger(candidates: LedgerCandidate[]) {
+    return withOwnerSnapshots([this.db],()=>{
+    assertClassification(this.db)
     reserveLedger(candidates)
     if (!candidates.length) return []
     // Recheck each reservation in SQL. Even a same-user external writer growing
     // a body between queries cannot make the driver materialize unreserved text.
     const rows = this.db.prepare(`WITH wanted(seq,max_bytes) AS (VALUES ${candidates.map(() => "(?,?)").join(",")})
-      SELECT ledger.seq, CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes THEN ledger.data END AS data
+      SELECT ledger.seq, CASE WHEN typeof(ledger.data)='text' AND octet_length(ledger.data)<=wanted.max_bytes AND NOT (${classifiedLedgerSQL("ledger")}) THEN ledger.data END AS data
       FROM wanted JOIN ledger ON ledger.seq=wanted.seq`)
       .all(...candidates.flatMap(row => [row.seq, row.data_bytes])) as { seq: number; data: string }[]
     if (rows.length !== candidates.length) throw new Error("Selected ledger records disappeared during retrieval")
     const bySeq = new Map(rows.map(row => [row.seq, row]))
-    return candidates.map(candidate => ({ sequence: candidate.seq, ...parse<LedgerRecord>(bySeq.get(candidate.seq)) }))
+    return candidates.map(candidate => {
+      const record = parse<LedgerRecord>(bySeq.get(candidate.seq))
+      requireLegacyRecord(record)
+      return { sequence: candidate.seq, ...record }
+    })
+    })
   }
 
   /** One read-only snapshot; the callback must stay synchronous and never write. */
@@ -474,6 +547,7 @@ export class Store {
     uid(actionID)
     if (nodeIDs && (!Array.isArray(nodeIDs) || nodeIDs.length > RETRIEVAL_LIMITS.contextNodes)) throw new ProcessingLimitError("context scope list exceeds 300 nodes")
     if (nodeIDs) for (const id of nodeIDs) uid(id, "node id")
+    this.requireLegacyScope({ action_id: actionID })
     const kinds = ["result", "qa", "assessment", "claim", "concern"] as const
     const allScopes = nodeIDs?.length ? [...new Set([nodeIDs[0], null, ...nodeIDs.slice(1)])] : [undefined]
     const scopes = allScopes.slice(0, 16)

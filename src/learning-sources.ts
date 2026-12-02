@@ -1,3 +1,6 @@
+import { requireLegacyObjectiveBasis } from "./objectives.js"
+import { HistoryContributorRequired } from "./engineering-history.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, classifiedLedgerSQL, assertClassification, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor } from "./model.js"
 import type { SQL, Store } from "./store.js"
 import type { EvaluationMember, EvaluationSourceRef } from "./evaluation-store.js"
@@ -5,6 +8,8 @@ import { evaluationFrontier, evaluationInvocationActivity, evaluationParticipati
   type EvaluationParticipant, type EvaluationParticipation, type EvaluationTarget } from "./evaluation-subject.js"
 
 export type LearningSource = { ref: EvaluationSourceRef; value: Record<string, unknown>; sequence: number }
+export type CompletionSourceRoute = { id:string; session_id:string; sequence:number }
+export type SubjectSourceAdmission = { namespace: LearningFrontier; sessions: ReadonlySet<string>; completion?:CompletionSourceRoute }
 export type LearningFrontier = { ledger: number; objectives: number; objective_links: number; review_requests: number; review_relationships: number }
 export const EMPTY_LEARNING_FRONTIER: LearningFrontier = Object.freeze({ ledger: 0, objectives: 0, objective_links: 0, review_requests: 0, review_relationships: 0 })
 export const SOURCE_LIMIT = 20000
@@ -19,6 +24,7 @@ export class LearningSources {
   private dispatches?: { snapshot(session: string, namespace: LearningFrontier): EvaluationParticipation;
     isEngineeringSession(session: string): boolean; sourceEligible(ref: EvaluationSourceRef): boolean;
     settledFrontier(session: string): LearningFrontier | null }
+  private ledgerStatement?: ReturnType<SQL["prepare"]>
   constructor(private readonly store: Store, private readonly actionDB: SQL, private readonly learningDB: SQL) {}
   bindDispatches(owner: NonNullable<LearningSources["dispatches"]>): void {
     if (this.dispatches && this.dispatches !== owner) throw new Error("Engineering dispatch owner already bound")
@@ -93,12 +99,43 @@ export class LearningSources {
     }
   }
 
-  targetFrontier(input: EvaluationTarget, actor: Actor, namespaceInput?: LearningFrontier): LearningFrontier {
+  /** Routing only, under the existing root discovery grant. The recorded owner
+   * of a missing objective original remains a permission routing identity;
+   * it is never interpreted as a surviving original. */
+  targetContributors(input: EvaluationTarget, namespace: LearningFrontier): string[] {
+    const target=evaluationTarget(input)
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
+      if(target.kind==="session")return [target.id]
+      if(target.kind==="action")return this.store.engineeringHistory.authorizationSessions({action_id:target.id,through:namespace.ledger})
+      const root=this.learningDB.prepare("SELECT author_session FROM learning_objectives WHERE id=?").get(target.id) as {author_session:string}|undefined
+      if(!root)throw new Error("Evaluation objective unavailable")
+      const rows=this.learningDB.prepare("SELECT source_type,source_id,source_session_id,author_session FROM learning_objective_links WHERE objective_id=? AND sequence<=? ORDER BY sequence LIMIT ?")
+        .all(target.id,namespace.objective_links,SOURCE_LIMIT+1) as {source_type:string;source_id:string;source_session_id:string|null;author_session:string}[]
+      if(rows.length>SOURCE_LIMIT)throw new Error("Evaluation subject exceeds source limit")
+      const sessions=new Set([uid(root.author_session)])
+      const actual=this.actionDB.prepare("SELECT session_id FROM ledger WHERE id=? AND seq<=?")
+      for(const row of rows){
+        sessions.add(uid(row.author_session))
+        if(row.source_session_id!==null)sessions.add(uid(row.source_session_id))
+        if(row.source_type==="ledger-record"){
+          const found=actual.get(row.source_id,namespace.ledger) as {session_id:string}|undefined
+          if(found)sessions.add(uid(found.session_id))
+        }
+      }
+      if(sessions.size>2000)throw new Error("Evaluation subject unavailable")
+      return [...sessions].sort()
+    })
+  }
+  targetFrontier(input: EvaluationTarget, actor: Actor, namespaceInput?: LearningFrontier, admitted?: ReadonlySet<string>): LearningFrontier {
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
     const target = evaluationTarget(input)
     const namespace = namespaceInput === undefined ? this.captureNamespaceFrontier() : evaluationFrontier(namespaceInput)
+    if(admitted)for(const session of this.targetContributors(target,namespace))
+      if(!admitted.has(session))throw new HistoryContributorRequired(session)
     const max = (db: SQL, sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n
     let ledger: number
     if (target.kind === "session" || target.kind === "action") {
+      this.store.requireLegacyScope(target.kind === "session" ? { session_id: target.id, through: namespace.ledger } : { action_id: target.id, through: namespace.ledger })
       if (target.kind === "action") this.store.action(target.id)
       ledger = max(this.actionDB, `SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE ${target.kind}_id=? AND seq<=?`, target.id, namespace.ledger)
     } else {
@@ -106,42 +143,57 @@ export class LearningSources {
       const rows = this.learningDB.prepare("SELECT source_id FROM learning_objective_links WHERE objective_id=? AND source_type='ledger-record' AND sequence<=? ORDER BY sequence LIMIT ?")
         .all(target.id, namespace.objective_links, SOURCE_LIMIT + 1) as Array<{ source_id: string }>
       if (rows.length > SOURCE_LIMIT) throw new Error("Evaluation subject exceeds source limit")
-      const ids = rows.map(row => row.source_id)
-      const selected = this.store.engineeringHistory.objectiveEvidenceSources(ids, namespace.ledger)
+      // Later authoritative records do not belong to a pinned ledger fence;
+      // missing originals still fail through the existing evidence resolver.
+      const sequence=this.actionDB.prepare("SELECT seq FROM ledger WHERE id=?")
+      const ids = rows.filter(row=>{
+        const actual=sequence.get(row.source_id) as {seq:number}|undefined
+        return !actual || actual.seq<=namespace.ledger
+      }).map(row => row.source_id)
+      const selected = this.store.engineeringHistory.objectiveEvidenceSources(ids, namespace.ledger, admitted)
       ledger = max(this.actionDB, "SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(selected))
     }
     const reviews = this.store.reviews.historyBoundary(actor, { request_through: namespace.review_requests,
       relationship_through: namespace.review_relationships })
     return { ...namespace, ledger, review_requests: reviews.request_through, review_relationships: reviews.relationship_through }
+    })
   }
 
   /** Source-owner routing metadata only. Callers authorize this exact record
    * before recordedCompletion parses or hashes the original content. */
-  recordedCompletionScope(input: EvaluationTarget, id: string): { id: string; session_id: string } {
-    const target = evaluationTarget(input), row = this.actionDB.prepare("SELECT session_id,action_id,kind FROM ledger WHERE id=?")
-      .get(uid(id)) as { session_id: string; action_id: string | null; kind: string } | undefined
+  recordedCompletionScope(input: EvaluationTarget, id: string): CompletionSourceRoute {
+    const target = evaluationTarget(input), row = this.actionDB.prepare("SELECT seq,session_id,action_id,kind FROM ledger WHERE id=?")
+      .get(uid(id)) as { seq:number; session_id: string; action_id: string | null; kind: string } | undefined
     if (!row || row.kind !== "completion" || target.kind === "session" && row.session_id !== target.id
       || target.kind === "action" && row.action_id !== target.id
       || target.kind === "objective" && !this.learningDB.prepare("SELECT 1 FROM learning_objective_links WHERE objective_id=? AND source_type='ledger-record' AND source_id=? LIMIT 1").get(target.id, id))
       throw new Error("Recorded completion is unavailable in the selected subject")
-    return { id, session_id: row.session_id }
+    return { id, session_id: row.session_id, sequence:row.seq }
   }
-  recordedCompletion(input: EvaluationTarget, id: string): LearningSource {
+  subjectSnapshot<T>(read:()=>T):T {return withOwnerSnapshots([this.actionDB,this.learningDB],read)}
+  recordedCompletion(input: EvaluationTarget, id: string, admitted?: ReadonlySet<string>, expected?:CompletionSourceRoute): LearningSource {
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
     const owner = this.recordedCompletionScope(input, id)
+    if(expected && canonical(owner)!==canonical(expected))throw new Error("Engineering completion original unavailable")
+    if(admitted&&!admitted.has(owner.session_id))throw new HistoryContributorRequired(owner.session_id)
     const source = this.ledger(owner.session_id, owner.id)
-    if (!source || this.isEvaluation(source.ref)) throw new Error("Engineering completion original unavailable")
+    if (!source || this.evaluationPurpose(source.ref, source)) throw new Error("Engineering completion original unavailable")
     return source
+    })
   }
 
   /** Native parts identify the wrapper, while observed inner tools can share
    * its IDs. Never treat that group identity as unique inner-call provenance. */
   isEvaluation(ref: EvaluationSourceRef): boolean {
+    return this.subjectSnapshot(()=>this.evaluationPurpose(ref))
+  }
+  private evaluationPurpose(ref: EvaluationSourceRef, original?: LearningSource): boolean {
     if (!ref.session_id) return false
     if (evaluationSessionActivity(this.learningDB, ref.session_id)) return true
     if (ref.kind === "native-call" && ref.message_id)
       return evaluationInvocationActivity(this.learningDB, { session_id: ref.session_id, message_id: ref.message_id, call_id: ref.id })
     if (ref.kind !== "ledger-record") return false
-    const source = this.ledger(ref.session_id, ref.id)
+    const source = original ?? this.ledger(ref.session_id, ref.id)
     if (!source || source.ref.revision !== ref.revision || source.ref.sha256 !== ref.sha256) return false
     const data = source.value.data
     if (!data || typeof data !== "object" || Array.isArray(data)) return false
@@ -151,6 +203,12 @@ export class LearningSources {
     if (fields.tool !== "codemode" && fields.tool !== "execute") return false
     if (fields.learning_purpose === "contains-evaluation") return true
     if (fields.phase === "started") {
+      // A later finish can determine the purpose of an earlier pinned
+      // start. Admit its exact identity basis before testing purpose, even
+      // outside the current increment. Do not treat withheld as engineering.
+      requireLegacyAffectedRows(this.actionDB, "c.session_id=? AND l.kind='observation' AND "+
+        affectedPayloadMember("start_id")+" AND "+affectedPayloadMember("tool"),
+        [ref.session_id,ref.id,fields.tool])
       const finish = this.actionDB.prepare(`SELECT id FROM ledger WHERE session_id=? AND kind='observation'
         AND json_extract(data,'$.data.start_id')=? AND json_extract(data,'$.data.tool')=?
         AND json_extract(data,'$.data.learning_purpose')='contains-evaluation' LIMIT 1`).get(ref.session_id, ref.id, fields.tool) as { id: string } | undefined
@@ -167,10 +225,12 @@ export class LearningSources {
    * examined; exclusions still advance their owner's processed position. Owner
    * interleaving prevents one busy source family from starving the others. */
   selectIncrement(session: string, afterInput: LearningFrontier, upperInput: LearningFrontier, limit = 128, startOwner = 0, excludePrivateReviews = false) {
+    return this.subjectSnapshot(()=>{
     uid(session); const after = evaluationFrontier(afterInput), upper = evaluationFrontier(upperInput), through = { ...after }
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("Invalid incremental source limit")
     if (!Number.isSafeInteger(startOwner) || startOwner < 0 || startOwner > 4) throw new Error("Invalid incremental owner cursor")
     for (const key of Object.keys(upper) as Array<keyof LearningFrontier>) if (after[key] > upper[key]) throw new Error("Increment cursor exceeds source boundary")
+    this.requireLegacyInterval(session, after.ledger, upper.ledger)
     type Candidate = { id: string; sequence: number; kind: string; excluded?: number }
     const queues: Record<keyof LearningFrontier, Candidate[]> = {
       ledger: this.actionDB.prepare("SELECT id,seq AS sequence,'ledger-record' AS kind FROM ledger WHERE session_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?").all(session, after.ledger, upper.ledger, limit + 1) as Candidate[],
@@ -196,7 +256,7 @@ export class LearningSources {
           : candidate.kind === "objective" || candidate.kind === "objective-link" ? this.objectiveSource(session, candidate.kind, candidate.id)
           : this.reviewSource(session, candidate.kind as "review-request" | "review-relationship", candidate.id)
         if (!source) throw new Error("Increment original unavailable")
-        if (this.isEvaluation(source.ref) || !this.isEngineeringEligible(source.ref)) { excluded++; break }
+        if (this.evaluationPurpose(source.ref, source) || !this.isEngineeringEligible(source.ref)) { excluded++; break }
         canonical(source.value, budget); selected.push(source.ref)
         break
       }
@@ -207,12 +267,19 @@ export class LearningSources {
     for (let start = 0; start < selected.length; start += 32) members.push({ key: "increment:" + session + ":" + start, kind: "session", source_refs: selected.slice(start, start + 32) })
     return { members, through, upper, eligible: selected.length, excluded, examined, excluded_private_reviews: excludedPrivateReviews,
       next_owner: nextOwner, more: keys.some(key => through[key] < upper[key]) }
+    })
+  }
+
+  requireLegacyInterval(session: string, after: number, through: number) {
+    if (!Number.isSafeInteger(after) || !Number.isSafeInteger(through) || after < 0 || through < after) throw new Error("Invalid ledger interval")
+    if (after !== through) requireLegacyLedger(this.actionDB, "session_id=? AND seq>? AND seq<=?", [uid(session), after, through])
   }
 
   /** Routing metadata only. Source owners still authorize and resolve every
    * original. A settled dispatch is an interval, never the child's whole history. */
   participantReferences(participant: EvaluationParticipant): EvaluationSourceRef[] {
     const { session_id: session, after, through } = participant
+    this.requireLegacyInterval(session, after.ledger, through.ledger)
     const query = (db: SQL, sql: string, axis: keyof LearningFrontier, kind: string) =>
       (db.prepare(sql).all(session, after[axis], through[axis], SOURCE_LIMIT + 1) as Array<{ id: string; sequence: number }>).map(row => ({
         kind, id: row.id, session_id: session, revision: String(row.sequence), required: true }))
@@ -240,22 +307,35 @@ export class LearningSources {
   }
 
   private ledger(session: string, id: string): LearningSource | null {
-    const row = this.actionDB.prepare(`SELECT seq,${guarded} FROM ledger WHERE id=? AND session_id=?`)
-      .get(id, session) as { seq: number; data: string | null } | undefined
+    return withOwnerSnapshots([this.actionDB],()=>{
+    assertClassification(this.actionDB)
+    // Exact owner resolution uses one snapshot/statement. Avoid a second
+    // classification query for every repeated frozen-reference resolution.
+    const statement = this.ledgerStatement ??= this.actionDB.prepare(`WITH selected AS MATERIALIZED (
+        SELECT seq,${guarded},${classifiedLedgerSQL("ledger")} AS affected FROM ledger WHERE id=? AND session_id=?
+      ), checked AS MATERIALIZED (
+        SELECT seq,data,affected FROM selected
+      ) SELECT seq,affected,CASE WHEN affected=0 THEN data END AS data FROM checked`)
+    const row = statement.get(id, session) as { seq: number; data: string | null; affected: number } | undefined
     if (!row) return null
+    if (row.affected) throw new SemanticReaderUnavailable()
     if (typeof row.data !== "string" || row.data.length > PROCESSING_LIMITS.recordChars) throw new Error("Learning source exceeds processing limit")
     const value = JSON.parse(row.data) as Record<string, unknown>
+    requireLegacyRecord(value)
     if (value.id !== id || value.session_id !== session) throw new Error("Learning source identity mismatch")
     return { ref: { kind: "ledger-record", id, session_id: session, revision: String(row.seq), sha256: digest(value), required: true }, value, sequence: row.seq }
+    })
   }
 
   resolve(ref: EvaluationSourceRef, namespace: string): LearningSource | null {
+    return this.subjectSnapshot(()=>{
     if (namespace !== this.namespace || !ref.session_id) return null
     const source = ref.kind === "ledger-record" ? this.ledger(ref.session_id, ref.id)
       : ref.kind === "objective" || ref.kind === "objective-link" ? this.objectiveSource(ref.session_id, ref.kind, ref.id)
       : ref.kind === "review-request" || ref.kind === "review-relationship" ? this.reviewSource(ref.session_id, ref.kind, ref.id) : null
-    return source && source.ref.sha256 === ref.sha256 && source.ref.revision === ref.revision && !this.isEvaluation(ref)
+    return source && source.ref.sha256 === ref.sha256 && source.ref.revision === ref.revision && !this.evaluationPurpose(ref, source)
       && this.isEngineeringEligible(ref) ? source : null
+    })
   }
 
   /** Original-owner lookup for an already authorized retrospective selection.
@@ -268,49 +348,48 @@ export class LearningSources {
       return this.reviewSource(sourceSession, kind, id)
     }
     if (kind !== "objective" && kind !== "objective-link") return null
-    const row = (kind === "objective"
-      ? this.learningDB.prepare("SELECT rowid AS sequence,* FROM learning_objectives WHERE id=? AND author_session=?").get(id, sourceSession)
-      : this.learningDB.prepare("SELECT l.* FROM learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id WHERE l.sequence=? AND l.author_session=?").get(id, sourceSession)) as Record<string, unknown> | undefined
-    if (!row) return null
-    if (kind === "objective-link" && row.relation === null) delete row.relation
-    const sequence = Number(row.sequence)
-    if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error("Retrospective source unavailable")
-    return { ref: { kind, id, session_id: sourceSession, revision: String(sequence), sha256: digest(row), required: true }, value: row, sequence }
+    return this.objectiveSource(sourceSession,kind,id,true)
   }
 
-  private objectiveSource(session: string, kind: "objective" | "objective-link", id: string): LearningSource | null {
-    // A file-read permission does not turn another Session's authored index into
-    // this worker's source population. Both parent and link authors must match.
-    const row = (kind === "objective"
-      ? this.learningDB.prepare("SELECT rowid AS sequence,* FROM learning_objectives WHERE id=? AND author_session=?").get(id, session)
-      : this.learningDB.prepare("SELECT l.* FROM learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id WHERE l.sequence=? AND l.author_session=? AND o.author_session=?").get(id, session, session)) as Record<string, unknown> | undefined
-    if (!row) return null
-    // The additive ObjectiveIndex column adds no meaning to historical links
-    // when absent. Preserve their exact pre-migration canonical source bytes,
-    // so a completed Stage 3 batch does not lose otherwise unchanged originals.
-    // Explicit typed relations remain part of a new source's identity.
-    if (kind === "objective-link" && row.relation === null) delete row.relation
-    const sequence = Number(row.sequence)
-    return { ref: { kind, id, session_id: session, revision: String(sequence), sha256: digest(row), required: true }, value: row, sequence }
+  private objectiveSource(session:string,kind:"objective"|"objective-link",id:string,retrospective=false):LearningSource|null {
+    return withOwnerSnapshots([this.actionDB,this.learningDB],()=>{
+      // Preserve distinct Stage 3 and retrospective author domains. The
+      // original owner identities are selected before cached material.
+      const where=kind==="objective"?"id=? AND author_session=?":
+        "l.sequence=? AND l.author_session=?"+(retrospective?"":" AND o.author_session=?")
+      const args=kind==="objective"||retrospective?[id,session]:[id,session,session]
+      const from=kind==="objective"?"learning_objectives":"learning_objective_links l JOIN learning_objectives o ON o.id=l.objective_id"
+      const identity=this.learningDB.prepare("SELECT "+(kind==="objective"?"id AS objective_id,rowid AS sequence":"l.objective_id,l.sequence")+" FROM "+from+" WHERE "+where).get(...args) as {objective_id:string;sequence:number}|undefined
+      if(!identity)return null
+      requireLegacyObjectiveBasis(this.learningDB,this.actionDB,[identity.objective_id],kind==="objective-link"?[identity.sequence]:[])
+      const row=this.learningDB.prepare("SELECT "+(kind==="objective"?"rowid AS sequence,*":"l.*")+" FROM "+from+" WHERE "+where).get(...args) as Record<string,unknown>|undefined
+      if(!row)throw new Error("Objective source unavailable")
+      // Preserve original pre-migration canonical bytes for absent relations.
+      if(kind==="objective-link"&&row.relation===null)delete row.relation
+      const sequence=Number(row.sequence)
+      if(!Number.isSafeInteger(sequence)||sequence<1)throw new Error("Objective source unavailable")
+      return {ref:{kind,id,session_id:session,revision:String(sequence),sha256:digest(row),required:true},value:row,sequence}
+    })
   }
 
   private reviewSource(session: string, kind: "review-request" | "review-relationship", id: string): LearningSource | null {
+    return withOwnerSnapshots([this.actionDB],()=>{
     const row = (kind === "review-request"
       ? this.actionDB.prepare(`SELECT rowid AS sequence,request_id FROM review_requests WHERE request_id=? AND requester_session=? AND ${engineeringReview("data")}`).get(id, session)
       : this.actionDB.prepare(`SELECT r.sequence,r.request_id FROM review_relationships r JOIN review_requests q ON q.request_id=r.request_id WHERE r.id=? AND q.requester_session=? AND ${engineeringReview("q.data")}`).get(id, session)) as { sequence: number; request_id: string } | undefined
     if (!row) return null
     const value = this.store.reviews.evaluationSource({ session_id: session, agent: "learning-source-reader" }, row.request_id, kind === "review-relationship" ? id : undefined)
     return { ref: { kind, id, session_id: session, revision: String(row.sequence), sha256: digest(value, snapshotBudget()), required: true }, value, sequence: row.sequence }
+    })
   }
 
   /** Freeze the entire permitted population or fail; a safety cap is never a successful prefix. */
   snapshot(session: string): { members: EvaluationMember[]; boundary: Record<string, number | string> } {
     uid(session, "learning Session")
-    const connections = [...new Set([this.actionDB, this.learningDB])], opened: SQL[] = []
-    try {
-      // Separate read snapshots form a vector boundary, not a cross-database
-      // atomic snapshot. Publication and every reader revalidate original hashes.
-      for (const db of connections) { db.exec("BEGIN"); opened.push(db) }
+    // The caller can retain the vector through its own learning write. No
+    // cross-database timestamp is claimed; publication revalidates originals.
+    return this.subjectSnapshot(()=>{
+      this.store.requireLegacyScope({ session_id: session })
       const rows = this.actionDB.prepare("SELECT id,seq FROM ledger WHERE session_id=? ORDER BY seq LIMIT ?")
         .all(session, SOURCE_LIMIT + 1) as Array<{ id: string; seq: number }>
       if (rows.length > SOURCE_LIMIT) throw new Error("Learning population exceeds processing limit; no prefix was published")
@@ -356,9 +435,8 @@ export class LearningSources {
         }
         group("review:" + review.request_id, "session", refs)
       }
-      for (const db of opened.reverse()) db.exec("COMMIT")
-      const eligible = members.map(member => ({ ...member, source_refs: member.source_refs.filter(ref => !this.isEvaluation(ref) && this.isEngineeringEligible(ref)) })).filter(member => member.source_refs.length)
+      const eligible = members.map(member => ({ ...member, source_refs: member.source_refs.filter(ref => !this.evaluationPurpose(ref) && this.isEngineeringEligible(ref)) })).filter(member => member.source_refs.length)
       return { members: eligible, boundary: { ledger: rows.at(-1)?.seq ?? 0, objectives: objectives.at(-1)?.sequence ?? 0, objective_links: linkBoundary, review_requests: reviews.at(-1)?.sequence ?? 0, review_relationships: relationshipBoundary } }
-    } catch (error) { for (const db of opened.reverse()) { try { db.exec("ROLLBACK") } catch {} } throw error }
+    })
   }
 }

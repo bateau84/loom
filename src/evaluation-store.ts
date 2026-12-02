@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { canonical, digest, ProcessingBudget, uid, type Actor } from "./model.js"
 import type { SQL } from "./store.js"
+import { withOwnerSnapshots, withOwnerWrite } from "./semantic-reader.js"
 import { IsolatedLearningSessions } from "./isolated-learning-session.js"
 import { evaluatorMethod, parseEvaluatorMethod, type EvaluatorMethodManifest } from "./evaluator-method.js"
 import { assertEvaluatorReceiptProgress, evaluatorEnrollmentKey, parseEvaluatorAdmission, parseEvaluatorReceipt,
@@ -139,7 +140,7 @@ const refs = (input: EvaluationSourceRef[]): EvaluationSourceRef[] => {
 /** Derived reports share the existing learning database. This is not a native permission authority. */
 export class EvaluationStore {
   readonly recipients: IsolatedLearningSessions
-  constructor(private readonly db: SQL, private readonly validateSource: (ref: EvaluationSourceRef, sourceStoreID: string) => boolean, private readonly clock: () => number = Date.now) {
+  constructor(private readonly db: SQL, private readonly validateSource: (ref: EvaluationSourceRef, sourceStoreID: string) => boolean, private readonly clock: () => number = Date.now, private readonly sourceDB?: SQL) {
     this.recipients = new IsolatedLearningSessions(db)
     db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON")
     this.transaction(() => {
@@ -189,9 +190,12 @@ export class EvaluationStore {
   }
 
   private transaction<T>(run: () => T, mode: "read" | "write" = "write"): T {
-    this.db.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE")
-    try { const result = run(); this.db.exec("COMMIT"); return result }
-    catch (error) { try { this.db.exec("ROLLBACK") } catch { /* A lost COMMIT acknowledgement may follow a durable commit. */ } throw error }
+    // An actual original owner participates in the same operation snapshot.
+    // Standalone stores with an external validation callback retain their
+    // existing contract. No cross-database atomic write is claimed.
+    const sources=this.sourceDB&&this.sourceDB!==this.db?[this.sourceDB]:[]
+    return mode === "read" ? withOwnerSnapshots([this.db,...sources],run)
+      : withOwnerSnapshots(sources,()=>withOwnerWrite(this.db,run))
   }
   private row(id: string, owner?: string): BatchRow {
     const row = this.db.prepare("SELECT * FROM learning_evaluation_batches WHERE id=?").get(text(id, "batch ID", 200)) as BatchRow | undefined
@@ -1093,6 +1097,7 @@ export class EvaluationStore {
       .run(source, text(reason, "invalidation reason"), new Date(this.clock()).toISOString(), source)
   }
   get(batchID: string, owner: string): EvaluationBatch {
+    return this.transaction(()=>{
     const batch = this.row(batchID, text(owner, "owner", 200))
     const count = this.db.prepare("SELECT COUNT(*) AS total,COUNT(report_id) AS done FROM learning_evaluation_members WHERE batch_id=?").get(batchID) as { total: number; done: number }
     const invalidations = this.db.prepare("SELECT source_key,reason,recorded_at FROM learning_evaluation_invalidations WHERE batch_id=? ORDER BY sequence").all(batchID) as EvaluationBatch["invalidations"]
@@ -1118,6 +1123,7 @@ export class EvaluationStore {
       revision: batch.revision, previous_batch_id: batch.previous_batch_id, state, published_state: batch.state,
       blocked_reason: batch.blocked_reason, member_count: count.total, processed_count: count.done, report_id: batch.report_id,
       created_at: batch.created_at, updated_at: batch.updated_at, invalidations }
+    },"read")
   }
   /** Metadata-only cursor lookup. This does not disclose or validate original
    * content. Unchanged idle opportunities can avoid rereading retained sources;
@@ -1244,6 +1250,7 @@ export class EvaluationStore {
    * loss cannot be converted into cursor advancement or a successful prefix.
    * Public readers always use report(), which continues to withhold the body. */
   incrementalRecoveryReport(batchID: string, owner: string, isEvaluationActivity: (ref: EvaluationSourceRef) => boolean) {
+    return this.transaction(()=>{
     const batch = this.row(batchID, owner)
     if (!batch.scope_key.startsWith("incremental-session-evidence/") || batch.state !== "complete" || !batch.report_id)
       throw new Error("Incremental recovery report unavailable")
@@ -1254,6 +1261,7 @@ export class EvaluationStore {
     const report = this.structuralReport(batch.report_id, batch, null), missing = this.originals(batch, report.source_refs)
     if (missing.some(ref => !isEvaluationActivity(ref))) throw new Error("Original retained learning source unavailable")
     return report
+    },"read")
   }
   nextUnfinished(owner: string, scope: string): EvaluationBatch | null {
     const row = this.db.prepare("SELECT id FROM learning_evaluation_batches WHERE owner_session=? AND scope_key=? AND state IN ('pending','processing') ORDER BY sequence LIMIT 1")
@@ -1278,12 +1286,15 @@ export class EvaluationStore {
     return { items: selected.map(row => ({ key: row.key, kind: row.kind, ordinal: row.ordinal, source_refs: JSON.parse(row.source_refs) as EvaluationSourceRef[], report_id: row.report_id })), next_after: rows.length > take ? selected.at(-1)!.ordinal : null }
   }
   reports(batchID: string, owner: string, input: { after?: number; limit?: number } = {}) {
+    return this.transaction(()=>{
     const batch = this.row(batchID, owner), page = this.members(batchID, owner, input)
     if (batch.scope_key === "evaluator-preparation/retrospective") throw new Error("Use the authorized Evaluator interpretation reader")
     this.verifyMembership(batch)
     return { items: page.items.map(member => ({ ...member, report: member.report_id ? this.reportByID(member.report_id, batch, member.key) : null })), next_after: page.next_after }
+    },"read")
   }
   report(batchID: string, owner: string, memberKey?: string): EvaluationReport | null {
+    return this.transaction(()=>{
     const batch = this.row(batchID, owner), members = this.verifyMembership(batch)
     if (batch.scope_key === "evaluator-preparation/retrospective") throw new Error("Use the authorized Evaluator interpretation reader")
     if (memberKey === undefined && batch.report_id !== null) {
@@ -1296,6 +1307,7 @@ export class EvaluationStore {
     }
     const id = memberKey === undefined ? batch.report_id : members.find(member => member.key === memberKey)?.report_id
     return id ? this.reportByID(id, batch, memberKey ?? null) : null
+    },"read")
   }
   private reportByID(id: string, batch: BatchRow, expectedMemberKey: string | null): EvaluationReport {
     const row = this.db.prepare("SELECT * FROM learning_evaluation_reports WHERE id=? AND batch_id=?").get(id, batch.id) as ReportRow | undefined

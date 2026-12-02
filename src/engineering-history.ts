@@ -1,3 +1,4 @@
+import { requireLegacyLedger, withOwnerSnapshots } from "./semantic-reader.js"
 import { createHash } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type PlanNode, type RecordKind } from "./model.js"
@@ -322,17 +323,29 @@ function countRows(rows: Metadata[]): EngineeringHistoryCounts {
 /** A live, read-only projection of the existing Loom source owner. Consumers must
  * authorize scope and all contributing Sessions before calling read, and recheck
  * that same resource union before disclosure. This class is not an authority. */
+/** Internal routing handoff; never return this identity as a public error. */
+export class HistoryContributorRequired extends Error {
+  constructor(readonly sessionID: string) { super("Engineering history source admission required") }
+}
 export class EngineeringHistory {
   constructor(private store: Store, private db: SQL) {}
 
   /** Metadata-only original-evidence closure for an objective seed. Objective
    * membership stays authored; additional rows are explicitly referenced source
    * evidence or assignments, not inferred members. No reverse fan-out is used. */
-  objectiveEvidenceSources(seedIDs: string[], through: number): string[] {
+  objectiveEvidenceSources(seedIDs: string[], through: number, admitted?: ReadonlySet<string>): string[] {
+    return withOwnerSnapshots([this.db], () => {
+    const route = (id: string, where = "1", params: unknown[] = []) => {
+      const row = this.db.prepare(`SELECT session_id FROM ledger WHERE (${where}) AND id=? AND seq<=?`).get(...params,id,through) as {session_id:string}|undefined
+      if(row && admitted && !admitted.has(row.session_id))throw new HistoryContributorRequired(uid(row.session_id,"source Session"))
+      return row
+    }
     if (!integer(through) || seedIDs.length > 10000) throw new ProcessingLimitError("Objective evidence scope exceeds its bounded read")
     const included = new Set(seedIDs.map(id => uid(id))), queue = [...included]
     let sourceBytes = 0
     for (let cursor = 0; cursor < queue.length; cursor++) {
+      route(queue[cursor]!)
+      this.store.requireLegacyScope({ record_id: queue[cursor], through })
       const size = this.db.prepare(`SELECT octet_length(data) AS bytes,${boundedRelationshipIdentity()} AS identity_valid
         FROM ledger WHERE id=? AND seq<=?`)
         .get(queue[cursor], through) as { bytes: number; identity_valid: number } | undefined
@@ -346,6 +359,9 @@ export class EngineeringHistory {
       if (!source) throw new Error("Objective original evidence unavailable")
       const sourceScope = scopeSQL(source.action_id ? { action_id: source.action_id } : { session_id: source.session_id })
       const target = (id: string, historicalWork = false): LedgerRelationshipFields | undefined => {
+        const where=sourceScope.where+(source.action_id?"":" AND action_id IS NULL")
+        if(!route(id,where,[sourceScope.id]))return undefined
+        requireLegacyLedger(this.db, where + " AND id=? AND seq<=?", [sourceScope.id, id, through])
         const row = this.db.prepare(`SELECT id,kind,action_id,session_id,${historicalWork ? `${assignmentFields},` : ""}
           CASE WHEN json_type(data,'$.data.phase')='text' AND length(json_extract(data,'$.data.phase'))<=64
             THEN json_extract(data,'$.data.phase') END AS phase FROM ledger WHERE ${sourceScope.where}
@@ -355,7 +371,7 @@ export class EngineeringHistory {
         return row
       }
       const references = ledgerReferences(source, target, () => {
-        const id = this.assignmentOriginalID(source, through)
+        const id = this.assignmentOriginalID(source, through,admitted)
         if (!id || !target(id)) return undefined
         return this.db.prepare(`SELECT id,kind,action_id,session_id,${assignmentFields}
           FROM ledger WHERE id=? AND seq<=? AND octet_length(data)<=393216 AND json_valid(data)`)
@@ -370,12 +386,23 @@ export class EngineeringHistory {
       }
     }
     return [...included].sort()
+    })
   }
 
   /** Check uniqueness in the source's original Action/Session, never just the
    * objective subset: an excluded duplicate must not manufacture identity. */
-  private assignmentOriginalID(source: LedgerRelationshipFields, through: number): string | undefined {
+  private assignmentOriginalID(source: LedgerRelationshipFields, through: number,admitted?:ReadonlySet<string>): string | undefined {
     const scope = scopeSQL(source.action_id ? { action_id: source.action_id } : { session_id: source.session_id })
+    // Assignment uniqueness depends on every eligible original in this
+    // source scope. Admit identity-only owners before matching the assignment
+    // ID or evaluating affected semantics; do not expose duplicate counts.
+    if(admitted){
+      const owners=this.db.prepare(`SELECT DISTINCT session_id FROM ledger WHERE ${scope.where} AND seq<=? AND kind='assignment' ORDER BY session_id LIMIT 2001`)
+        .all(scope.id,through) as {session_id:string}[]
+      if(owners.length>2000)throw new Error("Objective assignment basis unavailable")
+      for(const owner of owners)if(!admitted.has(owner.session_id))throw new HistoryContributorRequired(uid(owner.session_id))
+    }
+    requireLegacyLedger(this.db,scope.where+" AND seq<=? AND kind='assignment'",[scope.id,through])
     const rows = this.db.prepare(`SELECT CASE WHEN typeof(id)='text' AND length(id) BETWEEN 1 AND 120 THEN id END AS id
       FROM ledger WHERE ${scope.where} AND seq<=? AND kind='assignment'
       AND json_type(data,'$.data.assignment_id')='text' AND json_extract(data,'$.data.assignment_id')=? LIMIT 2`)
@@ -698,8 +725,7 @@ export class EngineeringHistory {
     if (query.owner_version && query.owner_version !== owners?.version) throw new Error("History relationship sources changed; restart the read")
     const trajectory = query.related === true || "objective_id" in scope && query.branch_ref === undefined && query.record_id === undefined
     const selectedKey = query.branch_ref === undefined ? undefined : this.branchKey(scope, query.branch_ref)
-    this.db.exec("BEGIN")
-    try {
+    return withOwnerSnapshots([this.db],()=>{
       const overview = !connectionPage && !trajectory && query.branch_ref === undefined && query.record_id === undefined
         && !selectionFields.some(name => query[name] !== undefined)
       // The intent read hydrates one Action. Only the overview needs today's
@@ -716,6 +742,7 @@ export class EngineeringHistory {
       const current = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS sequence FROM ledger WHERE ${sql.where}`).get(sql.id) as { sequence: number }
       const through = query.through ?? current.sequence
       if (through > current.sequence) throw new Error("History through boundary exceeds the current scope")
+      requireLegacyLedger(this.db, sql.where + " AND seq<=?", [sql.id, through])
       const reserve = this.db.prepare(`SELECT COUNT(*) AS records,COALESCE(SUM(octet_length(data)),0) AS bytes,
         COALESCE(MAX(octet_length(data)),0) AS max_bytes FROM ledger WHERE ${sql.where} AND seq<=?`).get(sql.id, through) as { records: number; bytes: number; max_bytes: number }
       if (reserve.records > ENGINEERING_HISTORY_LIMITS.records || reserve.bytes > ENGINEERING_HISTORY_LIMITS.storedBytes
@@ -856,9 +883,8 @@ export class EngineeringHistory {
       try { encoded = canonical(view, new ProcessingBudget(ENGINEERING_HISTORY_LIMITS.responseBytes)) }
       catch (error) { if (error instanceof ProcessingLimitError) throw oversized(); throw error }
       if (Buffer.byteLength(encoded, "utf8") > ENGINEERING_HISTORY_LIMITS.responseBytes) throw oversized()
-      this.db.exec("COMMIT")
       return view
-    } catch (error) { this.db.exec("ROLLBACK"); throw error }
+    })
   }
 
   /** Resolve explicit ledger relationships in both directions. The fixed field

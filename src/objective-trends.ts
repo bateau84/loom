@@ -1,4 +1,6 @@
+import { requireLegacyLedgerIDs, withOwnerSnapshots } from "./semantic-reader.js"
 import type { SQL } from "./store.js"
+import { requireLegacyObjectiveBasis } from "./objectives.js"
 
 // Read-only, bounded comparisons over ObjectiveIndex's exact source-linked contract.
 // The two databases remain authoritative; no inferred objectives or score tables.
@@ -198,6 +200,15 @@ export class ObjectiveTrends {
       filters.push("o.created_at>=?", "o.created_at<?")
       args.push(scope.since_at, scope.until_at)
     }
+    const selected = this.db.prepare(
+      "SELECT DISTINCT a.source_id FROM learning_objectives o" +
+      " JOIN learning_objective_links a ON a.sequence=(" +
+      " SELECT MIN(r.sequence) FROM learning_objective_links r" +
+      " WHERE r.objective_id=o.id AND r.phase='request' AND r.sequence<=?)" +
+      " WHERE " + filters.join(" AND ") + " AND a.source_type='ledger-record' LIMIT 10001"
+    ).all(pos.max_link,...args) as {source_id:string}[]
+    if(selected.length>10000)throw new Error("Undated objective source basis exceeds bounded read")
+    requireLegacyLedgerIDs(this.actionDB,selected.map(row=>row.source_id))
     const row = this.db.prepare(
       "SELECT COUNT(*) AS n FROM learning_objectives o" +
       " JOIN learning_objective_links a ON a.sequence=(" +
@@ -368,8 +379,7 @@ export class ObjectiveTrends {
   compare(input: TrendInput) {
     if (input.operation !== "compare") throw new Error("Unknown trends operation")
     const scope = this.scope(input), take = positive(input.limit, 20, 20)
-    this.db.exec("BEGIN")
-    try {
+    return withOwnerSnapshots([this.db, this.actionDB], () => {
       const current = {
         max_objective: (this.db.prepare("SELECT COALESCE(MAX(rowid),0) AS n FROM learning_objectives").get() as { n: number }).n,
         max_link: (this.db.prepare("SELECT COALESCE(MAX(sequence),0) AS n FROM learning_objective_links").get() as { n: number }).n,
@@ -384,6 +394,13 @@ export class ObjectiveTrends {
       let excludedRejected = 0, excludedUncertain = 0, excludedOversized = 0
       const oversizedSample: string[] = []
       for (const origin of origins) {
+        // Every source that can affect inclusion, exclusion or the aggregate
+        // is selected at the same clock/insertion fence. Classify before even
+        // the over-budget history counter, not just the displayed prefix.
+        const basis=this.db.prepare("SELECT sequence FROM learning_objective_links WHERE objective_id=? AND sequence<=? AND recorded_at<=? AND (source_at_ms IS NULL OR source_at_ms<=?) ORDER BY sequence LIMIT 10001")
+          .all(origin.id,pos.max_link,pos.scope.as_of_at,Date.parse(pos.scope.as_of_at)) as {sequence:number}[]
+        if(basis.length>10000)throw new Error("Objective trend source basis exceeds bounded read")
+        requireLegacyObjectiveBasis(this.db,this.actionDB,[origin.id],basis.map(row=>row.sequence))
         const history = this.links(origin.id, pos)
         if (!history.complete) {
           excludedOversized++
@@ -488,8 +505,6 @@ export class ObjectiveTrends {
           source_history: "explicitly linked only; original Sessions and independent checks need authorized inspection",
           analysis: "association, not causation; no universal agent score or automatic instruction promotion" },
       }
-    } finally {
-      this.db.exec("ROLLBACK") // release the read snapshot; no write occurs
-    }
+    })
   }
 }

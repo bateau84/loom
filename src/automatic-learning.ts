@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { canonical, digest, ProcessingBudget, ProcessingLimitError } from "./model.js"
 import type { SQL, Store } from "./store.js"
+import { withOwnerSnapshots, withOwnerWrite } from "./semantic-reader.js"
 import { EvaluationStore, type EvaluationBatch, type EvaluationMember, type EvaluationReport, type EvaluationSourceRef } from "./evaluation-store.js"
 import { LearningSources, EMPTY_LEARNING_FRONTIER, type LearningFrontier, type LearningSource } from "./learning-sources.js"
 import { EvaluationSubjects, evaluationFrontier, evaluationParticipation, type EvaluationParticipation, type EvaluationSubject, type EvaluationTarget } from "./evaluation-subject.js"
@@ -193,12 +194,12 @@ export class AutomaticLearning {
   readonly subjects: EvaluationSubjects
   readonly dispatches: EngineeringDispatches
   private readonly worker = randomUUID()
-  constructor(db: SQL, store: Store, actionDB: SQL) {
+  constructor(private readonly db: SQL, store: Store, private readonly actionDB: SQL) {
     this.sources = new LearningSources(store, actionDB, db)
     this.dispatches = new EngineeringDispatches(db, this.sources)
     this.sources.bindDispatches(this.dispatches)
     this.subjects = new EvaluationSubjects(db, this.sources)
-    this.history = new EvaluationStore(db, (ref, namespace) => this.sources.resolve(ref, namespace) !== null)
+    this.history = new EvaluationStore(db, (ref, namespace) => this.sources.resolve(ref, namespace) !== null, Date.now, actionDB)
   }
 
   private analyze(member: EvaluationMember): MemberBody {
@@ -371,10 +372,14 @@ export class AutomaticLearning {
       batch = null
     }
     if (!batch) {
-      const frozen = this.sources.snapshot(session)
-      if (!frozen.members.length) return { state: "empty" }
-      batch = this.history.freeze({ owner_session: session, scope_key: "permitted-session-evidence", source_store_id: this.sources.namespace,
-        boundary: frozen.boundary, method: DESCRIPTIVE_METHOD, members: frozen.members })
+      // The final purpose/eligibility selection and frozen membership commit
+      // share the same owner vector, as in incremental establishment.
+      batch=withOwnerSnapshots([this.actionDB].filter(db=>db!==this.db),()=>withOwnerWrite(this.db,()=>{
+        const frozen=this.sources.snapshot(session)
+        return frozen.members.length?this.history.freeze({owner_session:session,scope_key:"permitted-session-evidence",
+          source_store_id:this.sources.namespace,boundary:frozen.boundary,method:DESCRIPTIVE_METHOD,members:frozen.members}):null
+      }))
+      if(!batch)return {state:"empty"}
     }
     if (batch.previous_batch_id) this.history.invalidate(batch.previous_batch_id, session, "later-authorized-source-boundary")
     const acquisition = this.history.claim(batch.id, this.worker)
@@ -500,7 +505,8 @@ export class AutomaticLearning {
       classification: this.sources.classificationBoundary(session), namespace: this.sources.captureNamespaceFrontier() }
     const dispatchWindow = current ? this.participationWindow(session, current.namespace, prior) : null
     const participation = dispatchWindow?.participation
-    const participantsComplete = current && this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor).every(cursor =>
+    const continuationCursors = current ? this.continuingCursors(session, current.namespace, participation, priorCursors, prior.cursor) : []
+    const participantsComplete = current && continuationCursors.every(cursor =>
       sameFrontier(cursor.through, participation!.participants.find(item => item.dispatch_id === cursor.dispatch_id)!.through))
     const participationUnchanged = canonical(participation) === canonical(prior.participation)
       && canonical(dispatchWindow?.through ?? prior.cursor) === canonical(prior.cursor)
@@ -535,15 +541,22 @@ export class AutomaticLearning {
       const observed = captured
       if (sameFrontier(from, observed) && withdrawn.length === 0 && participationUnchanged && participantsComplete)
         return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
-      // Establish a durable exact subject BEFORE selecting or interpreting any
-      // originals. A late append can only be considered by the next increment.
+      // Establish the subject before selecting originals, but make the
+      // subject and frozen batch durable together. Ledger membership is pinned
+      // in its own read snapshot; a failed specialized basis check cannot
+      // leave a derived subject/cursor behind.
+      try {
+        const admission = withOwnerSnapshots([this.actionDB], () => withOwnerWrite(this.db, () => {
+      this.sources.requireLegacyInterval(session, from.ledger, captured.ledger)
+      for (const [index, participant] of (participation?.participants ?? []).entries())
+        this.sources.requireLegacyInterval(participant.session_id, continuationCursors[index]!.through.ledger, participant.through.ledger)
       const subjectNamespace = this.sources.namespaceThrough(session, captured, current.namespace)
       const subject = this.subjects.establishAutomatic(session, INCREMENTAL_METHOD, from, captured, subjectNamespace, participation ?? null)
       const selected = this.selectParticipants(session, from, subject, limit, fromOwner, priorCursors, fromGroup, prior.cursor)
       const namespaceThrough = this.sources.namespaceThrough(session, selected.through, subject.namespace_frontier ?? subject.through)
       if (sameFrontier(from, selected.through) && !selected.examined && !withdrawn.length && participationUnchanged
         && canonical(selected.participant_from) === canonical(selected.participant_through))
-        return previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }
+        return { result: (previous ? { state: "complete", batch_id: previous.id, replayed: true } : { state: "empty" }) as AutomaticResult }
       const boundary: Record<string, number | string> = {
         subject_id: subject.subject_id, subject_sha256: subject.sha256, classification_sequence: classification,
         previous_checkpoint: previous?.id ?? "", new_sources: selected.eligible,
@@ -560,12 +573,15 @@ export class AutomaticLearning {
         withdrawn_sha256: digest(withdrawn), ...encodeFrontier("from", from),
         ...encodeFrontier("through", selected.through), ...encodeFrontier("observed", subject.through),
       }
-      try {
-        batch = this.history.freeze({ owner_session: session, scope_key: INCREMENTAL_SCOPE, source_store_id: this.sources.namespace,
+        const frozen = this.history.freeze({ owner_session: session, scope_key: INCREMENTAL_SCOPE, source_store_id: this.sources.namespace,
           method: INCREMENTAL_METHOD, boundary, expected_previous_batch_id: head?.id ?? null,
           // An increment with no selected sources records cursor progress without
           // inventing evidence or a historical objective.
           members: selected.members.length ? selected.members : [{ key: "session:" + session + ":empty", kind: "session", source_refs: [] }] })
+          return { batch: frozen }
+        }))
+        if (admission.result) return admission.result
+        batch = admission.batch
       } catch (error) {
         if (error instanceof Error && error.message.startsWith("Incremental checkpoint changed")) return { state: "pending" }
         throw error

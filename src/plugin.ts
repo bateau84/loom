@@ -1,3 +1,4 @@
+import { requireDormantWriter, withOwnerSnapshots } from "./semantic-reader.js"
 import { Plugin } from "@opencode/plugin"
 import { Database } from "bun:sqlite"
 import { sqliteConnection } from "./sqlite-connection.js"
@@ -16,7 +17,7 @@ import { Observer } from "./context.js"
 import { resolveContextSelection, workContext } from "./work-context.js"
 import { digest, uid, PROCESSING_LIMITS, type Actor, type Focus } from "./model.js"
 import { renderFullHistory } from "./history-renderer.js"
-import { engineeringHistoryScope, type EngineeringHistoryQuery, type EngineeringHistoryView } from "./engineering-history.js"
+import { HistoryContributorRequired, engineeringHistoryScope, type EngineeringHistoryQuery, type EngineeringHistoryView } from "./engineering-history.js"
 import type { EngineeringHistoryOwners } from "./engineering-trajectories.js"
 import { renderEngineeringHistoryHTML, renderEngineeringHistoryMarkdown, renderRetrospectivePopulationHTML, renderRetrospectivePopulationMarkdown } from "./engineering-history-dashboard.js"
 import { fullThreadMarkdown } from "./response-format.js"
@@ -36,6 +37,7 @@ import { withToolNavigation } from "./tool-navigation.js"
 import { findTraceSource, readSessionExport, traceTimeline } from "./session-trace.js"
 import { nativeEvidenceDigest, nativeEvidenceParts, nativeEvidenceSource, type NativeEvidenceField, type NativeEvidenceMatchField } from "./native-evidence.js"
 import { retrospectiveProposal, subjectPreviewSelection, type RetrospectiveSourceResolver, type RetrospectivePopulationView } from "./retrospective-populations.js"
+import type { SubjectSourceAdmission } from "./learning-sources.js"
 import { evaluationTarget, type EvaluationSubjectInput, type EvaluationParticipation } from "./evaluation-subject.js"
 import { renderIncrementalLearningHTML, renderIncrementalLearningMarkdown } from "./incremental-learning-view.js"
 import { retrospectiveDigest, retrospectiveBudget, RETROSPECTIVE_ORIGINAL_LIMITS, type RetrospectiveManifest, type RetrospectivePopulation } from "./retrospective-contract.js"
@@ -359,7 +361,7 @@ export default Plugin.define({
     let filename = join(state, "ledger.sqlite")
     let stage = "state-directory"
     let db: Database | undefined, learningDB: Database | undefined
-    let actionSQL: SQL
+    let actionSQL: SQL, learningSQL: SQL | undefined
     let store: Store, observer: Observer, learning: Learning | undefined
     try {
       await mkdir(state, { recursive: true, mode: 0o700 })
@@ -370,8 +372,10 @@ export default Plugin.define({
       stage = "database-open"
       db = new Database(filename)
       actionSQL = sqliteConnection(db)
+      // Restored mixed/unknown required formats have no qualified production
+      // route in this release. Reject before Store initialization or tool registration.
       stage = "store-initialization"
-      store = new Store(actionSQL, projectScope)
+      store = new Store(actionSQL, projectScope, true)
       stage = "observer-initialization"
       observer = new Observer(store)
     } catch (error) {
@@ -392,13 +396,15 @@ export default Plugin.define({
       learningFilename = await realpath(learningPath)
       learningDB = new Database(learningFilename)
       learningStage = "learning-initialization"
-      learning = new Learning(sqliteConnection(learningDB), store, actionSQL)
+      learningSQL = sqliteConnection(learningDB)
+      learning = new Learning(learningSQL, store, actionSQL)
     } catch (error) {
       learningFailure = learningStage
       try { console.warn(`Loom optional learning unavailable (${learningStage}): ${error instanceof Error ? error.message : String(error)}`) }
       catch { /* Diagnostic sink failure cannot disable core startup or its native deny guard. */ }
       try { learningDB?.close(true) } catch { /* Keep the original learning failure. */ }
       learningDB = undefined
+      learningSQL = undefined
       learning = undefined
     }
     const learningStatus = () => learning
@@ -571,6 +577,7 @@ export default Plugin.define({
           execute: async (raw, toolContext) => {
             if (!await owns(toolContext.sessionID)) throw new Error("This Loom instance does not own the Session location")
             const input = payload(raw), actor: Actor = { session_id: toolContext.sessionID, agent: toolContext.agent }
+            if (spec.name === "record" && input.operation === "add") requireDormantWriter(input)
             const activityPhase = spec.name === "history" && ["subject", "subject-activities", "preview-population", "preview-source", "population", "population-source"].includes(String(input.operation)) ? "evidence-retrieval"
               : spec.name === "insights" && ([...EVALUATION_READS, ...INTERPRETATION_READS] as readonly unknown[]).includes(input.operation)
                 || spec.name === "insights" && /^learning-/.test(String(input.operation)) ? "evidence-retrieval"
@@ -695,6 +702,7 @@ export default Plugin.define({
             const authorizeRecordedCompletion = async (target: EvaluationSubjectInput["target"], recordID: unknown) => {
               const source = requiredLearning().automatic.sources.recordedCompletionScope(target, uid(recordID, "completion record"))
               await authorizeCompletionSource(source)
+              return source
             }
             const authorizeReview = async () => {
               // The native source-file read owner is the existing authority for
@@ -788,52 +796,74 @@ export default Plugin.define({
                   ...(requested.owner_boundary === undefined ? {} : { request_through: requested.owner_boundary.review_requests,
                     relationship_through: requested.owner_boundary.review_relationships }),
                 })
-                const historyContributors = (requested: EngineeringHistoryQuery) => {
+                // Root authority admits identity discovery, not contributor
+                // material. Pin the initial identity union before classification.
+                const ownerRead = <T>(run:()=>T):T => withOwnerSnapshots(learningSQL?[actionSQL,learningSQL]:[actionSQL],run)
+                const routing = (requested: EngineeringHistoryQuery, recordIDs?: string[]) => {
                   try {
-                    const objectives = learning?.objectives.historySources(objectiveSelection(requested))
-                    const associations = retrospective && requested.objective_id !== undefined
-                      ? requiredLearning().objectives.retrospectiveSources(requested.objective_id, requested.owner_boundary?.objective_links ?? undefined) : undefined
-                    const recordIDs = requested.objective_id !== undefined && objectives
-                      ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through) : objectives?.ledger_record_ids
-                    const reviews = store.reviews.historySources(actor, reviewSelection(requested, recordIDs))
-                    const contributors = new Set([...store.engineeringHistory.authorizationSessions(requested, recordIDs),
-                      ...(objectives?.contributors ?? []), ...reviews.contributors, ...(associations?.contributors ?? []),
-                      ...(participation?.participants.map(item => item.session_id) ?? []),
-                      ...(participation?.unresolved.flatMap(item => item.session_id ? [item.session_id] : []) ?? [])])
-                    if (contributors.size > 2000) throw new Error("History contributor bound exceeded")
-                    return { contributors: [...contributors].sort(), objectives, reviews, recordIDs, associations }
-                  }
-                  // Contributor discovery is an internal permission preflight. Its
-                  // failures must not expose a protected cardinality threshold,
-                  // Plan author or source-store detail before source grants exist.
-                  catch { throw new Error("Engineering history scope unavailable"
-                    + (requested.objective_id === undefined ? "" : ". Use an objective ID from successful authorized find/list/create and check current source permissions. Investigate by Action/Session without an objective; author one only when authorized.")) }
+                  const objectives=learning?.objectives.historyRouting(objectiveSelection(requested))
+                  const associations=retrospective && requested.objective_id!==undefined
+                    ? requiredLearning().objectives.retrospectiveSources(requested.objective_id,requested.owner_boundary?.objective_links??undefined):undefined
+                  const ids=recordIDs??objectives?.ledger_record_ids
+                  const contributors=new Set([...store.engineeringHistory.authorizationSessions(requested,ids),
+                    ...(objectives?.contributors??[]),...(associations?.contributors??[]),
+                    ...(participation?.participants.map(item=>item.session_id)??[]),
+                    ...(participation?.unresolved.flatMap(item=>item.session_id?[item.session_id]:[])??[])])
+                  if(contributors.size>2000)throw new Error("Engineering history scope unavailable")
+                  return {objectives,associations,contributors:[...contributors].sort(),recordIDs:ids}
+                  } catch { throw new Error("Engineering history scope unavailable" + (requested.objective_id===undefined?"":". Use an objective ID from successful authorized find/list/create and check current source permissions. Investigate by Action/Session without an objective; author one only when authorized.")) }
                 }
-                const sources = historyContributors(query)
-                if (query.owner_boundary && (query.owner_boundary.objective_links === null) !== (sources.objectives === undefined))
+                const initial=ownerRead(()=>routing(query))
+                if(query.owner_boundary && (query.owner_boundary.objective_links===null)!==(initial.objectives===undefined))
                   throw new Error("History objective owner availability changed; restart the read")
-                // Pin each append owner independently. The resulting live boundary
-                // is explicitly not EvaluationStore membership or an execution grant.
-                query.through ??= sources.objectives?.ledger_through ?? sources.reviews.through
-                query.owner_boundary ??= { objective_links: sources.associations?.link_through ?? sources.objectives?.link_through ?? null,
-                  review_requests: sources.reviews.request_through, review_relationships: sources.reviews.relationship_through }
-                const sourceSessions = sources.contributors
-                // Action discovery permits locating contributors, not disclosing their
-                // content or even derived counts. Each contributing Session must grant
-                // the same derived view before the projector inspects its records.
-                for (const sourceSession of sourceSessions) {
-                  const sourceScope = "session:" + evidenceID(sourceSession, "source Session")
-                  evidenceResources.add(`loom:evidence:discover:${sourceScope}`)
-                  evidenceResources.add(`loom:evidence:inspect:${sourceScope}:view:engineering-history`)
-                  evidenceResources.add(`loom:evidence:disclose:${sourceScope}:view:engineering-history:recipient:${evidenceID(actor.session_id, "recipient Session")}`)
+                const authorizedSessions=new Set<string>()
+                const admit=async(sessions:readonly string[])=>{
+                  for(const session of sessions){
+                    const scope="session:"+evidenceID(session,"source Session")
+                    for(const resource of sourceEvidenceResources(scope,["engineering-history"],["engineering-history"]))evidenceResources.add(resource)
+                  }
+                  await assertEvidence([...evidenceResources])
+                  for(const session of sessions)authorizedSessions.add(session)
+                  if(authorizedSessions.size>2000)throw new Error("Engineering history scope unavailable")
                 }
-                await assertEvidence([...evidenceResources])
-                // Permission hooks can await while records are appended. Never inspect
-                // a newly participating Session under an earlier contributor grant.
-                const authorizedSessions = new Set(sourceSessions)
-                if (store.captureScope() !== historyScope || historyContributors(query).contributors
-                  .some(session => !authorizedSessions.has(session)))
-                  throw new Error("Engineering history source membership changed; restart the read")
+                const verifyRouting=(requested:EngineeringHistoryQuery, recordIDs?:string[])=>{
+                  const routed=routing(requested,recordIDs)
+                  if(store.captureScope()!==historyScope || routed.contributors.some(id=>!authorizedSessions.has(id)))
+                    throw new Error("Engineering history source membership changed; restart the read")
+                  return routed
+                }
+                await admit(initial.contributors)
+                // Only the already-authorized source may reveal a further
+                // reference identity. A newly encountered owner must be
+                // admitted before its material is classified or projected.
+                const historyContributors=(requested:EngineeringHistoryQuery)=>ownerRead(()=>{
+                  const routed=verifyRouting(requested)
+                  const objectives=routed.objectives
+                  const recordIDs=requested.objective_id!==undefined && objectives
+                    ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids,objectives.ledger_through,authorizedSessions):objectives?.ledger_record_ids
+                  const extra=requested.objective_id!==undefined?store.engineeringHistory.authorizationSessions(requested,recordIDs):[]
+                  if(extra.some(id=>!authorizedSessions.has(id)))throw new Error("Engineering history source membership changed; restart the read")
+                  const reviews=store.reviews.historySources(actor,reviewSelection(requested,recordIDs))
+                  return {...routed,objectives,reviews,recordIDs,
+                    contributors:[...new Set([...routed.contributors,...extra,...reviews.contributors])].sort()}
+                })
+                let sources:ReturnType<typeof historyContributors>|undefined, ready=false
+                for(let round=0;round<24;round++){
+                  try{
+                    sources=historyContributors(query)
+                    const missing=sources.contributors.filter(id=>!authorizedSessions.has(id))
+                    if(missing.length){await admit(missing);continue}
+                    ready=true;break
+                  }catch(error){
+                    if(!(error instanceof HistoryContributorRequired)||authorizedSessions.has(error.sessionID))throw error
+                    await admit([error.sessionID])
+                  }
+                }
+                if(!ready || !sources || sources.contributors.some(id=>!authorizedSessions.has(id)))throw new Error("Engineering history scope unavailable")
+                query.through??=sources.objectives?.ledger_through??sources.reviews.through
+                query.owner_boundary??={objective_links:sources.associations?.link_through??sources.objectives?.link_through??null,
+                  review_requests:sources.reviews.request_through,review_relationships:sources.reviews.relationship_through}
+                const sourceSessions=[...authorizedSessions].sort()
                 const excludedLearningSessions: string[] = []
                 if (retrospective) for (const session of new Set([...sourceSessions, ...(query.session_id ? [query.session_id] : [])])) {
                   const purpose = await sourceLearningPurpose(session)
@@ -841,24 +871,26 @@ export default Plugin.define({
                   if (purpose === "learning") excludedLearningSessions.push(session)
                 }
                 const ownerSnapshots = (): EngineeringHistoryOwners => {
+                  const routed=verifyRouting(query)
                   const objectives = learning?.objectives.historySnapshot(objectiveSelection(query))
                   const recordIDs = query.objective_id !== undefined && objectives
-                    ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through) : objectives?.ledger_record_ids
+                    ? store.engineeringHistory.objectiveEvidenceSources(objectives.ledger_record_ids, objectives.ledger_through, authorizedSessions) : objectives?.ledger_record_ids
                   const reviews = store.reviews.historySnapshot(actor, reviewSelection(query, recordIDs))
+                  if ([...(objectives?.contributors ?? []), ...reviews.contributors].some(id => !authorizedSessions.has(id)))
+                    throw new Error("Engineering history source membership changed; restart the read")
                   const version = digest({ store: store.reviews.storeID, scope, boundary: query.owner_boundary,
                     objectives: objectives?.content_digest ?? null, reviews: reviews.content_digest,
                     ...(query.objective_id === undefined ? {} : { original_evidence: recordIDs }),
-                    ...(retrospective ? { retrospective_associations: historyContributors(query).associations?.digest } : {}) })
+                    ...(retrospective ? { retrospective_associations: routed.associations?.digest } : {}) })
                   return { objectives, reviews, record_ids: recordIDs, boundary: query.owner_boundary!, version }
                 }
-                const owners = ownerSnapshots()
-                const view = store.engineeringHistory.read(query, owners)
-                evidenceSourceCheck = async () => {
-                  if (store.captureScope() !== historyScope || historyContributors({ ...query,
-                    through: view.boundary.observed_through }).contributors.some(session => !authorizedSessions.has(session)))
-                    throw new Error("Engineering history source membership changed; restart the read")
+                const {owners,view}=ownerRead(()=>{
+                  const owners=ownerSnapshots()
+                  return {owners,view:store.engineeringHistory.read(query,owners)}
+                })
+                evidenceSourceCheck = async () => ownerRead(()=>{
                   if (ownerSnapshots().version !== owners.version) throw new Error("Engineering history relationship sources changed; restart the read")
-                }
+                })
               return { query, view, owners, associations: sources.associations, contributors: sourceSessions,
                 ...(excludedLearningSessions.length ? { excluded_learning_sessions: excludedLearningSessions } : {}) }
             }
@@ -996,6 +1028,31 @@ export default Plugin.define({
                 throw new Error(`${reason}. ${hints[reason]}`)
               }
             }
+            // A subject frontier is a source-derived result, not an authority
+            // to inspect foreign originals. Capture the namespace once and
+            // resolve newly encountered evidence owners before material access.
+            const authorizeSubjectSources = async(target:EvaluationSubjectInput["target"],view:"evaluation-subject"|"retrospective-population",completion?:SubjectSourceAdmission["completion"]):Promise<SubjectSourceAdmission>=>{
+              const sources=requiredLearning().automatic.sources
+              const captured=sources.captureNamespaceFrontier(), sessions=new Set<string>()
+              if(completion&&completion.sequence>captured.ledger)throw new Error("Engineering completion original unavailable")
+              const namespace=completion?{...captured,ledger:completion.sequence}:captured
+              const admit=async(ids:readonly string[])=>{
+                if(sessions.size+ids.filter(id=>!sessions.has(id)).length>2000)throw new Error("Evaluation subject unavailable")
+                for(const id of ids)for(const resource of sourceEvidenceResources("session:"+evidenceID(id,"source Session"),[view],[view]))evidenceResources.add(resource)
+                await assertEvidence([...evidenceResources])
+                for(const id of ids)sessions.add(id)
+              }
+              await admit(sources.targetContributors(target,namespace))
+              for(let round=0;round<24;round++){
+                try{
+                  if(completion&&digest(sources.recordedCompletionScope(target,completion.id))!==digest(completion))throw new Error("Engineering completion original unavailable")
+                  sources.targetFrontier(target,actor,namespace,sessions)
+                  return {namespace,sessions,...(completion?{completion}:{})}
+                }
+                catch(error){if(!(error instanceof HistoryContributorRequired)||sessions.has(error.sessionID))throw error;await admit([error.sessionID])}
+              }
+              throw new Error("Evaluation subject unavailable")
+            }
             const populationPreview = async (raw: unknown): Promise<RetrospectiveManifest> => {
               let selection = populationSelection(raw)
               let query: EngineeringHistoryQuery
@@ -1007,17 +1064,20 @@ export default Plugin.define({
                 if (subject) activitySubject = subject.subject_id
                 if (subject && (digest(subject.target) !== digest(selection.target) || subject.question !== selection.question))
                   throw new Error("Retrospective subject mismatch")
+                let completion:SubjectSourceAdmission["completion"]
                 if (subject?.cutoff.kind === "recorded-completion") await authorizeCompletionSource(subject.cutoff.record)
                 else if (!subject && selection.cutoff?.kind === "recorded-completion")
-                  await authorizeRecordedCompletion(selection.target, selection.cutoff.record?.id)
+                  completion=await authorizeRecordedCompletion(selection.target, selection.cutoff.record?.id)
                 // Capture both work positions and their comparable namespace
                 // ceilings before history discovery. A replayed boundary is
                 // never widened by recapturing unrelated owner maxima.
+                const admission=!subject&&!selection.frontier
+                  ? await authorizeSubjectSources(selection.target,"retrospective-population",completion):undefined
                 const proposal = !subject && !selection.frontier && selection.through === undefined
                   ? owner.subjects.propose(actor, { target: selection.target, question: selection.question,
                     ...(selection.cutoff?.kind === "recorded-completion" ? { cutoff: { kind: "recorded-completion" as const,
-                      record_id: selection.cutoff.record?.id } } : {}) }) : null
-                const frontier = subject?.through ?? selection.frontier ?? proposal?.through ?? owner.sources.targetFrontier(selection.target, actor)
+                      record_id: selection.cutoff.record?.id } } : {}) },undefined,admission) : null
+                const frontier = subject?.through ?? selection.frontier ?? proposal?.through ?? owner.sources.targetFrontier(selection.target, actor,admission?.namespace,admission?.sessions)
                 if (selection.frontier && digest(selection.frontier) !== digest(frontier) || selection.through !== undefined && selection.through !== frontier.ledger)
                   throw new Error("Retrospective subject boundary mismatch")
                 const namespace = subject ? subject.namespace_frontier : selection.namespace_frontier ?? proposal?.namespace_frontier ?? frontier
@@ -1208,9 +1268,10 @@ export default Plugin.define({
                   await beginEvidence(target.kind + ":" + evidenceID(target.id, "target"), ["evaluation-subject"], ["evaluation-subject"])
                   evidenceResources.add(filename); evidenceResources.add(learningFilename); await assertEvidence([...evidenceResources])
                   const cutoff = input.cutoff as EvaluationSubjectInput["cutoff"]
-                  if (cutoff?.kind === "recorded-completion") await authorizeRecordedCompletion(target, cutoff.record_id)
+                  const completion=cutoff?.kind === "recorded-completion"?await authorizeRecordedCompletion(target, cutoff.record_id):undefined
+                  const admission=await authorizeSubjectSources(target,"evaluation-subject",completion)
                   const subject = requiredLearning().automatic.subjects.establish(actor, { target, question: input.question as string,
-                    cutoff }, { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id })
+                    cutoff }, { session_id: actor.session_id, message_id: toolContext.messageID, call_id: toolContext.id },admission)
                   activitySubject = subject.subject_id
                   await readSubject(subject.subject_id, subject.sha256)
                   const selection = subjectPreviewSelection(subject)
@@ -1918,7 +1979,7 @@ export default Plugin.define({
                   if (sourceSession !== undefined) { await evidenceSession(sourceSession); evidenceSessions.add(sourceSession) }
                 }
                 if (input.operation === "bind-respondent") {
-                  const question = store.collaboration.thread(String(input.question_id)).question
+                  const question = store.collaboration.questionForRouting(String(input.question_id))
                   if (question.data.format !== "loom-question/v2" ||
                       typeof question.data.expected_agent !== "string" ||
                       typeof question.data.expected_parent_session !== "string")
@@ -1936,7 +1997,7 @@ export default Plugin.define({
                 }
                 if (input.operation === "answer") {
                   const { operation: _operation, ...answer } = input
-                  const original = store.collaboration.thread(String(input.question_id)).question
+                  const original = store.collaboration.questionForRouting(String(input.question_id))
                   let verifiedParent: string | undefined
                   if (original.data.format === "loom-question/v2" &&
                       typeof original.data.expected_parent_session === "string") {

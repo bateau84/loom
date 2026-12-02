@@ -1,5 +1,6 @@
 import type { AnswerCommit } from "./collaboration.js"
 import type { Store } from "./store.js"
+import { SemanticReaderUnavailable } from "./semantic-reader.js"
 
 export const RESUME_WAIT_MS = 5000
 type Eligibility = NonNullable<AnswerCommit["resume"]>
@@ -30,6 +31,7 @@ export async function resumeAnswer(store: Store, committed: AnswerCommit,
       if (!await local(eligible.asking_session_id)) return { ...eligible, status: "not-attempted", reason: "target-not-local-or-missing", attempted }
       // A late preflight after timeout/interrupt must never initiate input.
       stop.throwIfAborted()
+      store.collaboration.assertAnswerHandoff(committed)
       attempted = true
       const ack = await synthetic({ sessionID: eligible.asking_session_id, resume: true, delivery: "steer",
         description: "Loom blocking question has an answer",
@@ -40,6 +42,9 @@ export async function resumeAnswer(store: Store, committed: AnswerCommit,
       return { ...eligible, status: valid ? "admission-observed" : "outcome-unknown", reason: valid ? "native-acknowledged" : "unsupported-native-ack", attempted }
     })()])
   } catch (error) {
+    // The original answer is already committed; do not derive a notice or
+    // annotation from an unavailable basis or imply that it was rolled back.
+    if(error instanceof SemanticReaderUnavailable)throw error
     const rejected = error !== null && typeof error === "object" && "_tag" in error
       && ["SessionNotFoundError", "LocationNotFoundError", "UnauthorizedError", "InvalidRequestError", "ConflictError"].includes(String(error._tag))
     outcome = { ...eligible, attempted, status: !attempted ? "not-attempted" : rejected ? "failed" : "outcome-unknown",
@@ -54,12 +59,10 @@ export async function resumeAnswer(store: Store, committed: AnswerCommit,
     // Caller cancellation may still be recorded, but a stopped plugin must not
     // append through a database whose shutdown is already in progress.
     lifetime?.throwIfAborted()
-    const record = committed.record
-    const saved = store.append({ session_id: record.session_id, agent: "system", kind: "result",
-      ...(record.action_id ? { action_id: record.action_id } : {}), ...(record.node_id ? { node_id: record.node_id } : {}),
-      data: { format: "loom-answer-resume/v1", ...outcome, qualification } })
+    const saved = store.collaboration.annotateAnswerHandoff(committed,{format:"loom-answer-resume/v1",...outcome,qualification})
     annotation = { status: "stored", id: saved.id }
   } catch (error) {
+    if(error instanceof SemanticReaderUnavailable)throw error
     annotation = { status: "failed", error: (error instanceof Error ? error.message : String(error)).slice(0, 500) }
   }
   return { ...committed.record, resume: { ...outcome, qualification, annotation } }

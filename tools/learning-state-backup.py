@@ -21,6 +21,101 @@ import sys
 import tempfile
 from uuid import uuid4
 
+# Match the Store classifier: inspect all enclosing data members, not a
+# JSON path with duplicate-member semantics. No raw output is permitted.
+REQUIRED_SEMANTIC = """CASE WHEN json_valid(data) THEN
+    (SELECT count(*) FROM json_each(data) AS enclosing WHERE enclosing.key='data')>1
+    OR EXISTS (
+        SELECT 1 FROM json_each(data) AS enclosing
+        JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+        WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*'
+    ) ELSE 0 END"""
+CLASSIFICATION_TABLE = "ledger_semantic_classification"
+CLASSIFICATION_DEFINITIONS = {
+    "ledger_semantic_classification": "CREATE TABLE ledger_semantic_classification(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL)",
+    "ledger_semantic_classification_action": "CREATE INDEX ledger_semantic_classification_action ON ledger_semantic_classification(action_id,seq)",
+    "ledger_semantic_classification_session": "CREATE INDEX ledger_semantic_classification_session ON ledger_semantic_classification(session_id,seq)",
+    "ledger_semantic_classification_insert": "CREATE TRIGGER ledger_semantic_classification_insert AFTER INSERT ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+    "ledger_semantic_classification_update": "CREATE TRIGGER ledger_semantic_classification_update AFTER UPDATE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id OR seq=NEW.seq OR id=NEW.id; INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) SELECT NEW.seq,NEW.id,NEW.action_id,NEW.session_id WHERE CASE WHEN json_valid(NEW.data) THEN (SELECT count(*) FROM json_each(NEW.data) AS enclosing WHERE enclosing.key='data')>1 OR EXISTS (SELECT 1 FROM json_each(NEW.data) AS enclosing JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*') ELSE 0 END; END",
+    "ledger_semantic_classification_delete": "CREATE TRIGGER ledger_semantic_classification_delete AFTER DELETE ON ledger BEGIN DELETE FROM ledger_semantic_classification WHERE seq=OLD.seq OR id=OLD.id; END"
+}
+RETIRED_CLASSIFICATION = {
+    "ledger_semantic_candidates": [
+        "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+        "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+        "CREATE INDEX ledger_semantic_candidates ON ledger(id,session_id,action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+    ],
+    "ledger_semantic_action": [
+        "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+        "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+        "CREATE INDEX ledger_semantic_action ON ledger(action_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+    ],
+    "ledger_semantic_session": [
+        "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0)",
+        "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN (instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), '\"semantic_v')>0 OR instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'), char(92)||'u')>0 OR instr(substr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),instr(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'\"data\"')+6),'\"data\"')>0) ELSE 0 END",
+        "CREATE INDEX ledger_semantic_session ON ledger(session_id,seq) WHERE CASE WHEN (instr(data, '\"semantic_v')>0 OR instr(data, char(92)||'u')>0 OR instr(substr(data,instr(data,'\"data\"')+6),'\"data\"')>0) AND json_valid(data) THEN json_type(json_remove(data,'$.data'),'$.data') IS NOT NULL OR (json_type(data,'$.data')='object' AND (instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), '\"semantic_v')>0 OR instr(json_extract(json_remove(data,'$.data.statement','$.data.evidence_ids','$.data.artifact_refs','$.data.verification','$.data.verdict'),'$.data'), char(92)||'u')>0)) ELSE 0 END"
+    ]
+}
+
+
+def classification_objects(db):
+    return db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name GLOB 'ledger_semantic_*' OR tbl_name=? ORDER BY name", (CLASSIFICATION_TABLE,)).fetchall()
+
+
+def normalized_sql(sql):
+    return re.sub(r"\s+", " ", sql.strip())
+
+
+def validate_ledger_shape(db):
+    columns = db.execute("PRAGMA table_info(ledger)").fetchall()
+    require([(row[1], row[2], row[3], row[5]) for row in columns] ==
+            [("seq", "INTEGER", 0, 1), ("id", "TEXT", 1, 0), ("action_id", "TEXT", 0, 0),
+             ("session_id", "TEXT", 1, 0), ("kind", "TEXT", 1, 0), ("data", "TEXT", 1, 0)],
+            "Unsupported authoritative ledger schema")
+    require(any(row[2] == 1 and row[4] == 0 and
+                [column[2] for column in db.execute("SELECT * FROM pragma_index_info(?)", (row[1],))] == ["id"]
+                for row in db.execute("PRAGMA index_list(ledger)")),
+            "Unsupported authoritative ledger identity")
+
+
+def validate_classification(db, install=False):
+    validate_ledger_shape(db)
+    objects = classification_objects(db)
+    retired = [row for row in objects if row[1] in RETIRED_CLASSIFICATION]
+    current = [row for row in objects if row[1] not in RETIRED_CLASSIFICATION]
+    require(all(row[0] == "index" and row[2] == "ledger" and row[3] is not None and
+                normalized_sql(row[3]) in [normalized_sql(sql) for sql in RETIRED_CLASSIFICATION[row[1]]]
+                for row in retired), "Unknown retired semantic classification definition")
+    if install and not current:
+        for row in retired:
+            db.execute("DROP INDEX " + row[1])
+        for sql in CLASSIFICATION_DEFINITIONS.values():
+            db.execute(sql)
+        db.execute("INSERT INTO ledger_semantic_classification(seq,id,action_id,session_id) "
+                   "SELECT seq,id,action_id,session_id FROM ledger WHERE " + REQUIRED_SEMANTIC)
+        current = classification_objects(db)
+        retired = []
+    if current:
+        require(not retired and len(current) == len(CLASSIFICATION_DEFINITIONS) + 1,
+                "Incomplete semantic classification definitions")
+        actual = {row[1]: row for row in current}
+        for name, sql in CLASSIFICATION_DEFINITIONS.items():
+            require(name in actual and actual[name][3] is not None and
+                    normalized_sql(actual[name][3]) == normalized_sql(sql), "Wrong semantic classification definition")
+        require(actual.get("sqlite_autoindex_ledger_semantic_classification_1") ==
+                ("index", "sqlite_autoindex_ledger_semantic_classification_1", CLASSIFICATION_TABLE, None),
+                "Wrong semantic classification identity")
+        predicate = REQUIRED_SEMANTIC.replace("json_valid(data)", "json_valid(ledger.data)").replace("json_each(data)", "json_each(ledger.data)")
+        require(not db.execute("SELECT 1 FROM ledger LEFT JOIN ledger_semantic_classification c ON c.seq=ledger.seq "
+                               "WHERE ((" + predicate + ") IS NOT (c.seq IS NOT NULL)) "
+                               "OR (c.seq IS NOT NULL AND (c.id IS NOT ledger.id OR c.action_id IS NOT ledger.action_id "
+                               "OR c.session_id IS NOT ledger.session_id)) LIMIT 1").fetchone(),
+                "Semantic classification differs from authoritative originals")
+        require(not db.execute("SELECT 1 FROM ledger_semantic_classification c LEFT JOIN ledger ON ledger.seq=c.seq "
+                               "WHERE ledger.seq IS NULL LIMIT 1").fetchone(), "Orphan semantic classification")
+    return bool(current)
+
+
 FORMAT = "loom-stopped-state/v1"
 MANIFEST = "loom-state-manifest.json"
 DATABASES = ("ledger.sqlite", "learning.sqlite")
@@ -1775,18 +1870,69 @@ def inventory(directory, manifest=False):
 
 def copy_files(src, dst, names):
     for name in names:
-        with (src / name).open("rb") as reader, (dst / name).open("xb") as writer:
-            shutil.copyfileobj(reader, writer)
-        (dst / name).chmod(0o600)
+        # Create privately, not a chmod after exposing the original bytes.
+        with (src / name).open("rb") as reader:
+            fd = os.open(dst / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as writer:
+                shutil.copyfileobj(reader, writer)
 
 
-def inspect_sql(directory, file_names):
+def protected_directory(directory):
+    info = directory.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o077 and directory.resolve(strict=True) == directory,
+            "Protected state requires a private canonical directory owned by the admitted OS identity")
+
+
+def protected_files(directory, names):
+    protected_directory(directory)
+    for name in names:
+        info = (directory / name).lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and not info.st_mode & 0o077 and info.st_nlink == 1,
+                "Protected state requires private regular files without alternate hardlinks")
+
+
+def inspection_scratch(directory, file_names, prefix, known_version=None):
+    """Never use a generic temp root for potentially protected SQLite copies.
+    A main-file header is only a positive hint: a committed WAL may carry a
+    newer application version. Do not infer legacy from that hint alone.
+
+    A protected parent is the normal staging/inspection domain. Where the
+    ordinary legacy layout lacks one, a private child stays within the source
+    directory's existing filesystem boundary. Actual process/mount admission
+    and restart prevention are still the deployment owner's preconditions.
+    """
+    with (directory / "ledger.sqlite").open("rb") as reader:
+        header = reader.read(64)
+    hinted_v3 = len(header) == 64 and int.from_bytes(header[60:64], "big") == 3
+    if known_version == 3 or hinted_v3:
+        protected_files(directory, file_names)
+        protected_directory(directory.parent)
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=directory.parent)
+    # Do not trust a v1/v2 hint if WAL or journal recovery is necessary.
+    # Inspect within the existing private parent, or within the source itself.
+    # For stopped legacy files with no recovery sidecars, retain the existing
+    # read-only-source workflow and ordinary private scratch behavior.
+    header_legacy = (len(header) == 64 and header[:16] == b"SQLite format 3\x00"
+                     and int.from_bytes(header[60:64], "big") in (1, 2))
+    if header_legacy and not any(name in file_names for name in ("ledger.sqlite-wal", "ledger.sqlite-journal")):
+        return tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        protected_directory(directory.parent)
+        parent = directory.parent
+    except ValueError:
+        parent = directory
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+
+
+def inspect_sql(directory, file_names, known_version=None):
     # SQLite can recover a WAL or create/change -shm even for reads. Never
     # run it on source, backup, or restored state; only on private scratch.
     results = {}
     ledger_store_id = None
     issues = {}
-    with tempfile.TemporaryDirectory(prefix="loom-state-inspect-") as scratch:
+    with inspection_scratch(directory, file_names, "loom-state-inspect-", known_version) as scratch:
         inspected = Path(scratch)
         copy_files(directory, inspected, file_names)
         for name in DATABASES:
@@ -1796,7 +1942,7 @@ def inspect_sql(directory, file_names):
             with closing(sqlite3.connect(uri, uri=True)) as db:
                 db.execute("PRAGMA query_only=ON")
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                supported_versions = (1, 2) if name == "ledger.sqlite" else (0,)
+                supported_versions = (1, 2, 3) if name == "ledger.sqlite" else (0,)
                 require(version in supported_versions,
                         f"Unsupported {name} user_version={version}; expected one of {supported_versions}")
                 require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
@@ -1808,8 +1954,18 @@ def inspect_sql(directory, file_names):
                     "ORDER BY type,name,tbl_name"
                 ).fetchall()
                 tables = {row[1] for row in schema if row[0] == "table"}
+                # v3 is opaque preservation under the existing stopped-storage
+                # authority, never permission to render a semantic record.
+                # The actual deployment owner must exclude unqualified executables.
+                if name == "ledger.sqlite":
+                    validate_classification(db)
+                    if version == 3:
+                        protected_files(directory, file_names)
+                    else:
+                        require(not db.execute("SELECT 1 FROM ledger WHERE " + REQUIRED_SEMANTIC + " LIMIT 1").fetchone(),
+                                "Semantic material unavailable for this backup/restore verifier; preserve stopped originals")
                 required_columns = REQUIRED_COLUMNS if name == "learning.sqlite" else (
-                    REVIEW_COLUMNS if version == 2 else {}
+                    REVIEW_COLUMNS if version >= 2 else {}
                 )
                 has_evaluation = name == "learning.sqlite" and any(
                     table.startswith("learning_evaluation_") for table in tables
@@ -1947,7 +2103,7 @@ def inspect_sql(directory, file_names):
                 if has_evaluation:
                     incremental_integrity(db, ledger_store_id, subjects, preparations, issues)
                     retrospective_interpretation_integrity(db, preparations, has_execution)
-                if name == "ledger.sqlite" and version == 2:
+                if name == "ledger.sqlite" and version >= 2:
                     identity = db.execute(
                         "SELECT singleton,store_id FROM review_store_identity"
                     ).fetchall()
@@ -2005,7 +2161,10 @@ def validate_backup(backup, args):
     require(isinstance(expected, dict) and
             set(expected) == (set(DATABASES) if learning_present else {"ledger.sqlite"}),
             "Backup database membership is incomplete")
-    actual_sql = inspect_sql(backup, actual.keys())
+    if expected["ledger.sqlite"].get("user_version") == 3:
+        protected_files(backup, [*actual, MANIFEST])
+        protected_directory(backup.parent)
+    actual_sql = inspect_sql(backup, actual.keys(), expected["ledger.sqlite"].get("user_version"))
     require(actual_sql == expected,
             "Backup SQLite format/schema differs from manifest; incompatible set")
     return data, actual
@@ -2032,11 +2191,23 @@ def do_backup(args):
     require(learning_present != args.legacy_no_learning,
             "If learning.sqlite is absent, explicitly use --legacy-no-learning; "
             "if present, omit that flag")
+    # Determine compatibility on private scratch BEFORE copying into a
+    # destination. v3 copies require protected ancestry and fresh files.
+    with inspection_scratch(source, before, "loom-state-version-") as scratch:
+        copy_files(source, Path(scratch), [name for name in before if name.startswith("ledger.sqlite")])
+        with closing(sqlite3.connect((Path(scratch) / "ledger.sqlite").as_uri() + "?mode=rw", uri=True)) as probe:
+            source_version = probe.execute("PRAGMA user_version").fetchone()[0]
+    require(source_version in (1, 2, 3), f"Unsupported ledger.sqlite user_version={source_version}")
+    if source_version == 3:
+        protected_files(source, before)
+        protected_directory(source.parent)
+        protected_directory(backup.parent)
     backup.mkdir(mode=0o700)
     copy_files(source, backup, before)
     require(inventory(source) == before, "Source changed during snapshot; reject partial copy")
     require(inventory(backup) == before, "File copy differs; reject partial copy")
-    sql = inspect_sql(backup, before.keys())
+    sql = inspect_sql(backup, before.keys(), source_version)
+    require(sql["ledger.sqlite"]["user_version"] == source_version, "Copied SQLite application version changed during snapshot")
     # Recheck after inspection. The stopped-writers condition, not these hashes,
     # is the cross-database consistency guarantee.
     require(inventory(source) == before and inventory(backup) == before,
@@ -2074,13 +2245,16 @@ def do_restore(args):
     require(destination.name == scope,
             "Restore destination must end in the manifest project scope")
     # No destination is created before manifest, checksum and SQL validation.
+    if data["databases"]["ledger.sqlite"]["user_version"] == 3:
+        protected_files(backup, [*before, MANIFEST])
+        protected_directory(destination.parent)
     destination.mkdir(mode=0o700)
     copy_files(backup, destination, before)
     require(inventory(backup, manifest=True) == before,
             "Backup changed during restore; reject incomplete destination")
     require(inventory(destination) == before,
             "Restored files differ from backup; reject incomplete destination")
-    require(inspect_sql(destination, before.keys()) == data["databases"],
+    require(inspect_sql(destination, before.keys(), data["databases"]["ledger.sqlite"]["user_version"]) == data["databases"],
             "Restored SQL format/schema differs; reject incomplete destination")
     require(inventory(destination) == before, "Restored files changed during verification")
     print("RESTORE VERIFIED", data["set_id"], data["learning"],
@@ -2088,10 +2262,145 @@ def do_restore(args):
     print("Isolated result only; no work has been resumed or authorized.")
 
 
+def sql_content_digest(directory, file_names):
+    """Compare complete SQL state on private disposable copies, without output.
+    user_version is deliberately not part of SQLite's SQL dump."""
+    result = {}
+    with inspection_scratch(directory, file_names, "loom-state-compare-") as scratch:
+        copy_files(directory, Path(scratch), file_names)
+        for name in DATABASES:
+            if name not in file_names:
+                continue
+            with closing(sqlite3.connect((Path(scratch) / name).as_uri() + "?mode=rw", uri=True)) as db:
+                digest = hashlib.sha256()
+                # In promotion comparisons only, remove exactly the approved
+                # derived objects from the disposable copy after validation.
+                if name == "ledger.sqlite":
+                    validate_classification(db)
+                    for row in classification_objects(db):
+                        if row[0] == "trigger":
+                            db.execute("DROP TRIGGER " + row[1])
+                    for row in classification_objects(db):
+                        if row[1] in RETIRED_CLASSIFICATION:
+                            db.execute("DROP INDEX " + row[1])
+                    if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (CLASSIFICATION_TABLE,)).fetchone():
+                        db.execute("DROP TABLE " + CLASSIFICATION_TABLE)
+                    db.commit()
+                for statement in db.iterdump():
+                    value = statement.encode("utf-8")
+                    digest.update(len(value).to_bytes(8, "big"))
+                    digest.update(value)
+                result[name] = digest.hexdigest()
+    return result
+
+
+def reject_open_state(directory, names):
+    """Supplement the operator's enforced stop boundary with Linux process
+    evidence. Detect visible open descriptors by inode, including aliases.
+    This check does not prevent new connections or establish process admission.
+    Deployment must separately exclude cross-identity inherited descriptors
+    and unobservable processes."""
+    proc = Path("/proc")
+    require(proc.is_dir() and (proc / "self" / "fd").is_dir(),
+            "Offline promotion requires a visible Linux process domain")
+    targets = set()
+    for name in names:
+        info = (directory / name).stat()
+        targets.add((info.st_dev, info.st_ino))
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        owner = None
+        try:
+            owner = entry.stat().st_uid
+            descriptors = list((entry / "fd").iterdir())
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            # Foreign domains are excluded by the enforced deployment
+            # precondition, not this check. Refuse an uninspectable process
+            # of the same admitted identity.
+            require(owner is not None and owner != os.geteuid(), "Unable to verify admitted process descriptors")
+            continue
+        for fd in descriptors:
+            try:
+                info = fd.stat()
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                require(owner != os.geteuid(), "Unable to verify admitted process descriptor")
+                continue
+            if (info.st_dev, info.st_ino) in targets:
+                raise ValueError("Offline promotion refused: existing state connection is still open")
+
+
+def do_promote(args):
+    """Offline copy-only stage; deliberately does not publish an active host.
+    Actual connection stop, exclusive executable admission and prevention of
+    restarts remain the deployment owner's enforced preconditions."""
+    stopped()
+    source = location(args.source_dir, existing=True)
+    backup = location(args.backup_dir, existing=True)
+    destination = location(args.destination_dir)
+    protected_directory(destination.parent)
+    data, files = validate_backup(backup, args)
+    require(data["learning"] == "present" and data["databases"]["ledger.sqlite"]["user_version"] == 2,
+            "Promotion requires a verified paired version-2 legacy recovery set")
+    require(source.name == data["project"]["scope"] and destination.name == data["project"]["scope"],
+            "Source and destination must match the manifest project scope")
+    require(source != backup and not destination.is_relative_to(source) and not source.is_relative_to(destination),
+            "Promotion requires independent source, recovery and destination")
+    source_files = inventory(source)
+    reject_open_state(source, source_files.keys())
+    reject_open_state(backup, files.keys())
+    require(source_files == files, "Legacy source differs from the verified recovery set")
+    require(not destination.exists() and not destination.is_symlink()
+            and not destination.is_relative_to(backup) and not backup.is_relative_to(destination),
+            "Promotion requires a new isolated working copy; no in-place migration")
+    original = sql_content_digest(backup, files.keys())
+    destination.mkdir(mode=0o700)
+    copy_files(backup, destination, files)
+    require(inventory(destination) == files and inventory(backup, manifest=True) == files,
+            "Promotion working copy differs from verified recovery set")
+    protected_files(destination, files.keys())
+    reject_open_state(source, files.keys())
+    reject_open_state(backup, files.keys())
+    reject_open_state(destination, files.keys())
+    # Only the new protected working ledger is opened for mutation. The old
+    # source/recovery set never receives v3 and no ordinary startup promotes.
+    with closing(sqlite3.connect((destination / "ledger.sqlite").as_uri() + "?mode=rw", uri=True)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            require(db.execute("PRAGMA user_version").fetchone() == (2,),
+                    "Promotion requires version 2 inside its transaction")
+            require(not db.execute("SELECT 1 FROM ledger WHERE " + REQUIRED_SEMANTIC + " LIMIT 1").fetchone(),
+                    "Unexpected required semantic material in legacy recovery set")
+            validate_classification(db, install=True)
+            db.execute("PRAGMA user_version=3")
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+    after = inventory(destination)
+    protected_files(destination, after.keys())
+    verified = inspect_sql(destination, after.keys(), 3)
+    expected = {name: dict(value) for name, value in data["databases"].items()}
+    expected["ledger.sqlite"]["user_version"] = 3
+    # The only permitted schema change is the validated classification delta.
+    # The complete SQL dump with precisely those objects removed also binds
+    # every unrelated definition, authoritative row and sqlite_sequence.
+    expected["ledger.sqlite"]["schema_sha256"] = verified["ledger.sqlite"]["schema_sha256"]
+    require(verified == expected and sql_content_digest(destination, after.keys()) == original
+            and inventory(backup, manifest=True) == files and inventory(source) == files,
+            "Promotion changed SQL content, paired consistency or recovery set")
+    print("PROMOTION VERIFIED: protected dormant v3 working copy; not an active deployment")
+    print("Independent legacy recovery set preserved; no enriched writer authorized.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("backup", "restore"):
+    for name in ("backup", "restore", "promote-v3"):
         action = sub.add_parser(name)
         action.add_argument("--project-id", required=True)
         action.add_argument("--project-canonical", required=True)
@@ -2104,6 +2413,8 @@ def main():
         else:
             action.add_argument("--backup-dir", required=True)
             action.add_argument("--destination-dir", required=True)
+            if name == "promote-v3":
+                action.add_argument("--source-dir", required=True)
     args = parser.parse_args()
     require(args.project_id and args.project_canonical.startswith("/"),
             "Provide native project ID and absolute canonical project path")
@@ -2112,8 +2423,10 @@ def main():
     require(bool(args.package_version.strip()), "Package version required")
     if args.command == "backup":
         do_backup(args)
-    else:
+    elif args.command == "restore":
         do_restore(args)
+    else:
+        do_promote(args)
 
 
 if __name__ == "__main__":

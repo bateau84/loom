@@ -309,3 +309,36 @@ test("corrupt persisted request identity cannot be read, prepared or claimed as 
     expect(f.store.reviews.read(actor, "B").request.request_id).toBe("B")
   } finally { f.close() }
 })
+
+test("dormant review reads and corrections admit the exact frozen dependency closure", () => {
+  const f=fixture()
+  try {
+    const start=f.store.observe(actor,undefined,{phase:"started",correlation_key:"frozen-attempt"})
+    const original=request("frozen-attempt-request")
+    original.members[0].producing_attempt_refs=[start.id]
+    f.store.reviews.freeze(actor,original)
+    const follow=request("prior-request")
+    follow.members[0].prior_review_request_id=original.request_id
+    f.store.reviews.freeze(actor,follow)
+    const separate=request("independent")
+    f.store.reviews.freeze(actor,separate)
+    const finding=f.store.record(actor,undefined,{kind:"qa",verdict:"pass",statement:"Frozen finding"})
+    const relation=f.store.reviews.relate(actor,separate.request_id,{relationship:"finding",source_record_id:finding.id,member_ids:["member-0"]})
+    const recheck=request("frozen-recheck")
+    recheck.rechecks=[{request_id:separate.request_id,finding_ids:[relation.id]}]
+    f.store.reviews.freeze(actor,recheck)
+    const correction=f.store.record(actor,undefined,{kind:"qa",verdict:"inconclusive",statement:"Independent correction"})
+    const later=f.store.reviews.relate(actor,separate.request_id,{relationship:"correction",source_record_id:correction.id,member_ids:["member-0"],supersedes:relation.id})
+    const update=(record:typeof finding)=>f.db.prepare("UPDATE ledger SET data=? WHERE id=?").run(canonical({...record,data:{...record.data,semantic_v1:null}}),record.id)
+    const before=f.db.prepare("SELECT * FROM review_requests ORDER BY request_id").all()
+    update(start)
+    expect(()=>f.store.reviews.read(actor,original.request_id)).toThrow(/unavailable/i)
+    expect(()=>f.store.reviews.evaluationSource(actor,follow.request_id)).toThrow(/unavailable/i)
+    expect(f.store.reviews.read(actor,separate.request_id).request.requester).toEqual(actor)
+    update(finding)
+    expect(()=>f.store.reviews.read(actor,recheck.request_id)).toThrow(/unavailable/i)
+    expect(()=>f.store.reviews.evaluationSource(actor,separate.request_id,later.id)).toThrow(/unavailable/i)
+    expect(f.store.reviews.evaluationSource(actor,separate.request_id)).toBeDefined()
+    expect(f.db.prepare("SELECT * FROM review_requests ORDER BY request_id").all()).toEqual(before)
+  } finally {f.close()}
+})

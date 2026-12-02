@@ -303,7 +303,7 @@ export class Observer {
   private readonly continuity: Continuity
   constructor(private store: Store) { this.continuity = continuityFor(store) }
   private key(e: CaptureEvent) { return digest([e.sessionID, e.messageID, e.id, e.tool]) }
-  has(e: CaptureEvent) { return this.store.hasUnfinishedObservationStart(this.key(e)) }
+  has(e: CaptureEvent) { return this.store.hasUnfinishedObservationStart(this.key(e), {session_id:e.sessionID,agent:e.agent}) }
   /** A caller supplies either an original shared ID or an exact native
    * permission-source receipt. Remember only an actually observed wrapper,
    * never a sibling inferred from its Session, message, name or ID shape.

@@ -36,13 +36,22 @@ export function projectReceipt(tool: string, inputValue: unknown, resultValue: u
   const text = resultText(resultValue)
   if (!text) return undefined
   let result: Obj
-  try { result = object(object(JSON.parse(text)).result) } catch { return undefined }
+  try {
+    const parsed = JSON.parse(text)
+    // The registered legacy text contract is compact JSON.stringify output.
+    // Reject ambiguous/non-original encodings rather than accepting the last
+    // duplicate member (which could erase required semantics).
+    if (JSON.stringify(parsed) !== text) return undefined
+    result = object(object(parsed).result)
+  } catch { return undefined }
   if (["loom_record", "loom.record"].includes(tool)) {
     const operation = input.operation
     let record: Obj
     if (operation === "add" && input.kind === "result") record = result
     else if (operation === "query" && identifier(input.record_id) && Array.isArray(result.items) && result.items.length === 1) record = object(result.items[0])
     else return undefined
+    // Only ordinary legacy record results are qualified for this auxiliary receipt.
+    if (Object.keys(object(record.data)).some(key => /^semantic_v[0-9]/.test(key))) return undefined
     const id = identifier(record.id), action = identifier(record.action_id), writer = identifier(record.session_id), agent = identifier(record.agent)
     if (!id || !action || !writer || !agent || record.kind !== "result" || object(record.data).truncated === true ||
         typeof object(record.data).statement !== "string" || !Array.isArray(object(record.data).artifact_refs) ||

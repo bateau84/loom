@@ -27,6 +27,14 @@ schema compatibility.
 
 ## Prerequisites and boundaries
 
+The dormant semantic-reader release does not write enriched records. The
+raw-row verifier is legacy-only; the paired backup tool accepts protected v3
+copies for opaque preservation, not semantic disclosure. Legacy-version sets
+with required extensions or duplicate enclosing data are refused. Never
+downgrade v3. A v3 version check does not fence already-open connections or
+arbitrary SQL readers. Use an independently verified legacy recovery set for
+old-runtime rollback. No enriched-store deployment is authorized.
+
 - Stop **every writer and SQLite connection** to this project Store, including
   other OpenCode hosts, plugins and inspection tools. Prevent automatic restart
   until copying finishes. A quiet UI or `ledger.capture: off` is not enough.
@@ -175,6 +183,17 @@ with ExitStack() as stack:
     schema = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
     require(databases[0].execute(schema).fetchall() == databases[1].execute(schema).fetchall(), "Schema differs")
     tables = [row[0] for row in databases[0].execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
+    require("ledger" in tables, "Missing Store ledger")
+    # This raw-row report is not a qualified semantic reader. Check both
+    # copies before emitting any row, including unrelated legacy rows.
+    for db in databases:
+        require(not db.execute("""SELECT 1 FROM ledger WHERE CASE WHEN json_valid(data) THEN
+            (SELECT count(*) FROM json_each(data) AS enclosing WHERE enclosing.key='data')>1
+            OR EXISTS (SELECT 1 FROM json_each(data) AS enclosing
+                JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+                WHERE enclosing.key='data' AND member.key GLOB 'semantic_v[0-9]*')
+            ELSE 0 END LIMIT 1""").fetchone(),
+            "Semantic material unavailable for this backup verifier; preserve stopped originals")
     require({"actions", "plans", "ledger", "focus", "action_versions", "primary_deliveries"}.issubset(tables), "Missing Store tables")
     if versions[0] == 2:
         require({"review_store_identity", "review_requests", "review_relationships", "review_issue_intents", "review_issue_outcomes"}.issubset(tables), "Missing review state tables")
@@ -387,3 +406,53 @@ a restored state for operation, independently inspect real Action evidence,
 external artifacts and native Session history under existing permissions.
 The manifest fingerprints bytes, not the content of external references, and
 cannot establish whether an agent actually consumed an instruction.
+
+### Dormant version-3 staging (A02.7)
+
+Protected v3 inspection copies are created privately within the existing
+protected parent, not the ambient temporary-file location. The verifier checks
+known v3 source/manifest file protection before copying. A main-file version
+hint cannot exclude a committed WAL version change: uncertain versions are
+probed within the source filesystem boundary, and the actual recovered version
+is checked before backup publication. Interrupted inspection may leave a
+private scratch directory; retain it inside that boundary until the deployment
+owner safely cleans it up. These checks supplement, never replace, enforced
+process and executable admission.
+
+Only the deployment owner may perform promotion, under an enforced stopped
+connection and executable-admission boundary. A dedicated OS identity or
+existing filesystem/process sandbox must exclude incompatible runtimes,
+raw SQL tools, unqualified observers, alternate paths/mounts and inherited
+descriptors from all protected state, inspection and backup copies. No
+automatic restarts or other writers. A directory mode, environment variable
+or SQLite lock alone does not prove this. The tool does not establish these
+external controls or launch a host.
+
+After stopping the existing installation and verifying a separate paired
+version-2 recovery backup, prepare a **new** private canonical destination
+parent owned by the admitted identity (0700); the destination is the project
+scope and must not exist. No symlink or hardlink aliases. Then use the
+matching reviewed checkout and existing offline arguments:
+
+```sh
+python3 tools/learning-state-backup.py promote-v3 \
+  --source-dir "$SOURCE_DIR" \
+  --backup-dir "$BACKUP_DIR" \
+  --destination-dir "$RESTORE_HOME/loom/actions-v1/$SCOPE" \
+  --project-id "$PROJECT_ID" --project-canonical "$PROJECT_CANONICAL" \
+  --loom-revision "$REVISION" --package-version "$PACKAGE_VERSION"
+```
+
+The command checks the existing manifest and file hashes against the stopped
+source. It rejects visible open descriptors by inode in the Linux process
+namespace; the operator must enforce connection prevention and complete
+process visibility/exclusion independently. It copies only to
+the new protected working location, commits application version 3 in a
+transaction, then compares complete SQL state on private copies. The
+independent legacy backup remains untouched. A failed or interrupted staging
+destination is not an active continuation; keep it isolated for diagnosis.
+No automatic downgrade or publication. Reopen under the compatible runtime
+and verify before any separately authorized deployment. Version 3 is
+preserved even with the writer disabled. Paired v3 backups use the unchanged
+manifest format and a protected source and destination; raw row reports
+remain legacy-only.

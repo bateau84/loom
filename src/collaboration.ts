@@ -1,3 +1,4 @@
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode,
   canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 import type { SQL, Store } from "./store.js"
@@ -24,6 +25,8 @@ export function questionRecipient(raw: unknown): QuestionRecipient {
 /** Ephemeral post-COMMIT handoff only. Never stored, exposed by reads, or reconstructed. */
 export type AnswerCommit = { record: LedgerRecord;
   resume?: { question_id: string; answer_id: string; asking_session_id: string }
+  /** Private immediate handoff; never persisted or returned as native result. */
+  resume_basis?: { question_sha256: string; answer_sequence: number }
   continuation?: { owner: "native-subagent-execution"; question_id: string; reason: "direct-native-subagent" }
 }
 export const QUESTION_DISPATCH = { status: "not-attempted", reason: "policy-capability-unavailable" } as const
@@ -151,6 +154,21 @@ type ReadAllowance = { bytes: number }
 type Candidate = { seq: number; data_bytes: number }
 type QuestionQuery = { action_id: string; node_id?: string; respondent?: string; state?: "open" | "answered" | "all"; after?: number; limit?: number }
 
+// Membership checks on sparse affected rows must consider every decoded
+// candidate identity, not only the first JSON path in an ambiguous envelope.
+const affectedQuestionNode = (predicate = "1") =>
+  `EXISTS (SELECT 1 FROM json_each(l.data) AS node WHERE node.key='node_id' AND (${predicate}))`
+function affectedQuestionRespondent(includeRecipient: boolean): string {
+  return `EXISTS (SELECT 1 FROM json_each(l.data) AS enclosing
+    JOIN json_each(CASE WHEN enclosing.type='object' THEN enclosing.value ELSE '{}' END) AS member
+    WHERE enclosing.key='data' AND (
+      (member.key IN ('to_agent','respondent','expected_agent') AND member.type='text' AND member.value=?)
+      ${includeRecipient ? `OR (member.key='recipient' AND EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN member.type='object' THEN member.value ELSE '{}' END) AS recipient
+        WHERE recipient.key='id' AND recipient.type='text' AND recipient.value=?))` : ""}
+    ))`
+}
+
 /** All progress and question/answer events are append-only ledger records. */
 export class Collaboration {
   constructor(private store: Store, private db: SQL) {
@@ -196,6 +214,7 @@ export class Collaboration {
     return this.store.hydrateLedger(rows)
   }
   private record(id: string, kind: "question", allowance: ReadAllowance = { bytes: 0 }): LedgerRecord {
+    this.store.requireLegacyScope({ record_id: id })
     const candidates = this.candidates("SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE id=? AND kind=?", [uid(id), kind])
     const record = this.load(candidates, allowance)[0]
     if (!record) throw new Error(`Unknown ${kind}: ${id}`)
@@ -286,6 +305,23 @@ export class Collaboration {
         context, context_attachments, reference, ...revisions } })
     })
   }
+  // Routing preflight reads the exact question, not unrelated answer pages.
+  // The actual mutation rechecks the same question and its dependencies after
+  // native verification, inside the owner transaction.
+  questionForRouting(questionID:string): LedgerRecord {
+    return this.atomic(false,()=>this.record(questionID,"question"))
+  }
+  private admitBindingBasis(question:LedgerRecord, through?:number): void {
+    requireLegacyAffectedRows(this.db,"l.kind='result'"+
+      (through===undefined?"":" AND c.seq<=?")+" AND "+affectedPayloadMember("question_id")+" AND "+
+      affectedPayloadMember("format"),[...(through===undefined?[]:[through]),question.id,"loom-question-respondent-binding/v1"])
+  }
+  private admitAnswerBasis(question:LedgerRecord, bounds: { through?: number; after?: number } = {}): void {
+    const { through, after } = bounds
+    requireLegacyAffectedRows(this.db,"l.kind='answer' AND c.action_id IS ?"+
+      (through===undefined?"":" AND c.seq<=?")+(after===undefined?"":" AND c.seq>?")+" AND "+affectedPayloadMember("question_id"),
+      [question.action_id??null,...(through===undefined?[]:[through]),...(after===undefined?[]:[after]),question.id])
+  }
   /** Bind one verified native child before allowing it to receive or answer the question. */
   bindRespondent(questionID: string, sessionID: string, agent: string, dispatcherSession?: string): LedgerRecord {
     uid(sessionID, "respondent Session"); uid(questionID, "question ID")
@@ -294,6 +330,7 @@ export class Collaboration {
       if (question.data.format !== "loom-question/v2" || question.data.expected_agent !== agent ||
           question.data.expected_session || question.data.expected_parent_session !== dispatcherSession)
         throw new Error("Question is not owned by this dispatching Session or respondent")
+      this.admitBindingBasis(question)
       const bound = this.db.prepare(`SELECT 1 FROM ledger WHERE kind='result'
         AND json_extract(data,'$.data.format')='loom-question-respondent-binding/v1'
         AND json_extract(data,'$.data.question_id')=? LIMIT 1`).get(questionID)
@@ -326,6 +363,7 @@ export class Collaboration {
             verifiedParentSession !== question.data.expected_parent_session)
           throw new Error("Answering Session is not a verified child of the dispatching Session")
         if (expectedAgent) {
+          this.admitBindingBasis(question)
           const bound = this.db.prepare(`SELECT json_extract(data,'$.data.session_id') AS session_id
             FROM ledger WHERE kind='result'
             AND json_extract(data,'$.data.format')='loom-question-respondent-binding/v1'
@@ -340,7 +378,8 @@ export class Collaboration {
           throw new Error("Answering Session does not match the intended respondent")
       }
       const answer = answerContent(question.data, input)
-      const prior = this.db.prepare("SELECT 1 FROM ledger WHERE kind='answer' AND json_extract(data,'$.data.question_id')=? LIMIT 1").get(question.id)
+      this.admitAnswerBasis(question)
+      const prior = this.db.prepare("SELECT 1 FROM ledger WHERE kind='answer' AND action_id IS ? AND json_extract(data,'$.data.question_id')=? LIMIT 1").get(question.action_id??null,question.id)
       // No selection, current node, Plan or host availability is required to preserve an answer.
       const record = this.store.append({ ...actor, action_id: question.action_id, node_id: question.node_id, kind: "answer",
         data: { format: question.data.format === "loom-question/v2" ? "loom-answer/v2" : "loom-answer/v1",
@@ -348,7 +387,9 @@ export class Collaboration {
           verification: question.data.format === "loom-question/v2"
             ? "Intended respondent identity checked; response only, not resolution, approval, user provenance or execution permission"
             : "Response only; not resolution, approval or execution permission" } })
-      return { record, question, first: !prior }
+      const position=this.db.prepare("SELECT seq FROM ledger WHERE id=?").get(record.id) as {seq:number}|undefined
+      if(!position||!Number.isSafeInteger(position.seq))throw new Error("Committed answer position unavailable")
+      return { record, question, first: !prior, position:position.seq }
     })
     // atomic() has returned only after COMMIT succeeded. No callback or native I/O
     // runs inside the transaction. Later answers never inherit a lost handoff.
@@ -365,9 +406,47 @@ export class Collaboration {
       return { record, continuation: { owner: "native-subagent-execution", question_id: question.id,
         reason: "direct-native-subagent" } }
     return { record, resume: { question_id: question.id, answer_id: record.id,
-      asking_session_id: question.session_id } }
+      asking_session_id: question.session_id },
+      resume_basis:{question_sha256:digest(question),answer_sequence:committed.position} }
+  }
+  /** Recheck the exact already-committed basis after the native target lookup.
+   * Later independent answers cannot change which answer was first at its
+   * commit boundary. This is not a new permission or native delivery grant. */
+  private admitAnswerHandoff(committed:AnswerCommit):void {
+    const {resume,basis,record}={resume:committed.resume,basis:committed.resume_basis,record:committed.record}
+    if(!resume||!basis||resume.answer_id!==record.id)throw new SemanticReaderUnavailable()
+    const question=this.record(resume.question_id,"question")
+    if(digest(question)!==basis.question_sha256||question.session_id!==resume.asking_session_id)
+      throw new SemanticReaderUnavailable()
+    this.store.requireLegacyScope({record_id:record.id,session_id:record.session_id})
+    this.admitAnswerBasis(question,{through:basis.answer_sequence})
+    const candidate=this.candidates("SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE id=? AND session_id=? AND kind='answer' AND seq=?",
+      [record.id,record.session_id,basis.answer_sequence])
+    const actual=this.load(candidate,{bytes:0})[0]
+    if(!actual)throw new SemanticReaderUnavailable()
+    const {sequence:_sequence,...original}=actual
+    if(digest(original)!==digest(record))throw new SemanticReaderUnavailable()
+    if(question.data.format==="loom-question/v2"&&typeof question.data.expected_agent==="string"){
+      this.admitBindingBasis(question,basis.answer_sequence)
+      const bound=this.db.prepare(`SELECT json_extract(data,'$.data.session_id') AS session_id FROM ledger
+        WHERE kind='result' AND json_extract(data,'$.data.format')='loom-question-respondent-binding/v1'
+        AND json_extract(data,'$.data.question_id')=? AND seq<=? LIMIT 1`).get(question.id,basis.answer_sequence) as {session_id?:string}|undefined
+      if(bound?.session_id!==record.session_id)throw new SemanticReaderUnavailable()
+    }
+  }
+  assertAnswerHandoff(committed:AnswerCommit):void {
+    this.atomic(false,()=>this.admitAnswerHandoff(committed))
+  }
+  annotateAnswerHandoff(committed:AnswerCommit,data:Record<string,unknown>):LedgerRecord {
+    return this.atomic(true,()=>{
+      this.admitAnswerHandoff(committed)
+      const record=committed.record
+      return this.store.append({session_id:record.session_id,agent:"system",kind:"result",
+        ...(record.action_id?{action_id:record.action_id}:{}),...(record.node_id?{node_id:record.node_id}:{}),data})
+    })
   }
   private latest(action: string, node: string, allowance: ReadAllowance = { bytes: 0 }) {
+    requireLegacyLedger(this.db, "action_id=? AND kind IN ('completion','reopen')", [action])
     const rows = this.candidates(`SELECT seq,octet_length(data) AS data_bytes FROM ledger
       WHERE action_id=? AND json_extract(data,'$.node_id')=? AND kind IN ('completion','reopen') ORDER BY seq DESC LIMIT 1`, [action, node])
     return this.load(rows, allowance)[0]
@@ -407,17 +486,43 @@ export class Collaboration {
     if (q.respondent !== undefined) text(q.respondent, "respondent", 100)
     const state = q.state ?? "open"
     if (!["open", "answered", "all"].includes(state)) throw new Error("Question state must be open, answered or all")
-    const params: unknown[] = [q.action_id, after]
+    const params: unknown[] = [q.action_id, after], affectedParams: unknown[] = [...params]
     let filter = "q.action_id=? AND q.kind='question' AND q.seq>?"
-    if (q.node_id !== undefined) { filter += " AND json_extract(q.data,'$.node_id')=?"; params.push(q.node_id) }
+    let affectedFilter = "c.action_id=? AND l.kind='question' AND c.seq>?"
+    if (q.node_id !== undefined) {
+      filter += " AND json_extract(q.data,'$.node_id')=?"; params.push(q.node_id)
+      affectedFilter += " AND " + affectedQuestionNode("node.type='text' AND node.value=?")
+      affectedParams.push(q.node_id)
+    }
     const recipient = "(json_extract(q.data,'$.data.to_agent')=? OR json_extract(q.data,'$.data.respondent')=? OR json_extract(q.data,'$.data.recipient.id')=? OR json_extract(q.data,'$.data.expected_agent')=?)"
     const agentRecipient = "(json_extract(q.data,'$.data.to_agent')=? OR json_extract(q.data,'$.data.respondent')=? OR json_extract(q.data,'$.data.expected_agent')=?)"
-    if (q.respondent !== undefined) { filter += ` AND ${recipient}`; params.push(...Array(4).fill(q.respondent)) }
+    if (q.respondent !== undefined) {
+      filter += ` AND ${recipient}`; params.push(...Array(4).fill(q.respondent))
+      affectedFilter += " AND " + affectedQuestionRespondent(true)
+      affectedParams.push(q.respondent,q.respondent)
+    }
     if (relevant !== undefined) {
       if (relevant.length > 300) throw new ProcessingLimitError("question context exceeds 300 nodes")
       filter += ` AND (json_extract(q.data,'$.node_id') IS NULL${relevant.length ? ` OR json_extract(q.data,'$.node_id') IN (${relevant.map(() => "?").join(",")})` : ""}${agent ? ` OR ${agentRecipient}` : ""})`
       params.push(...relevant); if (agent) params.push(...Array(3).fill(agent))
+      const possible = ["NOT " + affectedQuestionNode(), affectedQuestionNode("node.type='null'")]
+      if (relevant.length) {
+        possible.push(affectedQuestionNode(`node.type='text' AND node.value IN (${relevant.map(() => "?").join(",")})`))
+        affectedParams.push(...relevant)
+      }
+      if (agent) { possible.push(affectedQuestionRespondent(false)); affectedParams.push(agent) }
+      affectedFilter += ` AND (${possible.join(" OR ")})`
     }
+    // Admit the complete possible question membership before applying state,
+    // ordering or the visible page limit. Unrelated nodes/respondents must
+    // not affect this decision; ambiguous matching candidates still withhold it.
+    requireLegacyAffectedRows(this.db,affectedFilter,affectedParams)
+    // Admit all answers that can affect this filtered question selection,
+    // including its state predicate, ordering and lookahead, not every answer
+    // in the Action. The question candidates have already been admitted.
+    requireLegacyAffectedRows(this.db,"l.kind='answer' AND c.action_id=? AND "+
+      affectedPayloadMember("question_id",`member.value IN (SELECT q.id FROM ledger q WHERE ${filter})`),
+      [q.action_id,...params])
     if (state !== "all") filter += ` AND ${state === "open" ? "NOT " : ""}EXISTS (SELECT 1 FROM ledger a
       WHERE a.kind='answer' AND a.action_id=q.action_id AND json_extract(a.data,'$.data.question_id')=q.id)`
     const order = newest && state === "answered"
@@ -426,6 +531,9 @@ export class Collaboration {
     return this.candidates(`SELECT q.seq,octet_length(q.data) AS data_bytes FROM ledger q WHERE ${filter} ORDER BY ${order} LIMIT ?`, [...params, limit + 1])
   }
   private answerRows(question: LedgerRecord, after: number, limit: number, newest = false) {
+    // A thread continuation does not derive state from earlier answer pages.
+    // Mutations and question summaries still admit their full required basis.
+    this.admitAnswerBasis(question,{after})
     return this.candidates(`SELECT seq,octet_length(data) AS data_bytes FROM ledger WHERE action_id IS ? AND kind='answer'
       AND json_extract(data,'$.data.question_id')=? AND seq>? ORDER BY seq ${newest ? "DESC" : "ASC"} LIMIT ?`, [question.action_id ?? null, question.id, after, limit + 1])
   }
@@ -461,6 +569,12 @@ export class Collaboration {
     const pageRequest = page(after, limit)
     return this.atomic(false, () => {
       const allowance = { bytes: 0 }
+      requireLegacyAffectedRows(this.db,"l.kind='question' AND c.seq>? AND "+
+        affectedPayloadMember("expected_session"),[pageRequest.after,sessionID])
+      requireLegacyAffectedRows(this.db,"l.kind='answer' AND "+
+        affectedPayloadMember("question_id",`member.value IN (SELECT q.id FROM ledger q WHERE q.kind='question'
+          AND q.action_id IS c.action_id AND q.seq>? AND json_extract(q.data,'$.data.format')='loom-question/v2'
+          AND json_extract(q.data,'$.data.expected_session')=?)`),[pageRequest.after,sessionID])
       // IN keeps the outer TEXT column's affinity from disabling the existing
       // question-id expression index. Persisted question IDs are strings.
       const answerExists = `EXISTS (SELECT 1 FROM ledger a WHERE a.kind='answer' AND

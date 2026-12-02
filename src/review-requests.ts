@@ -1,3 +1,4 @@
+import { requireLegacyLedger, withOwnerSnapshots } from "./semantic-reader.js"
 import { randomUUID } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, type Actor, type LedgerRecord } from "./model.js"
@@ -223,7 +224,8 @@ export class ReviewRequests {
     this.issues = new ReviewIssues(db, { request: (actor, id) => this.getRequest(actor, id), checkFresh: request => this.checkFresh(request) })
   }
   private atomic<T>(write: boolean, fn: () => T): T {
-    this.db.exec(write ? "BEGIN IMMEDIATE" : "BEGIN")
+    if (!write) return withOwnerSnapshots([this.db], fn)
+    this.db.exec("BEGIN IMMEDIATE")
     try { const result = fn(); this.db.exec("COMMIT"); return result } catch (error) {
       // A lost acknowledgement after COMMIT is not permission to create anew.
       try { this.db.exec("ROLLBACK") } catch { /* Preserve the original failure. */ }
@@ -232,8 +234,15 @@ export class ReviewRequests {
   }
   /** Internal read: caller owns snapshot/transaction; ownership never comes from tool input. */
   getRequest(actor: Actor, id: string): ReviewRequest {
+    return withOwnerSnapshots([this.db], () => {
+      const request = this.readRequestRecord(actor,id)
+      this.admitRequestBasis(actor,request)
+      return request
+    })
+  }
+  private readRequestRecord(actor: Actor, id: string): ReviewRequest {
     const requestID = uid(id)
-    const row = this.db.prepare(`SELECT requester_session,${guarded} FROM review_requests WHERE request_id=?`).get(requestID) as { requester_session: string; data: string } | undefined
+    const row = this.db.prepare(`SELECT requester_session,${guarded} FROM review_requests WHERE request_id=? AND requester_session=?`).get(requestID,actor.session_id) as { requester_session: string; data: string } | undefined
     // Unknown and denied identifiers have the same public error; no metadata oracle.
     if (!row || row.requester_session !== actor.session_id) throw new ReviewRequestError("not-authorized", "Review request is unavailable to this Session")
     const parsed = object(json(row), "stored request"), requester = object(parsed.requester, "stored requester")
@@ -244,15 +253,76 @@ export class ReviewRequests {
     this.frozenWork(request)
     return request
   }
+  /** Freeze and reads share the same exact, requester-owned basis. A later
+   * unrelated finding is not part of a previously frozen request. Missing
+   * original ledger receipts retain the existing gap semantics. */
+  private admitRequestBasis(actor: Actor, root: ReviewRequest): void {
+    const requests = new Set<string>(), relationships = new Set<string>(), ledger = new Set<string>()
+    const pending = [root], budget = new ProcessingBudget(HISTORY_LIMITS.bytes)
+    budget.take(canonical(root).length)
+    const queued = new Set([root.request_id])
+    const enqueue = (id: string) => {
+      if (queued.has(id)) return
+      if (queued.size >= HISTORY_LIMITS.requests) throw new ProcessingLimitError("review request basis exceeds its bounded read")
+      queued.add(id)
+      const request=this.readRequestRecord(actor,id)
+      budget.take(canonical(request).length)
+      pending.push(request)
+    }
+    for (let i=0;i<pending.length;i++) {
+      const request=pending[i]!
+      if (requests.has(request.request_id)) continue
+      requests.add(request.request_id)
+      for (const member of request.members) {
+        for (const source of member.producing_attempt_refs) ledger.add(source)
+        if (member.prior_review_request_id) enqueue(member.prior_review_request_id)
+      }
+      for (const recheck of request.rechecks) {
+        enqueue(recheck.request_id)
+        for (const id of recheck.finding_ids) this.collectRelationshipBasis(actor,recheck.request_id,id,relationships,ledger,budget)
+      }
+      if (ledger.size > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("review ledger basis exceeds its bounded read")
+    }
+    this.admitLedgerBasis(actor,ledger)
+  }
+  private admitLedgerBasis(actor:Actor, ledger:ReadonlySet<string>):void {
+    const ids=[...ledger]
+    for(let offset=0;offset<ids.length;offset+=500)
+      requireLegacyLedger(this.db,"session_id=? AND id IN (SELECT value FROM json_each(?))",[actor.session_id,JSON.stringify(ids.slice(offset,offset+500))])
+  }
+  private collectRelationshipBasis(actor:Actor,requestID:string,id:string,seen:Set<string>,ledger:Set<string>,budget:ProcessingBudget):void {
+    let current:string|undefined=uid(id)
+    while(current!==undefined) {
+      const key=JSON.stringify([requestID,current])
+      if(seen.has(key)) return
+      if(seen.size>=HISTORY_LIMITS.relationships) throw new ProcessingLimitError("review relationship basis exceeds its bounded read")
+      seen.add(key)
+      const row=this.db.prepare(`SELECT ${guarded} FROM review_relationships WHERE request_id=? AND id=?`).get(requestID,current)
+      if(!row) throw new ReviewRequestError("source-missing","Review relationship unavailable")
+      const relation=relationshipBody(json(row))
+      if(relation.request_id!==requestID || relation.author.session_id!==actor.session_id || relation.source_producer.session_id!==actor.session_id)
+        throw new ReviewRequestError("not-authorized","Review relationship unavailable")
+      budget.take(canonical(relation).length)
+      ledger.add(relation.source_record_id)
+      current=relation.supersedes
+    }
+  }
+  private admitRelationshipBasis(actor:Actor,requestID:string,ids:readonly string[]):void {
+    const seen=new Set<string>(), ledger=new Set<string>(), budget=new ProcessingBudget(HISTORY_LIMITS.bytes)
+    for(const id of ids) this.collectRelationshipBasis(actor,requestID,id,seen,ledger,budget)
+    this.admitLedgerBasis(actor,ledger)
+  }
   /** Internal original-source projection. Caller owns the read snapshot and native
    * source permission; the existing requester check is never bypassed. */
   evaluationSource(actor: Actor, requestID: string, relationshipID?: string): Record<string, unknown> {
+    return this.atomic(false,()=>{
     const request = this.getRequest(actor, requestID)
     if (relationshipID !== undefined) {
       const row = this.db.prepare(`SELECT id,sequence,${guarded} FROM review_relationships WHERE request_id=? AND id=?`)
         .get(requestID, relationshipID) as { id: string; sequence: number; data: string } | undefined
       if (!row) throw new ReviewRequestError("source-missing", "Review relationship unavailable")
       const parsed = relationshipBody(json(row))
+      this.admitRelationshipBasis(actor,requestID,[relationshipID])
       if (parsed.request_id !== requestID || parsed.member_ids.some(id => !request.members.some(member => member.member_id === id)))
         throw new ReviewRequestError("history-unavailable", "Relationship no longer identifies the frozen request membership")
       return { id: row.id, sequence: row.sequence, ...parsed }
@@ -263,6 +333,7 @@ export class ReviewRequests {
       if (!histories.has(key)) histories.set(key, this.store.collaboration.resolveWork(ref))
     }
     return { request, frozen_work_membership: membership, historical_work: [...histories.values()] }
+    })
   }
   freeze(actor: Actor, raw: unknown) {
     return this.freezeRequest(actor, raw, false)
@@ -324,6 +395,7 @@ export class ReviewRequests {
           if (!row || !["finding", "correction"].includes(relationshipBody(json(row)).relationship))
             throw new ReviewRequestError("source-missing", "Recheck finding must identify an existing finding relationship in the original request")
         }
+        this.admitRelationshipBasis(actor,r.request_id,r.finding_ids)
       }
       this.db.prepare("INSERT INTO review_requests(request_id,requester_session,data,membership_data,created_at) VALUES(?,?,?,?,?)")
         .run(request.request_id, actor.session_id, encoded,
@@ -376,7 +448,7 @@ export class ReviewRequests {
   /** Metadata-only permission preflight. Owner identity remains the real caller;
    * reserved Evaluator preparation requests are excluded before any projection. */
   historySources(actor: Actor, selection: ReviewHistorySelection): ReviewHistorySources {
-    return this.atomic(false, () => this.historySelection(actor, selection).sources)
+    return this.atomic(false, () => this.historySelection(actor, selection, false).sources)
   }
 
   /** Project captured namespace ceilings into this requester's history domain.
@@ -433,7 +505,7 @@ export class ReviewRequests {
     })
   }
 
-  private historySelection(actor: Actor, selection: ReviewHistorySelection) {
+  private historySelection(actor: Actor, selection: ReviewHistorySelection, classify = true) {
     uid(actor.session_id)
     if (!selection || typeof selection !== "object" || Array.isArray(selection)
       || Object.keys(selection).some(key => !["action_id", "session_id", "record_ids", "through", "request_through", "relationship_through"].includes(key))
@@ -451,6 +523,17 @@ export class ReviewRequests {
     const ledgerMax = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS n FROM ledger WHERE ${ledgerWhere}`).get(...ledgerArgs) as { n: number }
     const through = selection.through ?? ledgerMax.n
     if (through > ledgerMax.n) throw new ReviewRequestError("history-unavailable", "Review history ledger boundary unavailable")
+    if (classify && recordIDs === undefined) requireLegacyLedger(this.db, ledgerWhere + " AND seq<=?", [...ledgerArgs, through])
+    else if (classify && recordIDs?.length) requireLegacyLedger(this.db, ledgerWhere + " AND seq<=? AND id IN (SELECT value FROM json_each(?))", [...ledgerArgs, through, JSON.stringify(recordIDs)])
+    // No requester-owned ordinary mandate can contribute any ledger-derived
+    // review relation. Preserve the exact empty owner fence without scanning
+    // and projecting the whole ledger merely to establish an empty registry.
+    if ((selection.request_through??0)===0 && (selection.relationship_through??0)===0 &&
+      !this.db.prepare(`SELECT 1 FROM review_requests WHERE requester_session=? AND ${historyClassification()} LIMIT 1`).get(actor.session_id)) {
+      const sources:ReviewHistorySources={contributors:[],ledger_record_ids:[],through,request_through:0,relationship_through:0,
+        digest:historyHash({store_id:this.storeID,through,request_through:0,relationship_through:0,requests:[],relationships:[],records:[]})}
+      return {sources,requests:[] as ReviewHistoryRequestRow[],relationships:[] as ReviewHistoryRelationshipRow[],ledger:new Map<string,ReviewHistoryLedgerRow>()}
+    }
     const ledger = new Map<string, ReviewHistoryLedgerRow>()
     const chunks = recordIDs === undefined ? [undefined] : Array.from({ length: Math.ceil(recordIDs.length / 500) }, (_, i) => recordIDs.slice(i * 500, i * 500 + 500))
     let ledgerBytes = 0
@@ -462,11 +545,17 @@ export class ReviewRequests {
       if (ledger.size + reserve.n > HISTORY_LIMITS.ledger || ledgerBytes > 64 * 1024 * 1024 || reserve.max_bytes > 393216)
         throw new ProcessingLimitError("review history ledger source exceeds its bounded read")
       const workExpression = "CASE WHEN json_extract(data,'$.data.work_scope.status')='established' THEN json_extract(data,'$.data.work_scope.work_ref') WHEN kind IN ('completion','reopen') THEN json_extract(data,'$.data.work_ref') END"
+      // For an Action root the work membership check is against the Action
+      // identity, not the union of historical work refs. Only requester-owned
+      // originals can enter the retained relation/attempt digest. Preserve
+      // their exact projection without parsing unrelated Session bodies.
+      const workProjection = `CASE WHEN typeof(data)='text' AND octet_length(data)<=393216 AND json_valid(data)
+          THEN CASE WHEN octet_length(${workExpression})<=2048 THEN ${workExpression} END END`
+      const scopedWork = selection.action_id === undefined ? workProjection : `CASE WHEN session_id=? THEN ${workProjection} END`
       const rows = this.db.prepare(`SELECT id,seq,session_id,action_id,octet_length(data) AS data_bytes,
-        CASE WHEN typeof(data)='text' AND octet_length(data)<=393216 AND json_valid(data)
-          THEN CASE WHEN octet_length(${workExpression})<=2048 THEN ${workExpression} END END AS work_ref
+        ${scopedWork} AS work_ref
         FROM ledger WHERE ${ledgerWhere} AND seq<=?${chunk ? ` AND id IN (${chunk.map(() => "?").join(",")})` : ""} ORDER BY seq LIMIT ?`)
-        .all(...ledgerArgs, through, ...(chunk ?? []), HISTORY_LIMITS.ledger + 1) as ReviewHistoryLedgerRow[]
+        .all(...(selection.action_id === undefined ? [] : [actor.session_id]), ...ledgerArgs, through, ...(chunk ?? []), HISTORY_LIMITS.ledger + 1) as ReviewHistoryLedgerRow[]
       for (const row of rows) ledger.set(row.id, row)
       if (ledger.size > HISTORY_LIMITS.ledger) throw new ProcessingLimitError("review history ledger membership exceeds its bounded read")
     }
@@ -664,6 +753,9 @@ export class ReviewRequests {
       const fullRequest = this.getRequest(actor, id), { members, ...request } = fullRequest
       const membership = this.frozenWork(fullRequest), selectedMembers = members.slice(after, after + limit)
       const rows = this.db.prepare(`SELECT id,sequence,${guarded} FROM review_relationships WHERE request_id=? AND sequence>? ORDER BY sequence LIMIT ?`).all(id, relationshipAfter, limit + 1)
+      // The lookahead determines the public continuation; admit its exact
+      // source basis too, not only the visible page.
+      this.admitRelationshipBasis(actor,id,rows.map(row=>(row as {id:string}).id))
       const relationships = rows.slice(0, limit).map(row => {
         const parsed = relationshipBody(json(row)), relation = row as { id: string; sequence: number }
         if (parsed.request_id !== id || parsed.member_ids.some(memberID => !members.some(m => m.member_id === memberID)))
@@ -706,6 +798,7 @@ export class ReviewRequests {
     })
   }
   private sourceRecord(actor: Actor, id: string, optional = false): LedgerRecord | undefined {
+    this.store.requireLegacyScope({ record_id: id, session_id: actor.session_id })
     const row = this.db.prepare(`SELECT ${guarded} FROM ledger WHERE id=? AND session_id=?`).get(uid(id), actor.session_id)
     if (!row) {
       if (optional) return undefined
@@ -755,6 +848,7 @@ export class ReviewRequests {
         throw new ReviewRequestError("validation", "Authored evidence relationships require an original result or finding")
       if (input.supersedes !== undefined && !this.db.prepare("SELECT 1 FROM review_relationships WHERE request_id=? AND id=?").get(id, uid(input.supersedes)))
         throw new ReviewRequestError("not-found", "Correction must preserve an existing relationship in this request")
+      if (input.supersedes !== undefined) this.admitRelationshipBasis(actor,id,[uid(input.supersedes)])
       const body = { format: "loom-review-relationship/v1", request_id: id, relationship, source_record_id: sourceID,
         member_ids: memberIDs, author: { ...actor }, source_producer: { session_id: source.session_id, agent: source.agent },
         relationship_attribution: relationship === "retrieved" ? { status: "established", basis: "original-source-return" }

@@ -109,7 +109,10 @@ export class FullHistory {
     const binding = this.binding(scope), position = this.decode(query.cursor, binding)
     this.db.exec("BEGIN")
     try {
-      if ("action_id" in scope) this.store.action(scope.action_id)
+      if ("action_id" in scope) {
+        this.store.action(scope.action_id)
+        this.store.requireLegacyScope({ action_id: scope.action_id })
+      } else this.store.requireLegacyScope({ session_id: scope.session_id })
       // Removed nodes deliberately need no current Plan entry. Reserve metadata
       // first; the existing hydrator enforces per-row and aggregate read budgets.
       const candidates = this.candidates(scope, position.after, limit), selected = candidates.slice(0, limit)
