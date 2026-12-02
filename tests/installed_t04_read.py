@@ -125,10 +125,10 @@ def run(args):
                     require(len(value["tokens"])==2 and all(t.startswith("sk1_") for t in value["tokens"]),"Missing real action bindings")
                 require(small["value"]["candidates"]==oracle["value"]["candidates"]==varied["value"]["candidates"] and
                         small["final_resources"]==oracle["final_resources"]==varied["final_resources"],"Permitted-only/hidden-variation oracle mismatch")
-                root=next(c for c in small["value"]["candidates"] if c["statement"]=="C independently admitted")
-                shared=next(p["id"] for p in root["basis"] if p["id"]!=root["pin"])
+                exact_root=next(c for c in small["value"]["candidates"] if c["statement"]=="C independently admitted")
+                shared=next(p["id"] for p in exact_root["basis"] if p["id"]!=exact_root["pin"])
                 exact=perform("exact-root",3,exact=True)
-                require(exact["value"]["selected"]==[root["pin"]] and exact["value"]["material"]==sorted([root["pin"],shared])
+                require(exact["value"]["selected"]==[exact_root["pin"]] and exact["value"]["material"]==sorted([exact_root["pin"],shared])
                         and exact["assertions"]==6 and len(exact["final_resources"])==7,"Actual exact-root closure was not admitted")
                 denied=perform("exact-required-refusal",3,exact=True,resource="loom:evidence:discover:session:"+ids[0]+":record:"+shared,effect="deny")
                 require(denied["value"]=={"status":"unavailable"} and denied["assertions"]==4 and not denied["final_resources"],
