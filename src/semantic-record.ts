@@ -15,10 +15,7 @@ export type LocalBaseWriteAuthority = RetainedOwnerAuthority & {
   // Missing authority never makes a qualified locator or work ref eligible.
   assertQualifiedLocator?(locator:string):void|Promise<void>
   assertWork?(ref:WorkRef):void|Promise<void>
-  // Explicit current scope/ID authority before reading an existing observation.
-  assertObservation?(actor:Actor,focus:Focus|undefined,id:string):void|Promise<void>
-  assertArtifactReference?(locator:string):void|Promise<void>
-}
+ }
 type OrdinaryBase = { kind: "claim" | "result" | "concern" | "assessment" | "qa"; statement: string; verdict?:string; evidence_ids?:string[]; artifact_refs?:string[] }
 const unavailable = (): never => { throw new SemanticReaderUnavailable() }
 
@@ -95,6 +92,8 @@ export async function resolveLocalBaseMaterial(roots: readonly LocalResolvedLedg
       assertRoute:()=>boundary(()=>authority.assertRoute()),
       assertMetadata:p=>boundary(()=>authority.assertMetadata(p)),
       assertMaterial:(p,required)=>boundary(()=>authority.assertMaterial(p,required)),
+      ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>boundary(()=>authority.assertObservation!(actor,focus,id))}:{}),
+      ...(authority.assertArtifactReference?{assertArtifactReference:locator=>boundary(()=>authority.assertArtifactReference!(locator))}:{}),
       assertFinal:async (material,sha)=>{
         await boundary(()=>authority.assertFinal(material,sha))
         for(const pin of material)accept(pin)

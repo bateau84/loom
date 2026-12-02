@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord } from "./model.js"
+import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord, type Actor, type Focus } from "./model.js"
 import type { SQL } from "./store.js"
 import { inspectLocalMeaning, parseRichDescriptor, richDescriptorSQL, claimPin, type LocalClaimKey } from "./semantic-meaning.js"
 
@@ -233,8 +233,8 @@ export function requireDormantWriter(input: unknown): void {
 
 /** Internal exact local-owner seam. It is deliberately NOT registered as a tool
  * or composed with any production native authority. The supported slice is a
- * whole, single authored statement with only resolved local-original source
- * dependencies. Other normalized shapes are unavailable, not downgraded.
+ * local ordinary records and observations, with exact required local-original
+ * dependencies. Unsupported normalized shapes are unavailable, not downgraded.
  * Source metadata permission, complete material/retention admission and final
  * release are distinct trusted-owner obligations. No caller-supplied flag. */
 type LedgerKey = Readonly<{ kind: "ledger"; store_id: string; session_id: string; record_id: string }>
@@ -247,6 +247,12 @@ export type RetainedOwnerAuthority = {
   // including an empty dependency array; a stored qualification is not a grant.
   assertMaterial(pin: LocalResolvedLedgerPin, required: readonly LocalResolvedLedgerPin[]): void | Promise<void>
   assertFinal(material: readonly LocalResolvedLedgerPin[], contentSHA256: string): void | Promise<void>
+  // Existing scoped original-resolution authority. For a historical legacy
+  // record, actor/focus are its recorded membership context, NOT the caller
+  // or a grant. The actual invoking recipient/use remains owner-bound.
+  assertObservation?(actor:Actor,focus:Focus|undefined,id:string):void|Promise<void>
+  // Current retention/use of a declared locator, never an exact external pin.
+  assertArtifactReference?(locator:string):void|Promise<void>
 }
 const unavailable = (): never => { throw new SemanticReaderUnavailable() }
 const mapping = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
@@ -290,11 +296,13 @@ const stringArray=(path:string,count:number,max:number)=>
   "("+jt(path,"array")+" AND json_array_length(data,'"+path+"')<="+count+
   " AND NOT EXISTS(SELECT 1 FROM json_each(data,'"+path+"') WHERE type!='text' OR length(value)>"+max+"))"
 const rootShape=rootHeader+" AND kind IN ('claim','result','concern')"
-const richShape=[rootIdentity,jt("$.data.statement","text"),jt("$.data.verification","text"),
+const ordinaryShape=[rootIdentity,jt("$.data.statement","text"),jt("$.data.verification","text"),
   stringArray("$.data.evidence_ids",100,120),stringArray("$.data.artifact_refs",50,2000),"kind IN ('claim','result','concern','assessment','qa')",
-  keys("$.data",[...dataFields,"semantic_v1","verdict"],false),
-  jt(normal,"object"),jt(normal+".version","integer"),"json_extract(data,'"+normal+".version')=1",
   "((kind NOT IN ('assessment','qa') AND json_type(data,'$.data.verdict') IS NULL) OR json_extract(data,'$.data.verdict') IN ('pass','fail','inconclusive'))"
+].join(" AND ")
+const legacyShape=[ordinaryShape,keys("$.data",[...dataFields,"verdict"],false),"NOT ("+requiredSemanticSQL("data")+")"].join(" AND ")
+const richShape=[ordinaryShape,keys("$.data",[...dataFields,"semantic_v1","verdict"],false),
+  jt(normal,"object"),jt(normal+".version","integer"),"json_extract(data,'"+normal+".version')=1"
 ].join(" AND ")
 const normalizedShape = [keys("$.data", [...dataFields, "semantic_v1"]), keys(normal, ["version", "statement", "additional"]),
   jt(normal + ".version", "integer"), "json_extract(data,'" + normal + ".version')=1", empty(normal + ".additional"),
@@ -305,18 +313,19 @@ const normalizedShape = [keys("$.data", [...dataFields, "semantic_v1"]), keys(no
   "json_extract(data,'" + basis + ".qualification')='identified'", jt(basis + ".required", "array"),
   "json_array_length(data,'" + basis + ".required')<=100",
   "NOT EXISTS(SELECT 1 FROM json_each(data,'"+basis+".required') WHERE json_extract(value,'$.kind') IS NOT 'source')"].join(" AND ")
-const profileSQL = "CASE WHEN json_valid(data) THEN CASE WHEN " + rootShape + " AND " + keys("$.data",dataFields) + " THEN 'legacy'"
+const profileSQL = "CASE WHEN json_valid(data) THEN CASE WHEN " + legacyShape + " THEN 'legacy'"
   + " WHEN " + rootShape + " AND " + normalizedShape + " THEN 'v1-base'"
   + " WHEN " + richShape + " THEN 'v1-rich'"
   + " WHEN " + rootIdentity + " AND kind='observation' AND "+jt("$.data","object")+" AND NOT ("+requiredSemanticSQL("data")+") THEN 'observation' END END"
 const metadataSQL = "WITH selected AS MATERIALIZED (SELECT data," + profileSQL
   + " AS profile,session_id,action_id FROM ledger WHERE id=? AND session_id=? AND typeof(data)='text' AND octet_length(data)<=393216 AND length(data)<=131072), "
-  + "descriptor AS MATERIALIZED (SELECT data,profile,CASE WHEN profile='v1-base' THEN json_extract(data,'" + basis + ".required') WHEN profile='legacy' THEN '[]' WHEN profile='v1-rich' THEN json_object('nodes',json("+richDescriptorSQL+"),'session_id',session_id,'action_id',action_id,'evidence_ids',json_extract(data,'$.data.evidence_ids')) WHEN profile='observation' THEN json_object('session_id',session_id,'action_id',action_id) END AS dependencies FROM selected) "
+  + "descriptor AS MATERIALIZED (SELECT data,profile,CASE WHEN profile='v1-base' THEN json_extract(data,'" + basis + ".required') WHEN profile='legacy' THEN json_object('session_id',session_id,'action_id',action_id,'agent',json_extract(data,'$.agent'),'node_id',json_extract(data,'$.node_id'),'evidence_ids',json_extract(data,'$.data.evidence_ids')) WHEN profile='v1-rich' THEN json_object('nodes',json("+richDescriptorSQL+"),'session_id',session_id,'action_id',action_id,'evidence_ids',json_extract(data,'$.data.evidence_ids')) WHEN profile='observation' THEN json_object('session_id',session_id,'action_id',action_id) END AS dependencies FROM selected) "
 type Descriptor = { profile: "legacy" | "v1-base" | "v1-rich" | "observation"; dependencies: string }
-function descriptor(db: SQL, pin: LocalResolvedLedgerPin): Descriptor {
-  const row = db.prepare(metadataSQL + "SELECT profile,dependencies FROM descriptor").get(pin.key.record_id, pin.key.session_id) as Descriptor | undefined
+function descriptor(db: SQL, key:LedgerKey): Descriptor {
+  const row = db.prepare(metadataSQL + "SELECT profile,dependencies FROM descriptor").get(key.record_id, key.session_id) as Descriptor | undefined
   if (!row || (row.profile !== "legacy" && row.profile !== "v1-base" && row.profile !== "v1-rich" && row.profile !== "observation") || typeof row.dependencies !== "string"
     || row.dependencies.length > (row.profile==="v1-rich"?4194304:PROCESSING_LIMITS.recordChars)) return unavailable()
+  if(row.profile==="legacy"||row.profile==="observation")requireLegacyLedger(db,"id=?",[key.record_id])
   return row
 }
 function richMeta(meta:Descriptor){
@@ -327,6 +336,18 @@ function richMeta(meta:Descriptor){
   return {nodes:JSON.stringify(value.nodes),session:identifier(value.session_id),
     action:value.action_id===null?null:identifier(value.action_id),ids:value.evidence_ids.map(identifier)}
 }
+function legacyMeta(meta:Descriptor){
+  let value:unknown
+  try{value=JSON.parse(meta.dependencies)}catch{return unavailable()}
+  if(!exact(value,["session_id","action_id","agent","node_id","evidence_ids"])||
+    !Array.isArray(value.evidence_ids)||value.evidence_ids.length>100||typeof value.agent!=="string"||!value.agent)return unavailable()
+  const session=identifier(value.session_id),action=value.action_id===null?null:identifier(value.action_id)
+  const node=value.node_id===null?null:identifier(value.node_id)
+  if(node!==null&&action===null)return unavailable()
+  const actor:Actor={session_id:session,agent:value.agent}
+  const focus:Focus|undefined=action===null?undefined:{action_id:action,...(node===null?{}:{node_id:node})}
+  return {session,action,actor,focus,ids:value.evidence_ids.map(identifier)}
+}
 function observationMeta(meta:Descriptor){
   let value:unknown
   try{value=JSON.parse(meta.dependencies)}catch{return unavailable()}
@@ -334,16 +355,20 @@ function observationMeta(meta:Descriptor){
   return {session:identifier(value.session_id),action:value.action_id===null?null:identifier(value.action_id)}
 }
 function checkObservationTargets(meta:Descriptor,staged:ReadonlyMap<string,{pin:LocalResolvedLedgerPin;meta:Descriptor}>){
-  if(meta.profile!=="v1-rich")return
-  const rich=richMeta(meta)
-  for(const id of rich.ids){
+  if(meta.profile!=="v1-rich"&&meta.profile!=="legacy")return
+  const scope=meta.profile==="legacy"?legacyMeta(meta):richMeta(meta)
+  for(const id of scope.ids){
     const target=[...staged.values()].find(t=>t.pin.key.record_id===id)
     if(!target||target.meta.profile!=="observation")return unavailable()
     const observed=observationMeta(target.meta)
-    if(rich.action===null?(observed.action!==null||observed.session!==rich.session):observed.action!==rich.action)return unavailable()
+    if(scope.action===null?(observed.action!==null||observed.session!==scope.session):observed.action!==scope.action)return unavailable()
   }
 }
+// Only explicitly stored pins. Legacy evidence IDs are separately resolved
+// and admitted by stage(), and checked against the admitted exact originals
+// again under the write transaction. An empty pin list is not independence.
 function dependencies(meta: Descriptor, storeID: string): readonly LocalResolvedLedgerPin[] {
+  if(meta.profile==="legacy"){legacyMeta(meta);return []}
   if(meta.profile==="observation"){observationMeta(meta);return []}
   if(meta.profile==="v1-rich")return parseRichDescriptor(richMeta(meta).nodes,storeID).roots
   let value: unknown
@@ -366,15 +391,19 @@ function checkClaimTarget(claim:LocalClaimKey,storeID:string,staged:ReadonlyMap<
   const pin=claimPin(claim,storeID), target=staged.get(canonical(pin.key))
   if(!target||target.pin.revision!==pin.revision||claim.slot>=descriptorSlots(target.meta,storeID))return unavailable()
 }
-function original(db: SQL, pin: LocalResolvedLedgerPin, meta: Descriptor): LedgerRecord {
+function originalBytes(db:SQL,key:LedgerKey,meta:Descriptor):string{
   // Revalidate the structural descriptor in the SAME SQLite statement as body
   // retrieval. A new dependency introduced after admission must not be hydrated.
+  if(meta.profile==="legacy"||meta.profile==="observation")requireLegacyLedger(db,"id=?",[key.record_id])
   const row = db.prepare(metadataSQL + "SELECT CASE WHEN profile=? AND dependencies=? THEN data END AS data FROM descriptor")
-    .get(pin.key.record_id, pin.key.session_id, meta.profile, meta.dependencies) as { data: string | null } | undefined
+    .get(key.record_id, key.session_id, meta.profile, meta.dependencies) as { data: string | null } | undefined
   if (!row || typeof row.data !== "string") return unavailable()
+  return row.data
+}
+function decodeOriginal(bytes:string,pin:LocalResolvedLedgerPin,meta:Descriptor):LedgerRecord{
   let record: LedgerRecord
-  try { record = JSON.parse(row.data) as LedgerRecord } catch { return unavailable() }
-  if (canonical(record, new ProcessingBudget(PROCESSING_LIMITS.recordChars)) !== row.data || digest(record) !== pin.revision
+  try { record = JSON.parse(bytes) as LedgerRecord } catch { return unavailable() }
+  if (canonical(record, new ProcessingBudget(PROCESSING_LIMITS.recordChars)) !== bytes || digest(record) !== pin.revision
     || record.id !== pin.key.record_id || record.session_id !== pin.key.session_id
     || typeof record.agent !== "string" || !record.agent || typeof record.created_at !== "string" || !record.created_at) return unavailable()
   if(meta.profile==="observation"){
@@ -383,12 +412,42 @@ function original(db: SQL, pin: LocalResolvedLedgerPin, meta: Descriptor): Ledge
   }
   if(typeof record.data.statement !== "string" || !record.data.statement.trim()
     || record.data.verification !== "agent-reported; not independently validated by Loom") return unavailable()
+  if(meta.profile==="legacy"){
+    const basis=legacyMeta(meta)
+    if(record.data.statement.length>16000||canonical(record.data.evidence_ids)!==canonical(basis.ids)||
+      !Array.isArray(record.data.artifact_refs)||record.data.artifact_refs.length>50||
+      record.data.artifact_refs.some(locator=>typeof locator!=="string"||locator.length>2000))return unavailable()
+  }
   if(meta.profile==="v1-rich"){
     const checked=inspectLocalMeaning(record.data.semantic_v1,pin.key.store_id,{session_id:record.session_id,agent:record.agent})
     if(canonical(checked.roots)!==canonical(dependencies(meta,pin.key.store_id))||
       canonical(checked.claims)!==canonical(descriptorClaims(meta,pin.key.store_id)))return unavailable()
   }
   return record
+}
+function original(db:SQL,pin:LocalResolvedLedgerPin,meta:Descriptor):LedgerRecord{
+  return decodeOriginal(originalBytes(db,pin.key,meta),pin,meta)
+}
+
+/** A legacy evidence ID is not an exact pin. The existing observation owner
+ * authorization must precede this bounded scoped original resolution. Only
+ * ordinary observations in the recorded Action/Session qualify. No legacy
+ * parent body is read here, and no external source is resolved. */
+function resolveLegacyObservation(db:SQL,storeID:string,scope:ReturnType<typeof legacyMeta>,id:string):LocalResolvedLedgerPin{
+  return withOwnerSnapshots([db],()=>{
+    const row=db.prepare("SELECT session_id FROM ledger WHERE id=? AND kind='observation' AND "+
+      (scope.action===null?"action_id IS NULL AND session_id=?":"action_id=?"))
+      .get(id,scope.action??scope.session) as {session_id:unknown}|undefined
+    if(!row)return unavailable()
+    const key:LedgerKey={kind:"ledger",store_id:storeID,session_id:identifier(row.session_id),record_id:id}
+    const meta=descriptor(db,key)
+    if(meta.profile!=="observation")return unavailable()
+    const bytes=originalBytes(db,key,meta)
+    const pin=localPin({key,revision:createHash("sha256").update(bytes,"utf8").digest("hex"),
+      representation:"ledger-original",resolution:{kind:"owner-key"}},storeID)
+    decodeOriginal(bytes,pin,meta)
+    return pin
+  })
 }
 
 /** The writer must not commit a whole-base record that exceeds the same
@@ -414,26 +473,46 @@ async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
   authority: RetainedOwnerAuthority, signal: AbortSignal,exactOriginal:boolean): Promise<string> {
   signal.throwIfAborted()
   const root = localPin(requested, storeID)
-  await authority.assertRoute()
-  signal.throwIfAborted()
   const staged = new Map<string, { pin: LocalResolvedLedgerPin; meta: Descriptor }>(), pending = new Set<string>()
   let calls = 0
   const boundary = async (run: () => void | Promise<void>) => {
     signal.throwIfAborted()
-    // Two owner stages per unit, with the final call reserved.
+    // All owner stages (including legacy resolution/locator checks and route)
+    // use the same allowance, with the final call reserved.
     if (++calls > 23) return unavailable()
     await run()
     signal.throwIfAborted()
   }
+  await boundary(()=>authority.assertRoute())
   const stage = async (pin: LocalResolvedLedgerPin): Promise<void> => {
     const key = canonical(pin.key), prior = staged.get(key)
     if (prior) { if (prior.pin.revision !== pin.revision) return unavailable(); return }
     if (pending.has(key) || staged.size + pending.size >= 10) return unavailable()
     pending.add(key)
     await boundary(() => authority.assertMetadata(pin))
-    const actual = db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as { store_id: string } | undefined
-    if (actual?.store_id !== storeID) return unavailable()
-    const meta = descriptor(db, pin), required = dependencies(meta, storeID)
+    const meta=withOwnerSnapshots([db],()=>{
+      const actual=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
+      if(actual?.store_id!==storeID)return unavailable()
+      return descriptor(db,pin.key)
+    })
+    const required=[...dependencies(meta,storeID)]
+    if(meta.profile==="legacy"){
+      const scope=legacyMeta(meta)
+      for(const id of new Set(scope.ids)){
+        if(!authority.assertObservation)return unavailable()
+        await boundary(()=>authority.assertObservation!(scope.actor,scope.focus,id))
+        const prior=[...staged.values()].find(unit=>unit.pin.key.record_id===id)
+        if(prior){
+          if(prior.meta.profile!=="observation")return unavailable()
+          required.push(prior.pin)
+        }else{
+          if(staged.size+pending.size>=10)return unavailable()
+          const resolved=resolveLegacyObservation(db,storeID,scope,id)
+          await stage(resolved)
+          required.push(resolved)
+        }
+      }
+    }
     for (const dep of required) await stage(dep)
     for(const claim of descriptorClaims(meta,storeID))checkClaimTarget(claim,storeID,staged)
     checkObservationTargets(meta,staged)
@@ -442,19 +521,38 @@ async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
   }
   await stage(root)
   if(!exactOriginal&&staged.get(canonical(root.key))?.meta.profile==="observation")return unavailable()
-  await authority.assertRoute()
-  signal.throwIfAborted()
-  // All source work is synchronous after route revalidation and before final
-  // authorization. Read each exact owner representation only after admission.
-  let selected: LedgerRecord | undefined
-  let hydrated = 0
-  for (const { pin, meta } of staged.values()) {
-    const record = original(db, pin, meta)
-    hydrated += Buffer.byteLength(canonical(record), "utf8")
-    if (hydrated > 4194304) return unavailable()
-    if (canonical(pin.key) === canonical(root.key)) selected = record
+  await boundary(()=>authority.assertRoute())
+  // All admitted original bodies are checked in one coherent synchronous
+  // snapshot. Legacy unpinned observation IDs have already been resolved
+  // under their explicit owner grant; the parent's complete basis is admitted.
+  const hydrate=()=>withOwnerSnapshots([db],()=>{
+    let selected:LedgerRecord|undefined,hydrated=0
+    const locators=new Set<string>()
+    for(const {pin,meta} of staged.values()){
+      const record=original(db,pin,meta)
+      hydrated+=Buffer.byteLength(canonical(record),"utf8")
+      if(hydrated>4194304)return unavailable()
+      if(meta.profile==="legacy"){
+        const refs=record.data.artifact_refs
+        if(!Array.isArray(refs))return unavailable()
+        for(const locator of refs){if(typeof locator!=="string")return unavailable();locators.add(locator)}
+      }
+      if(canonical(pin.key)===canonical(root.key))selected=record
+    }
+    if(!selected)return unavailable()
+    return {selected,locators}
+  })
+  let {selected,locators}=hydrate()
+  // The legacy original's locator text is acquired only after whole-unit
+  // material admission; separately authorize its actual retention/use before
+  // final release. A locator is not an exact external source or permission.
+  for(const locator of locators){
+    if(!authority.assertArtifactReference)return unavailable()
+    await boundary(()=>authority.assertArtifactReference!(locator))
   }
-  if (!selected) return unavailable()
+  // No transaction spans an await. Recheck all exact bytes and scope/ID
+  // descriptors after locator authorization, not just the selected parent.
+  if(locators.size)({selected}=hydrate())
   const content = exactOriginal?canonical(selected,new ProcessingBudget(PROCESSING_LIMITS.recordChars)):localBaseContent(root,selected)
   const material = Object.freeze([...staged.values()].map(unit => unit.pin))
   const sha256 = createHash("sha256").update(content, "utf8").digest("hex")
@@ -479,7 +577,7 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
     expected.set(key,pin)
   }
   const staged=[...expected.values()].map(pin=>{
-    const meta=descriptor(db,pin)
+    const meta=descriptor(db,pin.key)
     for(const dep of dependencies(meta,storeID)){
       const existing=expected.get(canonical(dep.key))
       if(!existing||canonical(existing)!==canonical(dep))return unavailable()

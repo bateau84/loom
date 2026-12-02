@@ -9,7 +9,12 @@ import { inspectLocalMeaning, type LocalClaimKey, type LocalSemanticValue, type 
  * production implementation, configuration switch, or caller grant exists. */
 export type SemanticDeployment = Readonly<{directory:string;project_id:string;workspace_id:string|null;state_path:string}>
 export type SemanticInvocation = Readonly<{actor:Actor;message_id:string;call_id:string;location:SemanticDeployment;store_instance_id:string}>
+type AcknowledgementLimits=Readonly<{maxBytes:number;maxLines:number}>
 export type SemanticRecordingAuthority = LocalBaseWriteAuthority & {
+  // Trusted actual delivery profile, already accounting for outer wrappers.
+  // Null/unknown cannot qualify protected output. No caller or host-default
+  // assumption supplies this value.
+  readonly acknowledgementLimits:AcknowledgementLimits|null
   // Actual recipient/provider/result/retention authority for these exact
   // acknowledgement bytes, independent from the earlier Store retention.
   assertAcknowledgement(material:readonly LocalResolvedLedgerPin[],contentSHA256:string):void|Promise<void>
@@ -127,9 +132,19 @@ function acknowledgement(pin:LocalResolvedLedgerPin,value:LocalSemanticValue,tok
         target:{kind:"source",pin:source},reference:{kind:"returned",target_kind:"source",handle:tokens[3]}}
     ]}
 }
-function envelope(result:ReturnType<typeof acknowledgement>){
+const ACKNOWLEDGEMENT_LIMITS=Object.freeze({maxBytes:32768,maxLines:1000})
+function qualifiedLimits(authority:SemanticRecordingAuthority):AcknowledgementLimits{
+  const limit=authority.acknowledgementLimits
+  if(!limit||!Number.isSafeInteger(limit.maxBytes)||limit.maxBytes<1||
+    !Number.isSafeInteger(limit.maxLines)||limit.maxLines<1)return refuse()
+  return {maxBytes:Math.min(limit.maxBytes,ACKNOWLEDGEMENT_LIMITS.maxBytes),
+    maxLines:Math.min(limit.maxLines,ACKNOWLEDGEMENT_LIMITS.maxLines)}
+}
+function envelope(result:ReturnType<typeof acknowledgement>,limit:AcknowledgementLimits){
   const content=JSON.stringify({result})
-  if(Buffer.byteLength(content,"utf8")>262144)return refuse()
+  // Count delivered bytes and lines, after escaping, across the complete
+  // envelope. Never truncate the JSON or spill protected material.
+  if(Buffer.byteLength(content,"utf8")>limit.maxBytes||content.split("\n").length>limit.maxLines)return refuse()
   return content
 }
 
@@ -159,6 +174,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
   signal.throwIfAborted()
   await authority.assertRoute()
   signal.throwIfAborted()
+  const limits=qualifiedLimits(authority)
   const actualFocus=focus()
   const borrowed:ReturnType<SemanticAcknowledgements["borrow"]>[]=[]
   let reservation:Reservation|undefined
@@ -190,7 +206,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
         const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
           session_id:invocation.actor.session_id,record_id:"00000000-0000-0000-0000-000000000000"},
           revision:"0".repeat(64),representation:"ledger-original",resolution:{kind:"owner-key"}}
-        envelope(acknowledgement(preview,value,placeholderTokens))
+        envelope(acknowledgement(preview,value,placeholderTokens),limits)
         reservation=registry.reserve(invocation,4)
         await authority.assertWrite(proposal,material)
       },
@@ -209,7 +225,9 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       {...common,intent:"record-reference",target:{kind:"claim",claim:base}},
       {...common,intent:"record-reference",target:{kind:"source",pin}}
     ])
-    const content=envelope(acknowledgement(pin,value,staged.tokens))
+    const currentLimits=qualifiedLimits(authority)
+    const content=envelope(acknowledgement(pin,value,staged.tokens),{
+      maxBytes:Math.min(limits.maxBytes,currentLimits.maxBytes),maxLines:Math.min(limits.maxLines,currentLimits.maxLines)})
     signal.throwIfAborted()
     // Separate, current actual-recipient final release. A failure here
     // withholds acknowledgement and tokens; append is already durable.

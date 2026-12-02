@@ -17,6 +17,7 @@ export async function registeredProducerJourney(prepared?:PreparedLocalProducer,
     },
     forInvocation(invocation:{actor:typeof actor}){
       return {...f.authority,
+        acknowledgementLimits:{maxBytes:32768,maxLines:1000},
         assertRoute(){if(!enabled)unavailable();f.authority.assertRoute()},
         assertAcknowledgement(material:readonly LocalResolvedLedgerPin[],sha:string){
           if(!enabled||!ackAllowed)unavailable()
