@@ -4,8 +4,9 @@ import { SemanticReaderUnavailable, type LocalCandidateAuthority } from "./seman
 import type { Store } from "./store.js"
 import { SemanticReadBudget, type SemanticReadLimits } from "./semantic-read-budget.js"
 
-type Invocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
-type NativeReadRequest=Readonly<{
+export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
+type Invocation=LedgerReadInvocation
+export type NativeReadRequest=Readonly<{
   action:"read";resources:readonly string[];sessionID:string;agent:string;
   source:Readonly<{type:"tool";messageID:string;id:string}>;
   metadata:Readonly<{purpose:"historical-engineering-evidence";recipient_session_id:string;view_sha256?:string}>
@@ -14,11 +15,33 @@ type NativeReadRequest=Readonly<{
  * effective limit, or foreground flag. The production foreground/audience
  * and full native retention owner is still unqualified (A02.6). A positive
  * controlled implementation must prove those separately. */
+export type LocalReadScope="current-location"|"current-session"|Readonly<{kind:"domains";domains:readonly Readonly<{kind:"session";session_id:string}>[]}>
+/** Decode only supported local scope. External/domain owner support is T06/T07;
+ * a mixed explicit domain list is not silently narrowed to its local subset. */
+export function localReadScope(input:unknown):LocalReadScope{
+  if(input==="current-location"||input==="current-session")return input
+  if(!input||typeof input!=="object"||Array.isArray(input)||![Object.prototype,null].includes(Object.getPrototypeOf(input)))return unavailable()
+  const value=input as Record<string,unknown>
+  if((value.kind==="current-location"||value.kind==="current-session")&&Object.keys(value).length===1)return value.kind
+  if(value.kind!=="domains"||Object.keys(value).length!==2||!Array.isArray(value.domains)||!value.domains.length||value.domains.length>8)return unavailable()
+  const ids=new Set<string>(),domains:Readonly<{kind:"session";session_id:string}>[]=[]
+  for(const domain of value.domains){
+    if(!domain||typeof domain!=="object"||Array.isArray(domain)||![Object.prototype,null].includes(Object.getPrototypeOf(domain))||
+      Object.keys(domain).length!==2||domain.kind!=="session")return unavailable()
+    let id:string
+    try{id=uid(domain.session_id,"source Session")}catch{return unavailable()}
+    if(ids.has(id))return unavailable()
+    ids.add(id);domains.push(Object.freeze({kind:"session",session_id:id}))
+  }
+  domains.sort((left,right)=>left.session_id.localeCompare(right.session_id))
+  return Object.freeze({kind:"domains",domains:Object.freeze(domains)})
+}
 export type LedgerReadAuthority={
   readonly invocation:Invocation
   readonly limits:SemanticReadLimits
   readonly inventoryResources:readonly string[]
   assertRoute():void|Promise<void>
+  assertInventory?(scope:LocalReadScope):void|Promise<void>
   assertAudience(request:NativeReadRequest):void|Promise<void>
   assertNative(request:NativeReadRequest):void|Promise<void>
   // Current actual owner identity/location and eligibility of the intended
@@ -52,17 +75,18 @@ function request(invocation:Invocation,resources:readonly string[],digest?:strin
  * public output is produced. The later record/dependency preflight and final
  * union reservation are required before matching. */
 export async function admitCurrentLedgerDomains(store:Store,authority:LedgerReadAuthority,budget:SemanticReadBudget,
-  scope:"current-location"|"current-session"="current-location",additionalCalls=0,pinned?:LocalReadSelection){
+  requested:LocalReadScope="current-location",additionalCalls=0,pinned?:LocalReadSelection){
+  const scope=localReadScope(requested)
   budget.check()
   await authority.assertRoute();budget.check()
   const invocation=Object.freeze({...authority.invocation})
   uid(invocation.sessionID);uid(invocation.messageID);uid(invocation.callID)
   if(typeof invocation.agent!=="string"||!invocation.agent||!Number.isSafeInteger(additionalCalls)||additionalCalls<0||
-    scope!=="current-location"&&scope!=="current-session")return unavailable()
+    !scope)return unavailable()
   // No default common resource or location grant. The trusted owner provides
   // complete actual scope inventory and physical-file resources.
   const common=distinct(authority.inventoryResources)
-  if(pinned&&(pinned.scope!==scope||canonical(common)!==canonical(pinned.resources.slice(0,common.length))||
+  if(pinned&&(canonical(pinned.scope)!==canonical(scope)||canonical(common)!==canonical(pinned.resources.slice(0,common.length))||
     pinned.storeID!==store.reviews.storeID))return unavailable()
   const assert=async(resources:readonly string[],stage:"common"|"source",units:number)=>{
     const req=request(invocation,resources)
@@ -77,9 +101,10 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
       })
     return !refused
   }
+  if(authority.assertInventory){await authority.assertInventory(scope);budget.check()}
   if(!await assert(common,"common",0))return unavailable()
   const boundary=pinned?{storeID:pinned.storeID,location:store.captureScope(),through:pinned.through,asOf:pinned.asOf,sessions:pinned.sessions}:
-    store.semanticLedgerInventory(scope==="current-session"?invocation.sessionID:undefined,budget.remainingInventory())
+    store.semanticLedgerInventory(scope==="current-session"?[invocation.sessionID]:typeof scope==="object"?scope.domains.map(d=>d.session_id):undefined,budget.remainingInventory())
   budget.inventory(boundary.sessions.length)
   const ids=boundary.sessions
   const admitted:Domain[]=[]
@@ -113,7 +138,7 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
  * whole-record profile withholds unsupported units. Candidate records and
  * pins are internal material, not wire output. */
 export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
-  signal:AbortSignal,scope:"current-location"|"current-session",offers:number,pinned?:LocalReadSelection){
+  signal:AbortSignal,scope:LocalReadScope,offers:number,pinned?:LocalReadSelection){
   const budget=new SemanticReadBudget(signal,authority.limits)
   const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned)
   const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,authority)
@@ -173,7 +198,7 @@ type LocalProjector=(read:PreparedLocalRead)=>Readonly<{
  * basis; publish atomically only after the exact serialized final assertion.
  * No public history operation is registered by this change. */
 export async function executeLocalReadSelection(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
-  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,scope:"current-location"|"current-session",
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,scope:LocalReadScope,
   question:string,offers:number,project:LocalProjector){
   signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
   if(typeof question!=="string"||!question.trim()||question.length>8000)return unavailable()
@@ -187,7 +212,7 @@ export async function executeLocalReadSelection(store:Store,registry:SemanticAck
       if(!match||typeof member.role!=="string"||!member.role)return unavailable()
       return {pin:match.pin,role:member.role,basis:match.basis}
     })
-    const selection:LocalReadSelection={question,scope,storeID:read.boundary.storeID,through:read.boundary.through,
+    const selection:LocalReadSelection={question,scope:read.boundary.scope,storeID:read.boundary.storeID,through:read.boundary.through,
       asOf:read.boundary.asOf,sessions:read.boundary.domains.map(d=>d.sessionID),resources:read.resources,
       material:read.material,ordered}
     const staged=registry.stageLocalSelection(reservation,selection,view.intents)

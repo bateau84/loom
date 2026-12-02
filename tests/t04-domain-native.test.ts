@@ -6,7 +6,7 @@ import { canonical, digest, type LedgerRecord } from "../src/model.js"
 import { createHash } from "node:crypto"
 import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
-import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -292,4 +292,19 @@ test("unknown retained locator eligibility withholds only its whole dependent or
     expect(read.candidates.map(c=>c.record.data.statement)).toEqual(["Independent"])
     await read.release("{}",0)
   }finally{db.close()}
+})
+
+test("explicit local domain request admits only those identities; unsupported mixed owner scope does not narrow",async()=>{
+  const f=fixture(["a","b","c"])
+  try{
+    const o=owner()
+    const scope=localReadScope({kind:"domains",domains:[{kind:"session",session_id:"c"},{kind:"session",session_id:"a"}]})
+    const read=await prepareCurrentLedgerRead(f.store,{...o.authority,assertBasis(){}},signal(),scope,0)
+    expect(read.candidates.map(c=>c.record.session_id)).toEqual(["a","c"])
+    expect(o.lookups).toEqual(["a","c"])
+    await read.release("{}",0)
+    expect(o.calls.flat()).not.toContain(resource("b"))
+    expect(()=>localReadScope({kind:"domains",domains:[{kind:"session",session_id:"a"},{kind:"repository",locator:"https://github.com/example/synthetic"}]})).toThrow(SemanticReaderUnavailable)
+    expect(()=>localReadScope({kind:"domains",domains:[{kind:"session",session_id:"a"},{kind:"session",session_id:"a"}]})).toThrow(SemanticReaderUnavailable)
+  }finally{f.db.close()}
 })

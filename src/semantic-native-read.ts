@@ -1,0 +1,88 @@
+import type { Plugin } from "@opencode/plugin"
+import { realpath } from "node:fs/promises"
+import type { Store } from "./store.js"
+import type { SemanticDeployment, SemanticInvocation, SemanticAcknowledgements } from "./semantic-ack.js"
+import { SemanticReaderUnavailable, type LocalCandidateAuthority } from "./semantic-reader.js"
+import type { LedgerReadAuthority, LedgerReadInvocation, LocalReadScope, NativeReadRequest } from "./semantic-domain.js"
+import type { SemanticReadLimits } from "./semantic-read-budget.js"
+
+type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
+  codemode?:boolean;automation?:unknown}>
+export type NativeReadInvocation=Readonly<{invocation:LedgerReadInvocation;location:SemanticDeployment;
+  codemode:boolean;signal:AbortSignal}>
+/** Existing deployment/source-owner authority, supplied ONLY by trusted
+ * composition. These methods must not perform independent native permission
+ * assertions; the one budgeted adapter below owns every such assertion.
+ * Successful locality, host version or absence of an automation marker
+ * cannot establish foreground purpose, the native prompt audience, or
+ * ordinary recipient/provider/account/retention eligibility. */
+export type NativeLedgerReadOwner=LocalCandidateAuthority&{
+  readonly limits:SemanticReadLimits
+  assertInvocation(actual:NativeReadInvocation):void|Promise<void>
+  assertInventory(actual:NativeReadInvocation,scope:LocalReadScope,storeID:string):void|Promise<void>
+  assertAudience(actual:NativeReadInvocation,request:NativeReadRequest):void|Promise<void>
+  assertSession(actual:NativeReadInvocation,sessionID:string):void|Promise<void>
+}
+const refuse=():never=>{throw new SemanticReaderUnavailable()}
+function mapping(value:unknown):Record<string,unknown>{
+  if(!value||typeof value!=="object"||Array.isArray(value))return refuse()
+  return value as Record<string,unknown>
+}
+/** Current-host native adapter for T05 and controlled installed qualification.
+ * No production caller or positive default deployment owner is registered.
+ * The caller is the actual SDK ToolContext, never a model input. The native
+ * assertion request cannot change its caller, purpose or source identity. */
+export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,store:Store,
+  deployment:SemanticDeployment,registry:SemanticAcknowledgements,owner:NativeLedgerReadOwner|undefined,
+  lifetime:AbortSignal){
+  if(!owner||ctx.app.version!=="2.4.2"||tc.automation!==undefined)return refuse()
+  const signal=AbortSignal.any([tc.signal,lifetime])
+  const invocation=Object.freeze({sessionID:tc.sessionID,agent:tc.agent,messageID:tc.messageID,callID:tc.id})
+  const location=Object.freeze({...deployment})
+  const actual:NativeReadInvocation=Object.freeze({invocation,location,codemode:tc.codemode===true,signal})
+  const semanticInvocation:SemanticInvocation=Object.freeze({actor:Object.freeze({session_id:tc.sessionID,agent:tc.agent}),
+    message_id:tc.messageID,call_id:tc.id,location,store_instance_id:registry.instance})
+  const live=async()=>{
+    signal.throwIfAborted()
+    if(ctx.app.version!=="2.4.2"||tc.automation!==undefined||ctx.location.project.id!==location.project_id||
+      (ctx.location.workspaceID??null)!==location.workspace_id||
+      await realpath(ctx.location.directory)!==location.directory||store.captureScope()!==location.state_path)return refuse()
+    await owner.assertInvocation(actual)
+    signal.throwIfAborted()
+  }
+  const localSession=async(sessionID:string)=>{
+    signal.throwIfAborted()
+    const raw=mapping(await ctx.session.get({sessionID}))
+    const session=Object.hasOwn(raw,"data")?mapping(raw.data):raw
+    const ref=mapping(session.location)
+    if(session.id!==sessionID||session.projectID!==location.project_id||
+      (ref.workspaceID??null)!==location.workspace_id||typeof ref.directory!=="string"||
+      await realpath(ref.directory)!==location.directory)return refuse()
+    signal.throwIfAborted()
+  }
+  const validate=(request:NativeReadRequest)=>{
+    signal.throwIfAborted()
+    if(request.action!=="read"||request.sessionID!==tc.sessionID||request.agent!==tc.agent||
+      request.source.type!=="tool"||request.source.messageID!==tc.messageID||request.source.id!==tc.id||
+      request.metadata.recipient_session_id!==tc.sessionID||request.metadata.purpose!=="historical-engineering-evidence")return refuse()
+  }
+  const authority:LedgerReadAuthority&LocalCandidateAuthority={
+    invocation,inventoryResources:Object.freeze([location.state_path]),
+    get limits(){return owner.limits},
+    async assertRoute(){await live();await localSession(tc.sessionID)},
+    async assertInventory(scope){await live();await owner.assertInventory(actual,scope,store.reviews.storeID);signal.throwIfAborted()},
+    async assertAudience(request){validate(request);await live();await owner.assertAudience(actual,request);signal.throwIfAborted()},
+    async assertNative(request){
+      validate(request)
+      await ctx.permission.assert({action:"read",resources:[...request.resources],sessionID:tc.sessionID,agent:tc.agent,
+        source:{type:"tool",messageID:tc.messageID,id:tc.id},metadata:{...request.metadata}})
+      signal.throwIfAborted()
+    },
+    async assertSession(id){await owner.assertSession(actual,id);signal.throwIfAborted();await localSession(id)},
+    assertBasis:(key,required)=>owner.assertBasis(key,required),
+    ...(owner.assertObservation?{assertObservation:(actor,focus,id)=>owner.assertObservation!(actor,focus,id)}:{}),
+    ...(owner.assertArtifactReference?{assertArtifactReference:locator=>owner.assertArtifactReference!(locator)}:{}),
+    ...(owner.assertQualifiedLocator?{assertQualifiedLocator:locator=>owner.assertQualifiedLocator!(locator)}:{}),
+  }
+  return {authority,invocation:semanticInvocation,signal}
+}

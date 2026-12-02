@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type Focus } from "./model.js"
 import type { Store } from "./store.js"
+import type { LocalReadScope } from "./semantic-domain.js"
 import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "./semantic-reader.js"
 import type { LocalBaseWriteAuthority } from "./semantic-record.js"
 import { inspectLocalMeaning, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
@@ -43,7 +44,7 @@ type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
 /** Private local read subset of ARS-018 §4. No cached authority or response
  * bytes. Full public page/action variants and their projection are T05. */
 export type LocalReadSelection=Readonly<{
-  question:string;scope:"current-location"|"current-session";storeID:string;through:number;asOf:string;
+  question:string;scope:LocalReadScope;storeID:string;through:number;asOf:string;
   sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
   ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[]}>[]
 }>
