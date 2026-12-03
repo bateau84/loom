@@ -100,7 +100,7 @@ export async function resolveLocalBaseMaterial(roots: readonly SemanticResolvedP
   const admitted=new Map<string,SemanticResolvedPin>()
   const accept=(pin:SemanticResolvedPin)=>{
     const exact=semanticPin(pin,storeID), key=canonical(exact.key), prior=admitted.get(key)
-    if(prior&&prior.revision!==exact.revision)return unavailable()
+    if(prior&&canonical(prior)!==canonical(exact))return unavailable()
     admitted.set(key,exact)
     // Including the newly appended record, the existing reader permits ten
     // exact local owner units. Reject a larger closure before retaining it.
@@ -108,7 +108,7 @@ export async function resolveLocalBaseMaterial(roots: readonly SemanticResolvedP
   }
   for(const root of roots){
     const known=admitted.get(canonical(root.key))
-    if(known){if(known.revision!==root.revision)return unavailable();continue}
+    if(known){if(canonical(known)!==canonical(root))return unavailable();continue}
     if(!isLedgerPin(root)){
       if(!authority.assertExternal)return unavailable()
       await authority.assertExternal(root);signal.throwIfAborted();accept(root);continue

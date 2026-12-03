@@ -522,9 +522,8 @@ function originalView(read:Read,p:Pin,offset:number,mode:HistoryFormat,expected?
   read.budget.check()
   const found=read.originals.find(o=>same(o.pin,p))
   if(!found)return invalidate()
-  // An exact ledger stream containing private external locators is not
-  // eligible for raw public release. Do not silently relabel redacted bytes.
-  if(read.originals.some(o=>same(o.pin,p)&&o.required?.some(dep=>!isLedgerPin(dep))))return refuse()
+  // This is the independently admitted whole exact ledger representation,
+  // not a public metadata projection. Its original digest is never relabelled.
   const {bytes,encoded}=stream(found.record)
   if(sha(bytes)!==p.revision)return invalidate()
   return fragmentView(read,p,p.revision,encoded,offset,mode,expected,standalone,boundIntent)
@@ -611,7 +610,7 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         const exact=await github.original(ref,representation,expectedRevision,expectedHash)
         if(!current())return invalidate()
         budget.reserveFinal(exact.resources,3)
-        const encoded=canonical({encoding:"utf8",value:exact.bytes},new ProcessingBudget(PROCESSING_LIMITS.valueChars))
+        const encoded=canonical({encoding:"owner-fields",value:exact.value},new ProcessingBudget(PROCESSING_LIMITS.valueChars))
         const v=fragmentView({budget},exact.pin,exact.representation_sha256,encoded,next?.offset??0,mode,prior?.stream_sha256,true,next)
         const origin:ExactReadOrigin={source:exact.pin,material:[exact.pin],representation_sha256:exact.representation_sha256,stream_sha256:v.stream_sha256,from:v.from,to:v.to}
         const staged=registry.stageExactSelection(reservation,origin,v.intents),content=ensure({budget},v.serialize(staged.tokens))
@@ -638,7 +637,7 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
           if(!isLedgerPin(intent.target)){
             if(intent.purpose!=="inspect")return invalidate()
             const exact=await read.includeOriginal(intent.target)
-            const encoded=canonical({encoding:"utf8",value:exact.bytes},new ProcessingBudget(PROCESSING_LIMITS.valueChars))
+            const encoded=canonical({encoding:"owner-fields",value:exact.value},new ProcessingBudget(PROCESSING_LIMITS.valueChars))
             const v=fragmentView(read,intent.target,exact.representation_sha256,encoded,0,mode,undefined,true)
             const origin:ExactReadOrigin={source:intent.target,material:[intent.target],representation_sha256:exact.representation_sha256,stream_sha256:v.stream_sha256,from:v.from,to:v.to}
             const staged=registry.stageExactSelection(reservation,origin,v.intents),content=ensure(read,v.serialize(staged.tokens))

@@ -516,6 +516,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         return gap("unresolved","invalid-owner-response","The bounded job response is incomplete or invalid.")
       const ids=new Map<number,string>()
       for(const raw of row.jobs){
+        budget.preflight(0,1)
         const id=validateJobIdentity(object(raw),run,attempt,head)
         if(ids.has(id))return gap("unresolved","invalid-owner-response","The bounded job response contains duplicate identities.")
         ids.set(id,conclusion(object(raw).conclusion))
@@ -537,6 +538,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         return gap("unresolved","invalid-owner-response","The bounded run response is incomplete or invalid.")
       const seen=new Set<number>()
       for(const raw of row.workflow_runs){
+        budget.preflight(0,1)
         const run=object(raw), id=requiredNumber(run.id), ceiling=requiredNumber(run.run_attempt)
         validateRunIdentity(run,repo,subject.key.commit)
         if(seen.has(id))return gap("unresolved","invalid-owner-response","The bounded run response contains duplicate identities.")
@@ -590,7 +592,7 @@ export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):P
  * within its actual budget/recipient; callers must include all selected
  * resources in the final release. Nothing survives the invocation. */
 export function githubSemanticAccess(options:CIStageOptions){
-  const admitted=new Map<string,GitHubCIStage>()
+  const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>()
   const identity=async(value:unknown)=>{
     const exact=validateGitHubPin(value)
     const key=canonical(exact??value)
@@ -603,10 +605,23 @@ export function githubSemanticAccess(options:CIStageOptions){
     return stage
   }
   const findCommitEvidence=async(value:GitHubCommitPin)=>{
+    const key=canonical(value),prior=forward.get(key)
+    if(prior){options.budget.check();return prior}
     const proof=await identity(value)
     if(proof.coverage!=="exact"||!proof.subject)return proof
     const stage=await stageGitHubCI(value,options,"forward",proof.subject)
-    return {...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
+    const result={...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
+    if(result.subject&&(result.coverage==="partial"||result.coverage==="exact")){
+      forward.set(key,result)
+      // An exact attempt and attempt-specific job identity were established
+      // by the actual owner query. This is invocation-local metadata only.
+      for(const ref of result.references){
+        const id=canonical(ref.pin),previous=admitted.get(id)
+        if(previous&&canonical(previous.subject)!==canonical(result.subject))return gap("changed","source-identity-mismatch","Inconsistent exact owner identity.")
+        if(!previous)admitted.set(id,{subject:result.subject,pin:ref.pin,references:[ref],coverage:"exact",resources:result.resources})
+      }
+    }
+    return result
   }
   const resourcesFor=(pin:GitHubResolvedPin)=>admitted.get(canonical(pin))?.resources??[]
   const assertCurrent=async(pin:GitHubResolvedPin)=>{
@@ -615,8 +630,9 @@ export function githubSemanticAccess(options:CIStageOptions){
   }
   /** Exact original is independently selected, not a grant from metadata.
    * Reuse the existing original reader, charging every actual call and
-   * assertion to the same invocation. Only its selected representation,
-   * not the private resolver envelope, enters the semantic projector. */
+   * assertion to the same invocation. Preserve the existing authorized
+   * owner envelope and its digest; never serialize a private ResolvedPin. */
+  const originals=new Map<string,{pin:GitHubResolvedPin;subject:GitHubCommitPin;representation_sha256:string;value:Record<string,unknown>;resources:readonly string[];proof:GitHubCIStage}>()
   const original=async(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>{
     const {authority,budget}=options
     const input=object(value),known=input.kind==="github"&&Object.keys(input).length===2&&typeof input.locator==="string"
@@ -627,6 +643,14 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(!target||target.kind!=="commit"&&target.kind!=="attempt"&&!(target.kind==="job"&&target.attempt!==undefined)||
       representation!==(target.kind==="job"?"owner-original":"owner-fields")||expected&&expected.representation!==representation)
       return gap("unsupported","invalid-owner-reference","Unsupported exact semantic source.")
+    if(expected){
+      const previous=originals.get(canonical(expected))
+      if(previous){
+        if(expectedRevision&&expectedRevision!==previous.pin.revision||expectedHash&&expectedHash!==previous.representation_sha256)
+          return gap("changed","source-version-changed","Exact representation changed.")
+        budget.check();return previous
+      }
+    }
     const sourceID=target.kind==="commit"?`/repos/${target.repository}/commit/${target.commit}`:
       `/repos/${target.repository}/actions/runs/${target.run}/attempts/${target.attempt}`+(target.kind==="job"?`/jobs/${target.job}`:"")
     const descriptor=externalOriginalDescriptor({kind:"external-ref",id:url,required:true,...(expected||expectedRevision?{revision:expected?.revision??expectedRevision}:{})})
@@ -653,14 +677,15 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(expected)same(canonical(selected),canonical(expected))
     const subject=target.kind==="commit"?commitPin(target.repository,repo,target.commit):
       commitPin(target.repository,repo,oid(target.kind==="job"?object(body.run).workflow_head_sha:body.workflow_head_sha))
-    const representationBytes=canonical(body,new ProcessingBudget(EXTERNAL_ORIGINAL_LIMITS.responseBytes,100000))
-    const representation_sha256=createHash("sha256").update(representationBytes,"utf8").digest("hex")
+    const representation_sha256=result.source.sha256
+    if(!representation_sha256||digest(result.value,new ProcessingBudget(EXTERNAL_ORIGINAL_LIMITS.responseBytes,100000))!==representation_sha256)return gap("changed","source-version-changed","Exact representation digest mismatch.")
     if(expectedHash!==undefined&&expectedHash!==representation_sha256)return gap("changed","source-version-changed","Exact representation changed.")
     const proof:GitHubCIStage={subject,pin:selected,coverage:"exact",resources:Object.freeze([...resources]),references:selected.key.kind==="git-commit"?[]:[{
       pin:selected as GitHubCIPin,workflow_head:subject.key,head_repository:repo,
       conclusion:conclusion(target.kind==="job"?object(body.job).conclusion:body.conclusion),basis:[selected,subject],qualification:"owner-established"}]}
     admitted.set(canonical(selected),proof)
-    return {pin:selected,subject,representation_sha256,bytes:representationBytes,resources:proof.resources,proof}
+    const exact={pin:selected,subject,representation_sha256,value:result.value,resources:proof.resources,proof}
+    originals.set(canonical(selected),exact);return exact
   }
   return {identity,findCommitEvidence,assertCurrent,resourcesFor,original}
 }

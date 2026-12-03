@@ -60,6 +60,7 @@ export type LocalReadSelection=Readonly<{
   targetBasis?:Readonly<{material:readonly SemanticResolvedPin[];resources:readonly string[]}>
   ciSubjects?:readonly import("./semantic-github-pin.js").GitHubCommitPin[]
   externalOrigins?:readonly Readonly<{pin:import("./semantic-github-pin.js").GitHubResolvedPin;representation_sha256:string}>[]
+  ciProofDigests?:readonly string[]
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
@@ -85,8 +86,8 @@ type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin
 type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
 export type PageRecordingReference=Readonly<{selection:LocalReadSelection;target:LocalReadTarget;current():boolean}>
-type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly SemanticResolvedPin[];selection?:LocalReadSelection;current():boolean;release():void}>
-export type PageRecordingPreparation=Readonly<{budget:SemanticReadBudget;finalize:LocalWriteFinalizer}>
+type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly SemanticResolvedPin[];selection?:LocalReadSelection;exactOrigin?:ExactReadOrigin;current():boolean;release():void}>
+export type PageRecordingPreparation=Readonly<{budget:SemanticReadBudget;finalize:LocalWriteFinalizer;includeExternal?:(pin:import("./semantic-github-pin.js").GitHubResolvedPin,resources:readonly string[])=>void}>
 function immutable<T>(value:T):T{
   if(value&&typeof value==="object"){
     for(const child of Object.values(value))immutable(child)
@@ -205,7 +206,7 @@ export class SemanticAcknowledgements{
       const borrowed=this.borrowExactOrigin(invocation,token,"record-reference","source")
       const {origin,intent}=borrowed.binding
       if(intent.purpose!=="record-reference"){borrowed.release();return refuse()}
-      return {target:intent.target,material:origin.material,current:borrowed.current,release:borrowed.release}
+      return {target:intent.target,material:origin.material,exactOrigin:origin,current:borrowed.current,release:borrowed.release}
     }
     const borrowed=this.borrow(invocation,token,"record-reference",kind)
     return {target:borrowed.binding.target,material:borrowed.binding.origin.material,current:borrowed.current,release:borrowed.release}
@@ -428,19 +429,35 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     const budget=prepared?.budget??(nativeAuthority?.github?new SemanticReadBudget(signal,nativeAuthority.limits,admission):undefined)
     const github=budget&&nativeAuthority?semanticGitHubAccess(nativeAuthority,budget):undefined
     const exact=new Map<string,SemanticResolvedPin>(),resources=new Set<string>()
+    const externalPins=new Map<string,import("./semantic-github-pin.js").GitHubResolvedPin>()
+    const acceptExternal=(pin:import("./semantic-github-pin.js").GitHubResolvedPin,selected:readonly string[])=>{
+      externalPins.set(canonical(pin),pin)
+      if(prepared)(prepared.includeExternal??refuse())(pin,selected)
+      for(const resource of selected)resources.add(resource)
+    }
+    // A standalone inspection reference binds the actual representation,
+    // not just a durable tuple. Re-read it before the ordinary append.
+    for(const entry of borrowed){
+      const origin=entry.exactOrigin
+      if(!origin||isLedgerPin(origin.source))continue
+      if(!github||!entry.current())return refuse()
+      const source=origin.source,original=await github.original(source,source.representation,source.revision,origin.representation_sha256)
+      const stream=canonical({encoding:"owner-fields",value:original.value},new ProcessingBudget(PROCESSING_LIMITS.valueChars))
+      if(sha(stream)!==origin.stream_sha256||!entry.current())return refuse()
+      acceptExternal(source,original.resources)
+    }
     const assertExternal=async(pin:import("./external-originals.js").GitHubResolvedPin)=>{
       if(!github)return refuse()
       const stage=await github.identity(pin)
       if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))return refuse()
-      if(prepared&&stage.resources.length)return refuse() // fail closed until combined external page writes compose
-      for(const resource of stage.resources)resources.add(resource)
+      acceptExternal(pin,stage.resources)
     }
     for(const request of known){
-      if(!github||prepared)return refuse()
+      if(!github)return refuse()
       const stage=await github.identity(request)
       if(stage.coverage!=="exact"||!stage.pin)return refuse()
       exact.set(canonical(request),stage.pin)
-      for(const resource of stage.resources)resources.add(resource)
+      acceptExternal(stage.pin,stage.resources)
     }
     const resolveKnown=(request:unknown)=>exact.get(canonical(request))??refuse()
     parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve,resolveKnown)
@@ -482,6 +499,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       ...(github&&nativeAuthority&&budget?{externalFinal:async(proposal:string,authorize:()=>Promise<void>,append:()=>LedgerRecord)=>{
         if(!resources.size){await authorize();return append()}
         if(prepared)return refuse()
+        for(const pin of externalPins.values())await github.assertCurrent(pin)
         const union=[...resources],request=(digest:string)=>semanticNativeReadRequest(nativeAuthority.invocation,union,digest)
         budget.reserveFinal(union,0)
         let result:LedgerRecord|undefined

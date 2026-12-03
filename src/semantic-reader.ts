@@ -789,7 +789,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         revision=prior.revision
       }
       if(previous)return revision===null||previous.revision===revision
-      if(pending.has(id)||staged.size+pending.size>=10)return false
+      if(pending.has(id)||staged.size+pending.size+external.size>=10)return false
       if(!isRoot)budget.preflight(1,0)
       pending.add(id)
       try{

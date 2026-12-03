@@ -132,9 +132,12 @@ export function decodeSemanticHistoryEnvelope(text:string,markdown=false){
       (mapping(r.pin).representation==="ledger-original"&&r.representation_sha256!==mapping(r.pin).revision)||nav.filter(n=>n.purpose==="continue").length!==(to<total?1:0))return fail()
     if(f.complete){
       let decoded:unknown;try{decoded=JSON.parse(content)}catch{return fail()}
-      if(!matches(decoded,obj({encoding:lit("utf8"),value:empty()}))||canonical(decoded)!==content||
-        sha(content)!==f.content_json_sha256||Buffer.byteLength(content,"utf8")!==f.total_utf8_bytes||
-        sha(mapping(decoded).value as string)!==r.representation_sha256)return fail()
+      if(!decoded||typeof decoded!=="object"||Array.isArray(decoded)||Object.keys(decoded).length!==2||!Object.hasOwn(decoded,"value"))return fail()
+      const mappingValue=mapping(decoded),local=mapping(r.pin).representation==="ledger-original"
+      if(local?!matches(decoded,obj({encoding:lit("utf8"),value:empty()})):
+        mappingValue.encoding!=="owner-fields"||!mappingValue.value||typeof mappingValue.value!=="object"||Array.isArray(mappingValue.value))return fail()
+      if(canonical(decoded)!==content||sha(content)!==f.content_json_sha256||Buffer.byteLength(content,"utf8")!==f.total_utf8_bytes||
+        (local?sha(mappingValue.value as string):sha(canonical(mappingValue.value)))!==r.representation_sha256)return fail()
     }
   }else if((result.kind==="foundation"||result.kind==="report")&&result.view!==null){
     const v=mapping(result.view),nav=navigationIntegrity(v),next=nav.filter(n=>n.purpose==="continue")
