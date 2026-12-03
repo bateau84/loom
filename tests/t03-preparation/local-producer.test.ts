@@ -489,7 +489,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
         },
         assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){checkWrite(invocation,proposal,required)},
         assertPageWrite(proposal:string,required:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis){
-          if(!parent.resources.length||parent.material.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+          if(!parent.resources.length||parent.material.some(p=>p.key.kind!=="ledger"||canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
           lastPage=parent;checkWrite(invocation,proposal,required)
         },
         assertAcknowledgement(_material:readonly LocalResolvedLedgerPin[],hash:string){
@@ -635,7 +635,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     const permitted=await add(reader,combinedRequest.statement,combinedRequest.semantic,[a.pin,f.sourcePin,observed])
     expect(permitted.result.format).toBe("loom-semantic-record/v1")
     expect(writeChecks-writeStart).toBe(1)
-    expect(lastPage?.material.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,b.pin.key.record_id,observed.key.record_id].sort())
+    expect(lastPage?.material.map(p=>p.key.kind==="ledger"?p.key.record_id:p.key.kind).sort()).toEqual([a.pin.key.record_id,b.pin.key.record_id,observed.key.record_id].sort())
     expect(lastMaterial.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,f.sourcePin.key.record_id,observed.key.record_id].sort())
     expect(host.permissionRequests.length-permissionStart).toBe(4)
     expect(host.permissionRequests.length-permissionStart+ownerStages.length-stageStart).toBeLessThanOrEqual(24)
