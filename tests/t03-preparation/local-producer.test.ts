@@ -544,5 +544,14 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       representation:"ledger-original"},reader,"author")).result
     expect(known.status).toBe("available")
     expect(known.representation.pin).toEqual(a.result.record)
+    const related=await host.invoke("history",known.navigation.find((n:any)=>n.purpose==="expand").input,reader,"author")
+    expect(related.result.status).toBe("available")
+    expect(related.result.view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
+    const reference=known.record_references.find((r:any)=>r.target.kind==="source").reference
+    const recorded=await add(reader,"Follow-up citing exact diagnosis",{version:1,evidence:[{ref:reference,role:"citation"}]},[a.pin,observed])
+    expect(recorded.result.format).toBe("loom-semantic-record/v1")
+    const expanded=await host.invoke("history",a.result.navigation.find((n:any)=>n.purpose==="expand").input,diagnosis.session_id,"author")
+    expect(expanded.result.status).toBe("available")
+    expect(expanded.result.view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
   }finally{await host?.close();db?.close(true);f.close()}
 })

@@ -196,10 +196,10 @@ export async function stageExactLedgerRead(store:Store,authority:LedgerReadAutho
   const c=plan.cost,rows=c.significantRows+c.dependencyRows,visits=c.significantVisits+c.dependencyVisits
   budget.reserveRevalidation({candidates:2*rows,storedBytes:2*c.storedBytes,units:2*rows,visits:2*visits})
   budget.ensureHydration(rows,c.storedBytes,visits)
-  return {admitted,plan,resources,budget}
+  return {admitted,plan,resources,budget,root}
 }
 
-export type LocalReadOptions=Readonly<{budget?:SemanticReadBudget;lanes?:LaneAllocation;projection?:boolean;page?:LocalReadSelection["page"]}>
+export type LocalReadOptions=Readonly<{budget?:SemanticReadBudget;lanes?:LaneAllocation;projection?:boolean;page?:LocalReadSelection["page"];origins?:readonly StagedLocalOrigin[];exactRoots?:readonly LocalResolvedLedgerPin[]}>
 /** Local-only composition for T05. General owner composition stages each
  * qualified owner above, then reserves the actual union and lane allocation.
  * Only owner hydration is allocated by default; future matching/traversal
@@ -208,8 +208,22 @@ export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadA
   signal:AbortSignal,scope:LocalReadScope,offers:number,pinned?:LocalReadSelection,options?:LocalReadOptions){
   const budget=options?.budget??new SemanticReadBudget(signal,authority.limits)
   if(budget.signal!==signal)return unavailable()
-  const staged=await stageCurrentLedgerRead(store,authority,budget,scope,pinned)
-  return finishLocalLedgerRead(store,authority,signal,staged,offers,pinned?.material,options)
+  const origins:StagedLocalOrigin[]=[...(options?.origins??[])]
+  if(pinned?.exactOrigins){
+    if(origins.length||options?.exactRoots?.length)return unavailable()
+    for(const origin of pinned.exactOrigins){
+      const stage=await stageExactLedgerRead(store,authority,budget,origin.root,origin.material)
+      origins.push({...stage,current:()=>true})
+    }
+  }else for(const root of options?.exactRoots??[]){
+    const stage=await stageExactLedgerRead(store,authority,budget,root)
+    origins.push({...stage,current:()=>true})
+  }
+  const target=pinned?.targetBasis?{...pinned,material:pinned.targetBasis.material,resources:pinned.targetBasis.resources}:pinned
+  const staged=await stageCurrentLedgerRead(store,authority,budget,scope,target)
+  const read=await finishLocalLedgerRead(store,authority,signal,staged,offers,target?.material,options,origins)
+  if(pinned&&(canonical(read.material)!==canonical(pinned.material)||canonical(read.resources)!==canonical(pinned.resources)))throw new SemanticReadInvalidated()
+  return read
 }
 export async function prepareExactLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
   signal:AbortSignal,root:unknown,offers:number,expected?:readonly LocalResolvedLedgerPin[],options?:LocalReadOptions){
@@ -219,7 +233,7 @@ export async function prepareExactLedgerRead(store:Store,authority:LedgerReadAut
   return finishLocalLedgerRead(store,authority,signal,staged,offers,expected,options)
 }
 type StagedLocalRead=Awaited<ReturnType<typeof stageCurrentLedgerRead>>
-type StagedLocalOrigin=StagedLocalRead&Readonly<{current():boolean}>
+type StagedLocalOrigin=StagedLocalRead&Readonly<{current():boolean;root?:LocalResolvedLedgerPin}>
 /** Finalize already staged local origins and a target selection with one
  * actual reservation, material union and native final decision. T05 owns
  * projection and releases the borrowed origin binding in its finally path. */
@@ -255,7 +269,8 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   budget.allocateLanes(options?.lanes??hydration)
   await authority.assertRoute();budget.check()
   checkOrigins()
-  const originMaterials=origins.flatMap(origin=>origin.plan.hydrate().material)
+  const originReads=origins.map(origin=>({root:origin.root,read:origin.plan.hydrate()}))
+  const originMaterials=originReads.flatMap(origin=>origin.read.material)
   const selected=plan.hydrate()
   const union=new Map<string,LocalResolvedLedgerPin>()
   for(const pin of [...originMaterials,...selected.material]){
@@ -307,7 +322,12 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       throw error
     }
   }
-  return {budget,boundary:admitted,candidates:selected.candidates,originals:selected.originals,material,resources,release,status}
+  const originals=Object.freeze([...new Map([...originReads.flatMap(o=>o.read.originals),...selected.originals].map(o=>[canonical(o.pin),o])).values()])
+  const selectionBasis=originReads.length?{
+    targetBasis:{material:selected.material,resources:staged.resources},
+    exactOrigins:originReads.map(o=>({root:o.root??unavailable(),material:o.read.material}))
+  }:{}
+  return {budget,boundary:admitted,candidates:selected.candidates,originals,material,resources,release,status,selectionBasis}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"
@@ -354,7 +374,7 @@ export async function executeLocalReadSelection(store:Store,registry:SemanticAck
     })
     const selection:LocalReadSelection={question,scope:boundary.scope,storeID:boundary.storeID,through:boundary.through,
       asOf:boundary.asOf,sessions:boundary.domains.map(d=>d.sessionID),resources,
-      material,ordered,returnedTargets:view.returnedTargets,...(options?.page?{page:options.page}:{})}
+      material,ordered,returnedTargets:view.returnedTargets,...read.selectionBasis,...(options?.page?{page:options.page}:{})}
     if(view.intents.length>offers||!Array.isArray(view.returnedTargets)||(!view.intents.length&&view.returnedTargets.length))return unavailable()
     const staged=reservation&&view.intents.length?registry.stageLocalSelection(reservation,selection,view.intents,originals):undefined
     const tokens=staged?.tokens??[]
@@ -473,7 +493,7 @@ export async function executeExactReadSelection(store:Store,registry:SemanticAck
   const reservation=offers?registry.reserve(invocation,offers):undefined
   try{
     const read=await prepareExactLedgerRead(store,authority,signal,root,offers)
-    const selected=read.candidates[0];if(!selected||read.candidates.length!==1)return unavailable()
+    const selected=read.originals.find(o=>canonical(o.pin)===canonical(root));if(!selected||read.candidates.length!==1)return unavailable()
     const view=project(read);read.budget.check()
     if(view.intents.length>offers)return unavailable()
     const origin:ExactReadOrigin={source:selected.pin,material:read.material,representation_sha256:selected.pin.revision,

@@ -49,7 +49,10 @@ export type LocalReadSelection=Readonly<{
   sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
   ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[]}>[];
   returnedTargets:readonly LocalReturnedTarget[];
-  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin]}>
+  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin]}>;
+  // Exact standalone/known-subject origins and separately pinned target inventory.
+  exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[]}>[];
+  targetBasis?:Readonly<{material:readonly LocalResolvedLedgerPin[];resources:readonly string[]}>
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
@@ -174,6 +177,20 @@ export class SemanticAcknowledgements{
     const purpose=typeof b.intent==="string"?b.intent:b.intent.purpose
     if(operation==="continue"?purpose!=="continue-foundation"&&purpose!=="original-next":purpose!==operation)return refuse()
     return {kind:"kind" in b?b.kind:"acknowledgement" as const,purpose}
+  }
+  /** Standalone recording offers share the ordinary writer's exact dependency
+   * closure. A page-origin reference must not detach from its parent. */
+  borrowStandaloneReference(invocation:SemanticInvocation,token:string,kind:"source"|"claim"){
+    const entry=this.entries.get(token)
+    if(entry&&"kind" in entry.binding&&entry.binding.kind==="exact-read"){
+      if(kind!=="source")return refuse()
+      const borrowed=this.borrowExactOrigin(invocation,token,"record-reference","source")
+      const {origin,intent}=borrowed.binding
+      if(intent.purpose!=="record-reference"){borrowed.release();return refuse()}
+      return {target:intent.target,material:origin.material,current:borrowed.current,release:borrowed.release}
+    }
+    const borrowed=this.borrow(invocation,token,"record-reference",kind)
+    return {target:borrowed.binding.target,material:borrowed.binding.origin.material,current:borrowed.current,release:borrowed.release}
   }
   borrow(invocation:SemanticInvocation,token:string,intent:Intent,kind:"source"|"claim"){
     if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
@@ -358,11 +375,11 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     return {maxBytes:Math.min(limits.maxBytes,current.maxBytes),maxLines:Math.min(limits.maxLines,current.maxLines)}
   }
   const actualFocus=focus()
-  const borrowed:ReturnType<SemanticAcknowledgements["borrow"]>[]=[]
+  const borrowed:ReturnType<SemanticAcknowledgements["borrowStandaloneReference"]>[]=[]
   let reservation:Reservation|undefined
   const resolve:ReturnedReferenceResolver=(kind,token)=>{
-    const entry=registry.borrow(invocation,token,"record-reference",kind);borrowed.push(entry)
-    return entry.binding.target
+    const entry=registry.borrowStandaloneReference(invocation,token,kind);borrowed.push(entry)
+    return entry.target
   }
   try{
     // Explicit delegation retains class-backed owner methods and their
@@ -381,8 +398,8 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
         // The exact origin and complete original dependency closure must be
         // included in the freshly resolved material, not a cached handle grant.
         const current=new Set(material.map(p=>canonical(p)))
-        for(const {binding} of borrowed)
-          if(binding.origin.material.some(p=>!current.has(canonical(p))))return refuse()
+        for(const entry of borrowed)
+          if(!entry.current()||entry.material.some(p=>!current.has(canonical(p))))return refuse()
         const parsed=JSON.parse(proposal) as {semantic:unknown}
         const value=inspectLocalMeaning(parsed.semantic,store.reviews.storeID,invocation.actor).semantic
         const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
@@ -392,6 +409,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
         checkEnvelope(previewContent,currentLimits())
         reservation=registry.reserve(invocation,4)
         await authority.assertWrite(proposal,material)
+        if(borrowed.some(entry=>!entry.current()))return refuse()
         // A lower effective bound known before the synchronous append is
         // still a precommit refusal, not an acknowledgement race.
         checkEnvelope(previewContent,currentLimits())

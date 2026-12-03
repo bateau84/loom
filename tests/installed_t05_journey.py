@@ -100,7 +100,9 @@ def run(args):
                     "next_discriminating_check":"Trace the installed subscription lifecycle."})
                 claim={"kind":"claim","claim":diagnosis["claims"][0]["id"]}
                 add(b,"Contrary reproduction leaves the subscription active.",{"relations":[{"kind":"challenges","target":claim,"scope":"Isolated reproduction only"}]})
-                add(c,"Partial correction excludes one teardown path.",{"relations":[{"kind":"addresses","target":claim,"scope":"Only the mock subscription"}]})
+                # Same actual recipient consumes the acknowledgement's separate typed claim offer.
+                claim_offer=next(r["reference"] for r in diagnosis["record_references"] if r["target"]["kind"]=="claim")
+                correction=add(a,"Partial correction excludes one teardown path.",{"relations":[{"kind":"addresses","target":claim_offer,"scope":"Only the mock subscription"}]})
                 add(a,"Scoped A check: watcher teardown absent under the mocked lifecycle.",{"relations":[{"kind":"assesses","target":claim,"scope":"Mocked lifecycle only"}],
                     "checks":[{"proposition":"Watcher teardown in mock","subject":{"kind":"described","description":"mock lifecycle"},
                                "result":"pass","method":"isolated check","coverage":"A only"}]},kind="assessment",verdict="pass")
@@ -135,6 +137,14 @@ def run(args):
                     require(json.loads(decoded["value"])["data"]["statement"].startswith("Isolated trace sample:"),"Wrong original text")
                     views.append(props)
                 require(views[0]==views[1],"Direct and Code Mode propositions differ")
+                expanded=invoke(a,"reader","history",next(n["input"] for n in diagnosis["navigation"] if n["purpose"]=="expand"))
+                require(expanded["status"]=="available" and any("Partial correction" in p["text"] for p in expanded["view"]["propositions"]),"Acknowledgement inverse did not recover ordinary typed correction")
+                known=invoke(a,"reader","history",{"operation":"inspect","ref":{"kind":"pin","pin":diagnosis["record"]},"representation":"ledger-original"})
+                require(known["status"]=="available","Independent original unavailable")
+                related=invoke(a,"reader","history",next(n["input"] for n in known["navigation"] if n["purpose"]=="expand"))
+                require(related["status"]=="available" and any("Contrary reproduction" in p["text"] for p in related["view"]["propositions"]),"Exact-origin association unavailable")
+                ref=next(r["reference"] for r in known["record_references"] if r["target"]["kind"]=="source")
+                add(a,"Follow-up citing the retained diagnosis.",{"evidence":[{"ref":ref,"role":"citation"}]},kind="claim")
                 report["status"]="CONTROLLED INSTALLED LOCAL JOURNEY PASS"
             finally:
                 if host:host.close();host=None
