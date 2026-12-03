@@ -429,6 +429,7 @@ function ciAssociationFixture(){
     f.set(`/actions/runs/100/attempts/${attempt}`,{...runIdentity,run_attempt:attempt,status:"completed",conclusion:attempt===1?"failure":"success"})
     const job={id:10+attempt,run_id:100,run_attempt:attempt,head_sha:commit,status:"completed",conclusion:attempt===1?"failure":"success"}
     f.set(`/actions/runs/100/attempts/${attempt}/jobs?per_page=10&page=1`,{total_count:1,jobs:[job]})
+    f.set(`/actions/runs/100/attempts/${attempt}/jobs?per_page=100`,{total_count:1,jobs:[job]})
     f.set(`/actions/jobs/${10+attempt}`,job)
   }
   const invocation={sessionID:"researcher",agent:"reader",messageID:"message",callID:"call"}
@@ -476,13 +477,13 @@ test("T06 reverse exact job revalidates membership and full commit independently
   expect(stage.subject).toEqual(f.subject)
   expect(stage.references).toHaveLength(1)
   expect(stage.references[0]?.pin).toEqual(pin)
-  expect(f.calls).toEqual([prefix,prefix+"/actions/runs/100/attempts/1",prefix+"/actions/runs/100/attempts/1/jobs?per_page=10&page=1",
+  expect(f.calls).toEqual([prefix,prefix+"/actions/runs/100/attempts/1",prefix+"/actions/runs/100/attempts/1/jobs?per_page=100",
     prefix+"/actions/jobs/11",prefix+`/git/commits/${commit}`])
   const changed={...pin,revision:"run:100:attempt:2:job:11"}
   f.calls.length=0
   expect(await stageGitHubWorkflowHead(changed,f.options())).toMatchObject({subject:null,references:[],coverage:"inconsistent"})
   expect(f.calls).toEqual([])
-  f.set("/actions/runs/100/attempts/1/jobs?per_page=10&page=1",{total_count:0,jobs:[]})
+  f.set("/actions/runs/100/attempts/1/jobs?per_page=100",{total_count:0,jobs:[]})
   expect(await stageGitHubWorkflowHead(pin,f.options())).toMatchObject({subject:null,references:[],coverage:"unavailable"})
   expect(f.calls.some(path=>path.endsWith("/actions/jobs/11"))).toBe(false)
 })

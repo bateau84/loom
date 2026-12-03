@@ -431,11 +431,13 @@ function validateJobIdentity(value:Record<string,unknown>,run:number,attempt:num
  * the returned resource union with the actual serialized result, preserve
  * the parent/dependency authority, and re-resolve on subsequent requests.
  * This owner-local primitive is intentionally not a registered reader. */
-async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin):Promise<GitHubCIStage>{
+type IdentityReads=Readonly<{prior:ReadonlyMap<string,Uint8Array>;acquired:Map<string,Uint8Array>}>
+const identityReadKey=(repo:GitHubRepo,path:string)=>canonical({repo,path})
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads):Promise<GitHubCIStage>{
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
-  let completedResources:readonly string[]=[]
+  let completedResources:readonly string[]=[],validatedRepo:GitHubRepo|undefined
   const result=(coverage:GitHubCIStage["coverage"]):GitHubCIStage=>({
     subject,pin:selected,references:Object.freeze([...references]),resources:Object.freeze([...resources]),coverage
   })
@@ -462,11 +464,23 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
       budget.canExternal(sourceID)&&budget.canStage(1)
     const read=async(path:string)=>{
-      if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
+      budget.check()
       if(canonical(authority.invocation)!==canonical(invocation))
         return gap("unresolved","recipient-changed","The selected owner is unavailable.")
       const resource=githubResource(repository,path,invocation.sessionID)
       const req=semanticNativeReadRequest(invocation,[resource])
+      // Reuse only already admitted, full-SHA immutable commit metadata
+      // within this invocation and the freshly verified numeric repository.
+      // No new owner/native call occurred. Recheck audience and include the
+      // exact original resource in the current selection/final decision.
+      const retained=validatedRepo&&path.startsWith(prefix+"/git/commits/")?
+        reads?.prior.get(identityReadKey(validatedRepo,path)):undefined
+      if(retained){
+        await authority.assertAudience(req);budget.check()
+        resources.add(resource)
+        return object(JSON.parse(decode(retained)))
+      }
+      if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
       let denied=false
       const eligible=await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
         try{await authority.assertNative(req)}
@@ -494,7 +508,11 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       if("error" in acquired)throw acquired.error
       const response=acquired.response
       if(response.status!==200)return gap("unresolved","source-owner-unavailable","The selected owner is unavailable.")
-      try{return object(JSON.parse(decode(response.body)))}
+      try{
+        const value=object(JSON.parse(decode(response.body)))
+        if(reads&&validatedRepo)reads.acquired.set(identityReadKey(validatedRepo,path),Uint8Array.from(response.body))
+        return value
+      }
       catch(error){if(error instanceof SourceGap)throw error;return gap("unresolved","invalid-owner-response","The selected owner returned invalid data.")}
     }
     await authority.assertRoute();budget.check()
@@ -505,6 +523,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       if(expected)same(owner.id,expected.key.repo.repository_id)
     }
     const repo=verified?verified.key.repo:repoKey(requiredNumber(owner?.id))
+    validatedRepo=repo
     if(verified&&(!expected||canonical(expected)!==canonical(verified)||direction!=="forward"))
       return result("unavailable")
     const resolveCommit=async(head:string)=>{
@@ -519,10 +538,12 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       if(row.status!=="completed")return gap("unresolved","incomplete-source","The exact CI attempt is not complete.")
       return {pin:ciPin(repository,repo,run,attempt),head:actual,conclusion:conclusion(row.conclusion)}
     }
-    const jobs=async(run:number,attempt:number,head:string)=>{
-      const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}/jobs?per_page=10&page=1`)
-      if(!Array.isArray(row.jobs)||row.jobs.length>10||typeof row.total_count!=="number"||
-        !Number.isSafeInteger(row.total_count)||row.total_count<row.jobs.length||row.total_count>row.jobs.length&&row.jobs.length<10)
+    const jobs=async(run:number,attempt:number,head:string,complete=false)=>{
+      const limit=complete?100:10
+      const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}/jobs?`+(complete?"per_page=100":"per_page=10&page=1"))
+      if(!Array.isArray(row.jobs)||row.jobs.length>limit||typeof row.total_count!=="number"||
+        !Number.isSafeInteger(row.total_count)||row.total_count<row.jobs.length||
+        row.total_count>row.jobs.length&&(complete||row.jobs.length<limit))
         return gap("unresolved","invalid-owner-response","The bounded job response is incomplete or invalid.")
       const ids=new Map<number,string>()
       for(const raw of row.jobs){
@@ -571,7 +592,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const selectedAttempt=await exactAttempt(run,attempt)
     let reported=selectedAttempt.conclusion
     if(target.kind==="job"){
-      const ids=await jobs(run,attempt,selectedAttempt.head)
+      const ids=await jobs(run,attempt,selectedAttempt.head,true)
       if(!ids.has(target.job))return result("unavailable")
       const exact=await read(`${prefix}/actions/jobs/${target.job}`)
       same(validateJobIdentity(exact,run,attempt,selectedAttempt.head),target.job)
@@ -610,7 +631,7 @@ export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):P
  * within its actual budget/recipient; callers must include all selected
  * resources in the final release. Nothing survives the invocation. */
 export function githubSemanticAccess(options:CIStageOptions){
-  const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>()
+  const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>(),identityReads=new Map<string,Uint8Array>()
   // Canonical attempt identity, independent of slug or job representation.
   // Every exact job also establishes its containing attempt's head.
   const heads=new Map<string,string>()
@@ -638,9 +659,13 @@ export function githubSemanticAccess(options:CIStageOptions){
     const key=canonical(exact??value)
     const prior=admitted.get(key)
     if(prior){options.budget.check();return prior}
-    const stage=await stageGitHubCI(value,options,"identity")
+    const acquired=new Map<string,Uint8Array>()
+    const stage=await stageGitHubCI(value,options,"identity",undefined,{prior:identityReads,acquired})
     if(stage.coverage==="exact"&&stage.pin){
       reconcile(stage)
+      // Publish acquired metadata only after the whole exact identity proof
+      // succeeds. Never reuse pending, failed or broad collection data.
+      for(const [key,bytes] of acquired)identityReads.set(key,bytes)
       admitted.set(key,stage);admitted.set(canonical(stage.pin),stage)
     }
     return stage
@@ -699,18 +724,44 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(!descriptor||expected&&expectedRevision&&expected.revision!==expectedRevision)return gap("changed","source-version-changed","Exact source revision mismatch.")
     await authority.assertRoute();await options.assertRepository?.(target.repository);budget.check()
     const resources=new Set<string>(),transport=options.transport??githubCLITransport()
+    const reusable=new Map<string,Uint8Array>(),reuseResources=new Set<string>()
+    // Original resolution can consume already admitted exact metadata
+    // instead of reacquiring the same source past its eight-call cap.
+    // Always re-query repository and exact attempt, including the head
+    // consistency check, before obtaining any job log. Broad forward
+    // collection responses never populate this exact-metadata cache.
+    if(expected){
+      const prefix="/repos/"+target.repository,repo=expected.key.repo
+      const head=target.kind==="commit"?target.commit:heads.get(attemptKey(repo,target.run,requiredNumber(target.attempt)))
+      const paths=[...(head?[prefix+"/git/commits/"+head]:[]),
+        ...(target.kind==="job"?[prefix+"/actions/jobs/"+target.job,
+          prefix+"/actions/runs/"+target.run+"/attempts/"+target.attempt+"/jobs?per_page=100"]:[])]
+      for(const path of paths){
+        const bytes=identityReads.get(identityReadKey(repo,path))
+        if(bytes){reusable.set(path,bytes);reuseResources.add(githubResource(target.repository,path,authority.invocation.sessionID))}
+      }
+    }
     const result=await resolveExternalOriginal({...descriptor,source:{...descriptor.source,id:url},recipient_session_id:authority.invocation.sessionID,purpose:"inspect"},{
       directory:options.directory,signal:budget.signal,semanticExact:true,expectedRepositoryID:expected?.key.repo.repository_id,assertSemanticHead:checkHead,
       authorize:async selected=>{
         if(!selected.length)return
         const req=semanticNativeReadRequest(authority.invocation,selected)
-        await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
+        if(selected.length===1&&reuseResources.has(selected[0]!)){
+          await authority.assertAudience(req);budget.check()
+        }else await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
         for(const resource of selected)resources.add(resource)
       },
-      transport:async(path,transportOptions)=>budget.external(sourceID,path.endsWith("/logs")?"original":"api",async bound=>{
-        const response=await transport(path,{...transportOptions,...bound,maxBytes:Math.min(bound.maxBytes,transportOptions.maxBytes)})
-        return {value:response,bytes:response.body.byteLength}
-      })
+      transport:async(path,transportOptions)=>{
+        const cached=reusable.get(path)
+        if(cached){budget.check();return {status:200,body:cached}}
+        return budget.external(sourceID,path.endsWith("/logs")?"original":"api",async bound=>{
+          // Preserve conservative byte accounting for owner subprocess failure.
+          try{
+            const response=await transport(path,{...transportOptions,...bound,maxBytes:Math.min(bound.maxBytes,transportOptions.maxBytes)})
+            return {value:response,bytes:response.body.byteLength}
+          }catch(error){bound.signal.throwIfAborted();throw error}
+        })
+      }
     })
     if(result.status!=="available"||!result.value)return gap("unresolved","source-owner-unavailable","Exact original unavailable.")
     const owner=object(result.value.owner),repo=repoKey(requiredNumber(owner.repository_id)),body=object(result.value.original)
