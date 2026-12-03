@@ -48,18 +48,20 @@ export type LocalReadSelection=Readonly<{
   question:string;scope:LocalReadScope;storeID:string;through:number;asOf:string;
   sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
   ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[]}>[];
-  returnedTargets:readonly LocalReturnedTarget[]
+  returnedTargets:readonly LocalReturnedTarget[];
+  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin]}>
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
   | Readonly<{purpose:"inspect";target:LocalResolvedLedgerPin}>
+  | Readonly<{purpose:"original-next";target:LocalResolvedLedgerPin;offset:number;stream_sha256:string}>
   | Readonly<{purpose:"expand";target:LocalReadTarget;direction:"outgoing"|"incoming"|"both";role:string|null;question:string;limit:number}>
   | Readonly<{purpose:"compare";left:LocalReadTarget;right:LocalReadTarget;question:string;limit:number}>
   | Readonly<{purpose:"record-reference";target:LocalReadTarget}>
 /** Explicitly included targets, independently eligible for the named
  * purpose in this page. Neither ordering nor material membership is an offer. */
 export type LocalReturnedTarget=Readonly<{
-  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation">;
+  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation"|"original-next">;
   target:LocalReadTarget
 }>
 export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
@@ -162,6 +164,17 @@ export class SemanticAcknowledgements{
   release(reservation:Reservation|undefined){
     if(reservation){reservation.active=false;this.reservations.delete(reservation)}
   }
+  /** Classify only an existing recipient/purpose-bound action. No owner access
+   * or fallback after a failed read. The consumer must still borrow/revalidate. */
+  historyBinding(invocation:SemanticInvocation,token:string,operation:"inspect"|"expand"|"continue"|"compare"){
+    if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
+    const entry=this.entries.get(token)
+    if(!entry||entry.binding.recipient!==recipient(invocation))return refuse()
+    const b=entry.binding
+    const purpose=typeof b.intent==="string"?b.intent:b.intent.purpose
+    if(operation==="continue"?purpose!=="continue-foundation"&&purpose!=="original-next":purpose!==operation)return refuse()
+    return {kind:"kind" in b?b.kind:"acknowledgement" as const,purpose}
+  }
   borrow(invocation:SemanticInvocation,token:string,intent:Intent,kind:"source"|"claim"){
     if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
     const entry=this.entries.get(token)
@@ -183,6 +196,9 @@ export class SemanticAcknowledgements{
     for(const intent of intents){
       if(intent.purpose==="continue-foundation"){
         if(!shape(intent,["purpose","position"])||!Number.isSafeInteger(intent.position)||intent.position<0||intent.position>=selection.ordered.length)return refuse()
+      }else if(intent.purpose==="original-next"){
+        if(!shape(intent,["purpose","target","offset","stream_sha256"])||!Number.isSafeInteger(intent.offset)||intent.offset<1||!validHash(intent.stream_sha256)||
+          !selectionTarget(selection,"inspect",{kind:"source",pin:intent.target}))return refuse()
       }else if(intent.purpose==="inspect"){
         if(!shape(intent,["purpose","target"])||!selectionTarget(selection,"inspect",{kind:"source",pin:intent.target}))return refuse()
       }else if(intent.purpose==="expand"){

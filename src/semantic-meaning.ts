@@ -38,6 +38,11 @@ const returnedClaim=object({kind:literal("returned"),target_kind:literal("claim"
 const returnedSource=object({kind:literal("returned"),target_kind:literal("source"),handle:token})
 const authorKnown=union(object({kind:literal("record"),store_id:identifier,session_id:identifier,record_id:identifier,revision}),
   object({kind:literal("pin"),pin:publicPin}))
+export const localKnownRefSchema=authorKnown
+export function parseLocalKnownRef(value:unknown,storeID:string){
+  if(!matches(value,authorKnown))return refuse()
+  return knownPin(value,storeID)
+}
 const authorRef=union(object({kind:literal("known"),ref:authorKnown}),object({kind:literal("locator"),locator:string()}),returnedSource)
 const work=object({action_id:identifier,node_id:identifier,action_revision:integer(1),plan_revision:integer(1),hash:revision})
 const authorSubject=union(object({kind:literal("source"),ref:authorRef}),object({kind:literal("described"),description:string(2000)}),

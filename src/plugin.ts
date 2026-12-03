@@ -1,4 +1,6 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
+import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
+import { executeSemanticHistory, isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history.js"
 import { localSemanticInputSchema } from "./semantic-meaning.js"
 import { SemanticAcknowledgements, executeSemanticRecord, semanticRecordInput, SEMANTIC_RECORD_FIELDS, type SemanticDeployment, type SemanticRecordingOwner } from "./semantic-ack.js"
 import { Plugin } from "@opencode/plugin"
@@ -332,7 +334,7 @@ const specs = [
 
 // Only trusted code composition supplies an owner. The packaged plugin below
 // always constructs the default unavailable semantic route.
-export function createLoomCore(semanticOwner?:SemanticRecordingOwner){return Plugin.define({
+export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticReadOwner?:NativeLedgerReadOwner){return Plugin.define({
   id: "loom",
   async setup(ctx) {
     // A real OpenCode host may keep running after plugin setup fails.
@@ -584,15 +586,20 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner){return Plu
       disposers.push(await ctx.tool.transform(editor => {
         editor.namespace({ name: "loom", description: LOOM_NAMESPACE_HELP })
         for (const spec of specs) editor.add({
-          name: spec.name, description: spec.description,
-          input: operationInputSchema(spec.name, semanticOwner&&spec.name==="record"?{
+          name: spec.name, description: semanticOwner&&semanticReadOwner&&spec.name==="history"?spec.description+" "+SEMANTIC_HISTORY_HELP:spec.description,
+          input: (semanticOwner&&semanticReadOwner&&spec.name==="history"?semanticHistoryInputSchema(operationInputSchema(spec.name,spec.input)):operationInputSchema(spec.name, semanticOwner&&spec.name==="record"?{
             ...spec.input,properties:{...(spec.input.properties as Record<string,unknown>),semantic:localSemanticInputSchema},
             allOf:[...("allOf" in spec.input?spec.input.allOf:[]),{if:{required:["semantic"]},then:{properties:{operation:{const:"add"}},propertyNames:{enum:SEMANTIC_RECORD_FIELDS}}}]
-          }:spec.input) as Parameters<typeof editor.add>[0]["input"],
+          }:spec.input)) as Parameters<typeof editor.add>[0]["input"],
           options: { namespace: "loom", codemode: true },
           execute: async (raw, toolContext) => {
             if (!await owns(toolContext.sessionID)) throw new Error("This Loom instance does not own the Session location")
             const input = payload(raw), actor: Actor = { session_id: toolContext.sessionID, agent: toolContext.agent }
+            if(spec.name==="history"&&isSemanticHistoryOperation(input.operation)){
+              if(!semanticOwner||!semanticReadOwner||!semanticAcknowledgements)throw new SemanticReaderUnavailable()
+              const read=nativeLedgerReadAuthority(ctx,toolContext,store,semanticDeployment,semanticAcknowledgements,semanticReadOwner,lifetime.signal)
+              return {content:await executeSemanticHistory(store,semanticAcknowledgements,read.invocation,read.authority,read.signal,input)}
+            }
             if(spec.name==="record"&&Object.hasOwn(input,"semantic")){
               if(!semanticOwner||!semanticAcknowledgements)throw new SemanticReaderUnavailable()
               const record=semanticRecordInput(input)
