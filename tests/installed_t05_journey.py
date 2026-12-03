@@ -278,7 +278,11 @@ def run(args):
                     "subjects":[{"kind":"described","description":"Unrelated fixture with similar terminology"}],
                     "limitations":["No relationship to the installed publisher incident."]})
                 q="What do we know about manifest handoff race during rotation?"
-                reader2=session("direct")
+                # Reuse the independently authorized comparison recipient.
+                # Earlier pages and acknowledgements occupy a bounded process registry;
+                # a new recipient cannot evict any of them. Start a fresh discovery,
+                # not a continuation or a reuse of earlier authorization.
+                reader2=sid
                 recovered=invoke(reader2,"direct","history",{"operation":"discover","question":q,"limit":4},q)
                 wanted=[x["claims"][0]["id"] for x in (anchor,old,fixed,passed)]
                 seen=[]
