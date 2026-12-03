@@ -63,7 +63,7 @@ def run(args):
                 def session(role):
                     return request(host,"POST","/api/session",{"agent":"t05-"+role,"title":"Synthetic T05",
                         "model":{"providerID":"question-fixture","id":role},"location":{"directory":str(project)}})["id"]
-                def invoke(sid,role,name,value,prompt=None,final_action=None):
+                def invoke(sid,role,name,value,prompt=None,final_action=None,cancelled=False):
                     nonce=secrets.token_hex(8)
                     jobs[sid]={"nonce":nonce,"name":name,"role":role,"input":value,"prompt":prompt or "Controlled T05 action "+nonce,"pauseFinal":bool(final_action)}
                     (root/"jobs.json").write_text(json.dumps(jobs))
@@ -80,6 +80,11 @@ def run(args):
                     rows=events(root,after=start)
                     own=[e for e in rows if e["type"]=="tool-after" and e["data"].get("sessionID")==sid]
                     nested=[e for e in own if e["data"].get("tool") in ("loom_"+name,"loom."+name)]
+                    if cancelled:
+                        require(not any(e["data"]["status"]=="completed" for e in nested),"Cancelled consumer released a completed result")
+                        require(request(host,"GET",f"/api/session/{sid}/permission")==[],"Pre-final consumer cancellation left a pending native assertion")
+                        report["cases"].append({"name":name,"role":role,"operation":value["operation"],"cancelled":True})
+                        return None
                     require(len(nested)==1 and nested[0]["data"]["status"]=="completed","No actual registered Loom "+name+" result: "+str([(e["data"].get("tool"),e["data"].get("status"),e["data"].get("error")) for e in own]))
                     if role=="reader":
                         outer=[e for e in own if e["data"].get("tool")=="execute"]
@@ -220,7 +225,7 @@ def run(args):
                 missing={**diagnosis["record"],"key":{**diagnosis["record"]["key"],"record_id":"missing-fixture-original"}}
                 unavailable=invoke(sid,"direct","history",{"operation":"inspect","ref":{"kind":"pin","pin":missing},"representation":"ledger-original"})
                 require(unavailable["kind"]=="failure" and unavailable["status"]=="unavailable","Missing original was not safely unavailable")
-                insufficient=invoke(sid,"direct","history",{"operation":"discover","question":"xylophone quasiparticle unrelated"})
+                insufficient=invoke(sid,"direct","history",{"operation":"discover","question":"xylophone quasiparticle zeptosecond"})
                 require(insufficient["kind"]=="foundation" and insufficient["status"]=="insufficient","Missing judgment was conflated with denied scope")
                 foreign=invoke(sid,"direct","history",{"operation":"expand","handle":first["view"]["selection"]})
                 require(foreign["kind"]=="failure" and foreign["status"]=="invalidated","Wrong-purpose page token resolved")
@@ -239,6 +244,10 @@ def run(args):
                 require(fresh["status"]=="available","Fresh independent A/C recovery unavailable")
                 words=json.dumps(fresh,ensure_ascii=False)
                 require("Watcher teardown could" in words and "separate C observation" in words and "B-dependent interpretation" not in words and "Contrary reproduction" not in words,"Fresh query leaked B-dependent material or lost independent A/C")
+                cancel_sid=session("direct")
+                def interrupt_consumer():
+                    require(request(host,"POST",f"/api/session/{cancel_sid}/interrupt?resume=false")=={"interrupted":True},"Native stop did not interrupt the active consumer")
+                invoke(cancel_sid,"direct","history",{"operation":"discover","question":QUESTION},final_action=interrupt_consumer,cancelled=True)
                 report["status"]="CONTROLLED INSTALLED LOCAL JOURNEY PASS"
             finally:
                 if host:host.close();host=None

@@ -80,7 +80,7 @@ const view=obj({format:lit("loom-decision-foundation/v1"),question:text(8000),su
   intent:nullable(obj({text:text(),basis:identity,qualification:text()})),propositions:arr(proposition,1020),gaps:arr(gap),coverage:arr(coverage),
   scope_label:text(),as_of:text(64),selection:nullable(token),next:nullable(token),navigation,record_references:offer})
 const comparison=obj({left:subject,right:subject,left_propositions:arr(identity,1020),right_propositions:arr(identity,1020),limitations:arr(gap)})
-const limitation=obj({code:text(120),detail:text()})
+const limitation=obj({code:choice("insufficient-basis","scope-unavailable","selection-invalid","invalid-input-or-reference","bounded-scope","source-unavailable","representation-unavailable","changed-original","delivery-unavailable"),detail:text()})
 const history={format:lit("loom-semantic-history/v1")}
 const fragment=obj({encoding:lit("canonical-json"),offset_unit:lit("utf16"),from:int(),to:positive,total_characters:positive,
   total_utf8_bytes:positive,content_json:empty(8192),content_json_sha256:hash,complete:{type:"boolean"}})
