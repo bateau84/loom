@@ -2,9 +2,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type Focus } from "./model.js"
 import type { Store } from "./store.js"
 import type { LocalReadScope } from "./semantic-domain.js"
-import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "./semantic-reader.js"
+import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type LocalReadOriginal } from "./semantic-reader.js"
 import type { LocalBaseWriteAuthority } from "./semantic-record.js"
-import { inspectLocalMeaning, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
+import { inspectLocalMeaning, claimPin, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 
 /** Trusted composition seam, not a native eligibility detector. No default
  * production implementation, configuration switch, or caller grant exists. */
@@ -47,7 +47,8 @@ type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
 export type LocalReadSelection=Readonly<{
   question:string;scope:LocalReadScope;storeID:string;through:number;asOf:string;
   sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
-  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[]}>[]
+  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[]}>[];
+  returnedTargets:readonly LocalReturnedTarget[]
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
@@ -55,6 +56,12 @@ export type LocalReadIntent=
   | Readonly<{purpose:"expand";target:LocalReadTarget;direction:"outgoing"|"incoming"|"both";role:string|null;question:string;limit:number}>
   | Readonly<{purpose:"compare";left:LocalReadTarget;right:LocalReadTarget;question:string;limit:number}>
   | Readonly<{purpose:"record-reference";target:LocalReadTarget}>
+/** Explicitly included targets, independently eligible for the named
+ * purpose in this page. Neither ordering nor material membership is an offer. */
+export type LocalReturnedTarget=Readonly<{
+  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation">;
+  target:LocalReadTarget
+}>
 export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
   representation_sha256:string;stream_sha256:string;from:number;to:number}>
 export type ExactReadIntent=
@@ -79,11 +86,42 @@ const shape=(v:object,keys:readonly string[])=>Object.keys(v).length===keys.leng
 const validHash=(v:string)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)
 const validNeed=(question:string,limit:number)=>typeof question==="string"&&!!question.trim()&&question.length<=8000&&Number.isSafeInteger(limit)&&limit>0&&limit<=20
 const evidenceRoles=new Set(["subject","citation","support","challenge","method","conditions","verification-result","authority-basis","applicability-basis","continuity-basis","tested-checkout","workflow-head"])
-function selectionTarget(selection:LocalReadSelection,target:LocalReadTarget){
+function selectionTarget(selection:LocalReadSelection,purpose:LocalReturnedTarget["purpose"],target:LocalReadTarget){
   if(!target||typeof target!=="object")return false
-  if(target.kind==="source"&&shape(target,["kind","pin"]))return selection.ordered.some(m=>canonical(m.pin)===canonical(target.pin))
-  if(target.kind==="claim"&&shape(target,["kind","claim"]))return selection.ordered.some(m=>(m.claims??[]).some(c=>canonical(c)===canonical(target.claim)))
-  return false
+  return selection.returnedTargets.some(offer=>offer.purpose===purpose&&canonical(offer.target)===canonical(target))
+}
+
+/** Validate explicit targets against exact, actually hydrated owner originals
+ * (including supporting observations). The caller supplies the actual read
+ * plan's immutable original descriptors, not a projector-chosen grant.
+ * Reuse on page-bound resolution after full parent read admission. */
+export function assertLocalReturnedTargets(selection:LocalReadSelection,originals:readonly LocalReadOriginal[]){
+  // Each of the at most 20 intents has at most two target endpoints.
+  if(!Array.isArray(selection.returnedTargets)||selection.returnedTargets.length>40)return refuse()
+  const material=new Set(selection.material.map(pin=>canonical(pin)))
+  const eligible=new Map(originals.map(original=>[canonical(original.pin),original]))
+  const seen=new Set<string>()
+  for(const offer of selection.returnedTargets){
+    if(!offer||typeof offer!=="object"||!shape(offer,["purpose","target"])||
+      !["inspect","expand","compare","record-reference"].includes(offer.purpose))return refuse()
+    const target=offer.target
+    if(!target||typeof target!=="object")return refuse()
+    let pin:LocalResolvedLedgerPin
+    if(target.kind==="source"&&shape(target,["kind","pin"])){
+      pin=localPin(target.pin,selection.storeID)
+    }else if(target.kind==="claim"&&shape(target,["kind","claim"])&&offer.purpose!=="inspect"){
+      const claim=target.claim
+      if(!claim||typeof claim!=="object"||!shape(claim,["record","revision","slot"])||
+        !Number.isSafeInteger(claim.slot)||claim.slot<0)return refuse()
+      pin=claimPin(claim,selection.storeID)
+    }else return refuse()
+    const identity=canonical(pin),original=eligible.get(identity)
+    if(!original||!material.has(identity)||
+      (target.kind==="claim"&&target.claim.slot>=original.claimSlots))return refuse()
+    const id=canonical(offer)
+    if(seen.has(id))return refuse()
+    seen.add(id)
+  }
 }
 
 /** Process-local standalone acknowledgement bindings. Only published entries
@@ -135,26 +173,27 @@ export class SemanticAcknowledgements{
   stage(reservation:Reservation,bindings:readonly Binding[]){
     return this.stageBindings(reservation,bindings)
   }
-  stageLocalSelection(reservation:Reservation,selection:LocalReadSelection,intents:readonly LocalReadIntent[]){
+  stageLocalSelection(reservation:Reservation,selection:LocalReadSelection,intents:readonly LocalReadIntent[],originals:readonly LocalReadOriginal[]){
     if(!intents.length||intents.length>20)return refuse()
     const material=new Set(selection.material.map(pin=>canonical(pin)))
     if(!selection.question.trim()||selection.question.length>8000||!Number.isSafeInteger(selection.through)||selection.through<0||
       selection.ordered.some(member=>!material.has(canonical(member.pin))||member.basis.some(pin=>!material.has(canonical(pin))))||
       new Set(selection.ordered.map(member=>canonical(member.pin.key))).size!==selection.ordered.length)return refuse()
+    assertLocalReturnedTargets(selection,originals)
     for(const intent of intents){
       if(intent.purpose==="continue-foundation"){
         if(!shape(intent,["purpose","position"])||!Number.isSafeInteger(intent.position)||intent.position<0||intent.position>=selection.ordered.length)return refuse()
       }else if(intent.purpose==="inspect"){
-        if(!shape(intent,["purpose","target"])||!selection.ordered.some(member=>canonical(member.pin)===canonical(intent.target)))return refuse()
+        if(!shape(intent,["purpose","target"])||!selectionTarget(selection,"inspect",{kind:"source",pin:intent.target}))return refuse()
       }else if(intent.purpose==="expand"){
-        if(!shape(intent,["purpose","target","direction","role","question","limit"])||!selectionTarget(selection,intent.target)||
+        if(!shape(intent,["purpose","target","direction","role","question","limit"])||!selectionTarget(selection,"expand",intent.target)||
           !["outgoing","incoming","both"].includes(intent.direction)||(intent.role!==null&&!evidenceRoles.has(intent.role))||
           !validNeed(intent.question,intent.limit))return refuse()
       }else if(intent.purpose==="compare"){
-        if(!shape(intent,["purpose","left","right","question","limit"])||!selectionTarget(selection,intent.left)||
-          !selectionTarget(selection,intent.right)||canonical(intent.left)===canonical(intent.right)||!validNeed(intent.question,intent.limit))return refuse()
+        if(!shape(intent,["purpose","left","right","question","limit"])||!selectionTarget(selection,"compare",intent.left)||
+          !selectionTarget(selection,"compare",intent.right)||canonical(intent.left)===canonical(intent.right)||!validNeed(intent.question,intent.limit))return refuse()
       }else if(intent.purpose==="record-reference"){
-        if(!shape(intent,["purpose","target"])||!selectionTarget(selection,intent.target))return refuse()
+        if(!shape(intent,["purpose","target"])||!selectionTarget(selection,"record-reference",intent.target))return refuse()
       }else return refuse()
     }
     const bindings:LocalReadBinding[]=intents.map(intent=>({kind:"local-read",recipient:reservation.recipient,selection,intent}))

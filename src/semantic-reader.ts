@@ -703,6 +703,10 @@ function checkCandidateObservations(meta:Descriptor,units:ReadonlyMap<string,Can
  * original and dependency validators. Legacy observation pin acquisition is
  * separately owner-authorized and charged before admitting the parent.
  * No matching/hydration of a parent until all required material qualifies. */
+/** Internal exact originals already hydrated under the admitted owner plan.
+ * The descriptor's slot count is not inferred from projector input. Retaining
+ * supporting originals here neither ranks them nor offers navigation. */
+export type LocalReadOriginal=Readonly<{pin:LocalResolvedLedgerPin;record:LedgerRecord;claimSlots:number}>
 export type ExactLocalCandidate=Readonly<{
   root:LocalResolvedLedgerPin
   expected?:readonly LocalResolvedLedgerPin[]
@@ -855,23 +859,25 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
     return withOwnerSnapshots([db],()=>{
       candidateIdentity(db,storeID)
       const result:{pin:LocalResolvedLedgerPin;record:LedgerRecord;basis:readonly LocalResolvedLedgerPin[]}[]=[]
-      const pins=new Map<string,LocalResolvedLedgerPin>()
+      const originals=new Map<string,LocalReadOriginal>()
       for(const candidate of candidates){
         const closure:LocalResolvedLedgerPin[]=[]
         let selected:{pin:LocalResolvedLedgerPin;record:LedgerRecord}|undefined
         for(const unit of candidate.units){
           const id=canonical(unit.key)
           const row=candidateBytes(db,unit,through,budget,id===canonical(candidate.root)?"significant":"dependencies")
-          const prior=pins.get(id)
-          if(prior&&prior.revision!==row.pin.revision)return unavailable()
-          pins.set(id,row.pin);closure.push(row.pin)
+          const prior=originals.get(id)
+          if(prior&&prior.pin.revision!==row.pin.revision)return unavailable()
+          if(!prior)originals.set(id,Object.freeze({...row,claimSlots:descriptorSlots(unit.meta,storeID)}))
+          closure.push(row.pin)
           if(id===canonical(candidate.root))selected=row
         }
         if(!selected)return unavailable()
-        result.push({...selected,basis:Object.freeze(closure)})
+        result.push(Object.freeze({...selected,basis:Object.freeze(closure)}))
       }
-      material=Object.freeze([...pins.values()])
-      return {candidates:Object.freeze(result),material}
+      const retained=Object.freeze([...originals.values()])
+      material=Object.freeze(retained.map(original=>original.pin))
+      return {candidates:Object.freeze(result),material,originals:retained}
     })
   }
   const revalidate=async()=>{

@@ -1,5 +1,5 @@
 import { uid, canonical } from "./model.js"
-import type { SemanticAcknowledgements, SemanticInvocation, LocalReadSelection, LocalReadIntent, ExactReadIntent, ExactReadOrigin } from "./semantic-ack.js"
+import { assertLocalReturnedTargets, type SemanticAcknowledgements, type SemanticInvocation, type LocalReadSelection, type LocalReadIntent, type LocalReturnedTarget, type ExactReadIntent, type ExactReadOrigin } from "./semantic-ack.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin } from "./semantic-meaning.js"
 import type { Store } from "./store.js"
@@ -299,7 +299,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       throw error
     }
   }
-  return {budget,boundary:admitted,candidates:selected.candidates,material,resources,release,status}
+  return {budget,boundary:admitted,candidates:selected.candidates,originals:selected.originals,material,resources,release,status}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"
@@ -315,6 +315,9 @@ function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticIn
 type PreparedLocalRead=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
 type LocalProjector=(read:PreparedLocalRead)=>Readonly<{
   ordered:readonly Readonly<{pin:PreparedLocalRead["material"][number];role:string}>[];
+  // Declares only targets actually included in the projected page and
+  // eligible for the specified intent. Supporting originals are not roots.
+  returnedTargets:readonly LocalReturnedTarget[];
   intents:readonly LocalReadIntent[];
   serialize(tokens:readonly string[]):string
 }>
@@ -330,20 +333,22 @@ export async function executeLocalReadSelection(store:Store,registry:SemanticAck
   const reservation=offers?registry.reserve(invocation,offers):undefined
   try{
     const read=await prepareCurrentLedgerRead(store,authority,signal,scope,offers)
+    // Capture the owner result before invoking the trusted projector.
+    const {candidates,originals,boundary,material,resources}=read
     const view=project(read)
     read.budget.check()
     const ordered=view.ordered.map(member=>{
-      const match=read.candidates.find(c=>canonical(c.pin)===canonical(member.pin))
+      const match=candidates.find(c=>canonical(c.pin)===canonical(member.pin))
       if(!match||typeof member.role!=="string"||!member.role)return unavailable()
       const meaning=match.record.data.semantic_v1
       const claims=meaning===undefined?[]:Array.from({length:inspectLocalMeaning(meaning,read.boundary.storeID).slots},(_,slot)=>({record:match.pin.key,revision:match.pin.revision,slot}))
       return {pin:match.pin,role:member.role,basis:match.basis,claims}
     })
-    const selection:LocalReadSelection={question,scope:read.boundary.scope,storeID:read.boundary.storeID,through:read.boundary.through,
-      asOf:read.boundary.asOf,sessions:read.boundary.domains.map(d=>d.sessionID),resources:read.resources,
-      material:read.material,ordered}
-    if(view.intents.length>offers)return unavailable()
-    const staged=reservation&&view.intents.length?registry.stageLocalSelection(reservation,selection,view.intents):undefined
+    const selection:LocalReadSelection={question,scope:boundary.scope,storeID:boundary.storeID,through:boundary.through,
+      asOf:boundary.asOf,sessions:boundary.domains.map(d=>d.sessionID),resources,
+      material,ordered,returnedTargets:view.returnedTargets}
+    if(view.intents.length>offers||!Array.isArray(view.returnedTargets)||(!view.intents.length&&view.returnedTargets.length))return unavailable()
+    const staged=reservation&&view.intents.length?registry.stageLocalSelection(reservation,selection,view.intents,originals):undefined
     const tokens=staged?.tokens??[]
     const content=view.serialize(tokens)
     await read.release(content,tokens.length)
@@ -368,6 +373,7 @@ export async function resumeLocalReadSelection(store:Store,registry:SemanticAckn
     const {selection,intent}=borrowed.binding
     const read=await prepareCurrentLedgerRead(store,authority,signal,selection.scope,offers,selection)
     if(!borrowed.current())throw new SemanticReadInvalidated()
+    assertLocalReturnedTargets(selection,read.originals)
     return {read:{...read,release:async(content:string,offers:number)=>{
       if(!borrowed.current())throw new SemanticReadInvalidated()
       const result=await read.release(content,offers)

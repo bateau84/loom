@@ -280,7 +280,8 @@ export default Plugin.define({
                   if(!selected.length)throw new SemanticReaderUnavailable()
                   const intents=[{purpose:"inspect" as const,target:selected[0]!.pin},
                     ...(selected.length>1?[{purpose:"continue-foundation" as const,position:1}]:[])]
-                  return {ordered:selected.map(c=>({pin:c.pin,role:"significant"})),intents,
+                  return {ordered:selected.map(c=>({pin:c.pin,role:"significant"})),
+                    returnedTargets:[{purpose:"inspect",target:{kind:"source",pin:selected[0]!.pin}}],intents,
                     serialize(tokens){
                       observedWork("serialize")
                       const content=JSON.stringify({result:{status:"available",candidates,tokens}})

@@ -1,4 +1,4 @@
-import { SemanticAcknowledgements } from "../src/semantic-ack.js"
+import { SemanticAcknowledgements, type LocalReturnedTarget, type LocalReadIntent } from "../src/semantic-ack.js"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Store, type SQL } from "../src/store.js"
@@ -157,6 +157,7 @@ test("local read selection is opaque, recipient/purpose bound and reauthorizes i
     const o=owner([resource("b")]),authority={...o.authority,assertBasis(){}}
     const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),"current-location","Synthetic question",2,read=>({
       ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),
+      returnedTargets:[{purpose:"inspect",target:{kind:"source",pin:read.candidates[0]!.pin}}],
       intents:[{purpose:"continue-foundation",position:1},{purpose:"inspect",target:read.candidates[0]!.pin}],
       serialize(tokens){return JSON.stringify({tokens})}
     }))
@@ -463,6 +464,8 @@ test("T04.3 M01 explicitly returned supporting observation is a page-bound targe
     const result=await executeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),"current-location","Shared evidence?",2,read=>{
       expect(read.candidates.map(c=>c.record.id)).toEqual([f.assessment.id,f.qa.id])
       expect(read.material).toContainEqual(x)
+      expect(read.originals.find(original=>canonical(original.pin)===canonical(x))).toEqual({pin:x,record:f.x,claimSlots:0})
+      expect(read.originals).toHaveLength(4)
       return {
         ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),
         returnedTargets:[{purpose:"inspect" as const,target},{purpose:"record-reference" as const,target}],
@@ -473,13 +476,147 @@ test("T04.3 M01 explicitly returned supporting observation is a page-bound targe
     const [inspect,reference]=JSON.parse(result).tokens as string[]
     expect(inspect).toMatch(/^sk1_[A-Za-z0-9_-]{32}$/)
     expect(reference).not.toBe(inspect)
+    const beforeWrong=o.calls.length
+    await expect(resumeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),reference!,"inspect")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    await expect(resumeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),reference!,"record-reference","claim")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    expect(o.calls.length).toBe(beforeWrong)
+    const start=o.calls.length
     const resumed=await resumeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),inspect!,"inspect")
     try{
       expect(resumed.selection.ordered.map(m=>m.pin.key.record_id)).toEqual([f.assessment.id,f.qa.id])
+      expect(resumed.read.candidates.map(m=>m.pin.key.record_id)).toEqual([f.assessment.id,f.qa.id])
       expect(resumed.intent).toEqual({purpose:"inspect",target:x})
+      expect(resumed.selection.returnedTargets).toEqual([{purpose:"inspect",target},{purpose:"record-reference",target}])
       expect(resumed.read.material).toContainEqual(x)
-      await resumed.read.release(JSON.stringify({source:x}),0)
+      expect(resumed.read.material).toContainEqual(f.pin(f.y))
+      const original=resumed.read.originals.find(item=>canonical(item.pin)===canonical(x))
+      expect(original?.record).toEqual(f.x)
+      expect(original?.claimSlots).toBe(0)
+      expect(resumed.read.originals).toHaveLength(4)
+      const output=JSON.stringify({source:original})
+      expect(await resumed.read.release(output,0)).toBe(output)
+      expect(o.calls.at(-1)).toEqual([...resumed.selection.resources])
       expect(o.calls.at(-1)).toContain(resource("c"))
+      expect(resumed.read.budget.accounting().permissionCalls).toBe(o.calls.length-start)
+      expect(o.calls.slice(start).flat().some(r=>r.includes(":record:"))).toBe(false)
+    }finally{resumed.releaseBinding()}
+    const referenceRead=await resumeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),reference!,"record-reference","source")
+    try{
+      expect(referenceRead.intent).toEqual({purpose:"record-reference",target})
+      expect(referenceRead.read.originals.some(item=>canonical(item.pin)===canonical(x))).toBe(true)
+      await referenceRead.read.release(JSON.stringify({reference:target}),0)
+    }finally{referenceRead.releaseBinding()}
+    // X and its original owner stay authorized when C is revoked, but the
+    // parent page cannot detach its supporting inspection/reference from C.
+    const denied=owner([resource("c")]),revoked={...denied.authority,assertBasis(){},assertObservation(){}}
+    await expect(resumeLocalReadSelection(f.store,f.registry,f.actual,revoked,signal(),inspect!,"inspect")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    await expect(resumeLocalReadSelection(f.store,f.registry,f.actual,revoked,signal(),reference!,"record-reference","source")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    expect(denied.calls.flat().some(r=>r.includes(":record:"))).toBe(false)
+    expect(denied.calls.some(call=>call.length===resumed.selection.resources.length)).toBe(false)
+    const independent=await prepareExactLedgerRead(f.store,revoked,signal(),x,0)
+    expect(independent.candidates.map(candidate=>candidate.record)).toEqual([f.x])
+    await independent.release(JSON.stringify({source:independent.candidates[0]!.pin}),0)
+  }finally{f.registry.clear();f.db.close()}
+})
+
+
+test("T04.3 M01 exact returned targets require real representation, revision, claim slot and declared purpose",async()=>{
+  const f=supportingPageFixture()
+  try{
+    const x=f.pin(f.x),y=f.pin(f.y),a=f.pin(f.assessment)
+    const source=(pin:LocalResolvedLedgerPin)=>({kind:"source" as const,pin})
+    const claim=(pin:LocalResolvedLedgerPin,slot:number)=>({kind:"claim" as const,claim:{record:pin.key,revision:pin.revision,slot}})
+    const offered=(purpose:LocalReturnedTarget["purpose"],target:LocalReturnedTarget["target"]):LocalReturnedTarget=>({purpose,target})
+    const inspect=(pin:LocalResolvedLedgerPin):LocalReadIntent=>({purpose:"inspect",target:pin})
+    const ref=(target:LocalReturnedTarget["target"]):LocalReadIntent=>({purpose:"record-reference",target})
+    const wrongRevision={...x,revision:"f".repeat(64)}
+    const forged={...x,key:{...x.key,record_id:"not-an-admitted-original"}}
+    // Deliberately malformed runtime representation, not a valid pin type.
+    const wrongRepresentation={...x,representation:"record-fields"} as unknown as LocalResolvedLedgerPin
+    const cases:{name:string;targets:LocalReturnedTarget[];intent:LocalReadIntent}[]=[
+      {name:"unreturned supporting dependency",targets:[offered("inspect",source(x))],intent:inspect(y)},
+      {name:"unreturned ordered root",targets:[],intent:inspect(a)},
+      {name:"fabricated original",targets:[offered("inspect",source(forged))],intent:inspect(forged)},
+      {name:"wrong revision",targets:[offered("inspect",source(wrongRevision))],intent:inspect(wrongRevision)},
+      {name:"wrong representation",targets:[offered("inspect",source(wrongRepresentation))],intent:inspect(wrongRepresentation)},
+      {name:"wrong purpose",targets:[offered("inspect",source(x))],intent:ref(source(x))},
+      {name:"observation is not a claim",targets:[offered("record-reference",claim(x,0))],intent:ref(claim(x,0))},
+      {name:"unsupported claim slot",targets:[offered("record-reference",claim(a,1))],intent:ref(claim(a,1))},
+      {name:"negative claim slot",targets:[offered("record-reference",claim(a,-1))],intent:ref(claim(a,-1))},
+      {name:"claim is not inspect source",targets:[offered("inspect",claim(a,0))],intent:inspect(a)},
+    ]
+    for(const example of cases){
+      const o=owner(),authority={...o.authority,assertBasis(){},assertObservation(){}}
+      let serialized=false,final=false
+      const attempt=executeLocalReadSelection(f.store,f.registry,f.actual,{...authority,assertNative(request){
+        if(request.metadata.view_sha256)final=true
+        return authority.assertNative(request)
+      }},signal(),"current-location",example.name,1,read=>({
+        ordered:read.candidates.map(candidate=>({pin:candidate.pin,role:"significant"})),
+        returnedTargets:example.targets,intents:[example.intent],
+        serialize(tokens){serialized=true;return JSON.stringify({tokens})}
+      }))
+      await expect(attempt).rejects.toBeInstanceOf(SemanticReaderUnavailable)
+      expect({name:example.name,serialized,final}).toEqual({name:example.name,serialized:false,final:false})
+    }
+    // The existing owner descriptor exposes exactly slot zero for this
+    // genuine ordinary assessment. No inference of a claim on observation X.
+    const o=owner(),authority={...o.authority,assertBasis(){},assertObservation(){}}
+    const target=claim(a,0)
+    const content=await executeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),"current-location","Actual claim slot",1,read=>({
+      ordered:read.candidates.map(candidate=>({pin:candidate.pin,role:"significant"})),
+      returnedTargets:[offered("record-reference",target)],intents:[ref(target)],
+      serialize(tokens){return JSON.stringify({target,tokens})}
+    }))
+    const token=JSON.parse(content).tokens[0] as string
+    const resolved=await resumeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),token,"record-reference","claim")
+    try{
+      expect(resolved.intent).toEqual(ref(target))
+      expect(resolved.read.originals.find(original=>canonical(original.pin)===canonical(a))?.claimSlots).toBe(1)
+      await resolved.read.release(JSON.stringify({target}),0)
+    }finally{resolved.releaseBinding()}
+  }finally{f.registry.clear();f.db.close()}
+})
+
+test("T04.3 M01 supporting-original handles are not published when parent final authority is revoked",async()=>{
+  const f=supportingPageFixture()
+  try{
+    const o=owner(),x=f.pin(f.x),target={kind:"source" as const,pin:x}
+    const stages:string[]=[]
+    let tokens:readonly string[]=[]
+    let revoke=false
+    const authority={...o.authority,assertBasis(){},assertObservation(){},assertNative(request:Parameters<LedgerReadAuthority["assertNative"]>[0]){
+      o.authority.assertNative(request)
+      if(request.metadata.view_sha256){
+        stages.push("final")
+        expect(request.resources).toContain(resource("c"))
+        if(revoke)throw refusal()
+      }
+    }}
+    const publish=()=>executeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),"current-location","Shared supporting observation",2,read=>({
+      ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),
+      returnedTargets:[{purpose:"inspect",target},{purpose:"record-reference",target}],
+      intents:[{purpose:"inspect",target:x},{purpose:"record-reference",target}],
+      serialize(staged){
+        tokens=[...staged]
+        expect(()=>f.registry.borrowLocalSelection(f.actual,tokens[0]!,"inspect")).toThrow(SemanticReaderUnavailable)
+        expect(()=>f.registry.borrowLocalSelection(f.actual,tokens[1]!,"record-reference","source")).toThrow(SemanticReaderUnavailable)
+        return JSON.stringify({target,tokens})
+      }
+    }))
+    revoke=true
+    await expect(publish()).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    expect(stages).toEqual(["final"])
+    expect(tokens).toHaveLength(2)
+    expect(()=>f.registry.borrowLocalSelection(f.actual,tokens[0]!,"inspect")).toThrow(SemanticReaderUnavailable)
+    expect(()=>f.registry.borrowLocalSelection(f.actual,tokens[1]!,"record-reference","source")).toThrow(SemanticReaderUnavailable)
+    revoke=false
+    await publish()
+    const resumed=await resumeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),tokens[0]!,"inspect")
+    try{
+      revoke=true
+      await expect(resumed.read.release(JSON.stringify({source:x}),0)).rejects.toBeInstanceOf(SemanticReadInvalidated)
+      expect(stages).toEqual(["final","final","final"])
     }finally{resumed.releaseBinding()}
   }finally{f.registry.clear();f.db.close()}
 })
