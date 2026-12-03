@@ -9,6 +9,7 @@ import { registeredLoom } from "../helpers/registered-loom.js"
 import { createLoomCore } from "../../src/plugin.js"
 import { decodeSemanticHistoryEnvelope } from "../../src/semantic-history-wire.js"
 import type { PageWriteBasis } from "../../src/semantic-record.js"
+import type { LocalClaimKey } from "../../src/semantic-meaning.js"
 
 const request=(p:LocalResolvedLedgerPin)=>({kind:"concern",statement:"Synthetic dependent concern",
   semantic:{version:1,dependencies:[dependency(p)]}})
@@ -658,7 +659,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     const root=await add(diagnosis.session_id,"Quorum rotation fence regression.",{version:1,
       subjects:[{kind:"described",description:"Quorum rotation fence regression"}],
       open_questions:["Is the production fence durable?"]},[])
-    const endpoints=[]
+    const endpoints:LocalClaimKey[]=[]
     for(let n=0;n<8;n++){
       const other=await add(correction.session_id,"Independent attributed counterpoint "+n,{version:1,
         relations:[{kind:"challenges",target:{kind:"claim",claim:root.result.claims[0].id},scope:"Counterpoint "+n}]},[root.pin])
