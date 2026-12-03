@@ -462,6 +462,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
   let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
   let db:Database|undefined
   const allowed=new Set([diagnosis.session_id,correction.session_id,reader,actor.session_id])
+  let writeEnabled=true, revokeWriteAtFinal=false, revokedWrite=false
   const author={assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
     forInvocation(invocation:{actor:{session_id:string;agent:string}}){
       return {...f.authority,
@@ -471,7 +472,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
         },
         assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){
           const parsed=JSON.parse(proposal)
-          if(!allowed.has(invocation.actor.session_id)||canonical(parsed.actor)!==canonical(invocation.actor)||
+          if(!writeEnabled||!allowed.has(invocation.actor.session_id)||canonical(parsed.actor)!==canonical(invocation.actor)||
             required.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
         },
         assertAcknowledgement(_material:readonly LocalResolvedLedgerPin[],hash:string){
@@ -484,7 +485,15 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       if(!allowed.has(actual.invocation.sessionID)||actual.invocation.agent!=="author")unavailable()
     },
     assertInventory(_actual:unknown,_scope:unknown,id:string){if(id!==observed.key.store_id)unavailable()},
-    assertAudience(_actual:unknown,request:{metadata:{purpose:string}}){if(request.metadata.purpose!=="historical-engineering-evidence")unavailable()},
+    async assertAudience(actual:{purpose:string},request:{metadata:{purpose:string;view_sha256?:string}}){
+      if(request.metadata.purpose!=="historical-engineering-evidence")unavailable()
+      if(actual.purpose==="record-reference"&&request.metadata.view_sha256&&revokeWriteAtFinal){
+        // Native parent policy and exact bytes remain unchanged. Only the
+        // recording owner's retention authority changes during final admission.
+        await Promise.resolve()
+        writeEnabled=false;revokedWrite=true
+      }
+    },
     assertSession(_actual:unknown,id:string){if(!allowed.has(id))unavailable()},
     assertBasis(key:LocalResolvedLedgerPin["key"],required:readonly LocalResolvedLedgerPin[]){
       const expected=f.expected.get(key.record_id)
@@ -590,6 +599,20 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       const independent=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},representation:"ledger-original"},reader,"author")).result
       expect(independent.status).toBe("available")
     }finally{db.query("UPDATE ledger SET data=? WHERE id=?").run(bBytes,b.pin.key.record_id)}
+    const precommitPage=(await host.invoke("history",{operation:"discover",question,limit:1,
+      scope:{kind:"domains",domains:[{kind:"session",session_id:diagnosis.session_id},{kind:"session",session_id:correction.session_id}]}},reader,"author")).result
+    const precommitRef=precommitPage.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(a.result.claims[0].id)).reference
+    const combinedRequest={operation:"add",kind:"concern",statement:"Combined parent and independently retained source.",
+      semantic:{version:1,relations:[{kind:"addresses",target:precommitRef,scope:"Combined scope"}],dependencies:[dependency(f.sourcePin)]}}
+    const priorCount=count(db),priorSource=raw(db,f.sourcePin.key.record_id)
+    revokeWriteAtFinal=true
+    try{
+      await expect(host.invoke("record",combinedRequest,reader,"author")).rejects.toThrow()
+      expect(revokedWrite).toBe(true)
+      expect(count(db)).toBe(priorCount)
+      expect(raw(db,f.sourcePin.key.record_id)).toBe(priorSource)
+      expect(raw(db,b.pin.key.record_id)).toBe(bBytes)
+    }finally{revokeWriteAtFinal=false;writeEnabled=true}
     readOwner.limits.maxResponseBytes=1024
     const bounded=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
     expect(bounded.status).toBe("unavailable")
