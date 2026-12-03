@@ -20,7 +20,7 @@ const VIEW = "github-original/v1"
 const githubResource = (repository:string,path:string,recipient:string) =>
   `loom:evidence:external:github:${repository}:GET:${encodeURIComponent(path)}:recipient:${encodeURIComponent(recipient)}`
 type GapStatus = "missing" | "changed" | "unsupported" | "unresolved"
-class SourceGap extends Error {
+export class SourceGap extends Error {
   constructor(readonly status: GapStatus, readonly code: string, readonly detail: string) { super(code) }
 }
 const gap = (status: GapStatus, code: string, detail: string): never => { throw new SourceGap(status, code, detail) }
@@ -61,6 +61,7 @@ export type ExternalOriginalOptions = { signal: AbortSignal; directory: string;
   authorize: (resources: string[]) => Promise<void>;
   /** Expected numeric identity from a retained exact semantic reference. */
   expectedRepositoryID?: number;
+  semanticExact?: boolean;
   /** Controlled owner/transport qualification seam; production uses existing gh. */
   transport?: ExternalOriginalTransport }
 
@@ -213,7 +214,10 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
     options.signal.throwIfAborted()
     // Test transports must satisfy the same size boundary as the subprocess.
     if (response.body.byteLength > maxBytes) return gap("unresolved", "processing-limit", "The complete original exceeds the bounded read; no excerpt was substituted.")
-    if (response.status === 401 || response.status === 403) throw new Error("External source access denied")
+    if (response.status === 401 || response.status === 403) {
+      if(options.semanticExact)return gap("unresolved","source-owner-unavailable","Exact source access unavailable.")
+      throw new Error("External source access denied")
+    }
     if (response.status === 404 || response.status === 410) return gap("missing", "source-missing", "The exact original is not available from its owner.")
     if (response.status !== 200) return gap("unresolved", "source-owner-unavailable", "The source owner did not complete this exact original read.")
     return response.body
@@ -223,11 +227,13 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
     try { return object(JSON.parse(decode(bytes))) }
     catch (error) { if (error instanceof SourceGap) throw error; return gap("unresolved", "invalid-owner-response", "The source owner returned an unsupported JSON representation.") }
   }
+  let repoIdentity:GitHubRepo|undefined
   const repository = async () => {
     const value = await json(prefix)
     same(text(value.full_name).toLowerCase(), target.repository)
     if (!integer(value.id)) return gap("unresolved", "repository-identity-unavailable", "The source owner did not establish the repository's numeric identity.")
     if(options.expectedRepositoryID!==undefined)same(value.id,options.expectedRepositoryID)
+    repoIdentity=repoKey(requiredNumber(value.id))
     return { host: "github.com", repository: target.repository, repository_id: value.id }
   }
   const commit = async (id: string) => {
@@ -246,6 +252,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
     same(value.id, run); same(value.run_attempt, number)
     if (value.repository !== undefined) same(text(object(value.repository).full_name).toLowerCase(), target.repository)
     oid(value.head_sha)
+    if(options.semanticExact){if(!repoIdentity)return gap("unresolved","repository-identity-unavailable","Repository identity unavailable.");validateRunIdentity(value,repoIdentity)}
     if (value.status !== "completed") return gap("unresolved", "incomplete-source", "The selected CI attempt is not complete; its later result is not substituted.")
     return { run_id: run, run_attempt: number, workflow_head_sha: value.head_sha,
       ...selected(value, ["workflow_id", "event", "status", "conclusion", "name", "path", "created_at", "run_started_at"]),
@@ -294,7 +301,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
         coverage: "complete selected file; no claim of complete commit diff" }
       revision = `commit:${target.commit}:blob:${blobID}`
     } else if (target.kind === "attempt") {
-      original = await attempt(target.run, target.attempt); revision = `run:${target.run}:attempt:${target.attempt}`
+      original = await attempt(target.run, target.attempt); if(options.semanticExact)await commit(oid(original.workflow_head_sha)); revision = `run:${target.run}:attempt:${target.attempt}`
     } else if (target.kind === "job") {
       const job = await json(`${prefix}/actions/jobs/${target.job}`)
       same(job.id, target.job); same(job.run_id, target.run)
@@ -315,13 +322,14 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
       const run = await attempt(target.run, number)
       // run_attempt may be absent on older owners. An exact attempt jobs endpoint
       // can establish it without ever reading the latest-attempt collection.
-      if (job.run_attempt === undefined) {
+      if (options.semanticExact||job.run_attempt === undefined) {
         const jobs = await json(`${prefix}/actions/runs/${target.run}/attempts/${number}/jobs?per_page=100`)
         if (!Array.isArray(jobs.jobs) || !Number.isSafeInteger(jobs.total_count) || (jobs.total_count as number) !== jobs.jobs.length)
           return gap("unresolved", "incomplete-attempt-job-coverage", "The bounded attempt jobs response is incomplete; latest jobs are not substituted.")
         const exact = jobs.jobs.map(object).find(item => item.id === target.job)
         if (!exact) return gap("changed", "job-attempt-mismatch", "The selected job does not belong to the exact CI attempt.")
         same(exact.run_id, target.run); same(exact.head_sha, job.head_sha)
+        if(options.semanticExact){validateJobIdentity(exact,target.run,number,oid(run.workflow_head_sha));validateJobIdentity(job,target.run,number,oid(run.workflow_head_sha));await commit(oid(run.workflow_head_sha))}
       }
       if (job.status !== "completed") return gap("unresolved", "incomplete-source", "The selected CI job is not complete.")
       const log = await read(`${prefix}/actions/jobs/${target.job}/logs`, EXTERNAL_ORIGINAL_LIMITS.originalBytes)
@@ -605,6 +613,55 @@ export function githubSemanticAccess(options:CIStageOptions){
     const {repository}=exactPin(pin)
     await options.assertRepository?.(repository);options.budget.check()
   }
-  return {identity,findCommitEvidence,assertCurrent,resourcesFor}
+  /** Exact original is independently selected, not a grant from metadata.
+   * Reuse the existing original reader, charging every actual call and
+   * assertion to the same invocation. Only its selected representation,
+   * not the private resolver envelope, enters the semantic projector. */
+  const original=async(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>{
+    const {authority,budget}=options
+    const input=object(value),known=input.kind==="github"&&Object.keys(input).length===2&&typeof input.locator==="string"
+    const expected=known?undefined:exactPin(input.kind==="pin"&&Object.keys(input).length===3?
+      {...object(input.pin),resolution:{kind:"github",locator:input.locator}}:value).pin
+    const url=known?text(input.locator):expected!.resolution.locator
+    const target=locator({kind:"external-ref",id:url,required:true})
+    if(!target||target.kind!=="commit"&&target.kind!=="attempt"&&!(target.kind==="job"&&target.attempt!==undefined)||
+      representation!==(target.kind==="job"?"owner-original":"owner-fields")||expected&&expected.representation!==representation)
+      return gap("unsupported","invalid-owner-reference","Unsupported exact semantic source.")
+    const sourceID=target.kind==="commit"?`/repos/${target.repository}/commit/${target.commit}`:
+      `/repos/${target.repository}/actions/runs/${target.run}/attempts/${target.attempt}`+(target.kind==="job"?`/jobs/${target.job}`:"")
+    const descriptor=externalOriginalDescriptor({kind:"external-ref",id:url,required:true,...(expected||expectedRevision?{revision:expected?.revision??expectedRevision}:{})})
+    if(!descriptor||expected&&expectedRevision&&expected.revision!==expectedRevision)return gap("changed","source-version-changed","Exact source revision mismatch.")
+    await authority.assertRoute();await options.assertRepository?.(target.repository);budget.check()
+    const resources=new Set<string>(),transport=options.transport??githubCLITransport()
+    const result=await resolveExternalOriginal({...descriptor,source:{...descriptor.source,id:url},recipient_session_id:authority.invocation.sessionID,purpose:"inspect"},{
+      directory:options.directory,signal:budget.signal,semanticExact:true,expectedRepositoryID:expected?.key.repo.repository_id,
+      authorize:async selected=>{
+        if(!selected.length)return
+        const req=semanticNativeReadRequest(authority.invocation,selected)
+        await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
+        for(const resource of selected)resources.add(resource)
+      },
+      transport:async(path,transportOptions)=>budget.external(sourceID,path.endsWith("/logs")?"original":"api",async bound=>{
+        const response=await transport(path,{...transportOptions,...bound,maxBytes:Math.min(bound.maxBytes,transportOptions.maxBytes)})
+        return {value:response,bytes:response.body.byteLength}
+      })
+    })
+    if(result.status!=="available"||!result.value)return gap("unresolved","source-owner-unavailable","Exact original unavailable.")
+    const owner=object(result.value.owner),repo=repoKey(requiredNumber(owner.repository_id)),body=object(result.value.original)
+    const selected=target.kind==="commit"?commitPin(target.repository,repo,target.commit):ciPin(target.repository,repo,target.run,requiredNumber(target.attempt),target.kind==="job"?target.job:undefined)
+    same(selected.revision,result.source.revision)
+    if(expected)same(canonical(selected),canonical(expected))
+    const subject=target.kind==="commit"?commitPin(target.repository,repo,target.commit):
+      commitPin(target.repository,repo,oid(target.kind==="job"?object(body.run).workflow_head_sha:body.workflow_head_sha))
+    const representationBytes=canonical(body,new ProcessingBudget(EXTERNAL_ORIGINAL_LIMITS.responseBytes,100000))
+    const representation_sha256=createHash("sha256").update(representationBytes,"utf8").digest("hex")
+    if(expectedHash!==undefined&&expectedHash!==representation_sha256)return gap("changed","source-version-changed","Exact representation changed.")
+    const proof:GitHubCIStage={subject,pin:selected,coverage:"exact",resources:Object.freeze([...resources]),references:selected.key.kind==="git-commit"?[]:[{
+      pin:selected as GitHubCIPin,workflow_head:subject.key,head_repository:repo,
+      conclusion:conclusion(target.kind==="job"?object(body.job).conclusion:body.conclusion),basis:[selected,subject],qualification:"owner-established"}]}
+    admitted.set(canonical(selected),proof)
+    return {pin:selected,subject,representation_sha256,bytes:representationBytes,resources:proof.resources,proof}
+  }
+  return {identity,findCommitEvidence,assertCurrent,resourcesFor,original}
 }
 export type GitHubSemanticAccess=ReturnType<typeof githubSemanticAccess>

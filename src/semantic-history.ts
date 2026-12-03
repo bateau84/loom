@@ -1,10 +1,11 @@
+import { semanticNativeReadRequest } from "./semantic-native-request.js"
 import { createHash } from "node:crypto"
 import { canonical, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord } from "./model.js"
 import type { Store } from "./store.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, isLedgerPin, type LocalResolvedLedgerPin, type SemanticResolvedPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin, type LocalSemanticValue, type LocalClaimKey } from "./semantic-meaning.js"
 import { executeLocalReadSelection, executeExactReadSelection, prepareCurrentLedgerRead, resumeLocalReadSelection,
-  resumeAcknowledgementRead, resumeExactContinuation, stageAcknowledgementOrigin, stageExactOrigin, semanticReadFailure, type LedgerReadAuthority } from "./semantic-domain.js"
+  resumeAcknowledgementRead, resumeExactContinuation, stageAcknowledgementOrigin, stageExactOrigin, semanticReadFailure, semanticGitHubAccess, type LedgerReadAuthority } from "./semantic-domain.js"
 import { SemanticReadBudget } from "./semantic-read-budget.js"
 import type { LocalCandidateAuthority } from "./semantic-reader.js"
 import type { SemanticAcknowledgements, SemanticInvocation, LocalReadIntent, LocalReadSelection, LocalReadTarget, LocalReturnedTarget, ExactReadIntent, ExactReadOrigin } from "./semantic-ack.js"
@@ -30,7 +31,7 @@ const publicRef=(r:Extract<Meaning["scope"]["subjects"][number],{kind:"source"}>
   {state:"established",pin:pin(r.pin),basis:r.basis.map(pin)}:{state:"qualified",locator:r.locator,reason:r.reason}
 const subject=(s:Meaning["scope"]["subjects"][number])=>s.kind==="source"?{kind:s.kind,ref:publicRef(s.ref)}:
   s.kind==="described"?{kind:s.kind,description:s.description}:{kind:s.kind,ref:s.ref}
-const exactSubject=(p:Pin)=>({kind:"source",ref:{state:"established",pin:pin(p),basis:[pin(p)]}})
+const exactSubject=(p:SemanticResolvedPin)=>({kind:"source",ref:{state:"established",pin:pin(p),basis:[pin(p)]}})
 const evidence=(e:Meaning["evidence"][number])=>({ref:publicRef(e.ref),role:e.role,stage:e.stage,strength:e.strength,
   actor:e.actor,scope:e.scope,basis:e.basis.map(pin)})
 const gaps=(kind:string,detail:string)=>({kind,detail})
@@ -82,7 +83,8 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
   const nodes=new Map<string,{candidate:Candidate;slot:number}>()
   const nodeID=(c:Candidate,slot:number)=>canonical(c.record.data.semantic_v1===undefined?pin(c.pin):id(c.pin,slot))
   const roots=new Map(read.candidates.map(c=>[key(c.pin),c]))
-  const exact=seed?.kind==="source"?[seed.pin]:seed?.kind==="claim"?[]:page.pair??(page.subject?[page.subject]:[])
+  const requested=seed?.kind==="source"?[seed.pin]:seed?.kind==="claim"?[]:page.pair??(page.subject?[page.subject]:[])
+  const exact=[...requested,...requested.flatMap(p=>read.ciStages.flatMap(stage=>stage.references.some(ci=>same(ci.pin,p))&&stage.subject?[stage.subject]:[]))]
   const originals=new Set([...read.originals.map(o=>key(o.pin)),...read.externalPins.map(key)])
   if(exact.some(p=>!originals.has(key(p)))||seed?.kind==="claim"&&!originals.has(key(claimPin(seed.claim,read.boundary.storeID))))return refuse()
   for(const c of read.candidates)for(const s of slots(c)){
@@ -326,8 +328,8 @@ function envelope(result:Record<string,unknown>,mode:HistoryFormat){
   return lines.join("\n\n")+SEMANTIC_APPENDIX+json
 }
 const placeholder="sk1_"+"0".repeat(32)
-const fits=(read:Read,content:string)=>Buffer.byteLength(content,"utf8")<=read.budget.limits.maxResponseBytes&&content.split("\n").length<=read.budget.limits.maxResponseLines
-const ensure=(read:Read,content:string)=>{read.budget.check();if(!fits(read,content))return refuse()
+const fits=(read:Pick<Read,"budget">,content:string)=>Buffer.byteLength(content,"utf8")<=read.budget.limits.maxResponseBytes&&content.split("\n").length<=read.budget.limits.maxResponseLines
+const ensure=(read:Pick<Read,"budget">,content:string)=>{read.budget.check();if(!fits(read,content))return refuse()
   decodeSemanticHistoryEnvelope(content,!content.startsWith("{"));return content}
 const bound=20
 function pageView(read:Read,all:readonly Candidate[],offset:number,question:string,page:HistoryNeed,mode:HistoryFormat,
@@ -467,7 +469,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     const reselect={...baseAction,purpose:"reselect",label:"Ask a fresh question",description:"Establish a new authorized selection; no reuse of old grants.",
       input:{operation:"discover",question,temporal:page.temporal,limit:page.limit,
         scope:typeof read.boundary.scope==="string"?{kind:read.boundary.scope}:read.boundary.scope,
-        ...(page.subject?{subject:{kind:"known",ref:{kind:"pin",pin:pin(page.subject)}}}:page.description?{subject:{kind:"described",description:page.description}}:{})}}
+        ...(page.subject&&isLedgerPin(page.subject)?{subject:{kind:"known",ref:{kind:"pin",pin:pin(page.subject)}}}:page.description?{subject:{kind:"described",description:page.description}}:{})}}
     const result=(tokens:readonly string[])=>{
       const returnedTargets=plan.flatMap(o=>o.targets),omitted=plan.length<required.length+tail.length
       const view=makeFoundation(read,question,page,props,more,omitted,
@@ -520,8 +522,17 @@ function originalView(read:Read,p:Pin,offset:number,mode:HistoryFormat,expected?
   read.budget.check()
   const found=read.originals.find(o=>same(o.pin,p))
   if(!found)return invalidate()
-  const {bytes,encoded}=stream(found.record),hash=sha(encoded)
-  if(sha(bytes)!==p.revision||expected!==undefined&&expected!==hash||offset<0||offset>=encoded.length)return invalidate()
+  // An exact ledger stream containing private external locators is not
+  // eligible for raw public release. Do not silently relabel redacted bytes.
+  if(read.originals.some(o=>same(o.pin,p)&&o.required?.some(dep=>!isLedgerPin(dep))))return refuse()
+  const {bytes,encoded}=stream(found.record)
+  if(sha(bytes)!==p.revision)return invalidate()
+  return fragmentView(read,p,p.revision,encoded,offset,mode,expected,standalone,boundIntent)
+}
+function fragmentView(read:Pick<Read,"budget">,p:SemanticResolvedPin,representationHash:string,encoded:string,offset:number,mode:HistoryFormat,expected?:string,standalone=false,
+  boundIntent?:Extract<ExactReadIntent,{purpose:"original-next"}>){
+  const hash=sha(encoded)
+  if(expected!==undefined&&expected!==hash||offset<0||offset>=encoded.length)return invalidate()
   const split=(n:number)=>n>0&&n<encoded.length&&/[\uD800-\uDBFF]/.test(encoded[n-1]!)&&/[\uDC00-\uDFFF]/.test(encoded[n]!)
   if(split(offset))return invalidate()
   const bounds:FragmentBounds=boundIntent?.response_bounds??{maxResponseBytes:read.budget.limits.maxResponseBytes,maxResponseLines:read.budget.limits.maxResponseLines}
@@ -530,8 +541,8 @@ function originalView(read:Read,p:Pin,offset:number,mode:HistoryFormat,expected?
   const build=(from:number,to:number)=>{
     const more=to<encoded.length
     const result=(tokens:readonly string[])=>({kind:"original",format,status:"available",
-      representation:{pin:pin(p),representation_sha256:p.revision,integrity:{kind:"owner-verified",basis:"Exact canonical retained ledger bytes and revision."},
-        coverage:{kind:"complete-selected-representation",detail:"Exact retained ledger original; not complete native history."},omissions:[]},
+      representation:{pin:pin(p),representation_sha256:representationHash,integrity:{kind:"owner-verified",basis:isLedgerPin(p)?"Exact canonical retained ledger bytes and revision.":"Exact owner-validated identity and selected representation digest."},
+        coverage:{kind:"complete-selected-representation",detail:isLedgerPin(p)?"Exact retained ledger original; not complete native history.":"Complete selected owner representation; not proof of tested checkout or named execution."},omissions:[]},
       fragment:{encoding:"canonical-json",offset_unit:"utf16",from,to,total_characters:encoded.length,total_utf8_bytes:totalBytes,
         content_json:encoded.slice(from,to),content_json_sha256:hash,complete:from===0&&!more},
       relations:[],gaps:[],navigation:[...(more?[nextAction(tokens[0]!)]:[]),...(standalone?[expandAction(source,tokens[more?1:0]!)]:[])],
@@ -590,8 +601,27 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         const all=ordered(read,request.question,request.page)
         await includeSelectedCI(read,all,request.page.limit)
         return {ordered:orderedMembers(all),...pageView(read,all,0,request.question,request.page,mode)}
-      },{projection:true,page:request.page,exactRoots:request.page.pair??(request.page.subject?[request.page.subject]:[])})
+      },{projection:true,page:request.page,exactRoots:request.page.pair??(request.page.subject&&isLedgerPin(request.page.subject)?[request.page.subject]:[])})
     }
+    const externalView=async(ref:unknown,representation:string,expectedRevision?:string,expectedHash?:string,
+      prior?:ExactReadOrigin,next?:Extract<ExactReadIntent,{purpose:"original-next"}>,current=()=>true)=>{
+      const budget=new SemanticReadBudget(signal,authority.limits),github=semanticGitHubAccess(authority,budget)??refuse()
+      const reservation=registry.reserve(invocation,3)
+      try{
+        const exact=await github.original(ref,representation,expectedRevision,expectedHash)
+        if(!current())return invalidate()
+        budget.reserveFinal(exact.resources,3)
+        const encoded=canonical({encoding:"utf8",value:exact.bytes},new ProcessingBudget(PROCESSING_LIMITS.valueChars))
+        const v=fragmentView({budget},exact.pin,exact.representation_sha256,encoded,next?.offset??0,mode,prior?.stream_sha256,true,next)
+        const origin:ExactReadOrigin={source:exact.pin,material:[exact.pin],representation_sha256:exact.representation_sha256,stream_sha256:v.stream_sha256,from:v.from,to:v.to}
+        const staged=registry.stageExactSelection(reservation,origin,v.intents),content=ensure({budget},v.serialize(staged.tokens))
+        await authority.assertRoute();await github.assertCurrent(exact.pin)
+        const req=(digest:string)=>semanticNativeReadRequest(authority.invocation,exact.resources,digest)
+        await budget.final(exact.resources,content,staged.tokens.length,d=>authority.assertAudience(req(d)),d=>authority.assertNative(req(d)),()=>{if(!current())invalidate()})
+        signal.throwIfAborted();staged.publish();return content
+      }finally{registry.release(reservation)}
+    }
+    if("externalRef" in request)return await externalView(request.externalRef,request.representation,request.expectedRevision,request.expectedHash)
     if("pin" in request){
       return await executeExactReadSelection(store,registry,invocation,authority,signal,request.pin,3,read=>originalView(read,request.pin,0,mode,undefined,true))
     }
@@ -605,7 +635,15 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         const {read,intent,selection}=resumed
         reservation=registry.reserve(invocation,bound)
         if(intent.purpose==="inspect"||intent.purpose==="original-next"){
-          if(!isLedgerPin(intent.target))return invalidate()
+          if(!isLedgerPin(intent.target)){
+            if(intent.purpose!=="inspect")return invalidate()
+            const exact=await read.includeOriginal(intent.target)
+            const encoded=canonical({encoding:"utf8",value:exact.bytes},new ProcessingBudget(PROCESSING_LIMITS.valueChars))
+            const v=fragmentView(read,intent.target,exact.representation_sha256,encoded,0,mode,undefined,true)
+            const origin:ExactReadOrigin={source:intent.target,material:[intent.target],representation_sha256:exact.representation_sha256,stream_sha256:v.stream_sha256,from:v.from,to:v.to}
+            const staged=registry.stageExactSelection(reservation,origin,v.intents),content=ensure(read,v.serialize(staged.tokens))
+            await read.release(content,staged.tokens.length);signal.throwIfAborted();staged.publish();return content
+          }
           // The first page-bound inspection reauthorizes the complete parent.
           // A newly delivered exact original has its own owner basis thereafter.
           const v=originalView(read,intent.target,intent.purpose==="inspect"?0:intent.offset,mode,
@@ -625,7 +663,6 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         }else if(intent.purpose==="expand"){
           question=intent.question
           const target=intent.target.kind==="source"?intent.target.pin:claimPin(intent.target.claim,selection.storeID)
-          if(!isLedgerPin(target))return invalidate()
           need={limit:intent.limit,temporal:need.temporal,bounds:need.bounds,subject:target}
           all=ordered(read,question,need,intent.target)
         }else if(intent.purpose==="compare"){
@@ -640,6 +677,23 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         const tokens=staged?.tokens??[],content=ensure(read,view.serialize(tokens))
         await read.release(content,tokens.length);signal.throwIfAborted();staged?.publish();return content
       }finally{registry.release(reservation);resumed.releaseBinding()}
+    }
+    if(binding.kind==="exact-read"&&(request.operation==="expand"||request.operation==="continue")){
+      const borrowed=registry.borrowExactOrigin(invocation,request.handle,request.operation==="expand"?"expand":"original-next")
+      try{
+        const {origin,intent}=borrowed.binding
+        if(!isLedgerPin(origin.source)){
+          if(intent.purpose==="original-next")return await externalView(origin.source,origin.source.representation,origin.source.revision,origin.representation_sha256,origin,intent,borrowed.current)
+          if(intent.purpose!=="expand")return invalidate()
+          const seed:LocalReadTarget={kind:"source",pin:origin.source},question=intent.question
+          const page:HistoryNeed={limit:intent.limit,temporal:"current",subject:origin.source}
+          return await executeLocalReadSelection(store,registry,invocation,authority,signal,"current-location",question,bound,read=>{
+            if(!borrowed.current())return invalidate()
+            const all=ordered(read,question,page,seed)
+            return {ordered:orderedMembers(all),...pageView(read,all,0,question,page,mode)}
+          },{projection:true,page,externalOrigins:[{pin:origin.source,representation_sha256:origin.representation_sha256}],externalCurrent:borrowed.current})
+        }
+      }finally{borrowed.release()}
     }
     if(request.operation==="expand"&&(binding.kind==="acknowledgement"||binding.kind==="exact-read")){
       const budget=new SemanticReadBudget(signal,authority.limits)
@@ -681,7 +735,8 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
       },3)
       try{
         if(resumed.intent.purpose!=="original-next")return invalidate()
-        const {read,origin}=resumed,v=originalView(read,origin.source,resumed.intent.offset,mode,origin.stream_sha256,true,resumed.intent)
+        const {read,origin}=resumed;if(!isLedgerPin(origin.source))return invalidate()
+        const v=originalView(read,origin.source,resumed.intent.offset,mode,origin.stream_sha256,true,resumed.intent)
         const reservation=registry.reserve(invocation,3)
         try{
           const staged=registry.stageExactSelection(reservation,{...origin,from:v.from,to:v.to},v.intents)

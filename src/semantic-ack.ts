@@ -54,11 +54,12 @@ export type LocalReadSelection=Readonly<{
   sessions:readonly string[];resources:readonly string[];material:readonly SemanticResolvedPin[];
   ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly SemanticResolvedPin[];claims?:readonly LocalClaimKey[];slots?:readonly number[]}>[];
   returnedTargets:readonly LocalReturnedTarget[];
-  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin];bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>;
+  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:SemanticResolvedPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin];bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>;
   // Exact standalone/known-subject origins and separately pinned target inventory.
   exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly SemanticResolvedPin[]}>[];
   targetBasis?:Readonly<{material:readonly SemanticResolvedPin[];resources:readonly string[]}>
   ciSubjects?:readonly import("./semantic-github-pin.js").GitHubCommitPin[]
+  externalOrigins?:readonly Readonly<{pin:import("./semantic-github-pin.js").GitHubResolvedPin;representation_sha256:string}>[]
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
@@ -74,12 +75,12 @@ export type LocalReturnedTarget=Readonly<{
   purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation"|"original-next"|"current-page">;
   target:LocalReadTarget
 }>
-export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly SemanticResolvedPin[];
+export type ExactReadOrigin=Readonly<{source:SemanticResolvedPin;material:readonly SemanticResolvedPin[];
   representation_sha256:string;stream_sha256:string;from:number;to:number}>
 export type ExactReadIntent=
   | Readonly<{purpose:"original-next";offset:number;fragment_bound:number;response_bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>
-  | Readonly<{purpose:"expand";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>;direction:"incoming"|"both";role:string|null;question:string;limit:number}>
-  | Readonly<{purpose:"record-reference";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>}>
+  | Readonly<{purpose:"expand";target:Readonly<{kind:"source";pin:SemanticResolvedPin}>;direction:"incoming"|"both";role:string|null;question:string;limit:number}>
+  | Readonly<{purpose:"record-reference";target:Readonly<{kind:"source";pin:SemanticResolvedPin}>}>
 type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin;intent:ExactReadIntent}
 type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
@@ -272,7 +273,7 @@ export class SemanticAcknowledgements{
   }
   stageExactSelection(reservation:Reservation,origin:ExactReadOrigin,intents:readonly ExactReadIntent[]){
     if(!shape(origin,["source","material","representation_sha256","stream_sha256","from","to"])||
-      !validHash(origin.representation_sha256)||origin.representation_sha256!==origin.source.revision||!validHash(origin.stream_sha256)||
+      !validHash(origin.representation_sha256)||(isLedgerPin(origin.source)&&origin.representation_sha256!==origin.source.revision)||!validHash(origin.stream_sha256)||
       !Number.isSafeInteger(origin.from)||origin.from<0||!Number.isSafeInteger(origin.to)||origin.to<=origin.from||origin.to-origin.from>8192||
       !origin.material.some(p=>canonical(p)===canonical(origin.source))||!intents.length||intents.length>20)return refuse()
     for(const intent of intents){

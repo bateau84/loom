@@ -129,7 +129,7 @@ export function decodeSemanticHistoryEnvelope(text:string,markdown=false){
     const nav=navigationIntegrity(result),f=mapping(result.fragment),r=mapping(result.representation)
     const from=f.from as number,to=f.to as number,total=f.total_characters as number,content=f.content_json as string
     if(to-from!==content.length||content.length<1||to>total||f.complete!==(from===0&&to===total)||
-      r.representation_sha256!==mapping(r.pin).revision||nav.filter(n=>n.purpose==="continue").length!==(to<total?1:0))return fail()
+      (mapping(r.pin).representation==="ledger-original"&&r.representation_sha256!==mapping(r.pin).revision)||nav.filter(n=>n.purpose==="continue").length!==(to<total?1:0))return fail()
     if(f.complete){
       let decoded:unknown;try{decoded=JSON.parse(content)}catch{return fail()}
       if(!matches(decoded,obj({encoding:lit("utf8"),value:empty()}))||canonical(decoded)!==content||

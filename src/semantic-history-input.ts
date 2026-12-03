@@ -55,6 +55,7 @@ export type HistoryNeed=NonNullable<LocalReadSelection["page"]>
 export type HistoryRequest=
   | {operation:"discover"|"compare";question:string;scope:LocalReadScope;page:HistoryNeed;format:HistoryFormat}
   | {operation:"inspect";pin:LocalResolvedLedgerPin;format:HistoryFormat}
+  | {operation:"inspect";externalRef:unknown;representation:"owner-fields"|"owner-original";expectedRevision?:string;expectedHash?:string;format:HistoryFormat}
   | {operation:"inspect"|"compare"|"expand"|"continue"|"open-report";handle:string;format:HistoryFormat}
 function localKnownRef(value:unknown,storeID:string){
   if(!matchesSemanticGrammar(value,historyKnownRefSchema))return invalid()
@@ -98,6 +99,11 @@ export function parseHistoryRequest(value:unknown,storeID:string):HistoryRequest
       if(!matchesSemanticGrammar(v.representation,representationKindSchema)||!matchesSemanticGrammar(v.ref,historyKnownRefSchema))return invalid()
       if(v.expected_revision!==undefined)nonempty(v.expected_revision,131072)
       if(v.expected_representation_sha256!==undefined)hash(v.expected_representation_sha256)
+      if(v.representation==="owner-fields"||v.representation==="owner-original"){
+        const ref=mapping(v.ref)
+        if(!(ref.kind==="github"&&shape(ref,["kind","locator"])||ref.kind==="pin"&&shape(ref,["kind","pin","locator"])))throw new UnsupportedHistoryInput("scope-unavailable")
+        return {operation:"inspect",externalRef:v.ref,representation:v.representation,expectedRevision:v.expected_revision===undefined?undefined:nonempty(v.expected_revision,131072),expectedHash:v.expected_representation_sha256===undefined?undefined:hash(v.expected_representation_sha256),format}
+      }
       if(v.representation!=="ledger-original")throw new UnsupportedHistoryInput("representation-unavailable")
       const pin=localKnownRef(v.ref,storeID)
       if(v.expected_revision!==undefined&&hash(v.expected_revision)!==pin.revision)return invalid()

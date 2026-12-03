@@ -5,7 +5,7 @@ import type { LocalWriteFinalizer } from "./semantic-record.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, isLedgerPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin, type SemanticResolvedPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin } from "./semantic-meaning.js"
 import type { Store } from "./store.js"
-import { githubSemanticAccess, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIStage } from "./external-originals.js"
+import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIStage } from "./external-originals.js"
 import { SemanticReadBudget, SEMANTIC_READ_LIMITS, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
@@ -214,7 +214,9 @@ export async function stageExactLedgerRead(store:Store,authority:LedgerReadAutho
   return {admitted,plan,resources,budget,root,github}
 }
 
-export type LocalReadOptions=Readonly<{budget?:SemanticReadBudget;lanes?:LaneAllocation;projection?:boolean;page?:LocalReadSelection["page"];origins?:readonly StagedLocalOrigin[];exactRoots?:readonly LocalResolvedLedgerPin[]}>
+type ExternalExactOrigin=NonNullable<LocalReadSelection["externalOrigins"]>[number]
+type ExternalOriginal=Awaited<ReturnType<GitHubSemanticAccess["original"]>>
+export type LocalReadOptions=Readonly<{budget?:SemanticReadBudget;lanes?:LaneAllocation;projection?:boolean;page?:LocalReadSelection["page"];origins?:readonly StagedLocalOrigin[];exactRoots?:readonly LocalResolvedLedgerPin[];externalOrigins?:readonly ExternalExactOrigin[];externalCurrent?:()=>boolean}>
 /** Local-only composition for T05. General owner composition stages each
  * qualified owner above, then reserves the actual union and lane allocation.
  * Only owner hydration is allocated by default; future matching/traversal
@@ -235,8 +237,14 @@ export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadA
     origins.push({...stage,current:()=>true})
   }
   const target=pinned?.targetBasis?{...pinned,material:pinned.targetBasis.material,resources:pinned.targetBasis.resources}:pinned
+  const externalOrigins=pinned?.externalOrigins??options?.externalOrigins??[]
+  const external:ExternalOriginal[]=[]
+  for(const origin of externalOrigins){
+    const github=semanticGitHubAccess(authority,budget)??unavailable()
+    external.push(await github.original(origin.pin,origin.pin.representation,origin.pin.revision,origin.representation_sha256))
+  }
   const staged=await stageCurrentLedgerRead(store,authority,budget,scope,target)
-  const read=await finishLocalLedgerRead(store,authority,signal,staged,offers,target?.material,options,origins)
+  const read=await finishLocalLedgerRead(store,authority,signal,staged,offers,target?.material,options,origins,external)
   for(const subject of pinned?.ciSubjects??[])await read.includeCI(subject)
   if(pinned&&(canonical(read.material)!==canonical(pinned.material)||canonical(read.resources)!==canonical(pinned.resources)))throw new SemanticReadInvalidated()
   return read
@@ -255,15 +263,15 @@ type StagedLocalOrigin=StagedLocalRead&Readonly<{current():boolean;root?:LocalRe
  * projection and releases the borrowed origin binding in its finally path. */
 export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
   signal:AbortSignal,staged:StagedLocalRead,offers:number,
-  expected?:readonly SemanticResolvedPin[],options?:LocalReadOptions,origins:readonly StagedLocalOrigin[]=[]){
+  expected?:readonly SemanticResolvedPin[],options?:LocalReadOptions,origins:readonly StagedLocalOrigin[]=[],external:readonly ExternalOriginal[]=[]){
   const {admitted,plan,budget}=staged
   const stages=[...origins,staged]
   if(budget.signal!==signal||new Set(stages.map(s=>s.plan)).size!==stages.length||
     stages.some(s=>s.budget!==budget||s.admitted.storeID!==admitted.storeID||s.admitted.location!==admitted.location||
       canonical(s.admitted.invocation)!==canonical(authority.invocation)))return unavailable()
-  const checkOrigins=()=>{if(origins.some(origin=>!origin.current()))throw new SemanticReadInvalidated()}
+  const checkOrigins=()=>{if(options?.externalCurrent&&!options.externalCurrent()||origins.some(origin=>!origin.current()))throw new SemanticReadInvalidated()}
   checkOrigins()
-  const baseResources=distinct(stages.flatMap(s=>s.resources))
+  const baseResources=distinct([...stages.flatMap(s=>s.resources),...external.flatMap(e=>e.resources)])
   let resources=baseResources
   budget.reserveFinal(resources,offers)
   const c=stages.reduce((cost,s)=>({
@@ -292,13 +300,26 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   const union=new Map<string,SemanticResolvedPin>()
   for(const pin of [...originMaterials,...selected.material]){
     const key=canonical(pin.key),old=union.get(key)
-    if(old&&old.revision!==pin.revision)throw new SemanticReadInvalidated()
+    if(old&&canonical(old)!==canonical(pin))throw new SemanticReadInvalidated()
     union.set(key,pin)
   }
+  const addPin=(p:SemanticResolvedPin)=>{const k=canonical(p.key),old=union.get(k);if(old&&canonical(old)!==canonical(p))throw new SemanticReadInvalidated();union.set(k,p)}
+  for(const e of external){addPin(e.pin);addPin(e.subject)}
   let material=Object.freeze([...union.values()])
-  const github=staged.github,ciStages:GitHubCIStage[]=[]
+  const github=staged.github,ciStages:GitHubCIStage[]=external.map(e=>e.proof)
   const externalPins=new Map<string,GitHubResolvedPin>(material.filter(p=>!isLedgerPin(p)).map(p=>[canonical(p),p]))
-  const ciSubjects:GitHubCommitPin[]=[]
+  const ciSubjects:GitHubCommitPin[]=[],externalOrigins:ExternalExactOrigin[]=external.map(e=>({pin:e.pin,representation_sha256:e.representation_sha256}))
+  const addExternal=(pins:readonly GitHubResolvedPin[],selected:readonly string[])=>{
+    const next=distinct([...resources,...selected]);if(!budget.tryExtendFinal(next))return false
+    resources=next;for(const p of pins){addPin(p);externalPins.set(canonical(p),p)}
+    material=Object.freeze([...union.values()]);return true
+  }
+  const includeOriginal=async(pin:GitHubResolvedPin)=>{
+    if(!github)return unavailable()
+    const exact=await github.original(pin,pin.representation,pin.revision)
+    if(!addExternal([exact.pin,exact.subject],exact.resources))return unavailable()
+    return exact
+  }
   const includeCI=async(subject:GitHubCommitPin)=>{
     if(!github||ciSubjects.some(p=>canonical(p)===canonical(subject)))return
     budget.check()
@@ -306,11 +327,8 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     try{stage=await github.findCommitEvidence(subject)}catch(error){budget.signal.throwIfAborted();if(error instanceof SemanticReaderUnavailable){budget.check();return}throw error}
     if(!stage.subject||stage.coverage==="inconsistent"||stage.coverage==="unavailable")return
     const additions=stage.references.flatMap(ref=>[ref.pin,...ref.basis])
-    const nextResources=distinct([...resources,...stage.resources])
-    if(!budget.tryExtendFinal(nextResources))return
-    resources=nextResources
-    for(const p of additions){const k=canonical(p.key),old=union.get(k);if(old&&canonical(old)!==canonical(p))throw new SemanticReadInvalidated();union.set(k,p);externalPins.set(canonical(p),p)}
-    material=Object.freeze([...union.values()]);ciStages.push(stage);ciSubjects.push(subject)
+    if(!addExternal(additions,stage.resources))return
+    ciStages.push(stage);ciSubjects.push(subject)
   }
   if(expected&&canonical(selected.material.map(pin=>canonical(pin)).sort())!==canonical(expected.map(pin=>canonical(pin)).sort()))throw new SemanticReadInvalidated()
   const status=selected.candidates.length?"available" as const:"insufficient" as const
@@ -366,12 +384,12 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   }:{}
   const ownerReads=new Map(stages.map((stage,i)=>[stage.plan,i===origins.length?selected:originReads[i]!.read]))
   return {budget,boundary:admitted,candidates:selected.candidates,originals,get material(){return material},get resources(){return resources},release,status,
-    get selectionBasis(){return ciStages.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects])}:selectionBasis},ownerReads,
-    includeCI,get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
+    get selectionBasis(){return ciStages.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),externalOrigins:Object.freeze([...externalOrigins])}:selectionBasis},ownerReads,
+    includeCI,includeOriginal,get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"
-  if(error instanceof SemanticReaderUnavailable)return "scope-unavailable"
+  if(error instanceof SemanticReaderUnavailable||error instanceof SourceGap||recoverable(error))return "scope-unavailable"
   throw error
 }
 
@@ -568,6 +586,7 @@ export async function resumeExactOrigin(store:Store,registry:SemanticAcknowledge
   catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
   try{
     const {origin,intent}=borrowed.binding
+    if(!isLedgerPin(origin.source))return unavailable()
     const read=await prepareExactLedgerRead(store,authority,signal,origin.source,offers,origin.material)
     if(!borrowed.current()||!verifyStream(read,origin))throw new SemanticReadInvalidated()
     return {read:{...read,release:async(content:string,count:number)=>{
@@ -647,6 +666,7 @@ export async function stageExactOrigin(store:Store,registry:SemanticAcknowledgem
   catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
   try{
     const {origin,intent}=borrowed.binding
+    if(!isLedgerPin(origin.source))return unavailable()
     const staged=await stageExactLedgerRead(store,authority,budget,origin.source,origin.material)
     if(!borrowed.current()||!staged.plan.verifiedOrigin||!verifyStream(staged.plan.verifiedOrigin,origin))throw new SemanticReadInvalidated()
     return {...staged,origin,intent,current:borrowed.current,releaseBinding:borrowed.release}
