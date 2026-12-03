@@ -48,15 +48,16 @@ type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
 export type LocalReadSelection=Readonly<{
   question:string;scope:LocalReadScope;storeID:string;through:number;asOf:string;
   sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
-  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[]}>[];
+  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[];slots?:readonly number[]}>[];
   returnedTargets:readonly LocalReturnedTarget[];
-  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin]}>;
+  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin];bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>;
   // Exact standalone/known-subject origins and separately pinned target inventory.
   exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[]}>[];
   targetBasis?:Readonly<{material:readonly LocalResolvedLedgerPin[];resources:readonly string[]}>
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
+  | Readonly<{purpose:"current-page";position:number;count:number}>
   | Readonly<{purpose:"inspect";target:LocalResolvedLedgerPin}>
   | Readonly<{purpose:"original-next";target:LocalResolvedLedgerPin;offset:number;stream_sha256:string}>
   | Readonly<{purpose:"expand";target:LocalReadTarget;direction:"outgoing"|"incoming"|"both";role:string|null;question:string;limit:number}>
@@ -65,7 +66,7 @@ export type LocalReadIntent=
 /** Explicitly included targets, independently eligible for the named
  * purpose in this page. Neither ordering nor material membership is an offer. */
 export type LocalReturnedTarget=Readonly<{
-  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation"|"original-next">;
+  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation"|"original-next"|"current-page">;
   target:LocalReadTarget
 }>
 export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
@@ -79,7 +80,7 @@ type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSel
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
 export type PageRecordingReference=Readonly<{selection:LocalReadSelection;target:LocalReadTarget;current():boolean}>
 type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly LocalResolvedLedgerPin[];selection?:LocalReadSelection;current():boolean;release():void}>
-export type PageRecordingFinalizer=(proposal:string,append:()=>LedgerRecord)=>Promise<LedgerRecord>
+export type PageRecordingFinalizer=(proposal:string,append:(verifyParent?:()=>void)=>LedgerRecord)=>Promise<LedgerRecord>
 function immutable<T>(value:T):T{
   if(value&&typeof value==="object"){
     for(const child of Object.values(value))immutable(child)
@@ -173,13 +174,13 @@ export class SemanticAcknowledgements{
   }
   /** Classify only an existing recipient/purpose-bound action. No owner access
    * or fallback after a failed read. The consumer must still borrow/revalidate. */
-  historyBinding(invocation:SemanticInvocation,token:string,operation:"inspect"|"expand"|"continue"|"compare"){
+  historyBinding(invocation:SemanticInvocation,token:string,operation:"inspect"|"expand"|"continue"|"compare"|"open-report"){
     if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
     const entry=this.entries.get(token)
     if(!entry||entry.binding.recipient!==recipient(invocation))return refuse()
     const b=entry.binding
     const purpose=typeof b.intent==="string"?b.intent:b.intent.purpose
-    if(operation==="continue"?purpose!=="continue-foundation"&&purpose!=="original-next":purpose!==operation)return refuse()
+    if(operation==="continue"?purpose!=="continue-foundation"&&purpose!=="original-next":operation==="open-report"?purpose!=="current-page":purpose!==operation)return refuse()
     return {kind:"kind" in b?b.kind:"acknowledgement" as const,purpose}
   }
   /** Standalone recording offers share the ordinary writer's exact dependency
@@ -217,12 +218,17 @@ export class SemanticAcknowledgements{
     if(!intents.length||intents.length>20)return refuse()
     const material=new Set(selection.material.map(pin=>canonical(pin)))
     if(!selection.question.trim()||selection.question.length>8000||!Number.isSafeInteger(selection.through)||selection.through<0||
-      selection.ordered.some(member=>!material.has(canonical(member.pin))||member.basis.some(pin=>!material.has(canonical(pin))))||
+      selection.ordered.some(member=>!material.has(canonical(member.pin))||member.basis.some(pin=>!material.has(canonical(pin)))||
+        (member.slots!==undefined&&(!member.slots.length||new Set(member.slots).size!==member.slots.length||
+          member.slots.some(slot=>!Number.isSafeInteger(slot)||slot<0||slot>=Math.max(1,originals.find(o=>canonical(o.pin)===canonical(member.pin))?.claimSlots??0)))))||
       new Set(selection.ordered.map(member=>canonical(member.pin.key))).size!==selection.ordered.length)return refuse()
     assertLocalReturnedTargets(selection,originals)
     for(const intent of intents){
       if(intent.purpose==="continue-foundation"){
         if(!shape(intent,["purpose","position"])||!Number.isSafeInteger(intent.position)||intent.position<0||intent.position>=selection.ordered.length)return refuse()
+      }else if(intent.purpose==="current-page"){
+        if(!shape(intent,["purpose","position","count"])||!Number.isSafeInteger(intent.position)||intent.position<0||
+          !Number.isSafeInteger(intent.count)||intent.count<1||intent.count>20||intent.position+intent.count>selection.ordered.length)return refuse()
       }else if(intent.purpose==="original-next"){
         if(!shape(intent,["purpose","target","offset","stream_sha256"])||!Number.isSafeInteger(intent.offset)||intent.offset<1||!validHash(intent.stream_sha256)||
           !selectionTarget(selection,"inspect",{kind:"source",pin:intent.target}))return refuse()

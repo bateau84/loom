@@ -706,7 +706,7 @@ function checkCandidateObservations(meta:Descriptor,units:ReadonlyMap<string,Can
 /** Internal exact originals already hydrated under the admitted owner plan.
  * The descriptor's slot count is not inferred from projector input. Retaining
  * supporting originals here neither ranks them nor offers navigation. */
-export type LocalReadOriginal=Readonly<{pin:LocalResolvedLedgerPin;record:LedgerRecord;claimSlots:number}>
+export type LocalReadOriginal=Readonly<{pin:LocalResolvedLedgerPin;record:LedgerRecord;claimSlots:number;required?:readonly LocalResolvedLedgerPin[]}>
 export type ExactLocalCandidate=Readonly<{
   root:LocalResolvedLedgerPin
   expected?:readonly LocalResolvedLedgerPin[]
@@ -868,7 +868,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
           const row=candidateBytes(db,unit,through,budget,id===canonical(candidate.root)?"significant":"dependencies")
           const prior=originals.get(id)
           if(prior&&prior.pin.revision!==row.pin.revision)return unavailable()
-          if(!prior)originals.set(id,Object.freeze({...row,claimSlots:descriptorSlots(unit.meta,storeID)}))
+          if(!prior)originals.set(id,Object.freeze({...row,claimSlots:descriptorSlots(unit.meta,storeID),required:unit.required}))
           closure.push(row.pin)
           if(id===canonical(candidate.root))selected=row
         }

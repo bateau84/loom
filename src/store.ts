@@ -259,7 +259,7 @@ export class Store {
   }
   async recordAdmittedSemantic(actor:Actor,focus:Focus|undefined,input:unknown,authority:LocalBaseWriteAuthority,
     signal:AbortSignal,resolve?:ReturnedReferenceResolver,maxOwnerCalls=24,
-    finalize?:(proposal:string,append:()=>LedgerRecord)=>Promise<LedgerRecord>){
+    finalize?:(proposal:string,append:(verifyParent?:()=>void)=>LedgerRecord)=>Promise<LedgerRecord>){
     signal.throwIfAborted()
     const storeID=this.reviews.storeID
     nonempty(actor.agent,"agent")
@@ -306,10 +306,12 @@ export class Store {
     await boundary(()=>authority.assertWrite(proposal,material))
     if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
     signal.throwIfAborted()
-    const append=()=>{
-      if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
+    let appended=false
+    const append=(verifyParent?:()=>void)=>{
+      if(appended||this.captureScope()!==location)throw new SemanticReaderUnavailable()
       signal.throwIfAborted()
-      return this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs})
+      appended=true
+      return this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs},verifyParent)
     }
     const record=finalize?await finalize(proposal,append):append()
     // Cancellation after the durable transaction withholds the internal
@@ -482,7 +484,7 @@ export class Store {
       throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
     return r
   }
-  private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit):LedgerRecord {
+  private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit,verifyParent?:()=>void):LedgerRecord {
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     if (!["claim", "result", "concern", "assessment", "qa"].includes(input.kind)) throw new Error("Only the host observer may record observations")
     const statement = nonempty(input.statement, "statement")
@@ -496,6 +498,7 @@ export class Store {
         semantic.signal.throwIfAborted()
         this.requireLocalBaseWriter(semantic.storeID)
         assertClassification(this.db)
+        verifyParent?.()
         recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material,semantic.claims)
         for(const ref of semantic.workRefs)this.collaboration.resolveWork(ref)
       }

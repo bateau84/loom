@@ -282,7 +282,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   if(expected&&canonical(selected.material.map(pin=>canonical(pin)).sort())!==canonical(expected.map(pin=>canonical(pin)).sort()))throw new SemanticReadInvalidated()
   const status=selected.candidates.length?"available" as const:"insufficient" as const
   let released=false
-  const release=async(content:string,actualOffers:number,commit?:()=>void)=>{
+  const release=async(content:string,actualOffers:number,commit?:(verify:()=>void)=>void)=>{
     if(released)throw new SemanticReadInvalidated()
     released=true
     budget.check()
@@ -310,14 +310,17 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
         },()=>{
           // Same already admitted identities, no async work, new material,
           // policy inference or post-decision owner I/O.
-          if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
-          checkOrigins();checkLimits()
-          for(const stage of stages)stage.plan.verifyCurrent()
-          // A page-reference write, if composed by the trusted Store owner,
-          // commits synchronously after this same final decision and snapshot
-          // revalidation. No new read authority or asynchronous work here.
-          budget.check()
-          commit?.()
+          const verify=()=>{
+            if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
+            checkOrigins();checkLimits()
+            for(const stage of stages)stage.plan.verifyCurrent()
+            budget.check()
+          }
+          // For a page-reference write, the Store runs this final synchronous
+          // verification inside its own BEGIN IMMEDIATE append transaction.
+          // No independent snapshot gap or asynchronous owner I/O.
+          if(commit)commit(verify)
+          else verify()
         })
       signal.throwIfAborted()
       return content
@@ -380,11 +383,14 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
     assertLocalReturnedTargets(selection,reads.flatMap(r=>r.originals))
   }
   if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
-  return async(proposal:string,append:()=>import("./model.js").LedgerRecord)=>{
+  return async(proposal:string,append:(verifyParent?:()=>void)=>import("./model.js").LedgerRecord)=>{
     let committed:import("./model.js").LedgerRecord|undefined
-    await read.release(proposal,0,()=>{
+    await read.release(proposal,0,verify=>{
       if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
-      signal.throwIfAborted();committed=append()
+      signal.throwIfAborted();committed=append(()=>{
+        if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
+        verify()
+      })
     })
     return committed??unavailable()
   }
@@ -397,7 +403,7 @@ function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticIn
 }
 type PreparedLocalRead=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
 type LocalProjector=(read:PreparedLocalRead)=>Readonly<{
-  ordered:readonly Readonly<{pin:PreparedLocalRead["material"][number];role:string}>[];
+  ordered:readonly Readonly<{pin:PreparedLocalRead["material"][number];role:string;slots?:readonly number[]}>[];
   // Declares only targets actually included in the projected page and
   // eligible for the specified intent. Supporting originals are not roots.
   returnedTargets:readonly LocalReturnedTarget[];
@@ -425,11 +431,13 @@ export async function executeLocalReadSelection(store:Store,registry:SemanticAck
       if(!match||typeof member.role!=="string"||!member.role)return unavailable()
       const meaning=match.record.data.semantic_v1
       const claims=meaning===undefined?[]:Array.from({length:inspectLocalMeaning(meaning,read.boundary.storeID).slots},(_,slot)=>({record:match.pin.key,revision:match.pin.revision,slot}))
-      return {pin:match.pin,role:member.role,basis:match.basis,claims}
+      if(member.slots&&(!member.slots.length||new Set(member.slots).size!==member.slots.length||
+        member.slots.some(slot=>!Number.isSafeInteger(slot)||slot<0||slot>=Math.max(1,claims.length))))return unavailable()
+      return {pin:match.pin,role:member.role,basis:match.basis,claims,...(member.slots?{slots:member.slots}:{})}
     })
     const selection:LocalReadSelection={question,scope:boundary.scope,storeID:boundary.storeID,through:boundary.through,
       asOf:boundary.asOf,sessions:boundary.domains.map(d=>d.sessionID),resources,
-      material,ordered,returnedTargets:view.returnedTargets,...read.selectionBasis,...(options?.page?{page:options.page}:{})}
+      material,ordered,returnedTargets:view.returnedTargets,...read.selectionBasis,...(options?.page?{page:{...options.page,bounds:{maxResponseBytes:read.budget.limits.maxResponseBytes,maxResponseLines:read.budget.limits.maxResponseLines}}}:{})}
     if(view.intents.length>offers||!Array.isArray(view.returnedTargets)||(!view.intents.length&&view.returnedTargets.length))return unavailable()
     const staged=reservation&&view.intents.length?registry.stageLocalSelection(reservation,selection,view.intents,originals):undefined
     const tokens=staged?.tokens??[]
