@@ -660,7 +660,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       subjects:[{kind:"described",description:"Quorum rotation fence regression"}],
       open_questions:["Is the production fence durable?"]},[])
     const endpoints:LocalClaimKey[]=[]
-    for(let n=0;n<8;n++){
+    for(let n=0;n<16;n++){
       const other=await add(correction.session_id,"Independent attributed counterpoint "+n,{version:1,
         relations:[{kind:"challenges",target:{kind:"claim",claim:root.result.claims[0].id},scope:"Counterpoint "+n}]},[root.pin])
       endpoints.push(other.result.claims[0].id)
@@ -670,7 +670,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     expect(saturated.status).toBe("available")
     const sv=saturated.view
     expect(sv.propositions.map((p:any)=>p.id)).toEqual([root.result.claims[0].id])
-    expect(sv.propositions[0].positions).toHaveLength(8)
+    expect(sv.propositions[0].positions).toHaveLength(16)
     expect(sv.navigation.length+sv.record_references.length).toBeGreaterThanOrEqual(18)
     expect(sv.navigation.length+sv.record_references.length).toBeLessThanOrEqual(20)
     const primaryOffers=(v:any)=>{

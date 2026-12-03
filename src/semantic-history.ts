@@ -321,7 +321,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     if(more)required.push({intent:{purpose:"continue-foundation",position:offset+count},targets:[],render:nextAction})
     const material:Offer[]=[],optional:Offer[]=[],seen=new Set<string>()
     const sourceMap=new Map<string,Pin>(),claimMap=new Map<string,LocalClaimKey>()
-    const directEvidence=new Map<string,Pin>(),relatedClaims=new Map<string,LocalClaimKey>()
+    const directEvidence=new Map<string,Pin>(),relationSources=new Map<string,Pin>(),relatedClaims=new Map<string,LocalClaimKey>()
     // Extract only actually public identities, not the owner's private
     // hydration/dependency list. Keep the material roles separate from
     // generic source fan-out.
@@ -353,8 +353,8 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       visit(p.applicability,directEvidence,relatedClaims)
       // These positions/relations can point at exact claims outside this
       // page. They get claim-level exploration, not only record inspection.
-      visit(p.positions,directEvidence,relatedClaims)
-      visit(p.relations.filter(r=>materialKinds.has(r.kind)),directEvidence,relatedClaims)
+      visit(p.positions,relationSources,relatedClaims)
+      visit(p.relations.filter(r=>materialKinds.has(r.kind)),relationSources,relatedClaims)
     }
     const label=(p:Pin)=>{
       const o=originals.get(canonical(pin(p)))??refuse()
@@ -389,8 +389,22 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     // Prioritize direct evidence and material claim endpoints before generic
     // inspections/expansion of every encountered identity. Supporting source
     // recording offers remain separate from navigation handles.
+    // Preserve an actual material route in each relevant lane even if
+    // all remaining actions have to be trimmed. Do not allow many source
+    // identities to consume the entire claim-expansion allowance.
+    const reserveFirst=(targets:Iterable<LocalReadTarget>,purpose:"inspect"|"expand")=>{
+      for(const target of targets){
+        const previous=required.length
+        add(required,target,purpose)
+        if(required.length>previous)break
+      }
+    }
+    reserveFirst(Array.from(directEvidence.values(),p=>({kind:"source" as const,pin:p})),"inspect")
+    reserveFirst(Array.from(relatedClaims.values(),claim=>({kind:"claim" as const,claim})),"expand")
+    reserveFirst(Array.from(relationSources.values(),p=>({kind:"source" as const,pin:p})),"inspect")
     for(const p of directEvidence.values())add(material,{kind:"source",pin:p},"inspect")
     for(const claim of relatedClaims.values())add(material,{kind:"claim",claim},"expand")
+    for(const p of relationSources.values())add(material,{kind:"source",pin:p},"inspect")
     for(const p of directEvidence.values())add(material,{kind:"source",pin:p},"record-reference")
     for(const claim of relatedClaims.values())add(material,{kind:"claim",claim},"record-reference")
     const first=selected[0],second=count>1?selected[1]:undefined
