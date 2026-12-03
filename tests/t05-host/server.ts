@@ -1,0 +1,115 @@
+/** Installed T05 controlled-only composition. All data is synthetic; the
+ * isolated test owner explicitly permits the whole fixture lifecycle.
+ * No production eligibility is inferred, no new public qualification tool. */
+import { Plugin } from "@opencode/plugin"
+import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { randomUUID } from "node:crypto"
+import { providerIdentity } from "../question-host/review-script.js"
+import type { SemanticRecordingOwner, SemanticInvocation } from "../../src/semantic-ack.js"
+import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
+import type { LocalResolvedLedgerPin } from "../../src/semantic-reader.js"
+const provider="question-fixture"
+const providerPackage="aisdk:"+new URL("../question-host/provider.mjs",import.meta.url).href
+const usage={inputTokens:{total:1,noCache:1,cacheRead:0,cacheWrite:0},outputTokens:{total:1,text:1,reasoning:0}}
+type Job={nonce:string;prompt:string;name:"record"|"history";input:Record<string,unknown>;role:"direct"|"reader"}
+type Jobs=Record<string,Job>
+export default Plugin.define({
+  id:"loom.t05.fixture",
+  async setup(ctx){
+    const root=process.env.LOOM_T05_FIXTURE,packageRoot=process.env.LOOM_T05_PACKAGE
+    if(!root||!packageRoot||realpathSync(ctx.location.directory)!==resolve(join(root,"project")))throw Error("Private T05 fixture required")
+    const audit=(type:string,data:unknown)=>appendFileSync(join(root,"audit.ndjson"),JSON.stringify({type,at:Date.now(),data})+"\n")
+    const location={directory:realpathSync(ctx.location.directory),project_id:ctx.location.project.id,canonical:ctx.location.project.canonical}
+    if(process.env.LOOM_T05_PROBE==="1"){
+      writeFileSync(join(root,"location.json"),JSON.stringify(location))
+      return
+    }
+    const original=JSON.parse(readFileSync(join(root,"location.json"),"utf8"))
+    if(JSON.stringify(location)!==JSON.stringify(original))throw Error("Native location changed after stopped promotion")
+    const prepared=JSON.parse(readFileSync(join(root,"prepared.json"),"utf8")) as {storeID:string;path:string}
+    const jobs=():Jobs=>JSON.parse(readFileSync(join(root,"jobs.json"),"utf8"))
+    const issued=new Set<string>()
+    const load=async(name:string)=>import(pathToFileURL(join(packageRoot,"src",name+".ts")).href)
+    const {createLoomCore}=await load("plugin") as typeof import("../../src/plugin.js")
+    const {SemanticReaderUnavailable}=await load("semantic-reader") as typeof import("../../src/semantic-reader.js")
+    const refuse=():never=>{throw new SemanticReaderUnavailable()}
+    const owned=(sid:string)=>{if(!Object.hasOwn(jobs(),sid))refuse()}
+    const qualified=(sid:string,agent:string,name:"record"|"history",codemode?:boolean)=>{
+      owned(sid)
+      const job=jobs()[sid]!
+      if(job.name!==name||agent!=="t05-"+job.role||codemode!==undefined&&codemode!==(job.role==="reader"))refuse()
+      return job
+    }
+    const pin=(p:LocalResolvedLedgerPin)=>{if(p.key.store_id!==prepared.storeID)refuse();owned(p.key.session_id)}
+    const material=(p:readonly LocalResolvedLedgerPin[])=>p.forEach(pin)
+    const author:SemanticRecordingOwner={
+      assertDeployment(d){if(d.state_path!==prepared.path||d.project_id!==location.project_id||d.directory!==location.directory)refuse()},
+      forInvocation(invocation:SemanticInvocation){
+        const {actor}=invocation
+        const route=()=>qualified(actor.session_id,actor.agent,"record")
+        return {
+          acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+          assertRoute(){route()},
+          assertStorage(id,path){route();if(id!==prepared.storeID||path!==prepared.path)refuse()},
+          assertMetadata:pin,
+          assertMaterial(p,required){pin(p);material(required)},
+          assertFinal(p,hash){material(p);if(!/^[a-f0-9]{64}$/.test(hash))refuse()},
+          assertWrite(proposal,required){const expected=route(),parsed=JSON.parse(proposal);material(required)
+            if(parsed.actor.session_id!==actor.session_id||parsed.actor.agent!==actor.agent||parsed.statement!==expected.input.statement)refuse()},
+          assertAcknowledgement(p,hash){route();material(p);audit("acknowledgement",{sessionID:actor.session_id,hash})}
+        }
+      }
+    }
+    const reader:NativeLedgerReadOwner={
+      limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+      assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,"history",actual.codemode)},
+      assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
+      assertAudience(actual,request){
+        if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
+        audit("assertion",{sessionID:actual.invocation.sessionID,resources:request.resources,metadata:request.metadata})
+      },
+      assertSession(_actual,sid){owned(sid)},
+      assertBasis(key,required){if(key.store_id!==prepared.storeID)refuse();owned(key.session_id);material(required)}
+    }
+    const model=(role:string)=>({
+      specificationVersion:"v3",provider,modelId:role,supportedUrls:{},
+      doGenerate:async()=>{throw Error("Unexpected non-streaming request")},
+      doStream:async(input:any)=>{
+        const headers=providerIdentity(input.headers),sid=headers["x-opencode-session-id"],job=sid?jobs()[sid]:undefined
+        audit("provider-request",{role,headers,prompt:input.prompt})
+        const users=input.prompt.filter((m:any)=>m.role==="user").map((m:any)=>typeof m.content==="string"?m.content:
+          m.content.filter((p:any)=>p.type==="text").map((p:any)=>p.text).join("\n"))
+        const invoke=!!job&&role===job.role&&users.at(-1)?.trim()===job.prompt&&!issued.has(job.nonce)
+        const events:any[]=[{type:"stream-start",warnings:[]}]
+        if(invoke&&job){
+          issued.add(job.nonce)
+          events.push({type:"tool-call",toolCallId:randomUUID(),toolName:role==="direct"?"loom_"+job.name:"execute",
+            input:JSON.stringify(role==="direct"?job.input:{code:"return await tools.loom."+job.name+"("+JSON.stringify(job.input)+")"})})
+        }else events.push({type:"text-start",id:"text"},{type:"text-delta",id:"text",delta:"Controlled T05 turn complete."},{type:"text-end",id:"text"})
+        events.push({type:"finish",finishReason:{unified:invoke?"tool-calls":"stop",raw:invoke?"tool_calls":"stop"},usage})
+        return {stream:new ReadableStream({start(c){for(const e of events)c.enqueue(e);c.close()}})}
+      }
+    })
+    const regs:Array<{dispose():Promise<void>}>=[]
+    try{
+      regs.push(await ctx.provider.transform(editor=>{
+        for(const p of editor.list())editor.remove(p.provider.id)
+        editor.add({info:{id:provider,name:"Local synthetic T05 provider",activation:"enabled",package:providerPackage} as any,
+          models:["reader","direct"].map(id=>({id,modelID:id,providerID:provider,name:id,package:providerPackage,
+            capabilities:{tools:true,input:["text"],output:["text"]},variants:[],time:{released:0},cost:[],status:"active",enabled:true,
+            limit:{context:200000,output:1000}})) as any})
+      }))
+      regs.push(await ctx.aisdk.hook("sdk",event=>{if(event.model.providerID!==provider)throw Error("External provider forbidden");event.sdk={languageModel:(id:string)=>model(id)}}))
+      regs.push(await ctx.session.hook("title",event=>{event.result="Synthetic T05"}))
+      regs.push(await ctx.session.hook("model.request",event=>{if(event.model.providerID!==provider)throw Error("External provider forbidden")}))
+      regs.push(await ctx.tool.hook("execute.before",event=>{audit("tool-before",event)}))
+      regs.push(await ctx.tool.hook("execute.after",event=>{audit("tool-after",event)}))
+      regs.push(await ctx.permission.hook("evaluate",event=>{audit("permission-evaluate",event)}))
+      const core=createLoomCore(author,reader)
+      const close=await core.setup(ctx)
+      return async()=>{await close?.();await Promise.allSettled(regs.map(r=>r.dispose()))}
+    }catch(error){await Promise.allSettled(regs.map(r=>r.dispose()));throw error}
+  }
+})

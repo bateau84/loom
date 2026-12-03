@@ -144,3 +144,7 @@ Or session_id, never Action/node; no selection fallback. Local Store, not native
 For removed tasks, read recovery/Plan/history. Select current task, Action-only or `{"clear":true}`; never infer replacement by title. `loom_context {}` reads saved selection.
 
 After save failure, inspect `selection.status:"save-failed"` and `persisted` (reference/null/"unknown"); injection follows persisted state. Failed clear throws. Unreadable context is not task removal. Plan/ledger reads do not select. Do not assume the selection changed after an error.
+
+### Controlled retained semantic history (draft local profile)
+
+When the existing history tool actually advertises semantic operations in a qualified controlled profile, ask a natural engineering question with `operation: discover` and `question`. No formal work or contributing record IDs are required. Retained authored meaning, challenge, correction and reported verification are attributed; do not infer current applicability or independent verification. Use returned `navigation[].input` unchanged with `loom.history` (do not transplant a handle into recording or a different Session). Exact fragments are canonical JSON of the encoding/value mapping; concatenate in UTF-16 offset order and verify the complete UTF-8 SHA-256 and owner revision. `response_format: markdown` retains the technical envelope. The normal production route remains dormant; unavailable views are not permission to fetch raw files or retry old readers. External owner association and some standalone reference paths are not yet implemented in T05.

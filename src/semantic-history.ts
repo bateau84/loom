@@ -98,7 +98,28 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:Pin){
   }
   return [...scores.keys()].sort((a,b)=>(scores.get(b)!-scores.get(a)!)||a.localeCompare(b)).map(k=>available.get(k)!)
 }
-function proposition(c:Candidate,s:ReturnType<typeof slots>[number],read:Read){
+type Position={stance:"supported-within-scope"|"challenged"|"contradicted"|"scoped-supersession"|"unresolved";
+  basis:LocalClaimKey;scope:string;qualification:string}
+function incomingPositions(read:Read){
+  const result=new Map<string,Position[]>()
+  for(const c of read.candidates)for(const s of slots(c)){
+    read.budget.candidate("significant",1,0,0)
+    for(const r of s.meaning?.relations??[]){
+      read.budget.candidate("dependencies",0,0,1)
+      const t=r.target
+      if(t.kind==="source")continue
+      const claim=t.kind==="prior-claim"?t.claim:id(c.pin,t.slot)
+      const stance:Position["stance"]|null=r.kind==="supports"?"supported-within-scope":r.kind==="challenges"||r.kind==="contests"?"challenged":
+        r.kind==="contradicts"?"contradicted":r.kind==="supersedes"?"scoped-supersession":r.kind==="addresses"?"unresolved":null
+      if(!stance)continue
+      const k=canonical(claim),positions=result.get(k)??[]
+      positions.push({stance,basis:id(c.pin,s.slot),scope:r.scope,qualification:"Authored relation, not independent confirmation. "+r.qualification})
+      result.set(k,positions)
+    }
+  }
+  return result
+}
+function proposition(c:Candidate,s:ReturnType<typeof slots>[number],read:Read,positions:ReadonlyMap<string,Position[]>){
   read.budget.candidate("significant",1,0,0)
   const m=s.meaning
   const own=m?id(c.pin,s.slot):pin(c.pin)
@@ -116,7 +137,7 @@ function proposition(c:Candidate,s:ReturnType<typeof slots>[number],read:Read){
       coverage:c.coverage,basis:c.basis.map(evidence),strength:c.strength}))??[],
     authority:m?.authority?{standing:m.authority.standing,scope:m.authority.scope,basis:m.authority.basis.map(evidence),qualification:m.authority.qualification}:null,
     applicability:m?.applicability.map(a=>({subject:subject(a.subject),conditions:a.conditions,standing:a.standing,basis:a.basis.map(evidence),qualification:a.qualification}))??[],
-    positions:[],open_questions:m?.open_questions??[],next_discriminating_check:m?.next_discriminating_check??null,
+    positions:m?positions.get(canonical(id(c.pin,s.slot)))??[]:[],open_questions:m?.open_questions??[],next_discriminating_check:m?.next_discriminating_check??null,
     gaps:[...(!m?[gaps("judgment-not-established","No authored semantic interpretation of this retained statement.")]:[]),
       ...(m?.relations.some(r=>r.target.kind==="source"&&r.target.ref.state==="qualified")?[gaps("possible-relation","An authored relation has no established exact endpoint.")]:[])],
     expand:[]}
@@ -154,7 +175,8 @@ const ensure=(read:Read,content:string)=>{read.budget.check();if(!fits(read,cont
 const bound=20
 function pageView(read:Read,all:readonly Candidate[],offset:number,question:string,page:HistoryNeed,mode:HistoryFormat){
   const selected=all.slice(offset,offset+page.limit)
-  const groups=selected.map(c=>slots(c).map(s=>proposition(c,s,read)))
+  const positions=incomingPositions(read)
+  const groups=selected.map(c=>slots(c).map(s=>proposition(c,s,read,positions)))
   const originals=new Map(read.originals.map(o=>[key(o.pin),o]))
   for(let count=selected.length;count>=0;count--){
     read.budget.check()
@@ -185,11 +207,15 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       return sides.every(s=>s.length)?{left:exactSubject(page.pair[0]),right:exactSubject(page.pair[1]),left_propositions:sides[0],
         right_propositions:sides[1],limitations:[gaps("historical-applicability-unknown","Scoped retained statements only; no implied equivalence or current applicability.")]}:null
     })():null
+    if(page.pair&&!comparison){
+      return {intents:[],returnedTargets:[],serialize:(_tokens:readonly string[])=>ensure(read,envelope({kind:"foundation",format,status:"insufficient",view:null,comparison:null,
+        limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish a scoped basis for both exact sides."}},mode))}
+    }
     const serialize=(tokens:readonly string[])=>{
       const view=makeFoundation(read,question,page,props,more,basis.size+count+(more?1:0)>intents.length,action.map((a,i)=>a(tokens[i]!)),more?tokens[0]!:null)
       const available=props.some(p=>p.meaning==="authored")&&(!page.pair||comparison!==null)
       return envelope(available?{kind:"foundation",format,status:"available",view,comparison}:
-        {kind:"foundation",format,status:"insufficient",view,comparison:null,limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish an adequate authored decision basis."}},mode)
+        {kind:"foundation",format,status:"insufficient",view:page.pair?null:view,comparison:null,limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish an adequate authored decision basis."}},mode)
     }
     if(fits(read,serialize(intents.map(()=>placeholder))))return {intents,returnedTargets,serialize}
   }

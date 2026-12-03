@@ -523,6 +523,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     expect(view.propositions.some((p:any)=>p.text.includes("Watcher teardown"))).toBe(true)
     expect(view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
     expect(view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    expect(view.propositions.find((p:any)=>p.text.includes("Watcher teardown")).positions.some((p:any)=>p.stance==="challenged"&&p.scope==="Isolated reproduction only")).toBe(true)
     expect(JSON.stringify(view)).not.toContain("Synthetic original")
     const inspect=view.navigation.find((action:any)=>action.purpose==="inspect"&&action.target.key.record_id===observation.id)
     expect(inspect).toBeDefined()
