@@ -120,12 +120,42 @@ def run(args):
                         require(len(finals)==1 and finals[0]["data"]["metadata"]["view_sha256"]==hashlib.sha256(content.encode()).hexdigest(),
                                 "Actual released bytes do not match final native assertion")
                     assertions=[e for e in rows if e["type"]=="assertion" and e["data"]["sessionID"]==sid]
-                    require(len(assertions)<=24,"Consumer exceeded shared permission call budget")
-                    # The real-owner witness does not copy public CI originals,
-                    # provider prompts, raw logs or credentials into new artifacts.
-                    report["cases"].append({"name":name,"role":role,"operation":value["operation"],
-                        **({"status":result.get("status",result.get("format")),"content_sha256":hashlib.sha256(content.encode()).hexdigest()} if args.t06_github else {"result":result}),
-                        "assertions":len(assertions)})
+                    if args.t06_github:
+                        # The controlled owner's assertion audit is emitted at
+                        # assertAudience, not at the native permission boundary.
+                        # Same-invocation metadata reuse can repeat that check
+                        # without acquiring bytes or issuing a native assertion.
+                        # Count the actual host hook and independently pair
+                        # every native decision with a preceding audience check.
+                        pending={}
+                        native=[]
+                        def decision_key(data):
+                            return json.dumps([data["resources"],data["metadata"]],sort_keys=True,separators=(",",":"))
+                        for event in rows:
+                            data=event["data"]
+                            if data.get("sessionID")!=sid:continue
+                            if event["type"]=="assertion":
+                                key=decision_key(data)
+                                pending[key]=pending.get(key,0)+1
+                            elif event["type"]=="permission-evaluate" and data.get("metadata",{}).get("purpose")=="historical-engineering-evidence":
+                                key=decision_key(data)
+                                require(pending.get(key,0)>0,"Native evidence assertion without preceding audience check")
+                                pending[key]-=1
+                                native.append(event)
+                        # Preserve the final native exact-output digest oracle,
+                        # rather than accepting an audience audit as the grant.
+                        if name=="history" and (result.get("status")=="available" or result.get("view") is not None):
+                            native_finals=[e for e in native if e["data"]["metadata"].get("view_sha256")]
+                            require(len(native_finals)==1 and native_finals[0]["data"]["metadata"]["view_sha256"]==hashlib.sha256(content.encode()).hexdigest()
+                                    and native_finals[0]["data"].get("effect")=="allow","Actual final native decision does not bind released bytes")
+                        report["cases"].append({"name":name,"role":role,"operation":value["operation"],
+                            "status":result.get("status",result.get("format")),"content_sha256":hashlib.sha256(content.encode()).hexdigest(),
+                            "assertions":len(native),"audience_checks":len(assertions)})
+                        require(len(native)<=24,"Consumer exceeded shared native permission call budget")
+                    else:
+                        require(len(assertions)<=24,"Consumer exceeded shared permission call budget")
+                        report["cases"].append({"name":name,"role":role,"operation":value["operation"],
+                            "result":result,"assertions":len(assertions)})
                     return result
                 a,b,c,noise=[session("reader") for _ in range(4)]
                 def add(sid,statement,semantic,kind="concern",**extra):
