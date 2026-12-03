@@ -1,6 +1,7 @@
 import { expect,test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { canonical } from "../../src/model.js"
+import { createHash } from "node:crypto"
 import { createLoomCore } from "../../src/plugin.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { fixture,actor,count,raw,unavailable } from "./fixture.js"
@@ -23,7 +24,7 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=10&page=1",{total_count:1,jobs:[job]})
     routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=100",{total_count:1,jobs:[job]})
     routes.set(prefix+"/actions/jobs/"+(10+n),job)
-    routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","fixture checkout "+("c".repeat(40))+"\n"+("test event\n".repeat(900)))
+    routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","fixture checkout "+("c".repeat(40))+"\n"+("test event 🚲\n".repeat(900)))
   }
   const calls:string[]=[]
   let abortLog:AbortController|undefined
@@ -240,6 +241,30 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     expect(second.status).toBe("available")
     expect(second.fragment.from).toBe(inspected.fragment.to)
     expect(second.fragment.content_json_sha256).toBe(inspected.fragment.content_json_sha256)
+    const pieces=[inspected.fragment.content_json]
+    let part=second,offset=inspected.fragment.to
+    for(let i=0;i<20;i++){
+      expect(part.status).toBe("available")
+      expect(part.representation).toEqual(inspected.representation)
+      expect(part.fragment.from).toBe(offset)
+      expect(part.fragment.to-offset).toBe(part.fragment.content_json.length)
+      expect(part.fragment.content_json_sha256).toBe(inspected.fragment.content_json_sha256)
+      expect(Buffer.from(part.fragment.content_json).toString("utf8")).toBe(part.fragment.content_json)
+      pieces.push(part.fragment.content_json);offset=part.fragment.to
+      const next=part.navigation.find((n:any)=>n.purpose==="continue")
+      if(offset===inspected.fragment.total_characters){expect(next).toBeUndefined();break}
+      expect(next).toBeDefined()
+      part=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    }
+    const stream=pieces.join(""),hash=(value:string)=>createHash("sha256").update(value).digest("hex")
+    expect(offset).toBe(inspected.fragment.total_characters)
+    expect(stream.length).toBe(inspected.fragment.total_characters)
+    expect(Buffer.byteLength(stream)).toBe(inspected.fragment.total_utf8_bytes)
+    expect(hash(stream)).toBe(inspected.fragment.content_json_sha256)
+    const reconstructed=JSON.parse(stream)
+    expect(canonical(reconstructed)).toBe(stream)
+    expect(hash(canonical(reconstructed.value))).toBe(inspected.representation.representation_sha256)
+    expect(reconstructed.value.original.log.content).toBe(oldLog)
     const inverse=inspected.navigation.find((a:any)=>a.purpose==="expand")
     expect(inverse).toBeDefined()
     const back=(await host.invoke("history",inverse.input,actor.session_id,actor.agent)).result
@@ -293,6 +318,14 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     const found=(await host.invoke("history",{operation:"discover",question:"Sparse exact job citation"},actor.session_id,actor.agent)).result
     expect(found.status).toBe("available")
     expect(found.view.propositions.some((p:any)=>canonical(p.id)===canonical(cited.claims[0].id)&&p.relations.some((r:any)=>r.kind==="workflow-head"&&canonical(r.to.key)===canonical(exact.key)))).toBe(true)
+    const recoveredAction=found.view.navigation.find((a:any)=>a.purpose==="inspect"&&canonical(a.target)===canonical(old.target))
+    expect(recoveredAction).toBeDefined()
+    const recovered=(await host.invoke("history",recoveredAction.input,actor.session_id,actor.agent)).result
+    expect(recovered.status).toBe("available")
+    expect(recovered.representation).toEqual(known.representation)
+    const recoveredRelated=(await host.invoke("history",recovered.navigation.find((a:any)=>a.purpose==="expand").input,actor.session_id,actor.agent)).result
+    expect(recoveredRelated.status).toBe("available")
+    expect(recoveredRelated.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
     expect(raw(db,cited.record.key.record_id)).toBe(retained)
     expect(raw(db,ack.record.key.record_id)).toBe(original)
   }finally{await host?.close();db?.close(true);f.close()}

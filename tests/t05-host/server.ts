@@ -100,6 +100,9 @@ export default Plugin.define({
       ...(t06?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()}}}:{}),
       assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,actual.purpose==="record-reference"?"record":"history",actual.codemode)},
       assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
+      ...(t06?{assertQualifiedLocator(locator:string){
+        if(!enabled()||!["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead].includes(locator))return refuse()
+      }}:{}),
       async assertAudience(actual,request){
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
         for(const resource of request.resources){

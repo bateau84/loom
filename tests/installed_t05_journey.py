@@ -346,6 +346,45 @@ def run(args):
                 if not args.t06_github and (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
     finally:
         (output/"report.json").write_text(json.dumps(report,indent=2))
+def reconstruct_t06_original(first,history):
+    """Independent reconstruction oracle. Keep owner bytes in process only."""
+    def u16(s):return len(s.encode("utf-16-le"))//2
+    def sha(s):return hashlib.sha256(s.encode("utf-8")).hexdigest()
+    def canonical_json(v):return json.dumps(v,ensure_ascii=False,separators=(",",":"),sort_keys=True,allow_nan=False)
+    initial=first["fragment"]
+    representation=first["representation"]
+    total,byte_total=initial["total_characters"],initial["total_utf8_bytes"]
+    digest=initial["content_json_sha256"]
+    require(0<total<=1048576 and 0<byte_total<=1048576,"Actual source exceeds selected reconstruction bound")
+    pieces=[];offset=0;part=first
+    for _ in range(256):
+        require(part["status"]=="available" and part["representation"]==representation,"Fragment changed representation")
+        frag=part["fragment"];piece=frag["content_json"]
+        require(frag["encoding"]=="canonical-json" and frag["offset_unit"]=="utf16" and frag["from"]==offset and
+                frag["total_characters"]==total and frag["total_utf8_bytes"]==byte_total and frag["content_json_sha256"]==digest,
+                "Fragment identity, bounds or digest changed")
+        require(0<u16(piece)<=8192 and frag["to"]==offset+u16(piece) and frag["to"]<=total and
+                frag["complete"]==(offset==0 and frag["to"]==total),"Fragment interval does not cover the returned UTF-16 code units")
+        pieces.append(piece);offset=frag["to"]
+        next_actions=[n["input"] for n in part["navigation"] if n["purpose"]=="continue"]
+        if offset==total:
+            require(not next_actions,"Unexpected continuation after final fragment");break
+        require(len(next_actions)==1,"Missing or duplicate exact fragment continuation")
+        part=history(next_actions[0])
+    require(offset==total and len(pieces)>1,"Complete multi-fragment actual original was not recovered")
+    stream="".join(pieces)
+    require(u16(stream)==total and len(stream.encode("utf-8"))==byte_total and sha(stream)==digest,"Reconstructed actual stream digest/length mismatch")
+    content=json.loads(stream)
+    require(set(content)=={"encoding","value"} and content["encoding"]=="owner-fields" and canonical_json(content)==stream,
+            "Reconstructed owner stream is not the exact canonical mapping")
+    owner=content["value"]
+    require(sha(canonical_json(owner))==representation["representation_sha256"],"Reconstructed owner representation digest mismatch")
+    require(owner["original"]["job"]["job_id"]==representation["pin"]["key"]["job"],"Reconstructed owner job differs from selected pin")
+    log=owner["original"]["log"]
+    require(sha(log["content"])==log["content_sha256"] and len(log["content"].encode("utf-8"))==log["byte_length"],"Reconstructed owner log byte digest mismatch")
+    return {"status":"PASS","fragments":len(pieces),"utf16_code_units":total,"utf8_bytes":byte_total,
+            "stream_sha256":digest,"representation_sha256":representation["representation_sha256"],"log_sha256":log["content_sha256"]}
+
 def run_t06_github(root,report,sid,add,invoke,restart):
     """Actual installed Loom + OpenCode + gh + current public GitHub owner.
 
@@ -404,6 +443,22 @@ def run_t06_github(root,report,sid,add,invoke,restart):
     rediscovered=history({"operation":"discover","question":"Sparse exact historical CI citation","limit":1})
     require(rediscovered["status"]=="available" and any(p["id"]==cite["claims"][0]["id"] for p in rediscovered["view"]["propositions"]),
             "Sparse exact CI citation did not survive restart")
+    # M05: the fresh question itself supplies the new binding. No old handle,
+    # independently supplied locator or manually reconstructed source request.
+    recovered_action=next(n["input"] for n in rediscovered["view"]["navigation"]
+        if n["purpose"]=="inspect" and n["target"]==action["target"])
+    recovered=history(recovered_action)
+    require(recovered["status"]=="available" and recovered["representation"]["pin"]==action["target"] and
+            recovered["representation"]["representation_sha256"]==original["representation"]["representation_sha256"],
+            "Fresh retained-citation inspection unavailable or changed")
+    recovered_related=history(next(n["input"] for n in recovered["navigation"] if n["purpose"]=="expand"))
+    require(recovered_related["status"]=="available" and any(p["id"]==record["claims"][0]["id"] for p in recovered_related["view"]["propositions"]),
+            "Fresh retained-citation inverse did not recover the actual assessment")
+    report["retained_citation_recovery"]={"status":"PASS","record":cite["record"]["key"],"target":action["target"]["key"]}
+    # M04: consume the complete real owner stream, independently validate
+    # both digests, and retain only proof metadata. Consume inverse/reference
+    # offers first: a long fragment chain may legitimately evict old handles.
+    report["fragment_reconstruction"]=reconstruct_t06_original(recovered,history)
     locator=base+"/actions/runs/47153775923/attempts/2/jobs/144423153854"
     exact=history({"operation":"inspect","ref":{"kind":"github","locator":locator},"representation":"owner-original",
         "expected_representation_sha256":original["representation"]["representation_sha256"]})
