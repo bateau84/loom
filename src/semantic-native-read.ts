@@ -34,9 +34,9 @@ function mapping(value:unknown):Record<string,unknown>{
  * assertion request cannot change its caller, purpose or source identity. */
 export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,store:Store,
   deployment:SemanticDeployment,registry:SemanticAcknowledgements,owner:NativeLedgerReadOwner|undefined,
-  lifetime:AbortSignal,purpose:NativeReadInvocation["purpose"]="history"){
+  lifetime:AbortSignal,purpose:NativeReadInvocation["purpose"]="history",invocationSignal?:AbortSignal){
   if(!owner||ctx.app.version!=="2.4.2"||tc.automation!==undefined)return refuse()
-  const signal=AbortSignal.any([tc.signal,lifetime])
+  const signal=invocationSignal??AbortSignal.any([tc.signal,lifetime])
   const invocation=Object.freeze({sessionID:tc.sessionID,agent:tc.agent,messageID:tc.messageID,callID:tc.id})
   const location=Object.freeze({...deployment})
   const actual:NativeReadInvocation=Object.freeze({invocation,location,codemode:tc.codemode===true,signal,purpose})

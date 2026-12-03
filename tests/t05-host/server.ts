@@ -63,6 +63,12 @@ export default Plugin.define({
           assertFinal(p,hash){material(p);if(!/^[a-f0-9]{64}$/.test(hash))refuse()},
           assertWrite(proposal,required){const expected=route(),parsed=JSON.parse(proposal);material(required)
             if(parsed.actor.session_id!==actor.session_id||parsed.actor.agent!==actor.agent||typeof expected.input.statement!=="string"||parsed.statement!==expected.input.statement.trim())refuse()},
+          assertPageWrite(proposal,required,parent){const expected=route(),parsed=JSON.parse(proposal)
+            material(required);material(parent.material)
+            if(!parent.resources.length||parsed.actor.session_id!==actor.session_id||parsed.actor.agent!==actor.agent||
+              typeof expected.input.statement!=="string"||parsed.statement!==expected.input.statement.trim())refuse()
+            audit("combined-write",{sessionID:actor.session_id,parentSources:parent.material.length,writeSources:required.length})
+          },
           assertAcknowledgement(p,hash){route();material(p);audit("acknowledgement",{sessionID:actor.session_id,hash})}
         }
       }

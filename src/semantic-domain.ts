@@ -1,9 +1,10 @@
 import { uid, canonical } from "./model.js"
-import { assertLocalReturnedTargets, type SemanticAcknowledgements, type SemanticInvocation, type LocalReadSelection, type LocalReadIntent, type LocalReturnedTarget, type ExactReadIntent, type ExactReadOrigin } from "./semantic-ack.js"
+import { assertLocalReturnedTargets, type SemanticAcknowledgements, type SemanticInvocation, type LocalReadSelection, type LocalReadIntent, type LocalReturnedTarget, type ExactReadIntent, type ExactReadOrigin, type PageRecordingPreparation } from "./semantic-ack.js"
+import type { LocalWriteFinalizer } from "./semantic-record.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin } from "./semantic-meaning.js"
 import type { Store } from "./store.js"
-import { SemanticReadBudget, SEMANTIC_READ_LIMITS, type SemanticReadLimits, type LaneAllocation } from "./semantic-read-budget.js"
+import { SemanticReadBudget, SEMANTIC_READ_LIMITS, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
 type Invocation=LedgerReadInvocation
@@ -76,7 +77,7 @@ function request(invocation:Invocation,resources:readonly string[],digest?:strin
  * public output is produced. The later record/dependency preflight and final
  * union reservation are required before matching. */
 export async function admitCurrentLedgerDomains(store:Store,authority:LedgerReadAuthority,budget:SemanticReadBudget,
-  requested:LocalReadScope="current-location",additionalCalls=0,pinned?:LocalReadSelection){
+  requested:LocalReadScope="current-location",additionalCalls=0,pinned?:LocalReadSelection,groupPinned=false){
   const scope=localReadScope(requested)
   budget.check()
   await authority.assertRoute();budget.check()
@@ -109,7 +110,10 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
   budget.inventory(boundary.sessions.length)
   const ids=boundary.sessions
   const admitted:Domain[]=[]
-  const independent=budget.canStage(2*ids.length+additionalCalls)
+  // A recording parent is indivisible: one exact successful group can
+  // preserve the shared allowance for its independently admitted write.
+  // No partial success is inferred from a refused group.
+  const independent=(!groupPinned||!pinned)&&budget.canStage(2*ids.length+additionalCalls)
   if(!independent&&ids.length&&!budget.canStage(2+additionalCalls))return unavailable()
   const lookup=async(id:string)=>{budget.check();await authority.assertSession(id);budget.check()}
   const commit=(id:string)=>admitted.push(Object.freeze({sessionID:id,resources:distinct([discovery(id),...view(id,invocation.sessionID)])}))
@@ -138,8 +142,8 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
  * owners using ONE budget, reserve the complete resource/cost union, then
  * hydrate. No caller-selected/pre-admitted rows or parallel allowances. */
 export async function stageCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
-  budget:SemanticReadBudget,scope:LocalReadScope,pinned?:LocalReadSelection){
-  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned)
+  budget:SemanticReadBudget,scope:LocalReadScope,pinned?:LocalReadSelection,groupPinned=false){
+  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned,groupPinned)
   const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,authority)
   const used=new Set(plan.scannedSessions)
   // All actually scanned admitted scopes influence bounded coverage, even
@@ -282,7 +286,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   if(expected&&canonical(selected.material.map(pin=>canonical(pin)).sort())!==canonical(expected.map(pin=>canonical(pin)).sort()))throw new SemanticReadInvalidated()
   const status=selected.candidates.length?"available" as const:"insufficient" as const
   let released=false
-  const release=async(content:string,actualOffers:number,commit?:(verify:()=>void)=>void)=>{
+  const release=async(content:string,actualOffers:number,commit?:Readonly<{authorize:()=>Promise<void>;append:(verify:()=>void)=>void}>)=>{
     if(released)throw new SemanticReadInvalidated()
     released=true
     budget.check()
@@ -302,26 +306,21 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       }
       for(const stage of stages){await stage.plan.revalidate();budget.check()}
       checkOrigins();checkLimits()
-      await budget.final(resources,content,actualOffers,
-        digest=>authority.assertAudience(request(admitted.invocation,resources,digest)),
-        async digest=>{
-          try{await authority.assertNative(request(admitted.invocation,resources,digest))}
-          catch(error){signal.throwIfAborted();if(recoverable(error))throw new SemanticReadInvalidated();throw error}
-        },()=>{
-          // Same already admitted identities, no async work, new material,
-          // policy inference or post-decision owner I/O.
-          const verify=()=>{
-            if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
-            checkOrigins();checkLimits()
-            for(const stage of stages)stage.plan.verifyCurrent()
-            budget.check()
-          }
-          // For a page-reference write, the Store runs this final synchronous
-          // verification inside its own BEGIN IMMEDIATE append transaction.
-          // No independent snapshot gap or asynchronous owner I/O.
-          if(commit)commit(verify)
-          else verify()
-        })
+      const audience=(digest:string)=>authority.assertAudience(request(admitted.invocation,resources,digest))
+      const native=async(digest:string)=>{
+        try{await authority.assertNative(request(admitted.invocation,resources,digest))}
+        catch(error){signal.throwIfAborted();if(recoverable(error))throw new SemanticReadInvalidated();throw error}
+      }
+      const verify=()=>{
+        if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
+        checkOrigins();checkLimits()
+        for(const stage of stages)stage.plan.verifyCurrent()
+        budget.check()
+      }
+      if(commit){
+        if(actualOffers!==0)return unavailable()
+        await budget.finalWrite(resources,content,audience,native,commit.authorize,()=>commit.append(verify))
+      }else await budget.final(resources,content,actualOffers,audience,native,verify)
       signal.throwIfAborted()
       return content
     }catch(error){
@@ -349,9 +348,9 @@ export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavaila
  * budget, including the final assertion over the exact write proposal.
  * No page material is automatically added to durable write dependencies. */
 export async function preparePageRecording(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
-  signal:AbortSignal,refs:readonly import("./semantic-ack.js").PageRecordingReference[]){
-  if(!refs.length)return unavailable()
-  const budget=new SemanticReadBudget(signal,authority.limits)
+  signal:AbortSignal,refs:readonly import("./semantic-ack.js").PageRecordingReference[],admission:SemanticAdmission):Promise<PageRecordingPreparation>{
+  if(!refs.length||admission.signal!==signal)return unavailable()
+  const budget=new SemanticReadBudget(signal,authority.limits,admission)
   const groups=new Map<string,typeof refs[number][]>()
   for(const ref of refs){
     budget.check()
@@ -369,7 +368,7 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
       stages.push({...stage,current})
     }
     const target=selection.targetBasis?{...selection,material:selection.targetBasis.material,resources:selection.targetBasis.resources}:selection
-    const staged=await stageCurrentLedgerRead(store,authority,budget,selection.scope,target)
+    const staged=await stageCurrentLedgerRead(store,authority,budget,selection.scope,target,true)
     stages.push({...staged,current})
     parents.push({selection,stages});all.push(...stages)
   }
@@ -383,17 +382,24 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
     assertLocalReturnedTargets(selection,reads.flatMap(r=>r.originals))
   }
   if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
-  return async(proposal:string,append:(verifyParent?:()=>void)=>import("./model.js").LedgerRecord)=>{
+  const finalize:LocalWriteFinalizer=async(proposal,authorize,append)=>{
     let committed:import("./model.js").LedgerRecord|undefined
-    await read.release(proposal,0,verify=>{
-      if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
-      signal.throwIfAborted();committed=append(()=>{
+    await read.release(proposal,0,{
+      authorize:async()=>{
         if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
-        verify()
-      })
+        await authorize({material:read.material,resources:read.resources})
+      },
+      append:verify=>{
+        if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
+        signal.throwIfAborted();committed=append(()=>{
+          if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
+          verify()
+        })
+      }
     })
     return committed??unavailable()
   }
+  return {budget,finalize}
 }
 
 function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticInvocation,authority:LedgerReadAuthority){

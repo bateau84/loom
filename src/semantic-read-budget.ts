@@ -35,14 +35,55 @@ function measure(resources:readonly string[]){
 }
 type ResourceMeasure=ReturnType<typeof measure>
 
+/** Invocation-wide serial admission allowance. Opaque recording-owner
+ * stages consume one conservative slot each; native adapters consume one
+ * slot per actual assertion. Owners may not hide multiple/nested native
+ * assertions in a callback. Final write, parent decision and acknowledgement
+ * reserve distinct slots in the same allowance, never another 24-call pool. */
+export type AdmissionPermit=(run:()=>void|Promise<void>,nativeWait?:boolean)=>Promise<void>
+export class SemanticAdmission {
+  private used=0
+  private held=0
+  private busy=false
+  private readonly started=performance.now()
+  private waitingSince:number|null=null
+  private permissionWait=0
+  constructor(readonly signal:AbortSignal){}
+  get calls(){return this.used}
+  elapsed(){const now=performance.now();return now-this.started-this.permissionWait-(this.waitingSince===null?0:now-this.waitingSince)}
+  check(){this.signal.throwIfAborted();if(this.elapsed()>=SEMANTIC_READ_LIMITS.requestMs)return unavailable()}
+  canUse(count:number){this.check();return nonnegative(count)<=SEMANTIC_READ_LIMITS.permissionCalls-this.used-this.held}
+  reserve():AdmissionPermit{
+    if(this.busy||!this.canUse(1))return unavailable()
+    this.held++
+    let active=true
+    return async(run,nativeWait=false)=>{
+      if(!active)return unavailable()
+      active=false;this.held--
+      await this.run(run,nativeWait)
+    }
+  }
+  async run(run:()=>void|Promise<void>,nativeWait=false){
+    if(this.busy||!this.canUse(1))return unavailable()
+    this.busy=true;this.used++
+    const start=performance.now()
+    if(nativeWait)this.waitingSince=start
+    try{await run()}
+    finally{
+      if(nativeWait){this.permissionWait+=performance.now()-start;this.waitingSince=null}
+      this.busy=false
+      this.signal.throwIfAborted()
+    }
+    this.check()
+  }
+}
+
 /** One invocation, shared across owners. No budget reset at an owner/page,
  * no parallel permission awaits, no deadline on a human permission decision.
  * Internal accounting is not a public diagnostic or policy-decision receipt. */
 export class SemanticReadBudget {
-  private readonly started=performance.now()
-  private permissionWait=0
-  private waitingSince:number|null=null
   private busy=false
+  private finalPermit:AdmissionPermit|undefined
   private failed=false
   private closed=false
   private finalReservation:Readonly<{measure:ResourceMeasure;offers:number}>|undefined
@@ -55,8 +96,8 @@ export class SemanticReadBudget {
     inventoryUnits:0,sourceDecisions:0,preflightUnits:0,preflightVisits:0,preflightDecisions:0,
     recordCandidates:0,storedBytes:0,admittedVisits:0,ownerCalls:0,externalBytes:0}
   readonly limits:SemanticReadLimits
-  constructor(readonly signal:AbortSignal,limits:SemanticReadLimits){
-    if(!limits)throw new SemanticReaderUnavailable()
+  constructor(readonly signal:AbortSignal,limits:SemanticReadLimits,readonly admission=new SemanticAdmission(signal)){
+    if(!limits||admission.signal!==signal)throw new SemanticReaderUnavailable()
     this.limits=Object.freeze({
       maxResources:Math.min(positive(limits.maxResources),PROCESSING_LIMITS.values-1),
       maxResourceBytes:Math.min(positive(limits.maxResourceBytes),PROCESSING_LIMITS.valueChars),
@@ -66,15 +107,12 @@ export class SemanticReadBudget {
     this.check()
   }
   private fail():never{this.failed=true;return unavailable()}
-  private elapsed(){
-    const now=performance.now()
-    return now-this.started-this.permissionWait-(this.waitingSince===null?0:now-this.waitingSince)
-  }
+  private elapsed(){return this.admission.elapsed()}
   check():void{
     this.signal.throwIfAborted()
     if(this.failed||this.closed||this.elapsed()>=SEMANTIC_READ_LIMITS.requestMs)return this.fail()
   }
-  accounting(){return Object.freeze({...this.used,noninteractiveMs:this.elapsed()})}
+  accounting(){return Object.freeze({...this.used,admissionCalls:this.admission.calls,noninteractiveMs:this.elapsed()})}
   private add(key:keyof typeof this.used,n:number,limit:number){
     this.check();nonnegative(n)
     if(n>limit-this.used[key])return this.fail()
@@ -126,7 +164,7 @@ export class SemanticReadBudget {
   }
   canStage(calls:number){
     this.check();nonnegative(calls)
-    return calls<=SEMANTIC_READ_LIMITS.permissionCalls-1-this.used.permissionCalls
+    return this.admission.canUse(calls+(this.finalPermit?0:1))
   }
   private capacity(m:ResourceMeasure,reserved?:ResourceMeasure){
     if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes||
@@ -144,17 +182,16 @@ export class SemanticReadBudget {
   /** The audience check is separate from the native decision. Only time
    * actually awaiting the native permission boundary is excluded from the
    * non-interactive clock. No racing or abandoned assertion. */
-  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>){
+  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit){
     this.check()
     if(this.busy)return this.fail()
     this.busy=true
     try{
       await audience()
       this.check()
-      this.charge(m)
-      const start=performance.now();this.waitingSince=start
-      try{await native()}
-      finally{this.permissionWait+=performance.now()-start;this.waitingSince=null}
+      const run=async()=>{this.charge(m);await native()}
+      if(permit)await permit(run,true)
+      else await this.admission.run(run,true)
       this.check()
     }catch(error){this.failed=true;throw error}
     finally{this.busy=false;this.signal.throwIfAborted()}
@@ -179,6 +216,7 @@ export class SemanticReadBudget {
     const m=measure(resources)
     this.capacity(m)
     if(nonnegative(offers)>SEMANTIC_READ_LIMITS.offers)return this.fail()
+    this.finalPermit=this.admission.reserve()
     this.finalReservation=Object.freeze({measure:m,offers})
   }
   allocateLanes(plan:LaneAllocation){
@@ -247,8 +285,23 @@ export class SemanticReadBudget {
   async final(resources:readonly string[],content:string,offers:number,
     audience:(sha256:string)=>void|Promise<void>,native:(sha256:string)=>void|Promise<void>,verifyCurrent?:()=>void){
     this.check()
-    const reserved=this.finalReservation
-    if(this.busy||!reserved||nonnegative(offers)>reserved.offers)return this.fail()
+    return this.completeFinal(resources,content,offers,audience,native,verifyCurrent)
+  }
+  /** A combined recording decision follows the parent native decision. It
+   * must establish current complete write/retention authority, without
+   * further source access, independent native assertions or a cached grant.
+   * The synchronous verifier/append then owns the Store transaction. */
+  async finalWrite(resources:readonly string[],proposal:string,
+    audience:(sha256:string)=>void|Promise<void>,native:(sha256:string)=>void|Promise<void>,
+    authorizeWrite:()=>Promise<void>,commit:()=>void){
+    return this.completeFinal(resources,proposal,0,audience,native,commit,authorizeWrite)
+  }
+  private async completeFinal(resources:readonly string[],content:string,offers:number,
+    audience:(sha256:string)=>void|Promise<void>,native:(sha256:string)=>void|Promise<void>,
+    verifyCurrent?:()=>void,authorizeWrite?:()=>Promise<void>){
+    this.check()
+    const reserved=this.finalReservation,permit=this.finalPermit
+    if(this.busy||!reserved||!permit||nonnegative(offers)>reserved.offers)return this.fail()
     const m=measure(resources)
     const allowed=new Set(reserved.measure.set)
     if(m.set.some(r=>!allowed.has(r))||m.bytes>reserved.measure.bytes)return this.fail()
@@ -257,9 +310,11 @@ export class SemanticReadBudget {
       content.split("\n").length>this.limits.maxResponseLines)return this.fail()
     const sha=createHash("sha256").update(content,"utf8").digest("hex")
     try{
-      await this.invoke(m,()=>audience(sha),()=>native(sha))
-      // Only a synchronous consistency check on already-authorized exact
-      // material, never another lookup/owner grant or awaited source call.
+      await this.invoke(m,()=>audience(sha),()=>native(sha),permit)
+      if(authorizeWrite){await authorizeWrite();this.check()}
+      // The read route has no async work after its final decision. The
+      // write route's last authority step above is the combined retention
+      // decision, not source admission. Both then verify synchronously.
       verifyCurrent?.()
       this.check()
     }finally{this.closed=true}

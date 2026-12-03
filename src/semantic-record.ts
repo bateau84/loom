@@ -2,6 +2,13 @@ import { canonical, uid, PROCESSING_LIMITS, ProcessingBudget, type Actor, type F
 import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
 import { normalizeLocalMeaning, type LocalSemanticValue, type LocalClaimKey, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 import type { WorkRef } from "./collaboration.js"
+import type { AdmissionPermit, SemanticAdmission, SemanticReadBudget } from "./semantic-read-budget.js"
+import type { LedgerRecord } from "./model.js"
+
+export type PageWriteBasis=Readonly<{material:readonly LocalResolvedLedgerPin[];resources:readonly string[]}>
+export type LocalWriteFinalizer=(proposal:string,authorize:(parent:PageWriteBasis)=>Promise<void>,
+  append:(verifyParent?:()=>void)=>LedgerRecord)=>Promise<LedgerRecord>
+export type LocalWriteAccounting=Readonly<{admission:SemanticAdmission;finalWrite:AdmissionPermit;work?:SemanticReadBudget}>
 
 /** Internal controlled owner composition only. No native invocation, config,
  * user input or version flag establishes this authority. Storage admission is
@@ -11,6 +18,12 @@ export type LocalBaseWriteAuthority = RetainedOwnerAuthority & {
   // The actual owner must establish completeness of this material set, even
   // when empty; a declared dependency list alone is never sufficient.
   assertWrite(proposal: string, material: readonly LocalResolvedLedgerPin[]): void | Promise<void>
+  // Required only for page-bound writes. The trusted owner establishes
+  // current route, source/use and retention eligibility for the complete
+  // proposed write AND the actual re-admitted parent material/resource union.
+  // This is a final decision, not another source acquisition or permission
+  // loop. Unqualified combined ownership cannot fall back to assertWrite.
+  assertPageWrite?(proposal:string,material:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis):void|Promise<void>
   // Optional only because the earlier exact local-base profile has none.
   // Missing authority never makes a qualified locator or work ref eligible.
   assertQualifiedLocator?(locator:string):void|Promise<void>
@@ -62,12 +75,13 @@ export function parseLocalBaseWrite(value: unknown, storeID: string, actor:Actor
 
 /** The same total bounded serial owner work includes route/storage and the
  * final retention decision. No retry/split/fallback when the allowance ends. */
-export function writeBoundary(signal: AbortSignal,maxCalls=24) {
+export function writeBoundary(signal: AbortSignal,maxCalls=24,admission?:SemanticAdmission) {
   let calls=0
   return async (check:()=>void|Promise<void>)=>{
     signal.throwIfAborted()
     if(++calls>maxCalls)return unavailable()
-    await check()
+    if(admission)await admission.run(check)
+    else await check()
     signal.throwIfAborted()
   }
 }
@@ -114,7 +128,7 @@ export async function resolveLocalBaseMaterial(roots: readonly LocalResolvedLedg
 
 export type LocalBaseCommit = {
   storeID:string; material:readonly LocalResolvedLedgerPin[];
-  value:LocalSemanticValue; signal:AbortSignal; fingerprint:string|undefined; claims:readonly LocalClaimKey[]; workRefs:readonly WorkRef[]
+  value:LocalSemanticValue; signal:AbortSignal; fingerprint:string|undefined; claims:readonly LocalClaimKey[]; workRefs:readonly WorkRef[]; work?:SemanticReadBudget
 }
 export function localBaseProposal(actor:Actor,focus:Focus|undefined,fingerprint:string|undefined,ordinary:OrdinaryBase,value:LocalBaseCommit["value"]):string {
   return canonical({actor,focus:focus??null,fingerprint:fingerprint??null,...ordinary,semantic:value},new ProcessingBudget(PROCESSING_LIMITS.recordChars))

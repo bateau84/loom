@@ -8,6 +8,7 @@ import { registeredProducerJourney } from "./registered-journey.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { createLoomCore } from "../../src/plugin.js"
 import { decodeSemanticHistoryEnvelope } from "../../src/semantic-history-wire.js"
+import type { PageWriteBasis } from "../../src/semantic-record.js"
 
 const request=(p:LocalResolvedLedgerPin)=>({kind:"concern",statement:"Synthetic dependent concern",
   semantic:{version:1,dependencies:[dependency(p)]}})
@@ -463,6 +464,14 @@ test("T05 controlled registered producer and natural-question consumer preserve 
   let db:Database|undefined
   const allowed=new Set([diagnosis.session_id,correction.session_id,reader,actor.session_id])
   let writeEnabled=true, revokeWriteAtFinal=false, revokedWrite=false
+  let writeChecks=0,lastPage:PageWriteBasis|undefined,lastMaterial:readonly LocalResolvedLedgerPin[]=[]
+  const checkWrite=(invocation:{actor:{session_id:string;agent:string}},proposal:string,required:readonly LocalResolvedLedgerPin[])=>{
+    writeChecks++
+    const parsed=JSON.parse(proposal)
+    if(!writeEnabled||!allowed.has(invocation.actor.session_id)||canonical(parsed.actor)!==canonical(invocation.actor)||
+      required.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+    lastMaterial=required
+  }
   const author={assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
     forInvocation(invocation:{actor:{session_id:string;agent:string}}){
       return {...f.authority,
@@ -470,10 +479,10 @@ test("T05 controlled registered producer and natural-question consumer preserve 
         assertObservation(a:typeof actor,focus:unknown,id:string){
           if(a.session_id!==diagnosis.session_id||a.agent!==diagnosis.agent||focus!==undefined||id!==observation.id)unavailable()
         },
-        assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){
-          const parsed=JSON.parse(proposal)
-          if(!writeEnabled||!allowed.has(invocation.actor.session_id)||canonical(parsed.actor)!==canonical(invocation.actor)||
-            required.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+        assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){checkWrite(invocation,proposal,required)},
+        assertPageWrite(proposal:string,required:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis){
+          if(!parent.resources.length||parent.material.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+          lastPage=parent;checkWrite(invocation,proposal,required)
         },
         assertAcknowledgement(_material:readonly LocalResolvedLedgerPin[],hash:string){
           if(!/^[a-f0-9]{64}$/.test(hash))unavailable()
@@ -613,6 +622,13 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       expect(raw(db,f.sourcePin.key.record_id)).toBe(priorSource)
       expect(raw(db,b.pin.key.record_id)).toBe(bBytes)
     }finally{revokeWriteAtFinal=false;writeEnabled=true}
+    const writeStart=writeChecks,permissionStart=host.permissionRequests.length
+    const permitted=await add(reader,combinedRequest.statement,combinedRequest.semantic,[a.pin,f.sourcePin,observed])
+    expect(permitted.result.format).toBe("loom-semantic-record/v1")
+    expect(writeChecks-writeStart).toBe(1)
+    expect(lastPage?.material.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,b.pin.key.record_id,observed.key.record_id].sort())
+    expect(lastMaterial.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,f.sourcePin.key.record_id,observed.key.record_id].sort())
+    expect(host.permissionRequests.length-permissionStart).toBe(4)
     readOwner.limits.maxResponseBytes=1024
     const bounded=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
     expect(bounded.status).toBe("unavailable")

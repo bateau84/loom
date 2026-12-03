@@ -4,7 +4,8 @@ import type { Store } from "./store.js"
 import { decodeSemanticAcknowledgement } from "./semantic-history-wire.js"
 import type { LocalReadScope } from "./semantic-domain.js"
 import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type LocalReadOriginal } from "./semantic-reader.js"
-import { parseLocalBaseWrite, type LocalBaseWriteAuthority } from "./semantic-record.js"
+import { parseLocalBaseWrite, type LocalBaseWriteAuthority, type LocalWriteFinalizer, type PageWriteBasis } from "./semantic-record.js"
+import { SemanticAdmission, type SemanticReadBudget } from "./semantic-read-budget.js"
 import type { LedgerRecord } from "./model.js"
 import { inspectLocalMeaning, claimPin, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 
@@ -81,7 +82,7 @@ type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSel
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
 export type PageRecordingReference=Readonly<{selection:LocalReadSelection;target:LocalReadTarget;current():boolean}>
 type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly LocalResolvedLedgerPin[];selection?:LocalReadSelection;current():boolean;release():void}>
-export type PageRecordingFinalizer=(proposal:string,append:(verifyParent?:()=>void)=>LedgerRecord)=>Promise<LedgerRecord>
+export type PageRecordingPreparation=Readonly<{budget:SemanticReadBudget;finalize:LocalWriteFinalizer}>
 function immutable<T>(value:T):T{
   if(value&&typeof value==="object"){
     for(const child of Object.values(value))immutable(child)
@@ -384,9 +385,10 @@ export function semanticRecordInput(input:unknown){
  * formal work prerequisite, learning execution, or automatic replay. */
 export async function executeSemanticRecord(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
   focus:()=>Focus|undefined,input:unknown,authority:SemanticRecordingAuthority,signal:AbortSignal,
-  preparePages?:(refs:readonly PageRecordingReference[])=>Promise<PageRecordingFinalizer>):Promise<string>{
+  preparePages?:(refs:readonly PageRecordingReference[],admission:SemanticAdmission)=>Promise<PageRecordingPreparation>):Promise<string>{
   signal.throwIfAborted()
-  await authority.assertRoute()
+  const admission=new SemanticAdmission(signal),finalWrite=admission.reserve(),acknowledge=admission.reserve()
+  await admission.run(()=>authority.assertRoute())
   signal.throwIfAborted()
   const limits=qualifiedLimits(authority)
   const currentLimits=()=> {
@@ -409,8 +411,28 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     // parent binding borrowed through both final authorization and append.
     parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve)
     const pages=borrowed.flatMap(ref=>ref.selection?[{selection:ref.selection,target:ref.target,current:ref.current}]:[])
-    const finalize=pages.length?await (preparePages??refuse())(pages):undefined
+    if(pages.length&&!authority.assertPageWrite)return refuse()
+    const prepared=pages.length?await (preparePages??refuse())(pages,admission):undefined
+    if(prepared&&prepared.budget.admission!==admission)return refuse()
     signal.throwIfAborted()
+    const authorize=async(proposal:string,material:readonly LocalResolvedLedgerPin[],parent?:PageWriteBasis)=>{
+      const current=new Set(material.map(p=>canonical(p)))
+      for(const entry of borrowed)
+        if(!entry.current()||(!entry.selection&&entry.material.some(p=>!current.has(canonical(p)))))return refuse()
+      if(!!parent!==!!prepared)return refuse()
+      const parsed=JSON.parse(proposal) as {semantic:unknown}
+      const value=inspectLocalMeaning(parsed.semantic,store.reviews.storeID,invocation.actor).semantic
+      const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
+        session_id:invocation.actor.session_id,record_id:"00000000-0000-0000-0000-000000000000"},
+        revision:"0".repeat(64),representation:"ledger-original",resolution:{kind:"owner-key"}}
+      const previewContent=envelope(acknowledgement(preview,value,placeholderTokens))
+      checkEnvelope(previewContent,currentLimits())
+      reservation=registry.reserve(invocation,4)
+      if(parent)await authority.assertPageWrite!(proposal,material,parent)
+      else await authority.assertWrite(proposal,material)
+      if(borrowed.some(entry=>!entry.current()))return refuse()
+      checkEnvelope(previewContent,currentLimits())
+    }
     // Explicit delegation retains class-backed owner methods and their
     // receiver. No author field can supply any of these callbacks.
     const wrapped:LocalBaseWriteAuthority={
@@ -423,28 +445,10 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>authority.assertObservation!(actor,focus,id)}:{}),
       ...(authority.assertArtifactReference?{assertArtifactReference:ref=>authority.assertArtifactReference!(ref)}:{}),
       ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
-      assertWrite:async(proposal,material)=>{
-        // The exact origin and complete original dependency closure must be
-        // included in the freshly resolved material, not a cached handle grant.
-        const current=new Set(material.map(p=>canonical(p)))
-        for(const entry of borrowed)
-          if(!entry.current()||(!entry.selection&&entry.material.some(p=>!current.has(canonical(p)))))return refuse()
-        const parsed=JSON.parse(proposal) as {semantic:unknown}
-        const value=inspectLocalMeaning(parsed.semantic,store.reviews.storeID,invocation.actor).semantic
-        const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
-          session_id:invocation.actor.session_id,record_id:"00000000-0000-0000-0000-000000000000"},
-          revision:"0".repeat(64),representation:"ledger-original",resolution:{kind:"owner-key"}}
-        const previewContent=envelope(acknowledgement(preview,value,placeholderTokens))
-        checkEnvelope(previewContent,currentLimits())
-        reservation=registry.reserve(invocation,4)
-        await authority.assertWrite(proposal,material)
-        if(borrowed.some(entry=>!entry.current()))return refuse()
-        // A lower effective bound known before the synchronous append is
-        // still a precommit refusal, not an acknowledgement race.
-        checkEnvelope(previewContent,currentLimits())
-      },
+      assertWrite:(proposal,material)=>authorize(proposal,material),
+      ...(authority.assertPageWrite?{assertPageWrite:(proposal:string,material:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis)=>authorize(proposal,material,parent)}:{})
     }
-    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22,finalize)
+    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22,prepared?.finalize,{admission,finalWrite,work:prepared?.budget})
     signal.throwIfAborted()
     if(!reservation)return refuse()
     const {pin,value}=committed
@@ -462,7 +466,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     signal.throwIfAborted()
     // Separate, current actual-recipient final release. A failure here
     // withholds acknowledgement and tokens; append is already durable.
-    await authority.assertAcknowledgement(material,sha(content))
+    await acknowledge(()=>authority.assertAcknowledgement(material,sha(content)))
     signal.throwIfAborted()
     checkEnvelope(content,currentLimits())
     staged.publish()
