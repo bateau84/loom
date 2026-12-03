@@ -1,0 +1,83 @@
+import { expect,test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { canonical } from "../../src/model.js"
+import { createLoomCore } from "../../src/plugin.js"
+import { registeredLoom } from "../helpers/registered-loom.js"
+import { fixture,actor,count,raw,unavailable } from "./fixture.js"
+import type { ExternalOriginalTransport } from "../../src/external-originals.js"
+import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
+import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
+
+test("T06 registered ordinary commit assessment survives restart and discovers exact failed and rerun CI identities",async()=>{
+  const f=fixture(true)
+  const repo="fixture/ci",oid="a".repeat(40),prefix="/repos/"+repo,repository_id=42
+  const locator="https://github.com/"+repo+"/commit/"+oid
+  const repository={id:repository_id,full_name:repo},head={id:100,head_sha:oid,repository,head_repository:repository}
+  const routes=new Map<string,unknown>([[prefix,repository],[prefix+"/git/commits/"+oid,{sha:oid,tree:{sha:"b".repeat(40)},parents:[],message:"Fixture commit",author:{},committer:{}}],
+    [prefix+"/actions/runs?head_sha="+oid+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...head,run_attempt:2}]}]])
+  for(const n of [1,2]){
+    const conclusion=n===1?"failure":"success"
+    routes.set(prefix+"/actions/runs/100/attempts/"+n,{...head,run_attempt:n,status:"completed",conclusion})
+    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=10&page=1",{total_count:1,jobs:[{id:10+n,run_id:100,run_attempt:n,head_sha:oid,status:"completed",conclusion}]})
+  }
+  const calls:string[]=[]
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path)
+    if(!routes.has(path))throw Error("Unexpected fixture endpoint")
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+  }
+  let write=true,external=true,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const exact={key:{kind:"git-commit",repo:{host:"github.com",repository_id},commit:oid},revision:"commit:"+oid,representation:"owner-fields",resolution:{kind:"github",locator}}
+  const writeMaterial:unknown[][]=[]
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(invocation){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(proposal,material){
+        if(!write||JSON.parse(proposal).actor.session_id!==invocation.actor.session_id)unavailable()
+        writeMaterial.push([...material])
+      },
+      assertAcknowledgement(){if(!write)unavailable()}
+    }}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
+    github:{transport,assertRepository(name:string){if(!external||name!==repo)unavailable()}}
+  } satisfies NativeLedgerReadOwner & {github:{transport:ExternalOriginalTransport;assertRepository(name:string):void}}
+  try{
+    f.closeConnection()
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await start()
+    db=new Database(f.path)
+    const input={operation:"add",kind:"assessment",statement:"Quorum restore freshness assessment",verdict:"inconclusive",session_only:true,
+      semantic:{version:1,subjects:[{kind:"source",ref:{kind:"known",ref:{kind:"github",locator}}}],limitations:["Reported judgment, not verified."]}}
+    const before=count(db)
+    write=false
+    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(before)
+    write=true
+    const ack=(await host.invoke("record",input,actor.session_id,actor.agent)).result
+    expect(ack.format).toBe("loom-semantic-record/v1")
+    const original=raw(db,ack.record.key.record_id),saved=JSON.parse(original)
+    expect(saved.data.artifact_refs).toEqual([])
+    expect(saved.action_id).toBeUndefined()
+    expect(saved.data.semantic_v1.statement.scope.subjects[0].ref.pin).toEqual(exact)
+    expect(saved.data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:exact})
+    expect(writeMaterial.at(-1)).toContainEqual(exact)
+    expect(JSON.stringify(ack)).not.toContain(locator)
+    expect(JSON.stringify(ack)).not.toContain('"resolution"')
+    expect(calls.some(path=>path.includes("/actions/"))).toBe(false)
+    await host.close();host=await start()
+    const discovered=(await host.invoke("history",{operation:"discover",question:"Quorum restore freshness assessment?"},actor.session_id,actor.agent)).result
+    expect(discovered.status).toBe("available")
+    expect(discovered.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const relations=discovered.view.propositions.flatMap((p:any)=>p.relations)
+    expect(relations.some((rel:any)=>rel.kind==="references-commit")).toBe(true)
+    expect(relations.filter((rel:any)=>rel.kind==="workflow-head").length).toBeGreaterThanOrEqual(4)
+    expect(discovered.view.navigation.some((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===1)).toBe(true)
+    expect(discovered.view.navigation.some((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===2)).toBe(true)
+    expect(JSON.stringify(discovered)).not.toContain('"resolution"')
+    expect(calls.some(path=>path.endsWith("/logs"))).toBe(false)
+    expect(raw(db,ack.record.key.record_id)).toBe(original)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
