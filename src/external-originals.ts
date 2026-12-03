@@ -7,6 +7,7 @@ import { canonical, digest, ProcessingBudget, ProcessingLimitError } from "./mod
 import { OID, locator, integer, sourceNumber, repoKey, commitPin, ciPin, parseGitHubPin, validateGitHubPin, type GitHubRepo, type CommitKey, type GitHubCommitPin, type GitHubCIPin, type GitHubResolvedPin } from "./semantic-github-pin.js"
 export type { GitHubCommitPin, GitHubCIPin, GitHubResolvedPin } from "./semantic-github-pin.js"
 import { semanticNativeReadRequest, isRecoverableSemanticReadRefusal } from "./semantic-native-request.js"
+import { SemanticReadInvalidated } from "./semantic-reader.js"
 import type { LedgerReadAuthority } from "./semantic-domain.js"
 import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
@@ -62,6 +63,7 @@ export type ExternalOriginalOptions = { signal: AbortSignal; directory: string;
   /** Expected numeric identity from a retained exact semantic reference. */
   expectedRepositoryID?: number;
   semanticExact?: boolean;
+  assertSemanticHead?:(repo:GitHubRepo,run:number,attempt:number,head:string)=>void;
   /** Controlled owner/transport qualification seam; production uses existing gh. */
   transport?: ExternalOriginalTransport }
 
@@ -252,7 +254,11 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
     same(value.id, run); same(value.run_attempt, number)
     if (value.repository !== undefined) same(text(object(value.repository).full_name).toLowerCase(), target.repository)
     oid(value.head_sha)
-    if(options.semanticExact){if(!repoIdentity)return gap("unresolved","repository-identity-unavailable","Repository identity unavailable.");validateRunIdentity(value,repoIdentity)}
+    if(options.semanticExact){
+      if(!repoIdentity)return gap("unresolved","repository-identity-unavailable","Repository identity unavailable.")
+      const head=validateRunIdentity(value,repoIdentity)
+      options.assertSemanticHead?.(repoIdentity,run,number,head)
+    }
     if (value.status !== "completed") return gap("unresolved", "incomplete-source", "The selected CI attempt is not complete; its later result is not substituted.")
     return { run_id: run, run_attempt: number, workflow_head_sha: value.head_sha,
       ...selected(value, ["workflow_id", "event", "status", "conclusion", "name", "path", "created_at", "run_started_at"]),
@@ -429,6 +435,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
+  let completedResources:readonly string[]=[]
   const result=(coverage:GitHubCIStage["coverage"]):GitHubCIStage=>({
     subject,pin:selected,references:Object.freeze([...references]),resources:Object.freeze([...resources]),coverage
   })
@@ -461,14 +468,15 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       const resource=githubResource(repository,path,invocation.sessionID)
       const req=semanticNativeReadRequest(invocation,[resource])
       let denied=false
-      await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
+      const eligible=await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
         try{await authority.assertNative(req)}
         catch(error){
           budget.signal.throwIfAborted()
           if(!isRecoverableSemanticReadRefusal(error))throw error
           denied=true
         }
-      })
+      },direction==="forward")
+      if(!eligible){await authority.assertRoute();budget.check();return gap("unresolved","source-owner-unavailable","The optional owner selection is unavailable.")}
       if(denied)return gap("unresolved","source-owner-unavailable","The selected owner is unavailable.")
       resources.add(resource)
       calls++
@@ -528,6 +536,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const add=(pin:GitHubCIPin,head:GitHubCommitPin,reported:string,attempt?:GitHubCIPin)=>{
       references.push({pin,workflow_head:head.key,head_repository:repo,conclusion:reported,
         basis:Object.freeze(attempt?[head,attempt,pin]:[head,pin]),qualification:"owner-established"})
+      completedResources=Object.freeze([...resources])
     }
     if(target.kind==="commit"){
       subject=verified??await resolveCommit(target.commit)
@@ -576,6 +585,13 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
   }catch(error){
     budget.signal.throwIfAborted()
     if(!(error instanceof SourceGap))throw error
+    // A later incomplete/refused independent attempt does not revoke the
+    // earlier complete exact facts. Never include failed-unit resources.
+    if(direction==="forward"&&subject&&references.length&&error.status==="unresolved"&&
+      ["incomplete-source","source-owner-unavailable","processing-limit"].includes(error.code)){
+      resources.clear();for(const resource of completedResources)resources.add(resource)
+      return result("partial")
+    }
     // No established equality survives an inconsistent owner response.
     // This also avoids returning an invalidated earlier association as a
     // successful partial view. Independently admitted Store data is separate.
@@ -595,6 +611,28 @@ export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):P
  * resources in the final release. Nothing survives the invocation. */
 export function githubSemanticAccess(options:CIStageOptions){
   const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>()
+  // Canonical attempt identity, independent of slug or job representation.
+  // Every exact job also establishes its containing attempt's head.
+  const heads=new Map<string,string>()
+  const attemptKey=(repo:GitHubRepo,run:number,attempt:number)=>canonical({repo,run,attempt})
+  const checkHead=(repo:GitHubRepo,run:number,attempt:number,head:string)=>{
+    const old=heads.get(attemptKey(repo,run,attempt))
+    if(old!==undefined&&old!==head)throw new SemanticReadInvalidated()
+  }
+  const reconcile=(stage:GitHubCIStage)=>{
+    const next=new Map<string,string>()
+    for(const ref of stage.references){
+      const k=ref.pin.key,head=ref.workflow_head
+      if(canonical(k.repo)!==canonical(head.repo)||!stage.subject||
+        canonical(stage.subject.key)!==canonical(head))throw new SemanticReadInvalidated()
+      const id=attemptKey(k.repo,k.run,k.attempt),prior=next.get(id)
+      checkHead(k.repo,k.run,k.attempt,head.commit)
+      if(prior!==undefined&&prior!==head.commit)throw new SemanticReadInvalidated()
+      next.set(id,head.commit)
+    }
+    // Commit only after the entire staged fact set is consistent.
+    for(const [id,head] of next)heads.set(id,head)
+  }
   const identity=async(value:unknown)=>{
     const exact=validateGitHubPin(value)
     const key=canonical(exact??value)
@@ -602,6 +640,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(prior){options.budget.check();return prior}
     const stage=await stageGitHubCI(value,options,"identity")
     if(stage.coverage==="exact"&&stage.pin){
+      reconcile(stage)
       admitted.set(key,stage);admitted.set(canonical(stage.pin),stage)
     }
     return stage
@@ -614,14 +653,15 @@ export function githubSemanticAccess(options:CIStageOptions){
     const stage=await stageGitHubCI(value,options,"forward",proof.subject)
     const result={...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
     if(result.subject&&(result.coverage==="partial"||result.coverage==="exact")){
-      forward.set(key,result)
+      reconcile(result)
       // An exact attempt and attempt-specific job identity were established
       // by the actual owner query. This is invocation-local metadata only.
       for(const ref of result.references){
         const id=canonical(ref.pin),previous=admitted.get(id)
-        if(previous&&canonical(previous.subject)!==canonical(result.subject))return gap("changed","source-identity-mismatch","Inconsistent exact owner identity.")
+        if(previous&&canonical(previous.subject?.key)!==canonical(result.subject.key))throw new SemanticReadInvalidated()
         if(!previous)admitted.set(id,{subject:result.subject,pin:ref.pin,references:[ref],coverage:"exact",resources:result.resources})
       }
+      forward.set(key,result)
     }
     return result
   }
@@ -660,7 +700,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     await authority.assertRoute();await options.assertRepository?.(target.repository);budget.check()
     const resources=new Set<string>(),transport=options.transport??githubCLITransport()
     const result=await resolveExternalOriginal({...descriptor,source:{...descriptor.source,id:url},recipient_session_id:authority.invocation.sessionID,purpose:"inspect"},{
-      directory:options.directory,signal:budget.signal,semanticExact:true,expectedRepositoryID:expected?.key.repo.repository_id,
+      directory:options.directory,signal:budget.signal,semanticExact:true,expectedRepositoryID:expected?.key.repo.repository_id,assertSemanticHead:checkHead,
       authorize:async selected=>{
         if(!selected.length)return
         const req=semanticNativeReadRequest(authority.invocation,selected)
@@ -685,6 +725,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     const proof:GitHubCIStage={subject,pin:selected,coverage:"exact",resources:Object.freeze([...resources]),references:selected.key.kind==="git-commit"?[]:[{
       pin:selected as GitHubCIPin,workflow_head:subject.key,head_repository:repo,
       conclusion:conclusion(target.kind==="job"?object(body.job).conclusion:body.conclusion),basis:target.kind==="job"?[subject,ciPin(target.repository,repo,target.run,requiredNumber(target.attempt)),selected]:[subject,selected],qualification:"owner-established"}]}
+    reconcile(proof)
     admitted.set(canonical(selected),proof)
     const exact={pin:selected,subject,representation_sha256,value:result.value,resources:proof.resources,proof}
     originals.set(canonical(selected),exact);return exact

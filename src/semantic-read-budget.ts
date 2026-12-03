@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { canonical, PROCESSING_LIMITS, ProcessingBudget } from "./model.js"
-import { SemanticReaderUnavailable } from "./semantic-reader.js"
+import { SemanticReaderUnavailable, SemanticReadInvalidated } from "./semantic-reader.js"
 
 const unavailable=():never=>{throw new SemanticReaderUnavailable()}
 const KiB=1024, MiB=1024*KiB
@@ -182,22 +182,28 @@ export class SemanticReadBudget {
   /** The audience check is separate from the native decision. Only time
    * actually awaiting the native permission boundary is excluded from the
    * non-interactive clock. No racing or abandoned assertion. */
-  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit){
+  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false){
     this.check()
     if(this.busy)return this.fail()
     this.busy=true
     try{
-      await audience()
+      try{await audience()}catch(error){
+        // Only explicitly optional eligibility refusal before native assertion
+        // may leave the shared invocation usable.
+        this.check()
+        if(recoverOptionalAudience&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated))return false
+        throw error
+      }
       this.check()
       const run=async()=>{this.charge(m);await native()}
       if(permit)await permit(run,true)
       else await this.admission.run(run,true)
-      this.check()
+      this.check();return true
     }catch(error){this.failed=true;throw error}
     finally{this.busy=false;this.signal.throwIfAborted()}
   }
   async permission(resources:readonly string[],stage:Stage,units:number,
-    audience:()=>void|Promise<void>,native:()=>void|Promise<void>){
+    audience:()=>void|Promise<void>,native:()=>void|Promise<void>,recoverOptionalAudience=false){
     this.check()
     if(this.busy||!this.canStage(1))return this.fail()
     const m=measure(resources)
@@ -205,7 +211,7 @@ export class SemanticReadBudget {
     if(stage==="source")this.add("sourceDecisions",positive(units),2*this.used.inventoryUnits)
     else if(stage==="preflight")this.add("preflightDecisions",positive(units),2*this.used.preflightUnits)
     else if(stage!=="common"||units!==0)return this.fail()
-    await this.invoke(m,audience,native)
+    return this.invoke(m,audience,native,undefined,recoverOptionalAudience)
   }
   /** Reserve the complete possible material union, not a guessed count. All
    * resources used later by computation/serialization must fit this set.

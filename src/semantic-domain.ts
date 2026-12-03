@@ -327,7 +327,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     const previous=forwardStages.get(canonical(subject));if(previous)return previous
     budget.check()
     let stage:GitHubCIStage
-    try{stage=await github.findCommitEvidence(subject)}catch(error){budget.signal.throwIfAborted();if(error instanceof SemanticReaderUnavailable){budget.check();return}throw error}
+    try{stage=await github.findCommitEvidence(subject)}catch(error){budget.signal.throwIfAborted();if(error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){budget.check();return}throw error}
     if(!stage.subject||stage.coverage==="inconsistent"||stage.coverage==="unavailable")return
     const additions=stage.references.flatMap(ref=>[ref.pin,...ref.basis])
     if(!addExternal(additions,stage.resources))return
