@@ -464,7 +464,10 @@ test("T04.3 M01 explicitly returned supporting observation is a page-bound targe
     const result=await executeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),"current-location","Shared evidence?",2,read=>{
       expect(read.candidates.map(c=>c.record.id)).toEqual([f.assessment.id,f.qa.id])
       expect(read.material).toContainEqual(x)
-      expect(read.originals.find(original=>canonical(original.pin)===canonical(x))).toEqual({pin:x,record:f.x,claimSlots:0})
+      expect(read.originals.find(original=>canonical(original.pin)===canonical(x))).toEqual({pin:x,record:f.x,claimSlots:0,required:[]})
+      expect(read.originals.find(original=>canonical(original.pin)===canonical(f.pin(f.y)))?.required).toEqual([])
+      expect(read.originals.find(original=>canonical(original.pin)===canonical(f.pin(f.assessment)))?.required).toEqual([x,f.pin(f.y)])
+      expect(read.originals.find(original=>canonical(original.pin)===canonical(f.pin(f.qa)))?.required).toEqual([x])
       expect(read.originals).toHaveLength(4)
       return {
         ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),
