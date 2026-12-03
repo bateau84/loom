@@ -61,6 +61,8 @@ export type LocalReadSelection=Readonly<{
   ciSubjects?:readonly import("./semantic-github-pin.js").GitHubCommitPin[]
   externalOrigins?:readonly Readonly<{pin:import("./semantic-github-pin.js").GitHubResolvedPin;representation_sha256:string}>[]
   ciProofDigests?:readonly string[]
+  ciHeads?:readonly import("./semantic-github-pin.js").GitHubCIPin[]
+  ciHeadDigests?:readonly string[]
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>

@@ -14,6 +14,7 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
   const locator="https://github.com/"+repo+"/commit/"+oid
   const repository={id:repository_id,full_name:repo},head={id:100,head_sha:oid,repository,head_repository:repository}
   const routes=new Map<string,unknown>([[prefix,repository],[prefix+"/git/commits/"+oid,{sha:oid,tree:{sha:"b".repeat(40)},parents:[],message:"Fixture commit",author:{},committer:{}}],
+    [prefix+"/git/commits/"+"c".repeat(40),{sha:"c".repeat(40),tree:{sha:"b".repeat(40)},parents:[],message:"Different checkout",author:{},committer:{}}],
     [prefix+"/actions/runs?head_sha="+oid+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...head,run_attempt:2}]}]])
   for(const n of [1,2]){
     const conclusion=n===1?"failure":"success"
@@ -32,13 +33,17 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
   }
   let write=true,external=true,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
   const exact={key:{kind:"git-commit",repo:{host:"github.com",repository_id},commit:oid},revision:"commit:"+oid,representation:"owner-fields",resolution:{kind:"github",locator}}
-  const writeMaterial:unknown[][]=[]
+  const writeMaterial:unknown[][]=[],combined:unknown[]=[]
   const author:SemanticRecordingOwner={
     assertDeployment(location){if(location.state_path!==f.path)unavailable()},
     forInvocation(invocation){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
       assertWrite(proposal,material){
         if(!write||JSON.parse(proposal).actor.session_id!==invocation.actor.session_id)unavailable()
         writeMaterial.push([...material])
+      },
+      assertPageWrite(proposal,material,parent){
+        if(!write||JSON.parse(proposal).actor.session_id!==invocation.actor.session_id)unavailable()
+        combined.push(parent);writeMaterial.push([...material])
       },
       assertAcknowledgement(){if(!write)unavailable()}
     }}
@@ -83,6 +88,24 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
     expect(JSON.stringify(discovered)).not.toContain('"resolution"')
     expect(calls.some(path=>path.endsWith("/logs"))).toBe(false)
     const old=discovered.view.navigation.find((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===1)
+    const pageOffer=discovered.view.record_references.find((a:any)=>a.target?.pin?.key.kind==="ci-job"&&a.target.pin.key.attempt===1)
+    expect(pageOffer).toBeDefined()
+    const combinedInput={operation:"add",kind:"result",statement:"Explicit different checkout evidence",semantic:{version:1,evidence:[
+      {ref:pageOffer.reference,role:"citation",stage:"cited"},
+      {ref:{kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/commit/"+"c".repeat(40)}},role:"tested-checkout",stage:"cited"}
+    ]}}
+    const beforeCombined=count(db)
+    write=false
+    await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeCombined)
+    write=true
+    const combinedAck=(await host.invoke("record",combinedInput,actor.session_id,actor.agent)).result
+    expect(combinedAck.format).toBe("loom-semantic-record/v1")
+    expect(combined).toHaveLength(1)
+    const combinedSaved=JSON.parse(raw(db,combinedAck.record.key.record_id))
+    expect(combinedSaved.data.artifact_refs).toEqual([])
+    expect(combinedSaved.data.semantic_v1.statement.evidence.map((e:any)=>e.role)).toEqual(["citation","tested-checkout"])
+    expect(combinedSaved.data.semantic_v1.statement.evidence.every((e:any)=>e.strength==="reported")).toBe(true)
     const inspected=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
     expect(inspected.status).toBe("available")
     expect(inspected.representation.pin).toEqual(old.target)
@@ -104,6 +127,17 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
     const known=(await host.invoke("history",{operation:"inspect",ref:{kind:"github",locator:jobLocator},representation:"owner-original"},actor.session_id,actor.agent)).result
     expect(known.status).toBe("available")
     expect(known.representation.pin).toEqual(old.target)
+    const reference=known.record_references[0].reference
+    const sparse={operation:"add",kind:"result",statement:"Sparse exact job citation",semantic:{version:1,evidence:[{ref:reference,role:"citation"}]}}
+    const cited=(await host.invoke("record",sparse,actor.session_id,actor.agent)).result
+    const retained=raw(db,cited.record.key.record_id)
+    expect(JSON.parse(retained).data.artifact_refs).toEqual([])
+    expect(JSON.parse(retained).data.semantic_v1.statement.evidence[0].ref.pin.key).toEqual(old.target.key)
+    await host.close();host=await start()
+    const found=(await host.invoke("history",{operation:"discover",question:"Sparse exact job citation"},actor.session_id,actor.agent)).result
+    expect(found.status).toBe("available")
+    expect(found.view.propositions.some((p:any)=>canonical(p.id)===canonical(cited.claims[0].id)&&p.relations.some((r:any)=>r.kind==="workflow-head"&&canonical(r.to.key)===canonical(exact.key)))).toBe(true)
+    expect(raw(db,cited.record.key.record_id)).toBe(retained)
     expect(raw(db,ack.record.key.record_id)).toBe(original)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)

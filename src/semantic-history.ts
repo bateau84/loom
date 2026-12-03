@@ -17,7 +17,7 @@ type Read=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
 type Candidate=Read["candidates"][number]&{selectedSlots?:readonly number[]}
 type Meaning=LocalSemanticValue["statement"]
 type Pin=LocalResolvedLedgerPin
-import type { GitHubCommitPin } from "./semantic-github-pin.js"
+import type { GitHubCommitPin, GitHubCIPin } from "./semantic-github-pin.js"
 const isCommit=(p:SemanticResolvedPin):p is GitHubCommitPin=>p.key.kind==="git-commit"
 const refuse=():never=>{throw new SemanticReaderUnavailable()}
 const invalidate=():never=>{throw new SemanticReadInvalidated()}
@@ -240,32 +240,43 @@ function commitReferences(s:ReturnType<typeof slots>[number]){
   for(const e of s.meaning?.evidence??[])if(e.ref.state==="established"&&(e.role==="subject"||e.role==="citation"))add(e.ref.pin,e.role)
   return [...out.values()]
 }
+function ciReferences(s:ReturnType<typeof slots>[number]){
+  const refs=new Map<string,GitHubCIPin>()
+  const add=(p:SemanticResolvedPin)=>{if(!isLedgerPin(p)&&p.key.kind!=="git-commit")refs.set(canonical(p),p as GitHubCIPin)}
+  for(const subject of s.meaning?.scope.subjects??[])if(subject.kind==="source"&&subject.ref.state==="established")add(subject.ref.pin)
+  for(const e of s.meaning?.evidence??[])if(e.ref.state==="established")add(e.ref.pin)
+  return [...refs.values()]
+}
 function commitRelations(c:Candidate,s:ReturnType<typeof slots>[number],read:Read){
   const facts=new Map<string,{meaning:"fact";kind:"references-commit"|"workflow-head";from:unknown;to:unknown;role:string;provenance:ReturnType<typeof pin>[];scope:string;basis:string}>()
-  for(const ref of commitReferences(s)){
+  const refs=commitReferences(s),ciRefs=ciReferences(s)
+  for(const ref of refs){
     if(!read.externalPins.some(p=>same(p,ref.pin)))continue
     read.budget.candidate("dependencies",0,0,1)
     const to={kind:"commit-subject",key:ref.pin.key}
     const fact={meaning:"fact" as const,kind:"references-commit" as const,from:{kind:"claim",claim:id(c.pin,s.slot)},to,role:ref.role,
       provenance:[pin(c.pin),pin(ref.pin)],scope:"Exact retained "+ref.role+" reference",basis:"Owner-validated commit identity; not verification of the authored statement."}
     facts.set(canonical(fact),fact)
-    for(const stage of read.ciStages)for(const ci of stage.references){
-      if(canonical(ci.workflow_head)!==canonical(ref.pin.key))continue
+  }
+  for(const stage of read.ciStages)for(const ci of stage.references){
+      if(!refs.some(ref=>canonical(ci.workflow_head)===canonical(ref.pin.key))&&!ciRefs.some(ref=>same(ref,ci.pin)))continue
+      const to={kind:"commit-subject",key:ci.workflow_head}
       read.budget.candidate("dependencies",0,0,1)
       const edge={meaning:"fact" as const,kind:"workflow-head" as const,from:{kind:"source",pin:pin(ci.pin)},to,role:"workflow-head",
         provenance:ci.basis.map(pin),scope:"Exact CI "+ci.pin.key.kind+" workflow head",
         basis:"GitHub reported conclusion: "+ci.conclusion+". Workflow head is not tested checkout, executed check or proposition verification."}
-      facts.set(canonical(edge),edge)
-    }
+      facts.set(canonical([edge.kind,edge.from,edge.to,edge.role]),edge)
   }
   return [...facts.values()]
 }
 async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number){
   // Ranking and material dependency traversal precede optional owner fan-out.
-  for(const candidate of all.slice(0,limit))for(const slot of selectedSlots(candidate)){
-    const refs=commitReferences(slot)
-    if(refs.length){await read.includeCI(refs[0]!.pin);return}
-  }
+  const selected=all.slice(0,limit).flatMap(selectedSlots)
+  // Bound optional association fan-out: one forward query plus selected
+  // already-admitted CI identities. Required dependency admission happened first.
+  const forward=selected.flatMap(commitReferences)[0]
+  if(forward)await read.includeCI(forward.pin)
+  for(const source of new Map(selected.flatMap(ciReferences).map(p=>[canonical(p),p])).values())await read.includeHead(source)
 }
 const baseAction={tool:"loom.history" as const}
 const nextAction=(token:string)=>({...baseAction,purpose:"continue",label:"Continue",description:"Read the next bound portion under current authority.",input:{operation:"continue",handle:token}})

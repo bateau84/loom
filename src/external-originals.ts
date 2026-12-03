@@ -682,7 +682,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(expectedHash!==undefined&&expectedHash!==representation_sha256)return gap("changed","source-version-changed","Exact representation changed.")
     const proof:GitHubCIStage={subject,pin:selected,coverage:"exact",resources:Object.freeze([...resources]),references:selected.key.kind==="git-commit"?[]:[{
       pin:selected as GitHubCIPin,workflow_head:subject.key,head_repository:repo,
-      conclusion:conclusion(target.kind==="job"?object(body.job).conclusion:body.conclusion),basis:[selected,subject],qualification:"owner-established"}]}
+      conclusion:conclusion(target.kind==="job"?object(body.job).conclusion:body.conclusion),basis:target.kind==="job"?[subject,ciPin(target.repository,repo,target.run,requiredNumber(target.attempt)),selected]:[subject,selected],qualification:"owner-established"}]}
     admitted.set(canonical(selected),proof)
     const exact={pin:selected,subject,representation_sha256,value:result.value,resources:proof.resources,proof}
     originals.set(canonical(selected),exact);return exact
