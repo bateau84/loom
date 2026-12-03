@@ -436,3 +436,50 @@ test("standalone origin and targeted local selection share one final material un
     }finally{origin.releaseBinding()}
   }finally{registry.clear();db.close()}
 })
+
+
+// Genuine ordinary Store records: observation X is shared supporting
+// material, not a significant proposition or a primary foundation member.
+function supportingPageFixture(){
+  const db=new Database(":memory:"),store=new Store(db),registry=new SemanticAcknowledgements()
+  const a={session_id:"a",agent:"author"},c={session_id:"c",agent:"reviewer"}
+  const focus={action_id:store.create("Synthetic work","Shared observations",a).id}
+  const x=store.observe(a,focus,{statement:"Shared observation X"})
+  const y=store.observe(a,focus,{statement:"Other required observation Y"})
+  const assessment=store.record(a,focus,{kind:"assessment",statement:"Assessment A",verdict:"pass",evidence_ids:[x.id,y.id]})
+  const qa=store.record(c,focus,{kind:"qa",statement:"QA C",verdict:"pass",evidence_ids:[x.id]})
+  const pin=(row:LedgerRecord):LocalResolvedLedgerPin=>({key:{kind:"ledger",store_id:store.reviews.storeID,session_id:row.session_id,record_id:row.id},
+    revision:digest(row),representation:"ledger-original",resolution:{kind:"owner-key"}})
+  const actual={actor:{session_id:invocation.sessionID,agent:invocation.agent},message_id:invocation.messageID,call_id:invocation.callID,
+    store_instance_id:registry.instance,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"}}
+  return {db,store,registry,x,y,assessment,qa,pin,actual}
+}
+
+test("T04.3 M01 explicitly returned supporting observation is a page-bound target, not an ordered member",async()=>{
+  const f=supportingPageFixture()
+  try{
+    const o=owner(),authority={...o.authority,assertBasis(){},assertObservation(){}}
+    const x=f.pin(f.x),target={kind:"source" as const,pin:x}
+    const result=await executeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),"current-location","Shared evidence?",2,read=>{
+      expect(read.candidates.map(c=>c.record.id)).toEqual([f.assessment.id,f.qa.id])
+      expect(read.material).toContainEqual(x)
+      return {
+        ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),
+        returnedTargets:[{purpose:"inspect" as const,target},{purpose:"record-reference" as const,target}],
+        intents:[{purpose:"inspect",target:x},{purpose:"record-reference",target}],
+        serialize(tokens){return JSON.stringify({source:x,tokens})}
+      }
+    })
+    const [inspect,reference]=JSON.parse(result).tokens as string[]
+    expect(inspect).toMatch(/^sk1_[A-Za-z0-9_-]{32}$/)
+    expect(reference).not.toBe(inspect)
+    const resumed=await resumeLocalReadSelection(f.store,f.registry,f.actual,authority,signal(),inspect!,"inspect")
+    try{
+      expect(resumed.selection.ordered.map(m=>m.pin.key.record_id)).toEqual([f.assessment.id,f.qa.id])
+      expect(resumed.intent).toEqual({purpose:"inspect",target:x})
+      expect(resumed.read.material).toContainEqual(x)
+      await resumed.read.release(JSON.stringify({source:x}),0)
+      expect(o.calls.at(-1)).toContain(resource("c"))
+    }finally{resumed.releaseBinding()}
+  }finally{f.registry.clear();f.db.close()}
+})
