@@ -1,0 +1,528 @@
+import { uid, canonical } from "./model.js"
+import { assertLocalReturnedTargets, type SemanticAcknowledgements, type SemanticInvocation, type LocalReadSelection, type LocalReadIntent, type LocalReturnedTarget, type ExactReadIntent, type ExactReadOrigin } from "./semantic-ack.js"
+import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin } from "./semantic-reader.js"
+import { inspectLocalMeaning, claimPin } from "./semantic-meaning.js"
+import type { Store } from "./store.js"
+import { SemanticReadBudget, type SemanticReadLimits, type LaneAllocation } from "./semantic-read-budget.js"
+
+export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
+type Invocation=LedgerReadInvocation
+export type NativeReadRequest=Readonly<{
+  action:"read";resources:readonly string[];sessionID:string;agent:string;
+  source:Readonly<{type:"tool";messageID:string;id:string}>;
+  metadata:Readonly<{purpose:"historical-engineering-evidence";recipient_session_id:string;view_sha256?:string}>
+}>
+/** Trusted owner composition only. No user-provided identity, resource,
+ * effective limit, or foreground flag. The production foreground/audience
+ * and full native retention owner is still unqualified (A02.6). A positive
+ * controlled implementation must prove those separately. */
+export type LocalReadScope="current-location"|"current-session"|Readonly<{kind:"domains";domains:readonly Readonly<{kind:"session";session_id:string}>[]}>
+/** Decode only supported local scope. External/domain owner support is T06/T07;
+ * a mixed explicit domain list is not silently narrowed to its local subset. */
+export function localReadScope(input:unknown):LocalReadScope{
+  if(input==="current-location"||input==="current-session")return input
+  if(!input||typeof input!=="object"||Array.isArray(input)||![Object.prototype,null].includes(Object.getPrototypeOf(input)))return unavailable()
+  const value=input as Record<string,unknown>
+  if((value.kind==="current-location"||value.kind==="current-session")&&Object.keys(value).length===1)return value.kind
+  if(value.kind!=="domains"||Object.keys(value).length!==2||!Array.isArray(value.domains)||!value.domains.length||value.domains.length>8)return unavailable()
+  const ids=new Set<string>(),domains:Readonly<{kind:"session";session_id:string}>[]=[]
+  for(const domain of value.domains){
+    if(!domain||typeof domain!=="object"||Array.isArray(domain)||![Object.prototype,null].includes(Object.getPrototypeOf(domain))||
+      Object.keys(domain).length!==2||domain.kind!=="session")return unavailable()
+    let id:string
+    try{id=uid(domain.session_id,"source Session")}catch{return unavailable()}
+    if(ids.has(id))return unavailable()
+    ids.add(id);domains.push(Object.freeze({kind:"session",session_id:id}))
+  }
+  domains.sort((left,right)=>left.session_id.localeCompare(right.session_id))
+  return Object.freeze({kind:"domains",domains:Object.freeze(domains)})
+}
+export type LedgerReadAuthority={
+  readonly invocation:Invocation
+  readonly limits:SemanticReadLimits
+  readonly inventoryResources:readonly string[]
+  assertRoute():void|Promise<void>
+  assertInventory?(scope:LocalReadScope):void|Promise<void>
+  assertAudience(request:NativeReadRequest):void|Promise<void>
+  assertNative(request:NativeReadRequest):void|Promise<void>
+  // Current actual owner identity/location and eligibility of the intended
+  // disclosure/use, after discovery and before view or body matching.
+  assertSession(sessionID:string):void|Promise<void>
+}
+type Domain=Readonly<{sessionID:string;resources:readonly string[]}>
+const unavailable=():never=>{throw new SemanticReaderUnavailable()}
+const distinct=(r:readonly string[])=>Object.freeze([...new Set(r)])
+function recoverable(error:unknown){
+  // Structured native error discriminants qualified in A02.2. Never read
+  // private rule/resource diagnostics or infer allow from failed assertions.
+  if(!error||typeof error!=="object"||!("_tag" in error)||error._tag!=="Tool.Error"||
+    !("error" in error)||!error.error||typeof error.error!=="object"||!("_tag" in error.error))return false
+  return error.error._tag==="Permission.BlockedError"||error.error._tag==="Permission.CorrectedError"
+}
+const discovery=(id:string)=>"loom:evidence:discover:session:"+encodeURIComponent(uid(id))
+const view=(id:string,recipient:string)=>{
+  const scope="session:"+encodeURIComponent(uid(id))
+  return ["loom:evidence:inspect:"+scope+":view:engineering-history",
+    "loom:evidence:disclose:"+scope+":view:engineering-history:recipient:"+encodeURIComponent(uid(recipient))]
+}
+function request(invocation:Invocation,resources:readonly string[],digest?:string):NativeReadRequest{
+  return Object.freeze({action:"read",resources:distinct(resources),sessionID:invocation.sessionID,agent:invocation.agent,
+    source:Object.freeze({type:"tool",messageID:invocation.messageID,id:invocation.callID}),
+    metadata:Object.freeze({purpose:"historical-engineering-evidence",recipient_session_id:invocation.sessionID,
+      ...(digest===undefined?{}:{view_sha256:digest})})})
+}
+/** The narrow, private first admission stage. Session domain success is not
+ * admission of individual retained representations. No body/score/count or
+ * public output is produced. The later record/dependency preflight and final
+ * union reservation are required before matching. */
+export async function admitCurrentLedgerDomains(store:Store,authority:LedgerReadAuthority,budget:SemanticReadBudget,
+  requested:LocalReadScope="current-location",additionalCalls=0,pinned?:LocalReadSelection){
+  const scope=localReadScope(requested)
+  budget.check()
+  await authority.assertRoute();budget.check()
+  const invocation=Object.freeze({...authority.invocation})
+  uid(invocation.sessionID);uid(invocation.messageID);uid(invocation.callID)
+  if(typeof invocation.agent!=="string"||!invocation.agent||!Number.isSafeInteger(additionalCalls)||additionalCalls<0||
+    !scope)return unavailable()
+  // No default common resource or location grant. The trusted owner provides
+  // complete actual scope inventory and physical-file resources.
+  const common=distinct(authority.inventoryResources)
+  if(pinned&&(canonical(pinned.scope)!==canonical(scope)||canonical(common)!==canonical(pinned.resources.slice(0,common.length))||
+    pinned.storeID!==store.reviews.storeID))return unavailable()
+  const assert=async(resources:readonly string[],stage:"common"|"source",units:number)=>{
+    const req=request(invocation,resources)
+    let refused=false
+    await budget.permission(req.resources,stage,units,
+      ()=>authority.assertAudience(req),async()=>{
+        try{await authority.assertNative(req)}catch(error){
+          budget.signal.throwIfAborted()
+          if(!recoverable(error))throw error
+          refused=true
+        }
+      })
+    return !refused
+  }
+  if(authority.assertInventory){await authority.assertInventory(scope);budget.check()}
+  if(!await assert(common,"common",0))return unavailable()
+  const boundary=pinned?{storeID:pinned.storeID,location:store.captureScope(),through:pinned.through,asOf:pinned.asOf,sessions:pinned.sessions}:
+    store.semanticLedgerInventory(scope==="current-session"?[invocation.sessionID]:typeof scope==="object"?scope.domains.map(d=>d.session_id):undefined,budget.remainingInventory())
+  budget.inventory(boundary.sessions.length)
+  const ids=boundary.sessions
+  const admitted:Domain[]=[]
+  const independent=budget.canStage(2*ids.length+additionalCalls)
+  if(!independent&&ids.length&&!budget.canStage(2+additionalCalls))return unavailable()
+  const lookup=async(id:string)=>{budget.check();await authority.assertSession(id);budget.check()}
+  const commit=(id:string)=>admitted.push(Object.freeze({sessionID:id,resources:distinct([discovery(id),...view(id,invocation.sessionID)])}))
+  if(independent){
+    for(const id of ids){
+      if(!await assert([discovery(id)],"source",1)){if(pinned)return unavailable();continue}
+      await lookup(id)
+      if(!await assert(view(id,invocation.sessionID),"source",1)){if(pinned)return unavailable();continue}
+      commit(id)
+    }
+  }else if(ids.length){
+    if(!await assert(ids.map(discovery),"source",ids.length))return unavailable()
+    for(const id of ids)await lookup(id)
+    if(!await assert(ids.flatMap(id=>view(id,invocation.sessionID)),"source",ids.length))return unavailable()
+    for(const id of ids)commit(id)
+  }
+  budget.check()
+  // An old or copied domain object is not authority. No public token exists
+  // yet; this result is private to the in-flight controlled composition.
+  return Object.freeze({invocation,scope,storeID:boundary.storeID,location:boundary.location,
+    through:boundary.through,asOf:boundary.asOf,common,domains:Object.freeze(admitted)})
+}
+
+
+/** A shared owner preflight: T05–T07 can compose independent eligible
+ * owners using ONE budget, reserve the complete resource/cost union, then
+ * hydrate. No caller-selected/pre-admitted rows or parallel allowances. */
+export async function stageCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  budget:SemanticReadBudget,scope:LocalReadScope,pinned?:LocalReadSelection){
+  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned)
+  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,authority)
+  const used=new Set(plan.scannedSessions)
+  // All actually scanned admitted scopes influence bounded coverage, even
+  // a coherent zero-candidate scope. No failed/pending/unused owner enters.
+  const resources=distinct([...admitted.common,...admitted.domains.filter(d=>used.has(d.sessionID)).flatMap(d=>d.resources)])
+  if(pinned&&canonical(resources)!==canonical(pinned.resources))return unavailable()
+  const {significantRows,dependencyRows,significantVisits,dependencyVisits,storedBytes}=plan.cost
+  const rows=significantRows+dependencyRows,visits=significantVisits+dependencyVisits
+  // Exact local originals must still match immediately before and after
+  // the potentially interactive final decision. No asynchronous source
+  // access follows that decision and no atomic outer-release claim.
+  budget.reserveRevalidation({candidates:2*rows,storedBytes:2*storedBytes,units:2*rows,visits:2*visits})
+  budget.ensureHydration(rows,storedBytes,visits)
+  return {admitted,plan,resources,budget}
+}
+/** Exact root admission is indivisible. Discovery proceeds only from the
+ * independently requested owner key and its actual required descriptors.
+ * Never enumerate the surrounding Session, split a refusal or reuse a grant. */
+export async function stageExactLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  budget:SemanticReadBudget,requested:unknown,expected?:readonly LocalResolvedLedgerPin[]){
+  const root=localPin(requested,store.reviews.storeID)
+  const invocation=Object.freeze({...authority.invocation})
+  const scope:LocalReadScope=localReadScope({kind:"domains",domains:[{kind:"session",session_id:root.key.session_id}]})
+  budget.check();await authority.assertRoute();budget.check()
+  if(authority.assertInventory){await authority.assertInventory(scope);budget.check()}
+  const common=distinct(authority.inventoryResources)
+  const assert=async(resources:readonly string[],stage:"common"|"preflight",units:number)=>{
+    const req=request(invocation,resources)
+    await budget.permission(req.resources,stage,units,()=>authority.assertAudience(req),async()=>{
+      try{await authority.assertNative(req)}
+      catch(error){budget.signal.throwIfAborted();if(recoverable(error))throw new SemanticReaderUnavailable();throw error}
+    })
+  }
+  await assert(common,"common",0)
+  const boundary=store.semanticLedgerInventory([root.key.session_id],budget.remainingInventory())
+  budget.inventory(1)
+  const admittedKeys=new Map<string,readonly string[]>(),sessions=new Set<string>()
+  const admit=async(key:LocalResolvedLedgerPin["key"])=>{
+    const id=canonical(key)
+    if(admittedKeys.has(id))return
+    const recordScope="session:"+encodeURIComponent(uid(key.session_id))+":record:"+encodeURIComponent(uid(key.record_id))
+    const discover="loom:evidence:discover:"+recordScope
+    const views=["loom:evidence:inspect:"+recordScope+":view:record-full",
+      "loom:evidence:disclose:"+recordScope+":view:record-full:recipient:"+encodeURIComponent(uid(invocation.sessionID))]
+    await assert([discover],"preflight",1)
+    await authority.assertSession(key.session_id);budget.check()
+    await assert(views,"preflight",1)
+    admittedKeys.set(id,distinct([discover,...views]));sessions.add(key.session_id)
+  }
+  const plan=await store.stageSemanticLedgerCandidates(boundary,[],budget,authority,{root,admit,...(expected?{expected}:{})})
+  const resources=distinct([...common,...[...admittedKeys.values()].flat()])
+  const domains=Object.freeze([...sessions].sort().map(sessionID=>Object.freeze({sessionID,resources:Object.freeze([] as string[])})))
+  const admitted=Object.freeze({...boundary,scope,invocation,common,domains})
+  const c=plan.cost,rows=c.significantRows+c.dependencyRows,visits=c.significantVisits+c.dependencyVisits
+  budget.reserveRevalidation({candidates:2*rows,storedBytes:2*c.storedBytes,units:2*rows,visits:2*visits})
+  budget.ensureHydration(rows,c.storedBytes,visits)
+  return {admitted,plan,resources,budget}
+}
+
+export type LocalReadOptions=Readonly<{budget?:SemanticReadBudget;lanes?:LaneAllocation}>
+/** Local-only composition for T05. General owner composition stages each
+ * qualified owner above, then reserves the actual union and lane allocation.
+ * Only owner hydration is allocated by default; future matching/traversal
+ * consumers supply their intended bounded lane plan on the same budget. */
+export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  signal:AbortSignal,scope:LocalReadScope,offers:number,pinned?:LocalReadSelection,options?:LocalReadOptions){
+  const budget=options?.budget??new SemanticReadBudget(signal,authority.limits)
+  if(budget.signal!==signal)return unavailable()
+  const staged=await stageCurrentLedgerRead(store,authority,budget,scope,pinned)
+  return finishLocalLedgerRead(store,authority,signal,staged,offers,pinned?.material,options)
+}
+export async function prepareExactLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  signal:AbortSignal,root:unknown,offers:number,expected?:readonly LocalResolvedLedgerPin[],options?:LocalReadOptions){
+  const budget=options?.budget??new SemanticReadBudget(signal,authority.limits)
+  if(budget.signal!==signal)return unavailable()
+  const staged=await stageExactLedgerRead(store,authority,budget,root,expected)
+  return finishLocalLedgerRead(store,authority,signal,staged,offers,expected,options)
+}
+type StagedLocalRead=Awaited<ReturnType<typeof stageCurrentLedgerRead>>
+type StagedLocalOrigin=StagedLocalRead&Readonly<{current():boolean}>
+/** Finalize already staged local origins and a target selection with one
+ * actual reservation, material union and native final decision. T05 owns
+ * projection and releases the borrowed origin binding in its finally path. */
+export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  signal:AbortSignal,staged:StagedLocalRead,offers:number,
+  expected?:readonly LocalResolvedLedgerPin[],options?:LocalReadOptions,origins:readonly StagedLocalOrigin[]=[]){
+  const {admitted,plan,budget}=staged
+  const stages=[...origins,staged]
+  if(budget.signal!==signal||new Set(stages.map(s=>s.plan)).size!==stages.length||
+    stages.some(s=>s.budget!==budget||s.admitted.storeID!==admitted.storeID||s.admitted.location!==admitted.location||
+      canonical(s.admitted.invocation)!==canonical(authority.invocation)))return unavailable()
+  const checkOrigins=()=>{if(origins.some(origin=>!origin.current()))throw new SemanticReadInvalidated()}
+  checkOrigins()
+  const resources=distinct(stages.flatMap(s=>s.resources))
+  budget.reserveFinal(resources,offers)
+  const c=stages.reduce((cost,s)=>({
+    significantRows:cost.significantRows+s.plan.cost.significantRows,dependencyRows:cost.dependencyRows+s.plan.cost.dependencyRows,
+    significantVisits:cost.significantVisits+s.plan.cost.significantVisits,dependencyVisits:cost.dependencyVisits+s.plan.cost.dependencyVisits,
+    storedBytes:cost.storedBytes+s.plan.cost.storedBytes
+  }),{significantRows:0,dependencyRows:0,significantVisits:0,dependencyVisits:0,storedBytes:0})
+  budget.ensureHydration(c.significantRows+c.dependencyRows,c.storedBytes,c.significantVisits+c.dependencyVisits)
+  budget.allocateLanes(options?.lanes??{
+    significant:{candidates:Math.max(1,c.significantRows),visits:Math.max(1,c.significantVisits)},
+    dependencies:{candidates:Math.max(1,c.dependencyRows),visits:Math.max(1,c.dependencyVisits)},
+    subject:{candidates:1,visits:1},chronology:{candidates:1,visits:1}})
+  await authority.assertRoute();budget.check()
+  checkOrigins()
+  const originMaterials=origins.flatMap(origin=>origin.plan.hydrate().material)
+  const selected=plan.hydrate()
+  const union=new Map<string,LocalResolvedLedgerPin>()
+  for(const pin of [...originMaterials,...selected.material]){
+    const key=canonical(pin.key),old=union.get(key)
+    if(old&&old.revision!==pin.revision)throw new SemanticReadInvalidated()
+    union.set(key,pin)
+  }
+  const material=Object.freeze([...union.values()])
+  if(expected&&canonical(selected.material.map(pin=>canonical(pin)).sort())!==canonical(expected.map(pin=>canonical(pin)).sort()))throw new SemanticReadInvalidated()
+  const status=selected.candidates.length?"available" as const:"insufficient" as const
+  let released=false
+  const release=async(content:string,actualOffers:number)=>{
+    if(released)throw new SemanticReadInvalidated()
+    released=true
+    budget.check()
+    const checkLimits=()=>{
+      const current=authority.limits
+      if(!current||[current.maxResources,current.maxResourceBytes,current.maxResponseBytes,current.maxResponseLines].some(n=>!Number.isSafeInteger(n)||n<1)||
+        current.maxResponseBytes<Buffer.byteLength(content,"utf8")||
+        current.maxResponseLines<content.split("\n").length||current.maxResources<resources.length||
+        current.maxResourceBytes<Buffer.byteLength(JSON.stringify(resources),"utf8"))throw new SemanticReadInvalidated()
+    }
+    try{
+      await authority.assertRoute();budget.check()
+      if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
+      checkOrigins()
+      for(const sessionID of new Set(stages.flatMap(s=>s.admitted.domains.map(d=>d.sessionID)))){
+        await authority.assertSession(sessionID);budget.check()
+      }
+      for(const stage of stages){await stage.plan.revalidate();budget.check()}
+      checkOrigins();checkLimits()
+      await budget.final(resources,content,actualOffers,
+        digest=>authority.assertAudience(request(admitted.invocation,resources,digest)),
+        async digest=>{
+          try{await authority.assertNative(request(admitted.invocation,resources,digest))}
+          catch(error){signal.throwIfAborted();if(recoverable(error))throw new SemanticReadInvalidated();throw error}
+        },()=>{
+          // Same already admitted identities, no async work, new material,
+          // policy inference or post-decision owner I/O.
+          if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
+          checkOrigins();checkLimits()
+          for(const stage of stages)stage.plan.verifyCurrent()
+        })
+      signal.throwIfAborted()
+      return content
+    }catch(error){
+      signal.throwIfAborted()
+      if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+      throw error
+    }
+  }
+  return {budget,boundary:admitted,candidates:selected.candidates,originals:selected.originals,material,resources,release,status}
+}
+export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
+  if(error instanceof SemanticReadInvalidated)return "invalidated"
+  if(error instanceof SemanticReaderUnavailable)return "scope-unavailable"
+  throw error
+}
+
+function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticInvocation,authority:LedgerReadAuthority){
+  const actual=authority.invocation
+  if(invocation.store_instance_id!==registry.instance||invocation.actor.session_id!==actual.sessionID||
+    invocation.actor.agent!==actual.agent||invocation.message_id!==actual.messageID||invocation.call_id!==actual.callID)return unavailable()
+}
+type PreparedLocalRead=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
+type LocalProjector=(read:PreparedLocalRead)=>Readonly<{
+  ordered:readonly Readonly<{pin:PreparedLocalRead["material"][number];role:string}>[];
+  // Declares only targets actually included in the projected page and
+  // eligible for the specified intent. Supporting originals are not roots.
+  returnedTargets:readonly LocalReturnedTarget[];
+  intents:readonly LocalReadIntent[];
+  serialize(tokens:readonly string[]):string
+}>
+/** Trusted local projector integration. Reserve actual registry capacity
+ * before matching; stage immutable bindings with the complete computation
+ * basis; publish atomically only after the exact serialized final assertion.
+ * No public history operation is registered by this change. */
+export async function executeLocalReadSelection(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,scope:LocalReadScope,
+  question:string,offers:number,project:LocalProjector){
+  signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
+  if(typeof question!=="string"||!question.trim()||question.length>8000)return unavailable()
+  const reservation=offers?registry.reserve(invocation,offers):undefined
+  try{
+    const read=await prepareCurrentLedgerRead(store,authority,signal,scope,offers)
+    // Capture the owner result before invoking the trusted projector.
+    const {candidates,originals,boundary,material,resources}=read
+    const view=project(read)
+    read.budget.check()
+    const ordered=view.ordered.map(member=>{
+      const match=candidates.find(c=>canonical(c.pin)===canonical(member.pin))
+      if(!match||typeof member.role!=="string"||!member.role)return unavailable()
+      const meaning=match.record.data.semantic_v1
+      const claims=meaning===undefined?[]:Array.from({length:inspectLocalMeaning(meaning,read.boundary.storeID).slots},(_,slot)=>({record:match.pin.key,revision:match.pin.revision,slot}))
+      return {pin:match.pin,role:member.role,basis:match.basis,claims}
+    })
+    const selection:LocalReadSelection={question,scope:boundary.scope,storeID:boundary.storeID,through:boundary.through,
+      asOf:boundary.asOf,sessions:boundary.domains.map(d=>d.sessionID),resources,
+      material,ordered,returnedTargets:view.returnedTargets}
+    if(view.intents.length>offers||!Array.isArray(view.returnedTargets)||(!view.intents.length&&view.returnedTargets.length))return unavailable()
+    const staged=reservation&&view.intents.length?registry.stageLocalSelection(reservation,selection,view.intents,originals):undefined
+    const tokens=staged?.tokens??[]
+    const content=view.serialize(tokens)
+    await read.release(content,tokens.length)
+    signal.throwIfAborted()
+    staged?.publish()
+    return content
+  }finally{registry.release(reservation)}
+}
+/** A validated local binding names exactly its previous computation domain.
+ * Fresh current authority is mandatory for every required Session, and all
+ * pinned material must still match. No new domain or record outside its
+ * append boundary can silently replace the old basis. The consumer obtains
+ * only newly authorized material and must perform its own final release. */
+export async function resumeLocalReadSelection(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,token:string,purpose:LocalReadIntent["purpose"],targetKind?:"source"|"claim",offers=0){
+  signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
+  // Invalid token, wrong recipient or purpose fails before any source lookup.
+  let borrowed:ReturnType<SemanticAcknowledgements["borrowLocalSelection"]>
+  try{borrowed=registry.borrowLocalSelection(invocation,token,purpose,targetKind)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
+  try{
+    const {selection,intent}=borrowed.binding
+    const read=await prepareCurrentLedgerRead(store,authority,signal,selection.scope,offers,selection)
+    if(!borrowed.current())throw new SemanticReadInvalidated()
+    assertLocalReturnedTargets(selection,read.originals)
+    return {read:{...read,release:async(content:string,offers:number)=>{
+      if(!borrowed.current())throw new SemanticReadInvalidated()
+      const result=await read.release(content,offers)
+      if(!borrowed.current())throw new SemanticReadInvalidated()
+      return result
+    }},selection,intent,releaseBinding:borrowed.release}
+  }catch(error){
+    borrowed.release();signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
+}
+
+
+/** Acknowledgement-origin reads are exact, not a cached page or a fresh
+ * broader search. Reauthorize the full acknowledged material first; the
+ * consumer owns any subsequent expansion and must share this request budget. */
+export async function resumeAcknowledgementRead(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,token:string,purpose:"inspect"|"expand"|"record-reference",
+  targetKind:"source"|"claim",offers=0){
+  signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
+  let borrowed:ReturnType<SemanticAcknowledgements["borrow"]>
+  try{borrowed=registry.borrow(invocation,token,purpose,targetKind)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
+  try{
+    const {origin,target}=borrowed.binding
+    const targetPin=target.kind==="source"?target.pin:claimPin(target.claim,store.reviews.storeID)
+    if(canonical(targetPin)!==canonical(origin.record)||
+      (target.kind==="claim"&&!origin.claims.some(c=>canonical(c)===canonical(target.claim))))throw new SemanticReadInvalidated()
+    const read=await prepareExactLedgerRead(store,authority,signal,origin.record,offers,origin.material)
+    if(!borrowed.current())throw new SemanticReadInvalidated()
+    if(target.kind==="claim"&&target.claim.slot>=inspectLocalMeaning(read.candidates[0]!.record.data.semantic_v1,read.boundary.storeID).slots)
+      throw new SemanticReadInvalidated()
+    return {read:{...read,release:async(content:string,count:number)=>{
+      if(!borrowed.current())throw new SemanticReadInvalidated()
+      const result=await read.release(content,count)
+      if(!borrowed.current())throw new SemanticReadInvalidated()
+      return result
+    }},origin,target,releaseBinding:borrowed.release}
+  }catch(error){
+    borrowed.release();signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
+}
+
+/** For original fragments, validate exact current origin material before the
+ * T05 renderer computes/verifies the canonical encoded stream and interval.
+ * The verifier is trusted representation-specific code, never a model input. */
+export async function resumeExactContinuation(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,token:string,
+  verifyStream:(read:Awaited<ReturnType<typeof prepareExactLedgerRead>>,origin:ExactReadOrigin)=>boolean,
+  offers=0){
+  return resumeExactOrigin(store,registry,invocation,authority,signal,token,"original-next",verifyStream,undefined,offers)
+}
+export async function resumeExactOrigin(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,token:string,purpose:ExactReadIntent["purpose"],
+  verifyStream:(read:Awaited<ReturnType<typeof prepareExactLedgerRead>>,origin:ExactReadOrigin)=>boolean,targetKind?:"source",offers=0){
+  signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
+  let borrowed:ReturnType<SemanticAcknowledgements["borrowExactContinuation"]>
+  try{borrowed=registry.borrowExactOrigin(invocation,token,purpose,targetKind)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
+  try{
+    const {origin,intent}=borrowed.binding
+    const read=await prepareExactLedgerRead(store,authority,signal,origin.source,offers,origin.material)
+    if(!borrowed.current()||!verifyStream(read,origin))throw new SemanticReadInvalidated()
+    return {read:{...read,release:async(content:string,count:number)=>{
+      if(!borrowed.current())throw new SemanticReadInvalidated()
+      const result=await read.release(content,count)
+      if(!borrowed.current())throw new SemanticReadInvalidated()
+      return result
+    }},origin,intent,releaseBinding:borrowed.release}
+  }catch(error){
+    borrowed.release();signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
+}
+
+
+/** Trusted representation projector; source identity, material, recipient,
+ * reservation and final decision are derived by the shared owner path. */
+export async function executeExactReadSelection(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,root:unknown,offers:number,
+  project:(read:Awaited<ReturnType<typeof prepareExactLedgerRead>>)=>Readonly<{
+    stream_sha256:string;from:number;to:number;intents:readonly ExactReadIntent[];serialize(tokens:readonly string[]):string
+  }>){
+  signal.throwIfAborted();verifyRecipient(registry,invocation,authority)
+  const reservation=offers?registry.reserve(invocation,offers):undefined
+  try{
+    const read=await prepareExactLedgerRead(store,authority,signal,root,offers)
+    const selected=read.candidates[0];if(!selected||read.candidates.length!==1)return unavailable()
+    const view=project(read);read.budget.check()
+    if(view.intents.length>offers)return unavailable()
+    const origin:ExactReadOrigin={source:selected.pin,material:read.material,representation_sha256:selected.pin.revision,
+      stream_sha256:view.stream_sha256,from:view.from,to:view.to}
+    const staged=reservation&&view.intents.length?registry.stageExactSelection(reservation,origin,view.intents):undefined
+    const tokens=staged?.tokens??[],content=view.serialize(tokens)
+    await read.release(content,tokens.length)
+    signal.throwIfAborted();staged?.publish()
+    return content
+  }finally{registry.release(reservation)}
+}
+
+/** Standalone-origin expansion preflight shares the actual request budget
+ * with target selection. Return only a staged owner plan, never a grant.
+ * The consumer must include its complete cost, material and resources in
+ * the single aggregate reservation and final release. */
+export async function stageAcknowledgementOrigin(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,budget:SemanticReadBudget,token:string,purpose:"inspect"|"expand"|"record-reference",
+  targetKind:"source"|"claim"){
+  budget.check();verifyRecipient(registry,invocation,authority)
+  let borrowed:ReturnType<SemanticAcknowledgements["borrow"]>
+  try{borrowed=registry.borrow(invocation,token,purpose,targetKind)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
+  try{
+    const {origin,target}=borrowed.binding
+    const targetPin=target.kind==="source"?target.pin:claimPin(target.claim,store.reviews.storeID)
+    if(canonical(targetPin)!==canonical(origin.record)||(target.kind==="claim"&&!origin.claims.some(c=>canonical(c)===canonical(target.claim))))
+      throw new SemanticReadInvalidated()
+    const staged=await stageExactLedgerRead(store,authority,budget,origin.record,origin.material)
+    if(!borrowed.current())throw new SemanticReadInvalidated()
+    return {...staged,origin,target,current:borrowed.current,releaseBinding:borrowed.release}
+  }catch(error){
+    borrowed.release();budget.signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
+}
+
+
+/** Verify the standalone original's actual immutable representation basis
+ * before target admission; stream validation belongs to its trusted encoder.
+ * The plan is staged, not finalized: it shares the target request budget. */
+export async function stageExactOrigin(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,budget:SemanticReadBudget,token:string,purpose:ExactReadIntent["purpose"],
+  verifyStream:(record:NonNullable<StagedLocalRead["plan"]["verifiedOrigin"]>,origin:ExactReadOrigin)=>boolean,targetKind?:"source"){
+  budget.check();verifyRecipient(registry,invocation,authority)
+  let borrowed:ReturnType<SemanticAcknowledgements["borrowExactOrigin"]>
+  try{borrowed=registry.borrowExactOrigin(invocation,token,purpose,targetKind)}
+  catch(error){if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated();throw error}
+  try{
+    const {origin,intent}=borrowed.binding
+    const staged=await stageExactLedgerRead(store,authority,budget,origin.source,origin.material)
+    if(!borrowed.current()||!staged.plan.verifiedOrigin||!verifyStream(staged.plan.verifiedOrigin,origin))throw new SemanticReadInvalidated()
+    return {...staged,origin,intent,current:borrowed.current,releaseBinding:borrowed.release}
+  }catch(error){
+    borrowed.release();budget.signal.throwIfAborted()
+    if(error instanceof SemanticReaderUnavailable)throw new SemanticReadInvalidated()
+    throw error
+  }
+}

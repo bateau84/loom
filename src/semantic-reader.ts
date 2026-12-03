@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { canonical, digest, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord, type Actor, type Focus } from "./model.js"
 import type { SQL } from "./store.js"
+import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import { inspectLocalMeaning, parseRichDescriptor, richDescriptorSQL, claimPin, type LocalClaimKey } from "./semantic-meaning.js"
 
 /** Dormant reader boundary. No production host profile is qualified to release
@@ -10,6 +11,10 @@ import { inspectLocalMeaning, parseRichDescriptor, richDescriptorSQL, claimPin, 
  * This is not a native permission, a per-source grant, or a rollback fence. */
 export class SemanticReaderUnavailable extends Error {
   constructor() { super("Semantic material unavailable for this reader"); this.name = "SemanticReaderUnavailable" }
+}
+/** Safe read-lifecycle disposition. No protected identifier or prior view. */
+export class SemanticReadInvalidated extends SemanticReaderUnavailable {
+  constructor(){super();this.name="SemanticReadInvalidated"}
 }
 
 // A02.8: persistent exact classification. The relation is derived, never
@@ -593,4 +598,316 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
     bytes+=Buffer.byteLength(canonical(record),"utf8")
     if(bytes>4194304)return unavailable()
   }
+}
+
+
+/** A source owner must independently establish complete actual material and
+ * intended-use eligibility for this metadata unit. No positive production
+ * implementation is supplied. These callbacks are non-interactive owner
+ * checks, not native assertions or a new permission mechanism. An empty
+ * dependency list or stored qualification does not establish independence. */
+export type LocalCandidateAuthority = {
+  assertBasis(key:LedgerKey, required:readonly LocalResolvedLedgerPin[]):void|Promise<void>
+  /** Same scoped observation owner contract as the retained exact reader. */
+  assertObservation?(actor:Actor,focus:Focus|undefined,id:string):void|Promise<void>
+  /** Authority to use a retained locator, NOT authority to fetch an external original. */
+  assertArtifactReference?(locator:string):void|Promise<void>
+  assertQualifiedLocator?(locator:string):void|Promise<void>
+}
+type CandidateLocator=Readonly<{kind:"artifact"|"qualified";locator:string}>
+type CandidateMetadata = Readonly<{key:LedgerKey;meta:Descriptor;required:readonly LocalResolvedLedgerPin[];
+  revision:string|null;locators:readonly CandidateLocator[];visits:number}>
+const candidateKinds="('claim','result','concern','assessment','qa')"
+function candidateIdentity(db:SQL,storeID:string){
+  const row=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
+  if(row?.store_id!==storeID)return unavailable()
+}
+function candidateMetadata(db:SQL,key:LedgerKey,through:number):Descriptor{
+  // Membership and owner boundary before descriptor extraction. No new row
+  // outside the admitted append boundary can substitute for an old unit.
+  if(!db.prepare("SELECT 1 FROM ledger WHERE id=? AND session_id=? AND seq<=?")
+    .get(key.record_id,key.session_id,through))return unavailable()
+  return Object.freeze(descriptor(db,key))
+}
+function candidateLocators(db:SQL,key:LedgerKey,meta:Descriptor,through:number):readonly CandidateLocator[]{
+  if(meta.profile==="observation"||meta.profile==="v1-base")return []
+  // Called only after the required owner/dependency closure is admitted.
+  // Return only actual locator identities, not statements or arbitrary values.
+  // The validated closed descriptor grammar precedes this projection.
+  const rows=db.prepare("WITH selected AS MATERIALIZED (SELECT data FROM ledger WHERE id=? AND session_id=? AND seq<=? "+
+    "AND typeof(data)='text' AND octet_length(data)<=393216), "+
+    "locators AS (SELECT 'artifact' AS kind, value AS locator FROM selected,json_each(data,'$.data.artifact_refs') "+
+    "UNION ALL SELECT 'qualified',json_extract(CASE WHEN node.type='object' THEN node.value ELSE '{}' END,'$.locator') "+
+    "FROM selected,json_tree(data,'$.data.semantic_v1') AS node "+
+    "WHERE node.type='object' AND json_extract(CASE WHEN node.type='object' THEN node.value ELSE '{}' END,'$.state')='qualified') "+
+    "SELECT kind,locator FROM locators ORDER BY kind,locator LIMIT 2001")
+    .all(key.record_id,key.session_id,through) as {kind:unknown;locator:unknown}[]
+  if(rows.length>2000)return unavailable()
+  return Object.freeze(rows.map(row=>{
+    if((row.kind!=="artifact"&&row.kind!=="qualified")||typeof row.locator!=="string"||
+      row.locator.length>(row.kind==="artifact"?2000:PROCESSING_LIMITS.recordChars))return unavailable()
+    return Object.freeze({kind:row.kind,locator:row.locator})
+  }))
+}
+function candidatePin(key:LedgerKey,revision:string):LocalResolvedLedgerPin{
+  return localPin({key,revision,representation:"ledger-original",resolution:{kind:"owner-key"}},key.store_id)
+}
+function candidateSize(db:SQL,key:LedgerKey,through:number){
+  const row=db.prepare("SELECT octet_length(data) AS bytes FROM ledger WHERE id=? AND session_id=? AND seq<=?")
+    .get(key.record_id,key.session_id,through) as {bytes:number}|undefined
+  if(!row||!Number.isSafeInteger(row.bytes)||row.bytes<1||row.bytes>393216)return unavailable()
+  return row.bytes
+}
+function candidateBytes(db:SQL,unit:CandidateMetadata,through:number,budget:SemanticReadBudget,mode:"preflight"|"significant"|"dependencies"|"revalidate"="significant"){
+  const current=candidateMetadata(db,unit.key,through)
+  if(current.profile!==unit.meta.profile||current.dependencies!==unit.meta.dependencies||
+    canonical(candidateLocators(db,unit.key,current,through))!==canonical(unit.locators))return unavailable()
+  const size=candidateSize(db,unit.key,through)
+  if(mode==="preflight")budget.preflightHydration(size)
+  else if(mode==="revalidate")budget.revalidation(size,unit.visits)
+  else budget.candidate(mode,1,size,unit.visits)
+  const bytes=originalBytes(db,unit.key,unit.meta)
+  if(Buffer.byteLength(bytes,"utf8")!==size)return unavailable()
+  const pin=candidatePin(unit.key,createHash("sha256").update(bytes,"utf8").digest("hex"))
+  if(unit.revision!==null&&unit.revision!==pin.revision)return unavailable()
+  return {pin,record:decodeOriginal(bytes,pin,unit.meta)}
+}
+/** A legacy evidence ID may identify an observation only within the recorded
+ * Action or unscoped Session. Even this identity query applies the positively
+ * admitted Session filter; a foreign/denied row is never resolved. */
+function candidateObservationKey(db:SQL,storeID:string,through:number,allowed:readonly string[]|undefined,
+  scope:ReturnType<typeof legacyMeta>,id:string):LedgerKey{
+  // Exact reads resolve only the scoped observation identity after the
+  // observation-owner check; native exact checks precede its descriptor/body.
+  if(allowed!==undefined&&!allowed.length)return unavailable()
+  const filter=allowed===undefined?"":"AND session_id IN ("+allowed.map(()=>"?").join(",")+") "
+  const row=db.prepare("SELECT session_id FROM ledger WHERE id=? AND kind='observation' AND seq<=? "+
+    filter+"AND "+(scope.action===null?"action_id IS NULL AND session_id=?":"action_id=?"))
+    .get(id,through,...(allowed??[]),scope.action??scope.session) as {session_id:unknown}|undefined
+  if(!row)return unavailable()
+  return Object.freeze({kind:"ledger",store_id:storeID,session_id:identifier(row.session_id),record_id:id})
+}
+function checkCandidateObservations(meta:Descriptor,units:ReadonlyMap<string,CandidateMetadata>){
+  if(meta.profile!=="legacy"&&meta.profile!=="v1-rich")return
+  const scope=meta.profile==="legacy"?legacyMeta(meta):richMeta(meta)
+  for(const id of scope.ids){
+    const target=[...units.values()].find(unit=>unit.key.record_id===id)
+    if(!target||target.meta.profile!=="observation"||target.revision===null)return unavailable()
+    const observed=observationMeta(target.meta)
+    if(scope.action===null?(observed.action!==null||observed.session!==scope.session):observed.action!==scope.action)
+      return unavailable()
+  }
+}
+/** Internal coherent metadata preflight over already admitted Sessions.
+ * Every complete whole-record unit uses the existing exact reader's shape,
+ * original and dependency validators. Legacy observation pin acquisition is
+ * separately owner-authorized and charged before admitting the parent.
+ * No matching/hydration of a parent until all required material qualifies. */
+/** Internal exact originals already hydrated under the admitted owner plan.
+ * The descriptor's slot count is not inferred from projector input. Retaining
+ * supporting originals here neither ranks them nor offers navigation. */
+export type LocalReadOriginal=Readonly<{pin:LocalResolvedLedgerPin;record:LedgerRecord;claimSlots:number}>
+export type ExactLocalCandidate=Readonly<{
+  root:LocalResolvedLedgerPin
+  expected?:readonly LocalResolvedLedgerPin[]
+  admit(key:LocalResolvedLedgerPin["key"]):Promise<void>
+}>
+export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:number,sessions:readonly string[],
+  budget:SemanticReadBudget,authority:LocalCandidateAuthority,exact?:ExactLocalCandidate){
+  budget.check()
+  if(!Number.isSafeInteger(through)||through<0||!authority||typeof authority.assertBasis!=="function")return unavailable()
+  const allowed=new Set(sessions.map(identifier)),allowedIDs=[...allowed].sort()
+  const roots:LedgerKey[]=[]
+  const exactRoot=exact?localPin(exact.root,storeID):undefined
+  const expected=exact?.expected?new Map(exact.expected.map(value=>{const pin=localPin(value,storeID);return [canonical(pin.key),pin] as const})):undefined
+  if(expected&&(expected.size!==exact!.expected!.length||!exactRoot||canonical(expected.get(canonical(exactRoot.key)))!==canonical(exactRoot)))return unavailable()
+  if(exactRoot){budget.preflight(1,0);roots.push(exactRoot.key)}
+  for(const session of exactRoot?[]:allowedIDs){
+    budget.check()
+    const rows=withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      return db.prepare("SELECT id FROM ledger WHERE session_id=? AND seq<=? AND kind IN "+candidateKinds+
+        " ORDER BY id LIMIT ?").all(session,through,budget.remainingPreflight()+1) as {id:unknown}[]
+    })
+    budget.preflight(rows.length,0)
+    for(const row of rows)roots.push(Object.freeze({kind:"ledger",store_id:storeID,session_id:session,record_id:identifier(row.id)}))
+  }
+  async function authorizeLocator(ref:CandidateLocator){
+    budget.check()
+    if(ref.kind==="artifact"){
+      if(!authority.assertArtifactReference)return unavailable()
+      await authority.assertArtifactReference(ref.locator)
+    }else{
+      if(!authority.assertQualifiedLocator)return unavailable()
+      await authority.assertQualifiedLocator(ref.locator)
+    }
+    budget.check()
+  }
+  const candidates:{root:LedgerKey;units:readonly CandidateMetadata[]}[]=[]
+  for(const root of roots){
+    const staged=new Map<string,CandidateMetadata>(),pending=new Set<string>()
+    async function stage(key:LedgerKey,revision:string|null,isRoot=false):Promise<boolean>{
+      budget.check()
+      if(!exact&&!allowed.has(key.session_id))return false
+      const id=canonical(key),previous=staged.get(id)
+      if(expected){
+        const prior=expected.get(id)
+        if(!prior||(revision!==null&&prior.revision!==revision))return false
+        revision=prior.revision
+      }
+      if(previous)return revision===null||previous.revision===revision
+      if(pending.has(id)||staged.size+pending.size>=10)return false
+      if(!isRoot)budget.preflight(1,0)
+      pending.add(id)
+      try{
+        if(exact){await exact.admit(key);budget.check();allowed.add(key.session_id)}
+        const meta=withOwnerSnapshots([db],()=>{candidateIdentity(db,storeID);return candidateMetadata(db,key,through)})
+        if(isRoot&&meta.profile==="observation"&&!exact)return false
+        const required=[...dependencies(meta,storeID)]
+        for(const dep of required){
+          budget.preflight(0,1)
+          if(!await stage(dep.key,dep.revision))return false
+        }
+        if(meta.profile==="legacy"){
+          const scope=legacyMeta(meta)
+          for(const evidence of new Set(scope.ids)){
+            budget.preflight(0,1)
+            if(!authority.assertObservation)return false
+            await authority.assertObservation(scope.actor,scope.focus,evidence);budget.check()
+            const expectedObservation=expected?[...expected.values()].find(pin=>pin.key.record_id===evidence):undefined
+            if(expected&&!expectedObservation)return false
+            const observed=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,
+              expectedObservation?[expectedObservation.key.session_id]:exact?undefined:allowedIDs,scope,evidence))
+            if(!await stage(observed,null))return false
+            const keyID=canonical(observed),unit=staged.get(keyID)
+            if(!unit||unit.meta.profile!=="observation")return false
+            // Only this independently admitted scoped original is acquired
+            // here; never read the parent's body to learn a dependency pin.
+            const row=withOwnerSnapshots([db],()=>candidateBytes(db,unit,through,budget,"preflight"))
+            staged.set(keyID,Object.freeze({...unit,revision:row.pin.revision}))
+            required.push(row.pin)
+          }
+        }
+        const claims=descriptorClaims(meta,storeID)
+        const evidenceCount=meta.profile==="legacy"?legacyMeta(meta).ids.length:meta.profile==="v1-rich"?richMeta(meta).ids.length:0
+        budget.preflight(0,evidenceCount+claims.length)
+        checkCandidateObservations(meta,staged)
+        for(const claim of claims){
+          const pin=claimPin(claim,storeID),target=staged.get(canonical(pin.key))
+          if(!target||target.revision!==pin.revision||claim.slot>=descriptorSlots(target.meta,storeID))return false
+        }
+        await authority.assertBasis(key,Object.freeze(required));budget.check()
+        // The complete record basis qualifies before locator identities are
+        // extracted; no external source is fetched or inferred exact.
+        const locators=withOwnerSnapshots([db],()=>{
+          const current=candidateMetadata(db,key,through)
+          if(current.profile!==meta.profile||current.dependencies!==meta.dependencies)return unavailable()
+          return candidateLocators(db,key,meta,through)
+        })
+        budget.preflight(0,locators.length)
+        for(const locator of locators)await authorizeLocator(locator)
+        pending.delete(id)
+        staged.set(id,Object.freeze({key,meta,required:Object.freeze(required),revision,locators,visits:required.length+evidenceCount+claims.length+locators.length}))
+        return true
+      }catch(error){
+        // Exhausted shared budget or live cancellation must not turn into a
+        // recoverably excluded candidate/partial inventory.
+        budget.check()
+        if(error instanceof SemanticReaderUnavailable)return false
+        throw error
+      }
+    }
+    if(await stage(root,exactRoot?.revision??null,true))candidates.push({root,units:Object.freeze([...staged.values()])})
+    else if(exact)return unavailable()
+  }
+  // Origin reuse verifies the exact old closure under current authority
+  // before any subsequent target lookup or fresh selection. This is
+  // owner preflight, not relevance matching or a reusable receipt.
+  let verifiedOrigin:LedgerRecord|undefined
+  if(expected){
+    const units=candidates[0]?.units??[]
+    if(units.length!==expected.size)return unavailable()
+    withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      for(const unit of units){
+        const row=candidateBytes(db,unit,through,budget,"preflight")
+        if(expected.get(canonical(row.pin.key))?.revision!==row.pin.revision)return unavailable()
+        if(canonical(row.pin.key)===canonical(exactRoot!.key))verifiedOrigin=row.record
+      }
+    })
+    if(!verifiedOrigin)return unavailable()
+  }
+  // Measure only admitted representations and repeated exact dependencies;
+  // denied Session/record bodies and degree do not spend the admitted lanes.
+  const cost=withOwnerSnapshots([db],()=>{
+    candidateIdentity(db,storeID)
+    const value={significantRows:0,dependencyRows:0,significantVisits:0,dependencyVisits:0,storedBytes:0}
+    for(const candidate of candidates)for(const unit of candidate.units){
+      budget.check()
+      const root=canonical(unit.key)===canonical(candidate.root)
+      if(root){value.significantRows++;value.significantVisits+=unit.visits}
+      else{value.dependencyRows++;value.dependencyVisits+=unit.visits}
+      value.storedBytes+=candidateSize(db,unit.key,through)
+    }
+    return Object.freeze(value)
+  })
+  let hydrated=false
+  let material:readonly LocalResolvedLedgerPin[]|undefined
+  const hydrate=()=>{
+    if(hydrated)return unavailable()
+    hydrated=true
+    return withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      const result:{pin:LocalResolvedLedgerPin;record:LedgerRecord;basis:readonly LocalResolvedLedgerPin[]}[]=[]
+      const originals=new Map<string,LocalReadOriginal>()
+      for(const candidate of candidates){
+        const closure:LocalResolvedLedgerPin[]=[]
+        let selected:{pin:LocalResolvedLedgerPin;record:LedgerRecord}|undefined
+        for(const unit of candidate.units){
+          const id=canonical(unit.key)
+          const row=candidateBytes(db,unit,through,budget,id===canonical(candidate.root)?"significant":"dependencies")
+          const prior=originals.get(id)
+          if(prior&&prior.pin.revision!==row.pin.revision)return unavailable()
+          if(!prior)originals.set(id,Object.freeze({...row,claimSlots:descriptorSlots(unit.meta,storeID)}))
+          closure.push(row.pin)
+          if(id===canonical(candidate.root))selected=row
+        }
+        if(!selected)return unavailable()
+        result.push(Object.freeze({...selected,basis:Object.freeze(closure)}))
+      }
+      const retained=Object.freeze([...originals.values()])
+      material=Object.freeze(retained.map(original=>original.pin))
+      return {candidates:Object.freeze(result),material,originals:retained}
+    })
+  }
+  const revalidate=async()=>{
+    if(!material)return unavailable()
+    for(const candidate of candidates)for(const unit of candidate.units){
+      budget.check()
+      if(unit.meta.profile==="legacy"){
+        const scope=legacyMeta(unit.meta)
+        for(const id of new Set(scope.ids)){
+          if(!authority.assertObservation)return unavailable()
+          await authority.assertObservation(scope.actor,scope.focus,id);budget.check()
+          const key=withOwnerSnapshots([db],()=>candidateObservationKey(db,storeID,through,exact?[...allowed].sort():allowedIDs,scope,id))
+          if(!unit.required.some(pin=>canonical(pin.key)===canonical(key)))return unavailable()
+        }
+      }
+      await authority.assertBasis(unit.key,unit.required);budget.check()
+      for(const locator of unit.locators)await authorizeLocator(locator)
+    }
+    verifyCurrent()
+  }
+  const verifyCurrent=()=>{
+    if(!material)return unavailable()
+    const expected=new Map(material.map(pin=>[canonical(pin.key),pin]))
+    withOwnerSnapshots([db],()=>{
+      candidateIdentity(db,storeID)
+      for(const candidate of candidates)for(const unit of candidate.units){
+        const row=candidateBytes(db,unit,through,budget,"revalidate")
+        if(expected.get(canonical(row.pin.key))?.revision!==row.pin.revision)return unavailable()
+      }
+    })
+  }
+  return {hydrate,revalidate,verifyCurrent,cost,verifiedOrigin,scannedSessions:Object.freeze([...allowed].sort())}
 }

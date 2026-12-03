@@ -33,6 +33,23 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/loom-historical-install" --no-audit --no-fund "$RUNNER_TEMP/loom-historical-package/$ARTIFACT"
       - name: Install unmodified pinned OpenCode 2.4.2
         run: npm install --prefix "$RUNNER_TEMP/loom-historical-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Verify current-host T04 product-owned read admission
+        run: >-
+          python3 tests/installed_t04_read.py
+          --opencode "$RUNNER_TEMP/loom-historical-host/node_modules/.bin/opencode"
+          --plugin "$RUNNER_TEMP/loom-historical-install/node_modules/loom-plugin"
+          --artifact "$(find "$RUNNER_TEMP/loom-historical-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
+          --repository "$GITHUB_WORKSPACE"
+          --expect-head "${{ github.event.pull_request.head.sha }}"
+          --expect-plugin-version "$(node -p 'require("./package.json").version')"
+          --report-directory "$RUNNER_TEMP/loom-t04-installed-report"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-t04-read-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-t04-installed-report/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify installed historical evidence through registered native tools
         run: >-
           python3 tests/installed_historical_evidence.py

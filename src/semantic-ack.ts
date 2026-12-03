@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type Focus } from "./model.js"
 import type { Store } from "./store.js"
-import { SemanticReaderUnavailable, type LocalResolvedLedgerPin } from "./semantic-reader.js"
+import type { LocalReadScope } from "./semantic-domain.js"
+import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type LocalReadOriginal } from "./semantic-reader.js"
 import type { LocalBaseWriteAuthority } from "./semantic-record.js"
-import { inspectLocalMeaning, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
+import { inspectLocalMeaning, claimPin, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 
 /** Trusted composition seam, not a native eligibility detector. No default
  * production implementation, configuration switch, or caller grant exists. */
@@ -36,15 +37,92 @@ function publicScope(scope:Scope){
       {state:"established",pin:publicPin(ref.pin),basis:ref.basis.map(publicPin)}}
   })}
 }
-type Target={kind:"claim";claim:LocalClaimKey}|{kind:"source";pin:LocalResolvedLedgerPin}
+export type LocalReadTarget={kind:"claim";claim:LocalClaimKey}|{kind:"source";pin:LocalResolvedLedgerPin}
+type Target=LocalReadTarget
 type Intent="record-reference"|"inspect"|"expand"
 type Origin={record:LocalResolvedLedgerPin;claims:readonly LocalClaimKey[];material:readonly LocalResolvedLedgerPin[]}
 type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
-type Entry={binding:Binding;bytes:number;borrowed:number}
+/** Private local read subset of ARS-018 §4. No cached authority or response
+ * bytes. Full public page/action variants and their projection are T05. */
+export type LocalReadSelection=Readonly<{
+  question:string;scope:LocalReadScope;storeID:string;through:number;asOf:string;
+  sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
+  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[]}>[];
+  returnedTargets:readonly LocalReturnedTarget[]
+}>
+export type LocalReadIntent=
+  | Readonly<{purpose:"continue-foundation";position:number}>
+  | Readonly<{purpose:"inspect";target:LocalResolvedLedgerPin}>
+  | Readonly<{purpose:"expand";target:LocalReadTarget;direction:"outgoing"|"incoming"|"both";role:string|null;question:string;limit:number}>
+  | Readonly<{purpose:"compare";left:LocalReadTarget;right:LocalReadTarget;question:string;limit:number}>
+  | Readonly<{purpose:"record-reference";target:LocalReadTarget}>
+/** Explicitly included targets, independently eligible for the named
+ * purpose in this page. Neither ordering nor material membership is an offer. */
+export type LocalReturnedTarget=Readonly<{
+  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation">;
+  target:LocalReadTarget
+}>
+export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
+  representation_sha256:string;stream_sha256:string;from:number;to:number}>
+export type ExactReadIntent=
+  | Readonly<{purpose:"original-next";offset:number;fragment_bound:number}>
+  | Readonly<{purpose:"expand";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>;direction:"incoming"|"both";role:string|null;question:string;limit:number}>
+  | Readonly<{purpose:"record-reference";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>}>
+type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin;intent:ExactReadIntent}
+type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
+type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
+function immutable<T>(value:T):T{
+  if(value&&typeof value==="object"){
+    for(const child of Object.values(value))immutable(child)
+    Object.freeze(value)
+  }
+  return value
+}
 type Reservation={recipient:string;count:number;bytes:number;active:boolean;victims:readonly string[]}
 const BINDING_BYTES=131072, CAPACITY=8388608
 const recipient=(i:SemanticInvocation)=>canonical({session:i.actor.session_id,agent:i.actor.agent,location:i.location,instance:i.store_instance_id,format:1})
 const handle=()=> "sk1_"+randomBytes(24).toString("base64url")
+const shape=(v:object,keys:readonly string[])=>Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k))
+const validHash=(v:string)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)
+const validNeed=(question:string,limit:number)=>typeof question==="string"&&!!question.trim()&&question.length<=8000&&Number.isSafeInteger(limit)&&limit>0&&limit<=20
+const evidenceRoles=new Set(["subject","citation","support","challenge","method","conditions","verification-result","authority-basis","applicability-basis","continuity-basis","tested-checkout","workflow-head"])
+function selectionTarget(selection:LocalReadSelection,purpose:LocalReturnedTarget["purpose"],target:LocalReadTarget){
+  if(!target||typeof target!=="object")return false
+  return selection.returnedTargets.some(offer=>offer.purpose===purpose&&canonical(offer.target)===canonical(target))
+}
+
+/** Validate explicit targets against exact, actually hydrated owner originals
+ * (including supporting observations). The caller supplies the actual read
+ * plan's immutable original descriptors, not a projector-chosen grant.
+ * Reuse on page-bound resolution after full parent read admission. */
+export function assertLocalReturnedTargets(selection:LocalReadSelection,originals:readonly LocalReadOriginal[]){
+  // Each of the at most 20 intents has at most two target endpoints.
+  if(!Array.isArray(selection.returnedTargets)||selection.returnedTargets.length>40)return refuse()
+  const material=new Set(selection.material.map(pin=>canonical(pin)))
+  const eligible=new Map(originals.map(original=>[canonical(original.pin),original]))
+  const seen=new Set<string>()
+  for(const offer of selection.returnedTargets){
+    if(!offer||typeof offer!=="object"||!shape(offer,["purpose","target"])||
+      !["inspect","expand","compare","record-reference"].includes(offer.purpose))return refuse()
+    const target=offer.target
+    if(!target||typeof target!=="object")return refuse()
+    let pin:LocalResolvedLedgerPin
+    if(target.kind==="source"&&shape(target,["kind","pin"])){
+      pin=localPin(target.pin,selection.storeID)
+    }else if(target.kind==="claim"&&shape(target,["kind","claim"])&&offer.purpose!=="inspect"){
+      const claim=target.claim
+      if(!claim||typeof claim!=="object"||!shape(claim,["record","revision","slot"])||
+        !Number.isSafeInteger(claim.slot)||claim.slot<0)return refuse()
+      pin=claimPin(claim,selection.storeID)
+    }else return refuse()
+    const identity=canonical(pin),original=eligible.get(identity)
+    if(!original||!material.has(identity)||
+      (target.kind==="claim"&&target.claim.slot>=original.claimSlots))return refuse()
+    const id=canonical(offer)
+    if(seen.has(id))return refuse()
+    seen.add(id)
+  }
+}
 
 /** Process-local standalone acknowledgement bindings. Only published entries
  * are resolvable. Reservation never evicts a different recipient or an
@@ -56,7 +134,7 @@ export class SemanticAcknowledgements{
   private disposed=false
   clear(){this.disposed=true;this.entries.clear();this.reservations.clear()}
   reserve(invocation:SemanticInvocation,count:number):Reservation{
-    if(this.disposed||invocation.store_instance_id!==this.instance)return refuse()
+    if(this.disposed||invocation.store_instance_id!==this.instance||!Number.isSafeInteger(count)||count<1||count>20)return refuse()
     const owner=recipient(invocation),bytes=count*BINDING_BYTES
     const victims:string[]=[]
     const fits=()=>{
@@ -72,7 +150,10 @@ export class SemanticAcknowledgements{
     const alreadyReserved=new Set([...this.reservations].flatMap(r=>r.victims))
     for(const [token,entry] of this.entries){
       if(fits())break
-      if(entry.binding.recipient===owner&&!entry.borrowed&&!alreadyReserved.has(token))victims.push(token)
+      if(entry.binding.recipient!==owner||victims.includes(token))continue
+      const group=entry.group?[...this.entries].filter(([,e])=>e.group===entry.group):[[token,entry] as const]
+      if(group.every(([key,e])=>e.binding.recipient===owner&&!e.borrowed&&!alreadyReserved.has(key)))
+        victims.push(...group.map(([key])=>key))
     }
     if(!fits())return refuse()
     const reservation={recipient:owner,count,bytes,active:true,victims:Object.freeze(victims)}
@@ -84,12 +165,91 @@ export class SemanticAcknowledgements{
   borrow(invocation:SemanticInvocation,token:string,intent:Intent,kind:"source"|"claim"){
     if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
     const entry=this.entries.get(token)
-    if(!entry||entry.binding.recipient!==recipient(invocation)||entry.binding.intent!==intent||entry.binding.target.kind!==kind)return refuse()
+    if(!entry||"kind" in entry.binding||entry.binding.recipient!==recipient(invocation)||entry.binding.intent!==intent||entry.binding.target.kind!==kind)return refuse()
     entry.borrowed++
     let released=false
-    return {binding:entry.binding,release(){if(!released){released=true;entry.borrowed--}}}
+    return {binding:entry.binding,current:()=>!released&&!this.disposed&&this.entries.get(token)===entry,release(){if(!released){released=true;entry.borrowed--}}}
   }
   stage(reservation:Reservation,bindings:readonly Binding[]){
+    return this.stageBindings(reservation,bindings)
+  }
+  stageLocalSelection(reservation:Reservation,selection:LocalReadSelection,intents:readonly LocalReadIntent[],originals:readonly LocalReadOriginal[]){
+    if(!intents.length||intents.length>20)return refuse()
+    const material=new Set(selection.material.map(pin=>canonical(pin)))
+    if(!selection.question.trim()||selection.question.length>8000||!Number.isSafeInteger(selection.through)||selection.through<0||
+      selection.ordered.some(member=>!material.has(canonical(member.pin))||member.basis.some(pin=>!material.has(canonical(pin))))||
+      new Set(selection.ordered.map(member=>canonical(member.pin.key))).size!==selection.ordered.length)return refuse()
+    assertLocalReturnedTargets(selection,originals)
+    for(const intent of intents){
+      if(intent.purpose==="continue-foundation"){
+        if(!shape(intent,["purpose","position"])||!Number.isSafeInteger(intent.position)||intent.position<0||intent.position>=selection.ordered.length)return refuse()
+      }else if(intent.purpose==="inspect"){
+        if(!shape(intent,["purpose","target"])||!selectionTarget(selection,"inspect",{kind:"source",pin:intent.target}))return refuse()
+      }else if(intent.purpose==="expand"){
+        if(!shape(intent,["purpose","target","direction","role","question","limit"])||!selectionTarget(selection,"expand",intent.target)||
+          !["outgoing","incoming","both"].includes(intent.direction)||(intent.role!==null&&!evidenceRoles.has(intent.role))||
+          !validNeed(intent.question,intent.limit))return refuse()
+      }else if(intent.purpose==="compare"){
+        if(!shape(intent,["purpose","left","right","question","limit"])||!selectionTarget(selection,"compare",intent.left)||
+          !selectionTarget(selection,"compare",intent.right)||canonical(intent.left)===canonical(intent.right)||!validNeed(intent.question,intent.limit))return refuse()
+      }else if(intent.purpose==="record-reference"){
+        if(!shape(intent,["purpose","target"])||!selectionTarget(selection,"record-reference",intent.target))return refuse()
+      }else return refuse()
+    }
+    const bindings:LocalReadBinding[]=intents.map(intent=>({kind:"local-read",recipient:reservation.recipient,selection,intent}))
+    return this.stageBindings(reservation,bindings,randomUUID())
+  }
+  borrowLocalSelection(invocation:SemanticInvocation,token:string,purpose:LocalReadIntent["purpose"],targetKind?:"source"|"claim"){
+    if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
+    const entry=this.entries.get(token)
+    if(!entry||!("kind" in entry.binding)||entry.binding.kind!=="local-read"||
+      entry.binding.recipient!==recipient(invocation)||entry.binding.intent.purpose!==purpose||
+      (entry.binding.intent.purpose==="record-reference"?entry.binding.intent.target.kind!==targetKind:targetKind!==undefined))return refuse()
+    const binding=entry.binding
+    entry.borrowed++
+    let released=false
+    return {binding,current:()=>!released&&!this.disposed&&this.entries.get(token)===entry,release(){if(!released){released=true;entry.borrowed--}}}
+  }
+  /** Exact fragment handles remain separate from page positions and record
+   * acknowledgements. No bytes or authorization receipt enter the binding. */
+  stageExactContinuation(reservation:Reservation,origin:ExactReadOrigin,intent:Extract<ExactReadIntent,{purpose:"original-next"}>){
+    return this.stageExactSelection(reservation,origin,[intent])
+  }
+  stageExactSelection(reservation:Reservation,origin:ExactReadOrigin,intents:readonly ExactReadIntent[]){
+    if(!shape(origin,["source","material","representation_sha256","stream_sha256","from","to"])||
+      !validHash(origin.representation_sha256)||origin.representation_sha256!==origin.source.revision||!validHash(origin.stream_sha256)||
+      !Number.isSafeInteger(origin.from)||origin.from<0||!Number.isSafeInteger(origin.to)||origin.to<=origin.from||origin.to-origin.from>8192||
+      !origin.material.some(p=>canonical(p)===canonical(origin.source))||!intents.length||intents.length>20)return refuse()
+    for(const intent of intents){
+      if(intent.purpose==="original-next"){
+        if(!shape(intent,["purpose","offset","fragment_bound"])||intent.offset!==origin.to||
+          !Number.isSafeInteger(intent.fragment_bound)||intent.fragment_bound<1||intent.fragment_bound>8192)return refuse()
+      }else if(intent.purpose==="expand"){
+        if(!shape(intent,["purpose","target","direction","role","question","limit"])||!shape(intent.target,["kind","pin"])||
+          intent.target.kind!=="source"||canonical(intent.target.pin)!==canonical(origin.source)||
+          !["incoming","both"].includes(intent.direction)||(intent.role!==null&&!evidenceRoles.has(intent.role))||
+          !validNeed(intent.question,intent.limit))return refuse()
+      }else if(intent.purpose==="record-reference"){
+        if(!shape(intent,["purpose","target"])||!shape(intent.target,["kind","pin"])||
+          intent.target.kind!=="source"||canonical(intent.target.pin)!==canonical(origin.source))return refuse()
+      }else return refuse()
+    }
+    return this.stageBindings(reservation,intents.map(intent=>({kind:"exact-read" as const,recipient:reservation.recipient,origin,intent})))
+  }
+  borrowExactContinuation(invocation:SemanticInvocation,token:string){
+    return this.borrowExactOrigin(invocation,token,"original-next")
+  }
+  borrowExactOrigin(invocation:SemanticInvocation,token:string,purpose:ExactReadIntent["purpose"],targetKind?:"source"){
+    if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
+    const entry=this.entries.get(token)
+    if(!entry||!("kind" in entry.binding)||entry.binding.kind!=="exact-read"||entry.binding.recipient!==recipient(invocation)||
+      entry.binding.intent.purpose!==purpose||(purpose==="record-reference"?targetKind!=="source":targetKind!==undefined))return refuse()
+    const binding=entry.binding
+    entry.borrowed++
+    let released=false
+    return {binding,current:()=>!released&&!this.disposed&&this.entries.get(token)===entry,release(){if(!released){released=true;entry.borrowed--}}}
+  }
+  private stageBindings(reservation:Reservation,bindings:readonly (Binding|LocalReadBinding|ExactReadBinding)[],group?:string){
     if(this.disposed||!reservation.active||!this.reservations.has(reservation)||bindings.length>reservation.count)return refuse()
     const staged=new Map<string,Entry>()
     for(const binding of bindings){
@@ -98,7 +258,7 @@ export class SemanticAcknowledgements{
       if(bytes>BINDING_BYTES)return refuse()
       let token=handle();while(this.entries.has(token)||staged.has(token))token=handle()
       // No mutable caller object retained in a process binding.
-      staged.set(token,{binding:JSON.parse(serialized) as Binding,bytes,borrowed:0})
+      staged.set(token,{binding:immutable(JSON.parse(serialized) as Binding|LocalReadBinding|ExactReadBinding),bytes,borrowed:0,...(group?{group}:{})})
     }
     return {tokens:[...staged.keys()],publish:()=>{
       if(this.disposed||!reservation.active||!this.reservations.has(reservation))return refuse()
