@@ -8,7 +8,7 @@ import type { ExternalOriginalTransport } from "../../src/external-originals.js"
 import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 
-test("T06 registered ordinary commit assessment survives restart and discovers exact failed and rerun CI identities",async()=>{
+for(const scenario of ["existing","M01 conflicting head","M02 optional refusal","M03 exact subjects"] as const)test("T06 registered CI journey: "+scenario,async()=>{
   const f=fixture(true)
   const repo="fixture/ci",oid="a".repeat(40),prefix="/repos/"+repo,repository_id=42
   const locator="https://github.com/"+repo+"/commit/"+oid
@@ -27,11 +27,16 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
   }
   const calls:string[]=[]
   let abortLog:AbortController|undefined
+  let changeHead=false,changedHead=false,denyCollection=false,denyRevision=false
   const transport:ExternalOriginalTransport=async path=>{
     calls.push(path)
     if(path.endsWith("/logs")&&abortLog)abortLog.abort(new Error("Controlled actual source cancellation"))
     if(!routes.has(path))throw Error("Unexpected fixture endpoint")
-    return {status:200,body:Buffer.from(path.endsWith("/logs")?String(routes.get(path)):JSON.stringify(routes.get(path)))}
+    if(changeHead&&path===prefix+"/actions/jobs/11")changedHead=true
+    const original=routes.get(path)
+    const value=changedHead&&path.startsWith(prefix+"/actions/")&&original&&typeof original==="object"?
+      JSON.parse(JSON.stringify(original).replaceAll(oid,"c".repeat(40))):original
+    return {status:200,body:Buffer.from(path.endsWith("/logs")?String(value):JSON.stringify(value))}
   }
   let write=true,external=true,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
   const exact={key:{kind:"git-commit",repo:{host:"github.com",repository_id},commit:oid},revision:"commit:"+oid,representation:"owner-fields",resolution:{kind:"github",locator}}
@@ -52,7 +57,12 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
   }
   const reader={
     limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
-    assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
+    assertInvocation(){},assertInventory(){},
+    assertAudience(_actual,request){
+      if(denyCollection&&request.resources.some(r=>decodeURIComponent(r).includes("/actions/runs?head_sha=")))unavailable()
+      if(denyRevision&&request.resources.some(r=>decodeURIComponent(r).includes("/git/commits/"+"c".repeat(40))))unavailable()
+    },assertSession(){},assertBasis(){},
+    assertQualifiedLocator(value:string){if(!value.startsWith("https://github.com/"+repo+"/"))unavailable()},
     github:{transport,assertRepository(name:string){if(!external||name!==repo)unavailable()}}
   } satisfies NativeLedgerReadOwner & {github:{transport:ExternalOriginalTransport;assertRepository(name:string):void}}
   try{
@@ -90,6 +100,78 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
     expect(JSON.stringify(discovered)).not.toContain('"resolution"')
     expect(calls.some(path=>path.endsWith("/logs"))).toBe(false)
     const old=discovered.view.navigation.find((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===1)
+    if(scenario==="M01 conflicting head"){
+      changeHead=true
+      const rejected=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+      expect(changedHead).toBe(true)
+      expect(rejected.status).toBe("invalidated")
+      expect(rejected.fragment).toBeUndefined()
+      expect(rejected.navigation).toBeUndefined()
+      expect(calls.some(p=>p.endsWith("/logs"))).toBe(false)
+      changeHead=false;changedHead=false
+      const recovered=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+      expect(recovered.status).toBe("available")
+      return
+    }
+    if(scenario==="M02 optional refusal"){
+      const query={operation:"discover",question:"Quorum restore freshness assessment?"}
+      denyCollection=true
+      const start=calls.length
+      const result=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(result.status).toBe("available")
+      expect(result.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+      expect(result.view.propositions.flatMap((p:any)=>p.relations).some((r:any)=>r.kind==="workflow-head")).toBe(false)
+      expect(calls.slice(start).some(p=>p.includes("/actions/"))).toBe(false)
+      denyCollection=false
+      const rerun=prefix+"/actions/runs/100/attempts/2"
+      routes.set(rerun,{...head,run_attempt:2,status:"in_progress",conclusion:null})
+      const partial=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(partial.status).toBe("available")
+      const facts=partial.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="workflow-head")
+      expect(facts.some((r:any)=>r.from.pin.key.kind==="ci-job"&&r.from.pin.key.attempt===1&&r.basis.includes("failure"))).toBe(true)
+      expect(facts.some((r:any)=>r.from.pin.key.attempt===2)).toBe(false)
+      expect(partial.view.coverage.every((x:any)=>x.state==="partial")).toBe(true)
+      return
+    }
+    if(scenario==="M03 exact subjects"){
+      const other="c".repeat(40),otherLocator="https://github.com/"+repo+"/commit/"+other
+      const otherHead={id:101,head_sha:other,repository,head_repository:repository}
+      routes.set(prefix+"/actions/runs?head_sha="+other+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...otherHead,run_attempt:1}]})
+      routes.set(prefix+"/actions/runs/101/attempts/1",{...otherHead,run_attempt:1,status:"completed",conclusion:"success"})
+      routes.set(prefix+"/actions/runs/101/attempts/1/jobs?per_page=10&page=1",{total_count:1,jobs:[{id:21,run_id:101,run_attempt:1,head_sha:other,status:"completed",conclusion:"success"}]})
+      const ref=(url:string)=>({kind:"known",ref:{kind:"github",locator:url}})
+      const aRef=ref(locator),bRef=ref(otherLocator)
+      const b=(await host.invoke("record",{...input,statement:"Contrary revision beta judgment",semantic:{version:1,
+        subjects:[{kind:"source",ref:bRef}],checks:[{proposition:"Revision B check",subject:{kind:"source",ref:bRef},
+          result:"pass",coverage:"B only"}],limitations:["B only"]}},actor.session_id,actor.agent)).result
+      const known=(await host.invoke("history",{operation:"discover",question:"Completely different vocabulary",subject:aRef},actor.session_id,actor.agent)).result
+      expect(known.status).toBe("available")
+      expect(known.view.subject.ref.pin.key).toEqual(exact.key)
+      expect(known.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+      expect(known.view.propositions.some((p:any)=>canonical(p.id)===canonical(b.claims[0].id))).toBe(false)
+      expect(JSON.stringify(known)).not.toContain('"resolution"')
+      const fresh=known.view.navigation.find((n:any)=>n.purpose==="reselect")
+      expect(fresh.input.subject.ref.pin.key).toEqual(exact.key)
+      const again=(await host.invoke("history",fresh.input,actor.session_id,actor.agent)).result
+      expect(again.status).toBe("available")
+      expect(again.view.subject.ref.pin.key).toEqual(exact.key)
+      const compare={operation:"compare",question:"Exact revision comparison",left:aRef,right:bRef,limit:2}
+      const compared=(await host.invoke("history",compare,actor.session_id,actor.agent)).result
+      expect(compared.status).toBe("available")
+      expect(compared.comparison.left_propositions).toEqual([ack.claims[0].id])
+      expect(compared.comparison.right_propositions).toEqual([b.claims[0].id])
+      const facts=compared.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="workflow-head")
+      expect(facts.some((r:any)=>r.from.pin.key.run===100&&r.to.key.commit===oid)).toBe(true)
+      expect(facts.some((r:any)=>r.from.pin.key.run===101&&r.to.key.commit===other)).toBe(true)
+      expect(compared.view.propositions.find((p:any)=>canonical(p.id)===canonical(b.claims[0].id)).checks[0].coverage).toBe("B only")
+      denyRevision=true
+      const refused=(await host.invoke("history",compare,actor.session_id,actor.agent)).result
+      expect(refused.status).not.toBe("available")
+      expect(refused.comparison??null).toBeNull()
+      expect(refused.view??null).toBeNull()
+      denyRevision=false
+      return
+    }
     const pageOffer=discovered.view.record_references.find((a:any)=>a.target?.pin?.key.kind==="ci-job"&&a.target.pin.key.attempt===1)
     expect(pageOffer).toBeDefined()
     const combinedInput={operation:"add",kind:"result",statement:"Explicit different checkout evidence",semantic:{version:1,evidence:[
