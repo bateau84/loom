@@ -253,6 +253,13 @@ export class SemanticReadBudget {
     target.candidates+=cap.candidates-used.candidates;target.visits+=cap.visits-used.visits
     cap.candidates=used.candidates;cap.visits=used.visits
   }
+  /** Non-consuming availability check for bounded optional owner expansion.
+   * Acquisition still enforces every limit; this is not a grant or reservation. */
+  canExternal(source:string):boolean{
+    this.check()
+    return !this.busy&&!!source&&(this.exactCalls.get(source)??0)<SEMANTIC_READ_LIMITS.exactOwnerCalls&&
+      this.used.ownerCalls<SEMANTIC_READ_LIMITS.ownerCalls&&this.used.externalBytes<SEMANTIC_READ_LIMITS.externalBytes
+  }
   /** Future qualified owners must enforce the supplied byte ceiling during
    * acquisition, not just return a length after unbounded I/O. This method
    * is accounting, not an external-source authorization or adapter. */

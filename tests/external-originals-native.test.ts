@@ -470,7 +470,7 @@ test("T06 commit owner independently discovers explicit older and rerun attempt/
 test("T06 reverse exact job revalidates membership and full commit independently of forward handles",async()=>{
   const f=ciAssociationFixture()
   const pin={key:{kind:"ci-job",repo:f.repo,run:100,attempt:1,job:11},revision:"run:100:attempt:1:job:11",
-    representation:"owner-original",resolution:{kind:"github",locator:`https://github.com/${repository}/actions/runs/100/attempts/1/jobs/11`}}
+    representation:"owner-original",resolution:{kind:"github",locator:`https://github.com/${repository}/actions/runs/100/attempts/1/jobs/11`}} as const
   const stage=await stageGitHubWorkflowHead(pin,f.options())
   expect(stage.coverage).toBe("exact")
   expect(stage.subject).toEqual(f.subject)

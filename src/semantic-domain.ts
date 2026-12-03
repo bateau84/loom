@@ -1,4 +1,5 @@
 import { uid, canonical } from "./model.js"
+import { semanticNativeReadRequest as request, isRecoverableSemanticReadRefusal as recoverable } from "./semantic-native-request.js"
 import { assertLocalReturnedTargets, type SemanticAcknowledgements, type SemanticInvocation, type LocalReadSelection, type LocalReadIntent, type LocalReturnedTarget, type ExactReadIntent, type ExactReadOrigin, type PageRecordingPreparation } from "./semantic-ack.js"
 import type { LocalWriteFinalizer } from "./semantic-record.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin } from "./semantic-reader.js"
@@ -53,26 +54,12 @@ export type LedgerReadAuthority={
 type Domain=Readonly<{sessionID:string;resources:readonly string[]}>
 const unavailable=():never=>{throw new SemanticReaderUnavailable()}
 const distinct=(r:readonly string[])=>Object.freeze([...new Set(r)])
-function recoverable(error:unknown){
-  // Structured native error discriminants qualified in A02.2. Never read
-  // private rule/resource diagnostics or infer allow from failed assertions.
-  if(!error||typeof error!=="object"||!("_tag" in error)||error._tag!=="Tool.Error"||
-    !("error" in error)||!error.error||typeof error.error!=="object"||!("_tag" in error.error))return false
-  return error.error._tag==="Permission.BlockedError"||error.error._tag==="Permission.CorrectedError"
-}
 const discovery=(id:string)=>"loom:evidence:discover:session:"+encodeURIComponent(uid(id))
 const view=(id:string,recipient:string)=>{
   const scope="session:"+encodeURIComponent(uid(id))
   return ["loom:evidence:inspect:"+scope+":view:engineering-history",
     "loom:evidence:disclose:"+scope+":view:engineering-history:recipient:"+encodeURIComponent(uid(recipient))]
 }
-function request(invocation:Invocation,resources:readonly string[],digest?:string):NativeReadRequest{
-  return Object.freeze({action:"read",resources:distinct(resources),sessionID:invocation.sessionID,agent:invocation.agent,
-    source:Object.freeze({type:"tool",messageID:invocation.messageID,id:invocation.callID}),
-    metadata:Object.freeze({purpose:"historical-engineering-evidence",recipient_session_id:invocation.sessionID,
-      ...(digest===undefined?{}:{view_sha256:digest})})})
-}
-export { request as semanticNativeReadRequest, recoverable as isRecoverableSemanticReadRefusal }
 /** The narrow, private first admission stage. Session domain success is not
  * admission of individual retained representations. No body/score/count or
  * public output is produced. The later record/dependency preflight and final

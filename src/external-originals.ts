@@ -4,8 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonical, digest, ProcessingBudget, ProcessingLimitError } from "./model.js"
-import { semanticNativeReadRequest, isRecoverableSemanticReadRefusal, type LedgerReadAuthority } from "./semantic-domain.js"
-import { SEMANTIC_READ_LIMITS, type SemanticReadBudget } from "./semantic-read-budget.js"
+import { semanticNativeReadRequest, isRecoverableSemanticReadRefusal } from "./semantic-native-request.js"
+import type { LedgerReadAuthority } from "./semantic-domain.js"
+import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
 import type { RetrospectiveSourceRequest, RetrospectiveSourceResolution } from "./retrospective-populations.js"
 
@@ -500,7 +501,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     // invocation-wide owner, byte, elapsed-time and native decision budget.
     let calls=0
     const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
-      budget.accounting().ownerCalls<SEMANTIC_READ_LIMITS.ownerCalls&&budget.canStage(1)
+      budget.canExternal(canonical(root.key))&&budget.canStage(1)
     const read=async(path:string)=>{
       if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
       if(canonical(authority.invocation)!==canonical(invocation))
