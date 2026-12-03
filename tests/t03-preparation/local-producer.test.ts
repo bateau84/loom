@@ -447,3 +447,101 @@ test("T03.2 M02 registered reference to ordinary legacy assessment and QA retain
     for(const [id,bytes] of originals.slice(1))expect(raw(f.db,id)).toBe(bytes)
   }finally{await host?.close();f.close()}
 },15000)
+
+
+test("T05 controlled registered producer and natural-question consumer preserve the exact supporting original",async()=>{
+  const f=fixture(true)
+  const diagnosis={session_id:"t05-diagnosis",agent:"author"}
+  const correction={session_id:"t05-correction",agent:"author"}
+  const reader="t05-reader"
+  const observation=f.store.observe(diagnosis,undefined,{text:"Watcher teardown trace: icon remains until the subscription closes."})
+  const observed=pinOf(f.store,observation)
+  f.expected.set(observation.id,{pin:observed,required:[]})
+  f.closeConnection()
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
+  let db:Database|undefined
+  const allowed=new Set([diagnosis.session_id,correction.session_id,reader,actor.session_id])
+  const author={assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
+    forInvocation(invocation:{actor:{session_id:string;agent:string}}){
+      return {...f.authority,
+        acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+        assertObservation(a:typeof actor,focus:unknown,id:string){
+          if(a.session_id!==diagnosis.session_id||a.agent!==diagnosis.agent||focus!==undefined||id!==observation.id)unavailable()
+        },
+        assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){
+          const parsed=JSON.parse(proposal)
+          if(!allowed.has(invocation.actor.session_id)||canonical(parsed.actor)!==canonical(invocation.actor)||
+            required.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+        },
+        assertAcknowledgement(_material:readonly LocalResolvedLedgerPin[],hash:string){
+          if(!/^[a-f0-9]{64}$/.test(hash))unavailable()
+        }}
+    }}
+  const readOwner={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(actual:{invocation:{sessionID:string;agent:string}}){
+      if(!allowed.has(actual.invocation.sessionID)||actual.invocation.agent!=="author")unavailable()
+    },
+    assertInventory(_actual:unknown,_scope:unknown,id:string){if(id!==observed.key.store_id)unavailable()},
+    assertAudience(_actual:unknown,request:{metadata:{purpose:string}}){if(request.metadata.purpose!=="historical-engineering-evidence")unavailable()},
+    assertSession(_actual:unknown,id:string){if(!allowed.has(id))unavailable()},
+    assertBasis(key:LocalResolvedLedgerPin["key"],required:readonly LocalResolvedLedgerPin[]){
+      const expected=f.expected.get(key.record_id)
+      if(!expected||canonical(expected.pin.key)!==canonical(key)||canonical(expected.required)!==canonical(required))unavailable()
+    },
+    assertObservation(a:typeof actor,focus:unknown,id:string){
+      if(a.session_id!==diagnosis.session_id||a.agent!==diagnosis.agent||focus!==undefined||id!==observation.id)unavailable()
+    }
+  }
+  try{
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,readOwner)})
+    db=new Database(f.path)
+    const add=async(session:string,statement:string,semantic:unknown,required:LocalResolvedLedgerPin[],evidence_ids?:string[])=>{
+      const result=(await host!.invoke("record",{operation:"add",kind:"concern",statement,semantic,...(evidence_ids?{evidence_ids}:{})},session,"author")).result
+      const record=JSON.parse(raw(db!,result.record.key.record_id)) as LedgerRecord
+      const pin=pinOf(f.store,record)
+      f.expected.set(record.id,{pin,required})
+      return {result,pin}
+    }
+    const a=await add(diagnosis.session_id,"Watcher teardown is a possible cause of icon loss.",{
+      version:1,subjects:[{kind:"described",description:"installed watcher teardown and icon loss"}],
+      limitations:["The isolated trace does not establish installed causation."],
+      open_questions:["Does the installed subscription close before icon loss?"],
+      next_discriminating_check:"Check the installed subscription lifecycle."
+    },[observed],[observation.id])
+    await add(correction.session_id,"The isolated reproduction challenges the installed causal hypothesis.",{
+      version:1,relations:[{kind:"challenges",target:{kind:"claim",claim:a.result.claims[0].id},
+        scope:"Isolated reproduction only"}],
+      limitations:["The installed cause is unresolved."]
+    },[a.pin,observed])
+    const question="What do we know about watcher teardown and icon loss?"
+    const foundation=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+    expect(foundation.kind).toBe("foundation")
+    expect(foundation.status).toBe("available")
+    const view=foundation.view
+    expect(view.question).toBe(question)
+    expect(view.propositions.some((p:any)=>p.text.includes("Watcher teardown"))).toBe(true)
+    expect(view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
+    expect(view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    expect(JSON.stringify(view)).not.toContain("Synthetic original")
+    const inspect=view.navigation.find((action:any)=>action.purpose==="inspect"&&action.target.key.record_id===observation.id)
+    expect(inspect).toBeDefined()
+    const original=(await host.invoke("history",inspect.input,reader,"author")).result
+    expect(original.kind).toBe("original")
+    expect(original.status).toBe("available")
+    expect(original.representation.pin.revision).toBe(observed.revision)
+    expect(original.fragment.complete).toBe(true)
+    expect(JSON.parse(original.fragment.content_json)).toEqual({encoding:"utf8",value:canonical(observation)})
+    expect(JSON.stringify(view)).not.toContain('"resolution"')
+    const before=host.permissionRequests.length
+    const foreign=(await host.invoke("history",inspect.input,diagnosis.session_id,"author")).result
+    expect(foreign.status).toBe("invalidated")
+    expect(host.permissionRequests.length).toBe(before)
+    // An independently known exact original is a separate request and does not
+    // have to borrow this page's authority.
+    const known=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},
+      representation:"ledger-original"},reader,"author")).result
+    expect(known.status).toBe("available")
+    expect(known.representation.pin).toEqual(a.result.record)
+  }finally{await host?.close();db?.close(true);f.close()}
+})

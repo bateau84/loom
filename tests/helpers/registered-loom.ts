@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import plugin from "../../server.js"
 
 /** Actual public plugin setup/storage with a simulated registration host, not a live CLI. */
-export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin } = {}) {
+export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; hostVersion?: string; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "loom-tool-help-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = options.stateHome ?? join(directory, "state")
@@ -38,7 +38,7 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
   const registration = () => ({ dispose: async () => {} })
   const ctx = {
     ...(options.versionedHost ? {
-      app: { version: "2.2.6" },
+      app: { version: options.hostVersion ?? "2.2.6" },
       model: { list: async () => ({ data: [] }) },
       provider: { list: async () => ({ data: [] }) },
       integration: { connection: { active: async () => undefined } },
