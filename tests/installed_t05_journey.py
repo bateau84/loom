@@ -377,6 +377,16 @@ def run_t06_github(root,report,sid,add,invoke,restart):
     require(all(r["to"]["key"]=={"kind":"git-commit","repo":{"host":"github.com","repository_id":repo_id},"commit":head} for r in relations),
             "Wrong actual workflow-head relation")
     action=next(n for n in discovered["view"]["navigation"] if n["purpose"]=="inspect" and n["target"]["key"].get("job")==144423153854)
+    page_reference=next(r["reference"] for r in discovered["view"]["record_references"] if r["target"].get("pin",{}).get("key",{}).get("job")==144422090856)
+    before_combined=event_count(root)
+    combined=add(sid,"Independently cited historical CI and separate revision",{"evidence":[
+        {"ref":page_reference,"role":"citation"},{"ref":known(base+"/commit/"+pr_head),"role":"citation"}]},kind="result")
+    combined_events=events(root,after=before_combined)
+    combined_decisions=[e for e in combined_events if e["type"]=="combined-write" and e["data"]["sessionID"]==sid]
+    require(len(combined_decisions)==1 and combined_decisions[0]["data"]["writeSources"]==2,"Missing actual combined page-bound write decision")
+    finals=[e for e in combined_events if e["type"]=="assertion" and e["data"]["sessionID"]==sid and e["data"]["metadata"].get("view_sha256")]
+    require(len(finals)==1 and any(pr_head in r for r in finals[0]["data"]["resources"]) and any("47153775923" in r for r in finals[0]["data"]["resources"]),
+            "Actual combined write final resource union incomplete")
     original=history(action["input"])
     require(original["status"]=="available" and original["representation"]["pin"]==action["target"],"Returned actual CI inspection failed")
     require(original["fragment"]["from"]==0 and not original["fragment"]["complete"],"Expected bounded actual CI stream")
@@ -398,6 +408,9 @@ def run_t06_github(root,report,sid,add,invoke,restart):
     exact=history({"operation":"inspect","ref":{"kind":"github","locator":locator},"representation":"owner-original",
         "expected_representation_sha256":original["representation"]["representation_sha256"]})
     require(exact["status"]=="available" and exact["representation"]["pin"]==action["target"],"Known actual source failed independently after restart")
+    independently_related=history(next(n["input"] for n in exact["navigation"] if n["purpose"]=="expand"))
+    require(independently_related["status"]=="available" and any(p["id"]==record["claims"][0]["id"] for p in independently_related["view"]["propositions"]),
+            "Known actual source inverse unavailable after restart")
     wrong=json.loads(json.dumps(action["target"]));wrong["key"]["repo"]["repository_id"]+=1
     denied=history({"operation":"inspect","ref":{"kind":"pin","pin":wrong,"locator":locator},"representation":"owner-original"})
     require(denied["status"]!="available","Wrong numeric repository was accepted")

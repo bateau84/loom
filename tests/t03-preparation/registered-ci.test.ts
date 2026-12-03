@@ -26,8 +26,10 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
     routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","fixture checkout "+("c".repeat(40))+"\n"+("test event\n".repeat(900)))
   }
   const calls:string[]=[]
+  let abortLog:AbortController|undefined
   const transport:ExternalOriginalTransport=async path=>{
     calls.push(path)
+    if(path.endsWith("/logs")&&abortLog)abortLog.abort(new Error("Controlled actual source cancellation"))
     if(!routes.has(path))throw Error("Unexpected fixture endpoint")
     return {status:200,body:Buffer.from(path.endsWith("/logs")?String(routes.get(path)):JSON.stringify(routes.get(path)))}
   }
@@ -95,17 +97,50 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
       {ref:{kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/commit/"+"c".repeat(40)}},role:"tested-checkout",stage:"cited"}
     ]}}
     const beforeCombined=count(db)
+    const blockedCalls=calls.length
+    const foreign=(await host.invoke("history",old.input,"foreign-recipient",actor.agent)).result
+    expect(foreign.status).toBe("invalidated")
+    expect(calls.length).toBe(blockedCalls)
+    external=false
+    await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeCombined)
+    external=true
+    const resourceLimit=reader.limits.maxResources
+    reader.limits.maxResources=2
+    await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeCombined)
+    reader.limits.maxResources=resourceLimit
     write=false
     await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
     expect(count(db)).toBe(beforeCombined)
     write=true
+    host.permission.beforeReturn=async req=>{if(req.metadata?.view_sha256)write=false}
+    try{
+      await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+      expect(count(db)).toBe(beforeCombined)
+    }finally{host.permission.beforeReturn=undefined;write=true}
+    const permissionStart=host.permissionRequests.length,ownerStart=calls.length
     const combinedAck=(await host.invoke("record",combinedInput,actor.session_id,actor.agent)).result
     expect(combinedAck.format).toBe("loom-semantic-record/v1")
     expect(combined).toHaveLength(1)
+    const writePermissions=host.permissionRequests.slice(permissionStart)
+    expect(writePermissions.length).toBeLessThanOrEqual(24)
+    expect(calls.length-ownerStart).toBeLessThanOrEqual(16)
+    const finalRequests=writePermissions.filter(req=>req.metadata?.view_sha256)
+    expect(finalRequests).toHaveLength(1)
+    expect(finalRequests[0].resources.some((r:string)=>decodeURIComponent(r).includes("/git/commits/"+"c".repeat(40)))).toBe(true)
+    expect(finalRequests[0].resources.some((r:string)=>decodeURIComponent(r).includes("/actions/runs/100/attempts/1/jobs"))).toBe(true)
     const combinedSaved=JSON.parse(raw(db,combinedAck.record.key.record_id))
     expect(combinedSaved.data.artifact_refs).toEqual([])
     expect(combinedSaved.data.semantic_v1.statement.evidence.map((e:any)=>e.role)).toEqual(["citation","tested-checkout"])
     expect(combinedSaved.data.semantic_v1.statement.evidence.every((e:any)=>e.strength==="reported")).toBe(true)
+    const attempt=discovered.view.navigation.find((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-attempt"&&a.target.key.attempt===1)
+    const inspectedAttempt=(await host.invoke("history",attempt.input,actor.session_id,actor.agent)).result
+    expect(inspectedAttempt.status).toBe("available")
+    expect(inspectedAttempt.representation.pin).toEqual(attempt.target)
+    const ownerFields=JSON.parse(inspectedAttempt.fragment.content_json)
+    expect(ownerFields.encoding).toBe("owner-fields")
+    expect(ownerFields.value.original.conclusion).toBe("failure")
     const inspected=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
     expect(inspected.status).toBe("available")
     expect(inspected.representation.pin).toEqual(old.target)
@@ -113,6 +148,12 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
     expect(JSON.stringify(inspected)).not.toContain('"resolution"')
     const next=inspected.navigation.find((a:any)=>a.purpose==="continue")
     expect(next).toBeDefined()
+    const logPath=prefix+"/actions/jobs/11/logs",oldLog=routes.get(logPath)
+    routes.set(logPath,String(oldLog)+"changed")
+    const changed=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    expect(changed.status).not.toBe("available")
+    expect(changed.fragment).toBeUndefined()
+    routes.set(logPath,oldLog)
     const second=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
     expect(second.status).toBe("available")
     expect(second.fragment.from).toBe(inspected.fragment.to)
@@ -124,11 +165,44 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
     expect(back.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
     const jobLocator="https://github.com/"+repo+"/actions/runs/100/attempts/1/jobs/11"
     await host.close();host=await start()
-    const known=(await host.invoke("history",{operation:"inspect",ref:{kind:"github",locator:jobLocator},representation:"owner-original"},actor.session_id,actor.agent)).result
+    const inspectRequest={operation:"inspect",ref:{kind:"github",locator:jobLocator},representation:"owner-original"}
+    const wrongAttempt={...inspectRequest,ref:{kind:"github",locator:jobLocator.replace("/attempts/1/","/attempts/2/")}}
+    const wrongFork=prefix+"/actions/runs/100/attempts/1",originalAttempt=routes.get(wrongFork)
+    let beforeOwner=calls.length
+    expect((await host.invoke("history",wrongAttempt,actor.session_id,actor.agent)).result.status).not.toBe("available")
+    expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    routes.set(wrongFork,{...head,head_repository:{id:43},run_attempt:1,status:"completed"})
+    beforeOwner=calls.length
+    expect((await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result.status).not.toBe("available")
+    expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    routes.set(wrongFork,originalAttempt)
+    const membership=prefix+"/actions/runs/100/attempts/1/jobs?per_page=100",originalMembership=routes.get(membership)
+    routes.set(membership,{total_count:2,jobs:[{id:11,run_id:100,run_attempt:1,head_sha:oid,status:"completed"},{id:11,run_id:100,run_attempt:1,head_sha:oid,status:"completed"}]})
+    beforeOwner=calls.length
+    expect((await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result.status).not.toBe("available")
+    expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    routes.set(membership,originalMembership)
+    host.permission.beforeReturn=async req=>{
+      if(req.metadata?.view_sha256)throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
+    }
+    try{
+      const revoked=(await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result
+      expect(revoked.status).not.toBe("available");expect(revoked.fragment).toBeUndefined()
+    }finally{host.permission.beforeReturn=undefined}
+    abortLog=new AbortController()
+    try{
+      await expect(host.tools.get("history").execute(inspectRequest,{sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:abortLog.signal})).rejects.toThrow("Controlled actual source cancellation")
+    }finally{abortLog=undefined}
+    const known=(await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result
     expect(known.status).toBe("available")
     expect(known.representation.pin).toEqual(old.target)
     const reference=known.record_references[0].reference
     const sparse={operation:"add",kind:"result",statement:"Sparse exact job citation",semantic:{version:1,evidence:[{ref:reference,role:"citation"}]}}
+    const beforeSparse=count(db)
+    routes.set(logPath,String(oldLog)+"changed")
+    await expect(host.invoke("record",sparse,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeSparse)
+    routes.set(logPath,oldLog)
     const cited=(await host.invoke("record",sparse,actor.session_id,actor.agent)).result
     const retained=raw(db,cited.record.key.record_id)
     expect(JSON.parse(retained).data.artifact_refs).toEqual([])

@@ -462,7 +462,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       acceptExternal(stage.pin,stage.resources)
     }
     const resolveKnown=(request:unknown)=>exact.get(canonical(request))??refuse()
-    parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve,resolveKnown)
+    if(known.length)parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve,resolveKnown)
     const authorize=async(proposal:string,material:readonly SemanticResolvedPin[],parent?:PageWriteBasis)=>{
       const current=new Set(material.map(p=>canonical(p)))
       for(const entry of borrowed)

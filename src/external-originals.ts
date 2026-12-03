@@ -326,7 +326,9 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
         const jobs = await json(`${prefix}/actions/runs/${target.run}/attempts/${number}/jobs?per_page=100`)
         if (!Array.isArray(jobs.jobs) || !Number.isSafeInteger(jobs.total_count) || (jobs.total_count as number) !== jobs.jobs.length)
           return gap("unresolved", "incomplete-attempt-job-coverage", "The bounded attempt jobs response is incomplete; latest jobs are not substituted.")
-        const exact = jobs.jobs.map(object).find(item => item.id === target.job)
+        const matches=jobs.jobs.map(object).filter(item=>item.id===target.job)
+        if(options.semanticExact&&matches.length!==1)return gap("changed","job-attempt-mismatch","The exact job membership is missing or ambiguous.")
+        const exact=matches[0]
         if (!exact) return gap("changed", "job-attempt-mismatch", "The selected job does not belong to the exact CI attempt.")
         same(exact.run_id, target.run); same(exact.head_sha, job.head_sha)
         if(options.semanticExact){validateJobIdentity(exact,target.run,number,oid(run.workflow_head_sha));validateJobIdentity(job,target.run,number,oid(run.workflow_head_sha));await commit(oid(run.workflow_head_sha))}

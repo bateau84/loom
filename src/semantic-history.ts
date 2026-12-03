@@ -5,7 +5,7 @@ import type { Store } from "./store.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, isLedgerPin, type LocalResolvedLedgerPin, type SemanticResolvedPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin, type LocalSemanticValue, type LocalClaimKey } from "./semantic-meaning.js"
 import { executeLocalReadSelection, executeExactReadSelection, prepareCurrentLedgerRead, resumeLocalReadSelection,
-  resumeAcknowledgementRead, resumeExactContinuation, stageAcknowledgementOrigin, stageExactOrigin, semanticReadFailure, semanticGitHubAccess, type LedgerReadAuthority } from "./semantic-domain.js"
+  resumeAcknowledgementRead, resumeExactContinuation, stageAcknowledgementOrigin, stageExactOrigin, semanticReadFailure, semanticGitHubAccess, verifyRecipient, type LedgerReadAuthority } from "./semantic-domain.js"
 import { SemanticReadBudget } from "./semantic-read-budget.js"
 import type { LocalCandidateAuthority } from "./semantic-reader.js"
 import type { SemanticAcknowledgements, SemanticInvocation, LocalReadIntent, LocalReadSelection, LocalReadTarget, LocalReturnedTarget, ExactReadIntent, ExactReadOrigin } from "./semantic-ack.js"
@@ -615,6 +615,7 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
     }
     const externalView=async(ref:unknown,representation:string,expectedRevision?:string,expectedHash?:string,
       prior?:ExactReadOrigin,next?:Extract<ExactReadIntent,{purpose:"original-next"}>,current=()=>true)=>{
+      verifyRecipient(registry,invocation,authority)
       const budget=new SemanticReadBudget(signal,authority.limits),github=semanticGitHubAccess(authority,budget)??refuse()
       const reservation=registry.reserve(invocation,3)
       try{
@@ -626,8 +627,16 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         const origin:ExactReadOrigin={source:exact.pin,material:[exact.pin],representation_sha256:exact.representation_sha256,stream_sha256:v.stream_sha256,from:v.from,to:v.to}
         const staged=registry.stageExactSelection(reservation,origin,v.intents),content=ensure({budget},v.serialize(staged.tokens))
         await authority.assertRoute();await github.assertCurrent(exact.pin)
+        const verify=()=>{
+          verifyRecipient(registry,invocation,authority)
+          const limits=authority.limits
+          if(!current()||!limits||[limits.maxResources,limits.maxResourceBytes,limits.maxResponseBytes,limits.maxResponseLines].some(n=>!Number.isSafeInteger(n)||n<1)||
+            limits.maxResources<exact.resources.length||limits.maxResourceBytes<Buffer.byteLength(JSON.stringify(exact.resources),"utf8")||
+            limits.maxResponseBytes<Buffer.byteLength(content,"utf8")||limits.maxResponseLines<content.split("\n").length)invalidate()
+        }
+        verify()
         const req=(digest:string)=>semanticNativeReadRequest(authority.invocation,exact.resources,digest)
-        await budget.final(exact.resources,content,staged.tokens.length,d=>authority.assertAudience(req(d)),d=>authority.assertNative(req(d)),()=>{if(!current())invalidate()})
+        await budget.final(exact.resources,content,staged.tokens.length,d=>authority.assertAudience(req(d)),d=>authority.assertNative(req(d)),verify)
         signal.throwIfAborted();staged.publish();return content
       }finally{registry.release(reservation)}
     }

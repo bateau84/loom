@@ -535,20 +535,20 @@ async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
       }
     }
     work?.preflight(0,required.length)
-    for (const dep of required){
-      if(isLedgerPin(dep))await stage(dep)
-      else {
-        const key=canonical(dep.key),prior=external.get(key)
-        if(prior){if(canonical(prior)!==canonical(dep))return unavailable();continue}
-        if(!authority.assertExternal||staged.size+pending.size+external.size>=10)return unavailable()
-        await authority.assertExternal(dep);signal.throwIfAborted();external.set(key,dep)
-      }
-    }
+    for(const dep of required)if(isLedgerPin(dep))await stage(dep)
     const claims=descriptorClaims(meta,storeID)
     work?.preflight(0,claims.length)
     for(const claim of claims)checkClaimTarget(claim,storeID,staged)
     checkObservationTargets(meta,staged)
     await boundary(() => authority.assertMaterial(pin, required))
+    // Do not turn a refused containing unit's private external locator into
+    // a native request. Local closure and current material authority first.
+    for(const dep of required)if(!isLedgerPin(dep)){
+      const key=canonical(dep.key),prior=external.get(key)
+      if(prior){if(canonical(prior)!==canonical(dep))return unavailable();continue}
+      if(!authority.assertExternal||staged.size+pending.size+external.size>=10)return unavailable()
+      await authority.assertExternal(dep);signal.throwIfAborted();external.set(key,dep)
+    }
     pending.delete(key); staged.set(key, { pin, meta })
   }
   await stage(root)
@@ -799,14 +799,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         const required=[...dependencies(meta,storeID)]
         for(const dep of required){
           budget.preflight(0,1)
-          if(isLedgerPin(dep)){if(!await stage(dep.key,dep.revision))return false}
-          else {
-            const id=canonical(dep.key),previous=external.get(id)
-            if(expected&&canonical(expected.get(id)??null)!==canonical(dep))return false
-            if(previous){if(canonical(previous)!==canonical(dep))return false;continue}
-            if(!authority.assertExternal||staged.size+pending.size+external.size>=10)return false
-            await authority.assertExternal(dep);budget.check();external.set(id,dep)
-          }
+          if(isLedgerPin(dep)&&!await stage(dep.key,dep.revision))return false
         }
         if(meta.profile==="legacy"){
           const scope=legacyMeta(meta)
@@ -837,8 +830,17 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
           if(!target||target.revision!==pin.revision||claim.slot>=descriptorSlots(target.meta,storeID))return false
         }
         await authority.assertBasis(key,Object.freeze(required));budget.check()
-        // The complete record basis qualifies before locator identities are
-        // extracted; no external source is fetched or inferred exact.
+        // Required local closure and the containing unit must qualify
+        // before its external locator can enter any owner/native request.
+        for(const dep of required)if(!isLedgerPin(dep)){
+          const id=canonical(dep.key),previous=external.get(id)
+          if(expected&&canonical(expected.get(id)??null)!==canonical(dep))return false
+          if(previous){if(canonical(previous)!==canonical(dep))return false;continue}
+          if(!authority.assertExternal||staged.size+pending.size+external.size>=10)return false
+          await authority.assertExternal(dep);budget.check();external.set(id,dep)
+        }
+        // The complete record basis qualifies before legacy locator
+        // identities are extracted; no inferred exact legacy source.
         const locators=withOwnerSnapshots([db],()=>{
           const current=candidateMetadata(db,key,through)
           if(current.profile!==meta.profile||current.dependencies!==meta.dependencies)return unavailable()

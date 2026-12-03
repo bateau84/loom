@@ -479,7 +479,7 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
   return {budget,finalize,includeExternal:read.includeAdmittedExternal}
 }
 
-function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticInvocation,authority:LedgerReadAuthority){
+export function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticInvocation,authority:LedgerReadAuthority){
   const actual=authority.invocation
   if(invocation.store_instance_id!==registry.instance||invocation.actor.session_id!==actual.sessionID||
     invocation.actor.agent!==actual.agent||invocation.message_id!==actual.messageID||invocation.call_id!==actual.callID)return unavailable()
