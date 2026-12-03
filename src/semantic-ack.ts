@@ -54,12 +54,14 @@ export type LocalReadSelection=Readonly<{
   sessions:readonly string[];resources:readonly string[];material:readonly SemanticResolvedPin[];
   ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly SemanticResolvedPin[];claims?:readonly LocalClaimKey[];slots?:readonly number[]}>[];
   returnedTargets:readonly LocalReturnedTarget[];
-  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:SemanticResolvedPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin];bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>;
+  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:SemanticResolvedPin;pair?:readonly [SemanticResolvedPin,SemanticResolvedPin];bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>;
   // Exact standalone/known-subject origins and separately pinned target inventory.
   exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly SemanticResolvedPin[]}>[];
   targetBasis?:Readonly<{material:readonly SemanticResolvedPin[];resources:readonly string[]}>
   ciSubjects?:readonly import("./semantic-github-pin.js").GitHubCommitPin[]
   externalOrigins?:readonly Readonly<{pin:import("./semantic-github-pin.js").GitHubResolvedPin;representation_sha256:string}>[]
+  externalSubjects?:readonly import("./semantic-github-pin.js").GitHubResolvedPin[]
+  externalSubjectDigests?:readonly string[]
   ciProofDigests?:readonly string[]
   ciHeads?:readonly import("./semantic-github-pin.js").GitHubCIPin[]
   ciHeadDigests?:readonly string[]

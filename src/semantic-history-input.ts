@@ -2,6 +2,7 @@ import { canonical, ProcessingBudget, PROCESSING_LIMITS } from "./model.js"
 import { parseLocalKnownRef, matchesSemanticGrammar } from "./semantic-meaning.js"
 import { historyKnownRefSchema, historyScopeSchema, representationKindSchema } from "./semantic-history-wire.js"
 import { localReadScope, type LocalReadScope } from "./semantic-domain.js"
+import { locator, parseGitHubPin } from "./semantic-github-pin.js"
 import type { LocalResolvedLedgerPin } from "./semantic-reader.js"
 import type { LocalReadSelection } from "./semantic-ack.js"
 
@@ -52,8 +53,9 @@ const nonempty=(v:unknown,max:number):string=>typeof v==="string"&&v.trim()&&v.l
 const hash=(v:unknown):string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)?v:invalid()
 export type HistoryFormat="json"|"markdown"
 export type HistoryNeed=NonNullable<LocalReadSelection["page"]>
+export type HistoryKnownSubject=LocalResolvedLedgerPin|Readonly<{externalRef:unknown}>
 export type HistoryRequest=
-  | {operation:"discover"|"compare";question:string;scope:LocalReadScope;page:HistoryNeed;format:HistoryFormat}
+  | {operation:"discover"|"compare";question:string;scope:LocalReadScope;page:HistoryNeed;knownSubject?:HistoryKnownSubject;knownPair?:readonly [HistoryKnownSubject,HistoryKnownSubject];format:HistoryFormat}
   | {operation:"inspect";pin:LocalResolvedLedgerPin;format:HistoryFormat}
   | {operation:"inspect";externalRef:unknown;representation:"owner-fields"|"owner-original";expectedRevision?:string;expectedHash?:string;format:HistoryFormat}
   | {operation:"inspect"|"compare"|"expand"|"continue"|"open-report";handle:string;format:HistoryFormat}
@@ -78,9 +80,17 @@ function requestedScope(value:unknown):LocalReadScope{
   }
   return localReadScope(v)
 }
-function known(v:unknown,storeID:string){
+function known(v:unknown,storeID:string):HistoryKnownSubject{
   const x=mapping(v)
   if(!shape(x,["kind","ref"])||x.kind!=="known")return invalid()
+  if(!matchesSemanticGrammar(x.ref,historyKnownRefSchema))return invalid()
+  const ref=mapping(x.ref)
+  if(ref.kind==="github"&&shape(ref,["kind","locator"])||ref.kind==="pin"&&shape(ref,["kind","pin","locator"])){
+    const target=typeof ref.locator==="string"?locator({kind:"external-ref",id:ref.locator,required:true}):undefined
+    if(!target||!(target.kind==="commit"||target.kind==="attempt"||target.kind==="job"&&target.attempt!==undefined))throw new UnsupportedHistoryInput("scope-unavailable")
+    if(ref.kind==="pin"&&!parseGitHubPin({...mapping(ref.pin),resolution:{kind:"github",locator:ref.locator}}))return invalid()
+    return {externalRef:x.ref}
+  }
   return localKnownRef(x.ref,storeID)
 }
 export function parseHistoryRequest(value:unknown,storeID:string):HistoryRequest{
@@ -115,16 +125,17 @@ export function parseHistoryRequest(value:unknown,storeID:string):HistoryRequest
     const temporal=v.temporal===undefined?"current":v.temporal
     if(temporal!=="current"&&temporal!=="historical")return invalid()
     const question=nonempty(v.question,8000)
-    let page:HistoryNeed={limit,temporal}
+    let page:HistoryNeed={limit,temporal},knownSubject:HistoryKnownSubject|undefined,knownPair:readonly [HistoryKnownSubject,HistoryKnownSubject]|undefined
     if(v.operation==="compare"){
       const left=known(v.left,storeID),right=known(v.right,storeID)
       if(canonical(left)===canonical(right))return invalid()
-      page={...page,pair:[left,right]}
+      if("externalRef" in left||"externalRef" in right)knownPair=[left,right]
+      else page={...page,pair:[left,right]}
     }else if(v.subject!==undefined){
       const subject=mapping(v.subject)
       if(subject.kind==="described"&&shape(subject,["kind","description"]))page={...page,description:nonempty(subject.description,2000)}
-      else page={...page,subject:known(subject,storeID)}
+      else {const exact=known(subject,storeID);if("externalRef" in exact)knownSubject=exact;else page={...page,subject:exact}}
     }else if(temporal==="historical")page={...page,description:question.slice(0,2000)}
-    return {operation:v.operation as "discover"|"compare",question,page,scope:v.scope===undefined?"current-location":requestedScope(v.scope),format}
+    return {operation:v.operation as "discover"|"compare",question,page,...(knownSubject?{knownSubject}:{}),...(knownPair?{knownPair}:{}),scope:v.scope===undefined?"current-location":requestedScope(v.scope),format}
   }catch(error){if(error instanceof InvalidHistoryInput||error instanceof UnsupportedHistoryInput)throw error;return invalid()}
 }

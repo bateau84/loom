@@ -10,14 +10,14 @@ import { SemanticReadBudget } from "./semantic-read-budget.js"
 import type { LocalCandidateAuthority } from "./semantic-reader.js"
 import type { SemanticAcknowledgements, SemanticInvocation, LocalReadIntent, LocalReadSelection, LocalReadTarget, LocalReturnedTarget, ExactReadIntent, ExactReadOrigin } from "./semantic-ack.js"
 import { decodeSemanticHistoryEnvelope, SEMANTIC_APPENDIX } from "./semantic-history-wire.js"
-import { InvalidHistoryInput, UnsupportedHistoryInput, parseHistoryRequest, type HistoryFormat, type HistoryNeed } from "./semantic-history-input.js"
+import { InvalidHistoryInput, UnsupportedHistoryInput, parseHistoryRequest, type HistoryFormat, type HistoryNeed, type HistoryKnownSubject } from "./semantic-history-input.js"
 export { isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history-input.js"
 
 type Read=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
 type Candidate=Read["candidates"][number]&{selectedSlots?:readonly number[]}
 type Meaning=LocalSemanticValue["statement"]
 type Pin=LocalResolvedLedgerPin
-import type { GitHubCommitPin, GitHubCIPin } from "./semantic-github-pin.js"
+import type { GitHubCommitPin, GitHubCIPin, GitHubResolvedPin } from "./semantic-github-pin.js"
 const isCommit=(p:SemanticResolvedPin):p is GitHubCommitPin=>p.key.kind==="git-commit"
 const refuse=():never=>{throw new SemanticReaderUnavailable()}
 const invalidate=():never=>{throw new SemanticReadInvalidated()}
@@ -269,13 +269,15 @@ function commitRelations(c:Candidate,s:ReturnType<typeof slots>[number],read:Rea
   }
   return [...facts.values()]
 }
-async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number){
+async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number,page?:HistoryNeed){
   // Ranking and material dependency traversal precede optional owner fan-out.
   const selected=all.slice(0,limit).flatMap(selectedSlots)
   // Bound optional association fan-out: one forward query plus selected
   // already-admitted CI identities. Required dependency admission happened first.
-  const forward=selected.flatMap(commitReferences)[0]
-  if(forward)await read.includeCI(forward.pin)
+  const refs=selected.flatMap(commitReferences)
+  const requested=(page?.pair??(page?.subject?[page.subject]:[])).filter(isCommit)
+  const forward=requested.length?requested.filter(p=>refs.some(r=>same(r.pin,p))):refs.slice(0,1).map(r=>r.pin)
+  for(const commit of new Map(forward.map(p=>[canonical(p.key),p])).values())await read.includeCI(commit)
   for(const source of new Map(selected.flatMap(ciReferences).map(p=>[canonical(p),p])).values())await read.includeHead(source)
 }
 const baseAction={tool:"loom.history" as const}
@@ -344,7 +346,7 @@ const ensure=(read:Pick<Read,"budget">,content:string)=>{read.budget.check();if(
   decodeSemanticHistoryEnvelope(content,!content.startsWith("{"));return content}
 const bound=20
 function pageView(read:Read,all:readonly Candidate[],offset:number,question:string,page:HistoryNeed,mode:HistoryFormat,
-  currentCount?:number,report=false){
+  currentCount?:number,report=false,reselectLocator?:string){
   const selected=all.slice(offset,offset+(currentCount??page.limit))
   const positions=incomingPositions(read)
   const groups=selected.map(c=>selectedSlots(c).map(s=>proposition(c,s,read,positions)))
@@ -354,7 +356,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
   const adequate=(c:Candidate,s:ReturnType<typeof slots>[number])=>{read.budget.candidate("significant",1,0,0);return hasDecisionBasis(s.meaning)}
   const available=all.some(c=>selectedSlots(c).some(s=>adequate(c,s)))
   const pair=page.pair
-  const membership=(p:Pin,items:readonly Candidate[])=>items.flatMap(c=>selectedSlots(c).flatMap(s=>{
+  const membership=(p:SemanticResolvedPin,items:readonly Candidate[])=>items.flatMap(c=>selectedSlots(c).flatMap(s=>{
     read.budget.candidate("significant",1,0,0)
     return subjectMatch(c,s.meaning,p)?[s.meaning?id(c.pin,s.slot):pin(c.pin)]:[]
   }))
@@ -477,15 +479,17 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     const comparison=pair?{left:exactSubject(pair[0]),right:exactSubject(pair[1]),left_propositions:membership(pair[0],selected.slice(0,count)),
       right_propositions:membership(pair[1],selected.slice(0,count)),
       limitations:[gaps("historical-applicability-unknown","Scoped retained statements only; no implied equivalence or current applicability.")]}:null
-    const reselect={...baseAction,purpose:"reselect",label:"Ask a fresh question",description:"Establish a new authorized selection; no reuse of old grants.",
+    const cannotReselect=page.subject&&!isLedgerPin(page.subject)&&!reselectLocator
+    const reselect=cannotReselect?null:{...baseAction,purpose:"reselect",label:pair?"Ask a fresh question (not a comparison)":"Ask a fresh question",description:"Establish a new authorized selection; no reuse of old grants.",
       input:{operation:"discover",question,temporal:page.temporal,limit:page.limit,
         scope:typeof read.boundary.scope==="string"?{kind:read.boundary.scope}:read.boundary.scope,
-        ...(page.subject&&isLedgerPin(page.subject)?{subject:{kind:"known",ref:{kind:"pin",pin:pin(page.subject)}}}:page.description?{subject:{kind:"described",description:page.description}}:{})}}
+        ...(page.subject?{subject:{kind:"known",ref:{kind:"pin",pin:pin(page.subject),...(!isLedgerPin(page.subject)&&reselectLocator?{locator:reselectLocator}:{})}}}:page.description?{subject:{kind:"described",description:page.description}}:{})}}
     const result=(tokens:readonly string[])=>{
       const returnedTargets=plan.flatMap(o=>o.targets),omitted=plan.length<required.length+tail.length
       const view=makeFoundation(read,question,page,props,more,omitted,
-        [...plan.flatMap((o,i)=>{const v=o.reference?null:o.render(tokens[i]!);return v?[v]:[]}),reselect],
+        [...plan.flatMap((o,i)=>{const v=o.reference?null:o.render(tokens[i]!);return v?[v]:[]}),...(reselect?[reselect]:[])],
         more?tokens[1]!:null,plan.flatMap((o,i)=>o.reference?[o.render(tokens[i]!)]:[]),tokens[0]!,available)
+      if(cannotReselect)view.gaps.push(gaps("coverage-limited","Fresh exact-subject selection requires an independently supplied eligible locator; this subject has not been broadened."))
       view.propositions=view.propositions.map(p=>({...p,expand:returnedTargets.filter(t=>t.purpose==="expand"&&
         canonical(t.target.kind==="source"?pin(t.target.pin):t.target.claim)===canonical(p.id)).map(t=>expansionTarget(t.target))}))
       if(report)return {kind:"report",format,status:"unavailable",basis_status:available?"available":"insufficient",view,
@@ -607,11 +611,30 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
     const request=parseHistoryRequest(raw,store.reviews.storeID)
     mode=request.format
     if(!("handle" in request)&&"question" in request){
+      verifyRecipient(registry,invocation,authority)
+      const budget=new SemanticReadBudget(signal,authority.limits)
+      let page=request.page
+      const externalSubjects:GitHubResolvedPin[]=[]
+      const resolve=async(ref:HistoryKnownSubject):Promise<SemanticResolvedPin>=>{
+        if(!("externalRef" in ref))return ref
+        const github=semanticGitHubAccess(authority,budget)??refuse()
+        const stage=await github.identity(ref.externalRef)
+        if(stage.coverage!=="exact"||!stage.pin||!stage.subject)return refuse()
+        externalSubjects.push(stage.pin)
+        return stage.pin
+      }
+      if(request.knownSubject)page={...page,subject:await resolve(request.knownSubject)}
+      if(request.knownPair){
+        const left=await resolve(request.knownPair[0]),right=await resolve(request.knownPair[1])
+        if(canonical(left.key)===canonical(right.key))throw new InvalidHistoryInput()
+        page={...page,pair:[left,right]}
+      }
       return await executeLocalReadSelection(store,registry,invocation,authority,signal,request.scope,request.question,bound,async read=>{
-        const all=ordered(read,request.question,request.page)
-        await includeSelectedCI(read,all,request.page.limit)
-        return {ordered:orderedMembers(all),...pageView(read,all,0,request.question,request.page,mode)}
-      },{projection:true,page:request.page,exactRoots:request.page.pair??(request.page.subject&&isLedgerPin(request.page.subject)?[request.page.subject]:[])})
+        const all=ordered(read,request.question,page)
+        await includeSelectedCI(read,all,page.limit,page)
+        const locator=await read.qualifyReselect(page.subject)
+        return {ordered:orderedMembers(all),...pageView(read,all,0,request.question,page,mode,undefined,false,locator)}
+      },{budget,projection:true,page,externalSubjects,exactRoots:(page.pair??(page.subject?[page.subject]:[])).filter(isLedgerPin)})
     }
     const externalView=async(ref:unknown,representation:string,expectedRevision?:string,expectedHash?:string,
       prior?:ExactReadOrigin,next?:Extract<ExactReadIntent,{purpose:"original-next"}>,current=()=>true)=>{
@@ -690,7 +713,8 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
           all=ordered(read,question,need)
         }else return invalidate()
         const asOf=intent.purpose==="expand"||intent.purpose==="compare"?new Date().toISOString():selection.asOf
-        const view=pageView({...read,boundary:{...read.boundary,asOf}},all,offset,question,need,mode,count,request.operation==="open-report")
+        const locator=await read.qualifyReselect(need.subject)
+        const view=pageView({...read,boundary:{...read.boundary,asOf}},all,offset,question,need,mode,count,request.operation==="open-report",locator)
         const nextSelection:LocalReadSelection={...selection,asOf,question,page:need,ordered:orderedMembers(all),returnedTargets:view.returnedTargets}
         const staged=view.intents.length?registry.stageLocalSelection(reservation,nextSelection,view.intents,read.originals,read.externalPins):undefined
         const tokens=staged?.tokens??[],content=ensure(read,view.serialize(tokens))
@@ -706,10 +730,11 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
           if(intent.purpose!=="expand")return invalidate()
           const seed:LocalReadTarget={kind:"source",pin:origin.source},question=intent.question
           const page:HistoryNeed={limit:intent.limit,temporal:"current",subject:origin.source}
-          return await executeLocalReadSelection(store,registry,invocation,authority,signal,"current-location",question,bound,read=>{
+          return await executeLocalReadSelection(store,registry,invocation,authority,signal,"current-location",question,bound,async read=>{
             if(!borrowed.current())return invalidate()
             const all=ordered(read,question,page,seed)
-            return {ordered:orderedMembers(all),...pageView(read,all,0,question,page,mode)}
+            const locator=await read.qualifyReselect(page.subject)
+            return {ordered:orderedMembers(all),...pageView(read,all,0,question,page,mode,undefined,false,locator)}
           },{projection:true,page,externalOrigins:[{pin:origin.source,representation_sha256:origin.representation_sha256}],externalCurrent:borrowed.current})
         }
       }finally{borrowed.release()}
