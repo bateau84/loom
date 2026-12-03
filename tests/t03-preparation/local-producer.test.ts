@@ -452,6 +452,11 @@ test("T03.2 M02 registered reference to ordinary legacy assessment and QA retain
 },15000)
 
 
+// This is a multi-invocation integration journey, not a five-second product
+// latency assertion. Accepted CI completed it in 3064.91 and 4973.05 ms;
+// repeated default-deadline failures reached 5023.01 and 5283.88 ms.
+// Bound the aggregate harness independently; per-invocation admission,
+// response, elapsed-work limits and every existing assertion remain intact.
 test("T05 controlled registered producer and natural-question consumer preserve the exact supporting original",async()=>{
   const f=fixture(true)
   const diagnosis={session_id:"t05-diagnosis",agent:"author"}
@@ -725,4 +730,4 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     readOwner.limits.maxResponseBytes=32
     await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
-})
+},15000)
