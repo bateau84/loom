@@ -18,13 +18,17 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
   for(const n of [1,2]){
     const conclusion=n===1?"failure":"success"
     routes.set(prefix+"/actions/runs/100/attempts/"+n,{...head,run_attempt:n,status:"completed",conclusion})
-    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=10&page=1",{total_count:1,jobs:[{id:10+n,run_id:100,run_attempt:n,head_sha:oid,status:"completed",conclusion}]})
+    const job={id:10+n,run_id:100,run_attempt:n,head_sha:oid,status:"completed",conclusion}
+    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=10&page=1",{total_count:1,jobs:[job]})
+    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=100",{total_count:1,jobs:[job]})
+    routes.set(prefix+"/actions/jobs/"+(10+n),job)
+    routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","fixture checkout "+("c".repeat(40))+"\n"+("test event\n".repeat(900)))
   }
   const calls:string[]=[]
   const transport:ExternalOriginalTransport=async path=>{
     calls.push(path)
     if(!routes.has(path))throw Error("Unexpected fixture endpoint")
-    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+    return {status:200,body:Buffer.from(path.endsWith("/logs")?String(routes.get(path)):JSON.stringify(routes.get(path)))}
   }
   let write=true,external=true,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
   const exact={key:{kind:"git-commit",repo:{host:"github.com",repository_id},commit:oid},revision:"commit:"+oid,representation:"owner-fields",resolution:{kind:"github",locator}}
@@ -78,6 +82,28 @@ test("T06 registered ordinary commit assessment survives restart and discovers e
     expect(discovered.view.navigation.some((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===2)).toBe(true)
     expect(JSON.stringify(discovered)).not.toContain('"resolution"')
     expect(calls.some(path=>path.endsWith("/logs"))).toBe(false)
+    const old=discovered.view.navigation.find((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===1)
+    const inspected=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+    expect(inspected.status).toBe("available")
+    expect(inspected.representation.pin).toEqual(old.target)
+    expect(inspected.fragment.content_json).toContain("fixture checkout")
+    expect(JSON.stringify(inspected)).not.toContain('"resolution"')
+    const next=inspected.navigation.find((a:any)=>a.purpose==="continue")
+    expect(next).toBeDefined()
+    const second=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    expect(second.status).toBe("available")
+    expect(second.fragment.from).toBe(inspected.fragment.to)
+    expect(second.fragment.content_json_sha256).toBe(inspected.fragment.content_json_sha256)
+    const inverse=inspected.navigation.find((a:any)=>a.purpose==="expand")
+    expect(inverse).toBeDefined()
+    const back=(await host.invoke("history",inverse.input,actor.session_id,actor.agent)).result
+    expect(back.status).toBe("available")
+    expect(back.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const jobLocator="https://github.com/"+repo+"/actions/runs/100/attempts/1/jobs/11"
+    await host.close();host=await start()
+    const known=(await host.invoke("history",{operation:"inspect",ref:{kind:"github",locator:jobLocator},representation:"owner-original"},actor.session_id,actor.agent)).result
+    expect(known.status).toBe("available")
+    expect(known.representation.pin).toEqual(old.target)
     expect(raw(db,ack.record.key.record_id)).toBe(original)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)
