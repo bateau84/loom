@@ -241,7 +241,7 @@ export default Plugin.define({
               assertBasis(key,required){
                 observedWork("owner.basis")
                 if(key.store_id!==store.reviews.storeID||!known.has(key.session_id)||
-                  required.some(pin=>pin.key.store_id!==store.reviews.storeID||!known.has(pin.key.session_id)))throw new SemanticReaderUnavailable()
+                  required.some(pin=>pin.key.kind!=="ledger"||pin.key.store_id!==store.reviews.storeID||!known.has(pin.key.session_id)))throw new SemanticReaderUnavailable()
               },
               assertObservation(actor,focus,id){
                 observedWork("owner.observation")
@@ -269,13 +269,13 @@ export default Plugin.define({
                   revision:digest(root),representation:"ledger-original",resolution:{kind:"owner-key"}}
                 const read=await prepareExactLedgerRead(store,native.authority,native.signal,pin,0)
                 content=await read.release(JSON.stringify({result:{status:"available",selected:read.candidates.map(c=>c.pin.key.record_id),
-                  material:read.material.map(p=>p.key.record_id).sort()}}),0)
+                  material:read.material.map(p=>p.key.kind==="ledger"?p.key.record_id:p.key.kind).sort()}}),0)
                 audit("accounting",{sessionID:tc.sessionID,accounting:read.budget.accounting()})
               }else if(caseSpec.size===3){
                 content=await executeLocalReadSelection(store,registry,native.invocation,native.authority,native.signal,scope,question,2,read=>{
                   observedWork("project")
                   const candidates=read.candidates.map(c=>({pin:c.pin.key.record_id,revision:c.pin.revision,
-                    statement:c.record.data.statement,basis:c.basis.map(p=>({id:p.key.record_id,revision:p.revision}))})).sort((a,b)=>a.pin.localeCompare(b.pin))
+                    statement:c.record.data.statement,basis:c.basis.map(p=>({id:p.key.kind==="ledger"?p.key.record_id:p.key.kind,revision:p.revision}))})).sort((a,b)=>a.pin.localeCompare(b.pin))
                   const selected=read.candidates
                   if(!selected.length)throw new SemanticReaderUnavailable()
                   const intents=[{purpose:"inspect" as const,target:selected[0]!.pin},

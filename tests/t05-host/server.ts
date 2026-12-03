@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto"
 import { providerIdentity } from "../question-host/review-script.js"
 import type { SemanticRecordingOwner, SemanticInvocation } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
-import type { LocalResolvedLedgerPin } from "../../src/semantic-reader.js"
+import type { SemanticResolvedPin } from "../../src/semantic-reader.js"
 const provider="question-fixture"
 const providerPackage="aisdk:"+new URL("../question-host/provider.mjs",import.meta.url).href
 const usage={inputTokens:{total:1,noCache:1,cacheRead:0,cacheWrite:0},outputTokens:{total:1,text:1,reasoning:0}}
@@ -42,8 +42,8 @@ export default Plugin.define({
       if(job.name!==name||agent!=="t05-"+job.role||codemode!==undefined&&codemode!==(job.role==="reader"))refuse()
       return job
     }
-    const pin=(p:LocalResolvedLedgerPin)=>{if(p.key.store_id!==prepared.storeID)refuse();owned(p.key.session_id)}
-    const material=(p:readonly LocalResolvedLedgerPin[])=>p.forEach(pin)
+    const pin=(p:SemanticResolvedPin)=>{if(p.key.kind!=="ledger"||p.key.store_id!==prepared.storeID)return refuse();owned(p.key.session_id)}
+    const material=(p:readonly SemanticResolvedPin[])=>p.forEach(pin)
     const assertObservation=(actor:{session_id:string;agent:string},focus:unknown,id:string)=>{
       const x=JSON.parse(readFileSync(join(root,"observation.json"),"utf8"))
       if(actor.session_id!==x.sessionID||actor.agent!=="t05-reader"||focus!==undefined||id!==x.id)refuse()
