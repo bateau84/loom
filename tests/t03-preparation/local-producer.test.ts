@@ -465,8 +465,9 @@ test("T05 controlled registered producer and natural-question consumer preserve 
   const allowed=new Set([diagnosis.session_id,correction.session_id,reader,actor.session_id])
   let writeEnabled=true, revokeWriteAtFinal=false, revokedWrite=false
   let writeChecks=0,lastPage:PageWriteBasis|undefined,lastMaterial:readonly LocalResolvedLedgerPin[]=[]
+  const ownerStages:string[]=[]
   const checkWrite=(invocation:{actor:{session_id:string;agent:string}},proposal:string,required:readonly LocalResolvedLedgerPin[])=>{
-    writeChecks++
+    writeChecks++;ownerStages.push("write")
     const parsed=JSON.parse(proposal)
     if(!writeEnabled||!allowed.has(invocation.actor.session_id)||canonical(parsed.actor)!==canonical(invocation.actor)||
       required.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
@@ -476,7 +477,13 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     forInvocation(invocation:{actor:{session_id:string;agent:string}}){
       return {...f.authority,
         acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+        assertRoute(){ownerStages.push("route");f.authority.assertRoute()},
+        assertStorage(id:string,location:string){ownerStages.push("storage");f.authority.assertStorage(id,location)},
+        assertMetadata(pin:LocalResolvedLedgerPin){ownerStages.push("metadata");f.authority.assertMetadata(pin)},
+        assertMaterial(pin:LocalResolvedLedgerPin,required:readonly LocalResolvedLedgerPin[]){ownerStages.push("material");f.authority.assertMaterial(pin,required)},
+        assertFinal(pins:readonly LocalResolvedLedgerPin[],hash:string){ownerStages.push("source-final");f.authority.assertFinal(pins,hash)},
         assertObservation(a:typeof actor,focus:unknown,id:string){
+          ownerStages.push("observation")
           if(a.session_id!==diagnosis.session_id||a.agent!==diagnosis.agent||focus!==undefined||id!==observation.id)unavailable()
         },
         assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){checkWrite(invocation,proposal,required)},
@@ -485,6 +492,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
           lastPage=parent;checkWrite(invocation,proposal,required)
         },
         assertAcknowledgement(_material:readonly LocalResolvedLedgerPin[],hash:string){
+          ownerStages.push("ack")
           if(!/^[a-f0-9]{64}$/.test(hash))unavailable()
         }}
     }}
@@ -622,13 +630,83 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       expect(raw(db,f.sourcePin.key.record_id)).toBe(priorSource)
       expect(raw(db,b.pin.key.record_id)).toBe(bBytes)
     }finally{revokeWriteAtFinal=false;writeEnabled=true}
-    const writeStart=writeChecks,permissionStart=host.permissionRequests.length
+    const writeStart=writeChecks,permissionStart=host.permissionRequests.length,stageStart=ownerStages.length
     const permitted=await add(reader,combinedRequest.statement,combinedRequest.semantic,[a.pin,f.sourcePin,observed])
     expect(permitted.result.format).toBe("loom-semantic-record/v1")
     expect(writeChecks-writeStart).toBe(1)
     expect(lastPage?.material.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,b.pin.key.record_id,observed.key.record_id].sort())
     expect(lastMaterial.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,f.sourcePin.key.record_id,observed.key.record_id].sort())
     expect(host.permissionRequests.length-permissionStart).toBe(4)
+    expect(host.permissionRequests.length-permissionStart+ownerStages.length-stageStart).toBeLessThanOrEqual(24)
+    expect(ownerStages.slice(stageStart).at(-1)).toBe("ack")
+    // With an extra independent exact source, the writer in isolation fits
+    // its old allowance, but the complete invocation does not. All parent
+    // admission succeeds; the shared reserved write/final/ack slots prevent
+    // the subsequent target path from overspending or appending.
+    const extra=await add(actor.session_id,"Another independently retained original.",{version:1},[])
+    const over={...combinedRequest,semantic:{...combinedRequest.semantic,dependencies:[dependency(f.sourcePin),dependency(extra.pin)]}}
+    const overCount=count(db),overStages=ownerStages.length,overCalls=host.permissionRequests.length,overWrites=writeChecks
+    await expect(host.invoke("record",over,reader,"author")).rejects.toThrow()
+    expect(host.permissionRequests.length-overCalls).toBe(3)
+    expect(host.permissionRequests.length-overCalls+ownerStages.length-overStages).toBe(21)
+    expect(writeChecks).toBe(overWrites)
+    expect(count(db)).toBe(overCount)
+
+    // M02: material claims outside the primary page must receive targeted
+    // claim actions, while the visible anchor keeps its own reference even
+    // when generic source inspections could fill the entire offer budget.
+    const root=await add(diagnosis.session_id,"Quorum rotation fence regression.",{version:1,
+      subjects:[{kind:"described",description:"Quorum rotation fence regression"}],
+      open_questions:["Is the production fence durable?"]},[])
+    const endpoints=[]
+    for(let n=0;n<8;n++){
+      const other=await add(correction.session_id,"Independent attributed counterpoint "+n,{version:1,
+        relations:[{kind:"challenges",target:{kind:"claim",claim:root.result.claims[0].id},scope:"Counterpoint "+n}]},[root.pin])
+      endpoints.push(other.result.claims[0].id)
+    }
+    const narrow={operation:"discover",question:"Quorum rotation fence regression?",limit:1}
+    const saturated=(await host.invoke("history",narrow,reader,"author")).result
+    expect(saturated.status).toBe("available")
+    const sv=saturated.view
+    expect(sv.propositions.map((p:any)=>p.id)).toEqual([root.result.claims[0].id])
+    expect(sv.propositions[0].positions).toHaveLength(8)
+    expect(sv.navigation.length+sv.record_references.length).toBeGreaterThanOrEqual(18)
+    expect(sv.navigation.length+sv.record_references.length).toBeLessThanOrEqual(20)
+    const primaryOffers=(v:any)=>{
+      expect(v.record_references.some((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(root.result.claims[0].id))).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="expand"&&canonical(n.target.id)===canonical(root.result.claims[0].id))).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="expand"&&n.target.kind==="proposition"&&endpoints.some(e=>canonical(e)===canonical(n.target.id)))).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="continue")).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="reselect")).toBe(true)
+    }
+    primaryOffers(sv)
+    // A smaller effective response limit must retain meaningful actions,
+    // rather than consuming the entire byte allowance on optional offers.
+    readOwner.limits.maxResponseBytes=20000
+    const smaller=(await host.invoke("history",narrow,reader,"author")).result
+    expect(smaller.status).toBe("available")
+    primaryOffers(smaller.view)
+    expect(Buffer.byteLength(JSON.stringify({result:smaller}),"utf8")).toBeLessThanOrEqual(20000)
+    expect(smaller.view.gaps.some((g:any)=>g.kind==="permitted-detail-unselected")).toBe(true)
+
+    // A continuation binds the exact next canonical interval even when a
+    // later invocation can carry more bytes. Lower capacity withholds it.
+    readOwner.limits.maxResponseBytes=32768
+    const large=await add(diagnosis.session_id,"Large original "+"🚲 z ".repeat(2200),{version:1},[])
+    readOwner.limits.maxResponseBytes=8000
+    const firstFragment=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:large.result.record},
+      representation:"ledger-original"},reader,"author")).result
+    expect(firstFragment.status).toBe("available")
+    const nextFragment=firstFragment.navigation.find((n:any)=>n.purpose==="continue").input
+    const secondFragment=(await host.invoke("history",nextFragment,reader,"author")).result
+    expect(secondFragment.status).toBe("available")
+    readOwner.limits.maxResponseBytes=32768
+    const biggerReplay=(await host.invoke("history",nextFragment,reader,"author")).result
+    expect(biggerReplay.fragment).toEqual(secondFragment.fragment)
+    readOwner.limits.maxResponseBytes=1024
+    expect((await host.invoke("history",nextFragment,reader,"author")).result.status).not.toBe("available")
+    readOwner.limits.maxResponseBytes=8000
+    expect((await host.invoke("history",nextFragment,reader,"author")).result.fragment).toEqual(secondFragment.fragment)
     readOwner.limits.maxResponseBytes=1024
     const bounded=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
     expect(bounded.status).toBe("unavailable")

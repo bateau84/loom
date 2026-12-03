@@ -248,6 +248,78 @@ def run(args):
                 def interrupt_consumer():
                     require(request(host,"POST",f"/api/session/{cancel_sid}/interrupt?resume=false")=={"interrupted":True},"Native stop did not interrupt the active consumer")
                 invoke(cancel_sid,"direct","history",{"operation":"discover","question":QUESTION},final_action=interrupt_consumer,cancelled=True)
+                # M01: a separate realistic material group with competing
+                # vocabulary, an older failed B check, a partial correction
+                # and a later A-only pass. Exact underlying subject pins are
+                # not inferred from the author/record titles.
+                va=add(a,"Exact retained subject A: release 811.",{},kind="result")
+                vb=add(b,"Exact retained subject B: release 812.",{},kind="result")
+                def exact_subject(v):
+                    return {"kind":"source","ref":{"kind":"known","ref":{"kind":"pin","pin":v["record"]}}}
+                anchor=add(a,"Manifest handoff race may cause duplicate publication.",{
+                    "subjects":[{"kind":"described","description":"Manifest handoff race during rotation"}],
+                    "limitations":["Installed causation remains unestablished."],
+                    "open_questions":["Does the original failure persist on B?"],
+                    "next_discriminating_check":"Exercise the installed B handoff."})
+                anchor_claim={"kind":"claim","claim":anchor["claims"][0]["id"]}
+                old=add(b,"Earlier retry left two publishers active.",{
+                    "relations":[{"kind":"assesses","target":anchor_claim,"scope":"B installed retry only"}],
+                    "checks":[{"proposition":"Single publisher after retry","subject":exact_subject(vb),"result":"fail",
+                               "method":"Earlier installed retry","coverage":"B installed retry only"}]},kind="assessment",verdict="fail")
+                fixed=add(c,"Serialize just the first state transition.",{
+                    "subjects":[exact_subject(vb)],
+                    "relations":[{"kind":"addresses","target":anchor_claim,"scope":"B partial correction; retry still unverified"}],
+                    "limitations":["The older failure has not been retested."]})
+                passed=add(a,"Later isolated retry retained one publisher.",{
+                    "relations":[{"kind":"assesses","target":anchor_claim,"scope":"A isolated retry only"}],
+                    "checks":[{"proposition":"Single publisher after retry","subject":exact_subject(va),"result":"pass",
+                               "method":"Isolated retry","coverage":"A isolated retry only"}]},kind="assessment",verdict="pass")
+                distractor=add(noise,"Manifest handoff race during rotation duplicate publication.",{
+                    "subjects":[{"kind":"described","description":"Unrelated fixture with similar terminology"}],
+                    "limitations":["No relationship to the installed publisher incident."]})
+                q="What do we know about manifest handoff race during rotation?"
+                reader2=session("direct")
+                recovered=invoke(reader2,"direct","history",{"operation":"discover","question":q,"limit":4},q)
+                wanted=[x["claims"][0]["id"] for x in (anchor,old,fixed,passed)]
+                seen=[]
+                require(recovered["status"]=="available" and recovered["view"]["propositions"][0]["id"]==wanted[0],"Material group lost to lexical competition")
+                first_prop=recovered["view"]["propositions"][0]
+                require(first_prop["next_discriminating_check"]=="Exercise the installed B handoff." and
+                        any(p["basis"]==wanted[1] and p["scope"]=="B installed retry only" and "fail" in p["qualification"] for p in first_prop["positions"]) and
+                        any(p["basis"]==wanted[2] and "partial correction" in p["scope"] for p in first_prop["positions"]),
+                        "Older failure/correction not preserved in material positions")
+                while True:
+                    for p in recovered["view"]["propositions"]:
+                        if p["id"]==distractor["claims"][0]["id"]:
+                            require(all(x["id"] in wanted for x in seen) and len(seen)==4,"Lexical distractor displaced material evidence")
+                        elif p["id"] in wanted:seen.append(p)
+                    if len(seen)==4:break
+                    require(recovered["view"]["next"],"Material group lost on constrained page")
+                    recovered=invoke(reader2,"direct","history",next(n["input"] for n in recovered["view"]["navigation"] if n["purpose"]=="continue"))
+                require([p["id"] for p in seen]==wanted,"Material group not recovered in anchored chronological order")
+                old_check=seen[1]["checks"][0];new_check=seen[3]["checks"][0]
+                require(old_check["result"]=="fail" and old_check["coverage"]=="B installed retry only" and old_check["subject"]["ref"]["pin"]==vb["record"] and
+                        new_check["result"]=="pass" and new_check["coverage"]=="A isolated retry only" and new_check["subject"]["ref"]["pin"]==va["record"],
+                        "Actual A/B verification scopes were merged")
+                # An empty authored enrichment is not adequate judgment.
+                empty_judgment=add(noise,"Isolated zeptosecond judgment marker.",{})
+                empty_result=invoke(reader2,"direct","history",{"operation":"discover","question":"zeptosecond judgment marker"})
+                require(empty_result["status"]=="insufficient" and empty_result["view"] and
+                        any(g["kind"]=="judgment-not-established" for g in empty_result["view"]["gaps"]),"Bare enrichment promoted to adequate judgment")
+                # Compare the exact engineering subject revisions, not the
+                # diagnostic/contrary record IDs. Every page has explicit side
+                # membership; the A pass must never be counted as B evidence.
+                compared=invoke(reader2,"direct","history",{"operation":"compare","question":q,
+                    "left":{"kind":"known","ref":{"kind":"pin","pin":va["record"]}},
+                    "right":{"kind":"known","ref":{"kind":"pin","pin":vb["record"]}},"limit":3})
+                side_a=[];side_b=[]
+                for _ in range(10):
+                    require(compared["status"]=="available","Exact revision comparison unavailable")
+                    side_a.extend(compared["comparison"]["left_propositions"]);side_b.extend(compared["comparison"]["right_propositions"])
+                    if not compared["view"]["next"]:break
+                    compared=invoke(reader2,"direct","history",next(n["input"] for n in compared["view"]["navigation"] if n["purpose"]=="continue"))
+                require(wanted[3] in side_a and wanted[3] not in side_b and wanted[1] in side_b and wanted[1] not in side_a and wanted[2] in side_b,
+                        "Exact comparison conflated A and B verification membership")
                 report["status"]="CONTROLLED INSTALLED LOCAL JOURNEY PASS"
             finally:
                 if host:host.close();host=None
