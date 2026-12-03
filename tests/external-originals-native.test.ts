@@ -6,7 +6,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EXTERNAL_ORIGINAL_LIMITS, externalOriginalDescriptor, resolveExternalOriginal,
-  type ExternalOriginalTransport } from "../src/external-originals.js"
+  type ExternalOriginalTransport, stageGitHubCommitEvidence, stageGitHubWorkflowHead } from "../src/external-originals.js"
+import { SemanticReadBudget } from "../src/semantic-read-budget.js"
+import type { NativeReadRequest } from "../src/semantic-domain.js"
 import type { RetrospectiveSourceRequest } from "../src/retrospective-populations.js"
 
 const repository = "bateau84/loom", prefix = `/repos/${repository}`, commit = "a".repeat(40), tree = "b".repeat(40)
@@ -414,3 +416,117 @@ test.skipIf(!qualifiedInstalledGH && process.env.LOOM_REQUIRE_REAL_GH !== "1")("
     await rm(directory, { recursive: true, force: true })
   }
 }, 30000)
+
+/** T06 owner-local controls use the same original-owner transport seam.
+ * They are not a real installed recipient, source grant, or Store journey. */
+function ciAssociationFixture(){
+  const f=fixture(), repo={host:"github.com",repository_id:42} as const
+  const subject={key:{kind:"git-commit",repo,commit},revision:`commit:${commit}`,representation:"owner-fields",
+    resolution:{kind:"github",locator:`https://github.com/${repository}/commit/${commit}`}} as const
+  const runIdentity={id:100,head_sha:commit,repository:{id:42},head_repository:{id:42}}
+  f.set(`/actions/runs?head_sha=${commit}&per_page=10&page=1`,{total_count:1,workflow_runs:[{...runIdentity,run_attempt:2}]})
+  for(const attempt of [1,2]){
+    f.set(`/actions/runs/100/attempts/${attempt}`,{...runIdentity,run_attempt:attempt,status:"completed",conclusion:attempt===1?"failure":"success"})
+    const job={id:10+attempt,run_id:100,run_attempt:attempt,head_sha:commit,status:"completed",conclusion:attempt===1?"failure":"success"}
+    f.set(`/actions/runs/100/attempts/${attempt}/jobs?per_page=10&page=1`,{total_count:1,jobs:[job]})
+    f.set(`/actions/jobs/${10+attempt}`,job)
+  }
+  const invocation={sessionID:"researcher",agent:"reader",messageID:"message",callID:"call"}
+  const audience:NativeReadRequest[]=[], native:NativeReadRequest[]=[]
+  const options=()=>{
+    const signal=new AbortController().signal
+    const budget=new SemanticReadBudget(signal,{maxResources:100,maxResourceBytes:32768,maxResponseBytes:32768,maxResponseLines:1000})
+    return {directory:f.options.directory,transport:f.options.transport,budget,authority:{invocation,
+      assertRoute:()=>{},assertAudience:(req:NativeReadRequest)=>{audience.push(req)},
+      assertNative:(req:NativeReadRequest)=>{native.push(req)}}}
+  }
+  return {...f,repo,subject,runIdentity,options,audience,native}
+}
+test("T06 commit owner independently discovers explicit older and rerun attempt/job identities without reading logs",async()=>{
+  const f=ciAssociationFixture(),options=f.options()
+  const stage=await stageGitHubCommitEvidence(f.subject,options)
+  expect(stage.coverage).toBe("partial")
+  expect(stage.subject).toEqual(f.subject)
+  expect(stage.references.map(ref=>ref.pin.key)).toEqual([
+    {kind:"ci-attempt",repo:f.repo,run:100,attempt:1},
+    {kind:"ci-job",repo:f.repo,run:100,attempt:1,job:11},
+    {kind:"ci-attempt",repo:f.repo,run:100,attempt:2},
+    {kind:"ci-job",repo:f.repo,run:100,attempt:2,job:12}
+  ])
+  expect(stage.references.every(ref=>ref.workflow_head.commit===commit&&ref.head_repository.repository_id===42&&ref.basis.length>=2)).toBe(true)
+  expect(f.calls).toEqual([prefix,prefix+`/git/commits/${commit}`,prefix+`/actions/runs?head_sha=${commit}&per_page=10&page=1`,
+    prefix+"/actions/runs/100/attempts/1",prefix+"/actions/runs/100/attempts/1/jobs?per_page=10&page=1",
+    prefix+"/actions/runs/100/attempts/2",prefix+"/actions/runs/100/attempts/2/jobs?per_page=10&page=1"])
+  expect(f.native).toEqual(f.audience)
+  expect(f.native.every(req=>req.sessionID==="researcher"&&req.metadata.recipient_session_id==="researcher")).toBe(true)
+  expect(stage.resources).toEqual(f.native.flatMap(req=>req.resources))
+  expect(options.budget.accounting()).toMatchObject({ownerCalls:7,admissionCalls:7})
+  const bytes=f.calls.reduce((sum,path)=>sum+f.routes.get(path)!.body.byteLength,0)
+  expect(options.budget.accounting().externalBytes).toBe(bytes)
+  options.budget.reserveFinal(stage.resources,0)
+  await options.budget.final(stage.resources,"authorized owner-local test",0,()=>{},()=>{})
+  expect(options.budget.accounting().admissionCalls).toBe(8)
+})
+test("T06 reverse exact job revalidates membership and full commit independently of forward handles",async()=>{
+  const f=ciAssociationFixture()
+  const pin={key:{kind:"ci-job",repo:f.repo,run:100,attempt:1,job:11},revision:"run:100:attempt:1:job:11",
+    representation:"owner-original",resolution:{kind:"github",locator:`https://github.com/${repository}/actions/runs/100/attempts/1/jobs/11`}}
+  const stage=await stageGitHubWorkflowHead(pin,f.options())
+  expect(stage.coverage).toBe("exact")
+  expect(stage.subject).toEqual(f.subject)
+  expect(stage.references).toHaveLength(1)
+  expect(stage.references[0]?.pin).toEqual(pin)
+  expect(f.calls).toEqual([prefix,prefix+"/actions/runs/100/attempts/1",prefix+"/actions/runs/100/attempts/1/jobs?per_page=10&page=1",
+    prefix+"/actions/jobs/11",prefix+`/git/commits/${commit}`])
+  const changed={...pin,revision:"run:100:attempt:2:job:11"}
+  f.calls.length=0
+  expect(await stageGitHubWorkflowHead(changed,f.options())).toMatchObject({subject:null,references:[],coverage:"inconsistent"})
+  expect(f.calls).toEqual([])
+  f.set("/actions/runs/100/attempts/1/jobs?per_page=10&page=1",{total_count:0,jobs:[]})
+  expect(await stageGitHubWorkflowHead(pin,f.options())).toMatchObject({subject:null,references:[],coverage:"unavailable"})
+  expect(f.calls.some(path=>path.endsWith("/actions/jobs/11"))).toBe(false)
+})
+test("T06 wrong numeric repository, fork, revision and attempt identity cannot establish workflow-head equality",async()=>{
+  const f=ciAssociationFixture()
+  f.set("",{id:43,full_name:repository})
+  expect(await stageGitHubCommitEvidence(f.subject,f.options())).toMatchObject({coverage:"inconsistent",subject:null,references:[]})
+  expect(f.calls).toEqual([prefix])
+  f.set("",{id:42,full_name:repository})
+  for(const runIdentity of [{...f.runIdentity,head_repository:{id:43}},{...f.runIdentity,repository:{id:43}},
+    {...f.runIdentity,head_sha:"b".repeat(40)}]){
+    f.set(`/actions/runs?head_sha=${commit}&per_page=10&page=1`,{total_count:1,workflow_runs:[{...runIdentity,run_attempt:2}]})
+    f.calls.length=0
+    expect(await stageGitHubCommitEvidence(f.subject,f.options())).toMatchObject({coverage:"inconsistent",subject:null,references:[]})
+    expect(f.calls.some(path=>path.includes("/attempts/"))).toBe(false)
+  }
+  f.set(`/actions/runs?head_sha=${commit}&per_page=10&page=1`,{total_count:1,workflow_runs:[{...f.runIdentity,run_attempt:2}]})
+  f.set("/actions/runs/100/attempts/1",{...f.runIdentity,run_attempt:2,status:"completed"})
+  expect(await stageGitHubCommitEvidence(f.subject,f.options())).toMatchObject({coverage:"inconsistent",subject:null,references:[]})
+})
+test("T06 repository disappearance or a recoverable query refusal cannot become an empty established history",async()=>{
+  const f=ciAssociationFixture()
+  f.set("",{},404)
+  expect(await stageGitHubCommitEvidence(f.subject,f.options())).toMatchObject({coverage:"unavailable",subject:null,references:[]})
+  f.set("",{id:42,full_name:repository})
+  const options=f.options()
+  const blocked={...options,authority:{...options.authority,assertNative:(req:NativeReadRequest)=>{
+    if(req.resources.some(resource=>decodeURIComponent(resource).includes("head_sha=")))
+      throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
+    options.authority.assertNative(req)
+  }}}
+  f.calls.length=0
+  expect(await stageGitHubCommitEvidence(f.subject,blocked)).toMatchObject({coverage:"unavailable",subject:null,references:[]})
+  expect(f.calls).toEqual([prefix,prefix+`/git/commits/${commit}`])
+  expect(options.budget.accounting()).toMatchObject({ownerCalls:2,admissionCalls:3})
+  // The optional owner did not consume the final decision or invalidate
+  // independent material on a positively classified native refusal.
+  options.budget.reserveFinal(["independently-admitted-local-resource"],0)
+  await options.budget.final(["independently-admitted-local-resource"],"local only",0,()=>{},()=>{})
+})
+test("T06 existing exact original checks expected repository ID before source or log lookup",async()=>{
+  const f=fixture(),source=request("actions/runs/100/attempts/1/jobs/11")
+  const result=await resolveExternalOriginal(source,{...f.options,expectedRepositoryID:43})
+  expect(result).toMatchObject({status:"changed",gap:{code:"source-identity-mismatch"}})
+  expect(result.value).toBeUndefined()
+  expect(f.calls).toEqual([prefix])
+})

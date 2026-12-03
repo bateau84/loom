@@ -72,6 +72,7 @@ function request(invocation:Invocation,resources:readonly string[],digest?:strin
     metadata:Object.freeze({purpose:"historical-engineering-evidence",recipient_session_id:invocation.sessionID,
       ...(digest===undefined?{}:{view_sha256:digest})})})
 }
+export { request as semanticNativeReadRequest, recoverable as isRecoverableSemanticReadRefusal }
 /** The narrow, private first admission stage. Session domain success is not
  * admission of individual retained representations. No body/score/count or
  * public output is produced. The later record/dependency preflight and final

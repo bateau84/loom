@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonical, digest, ProcessingBudget, ProcessingLimitError } from "./model.js"
+import { semanticNativeReadRequest, isRecoverableSemanticReadRefusal, type LedgerReadAuthority } from "./semantic-domain.js"
+import { SEMANTIC_READ_LIMITS, type SemanticReadBudget } from "./semantic-read-budget.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
 import type { RetrospectiveSourceRequest, RetrospectiveSourceResolution } from "./retrospective-populations.js"
 
@@ -12,6 +14,8 @@ import type { RetrospectiveSourceRequest, RetrospectiveSourceResolution } from "
 export const EXTERNAL_ORIGINAL_LIMITS = Object.freeze({ apiBytes: 1048576, originalBytes: 524288,
   responseBytes: 1048576, calls: 8, timeoutMs: 20000 })
 const VIEW = "github-original/v1"
+const githubResource = (repository:string,path:string,recipient:string) =>
+  `loom:evidence:external:github:${repository}:GET:${encodeURIComponent(path)}:recipient:${encodeURIComponent(recipient)}`
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 type Locator = { repository: string } & (
   | { kind: "commit"; commit: string }
@@ -88,6 +92,8 @@ export type ExternalOriginalTransport = (endpoint: string, options: {
 }) => Promise<{ status: number; body: Uint8Array }>
 export type ExternalOriginalOptions = { signal: AbortSignal; directory: string;
   authorize: (resources: string[]) => Promise<void>;
+  /** Expected numeric identity from a retained exact semantic reference. */
+  expectedRepositoryID?: number;
   /** Controlled owner/transport qualification seam; production uses existing gh. */
   transport?: ExternalOriginalTransport }
 
@@ -220,6 +226,7 @@ const selected = (value: Record<string, unknown>, names: string[]) => Object.fro
 /** Returned hashes qualify this permitted view only. They do not attest a native
  * invocation, actual checkout, test event, protected transfer or retained copy. */
 export async function resolveExternalOriginal(request: RetrospectiveSourceRequest, options: ExternalOriginalOptions): Promise<RetrospectiveSourceResolution> {
+  if(options.expectedRepositoryID!==undefined&&!integer(options.expectedRepositoryID))throw new Error("Invalid expected repository identity")
   const target = locator(request.source), descriptor = externalOriginalDescriptor(request.source)
   if (!target || !descriptor) return { ...request, status: "unsupported", gap: { code: "unsupported-external-reference",
     detail: "Supported originals require a complete GitHub commit/blob, explicit CI attempt/job, or exact artifact locator." } }
@@ -231,7 +238,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
   let calls = 0
   const read = async (path: string, maxBytes: number = EXTERNAL_ORIGINAL_LIMITS.apiBytes) => {
     if (++calls > EXTERNAL_ORIGINAL_LIMITS.calls) return gap("unresolved", "processing-limit", "The complete original exceeds the bounded owner-read budget.")
-    const resource = `loom:evidence:external:github:${target.repository}:GET:${encodeURIComponent(path)}:recipient:${encodeURIComponent(request.recipient_session_id)}`
+    const resource = githubResource(target.repository,path,request.recipient_session_id)
     resources.add(resource)
     await options.authorize([resource])
     options.signal.throwIfAborted()
@@ -253,6 +260,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
     const value = await json(prefix)
     same(text(value.full_name).toLowerCase(), target.repository)
     if (!integer(value.id)) return gap("unresolved", "repository-identity-unavailable", "The source owner did not establish the repository's numeric identity.")
+    if(options.expectedRepositoryID!==undefined)same(value.id,options.expectedRepositoryID)
     return { host: "github.com", repository: target.repository, repository_id: value.id }
   }
   const commit = async (id: string) => {
@@ -401,4 +409,216 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
 
 function isUTF8(bytes: Uint8Array): boolean {
   try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); return true } catch { return false }
+}
+
+// T06 owner-local staging. These pins are private resolution data, not a
+// public response, a retained Store reference, or an authorization receipt.
+type GitHubRepo = Readonly<{host:"github.com"; repository_id:number}>
+type CommitKey = Readonly<{kind:"git-commit"; repo:GitHubRepo; commit:string}>
+type AttemptKey = Readonly<{kind:"ci-attempt"; repo:GitHubRepo; run:number; attempt:number}>
+type JobKey = Readonly<{kind:"ci-job"; repo:GitHubRepo; run:number; attempt:number; job:number}>
+type GitHubResolution = Readonly<{kind:"github"; locator:string}>
+export type GitHubCommitPin = Readonly<{key:CommitKey; revision:string; representation:"owner-fields"; resolution:GitHubResolution}>
+export type GitHubCIPin = Readonly<({key:AttemptKey; representation:"owner-fields"}|
+  {key:JobKey; representation:"owner-original"})&{revision:string; resolution:GitHubResolution}>
+export type GitHubCIReference = Readonly<{pin:GitHubCIPin; workflow_head:CommitKey; head_repository:GitHubRepo;
+  basis:readonly (GitHubCommitPin|GitHubCIPin)[]; qualification:"owner-established"}>
+export type GitHubCIStage = Readonly<{subject:GitHubCommitPin|null; references:readonly GitHubCIReference[];
+  resources:readonly string[]; coverage:"partial"|"inconsistent"|"exact"|"unavailable"}>
+type CIStageOptions = Readonly<{directory:string; budget:SemanticReadBudget;
+  authority:Pick<LedgerReadAuthority,"invocation"|"assertRoute"|"assertAudience"|"assertNative">;
+  transport?:ExternalOriginalTransport}>
+
+const repoKey=(id:number):GitHubRepo=>({host:"github.com",repository_id:id})
+function commitPin(repository:string,repo:GitHubRepo,commit:string):GitHubCommitPin{
+  return {key:{kind:"git-commit",repo,commit},revision:`commit:${commit}`,representation:"owner-fields",
+    resolution:{kind:"github",locator:`https://github.com/${repository}/commit/${commit}`}}
+}
+function ciPin(repository:string,repo:GitHubRepo,run:number,attempt:number,job?:number):GitHubCIPin{
+  const revision=`run:${run}:attempt:${attempt}`
+  const url=`https://github.com/${repository}/actions/runs/${run}/attempts/${attempt}`
+  return job===undefined?
+    {key:{kind:"ci-attempt",repo,run,attempt},revision,representation:"owner-fields",resolution:{kind:"github",locator:url}}:
+    {key:{kind:"ci-job",repo,run,attempt,job},revision:`${revision}:job:${job}`,representation:"owner-original",
+      resolution:{kind:"github",locator:`${url}/jobs/${job}`}}
+}
+function exactPin(value:unknown):{pin:GitHubCommitPin|GitHubCIPin;repository:string}{
+  const p=object(value), key=object(p.key), repo=object(key.repo), resolution=object(p.resolution)
+  const id=integer(repo.repository_id)
+  if(!id||repo.host!=="github.com"||resolution.kind!=="github"||typeof resolution.locator!=="string")
+    return gap("unresolved","invalid-exact-reference","The retained GitHub identity is unavailable.")
+  const target=locator({kind:"external-ref",id:resolution.locator,required:true})
+  if(!target)return gap("unresolved","invalid-exact-reference","The retained GitHub identity is unavailable.")
+  const expected=target.kind==="commit"?commitPin(target.repository,repoKey(id),target.commit):
+    target.kind==="attempt"?ciPin(target.repository,repoKey(id),target.run,target.attempt):
+    target.kind==="job"&&target.attempt!==undefined?ciPin(target.repository,repoKey(id),target.run,target.attempt,target.job):null
+  // Validate all retained discriminants, canonical tuple, locator, revision
+  // and representation, not merely the locator or an asserted repository ID.
+  if(!expected||canonical(value)!==canonical(expected))
+    return gap("changed","source-identity-mismatch","The retained GitHub identity does not match the exact locator.")
+  return {pin:expected,repository:target.repository}
+}
+const requiredNumber=(value:unknown):number=>integer(value)??gap("unresolved","invalid-owner-response","The owner omitted a positive exact identity.")
+function validateRunIdentity(value:Record<string,unknown>,repo:GitHubRepo,head?:string):string{
+  same(object(value.repository).id,repo.repository_id)
+  same(object(value.head_repository).id,repo.repository_id)
+  const actual=oid(value.head_sha)
+  if(head!==undefined)same(actual,head)
+  return actual
+}
+function validateJobIdentity(value:Record<string,unknown>,run:number,attempt:number,head:string):number{
+  const job=requiredNumber(value.id)
+  same(value.run_id,run)
+  // The exact attempt-specific collection establishes membership when the
+  // job representation omits run_attempt; never consult the latest jobs.
+  if(value.run_attempt!==undefined)same(value.run_attempt,attempt)
+  same(oid(value.head_sha),head)
+  if(value.status!=="completed")return gap("unresolved","incomplete-source","The exact CI job is not complete.")
+  return job
+}
+
+/** Stages fixed owner lookups using the existing transport and the caller's
+ * single invocation budget. No raw continuation, total, original content,
+ * separate policy, or inferred checkout/verification. The caller must admit
+ * the returned resource union with the actual serialized result, preserve
+ * the parent/dependency authority, and re-resolve on subsequent requests.
+ * This owner-local primitive is intentionally not a registered reader. */
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"):Promise<GitHubCIStage>{
+  const {authority,budget}=options
+  const resources=new Set<string>(), references:GitHubCIReference[]=[]
+  let subject:GitHubCommitPin|null=null
+  const result=(coverage:GitHubCIStage["coverage"]):GitHubCIStage=>({
+    subject,references:Object.freeze([...references]),resources:Object.freeze([...resources]),coverage
+  })
+  try{
+    const {pin:root,repository}=exactPin(value)
+    if(direction==="forward"&&root.key.kind!=="git-commit"||direction==="reverse"&&root.key.kind==="git-commit")
+      return result("unavailable")
+    const repo=root.key.repo, prefix=`/repos/${repository}`, transport=options.transport??githubCLITransport()
+    const invocation=Object.freeze({...authority.invocation})
+    // Owner-local ceilings are subordinate to, not replacements for, the
+    // invocation-wide owner, byte, elapsed-time and native decision budget.
+    let calls=0
+    const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
+      budget.accounting().ownerCalls<SEMANTIC_READ_LIMITS.ownerCalls&&budget.canStage(1)
+    const read=async(path:string)=>{
+      if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
+      if(canonical(authority.invocation)!==canonical(invocation))
+        return gap("unresolved","recipient-changed","The selected owner is unavailable.")
+      const resource=githubResource(repository,path,invocation.sessionID)
+      const req=semanticNativeReadRequest(invocation,[resource])
+      let denied=false
+      await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
+        try{await authority.assertNative(req)}
+        catch(error){
+          budget.signal.throwIfAborted()
+          if(!isRecoverableSemanticReadRefusal(error))throw error
+          denied=true
+        }
+      })
+      if(denied)return gap("unresolved","source-owner-unavailable","The selected owner is unavailable.")
+      resources.add(resource)
+      calls++
+      const acquired=await budget.external<{response:{status:number;body:Uint8Array}}|{error:SourceGap}>(canonical(root.key),"api",async bound=>{
+        try{
+          const response=await transport(path,{directory:options.directory,...bound})
+          return {value:{response} as const,bytes:response.body.byteLength}
+        }catch(error){
+          bound.signal.throwIfAborted()
+          if(!(error instanceof SourceGap))throw error
+          // The failed subprocess may already have consumed its whole bound.
+          return {value:{error} as const,bytes:bound.maxBytes}
+        }
+      })
+      if("error" in acquired)throw acquired.error
+      const response=acquired.response
+      if(response.status!==200)return gap("unresolved","source-owner-unavailable","The selected owner is unavailable.")
+      try{return object(JSON.parse(decode(response.body)))}
+      catch(error){if(error instanceof SourceGap)throw error;return gap("unresolved","invalid-owner-response","The selected owner returned invalid data.")}
+    }
+    await authority.assertRoute();budget.check()
+    const owner=await read(prefix)
+    same(text(owner.full_name).toLowerCase(),repository)
+    same(owner.id,repo.repository_id)
+    const resolveCommit=async(head:string)=>{
+      const commit=await read(`${prefix}/git/commits/${head}`)
+      same(commit.sha,head);oid(object(commit.tree).sha)
+      return commitPin(repository,repo,head)
+    }
+    const exactAttempt=async(run:number,attempt:number,head?:string)=>{
+      const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}`)
+      same(row.id,run);same(row.run_attempt,attempt)
+      const actual=validateRunIdentity(row,repo,head)
+      if(row.status!=="completed")return gap("unresolved","incomplete-source","The exact CI attempt is not complete.")
+      return {pin:ciPin(repository,repo,run,attempt),head:actual}
+    }
+    const jobs=async(run:number,attempt:number,head:string)=>{
+      const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}/jobs?per_page=10&page=1`)
+      if(!Array.isArray(row.jobs)||row.jobs.length>10||typeof row.total_count!=="number"||
+        !Number.isSafeInteger(row.total_count)||row.total_count<row.jobs.length||row.total_count>row.jobs.length&&row.jobs.length<10)
+        return gap("unresolved","invalid-owner-response","The bounded job response is incomplete or invalid.")
+      const ids=new Set<number>()
+      for(const raw of row.jobs){
+        const id=validateJobIdentity(object(raw),run,attempt,head)
+        if(ids.has(id))return gap("unresolved","invalid-owner-response","The bounded job response contains duplicate identities.")
+        ids.add(id)
+      }
+      return [...ids]
+    }
+    const add=(pin:GitHubCIPin,head:GitHubCommitPin,attempt?:GitHubCIPin)=>{
+      references.push({pin,workflow_head:head.key,head_repository:repo,
+        basis:Object.freeze(attempt?[head,attempt,pin]:[head,pin]),qualification:"owner-established"})
+    }
+    if(root.key.kind==="git-commit"){
+      subject=await resolveCommit(root.key.commit)
+      const row=await read(`${prefix}/actions/runs?head_sha=${subject.key.commit}&per_page=10&page=1`)
+      if(!Array.isArray(row.workflow_runs)||row.workflow_runs.length>10||typeof row.total_count!=="number"||
+        !Number.isSafeInteger(row.total_count)||row.total_count<row.workflow_runs.length||row.total_count>row.workflow_runs.length&&row.workflow_runs.length<10)
+        return gap("unresolved","invalid-owner-response","The bounded run response is incomplete or invalid.")
+      const seen=new Set<number>()
+      for(const raw of row.workflow_runs){
+        const run=object(raw), id=requiredNumber(run.id), ceiling=requiredNumber(run.run_attempt)
+        validateRunIdentity(run,repo,subject.key.commit)
+        if(seen.has(id))return gap("unresolved","invalid-owner-response","The bounded run response contains duplicate identities.")
+        seen.add(id)
+        for(let number=1;number<=ceiling;number++){
+          if(!available())return result("partial")
+          const attempt=await exactAttempt(id,number,subject.key.commit)
+          add(attempt.pin,subject)
+          if(!available())return result("partial")
+          for(const job of await jobs(id,number,subject.key.commit))
+            add(ciPin(repository,repo,id,number,job),subject,attempt.pin)
+        }
+      }
+      // The live GitHub collection does not establish a stable continuation
+      // or complete historical coverage, even if this first page is short.
+      return result("partial")
+    }
+    const {run,attempt}=root.key
+    const selectedAttempt=await exactAttempt(run,attempt)
+    if(root.key.kind==="ci-job"){
+      const ids=await jobs(run,attempt,selectedAttempt.head)
+      if(!ids.includes(root.key.job))return result("unavailable")
+      const exact=await read(`${prefix}/actions/jobs/${root.key.job}`)
+      same(validateJobIdentity(exact,run,attempt,selectedAttempt.head),root.key.job)
+    }
+    subject=await resolveCommit(selectedAttempt.head)
+    add(ciPin(repository,repo,run,attempt,root.key.kind==="ci-job"?root.key.job:undefined),subject,
+      root.key.kind==="ci-job"?selectedAttempt.pin:undefined)
+    return result("exact")
+  }catch(error){
+    budget.signal.throwIfAborted()
+    if(!(error instanceof SourceGap))throw error
+    // No established equality survives an inconsistent owner response.
+    // This also avoids returning an invalidated earlier association as a
+    // successful partial view. Independently admitted Store data is separate.
+    subject=null;references.length=0
+    return result(error.status==="changed"?"inconsistent":"unavailable")
+  }
+}
+export function stageGitHubCommitEvidence(subject:unknown,options:CIStageOptions):Promise<GitHubCIStage>{
+  return stageGitHubCI(subject,options,"forward")
+}
+export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):Promise<GitHubCIStage>{
+  return stageGitHubCI(source,options,"reverse")
 }
