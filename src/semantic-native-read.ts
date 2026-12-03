@@ -4,6 +4,7 @@ import type { Store } from "./store.js"
 import type { SemanticDeployment, SemanticInvocation, SemanticAcknowledgements } from "./semantic-ack.js"
 import { SemanticReaderUnavailable, type LocalCandidateAuthority } from "./semantic-reader.js"
 import type { LedgerReadAuthority, LedgerReadInvocation, LocalReadScope, NativeReadRequest } from "./semantic-domain.js"
+import type { ExternalOriginalTransport } from "./external-originals.js"
 import type { SemanticReadLimits } from "./semantic-read-budget.js"
 
 type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
@@ -18,6 +19,7 @@ export type NativeReadInvocation=Readonly<{invocation:LedgerReadInvocation;locat
  * ordinary recipient/provider/account/retention eligibility. */
 export type NativeLedgerReadOwner=LocalCandidateAuthority&{
   readonly limits:SemanticReadLimits
+  readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;transport?:ExternalOriginalTransport}>
   assertInvocation(actual:NativeReadInvocation):void|Promise<void>
   assertInventory(actual:NativeReadInvocation,scope:LocalReadScope,storeID:string):void|Promise<void>
   assertAudience(actual:NativeReadInvocation,request:NativeReadRequest):void|Promise<void>
@@ -69,6 +71,8 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
   const authority:LedgerReadAuthority&LocalCandidateAuthority={
     invocation,inventoryResources:Object.freeze([location.state_path]),
     get limits(){return owner.limits},
+    ...(owner.github?{github:{directory:location.directory,assertRepository:async(name:string)=>{await live();await owner.github!.assertRepository(name,actual);signal.throwIfAborted()},
+      ...(owner.github.transport?{transport:owner.github.transport}:{})}}:{}),
     async assertRoute(){await live();await localSession(tc.sessionID)},
     async assertInventory(scope){await live();await owner.assertInventory(actual,scope,store.reviews.storeID);signal.throwIfAborted()},
     async assertAudience(request){validate(request);await live();await owner.assertAudience(actual,request);signal.throwIfAborted()},

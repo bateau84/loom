@@ -219,6 +219,21 @@ export class SemanticReadBudget {
     this.finalPermit=this.admission.reserve()
     this.finalReservation=Object.freeze({measure:m,offers})
   }
+  /** Extend the existing final reservation only with the actual owner union.
+   * Optional fan-out cannot consume the final permit or truncate mandatory
+   * resource/offer capacity. A non-fitting optional unit is not published. */
+  tryExtendFinal(resources:readonly string[]):boolean{
+    this.check()
+    const old=this.finalReservation
+    if(!old||this.busy||!this.finalPermit)return false
+    const m=measure(resources),set=new Set(m.set)
+    if(old.measure.set.some(r=>!set.has(r)))return this.fail()
+    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes||
+      this.used.permissionBytes+m.bytes>PROCESSING_LIMITS.valueChars||
+      this.used.permissionChars+m.chars>PROCESSING_LIMITS.valueChars||
+      this.used.permissionValues+m.values>PROCESSING_LIMITS.values)return false
+    this.finalReservation=Object.freeze({measure:m,offers:old.offers});return true
+  }
   allocateLanes(plan:LaneAllocation){
     this.check()
     if(this.allocation||!this.finalReservation)return this.fail()

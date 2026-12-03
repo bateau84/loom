@@ -1,14 +1,14 @@
 import { canonical, uid, PROCESSING_LIMITS, ProcessingBudget, type Actor, type Focus } from "./model.js"
-import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
-import { normalizeLocalMeaning, type LocalSemanticValue, type LocalClaimKey, type ReturnedReferenceResolver } from "./semantic-meaning.js"
+import { SemanticReaderUnavailable, semanticPin, isLedgerPin, type SemanticResolvedPin, type LocalResolvedLedgerPin, type RetainedOwnerAuthority } from "./semantic-reader.js"
+import { normalizeLocalMeaning, type LocalSemanticValue, type LocalClaimKey, type ReturnedReferenceResolver, type KnownGitHubResolver, knownGitHubRequests } from "./semantic-meaning.js"
 import type { WorkRef } from "./collaboration.js"
 import type { AdmissionPermit, SemanticAdmission, SemanticReadBudget } from "./semantic-read-budget.js"
 import type { LedgerRecord } from "./model.js"
 
-export type PageWriteBasis=Readonly<{material:readonly LocalResolvedLedgerPin[];resources:readonly string[]}>
+export type PageWriteBasis=Readonly<{material:readonly SemanticResolvedPin[];resources:readonly string[]}>
 export type LocalWriteFinalizer=(proposal:string,authorize:(parent:PageWriteBasis)=>Promise<void>,
   append:(verifyParent?:()=>void)=>LedgerRecord)=>Promise<LedgerRecord>
-export type LocalWriteAccounting=Readonly<{admission:SemanticAdmission;finalWrite:AdmissionPermit;work?:SemanticReadBudget}>
+export type LocalWriteAccounting=Readonly<{admission:SemanticAdmission;finalWrite:AdmissionPermit;work?:SemanticReadBudget;resolveKnown?:KnownGitHubResolver;externalFinal?:(proposal:string,authorize:()=>Promise<void>,append:()=>LedgerRecord)=>Promise<LedgerRecord>}>
 
 /** Internal controlled owner composition only. No native invocation, config,
  * user input or version flag establishes this authority. Storage admission is
@@ -17,13 +17,13 @@ export type LocalBaseWriteAuthority = RetainedOwnerAuthority & {
   assertStorage(storeID: string, location: string): void | Promise<void>
   // The actual owner must establish completeness of this material set, even
   // when empty; a declared dependency list alone is never sufficient.
-  assertWrite(proposal: string, material: readonly LocalResolvedLedgerPin[]): void | Promise<void>
+  assertWrite(proposal: string, material: readonly SemanticResolvedPin[]): void | Promise<void>
   // Required only for page-bound writes. The trusted owner establishes
   // current route, source/use and retention eligibility for the complete
   // proposed write AND the actual re-admitted parent material/resource union.
   // This is a final decision, not another source acquisition or permission
   // loop. Unqualified combined ownership cannot fall back to assertWrite.
-  assertPageWrite?(proposal:string,material:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis):void|Promise<void>
+  assertPageWrite?(proposal:string,material:readonly SemanticResolvedPin[],parent:PageWriteBasis):void|Promise<void>
   // Optional only because the earlier exact local-base profile has none.
   // Missing authority never makes a qualified locator or work ref eligible.
   assertQualifiedLocator?(locator:string):void|Promise<void>
@@ -55,7 +55,7 @@ function entries(value: unknown, max: number): readonly unknown[] {
 /** Parse the existing ordinary fields and the accepted sparse semantic form
  * before any source lookup. The existing ordinary fields retain their checks;
  * populated references require their current owner authority separately. */
-export function parseLocalBaseWrite(value: unknown, storeID: string, actor:Actor, resolve?:ReturnedReferenceResolver) {
+function ordinaryInput(value:unknown){
   canonical(value,new ProcessingBudget(PROCESSING_LIMITS.recordChars))
   const input=shape(value,["kind","statement","semantic"],["evidence_ids","artifact_refs","verdict"])
   const kind=input.kind, statement=input.statement
@@ -70,7 +70,14 @@ export function parseLocalBaseWrite(value: unknown, storeID: string, actor:Actor
   if(Object.hasOwn(input,"verdict")&&(typeof input.verdict!=="string"||!["pass","fail","inconclusive"].includes(input.verdict)))return unavailable()
   const ordinary:OrdinaryBase={kind,statement:statement.trim(),...(evidence_ids.length?{evidence_ids}:{}),
     ...(artifact_refs.length?{artifact_refs}:{}),...(typeof input.verdict==="string"?{verdict:input.verdict}:{})}
-  return {ordinary,...normalizeLocalMeaning(input.semantic,storeID,actor,ordinary.statement,resolve)}
+  return {ordinary,semantic:input.semantic}
+}
+export function recordKnownGitHubRequests(value:unknown,resolve?:ReturnedReferenceResolver){
+  return knownGitHubRequests(ordinaryInput(value).semantic,resolve)
+}
+export function parseLocalBaseWrite(value:unknown,storeID:string,actor:Actor,resolve?:ReturnedReferenceResolver,resolveKnown?:KnownGitHubResolver){
+  const {ordinary,semantic}=ordinaryInput(value)
+  return {ordinary,...normalizeLocalMeaning(semantic,storeID,actor,ordinary.statement,resolve,resolveKnown)}
 }
 
 /** The same total bounded serial owner work includes route/storage and the
@@ -88,11 +95,11 @@ export function writeBoundary(signal: AbortSignal,maxCalls=24,admission?:Semanti
 type Boundary=ReturnType<typeof writeBoundary>
 type ReadBase=(pin:LocalResolvedLedgerPin,authority:RetainedOwnerAuthority,signal:AbortSignal)=>Promise<string>
 
-export async function resolveLocalBaseMaterial(roots: readonly LocalResolvedLedgerPin[], storeID: string,
+export async function resolveLocalBaseMaterial(roots: readonly SemanticResolvedPin[], storeID: string,
   authority: LocalBaseWriteAuthority, boundary: Boundary, read: ReadBase, signal: AbortSignal) {
-  const admitted=new Map<string,LocalResolvedLedgerPin>()
-  const accept=(pin:LocalResolvedLedgerPin)=>{
-    const exact=localPin(pin,storeID), key=canonical(exact.key), prior=admitted.get(key)
+  const admitted=new Map<string,SemanticResolvedPin>()
+  const accept=(pin:SemanticResolvedPin)=>{
+    const exact=semanticPin(pin,storeID), key=canonical(exact.key), prior=admitted.get(key)
     if(prior&&prior.revision!==exact.revision)return unavailable()
     admitted.set(key,exact)
     // Including the newly appended record, the existing reader permits ten
@@ -102,7 +109,12 @@ export async function resolveLocalBaseMaterial(roots: readonly LocalResolvedLedg
   for(const root of roots){
     const known=admitted.get(canonical(root.key))
     if(known){if(known.revision!==root.revision)return unavailable();continue}
+    if(!isLedgerPin(root)){
+      if(!authority.assertExternal)return unavailable()
+      await authority.assertExternal(root);signal.throwIfAborted();accept(root);continue
+    }
     const adapter:RetainedOwnerAuthority={
+      ...(authority.assertExternal?{assertExternal:p=>authority.assertExternal!(p)}:{}),
       assertRoute:()=>boundary(()=>authority.assertRoute()),
       assertMetadata:p=>boundary(()=>authority.assertMetadata(p)),
       assertMaterial:(p,required)=>boundary(()=>authority.assertMaterial(p,required)),
@@ -121,13 +133,13 @@ export async function resolveLocalBaseMaterial(roots: readonly LocalResolvedLedg
   }
   // Preserve direct authored dependency order; include all additional
   // transitive exact required pins without a duplicate or changed revision.
-  const ordered=new Map<string,LocalResolvedLedgerPin>()
+  const ordered=new Map<string,SemanticResolvedPin>()
   for(const pin of [...roots,...admitted.values()])ordered.set(canonical(pin.key),pin)
   return Object.freeze([...ordered.values()])
 }
 
 export type LocalBaseCommit = {
-  storeID:string; material:readonly LocalResolvedLedgerPin[];
+  storeID:string; material:readonly SemanticResolvedPin[];
   value:LocalSemanticValue; signal:AbortSignal; fingerprint:string|undefined; claims:readonly LocalClaimKey[]; workRefs:readonly WorkRef[]; work?:SemanticReadBudget
 }
 export function localBaseProposal(actor:Actor,focus:Focus|undefined,fingerprint:string|undefined,ordinary:OrdinaryBase,value:LocalBaseCommit["value"]):string {

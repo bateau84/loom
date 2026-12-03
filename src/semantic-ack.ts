@@ -2,10 +2,12 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type Focus } from "./model.js"
 import type { Store } from "./store.js"
 import { decodeSemanticAcknowledgement } from "./semantic-history-wire.js"
+import { semanticGitHubAccess, type LedgerReadAuthority } from "./semantic-domain.js"
+import { semanticNativeReadRequest } from "./semantic-native-request.js"
 import type { LocalReadScope } from "./semantic-domain.js"
-import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type LocalReadOriginal } from "./semantic-reader.js"
-import { parseLocalBaseWrite, type LocalBaseWriteAuthority, type LocalWriteFinalizer, type PageWriteBasis } from "./semantic-record.js"
-import { SemanticAdmission, type SemanticReadBudget } from "./semantic-read-budget.js"
+import { SemanticReaderUnavailable, localPin, semanticPin, isLedgerPin, type LocalResolvedLedgerPin, type SemanticResolvedPin, type LocalReadOriginal } from "./semantic-reader.js"
+import { parseLocalBaseWrite, recordKnownGitHubRequests, type LocalBaseWriteAuthority, type LocalWriteFinalizer, type PageWriteBasis } from "./semantic-record.js"
+import { SemanticAdmission, SemanticReadBudget } from "./semantic-read-budget.js"
 import type { LedgerRecord } from "./model.js"
 import { inspectLocalMeaning, claimPin, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 
@@ -21,7 +23,7 @@ export type SemanticRecordingAuthority = LocalBaseWriteAuthority & {
   readonly acknowledgementLimits:AcknowledgementLimits|null
   // Actual recipient/provider/result/retention authority for these exact
   // acknowledgement bytes, independent from the earlier Store retention.
-  assertAcknowledgement(material:readonly LocalResolvedLedgerPin[],contentSHA256:string):void|Promise<void>
+  assertAcknowledgement(material:readonly SemanticResolvedPin[],contentSHA256:string):void|Promise<void>
 }
 export type SemanticRecordingOwner = {
   assertDeployment(location:SemanticDeployment):void|Promise<void>
@@ -29,7 +31,7 @@ export type SemanticRecordingOwner = {
 }
 const refuse=():never=>{throw new SemanticReaderUnavailable()}
 const sha=(content:string)=>createHash("sha256").update(content,"utf8").digest("hex")
-const publicPin=(pin:LocalResolvedLedgerPin)=>({key:pin.key,revision:pin.revision,representation:pin.representation})
+const publicPin=(pin:SemanticResolvedPin)=>({key:pin.key,revision:pin.revision,representation:pin.representation})
 type Scope=LocalSemanticValue["statement"]["scope"]
 function publicScope(scope:Scope){
   return {conditions:scope.conditions,proposition:scope.proposition,subjects:scope.subjects.map(subject=>{
@@ -40,28 +42,29 @@ function publicScope(scope:Scope){
       {state:"established",pin:publicPin(ref.pin),basis:ref.basis.map(publicPin)}}
   })}
 }
-export type LocalReadTarget={kind:"claim";claim:LocalClaimKey}|{kind:"source";pin:LocalResolvedLedgerPin}
+export type LocalReadTarget={kind:"claim";claim:LocalClaimKey}|{kind:"source";pin:SemanticResolvedPin}
 type Target=LocalReadTarget
 type Intent="record-reference"|"inspect"|"expand"
-type Origin={record:LocalResolvedLedgerPin;claims:readonly LocalClaimKey[];material:readonly LocalResolvedLedgerPin[]}
+type Origin={record:LocalResolvedLedgerPin;claims:readonly LocalClaimKey[];material:readonly SemanticResolvedPin[]}
 type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
 /** Private local read subset of ARS-018 §4. No cached authority or response
  * bytes. Full public page/action variants and their projection are T05. */
 export type LocalReadSelection=Readonly<{
   question:string;scope:LocalReadScope;storeID:string;through:number;asOf:string;
-  sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
-  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[];slots?:readonly number[]}>[];
+  sessions:readonly string[];resources:readonly string[];material:readonly SemanticResolvedPin[];
+  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly SemanticResolvedPin[];claims?:readonly LocalClaimKey[];slots?:readonly number[]}>[];
   returnedTargets:readonly LocalReturnedTarget[];
   page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin];bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>;
   // Exact standalone/known-subject origins and separately pinned target inventory.
-  exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[]}>[];
-  targetBasis?:Readonly<{material:readonly LocalResolvedLedgerPin[];resources:readonly string[]}>
+  exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly SemanticResolvedPin[]}>[];
+  targetBasis?:Readonly<{material:readonly SemanticResolvedPin[];resources:readonly string[]}>
+  ciSubjects?:readonly import("./semantic-github-pin.js").GitHubCommitPin[]
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
   | Readonly<{purpose:"current-page";position:number;count:number}>
-  | Readonly<{purpose:"inspect";target:LocalResolvedLedgerPin}>
-  | Readonly<{purpose:"original-next";target:LocalResolvedLedgerPin;offset:number;stream_sha256:string}>
+  | Readonly<{purpose:"inspect";target:SemanticResolvedPin}>
+  | Readonly<{purpose:"original-next";target:SemanticResolvedPin;offset:number;stream_sha256:string}>
   | Readonly<{purpose:"expand";target:LocalReadTarget;direction:"outgoing"|"incoming"|"both";role:string|null;question:string;limit:number}>
   | Readonly<{purpose:"compare";left:LocalReadTarget;right:LocalReadTarget;question:string;limit:number}>
   | Readonly<{purpose:"record-reference";target:LocalReadTarget}>
@@ -71,7 +74,7 @@ export type LocalReturnedTarget=Readonly<{
   purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation"|"original-next"|"current-page">;
   target:LocalReadTarget
 }>
-export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
+export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly SemanticResolvedPin[];
   representation_sha256:string;stream_sha256:string;from:number;to:number}>
 export type ExactReadIntent=
   | Readonly<{purpose:"original-next";offset:number;fragment_bound:number;response_bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>
@@ -81,7 +84,7 @@ type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin
 type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
 export type PageRecordingReference=Readonly<{selection:LocalReadSelection;target:LocalReadTarget;current():boolean}>
-type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly LocalResolvedLedgerPin[];selection?:LocalReadSelection;current():boolean;release():void}>
+type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly SemanticResolvedPin[];selection?:LocalReadSelection;current():boolean;release():void}>
 export type PageRecordingPreparation=Readonly<{budget:SemanticReadBudget;finalize:LocalWriteFinalizer}>
 function immutable<T>(value:T):T{
   if(value&&typeof value==="object"){
@@ -107,20 +110,21 @@ function selectionTarget(selection:LocalReadSelection,purpose:LocalReturnedTarge
  * (including supporting observations). The caller supplies the actual read
  * plan's immutable original descriptors, not a projector-chosen grant.
  * Reuse on page-bound resolution after full parent read admission. */
-export function assertLocalReturnedTargets(selection:LocalReadSelection,originals:readonly LocalReadOriginal[]){
+export function assertLocalReturnedTargets(selection:LocalReadSelection,originals:readonly LocalReadOriginal[],external:readonly SemanticResolvedPin[]=[]){
   // Each of the at most 20 intents has at most two target endpoints.
   if(!Array.isArray(selection.returnedTargets)||selection.returnedTargets.length>40)return refuse()
   const material=new Set(selection.material.map(pin=>canonical(pin)))
   const eligible=new Map(originals.map(original=>[canonical(original.pin),original]))
+  const externalEligible=new Set(external.filter(p=>!isLedgerPin(p)).map(p=>canonical(p)))
   const seen=new Set<string>()
   for(const offer of selection.returnedTargets){
     if(!offer||typeof offer!=="object"||!shape(offer,["purpose","target"])||
       !["inspect","expand","compare","record-reference"].includes(offer.purpose))return refuse()
     const target=offer.target
     if(!target||typeof target!=="object")return refuse()
-    let pin:LocalResolvedLedgerPin
+    let pin:SemanticResolvedPin
     if(target.kind==="source"&&shape(target,["kind","pin"])){
-      pin=localPin(target.pin,selection.storeID)
+      pin=semanticPin(target.pin,selection.storeID)
     }else if(target.kind==="claim"&&shape(target,["kind","claim"])&&offer.purpose!=="inspect"){
       const claim=target.claim
       if(!claim||typeof claim!=="object"||!shape(claim,["record","revision","slot"])||
@@ -128,8 +132,8 @@ export function assertLocalReturnedTargets(selection:LocalReadSelection,original
       pin=claimPin(claim,selection.storeID)
     }else return refuse()
     const identity=canonical(pin),original=eligible.get(identity)
-    if(!original||!material.has(identity)||
-      (target.kind==="claim"&&target.claim.slot>=original.claimSlots))return refuse()
+    if(!material.has(identity)||(!original&&!externalEligible.has(identity))||
+      (target.kind==="claim"&&(!original||target.claim.slot>=original.claimSlots)))return refuse()
     const id=canonical(offer)
     if(seen.has(id))return refuse()
     seen.add(id)
@@ -216,7 +220,7 @@ export class SemanticAcknowledgements{
   stage(reservation:Reservation,bindings:readonly Binding[]){
     return this.stageBindings(reservation,bindings)
   }
-  stageLocalSelection(reservation:Reservation,selection:LocalReadSelection,intents:readonly LocalReadIntent[],originals:readonly LocalReadOriginal[]){
+  stageLocalSelection(reservation:Reservation,selection:LocalReadSelection,intents:readonly LocalReadIntent[],originals:readonly LocalReadOriginal[],external:readonly SemanticResolvedPin[]=[]){
     if(!intents.length||intents.length>20)return refuse()
     const material=new Set(selection.material.map(pin=>canonical(pin)))
     if(!selection.question.trim()||selection.question.length>8000||!Number.isSafeInteger(selection.through)||selection.through<0||
@@ -224,7 +228,7 @@ export class SemanticAcknowledgements{
         (member.slots!==undefined&&(!member.slots.length||new Set(member.slots).size!==member.slots.length||
           member.slots.some(slot=>!Number.isSafeInteger(slot)||slot<0||slot>=Math.max(1,originals.find(o=>canonical(o.pin)===canonical(member.pin))?.claimSlots??0)))))||
       new Set(selection.ordered.map(member=>canonical(member.pin.key))).size!==selection.ordered.length)return refuse()
-    assertLocalReturnedTargets(selection,originals)
+    assertLocalReturnedTargets(selection,originals,external)
     for(const intent of intents){
       if(intent.purpose==="continue-foundation"){
         if(!shape(intent,["purpose","position"])||!Number.isSafeInteger(intent.position)||intent.position<0||intent.position>=selection.ordered.length)return refuse()
@@ -389,7 +393,7 @@ export function semanticRecordInput(input:unknown){
  * formal work prerequisite, learning execution, or automatic replay. */
 export async function executeSemanticRecord(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
   focus:()=>Focus|undefined,input:unknown,authority:SemanticRecordingAuthority,signal:AbortSignal,
-  preparePages?:(refs:readonly PageRecordingReference[],admission:SemanticAdmission)=>Promise<PageRecordingPreparation>):Promise<string>{
+  preparePages?:(refs:readonly PageRecordingReference[],admission:SemanticAdmission)=>Promise<PageRecordingPreparation>,nativeAuthority?:LedgerReadAuthority):Promise<string>{
   signal.throwIfAborted()
   const admission=new SemanticAdmission(signal),finalWrite=admission.reserve(),acknowledge=admission.reserve()
   await admission.run(()=>authority.assertRoute())
@@ -413,13 +417,33 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
   try{
     // Decode all references before any target lookup. A page offer keeps its
     // parent binding borrowed through both final authorization and append.
-    parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve)
+    const known=recordKnownGitHubRequests(input,resolve)
+    if(!known.length)parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve)
     const pages=borrowed.flatMap(ref=>ref.selection?[{selection:ref.selection,target:ref.target,current:ref.current}]:[])
     if(pages.length&&!authority.assertPageWrite)return refuse()
     const prepared=pages.length?await (preparePages??refuse())(pages,admission):undefined
     if(prepared&&prepared.budget.admission!==admission)return refuse()
     signal.throwIfAborted()
-    const authorize=async(proposal:string,material:readonly LocalResolvedLedgerPin[],parent?:PageWriteBasis)=>{
+    const budget=prepared?.budget??(nativeAuthority?.github?new SemanticReadBudget(signal,nativeAuthority.limits,admission):undefined)
+    const github=budget&&nativeAuthority?semanticGitHubAccess(nativeAuthority,budget):undefined
+    const exact=new Map<string,SemanticResolvedPin>(),resources=new Set<string>()
+    const assertExternal=async(pin:import("./external-originals.js").GitHubResolvedPin)=>{
+      if(!github)return refuse()
+      const stage=await github.identity(pin)
+      if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))return refuse()
+      if(prepared&&stage.resources.length)return refuse() // fail closed until combined external page writes compose
+      for(const resource of stage.resources)resources.add(resource)
+    }
+    for(const request of known){
+      if(!github||prepared)return refuse()
+      const stage=await github.identity(request)
+      if(stage.coverage!=="exact"||!stage.pin)return refuse()
+      exact.set(canonical(request),stage.pin)
+      for(const resource of stage.resources)resources.add(resource)
+    }
+    const resolveKnown=(request:unknown)=>exact.get(canonical(request))??refuse()
+    parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve,resolveKnown)
+    const authorize=async(proposal:string,material:readonly SemanticResolvedPin[],parent?:PageWriteBasis)=>{
       const current=new Set(material.map(p=>canonical(p)))
       for(const entry of borrowed)
         if(!entry.current()||(!entry.selection&&entry.material.some(p=>!current.has(canonical(p)))))return refuse()
@@ -441,6 +465,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     // receiver. No author field can supply any of these callbacks.
     const wrapped:LocalBaseWriteAuthority={
       assertRoute:()=>authority.assertRoute(),
+      ...(github?{assertExternal}:{}),
       assertStorage:(id,path)=>authority.assertStorage(id,path),
       assertMetadata:pin=>authority.assertMetadata(pin),
       assertMaterial:(pin,required)=>authority.assertMaterial(pin,required),
@@ -450,9 +475,18 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       ...(authority.assertArtifactReference?{assertArtifactReference:ref=>authority.assertArtifactReference!(ref)}:{}),
       ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
       assertWrite:(proposal,material)=>authorize(proposal,material),
-      ...(authority.assertPageWrite?{assertPageWrite:(proposal:string,material:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis)=>authorize(proposal,material,parent)}:{})
+      ...(authority.assertPageWrite?{assertPageWrite:(proposal:string,material:readonly SemanticResolvedPin[],parent:PageWriteBasis)=>authorize(proposal,material,parent)}:{})
     }
-    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22,prepared?.finalize,{admission,finalWrite,work:prepared?.budget})
+    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22,prepared?.finalize,{admission,finalWrite,work:budget,resolveKnown,
+      ...(github&&nativeAuthority&&budget?{externalFinal:async(proposal:string,authorize:()=>Promise<void>,append:()=>LedgerRecord)=>{
+        if(!resources.size){await authorize();return append()}
+        if(prepared)return refuse()
+        const union=[...resources],request=(digest:string)=>semanticNativeReadRequest(nativeAuthority.invocation,union,digest)
+        budget.reserveFinal(union,0)
+        let result:LedgerRecord|undefined
+        await budget.finalWrite(union,proposal,digest=>nativeAuthority.assertAudience(request(digest)),digest=>nativeAuthority.assertNative(request(digest)),authorize,()=>{result=append()})
+        return result??refuse()
+      }}:{})})
     signal.throwIfAborted()
     if(!reservation)return refuse()
     const {pin,value}=committed
