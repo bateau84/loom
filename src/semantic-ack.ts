@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type Focus } from "./model.js"
 import type { Store } from "./store.js"
+import { decodeSemanticAcknowledgement } from "./semantic-history-wire.js"
 import type { LocalReadScope } from "./semantic-domain.js"
 import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type LocalReadOriginal } from "./semantic-reader.js"
 import { parseLocalBaseWrite, type LocalBaseWriteAuthority } from "./semantic-record.js"
@@ -353,6 +354,7 @@ function checkEnvelope(content:string,limit:AcknowledgementLimits){
   // Count delivered bytes and lines, after escaping, across the complete
   // envelope. Never truncate the JSON or spill protected material.
   if(Buffer.byteLength(content,"utf8")>limit.maxBytes||content.split("\n").length>limit.maxLines)return refuse()
+  decodeSemanticAcknowledgement(content)
   return content
 }
 function envelope(result:ReturnType<typeof acknowledgement>){

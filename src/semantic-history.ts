@@ -8,7 +8,8 @@ import { executeLocalReadSelection, executeExactReadSelection, prepareCurrentLed
 import { SemanticReadBudget } from "./semantic-read-budget.js"
 import type { LocalCandidateAuthority } from "./semantic-reader.js"
 import type { SemanticAcknowledgements, SemanticInvocation, LocalReadIntent, LocalReadSelection, LocalReadTarget, LocalReturnedTarget, ExactReadIntent, ExactReadOrigin } from "./semantic-ack.js"
-import { InvalidHistoryInput, parseHistoryRequest, type HistoryFormat, type HistoryNeed } from "./semantic-history-input.js"
+import { decodeSemanticHistoryEnvelope, SEMANTIC_APPENDIX } from "./semantic-history-wire.js"
+import { InvalidHistoryInput, UnsupportedHistoryInput, parseHistoryRequest, type HistoryFormat, type HistoryNeed } from "./semantic-history-input.js"
 export { isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history-input.js"
 
 type Read=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
@@ -197,7 +198,7 @@ function makeFoundation(read:Read,question:string,page:HistoryNeed,propositions:
     selection,next,navigation,record_references}
 }
 type FoundationResult={kind:"foundation";format:typeof format;status:"available"|"insufficient";view:FoundationView|null;comparison:unknown;limitation?:unknown}
-function envelope(result:Record<string,unknown>|FoundationResult,mode:HistoryFormat){
+function envelope(result:Record<string,unknown>,mode:HistoryFormat){
   const json=JSON.stringify({result})
   if(mode==="json")return json
   // Literal evidence, not Markdown/HTML instructions or links. Encode all
@@ -205,7 +206,7 @@ function envelope(result:Record<string,unknown>|FoundationResult,mode:HistoryFor
   const literal=(s:string)=>s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,c=>"\\u"+c.codePointAt(0)!.toString(16).padStart(4,"0"))
     .replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]!))
     .replace(/[\\`*_{}\[\]()#+.!|~-]/g,c=>"\\"+c)
-  const detail=(v:unknown):string=>literal(typeof v==="string"?v:JSON.stringify(v))
+  const detail=(v:unknown):string=>literal(typeof v==="string"?v:JSON.stringify(v)??"unknown")
   const view=result.kind==="foundation"||result.kind==="report"?(result as FoundationResult).view:null
   const lines:string[]=[]
   if(view){
@@ -238,11 +239,12 @@ function envelope(result:Record<string,unknown>|FoundationResult,mode:HistoryFor
   const label=(v:unknown)=>v&&typeof v==="object"&&"label" in v&&"description" in v?
     "- "+detail(v.label)+": "+detail(v.description):""
   if(navigation.length||refs.length)lines.push("## Next reads and recording references",...navigation.map(label),...refs.map(label))
-  return lines.join("\n\n")+"\n\n## Complete machine-readable result\n\n    "+json
+  return lines.join("\n\n")+SEMANTIC_APPENDIX+json
 }
 const placeholder="sk1_"+"0".repeat(32)
 const fits=(read:Read,content:string)=>Buffer.byteLength(content,"utf8")<=read.budget.limits.maxResponseBytes&&content.split("\n").length<=read.budget.limits.maxResponseLines
-const ensure=(read:Read,content:string)=>{read.budget.check();if(!fits(read,content))return refuse();return content}
+const ensure=(read:Read,content:string)=>{read.budget.check();if(!fits(read,content))return refuse()
+  decodeSemanticHistoryEnvelope(content,!content.startsWith("{"));return content}
 const bound=20
 function pageView(read:Read,all:readonly Candidate[],offset:number,question:string,page:HistoryNeed,mode:HistoryFormat,
   currentCount?:number,report=false){
@@ -405,7 +407,7 @@ function originalView(read:Read,p:Pin,offset:number,mode:HistoryFormat,expected?
         target:{kind:"source",pin:pin(p)},reference:{kind:"returned",target_kind:"source",handle:tokens[more?2:1]!}}]:[]})
     const probe=result(intents.map(()=>placeholder))
     if(fits(read,envelope(probe,"json"))&&fits(read,envelope(probe,"markdown")))
-      return {from:offset,to:end,stream_sha256:hash,more,intents,serialize:(tokens:readonly string[])=>envelope(result(tokens),mode)}
+      return {from:offset,to:end,stream_sha256:hash,more,intents,serialize:(tokens:readonly string[])=>ensure(read,envelope(result(tokens),mode))}
     to=offset+Math.floor((to-offset)/2)
   }
   return refuse()
@@ -524,6 +526,7 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
   }catch(error){
     signal.throwIfAborted()
     if(error instanceof InvalidHistoryInput)return failure("invalid","invalid-input-or-reference",mode)
+    if(error instanceof UnsupportedHistoryInput)return failure("unavailable",error.code,mode)
     const result=semanticReadFailure(error)
     return result==="invalidated"?failure("invalidated","selection-invalid",mode):failure("unavailable","scope-unavailable",mode)
   }

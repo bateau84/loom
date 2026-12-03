@@ -4,8 +4,8 @@ import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin } from
 /** Closed author and retained grammars for the local ledger owner. Neither
  * grammar provides authority. The reader uses the retained grammar on a
  * redacted structural descriptor BEFORE admitting any original bytes. */
-type Grammar = {
-  type?: "object"|"array"|"string"|"integer"|"null"; properties?:Record<string,Grammar>;
+export type Grammar = {
+  type?: "object"|"array"|"string"|"integer"|"null"|"boolean"; properties?:Record<string,Grammar>;
   required?:string[]; additionalProperties?:false; items?:Grammar; maxItems?:number;
   minLength?:number;maxLength?:number;pattern?:string;minimum?:number;maximum?:number;
   const?:string|number;enum?:readonly string[];oneOf?:Grammar[];
@@ -92,12 +92,14 @@ function mapping(v:unknown):v is Record<string,unknown>{
     return typeof k==="string"&&!!d&&d.enumerable&&"value" in d&&d.value!==undefined
   })
 }
+export function matchesSemanticGrammar(v:unknown,s:Grammar):boolean{return matches(v,s)}
 function matches(v:unknown,s:Grammar):boolean{
   if(s.oneOf)return s.oneOf.filter(a=>matches(v,a)).length===1
   if(s.const!==undefined)return v===s.const
   switch(s.type){
     case "null":return v===null
-    case "string":return typeof v==="string"&&!!v.trim()&&v.length<=(s.maxLength??PROCESSING_LIMITS.recordChars)
+    case "boolean":return typeof v==="boolean"
+    case "string":return typeof v==="string"&&(s.minLength===0||!!v.trim())&&v.length>=(s.minLength??1)&&v.length<=(s.maxLength??PROCESSING_LIMITS.recordChars)
       &&(!s.enum||s.enum.includes(v))&&(!s.pattern||new RegExp(s.pattern).test(v))
     case "integer":return typeof v==="number"&&Number.isSafeInteger(v)&&v>=(s.minimum??0)&&v<=(s.maximum??Number.MAX_SAFE_INTEGER)
     case "array":return Array.isArray(v)&&v.length<=(s.maxItems??100)&&Reflect.ownKeys(v).length===v.length+1&&
