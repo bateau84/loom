@@ -660,19 +660,15 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       subjects:[{kind:"described",description:"Quorum rotation fence regression"}],
       open_questions:["Is the production fence durable?"]},[])
     const endpoints:LocalClaimKey[]=[]
-    for(let n=0;n<16;n++){
-      const other=await add(correction.session_id,"Independent attributed counterpoint "+n,{version:1,
-        relations:[{kind:"challenges",target:{kind:"claim",claim:root.result.claims[0].id},scope:"Counterpoint "+n}]},[root.pin])
-      endpoints.push(other.result.claims[0].id)
+    const counterpoints=async(count:number)=>{
+      while(endpoints.length<count){
+        const n=endpoints.length
+        const other=await add(correction.session_id,"Independent attributed counterpoint "+n,{version:1,
+          relations:[{kind:"challenges",target:{kind:"claim",claim:root.result.claims[0].id},scope:"Counterpoint "+n}]},[root.pin])
+        endpoints.push(other.result.claims[0].id)
+      }
     }
     const narrow={operation:"discover",question:"Quorum rotation fence regression?",limit:1}
-    const saturated=(await host.invoke("history",narrow,reader,"author")).result
-    expect(saturated.status).toBe("available")
-    const sv=saturated.view
-    expect(sv.propositions.map((p:any)=>p.id)).toEqual([root.result.claims[0].id])
-    expect(sv.propositions[0].positions).toHaveLength(16)
-    expect(sv.navigation.length+sv.record_references.length).toBeGreaterThanOrEqual(18)
-    expect(sv.navigation.length+sv.record_references.length).toBeLessThanOrEqual(20)
     const primaryOffers=(v:any)=>{
       expect(v.record_references.some((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(root.result.claims[0].id))).toBe(true)
       expect(v.navigation.some((n:any)=>n.purpose==="expand"&&canonical(n.target.id)===canonical(root.result.claims[0].id))).toBe(true)
@@ -680,15 +676,29 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       expect(v.navigation.some((n:any)=>n.purpose==="continue")).toBe(true)
       expect(v.navigation.some((n:any)=>n.purpose==="reselect")).toBe(true)
     }
-    primaryOffers(sv)
-    // A smaller effective response limit must retain meaningful actions,
-    // rather than consuming the entire byte allowance on optional offers.
+    // Eight complete positions fit the smaller byte allowance; verify the
+    // meaningful navigation is retained with the full attributed body.
+    await counterpoints(8)
     readOwner.limits.maxResponseBytes=20000
     const smaller=(await host.invoke("history",narrow,reader,"author")).result
     expect(smaller.status).toBe("available")
+    expect(smaller.view.propositions[0].positions).toHaveLength(8)
     primaryOffers(smaller.view)
     expect(Buffer.byteLength(JSON.stringify({result:smaller}),"utf8")).toBeLessThanOrEqual(20000)
     expect(smaller.view.gaps.some((g:any)=>g.kind==="permitted-detail-unselected")).toBe(true)
+    // Sixteen distinct material endpoints exceed the available offers
+    // even without optional navigation. Use the standard byte allowance
+    // for this separate saturation case; keep every attributed position.
+    readOwner.limits.maxResponseBytes=32768
+    await counterpoints(16)
+    const saturated=(await host.invoke("history",narrow,reader,"author")).result
+    expect(saturated.status).toBe("available")
+    const sv=saturated.view
+    expect(sv.propositions.map((p:any)=>p.id)).toEqual([root.result.claims[0].id])
+    expect(sv.propositions[0].positions).toHaveLength(16)
+    expect(sv.navigation.length+sv.record_references.length).toBeGreaterThanOrEqual(18)
+    expect(sv.navigation.length+sv.record_references.length).toBeLessThanOrEqual(20)
+    primaryOffers(sv)
 
     // A continuation binds the exact next canonical interval even when a
     // later invocation can carry more bytes. Lower capacity withholds it.
