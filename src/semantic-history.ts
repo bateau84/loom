@@ -275,7 +275,8 @@ async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number
   // Bound optional association fan-out: one forward query plus selected
   // already-admitted CI identities. Required dependency admission happened first.
   const refs=selected.flatMap(commitReferences)
-  const requested=(page?.pair??(page?.subject?[page.subject]:[])).filter(isCommit)
+  const roots:readonly SemanticResolvedPin[]=page?.pair??(page?.subject?[page.subject]:[])
+  const requested=roots.filter(isCommit)
   const forward=requested.length?requested.filter(p=>refs.some(r=>same(r.pin,p))):refs.slice(0,1).map(r=>r.pin)
   for(const commit of new Map(forward.map(p=>[canonical(p.key),p])).values())await read.includeCI(commit)
   for(const source of new Map(selected.flatMap(ciReferences).map(p=>[canonical(p),p])).values())await read.includeHead(source)
@@ -629,12 +630,13 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         if(canonical(left.key)===canonical(right.key))throw new InvalidHistoryInput()
         page={...page,pair:[left,right]}
       }
+      const roots:readonly SemanticResolvedPin[]=page.pair??(page.subject?[page.subject]:[])
       return await executeLocalReadSelection(store,registry,invocation,authority,signal,request.scope,request.question,bound,async read=>{
         const all=ordered(read,request.question,page)
         await includeSelectedCI(read,all,page.limit,page)
         const locator=await read.qualifyReselect(page.subject)
         return {ordered:orderedMembers(all),...pageView(read,all,0,request.question,page,mode,undefined,false,locator)}
-      },{budget,projection:true,page,externalSubjects,exactRoots:(page.pair??(page.subject?[page.subject]:[])).filter(isLedgerPin)})
+      },{budget,projection:true,page,externalSubjects,exactRoots:roots.filter(isLedgerPin)})
     }
     const externalView=async(ref:unknown,representation:string,expectedRevision?:string,expectedHash?:string,
       prior?:ExactReadOrigin,next?:Extract<ExactReadIntent,{purpose:"original-next"}>,current=()=>true)=>{
