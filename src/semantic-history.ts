@@ -420,6 +420,12 @@ function failure(status:"invalid"|"invalidated"|"unavailable",code:string,mode:H
 export async function executeSemanticHistory(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
   authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,raw:unknown){
   let mode:HistoryFormat="json"
+  const safeFailure=(status:"invalid"|"invalidated"|"unavailable",code:string)=>{
+    const content=failure(status,code,mode),limits=authority.limits
+    if(!limits||Buffer.byteLength(content,"utf8")>Math.min(32768,limits.maxResponseBytes)||
+      content.split("\n").length>Math.min(1000,limits.maxResponseLines))return refuse()
+    decodeSemanticHistoryEnvelope(content,mode==="markdown");return content
+  }
   try{
     signal.throwIfAborted()
     const request=parseHistoryRequest(raw,store.reviews.storeID)
@@ -468,8 +474,9 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
           question=intent.question;need={limit:intent.limit,temporal:need.temporal,bounds:need.bounds,pair:[targetPin(intent.left),targetPin(intent.right)]}
           all=ordered(read,question,need)
         }else return invalidate()
-        const view=pageView(read,all,offset,question,need,mode,count,request.operation==="open-report")
-        const nextSelection:LocalReadSelection={...selection,question,page:need,ordered:orderedMembers(all),returnedTargets:view.returnedTargets}
+        const asOf=intent.purpose==="expand"||intent.purpose==="compare"?new Date().toISOString():selection.asOf
+        const view=pageView({...read,boundary:{...read.boundary,asOf}},all,offset,question,need,mode,count,request.operation==="open-report")
+        const nextSelection:LocalReadSelection={...selection,asOf,question,page:need,ordered:orderedMembers(all),returnedTargets:view.returnedTargets}
         const staged=view.intents.length?registry.stageLocalSelection(reservation,nextSelection,view.intents,read.originals):undefined
         const tokens=staged?.tokens??[],content=ensure(read,view.serialize(tokens))
         await read.release(content,tokens.length);signal.throwIfAborted();staged?.publish();return content
@@ -522,12 +529,12 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         }finally{registry.release(reservation)}
       }finally{resumed.releaseBinding()}
     }
-    return failure("unavailable","scope-unavailable",mode)
+    return safeFailure("unavailable","scope-unavailable")
   }catch(error){
     signal.throwIfAborted()
-    if(error instanceof InvalidHistoryInput)return failure("invalid","invalid-input-or-reference",mode)
-    if(error instanceof UnsupportedHistoryInput)return failure("unavailable",error.code,mode)
+    if(error instanceof InvalidHistoryInput)return safeFailure("invalid","invalid-input-or-reference")
+    if(error instanceof UnsupportedHistoryInput)return safeFailure("unavailable",error.code)
     const result=semanticReadFailure(error)
-    return result==="invalidated"?failure("invalidated","selection-invalid",mode):failure("unavailable","scope-unavailable",mode)
+    return result==="invalidated"?safeFailure("invalidated","selection-invalid"):safeFailure("unavailable","scope-unavailable")
   }
 }

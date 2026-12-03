@@ -7,6 +7,7 @@ import { actor, signal, pinOf, dependency, count, raw, unavailable, fixture } fr
 import { registeredProducerJourney } from "./registered-journey.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { createLoomCore } from "../../src/plugin.js"
+import { decodeSemanticHistoryEnvelope } from "../../src/semantic-history-wire.js"
 
 const request=(p:LocalResolvedLedgerPin)=>({kind:"concern",statement:"Synthetic dependent concern",
   semantic:{version:1,dependencies:[dependency(p)]}})
@@ -509,7 +510,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       open_questions:["Does the installed subscription close before icon loss?"],
       next_discriminating_check:"Check the installed subscription lifecycle."
     },[observed],[observation.id])
-    await add(correction.session_id,"The isolated reproduction challenges the installed causal hypothesis.",{
+    const b=await add(correction.session_id,"The isolated reproduction challenges the installed causal hypothesis.",{
       version:1,relations:[{kind:"challenges",target:{kind:"claim",claim:a.result.claims[0].id},
         scope:"Isolated reproduction only"}],
       limitations:["The installed cause is unresolved."]
@@ -556,5 +557,44 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     const expanded=await host.invoke("history",a.result.navigation.find((n:any)=>n.purpose==="expand").input,diagnosis.session_id,"author")
     expect(expanded.result.status).toBe("available")
     expect(expanded.result.view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
+    const fresh=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+    const freshRef=fresh.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(a.result.claims[0].id)).reference
+    const freshInspect=fresh.view.navigation.find((n:any)=>n.purpose==="inspect"&&n.target.key.record_id===observation.id)
+    expect(decodeSemanticHistoryEnvelope(JSON.stringify({result:fresh}))).toEqual(fresh)
+    expect(()=>decodeSemanticHistoryEnvelope(JSON.stringify({result:{...fresh,private_material:[]}}))).toThrow()
+    expect(()=>decodeSemanticHistoryEnvelope(JSON.stringify({result:fresh}).slice(0,-1))).toThrow()
+    const noLookup=host.permissionRequests.length
+    expect((await host.invoke("history",{operation:"discover",question,handle:fresh.view.selection},reader,"author")).result.status).toBe("invalid")
+    expect((await host.invoke("history",{operation:"inspect",handle:freshRef.handle},reader,"author")).result.status).toBe("invalidated")
+    expect((await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},representation:"summary"},reader,"author")).result.status).toBe("unavailable")
+    expect((await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},representation:"ledger-original",expected_revision:"0".repeat(64)},reader,"author")).result.status).toBe("invalid")
+    expect(host.permissionRequests.length).toBe(noLookup)
+    const retainedCount=count(db)
+    await expect(host.invoke("record",{operation:"add",kind:"concern",statement:"Wrong-purpose record reference",
+      semantic:{version:1,evidence:[{ref:{kind:"returned",target_kind:"source",handle:freshInspect.input.handle},role:"citation"}]}},reader,"author")).rejects.toThrow()
+    await expect(host.invoke("record",{operation:"add",kind:"concern",statement:"Wrong-kind record reference",
+      semantic:{version:1,evidence:[{ref:{...freshRef,target_kind:"source"},role:"citation"}]}},reader,"author")).rejects.toThrow()
+    expect(count(db)).toBe(retainedCount)
+    // The actual reference target and supporting observation are unchanged.
+    // Changing another member of its bound page must still invalidate both
+    // the read and ordinary append, rather than silently detach the target.
+    expect((await host.invoke("history",freshInspect.input,reader,"author")).result.status).toBe("available")
+    const bBytes=raw(db,b.pin.key.record_id)
+    const changed=JSON.parse(bBytes);changed.data.statement="Changed parent challenge."
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(changed),b.pin.key.record_id)
+    try{
+      expect((await host.invoke("history",freshInspect.input,reader,"author")).result.status).toBe("invalidated")
+      await expect(host.invoke("record",{operation:"add",kind:"concern",statement:"Stale parent must not append",
+        semantic:{version:1,relations:[{kind:"addresses",target:freshRef,scope:"Only stale page"}]}},reader,"author")).rejects.toThrow()
+      expect(count(db)).toBe(retainedCount)
+      const independent=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},representation:"ledger-original"},reader,"author")).result
+      expect(independent.status).toBe("available")
+    }finally{db.query("UPDATE ledger SET data=? WHERE id=?").run(bBytes,b.pin.key.record_id)}
+    readOwner.limits.maxResponseBytes=1024
+    const bounded=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+    expect(bounded.status).toBe("unavailable")
+    expect(Buffer.byteLength(JSON.stringify({result:bounded}),"utf8")).toBeLessThanOrEqual(1024)
+    readOwner.limits.maxResponseBytes=32
+    await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
 })
