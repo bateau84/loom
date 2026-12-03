@@ -73,7 +73,7 @@ def run(args):
                     rows=events(root,after=start)
                     own=[e for e in rows if e["type"]=="tool-after" and e["data"].get("sessionID")==sid]
                     nested=[e for e in own if e["data"].get("tool") in ("loom_"+name,"loom."+name)]
-                    require(len(nested)==1 and nested[0]["data"]["status"]=="completed","No actual registered Loom "+name+" result")
+                    require(len(nested)==1 and nested[0]["data"]["status"]=="completed","No actual registered Loom "+name+" result: "+str([(e["data"].get("tool"),e["data"].get("status"),e["data"].get("error")) for e in own]))
                     if role=="reader":
                         outer=[e for e in own if e["data"].get("tool")=="execute"]
                         require(len(outer)==1 and outer[0]["data"]["status"]=="completed","Missing outer Code Mode result")
@@ -122,7 +122,7 @@ def run(args):
                     while True:
                         require(original["kind"]=="original" and original["status"]=="available","Exact original unavailable")
                         fragment=original["fragment"]
-                        require(fragment["from"]==offset and fragment["to"]>offset,"Original fragments did not advance exactly")
+                        require(fragment["from"]==offset and fragment["to"]-offset==len(fragment["content_json"].encode("utf-16-le"))//2 and 0<fragment["to"]-offset<=8192,"Original fragments did not advance exactly")
                         require(digest is None or digest==fragment["content_json_sha256"],"Stream changed")
                         digest=fragment["content_json_sha256"];parts.append(fragment["content_json"]);offset=fragment["to"]
                         if offset==fragment["total_characters"]:break

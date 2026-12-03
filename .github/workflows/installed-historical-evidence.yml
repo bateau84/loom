@@ -53,6 +53,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Verify current-host T04 product-owned read admission
+        if: ${{ !cancelled() }}
         run: >-
           python3 tests/installed_t04_read.py
           --opencode "$RUNNER_TEMP/loom-historical-host/node_modules/.bin/opencode"
@@ -70,6 +71,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Verify installed historical evidence through registered native tools
+        if: ${{ !cancelled() }}
         run: >-
           python3 tests/installed_historical_evidence.py
           --opencode "$RUNNER_TEMP/loom-historical-host/node_modules/.bin/opencode"

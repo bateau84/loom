@@ -57,7 +57,7 @@ export default Plugin.define({
           assertMaterial(p,required){pin(p);material(required)},
           assertFinal(p,hash){material(p);if(!/^[a-f0-9]{64}$/.test(hash))refuse()},
           assertWrite(proposal,required){const expected=route(),parsed=JSON.parse(proposal);material(required)
-            if(parsed.actor.session_id!==actor.session_id||parsed.actor.agent!==actor.agent||parsed.statement!==expected.input.statement)refuse()},
+            if(parsed.actor.session_id!==actor.session_id||parsed.actor.agent!==actor.agent||typeof expected.input.statement!=="string"||parsed.statement!==expected.input.statement.trim())refuse()},
           assertAcknowledgement(p,hash){route();material(p);audit("acknowledgement",{sessionID:actor.session_id,hash})}
         }
       }
