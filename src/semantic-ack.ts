@@ -3,7 +3,8 @@ import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type F
 import type { Store } from "./store.js"
 import type { LocalReadScope } from "./semantic-domain.js"
 import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type LocalReadOriginal } from "./semantic-reader.js"
-import type { LocalBaseWriteAuthority } from "./semantic-record.js"
+import { parseLocalBaseWrite, type LocalBaseWriteAuthority } from "./semantic-record.js"
+import type { LedgerRecord } from "./model.js"
 import { inspectLocalMeaning, claimPin, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 
 /** Trusted composition seam, not a native eligibility detector. No default
@@ -76,6 +77,9 @@ export type ExactReadIntent=
 type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin;intent:ExactReadIntent}
 type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
+export type PageRecordingReference=Readonly<{selection:LocalReadSelection;target:LocalReadTarget;current():boolean}>
+type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly LocalResolvedLedgerPin[];selection?:LocalReadSelection;current():boolean;release():void}>
+export type PageRecordingFinalizer=(proposal:string,append:()=>LedgerRecord)=>Promise<LedgerRecord>
 function immutable<T>(value:T):T{
   if(value&&typeof value==="object"){
     for(const child of Object.values(value))immutable(child)
@@ -180,8 +184,14 @@ export class SemanticAcknowledgements{
   }
   /** Standalone recording offers share the ordinary writer's exact dependency
    * closure. A page-origin reference must not detach from its parent. */
-  borrowStandaloneReference(invocation:SemanticInvocation,token:string,kind:"source"|"claim"){
+  borrowRecordReference(invocation:SemanticInvocation,token:string,kind:"source"|"claim"):BorrowedRecordReference{
     const entry=this.entries.get(token)
+    if(entry&&"kind" in entry.binding&&entry.binding.kind==="local-read"){
+      const borrowed=this.borrowLocalSelection(invocation,token,"record-reference",kind)
+      const {selection,intent}=borrowed.binding
+      if(intent.purpose!=="record-reference"){borrowed.release();return refuse()}
+      return {target:intent.target,selection,material:selection.material,current:borrowed.current,release:borrowed.release}
+    }
     if(entry&&"kind" in entry.binding&&entry.binding.kind==="exact-read"){
       if(kind!=="source")return refuse()
       const borrowed=this.borrowExactOrigin(invocation,token,"record-reference","source")
@@ -365,7 +375,8 @@ export function semanticRecordInput(input:unknown){
  * composed. It is still the ordinary Store record transaction. No new tool,
  * formal work prerequisite, learning execution, or automatic replay. */
 export async function executeSemanticRecord(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
-  focus:()=>Focus|undefined,input:unknown,authority:SemanticRecordingAuthority,signal:AbortSignal):Promise<string>{
+  focus:()=>Focus|undefined,input:unknown,authority:SemanticRecordingAuthority,signal:AbortSignal,
+  preparePages?:(refs:readonly PageRecordingReference[])=>Promise<PageRecordingFinalizer>):Promise<string>{
   signal.throwIfAborted()
   await authority.assertRoute()
   signal.throwIfAborted()
@@ -375,13 +386,23 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     return {maxBytes:Math.min(limits.maxBytes,current.maxBytes),maxLines:Math.min(limits.maxLines,current.maxLines)}
   }
   const actualFocus=focus()
-  const borrowed:ReturnType<SemanticAcknowledgements["borrowStandaloneReference"]>[]=[]
+  const borrowed:BorrowedRecordReference[]=[]
+  const references=new Map<string,BorrowedRecordReference>()
   let reservation:Reservation|undefined
   const resolve:ReturnedReferenceResolver=(kind,token)=>{
-    const entry=registry.borrowStandaloneReference(invocation,token,kind);borrowed.push(entry)
+    const key=kind+":"+token,existing=references.get(key)
+    if(existing){if(!existing.current())return refuse();return existing.target}
+    const entry=registry.borrowRecordReference(invocation,token,kind)
+    borrowed.push(entry);references.set(key,entry)
     return entry.target
   }
   try{
+    // Decode all references before any target lookup. A page offer keeps its
+    // parent binding borrowed through both final authorization and append.
+    parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve)
+    const pages=borrowed.flatMap(ref=>ref.selection?[{selection:ref.selection,target:ref.target,current:ref.current}]:[])
+    const finalize=pages.length?await (preparePages??refuse())(pages):undefined
+    signal.throwIfAborted()
     // Explicit delegation retains class-backed owner methods and their
     // receiver. No author field can supply any of these callbacks.
     const wrapped:LocalBaseWriteAuthority={
@@ -399,7 +420,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
         // included in the freshly resolved material, not a cached handle grant.
         const current=new Set(material.map(p=>canonical(p)))
         for(const entry of borrowed)
-          if(!entry.current()||entry.material.some(p=>!current.has(canonical(p))))return refuse()
+          if(!entry.current()||(!entry.selection&&entry.material.some(p=>!current.has(canonical(p)))))return refuse()
         const parsed=JSON.parse(proposal) as {semantic:unknown}
         const value=inspectLocalMeaning(parsed.semantic,store.reviews.storeID,invocation.actor).semantic
         const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
@@ -415,7 +436,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
         checkEnvelope(previewContent,currentLimits())
       },
     }
-    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22)
+    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22,finalize)
     signal.throwIfAborted()
     if(!reservation)return refuse()
     const {pin,value}=committed

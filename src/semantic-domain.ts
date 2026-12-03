@@ -282,7 +282,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   if(expected&&canonical(selected.material.map(pin=>canonical(pin)).sort())!==canonical(expected.map(pin=>canonical(pin)).sort()))throw new SemanticReadInvalidated()
   const status=selected.candidates.length?"available" as const:"insufficient" as const
   let released=false
-  const release=async(content:string,actualOffers:number)=>{
+  const release=async(content:string,actualOffers:number,commit?:()=>void)=>{
     if(released)throw new SemanticReadInvalidated()
     released=true
     budget.check()
@@ -313,6 +313,11 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
           if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
           checkOrigins();checkLimits()
           for(const stage of stages)stage.plan.verifyCurrent()
+          // A page-reference write, if composed by the trusted Store owner,
+          // commits synchronously after this same final decision and snapshot
+          // revalidation. No new read authority or asynchronous work here.
+          budget.check()
+          commit?.()
         })
       signal.throwIfAborted()
       return content
@@ -323,16 +328,66 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     }
   }
   const originals=Object.freeze([...new Map([...originReads.flatMap(o=>o.read.originals),...selected.originals].map(o=>[canonical(o.pin),o])).values()])
-  const selectionBasis=originReads.length?{
+  const selectionBasis=originReads.length&&origins.every(o=>o.root!==undefined)?{
     targetBasis:{material:selected.material,resources:staged.resources},
     exactOrigins:originReads.map(o=>({root:o.root??unavailable(),material:o.read.material}))
   }:{}
-  return {budget,boundary:admitted,candidates:selected.candidates,originals,material,resources,release,status,selectionBasis}
+  const ownerReads=new Map(stages.map((stage,i)=>[stage.plan,i===origins.length?selected:originReads[i]!.read]))
+  return {budget,boundary:admitted,candidates:selected.candidates,originals,material,resources,release,status,selectionBasis,ownerReads}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"
   if(error instanceof SemanticReaderUnavailable)return "scope-unavailable"
   throw error
+}
+
+/** Prepare all referenced parent pages before the ordinary writer resolves
+ * any requested target. Each actual stage and revalidation shares one
+ * budget, including the final assertion over the exact write proposal.
+ * No page material is automatically added to durable write dependencies. */
+export async function preparePageRecording(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
+  signal:AbortSignal,refs:readonly import("./semantic-ack.js").PageRecordingReference[]){
+  if(!refs.length)return unavailable()
+  const budget=new SemanticReadBudget(signal,authority.limits)
+  const groups=new Map<string,typeof refs[number][]>()
+  for(const ref of refs){
+    budget.check()
+    if(!ref.current())throw new SemanticReadInvalidated()
+    const key=canonical(ref.selection),group=groups.get(key)??[]
+    group.push(ref);groups.set(key,group)
+  }
+  const parents: {selection:LocalReadSelection;stages:StagedLocalOrigin[]}[]=[]
+  const all:StagedLocalOrigin[]=[]
+  for(const group of groups.values()){
+    const selection=group[0]!.selection,current=()=>group.every(r=>r.current())
+    const stages:StagedLocalOrigin[]=[]
+    for(const origin of selection.exactOrigins??[]){
+      const stage=await stageExactLedgerRead(store,authority,budget,origin.root,origin.material)
+      stages.push({...stage,current})
+    }
+    const target=selection.targetBasis?{...selection,material:selection.targetBasis.material,resources:selection.targetBasis.resources}:selection
+    const staged=await stageCurrentLedgerRead(store,authority,budget,selection.scope,target)
+    stages.push({...staged,current})
+    parents.push({selection,stages});all.push(...stages)
+  }
+  const primary=all.pop()??unavailable()
+  const read=await finishLocalLedgerRead(store,authority,signal,primary,0,undefined,undefined,all)
+  for(const {selection,stages} of parents){
+    const reads=stages.map(stage=>read.ownerReads.get(stage.plan)??unavailable())
+    const pins=[...new Map(reads.flatMap(r=>r.material).map(p=>[canonical(p.key),p])).values()]
+    if(canonical(pins)!==canonical(selection.material)||canonical(distinct(stages.flatMap(s=>s.resources)))!==canonical(selection.resources))
+      throw new SemanticReadInvalidated()
+    assertLocalReturnedTargets(selection,reads.flatMap(r=>r.originals))
+  }
+  if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
+  return async(proposal:string,append:()=>import("./model.js").LedgerRecord)=>{
+    let committed:import("./model.js").LedgerRecord|undefined
+    await read.release(proposal,0,()=>{
+      if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
+      signal.throwIfAborted();committed=append()
+    })
+    return committed??unavailable()
+  }
 }
 
 function verifyRecipient(registry:SemanticAcknowledgements,invocation:SemanticInvocation,authority:LedgerReadAuthority){

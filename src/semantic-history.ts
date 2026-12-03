@@ -150,13 +150,13 @@ const inspectAction=(p:Pin,token:string)=>({...baseAction,purpose:"inspect",labe
 const expandAction=(p:Pin,token:string)=>({...baseAction,purpose:"expand",label:"Explore authored relations",description:"Follow the permitted authored connections of this exact source.",target:{kind:"source",pin:pin(p)},direction:"both",role:null,input:{operation:"expand",handle:token}})
 type FoundationView=ReturnType<typeof makeFoundation>
 function makeFoundation(read:Read,question:string,page:HistoryNeed,propositions:ReturnType<typeof proposition>[],more:boolean,omitted:boolean,
-  navigation:unknown[],next:string|null){
+  navigation:unknown[],next:string|null,record_references:unknown[]=[]){
   return {format:"loom-decision-foundation/v1",question,subject:page.subject?exactSubject(page.subject):page.description?{kind:"described",description:page.description}:null,
     historical_or_current:page.temporal,intent:null,propositions,gaps:[qualified(),...(more||omitted?[gapDetail()]:[]),
       ...(propositions.some(p=>p.meaning==="authored")?[]:[gaps("judgment-not-established","No adequate authored decision basis was selected.")])],
     coverage:[{state:"partial",scope:"admitted local ledger",limitation:"No completeness or cross-owner claim."}],
     scope_label:typeof read.boundary.scope==="string"?read.boundary.scope:"requested local Sessions",as_of:read.boundary.asOf,
-    selection:null,next,navigation,record_references:[]}
+    selection:null,next,navigation,record_references}
 }
 type FoundationResult={kind:"foundation";format:typeof format;status:"available"|"insufficient";view:FoundationView|null;comparison:unknown;limitation?:unknown}
 function envelope(result:Record<string,unknown>|FoundationResult,mode:HistoryFormat){
@@ -186,7 +186,8 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     const props=groups.slice(0,count).flat()
     const more=offset+count<all.length
     const intents:LocalReadIntent[]=[],returnedTargets:LocalReturnedTarget[]=[]
-    const action:( (token:string)=>unknown )[]=[]
+    const action:( ((token:string)=>unknown)|null )[]=[]
+    const references:((token:string)=>unknown)[]=[]
     const seen=new Set<string>()
     if(more){intents.push({purpose:"continue-foundation",position:offset+count});action.push(nextAction)}
     const add=(p:Pin,purpose:"inspect"|"expand")=>{
@@ -204,6 +205,19 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     }
     for(const p of basis.values())add(p,"inspect")
     for(const c of selected.slice(0,count))add(c.pin,"expand")
+    const offer=(target:import("./semantic-ack.js").LocalReadTarget)=>{
+      if(intents.length===bound)return
+      const identity="record-reference"+canonical(target)
+      if(seen.has(identity))return
+      seen.add(identity);returnedTargets.push({purpose:"record-reference",target})
+      intents.push({purpose:"record-reference",target});action.push(null)
+      references.push(token=>({label:target.kind==="claim"?"Reference authored claim":"Reference exact source",
+        description:"Use only in ordinary recording under current parent and source authority.",
+        target:target.kind==="source"?{kind:"source",pin:pin(target.pin)}:{kind:"claim",claim:target.claim},
+        reference:{kind:"returned",target_kind:target.kind,handle:token}}))
+    }
+    for(const c of selected.slice(0,count))if(c.record.data.semantic_v1!==undefined)offer({kind:"claim",claim:id(c.pin,0)})
+    for(const p of basis.values())if(seen.has("inspect"+key(p)))offer({kind:"source",pin:p})
     const comparison=page.pair?(()=>{
       const sides=page.pair.map(p=>selected.slice(0,count).flatMap(c=>slots(c).filter(s=>subjectMatch(c,s.meaning,p)).map(s=>s.meaning?id(c.pin,s.slot):pin(c.pin))))
       return sides.every(s=>s.length)?{left:exactSubject(page.pair[0]),right:exactSubject(page.pair[1]),left_propositions:sides[0],
@@ -214,7 +228,8 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
         limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish a scoped basis for both exact sides."}},mode))}
     }
     const serialize=(tokens:readonly string[])=>{
-      const view=makeFoundation(read,question,page,props,more,basis.size+count+(more?1:0)>intents.length,action.map((a,i)=>a(tokens[i]!)),more?tokens[0]!:null)
+      const view=makeFoundation(read,question,page,props,more,basis.size+count+(more?1:0)>intents.length,action.flatMap((a,i)=>a?[a(tokens[i]!)]:[]),more?tokens[0]!:null,
+        references.map((r,i)=>r(tokens[intents.length-references.length+i]!)))
       const available=props.some(p=>p.meaning==="authored")&&(!page.pair||comparison!==null)
       return envelope(available?{kind:"foundation",format,status:"available",view,comparison}:
         {kind:"foundation",format,status:"insufficient",view:page.pair?null:view,comparison:null,limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish an adequate authored decision basis."}},mode)

@@ -258,7 +258,8 @@ export class Store {
     return (await this.recordAdmittedSemantic(actor,focus,input,authority,signal,resolve)).pin
   }
   async recordAdmittedSemantic(actor:Actor,focus:Focus|undefined,input:unknown,authority:LocalBaseWriteAuthority,
-    signal:AbortSignal,resolve?:ReturnedReferenceResolver,maxOwnerCalls=24){
+    signal:AbortSignal,resolve?:ReturnedReferenceResolver,maxOwnerCalls=24,
+    finalize?:(proposal:string,append:()=>LedgerRecord)=>Promise<LedgerRecord>){
     signal.throwIfAborted()
     const storeID=this.reviews.storeID
     nonempty(actor.agent,"agent")
@@ -305,7 +306,12 @@ export class Store {
     await boundary(()=>authority.assertWrite(proposal,material))
     if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
     signal.throwIfAborted()
-    const record=this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs})
+    const append=()=>{
+      if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
+      signal.throwIfAborted()
+      return this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs})
+    }
+    const record=finalize?await finalize(proposal,append):append()
     // Cancellation after the durable transaction withholds the internal
     // receipt. It is NOT a rollback or an automatic replay instruction.
     signal.throwIfAborted()

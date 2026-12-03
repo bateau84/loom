@@ -64,7 +64,7 @@ export default Plugin.define({
     }
     const reader:NativeLedgerReadOwner={
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
-      assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,"history",actual.codemode)},
+      assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,actual.purpose==="record-reference"?"record":"history",actual.codemode)},
       assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
       assertAudience(actual,request){
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()

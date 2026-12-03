@@ -1,4 +1,5 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
+import { preparePageRecording } from "./semantic-domain.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
 import { executeSemanticHistory, isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history.js"
 import { localSemanticInputSchema } from "./semantic-meaning.js"
@@ -608,7 +609,10 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
               const authority=semanticOwner.forInvocation(invocation)
               const signal=AbortSignal.any([toolContext.signal,lifetime.signal])
               const content=await executeSemanticRecord(store,semanticAcknowledgements,invocation,
-                ()=>input.session_only===true?undefined:focusFor(input,actor.session_id),record,authority,signal)
+                ()=>input.session_only===true?undefined:focusFor(input,actor.session_id),record,authority,signal,async refs=>{
+                  const read=nativeLedgerReadAuthority(ctx,toolContext,store,semanticDeployment,semanticAcknowledgements,semanticReadOwner,lifetime.signal,"record-reference")
+                  return preparePageRecording(store,read.authority,read.signal,refs)
+                })
               return {content}
             }
             if (spec.name === "record" && input.operation === "add") requireDormantWriter(input)

@@ -540,6 +540,9 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     expect(host.permissionRequests.length).toBe(before)
     // An independently known exact original is a separate request and does not
     // have to borrow this page's authority.
+    const pageRef=view.record_references.find((r:any)=>r.target.kind==="source"&&r.target.pin.key.record_id===observation.id).reference
+    const cited=await add(reader,"Cite a supporting observation from this page",{version:1,evidence:[{ref:pageRef,role:"citation"}]},[observed])
+    expect(cited.result.format).toBe("loom-semantic-record/v1")
     const known=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},
       representation:"ledger-original"},reader,"author")).result
     expect(known.status).toBe("available")

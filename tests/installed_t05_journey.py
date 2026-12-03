@@ -108,11 +108,16 @@ def run(args):
                                "result":"pass","method":"isolated check","coverage":"A only"}]},kind="assessment",verdict="pass")
                 add(noise,"Unrelated fixture package cache cleanup.",{},kind="result")
                 views=[]
+                page_ref=None
+                page_reader=None
                 for role in ("direct","reader"):
                     sid=session(role)
                     foundation=invoke(sid,role,"history",{"operation":"discover","question":QUESTION},QUESTION)
                     require(foundation["kind"]=="foundation" and foundation["status"]=="available","Natural question did not yield an authored foundation")
                     view=foundation["view"]; props=view["propositions"]
+                    if role=="reader":
+                        page_reader=sid
+                        page_ref=next(r["reference"] for r in view["record_references"] if r["target"]["kind"]=="claim" and r["target"]["claim"]==diagnosis["claims"][0]["id"])
                     require(any("Watcher teardown could" in p["text"] for p in props),"Missing diagnosis")
                     require(any("Contrary reproduction" in p["text"] for p in props),"Missing contrary evidence")
                     require(any("Partial correction" in p["text"] for p in props),"Missing scoped correction")
@@ -137,6 +142,8 @@ def run(args):
                     require(json.loads(decoded["value"])["data"]["statement"].startswith("Isolated trace sample:"),"Wrong original text")
                     views.append(props)
                 require(views[0]==views[1],"Direct and Code Mode propositions differ")
+                require(page_reader and page_ref,"Missing eligible page-bound claim reference")
+                add(page_reader,"A new scoped challenge from the recovered page.",{"relations":[{"kind":"challenges","target":page_ref,"scope":"Recovery follow-up only"}]})
                 expanded=invoke(a,"reader","history",next(n["input"] for n in diagnosis["navigation"] if n["purpose"]=="expand"))
                 require(expanded["status"]=="available" and any("Partial correction" in p["text"] for p in expanded["view"]["propositions"]),"Acknowledgement inverse did not recover ordinary typed correction")
                 known=invoke(a,"reader","history",{"operation":"inspect","ref":{"kind":"pin","pin":diagnosis["record"]},"representation":"ledger-original"})
