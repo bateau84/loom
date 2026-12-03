@@ -7,6 +7,9 @@ import { actor, signal, pinOf, dependency, count, raw, unavailable, fixture } fr
 import { registeredProducerJourney } from "./registered-journey.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { createLoomCore } from "../../src/plugin.js"
+import { decodeSemanticHistoryEnvelope } from "../../src/semantic-history-wire.js"
+import type { PageWriteBasis } from "../../src/semantic-record.js"
+import type { LocalClaimKey } from "../../src/semantic-meaning.js"
 
 const request=(p:LocalResolvedLedgerPin)=>({kind:"concern",statement:"Synthetic dependent concern",
   semantic:{version:1,dependencies:[dependency(p)]}})
@@ -447,3 +450,279 @@ test("T03.2 M02 registered reference to ordinary legacy assessment and QA retain
     for(const [id,bytes] of originals.slice(1))expect(raw(f.db,id)).toBe(bytes)
   }finally{await host?.close();f.close()}
 },15000)
+
+
+test("T05 controlled registered producer and natural-question consumer preserve the exact supporting original",async()=>{
+  const f=fixture(true)
+  const diagnosis={session_id:"t05-diagnosis",agent:"author"}
+  const correction={session_id:"t05-correction",agent:"author"}
+  const reader="t05-reader"
+  const observation=f.store.observe(diagnosis,undefined,{text:"Watcher teardown trace: icon remains until the subscription closes."})
+  const observed=pinOf(f.store,observation)
+  f.expected.set(observation.id,{pin:observed,required:[]})
+  f.closeConnection()
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
+  let db:Database|undefined
+  const allowed=new Set([diagnosis.session_id,correction.session_id,reader,actor.session_id])
+  let writeEnabled=true, revokeWriteAtFinal=false, revokedWrite=false
+  let writeChecks=0,lastPage:PageWriteBasis|undefined,lastMaterial:readonly LocalResolvedLedgerPin[]=[]
+  const ownerStages:string[]=[]
+  const checkWrite=(invocation:{actor:{session_id:string;agent:string}},proposal:string,required:readonly LocalResolvedLedgerPin[])=>{
+    writeChecks++;ownerStages.push("write")
+    const parsed=JSON.parse(proposal)
+    if(!writeEnabled||!allowed.has(invocation.actor.session_id)||canonical(parsed.actor)!==canonical(invocation.actor)||
+      required.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+    lastMaterial=required
+  }
+  const author={assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
+    forInvocation(invocation:{actor:{session_id:string;agent:string}}){
+      return {...f.authority,
+        acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+        assertRoute(){ownerStages.push("route");f.authority.assertRoute()},
+        assertStorage(id:string,location:string){ownerStages.push("storage");f.authority.assertStorage(id,location)},
+        assertMetadata(pin:LocalResolvedLedgerPin){ownerStages.push("metadata");f.authority.assertMetadata(pin)},
+        assertMaterial(pin:LocalResolvedLedgerPin,required:readonly LocalResolvedLedgerPin[]){ownerStages.push("material");f.authority.assertMaterial(pin,required)},
+        assertFinal(pins:readonly LocalResolvedLedgerPin[],hash:string){ownerStages.push("source-final");f.authority.assertFinal(pins,hash)},
+        assertObservation(a:typeof actor,focus:unknown,id:string){
+          ownerStages.push("observation")
+          if(a.session_id!==diagnosis.session_id||a.agent!==diagnosis.agent||focus!==undefined||id!==observation.id)unavailable()
+        },
+        assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){checkWrite(invocation,proposal,required)},
+        assertPageWrite(proposal:string,required:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis){
+          if(!parent.resources.length||parent.material.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+          lastPage=parent;checkWrite(invocation,proposal,required)
+        },
+        assertAcknowledgement(_material:readonly LocalResolvedLedgerPin[],hash:string){
+          ownerStages.push("ack")
+          if(!/^[a-f0-9]{64}$/.test(hash))unavailable()
+        }}
+    }}
+  const readOwner={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(actual:{invocation:{sessionID:string;agent:string}}){
+      if(!allowed.has(actual.invocation.sessionID)||actual.invocation.agent!=="author")unavailable()
+    },
+    assertInventory(_actual:unknown,_scope:unknown,id:string){if(id!==observed.key.store_id)unavailable()},
+    async assertAudience(actual:{purpose:string},request:{metadata:{purpose:string;view_sha256?:string}}){
+      if(request.metadata.purpose!=="historical-engineering-evidence")unavailable()
+      if(actual.purpose==="record-reference"&&request.metadata.view_sha256&&revokeWriteAtFinal){
+        // Native parent policy and exact bytes remain unchanged. Only the
+        // recording owner's retention authority changes during final admission.
+        await Promise.resolve()
+        writeEnabled=false;revokedWrite=true
+      }
+    },
+    assertSession(_actual:unknown,id:string){if(!allowed.has(id))unavailable()},
+    assertBasis(key:LocalResolvedLedgerPin["key"],required:readonly LocalResolvedLedgerPin[]){
+      const expected=f.expected.get(key.record_id)
+      if(!expected||canonical(expected.pin.key)!==canonical(key)||canonical(expected.required)!==canonical(required))unavailable()
+    },
+    assertObservation(a:typeof actor,focus:unknown,id:string){
+      if(a.session_id!==diagnosis.session_id||a.agent!==diagnosis.agent||focus!==undefined||id!==observation.id)unavailable()
+    }
+  }
+  try{
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,readOwner)})
+    db=new Database(f.path)
+    const add=async(session:string,statement:string,semantic:unknown,required:LocalResolvedLedgerPin[],evidence_ids?:string[])=>{
+      const result=(await host!.invoke("record",{operation:"add",kind:"concern",statement,semantic,...(evidence_ids?{evidence_ids}:{})},session,"author")).result
+      const record=JSON.parse(raw(db!,result.record.key.record_id)) as LedgerRecord
+      const pin=pinOf(f.store,record)
+      f.expected.set(record.id,{pin,required})
+      return {result,pin}
+    }
+    const a=await add(diagnosis.session_id,"Watcher teardown is a possible cause of icon loss.",{
+      version:1,subjects:[{kind:"described",description:"installed watcher teardown and icon loss"}],
+      limitations:["The isolated trace does not establish installed causation."],
+      open_questions:["Does the installed subscription close before icon loss?"],
+      next_discriminating_check:"Check the installed subscription lifecycle."
+    },[observed],[observation.id])
+    const b=await add(correction.session_id,"The isolated reproduction challenges the installed causal hypothesis.",{
+      version:1,relations:[{kind:"challenges",target:{kind:"claim",claim:a.result.claims[0].id},
+        scope:"Isolated reproduction only"}],
+      limitations:["The installed cause is unresolved."]
+    },[a.pin,observed])
+    const question="What do we know about watcher teardown and icon loss?"
+    const foundation=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+    expect(foundation.kind).toBe("foundation")
+    expect(foundation.status).toBe("available")
+    const view=foundation.view
+    expect(view.question).toBe(question)
+    expect(view.propositions.some((p:any)=>p.text.includes("Watcher teardown"))).toBe(true)
+    expect(view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
+    expect(view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    expect(view.propositions.find((p:any)=>p.text.includes("Watcher teardown")).positions.some((p:any)=>p.stance==="challenged"&&p.scope==="Isolated reproduction only")).toBe(true)
+    expect(JSON.stringify(view)).not.toContain("Synthetic original")
+    const inspect=view.navigation.find((action:any)=>action.purpose==="inspect"&&action.target.key.record_id===observation.id)
+    expect(inspect).toBeDefined()
+    const original=(await host.invoke("history",inspect.input,reader,"author")).result
+    expect(original.kind).toBe("original")
+    expect(original.status).toBe("available")
+    expect(original.representation.pin.revision).toBe(observed.revision)
+    expect(original.fragment.complete).toBe(true)
+    expect(JSON.parse(original.fragment.content_json)).toEqual({encoding:"utf8",value:canonical(observation)})
+    expect(JSON.stringify(view)).not.toContain('"resolution"')
+    const before=host.permissionRequests.length
+    const foreign=(await host.invoke("history",inspect.input,diagnosis.session_id,"author")).result
+    expect(foreign.status).toBe("invalidated")
+    expect(host.permissionRequests.length).toBe(before)
+    // An independently known exact original is a separate request and does not
+    // have to borrow this page's authority.
+    const pageRef=view.record_references.find((r:any)=>r.target.kind==="source"&&r.target.pin.key.record_id===observation.id).reference
+    const cited=await add(reader,"Cite a supporting observation from this page",{version:1,evidence:[{ref:pageRef,role:"citation"}]},[observed])
+    expect(cited.result.format).toBe("loom-semantic-record/v1")
+    const known=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},
+      representation:"ledger-original"},reader,"author")).result
+    expect(known.status).toBe("available")
+    expect(known.representation.pin).toEqual(a.result.record)
+    const related=await host.invoke("history",known.navigation.find((n:any)=>n.purpose==="expand").input,reader,"author")
+    expect(related.result.status).toBe("available")
+    expect(related.result.view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
+    const reference=known.record_references.find((r:any)=>r.target.kind==="source").reference
+    const recorded=await add(reader,"Follow-up citing exact diagnosis",{version:1,evidence:[{ref:reference,role:"citation"}]},[a.pin,observed])
+    expect(recorded.result.format).toBe("loom-semantic-record/v1")
+    const expanded=await host.invoke("history",a.result.navigation.find((n:any)=>n.purpose==="expand").input,diagnosis.session_id,"author")
+    expect(expanded.result.status).toBe("available")
+    expect(expanded.result.view.propositions.some((p:any)=>p.text.includes("challenges"))).toBe(true)
+    const fresh=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+    const freshRef=fresh.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(a.result.claims[0].id)).reference
+    const freshInspect=fresh.view.navigation.find((n:any)=>n.purpose==="inspect"&&n.target.key.record_id===observation.id)
+    expect(decodeSemanticHistoryEnvelope(JSON.stringify({result:fresh}))).toEqual(fresh)
+    expect(()=>decodeSemanticHistoryEnvelope(JSON.stringify({result:{...fresh,private_material:[]}}))).toThrow()
+    expect(()=>decodeSemanticHistoryEnvelope(JSON.stringify({result:fresh}).slice(0,-1))).toThrow()
+    const noLookup=host.permissionRequests.length
+    expect((await host.invoke("history",{operation:"discover",question,handle:fresh.view.selection},reader,"author")).result.status).toBe("invalid")
+    expect((await host.invoke("history",{operation:"inspect",handle:freshRef.handle},reader,"author")).result.status).toBe("invalidated")
+    expect((await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},representation:"summary"},reader,"author")).result.status).toBe("unavailable")
+    expect((await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},representation:"ledger-original",expected_revision:"0".repeat(64)},reader,"author")).result.status).toBe("invalid")
+    expect(host.permissionRequests.length).toBe(noLookup)
+    const retainedCount=count(db)
+    await expect(host.invoke("record",{operation:"add",kind:"concern",statement:"Wrong-purpose record reference",
+      semantic:{version:1,evidence:[{ref:{kind:"returned",target_kind:"source",handle:freshInspect.input.handle},role:"citation"}]}},reader,"author")).rejects.toThrow()
+    await expect(host.invoke("record",{operation:"add",kind:"concern",statement:"Wrong-kind record reference",
+      semantic:{version:1,evidence:[{ref:{...freshRef,target_kind:"source"},role:"citation"}]}},reader,"author")).rejects.toThrow()
+    expect(count(db)).toBe(retainedCount)
+    // The actual reference target and supporting observation are unchanged.
+    // Changing another member of its bound page must still invalidate both
+    // the read and ordinary append, rather than silently detach the target.
+    expect((await host.invoke("history",freshInspect.input,reader,"author")).result.status).toBe("available")
+    const bBytes=raw(db,b.pin.key.record_id)
+    const changed=JSON.parse(bBytes);changed.data.statement="Changed parent challenge."
+    db.query("UPDATE ledger SET data=? WHERE id=?").run(canonical(changed),b.pin.key.record_id)
+    try{
+      expect((await host.invoke("history",freshInspect.input,reader,"author")).result.status).toBe("invalidated")
+      await expect(host.invoke("record",{operation:"add",kind:"concern",statement:"Stale parent must not append",
+        semantic:{version:1,relations:[{kind:"addresses",target:freshRef,scope:"Only stale page"}]}},reader,"author")).rejects.toThrow()
+      expect(count(db)).toBe(retainedCount)
+      const independent=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:a.result.record},representation:"ledger-original"},reader,"author")).result
+      expect(independent.status).toBe("available")
+    }finally{db.query("UPDATE ledger SET data=? WHERE id=?").run(bBytes,b.pin.key.record_id)}
+    const precommitPage=(await host.invoke("history",{operation:"discover",question,limit:1,
+      scope:{kind:"domains",domains:[{kind:"session",session_id:diagnosis.session_id},{kind:"session",session_id:correction.session_id}]}},reader,"author")).result
+    const precommitRef=precommitPage.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(a.result.claims[0].id)).reference
+    const combinedRequest={operation:"add",kind:"concern",statement:"Combined parent and independently retained source.",
+      semantic:{version:1,relations:[{kind:"addresses",target:precommitRef,scope:"Combined scope"}],dependencies:[dependency(f.sourcePin)]}}
+    const priorCount=count(db),priorSource=raw(db,f.sourcePin.key.record_id)
+    revokeWriteAtFinal=true
+    try{
+      await expect(host.invoke("record",combinedRequest,reader,"author")).rejects.toThrow()
+      expect(revokedWrite).toBe(true)
+      expect(count(db)).toBe(priorCount)
+      expect(raw(db,f.sourcePin.key.record_id)).toBe(priorSource)
+      expect(raw(db,b.pin.key.record_id)).toBe(bBytes)
+    }finally{revokeWriteAtFinal=false;writeEnabled=true}
+    const writeStart=writeChecks,permissionStart=host.permissionRequests.length,stageStart=ownerStages.length
+    const permitted=await add(reader,combinedRequest.statement,combinedRequest.semantic,[a.pin,f.sourcePin,observed])
+    expect(permitted.result.format).toBe("loom-semantic-record/v1")
+    expect(writeChecks-writeStart).toBe(1)
+    expect(lastPage?.material.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,b.pin.key.record_id,observed.key.record_id].sort())
+    expect(lastMaterial.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,f.sourcePin.key.record_id,observed.key.record_id].sort())
+    expect(host.permissionRequests.length-permissionStart).toBe(4)
+    expect(host.permissionRequests.length-permissionStart+ownerStages.length-stageStart).toBeLessThanOrEqual(24)
+    expect(ownerStages.slice(stageStart).at(-1)).toBe("ack")
+    // With an extra independent exact source, the writer in isolation fits
+    // its old allowance, but the complete invocation does not. All parent
+    // admission succeeds; the shared reserved write/final/ack slots prevent
+    // the subsequent target path from overspending or appending.
+    const extra=await add(actor.session_id,"Another independently retained original.",{version:1},[])
+    const over={...combinedRequest,semantic:{...combinedRequest.semantic,dependencies:[dependency(f.sourcePin),dependency(extra.pin)]}}
+    const overCount=count(db),overStages=ownerStages.length,overCalls=host.permissionRequests.length,overWrites=writeChecks
+    await expect(host.invoke("record",over,reader,"author")).rejects.toThrow()
+    expect(host.permissionRequests.length-overCalls).toBe(3)
+    expect(host.permissionRequests.length-overCalls+ownerStages.length-overStages).toBe(21)
+    expect(writeChecks).toBe(overWrites)
+    expect(count(db)).toBe(overCount)
+
+    // M02: material claims outside the primary page must receive targeted
+    // claim actions, while the visible anchor keeps its own reference even
+    // when generic source inspections could fill the entire offer budget.
+    const root=await add(diagnosis.session_id,"Quorum rotation fence regression.",{version:1,
+      subjects:[{kind:"described",description:"Quorum rotation fence regression"}],
+      open_questions:["Is the production fence durable?"]},[])
+    const endpoints:LocalClaimKey[]=[]
+    const counterpoints=async(count:number)=>{
+      while(endpoints.length<count){
+        const n=endpoints.length
+        const other=await add(correction.session_id,"Independent attributed counterpoint "+n,{version:1,
+          relations:[{kind:"challenges",target:{kind:"claim",claim:root.result.claims[0].id},scope:"Counterpoint "+n}]},[root.pin])
+        endpoints.push(other.result.claims[0].id)
+      }
+    }
+    const narrow={operation:"discover",question:"Quorum rotation fence regression?",limit:1}
+    const primaryOffers=(v:any)=>{
+      expect(v.record_references.some((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(root.result.claims[0].id))).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="expand"&&canonical(n.target.id)===canonical(root.result.claims[0].id))).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="expand"&&n.target.kind==="proposition"&&endpoints.some(e=>canonical(e)===canonical(n.target.id)))).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="continue")).toBe(true)
+      expect(v.navigation.some((n:any)=>n.purpose==="reselect")).toBe(true)
+    }
+    // Eight complete positions fit the smaller byte allowance; verify the
+    // meaningful navigation is retained with the full attributed body.
+    await counterpoints(8)
+    readOwner.limits.maxResponseBytes=20000
+    const smaller=(await host.invoke("history",narrow,reader,"author")).result
+    expect(smaller.status).toBe("available")
+    expect(smaller.view.propositions[0].positions).toHaveLength(8)
+    primaryOffers(smaller.view)
+    expect(Buffer.byteLength(JSON.stringify({result:smaller}),"utf8")).toBeLessThanOrEqual(20000)
+    expect(smaller.view.gaps.some((g:any)=>g.kind==="permitted-detail-unselected")).toBe(true)
+    // Sixteen distinct material endpoints exceed the available offers
+    // even without optional navigation. Use the standard byte allowance
+    // for this separate saturation case; keep every attributed position.
+    readOwner.limits.maxResponseBytes=32768
+    await counterpoints(16)
+    const saturated=(await host.invoke("history",narrow,reader,"author")).result
+    expect(saturated.status).toBe("available")
+    const sv=saturated.view
+    expect(sv.propositions.map((p:any)=>p.id)).toEqual([root.result.claims[0].id])
+    expect(sv.propositions[0].positions).toHaveLength(16)
+    expect(sv.navigation.length+sv.record_references.length).toBeGreaterThanOrEqual(18)
+    expect(sv.navigation.length+sv.record_references.length).toBeLessThanOrEqual(20)
+    primaryOffers(sv)
+
+    // A continuation binds the exact next canonical interval even when a
+    // later invocation can carry more bytes. Lower capacity withholds it.
+    readOwner.limits.maxResponseBytes=32768
+    const large=await add(diagnosis.session_id,"Large original "+"🚲 z ".repeat(2200),{version:1},[])
+    readOwner.limits.maxResponseBytes=8000
+    const firstFragment=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:large.result.record},
+      representation:"ledger-original"},reader,"author")).result
+    expect(firstFragment.status).toBe("available")
+    const nextFragment=firstFragment.navigation.find((n:any)=>n.purpose==="continue").input
+    const secondFragment=(await host.invoke("history",nextFragment,reader,"author")).result
+    expect(secondFragment.status).toBe("available")
+    readOwner.limits.maxResponseBytes=32768
+    const biggerReplay=(await host.invoke("history",nextFragment,reader,"author")).result
+    expect(biggerReplay.fragment).toEqual(secondFragment.fragment)
+    readOwner.limits.maxResponseBytes=1024
+    expect((await host.invoke("history",nextFragment,reader,"author")).result.status).not.toBe("available")
+    readOwner.limits.maxResponseBytes=8000
+    expect((await host.invoke("history",nextFragment,reader,"author")).result.fragment).toEqual(secondFragment.fragment)
+    readOwner.limits.maxResponseBytes=1024
+    const bounded=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+    expect(bounded.status).toBe("unavailable")
+    expect(Buffer.byteLength(JSON.stringify({result:bounded}),"utf8")).toBeLessThanOrEqual(1024)
+    readOwner.limits.maxResponseBytes=32
+    await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
+  }finally{await host?.close();db?.close(true);f.close()}
+})

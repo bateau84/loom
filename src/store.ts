@@ -1,7 +1,7 @@
 import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority, stageLocalLedgerCandidates, type LocalCandidateAuthority, type ExactLocalCandidate } from "./semantic-reader.js"
 import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
-import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit } from "./semantic-record.js"
+import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit, type LocalWriteFinalizer, type LocalWriteAccounting, type PageWriteBasis } from "./semantic-record.js"
 import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
@@ -258,13 +258,15 @@ export class Store {
     return (await this.recordAdmittedSemantic(actor,focus,input,authority,signal,resolve)).pin
   }
   async recordAdmittedSemantic(actor:Actor,focus:Focus|undefined,input:unknown,authority:LocalBaseWriteAuthority,
-    signal:AbortSignal,resolve?:ReturnedReferenceResolver,maxOwnerCalls=24){
+    signal:AbortSignal,resolve?:ReturnedReferenceResolver,maxOwnerCalls=24,
+    finalize?:LocalWriteFinalizer,accounting?:LocalWriteAccounting){
     signal.throwIfAborted()
     const storeID=this.reviews.storeID
     nonempty(actor.agent,"agent")
     const actualActor:Actor={session_id:uid(actor.session_id),agent:actor.agent}
     const actualFocus=focus?{action_id:uid(focus.action_id),...(focus.node_id===undefined?{}:{node_id:uid(focus.node_id)})}:undefined
-    const boundary=writeBoundary(signal,maxOwnerCalls)
+    if(accounting&&(accounting.admission.signal!==signal||accounting.work&&accounting.work.admission!==accounting.admission))throw new SemanticReaderUnavailable()
+    const boundary=writeBoundary(signal,maxOwnerCalls,accounting?.admission),work=accounting?.work
     await boundary(()=>authority.assertRoute())
     this.requireLocalBaseWriter(storeID)
     const location=this.captureScope()
@@ -284,7 +286,9 @@ export class Store {
     for(const id of ordinary.evidence_ids??[]){
       if(!authority.assertObservation)throw new SemanticReaderUnavailable()
       await boundary(()=>authority.assertObservation!(actualActor,actualFocus,id))
+      work?.preflight(1,0)
       const record=withOwnerSnapshots([this.db],()=>this.validatedObservation(actualActor,actualFocus,id))
+      work?.preflightHydration(Buffer.byteLength(canonical(record),"utf8"))
       observationRoots.push({key:{kind:"ledger",store_id:storeID,session_id:record.session_id,record_id:record.id},
         revision:digest(record),representation:"ledger-original",resolution:{kind:"owner-key"}})
     }
@@ -293,7 +297,7 @@ export class Store {
       await boundary(()=>authority.assertArtifactReference!(locator))
     }
     const material=await resolveLocalBaseMaterial([...roots,...observationRoots],storeID,authority,boundary,
-      (pin,owner,cancel)=>readAdmittedLocalOriginal(this.db,storeID,pin,owner,cancel),signal)
+      (pin,owner,cancel)=>readAdmittedLocalOriginal(this.db,storeID,pin,owner,cancel,work),signal)
     const value=attachLocalMaterial(draft,material)
     inspectLocalMeaning(value,storeID,actualActor)
     await boundary(()=>authority.assertRoute())
@@ -302,10 +306,24 @@ export class Store {
     await boundary(()=>authority.assertStorage(storeID,location))
     const fingerprint=actualFocus?withOwnerSnapshots([this.db],()=>subject(this.action(actualFocus.action_id),this.plan(actualFocus.action_id),actualFocus.node_id)):undefined
     const proposal=localBaseProposal(actualActor,actualFocus,fingerprint,ordinary,value)
-    await boundary(()=>authority.assertWrite(proposal,material))
-    if(this.captureScope()!==location)throw new SemanticReaderUnavailable()
-    signal.throwIfAborted()
-    const record=this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs})
+    let appended=false,authorized=false,decided=false
+    const authorize=async(parent?:PageWriteBasis)=>{
+      if(decided||!!parent!==!!finalize)throw new SemanticReaderUnavailable()
+      decided=true
+      const check=()=>parent?(authority.assertPageWrite??(()=>{throw new SemanticReaderUnavailable()})).call(authority,proposal,material,parent):
+        authority.assertWrite(proposal,material)
+      if(accounting)await accounting.finalWrite(check)
+      else await boundary(check)
+      signal.throwIfAborted()
+      authorized=true
+    }
+    const append=(verifyParent?:()=>void)=>{
+      if(!authorized||appended||this.captureScope()!==location||!!verifyParent!==!!finalize)throw new SemanticReaderUnavailable()
+      signal.throwIfAborted()
+      appended=true
+      return this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs,work},verifyParent)
+    }
+    const record=finalize?await finalize(proposal,authorize,append):(await authorize(),append())
     // Cancellation after the durable transaction withholds the internal
     // receipt. It is NOT a rollback or an automatic replay instruction.
     signal.throwIfAborted()
@@ -476,7 +494,7 @@ export class Store {
       throw new Error(`Evidence must reference an existing observation in this ${focus ? "Action" : "Session"}: ${id}`)
     return r
   }
-  private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit):LedgerRecord {
+  private recordOrdinary(actor: Actor, focus: Focus|undefined, input: {kind:Exclude<RecordKind,"observation">;statement:string;evidence_ids?:string[];verdict?:string;artifact_refs?:string[]}, semantic?:LocalBaseCommit,verifyParent?:()=>void):LedgerRecord {
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     if (!["claim", "result", "concern", "assessment", "qa"].includes(input.kind)) throw new Error("Only the host observer may record observations")
     const statement = nonempty(input.statement, "statement")
@@ -490,7 +508,8 @@ export class Store {
         semantic.signal.throwIfAborted()
         this.requireLocalBaseWriter(semantic.storeID)
         assertClassification(this.db)
-        recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material,semantic.claims)
+        verifyParent?.()
+        recheckLocalBaseMaterial(this.db,semantic.storeID,semantic.material,semantic.claims,semantic.work)
         for(const ref of semantic.workRefs)this.collaboration.resolveWork(ref)
       }
       const fingerprint = focus ? subject(this.action(focus.action_id), this.plan(focus.action_id), focus.node_id) : undefined

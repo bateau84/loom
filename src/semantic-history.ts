@@ -1,0 +1,654 @@
+import { createHash } from "node:crypto"
+import { canonical, ProcessingBudget, PROCESSING_LIMITS, type LedgerRecord } from "./model.js"
+import type { Store } from "./store.js"
+import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedLedgerPin } from "./semantic-reader.js"
+import { inspectLocalMeaning, claimPin, type LocalSemanticValue, type LocalClaimKey } from "./semantic-meaning.js"
+import { executeLocalReadSelection, executeExactReadSelection, prepareCurrentLedgerRead, resumeLocalReadSelection,
+  resumeAcknowledgementRead, resumeExactContinuation, stageAcknowledgementOrigin, stageExactOrigin, semanticReadFailure, type LedgerReadAuthority } from "./semantic-domain.js"
+import { SemanticReadBudget } from "./semantic-read-budget.js"
+import type { LocalCandidateAuthority } from "./semantic-reader.js"
+import type { SemanticAcknowledgements, SemanticInvocation, LocalReadIntent, LocalReadSelection, LocalReadTarget, LocalReturnedTarget, ExactReadIntent, ExactReadOrigin } from "./semantic-ack.js"
+import { decodeSemanticHistoryEnvelope, SEMANTIC_APPENDIX } from "./semantic-history-wire.js"
+import { InvalidHistoryInput, UnsupportedHistoryInput, parseHistoryRequest, type HistoryFormat, type HistoryNeed } from "./semantic-history-input.js"
+export { isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history-input.js"
+
+type Read=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
+type Candidate=Read["candidates"][number]&{selectedSlots?:readonly number[]}
+type Meaning=LocalSemanticValue["statement"]
+type Pin=LocalResolvedLedgerPin
+const refuse=():never=>{throw new SemanticReaderUnavailable()}
+const invalidate=():never=>{throw new SemanticReadInvalidated()}
+const format="loom-semantic-history/v1" as const
+const sha=(text:string)=>createHash("sha256").update(text,"utf8").digest("hex")
+const pin=(p:Pin)=>({key:p.key,revision:p.revision,representation:p.representation})
+const id=(p:Pin,slot:number):LocalClaimKey=>({record:p.key,revision:p.revision,slot})
+const key=(p:Pin)=>canonical(p)
+const same=(a:Pin,b:Pin)=>key(a)===key(b)
+const publicRef=(r:Extract<Meaning["scope"]["subjects"][number],{kind:"source"}>["ref"])=>r.state==="established"?
+  {state:"established",pin:pin(r.pin),basis:r.basis.map(pin)}:{state:"qualified",locator:r.locator,reason:r.reason}
+const subject=(s:Meaning["scope"]["subjects"][number])=>s.kind==="source"?{kind:s.kind,ref:publicRef(s.ref)}:
+  s.kind==="described"?{kind:s.kind,description:s.description}:{kind:s.kind,ref:s.ref}
+const exactSubject=(p:Pin)=>({kind:"source",ref:{state:"established",pin:pin(p),basis:[pin(p)]}})
+const evidence=(e:Meaning["evidence"][number])=>({ref:publicRef(e.ref),role:e.role,stage:e.stage,strength:e.strength,
+  actor:e.actor,scope:e.scope,basis:e.basis.map(pin)})
+const gaps=(kind:string,detail:string)=>({kind,detail})
+const qualified=()=>gaps("coverage-limited","Only admitted local ledger material; other owners and overall historical coverage are not established.")
+const gapDetail=()=>gaps("permitted-detail-unselected","Additional permitted detail is not on this page; use the named next read or a narrower explicit question.")
+const textOf=(r:LedgerRecord)=>typeof r.data.statement==="string"?r.data.statement:""
+const slots=(c:Candidate)=>{
+  const raw=c.record.data.semantic_v1
+  if(raw===undefined)return [{text:textOf(c.record),meaning:null,slot:0}]
+  const value=inspectLocalMeaning(raw,c.pin.key.store_id,{session_id:c.record.session_id,agent:c.record.agent}).semantic
+  return [{text:textOf(c.record),meaning:value.statement,slot:0},...value.additional.map((v,i)=>({text:v.statement,meaning:v.meaning,slot:i+1}))]
+}
+function target(c:Candidate,r:Meaning["relations"][number]){
+  const t=r.target
+  if(t.kind==="prior-claim")return {pin:claimPin(t.claim,c.pin.key.store_id),endpoint:{kind:"claim",claim:t.claim}}
+  if(t.kind==="local-claim")return {pin:c.pin,endpoint:{kind:"claim",claim:id(c.pin,t.slot)}}
+  if(t.ref.state==="established")return {pin:t.ref.pin,endpoint:{kind:"source",pin:pin(t.ref.pin)}}
+  return null
+}
+function relations(c:Candidate,s:ReturnType<typeof slots>[number]){
+  return (s.meaning?.relations??[]).flatMap(r=>{
+    const to=target(c,r)
+    return to?[{meaning:"authored",kind:r.kind,from:{kind:"claim",claim:id(c.pin,s.slot)},to:to.endpoint,
+      provenance:id(c.pin,s.slot),scope:r.scope,basis:r.basis.map(evidence),qualification:r.qualification}]:[]
+  })
+}
+const stop=new Set("what which when where how does did has have are was were the and for from about know with this that our can should could would will you into why all any".split(" "))
+const words=(text:string)=>new Set((text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu)??[]).filter(w=>w.length>=3&&!stop.has(w)))
+function subjectMatch(c:Candidate,m:Meaning|null,p:Pin){
+  // Compare exact author-established subjects, including a check's own
+  // tested subject. A relation to a diagnosis alone cannot establish that
+  // the check applies to every revision of the diagnosis's subject.
+  const exact=(s:Meaning["scope"]["subjects"][number])=>s.kind==="source"&&s.ref.state==="established"&&same(s.ref.pin,p)
+  return same(c.pin,p)||!!m&&(m.scope.subjects.some(exact)||m.checks.some(check=>exact(check.subject))||
+    m.applicability.some(applicability=>exact(applicability.subject)))
+}
+function hasDecisionBasis(m:Meaning|null){
+  // An authored statement with an empty enrichment is retained knowledge,
+  // not by itself a scoped decision basis. Keep it as a candidate, without
+  // fabricating a verdict or treating matching vocabulary as evidence.
+  return !!m&&(m.evidence.length>0||m.relations.length>0||m.checks.length>0||m.authority!==null||m.applicability.length>0||
+    (m.scope.subjects.length>0||m.scope.proposition!==null||m.scope.conditions!==null)&&
+      (m.limitations.length>0||m.open_questions.length>0||m.next_discriminating_check!==null))
+}
+const materialKinds=new Set(["supports","challenges","contradicts","addresses","assesses","contests","supersedes","governing-basis"])
+function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarget){
+  const terms=words(question+" "+(page.description??""))
+  const scores=new Map<string,number>(),edges=new Map<string,Set<string>>(),materialEdges=new Map<string,Set<string>>()
+  const nodes=new Map<string,{candidate:Candidate;slot:number}>()
+  const nodeID=(c:Candidate,slot:number)=>canonical(c.record.data.semantic_v1===undefined?pin(c.pin):id(c.pin,slot))
+  const roots=new Map(read.candidates.map(c=>[key(c.pin),c]))
+  const exact=seed?.kind==="source"?[seed.pin]:seed?.kind==="claim"?[]:page.pair??(page.subject?[page.subject]:[])
+  const originals=new Set(read.originals.map(o=>key(o.pin)))
+  if(exact.some(p=>!originals.has(key(p)))||seed?.kind==="claim"&&!originals.has(key(claimPin(seed.claim,read.boundary.storeID))))return refuse()
+  for(const c of read.candidates)for(const s of slots(c)){
+    read.budget.candidate("significant",1,0,0)
+    nodes.set(nodeID(c,s.slot),{candidate:c,slot:s.slot})
+  }
+  const link=(a:string,b:string,material:boolean)=>{
+    if(!nodes.has(b)||a===b)return
+    let set=edges.get(a);if(!set)edges.set(a,set=new Set());set.add(b)
+    if(material){let related=materialEdges.get(a);if(!related)materialEdges.set(a,related=new Set());related.add(b)}
+  }
+  for(const c of read.candidates){
+    read.budget.candidate("significant",1,0,0)
+    for(const s of slots(c)){
+      read.budget.candidate("significant",1,0,0)
+      const here=nodeID(c,s.slot),scope=s.meaning?.scope
+      let score=0
+      if(seed?.kind==="claim"){
+        if(here===canonical(seed.claim))score=2
+      }else if(exact.length){
+        if(exact.some(p=>subjectMatch(c,s.meaning,p)))score=1
+        for(const e of s.meaning?.evidence??[]){
+          read.budget.candidate("dependencies",0,0,1)
+          if(e.ref.state==="established"){const evidencePin=e.ref.pin;if(exact.some(p=>same(p,evidencePin)))score=1}
+        }
+        if(s.slot===0&&Array.isArray(c.record.data.evidence_ids)&&exact.some(p=>c.record.data.evidence_ids instanceof Array&&
+          c.record.data.evidence_ids.includes(p.key.record_id)&&c.basis.some(b=>same(b,p))))score=1
+      }else{
+        const content=words([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
+        for(const term of terms)if(content.has(term))score++
+      }
+      for(const r of s.meaning?.relations??[]){
+        read.budget.candidate("dependencies",0,0,1)
+        const t=r.target
+        if(t.kind==="prior-claim"||t.kind==="local-claim"){
+          const claim=t.kind==="prior-claim"?t.claim:id(c.pin,t.slot),there=canonical(claim)
+          link(here,there,materialKinds.has(r.kind));link(there,here,materialKinds.has(r.kind))
+          if(seed?.kind==="claim"&&there===canonical(seed.claim)||exact.some(p=>same(p,claimPin(claim,read.boundary.storeID))))score=Math.max(score,1)
+        }else if(t.ref.state==="established"){
+          const targetPin=t.ref.pin,other=roots.get(key(targetPin))
+          if(other){const there=nodeID(other,0);link(here,there,materialKinds.has(r.kind));link(there,here,materialKinds.has(r.kind))}
+          if(exact.some(p=>same(p,targetPin)))score=Math.max(score,1)
+        }
+      }
+      if(score>0)scores.set(here,score)
+    }
+  }
+  // Follow exact authored adjacency by slot, not all claims in a record.
+  // A material counterpoint with different wording remains discoverable.
+  const queue=[...scores.keys()]
+  for(let i=0;i<queue.length;i++){
+    read.budget.check()
+    for(const neighbor of edges.get(queue[i]!)??[]){
+      read.budget.candidate("dependencies",0,0,1)
+      if(!scores.has(neighbor)){scores.set(neighbor,0);queue.push(neighbor)}
+    }
+  }
+  // Determine proposition groups from actual material relationships, not
+  // time/title similarity or a record's other slots. Rank anchored material
+  // groups ahead of optional lexical candidates, even if the latter repeat
+  // more question words. An exact authored relation remains attributed.
+  const assigned=new Set<string>()
+  const groups:{members:string[];score:number;related:boolean;anchor:string}[]=[]
+  const chronology=(a:string,b:string)=>nodes.get(a)!.candidate.record.created_at.localeCompare(nodes.get(b)!.candidate.record.created_at)||a.localeCompare(b)
+  for(const node of scores.keys()){
+    read.budget.candidate("significant",1,0,0)
+    if(assigned.has(node))continue
+    const members=[node];assigned.add(node)
+    for(let cursor=0;cursor<members.length;cursor++){
+      for(const neighbor of materialEdges.get(members[cursor]!)??[]){
+        read.budget.candidate("dependencies",0,0,1)
+        if(scores.has(neighbor)&&!assigned.has(neighbor)){assigned.add(neighbor);members.push(neighbor)}
+      }
+    }
+    const anchor=[...members].sort((a,b)=>scores.get(b)!-scores.get(a)!||chronology(a,b))[0]!
+    groups.push({members,score:scores.get(anchor)!,related:members.length>1,anchor})
+  }
+  groups.sort((a,b)=>Number(b.related&&b.score>0)-Number(a.related&&a.score>0)||
+    b.score-a.score||chronology(a.anchor,b.anchor))
+  // The existing selection cursor is record-based. Coalesce only selected
+  // slots in the same exact record, preserving the first material group
+  // position; do not select other slots or manufacture relations.
+  const records=new Map<string,{candidate:Candidate;slots:number[]}>()
+  for(const group of groups){
+    const members=[group.anchor,...group.members.filter(n=>n!==group.anchor).sort(chronology)]
+    for(const node of members){
+      read.budget.candidate("significant",1,0,0)
+      const {candidate,slot}=nodes.get(node)??refuse(),k=key(candidate.pin)
+      const retained=records.get(k)??{candidate,slots:[]}
+      retained.slots.push(slot);records.set(k,retained)
+    }
+  }
+  return [...records.values()].map(g=>({...g.candidate,selectedSlots:g.slots.sort((a,b)=>a-b)}))
+}
+const selectedSlots=(c:Candidate)=>slots(c).filter(s=>!c.selectedSlots||c.selectedSlots.includes(s.slot))
+const orderedMembers=(all:readonly Candidate[])=>all.map(c=>({pin:c.pin,role:"significant",basis:c.basis,slots:c.selectedSlots}))
+
+type Position={stance:"supported-within-scope"|"challenged"|"contradicted"|"scoped-supersession"|"unresolved";
+  basis:LocalClaimKey;scope:string;qualification:string}
+function incomingPositions(read:Read){
+  const result=new Map<string,Position[]>()
+  for(const c of read.candidates)for(const s of slots(c)){
+    read.budget.candidate("significant",1,0,0)
+    for(const r of s.meaning?.relations??[]){
+      read.budget.candidate("dependencies",0,0,1)
+      const t=r.target
+      if(t.kind==="source")continue
+      const claim=t.kind==="prior-claim"?t.claim:id(c.pin,t.slot)
+      const stance:Position["stance"]|null=r.kind==="supports"?"supported-within-scope":r.kind==="challenges"||r.kind==="contests"?"challenged":
+        r.kind==="contradicts"?"contradicted":r.kind==="supersedes"?"scoped-supersession":r.kind==="addresses"||r.kind==="assesses"?"unresolved":null
+      if(!stance)continue
+      const k=canonical(claim),positions=result.get(k)??[]
+      // A failed/pass check is a scoped assessment, not automatically a
+      // contradiction/support verdict on the related proposition.
+      const checks=r.kind==="assesses"?[...new Set((s.meaning?.checks??[]).map(check=>check.result))]:[]
+      const qualifier=checks.length?"Authored assessment; reported check results: "+checks.join(", ")+". Not a verdict on the target. ":
+        "Authored relation, not independent confirmation. "
+      positions.push({stance,basis:id(c.pin,s.slot),scope:r.scope,qualification:qualifier+r.qualification})
+      result.set(k,positions)
+    }
+  }
+  return result
+}
+function proposition(c:Candidate,s:ReturnType<typeof slots>[number],read:Read,positions:ReadonlyMap<string,Position[]>){
+  read.budget.candidate("significant",1,0,0)
+  const m=s.meaning
+  const own=m?id(c.pin,s.slot):pin(c.pin)
+  const links=relations(c,s)
+  const observations=s.slot===0&&Array.isArray(c.record.data.evidence_ids)?c.record.data.evidence_ids:[]
+  const supporting=c.basis.flatMap(p=>observations.includes(p.key.record_id)?[{ref:{state:"established",pin:pin(p),basis:[pin(p)]},
+    role:"citation",stage:"cited",strength:"reported",actor:{session_id:c.record.session_id,agent:c.record.agent},
+    scope:"Retained ordinary observation citation; not independent verification.",basis:[]}]:[])
+  read.budget.candidate("dependencies",0,0,links.length+supporting.length)
+  return {id:own,text:s.text,attribution:{session_id:c.record.session_id,agent:c.record.agent},meaning:m?"authored":"qualified-candidate",
+    subject_scope:{subjects:m?.scope.subjects.map(subject)??[],conditions:m?.scope.conditions??null,proposition:m?.scope.proposition??null},
+    limitations:m?.limitations??["Legacy ordinary record; no scoped semantic interpretation established."],
+    evidence:[...(m?.evidence.map(evidence)??[]),...supporting],relations:links,
+    checks:m?.checks.map(c=>({proposition:c.proposition,subject:subject(c.subject),method:c.method,conditions:c.conditions,criteria:c.criteria,result:c.result,
+      coverage:c.coverage,basis:c.basis.map(evidence),strength:c.strength}))??[],
+    authority:m?.authority?{standing:m.authority.standing,scope:m.authority.scope,basis:m.authority.basis.map(evidence),qualification:m.authority.qualification}:null,
+    applicability:m?.applicability.map(a=>({subject:subject(a.subject),conditions:a.conditions,standing:a.standing,basis:a.basis.map(evidence),qualification:a.qualification}))??[],
+    positions:m?positions.get(canonical(id(c.pin,s.slot)))??[]:[],open_questions:m?.open_questions??[],next_discriminating_check:m?.next_discriminating_check??null,
+    gaps:[...(!m?[gaps("judgment-not-established","No authored semantic interpretation of this retained statement.")]:[]),
+      ...(m?.relations.some(r=>r.target.kind==="source"&&r.target.ref.state==="qualified")?[gaps("possible-relation","An authored relation has no established exact endpoint.")]:[])],
+    expand:[] as ReturnType<typeof expansionTarget>[]}
+}
+const baseAction={tool:"loom.history" as const}
+const nextAction=(token:string)=>({...baseAction,purpose:"continue",label:"Continue",description:"Read the next bound portion under current authority.",input:{operation:"continue",handle:token}})
+const inspectAction=(p:Pin,token:string,label="Inspect exact original")=>({...baseAction,purpose:"inspect",label,description:"Read the retained source under the current authorized binding.",target:pin(p),input:{operation:"inspect",handle:token}})
+const expansionTarget=(target:LocalReadTarget)=>target.kind==="source"?{kind:"source",pin:pin(target.pin)}:{kind:"proposition",id:target.claim}
+const expandAction=(target:LocalReadTarget,token:string,label="Explore related work")=>({...baseAction,purpose:"expand",label,description:"Follow the permitted authored connections of this exact target.",target:expansionTarget(target),direction:"both",role:null,input:{operation:"expand",handle:token}})
+const compareAction=(left:Pin,right:Pin,token:string)=>({...baseAction,purpose:"compare",label:"Compare the two exact retained records",description:"Keep their attributed scopes and verification distinct.",left:exactSubject(left),right:exactSubject(right),input:{operation:"compare",handle:token}})
+type FoundationView=ReturnType<typeof makeFoundation>
+function makeFoundation(read:Read,question:string,page:HistoryNeed,propositions:ReturnType<typeof proposition>[],more:boolean,omitted:boolean,
+  navigation:unknown[],next:string|null,record_references:unknown[]=[],selection:string|null=null,adequate=true){
+  return {format:"loom-decision-foundation/v1",question,subject:page.subject?exactSubject(page.subject):page.description?{kind:"described",description:page.description}:null,
+    historical_or_current:page.temporal,intent:null,propositions,gaps:[qualified(),...(more||omitted?[gapDetail()]:[]),
+      ...(adequate?[]:[gaps("judgment-not-established","No adequate scoped authored decision basis was selected.")])],
+    coverage:[{state:"partial",scope:"admitted local ledger",limitation:"No completeness or cross-owner claim."}],
+    scope_label:typeof read.boundary.scope==="string"?read.boundary.scope:"requested local Sessions",as_of:read.boundary.asOf,
+    selection,next,navigation,record_references}
+}
+type FoundationResult={kind:"foundation";format:typeof format;status:"available"|"insufficient";view:FoundationView|null;comparison:unknown;limitation?:unknown}
+function envelope(result:Record<string,unknown>,mode:HistoryFormat){
+  const json=JSON.stringify({result})
+  if(mode==="json")return json
+  // Literal evidence, not Markdown/HTML instructions or links. Encode all
+  // control/format characters and escape Markdown metacharacters.
+  const literal=(s:string)=>s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,c=>"\\u"+c.codePointAt(0)!.toString(16).padStart(4,"0"))
+    .replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]!))
+    .replace(/[\\`*_{}\[\]()#+.!|~-]/g,c=>"\\"+c)
+  const detail=(v:unknown):string=>literal(typeof v==="string"?v:JSON.stringify(v)??"unknown")
+  const view=result.kind==="foundation"||result.kind==="report"?(result as FoundationResult).view:null
+  const lines:string[]=[]
+  if(view){
+    lines.push("# Decision foundation",detail(view.question),"Scope: "+detail(view.scope_label)+"; "+view.historical_or_current+".",
+      "As of: "+detail(view.as_of))
+    if(view.subject)lines.push("Subject: "+detail(view.subject))
+    if(result.comparison)lines.push("Comparison: "+detail(result.comparison))
+    for(const [i,p] of view.propositions.entries()){
+      lines.push("## "+(i+1)+". "+detail(p.text),"Attribution: "+detail(p.attribution)+"; "+p.meaning)
+      if(p.subject_scope.subjects.length||p.subject_scope.conditions||p.subject_scope.proposition)lines.push("Scope: "+detail(p.subject_scope))
+      for(const x of p.limitations)lines.push("- Limitation: "+detail(x))
+      for(const x of p.positions)lines.push("- Attributed position: "+detail(x.stance)+"; "+detail(x.scope)+"; "+detail(x.qualification)+"; basis "+detail(x.basis))
+      for(const x of p.evidence)lines.push("- Evidence: "+detail(x.role)+"; "+detail(x.stage)+"; "+detail(x.strength)+"; "+detail(x.scope)+"; source "+detail(x.ref))
+      for(const x of p.relations)lines.push("- Authored relation: "+detail(x.kind)+"; "+detail(x.scope)+"; "+detail(x.qualification)+"; target "+detail(x.to)+"; provenance "+detail(x.provenance))
+      for(const x of p.checks)lines.push("- Check: "+detail(x))
+      if(p.authority)lines.push("- Authority: "+detail(p.authority))
+      for(const x of p.applicability)lines.push("- Applicability: "+detail(x))
+      for(const x of p.gaps)lines.push("- Gap: "+detail(x.detail))
+      for(const x of p.open_questions)lines.push("- Open question: "+detail(x))
+      if(p.next_discriminating_check)lines.push("Next discriminating check: "+detail(p.next_discriminating_check))
+    }
+    lines.push("## Coverage and limitations",...view.gaps.map(g=>"- "+detail(g.detail)),...view.coverage.map(c=>"- "+detail(c)))
+  }else if(result.kind==="original"){
+    lines.push("# Exact retained original","Representation: "+detail(result.representation),
+      "The canonical fragment, offsets and complete stream digest appear in the technical appendix.")
+  }else lines.push("# Semantic history","The requested view is not available.")
+  if(result.limitation)lines.push("Limitation: "+detail(result.limitation))
+  const navigation=view?.navigation??(Array.isArray(result.navigation)?result.navigation:[])
+  const refs=view?.record_references??(Array.isArray(result.record_references)?result.record_references:[])
+  const label=(v:unknown)=>v&&typeof v==="object"&&"label" in v&&"description" in v?
+    "- "+detail(v.label)+": "+detail(v.description):""
+  if(navigation.length||refs.length)lines.push("## Next reads and recording references",...navigation.map(label),...refs.map(label))
+  return lines.join("\n\n")+SEMANTIC_APPENDIX+json
+}
+const placeholder="sk1_"+"0".repeat(32)
+const fits=(read:Read,content:string)=>Buffer.byteLength(content,"utf8")<=read.budget.limits.maxResponseBytes&&content.split("\n").length<=read.budget.limits.maxResponseLines
+const ensure=(read:Read,content:string)=>{read.budget.check();if(!fits(read,content))return refuse()
+  decodeSemanticHistoryEnvelope(content,!content.startsWith("{"));return content}
+const bound=20
+function pageView(read:Read,all:readonly Candidate[],offset:number,question:string,page:HistoryNeed,mode:HistoryFormat,
+  currentCount?:number,report=false){
+  const selected=all.slice(offset,offset+(currentCount??page.limit))
+  const positions=incomingPositions(read)
+  const groups=selected.map(c=>selectedSlots(c).map(s=>proposition(c,s,read,positions)))
+  const originals=new Map(read.originals.map(o=>[canonical(pin(o.pin)),o]))
+  const byClaim=new Map(read.originals.map(o=>[canonical({record:o.pin.key,revision:o.pin.revision}),o]))
+  const adequate=(c:Candidate,s:ReturnType<typeof slots>[number])=>{read.budget.candidate("significant",1,0,0);return hasDecisionBasis(s.meaning)}
+  const available=all.some(c=>selectedSlots(c).some(s=>adequate(c,s)))
+  const pair=page.pair
+  const membership=(p:Pin,items:readonly Candidate[])=>items.flatMap(c=>selectedSlots(c).flatMap(s=>{
+    read.budget.candidate("significant",1,0,0)
+    return subjectMatch(c,s.meaning,p)?[s.meaning?id(c.pin,s.slot):pin(c.pin)]:[]
+  }))
+  const paired=pair?pair.every(p=>all.some(c=>selectedSlots(c).some(s=>adequate(c,s)&&subjectMatch(c,s.meaning,p)))):true
+  const insufficient=()=>({intents:[] as LocalReadIntent[],returnedTargets:[] as LocalReturnedTarget[],
+    serialize:(_tokens:readonly string[])=>ensure(read,envelope({kind:"foundation",format,status:"insufficient",view:null,comparison:null,
+      limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish an adequate scoped authored decision basis."}},mode))})
+  if(!selected.length||!paired)return insufficient()
+  for(let count=selected.length;count>=1;count--){
+    read.budget.check()
+    if(currentCount!==undefined&&count!==currentCount)return refuse()
+    const props=groups.slice(0,count).flat()
+    const more=offset+count<all.length
+    type Offer={intent:LocalReadIntent;targets:LocalReturnedTarget[];render:(token:string)=>unknown|null;reference?:boolean}
+    const required:Offer[]=[{intent:{purpose:"current-page",position:offset,count},targets:[],render:()=>null}]
+    if(more)required.push({intent:{purpose:"continue-foundation",position:offset+count},targets:[],render:nextAction})
+    const material:Offer[]=[],optional:Offer[]=[],seen=new Set<string>()
+    const sourceMap=new Map<string,Pin>(),claimMap=new Map<string,LocalClaimKey>()
+    const directEvidence=new Map<string,Pin>(),relationSources=new Map<string,Pin>(),relatedClaims=new Map<string,LocalClaimKey>()
+    // Extract only actually public identities, not the owner's private
+    // hydration/dependency list. Keep the material roles separate from
+    // generic source fan-out.
+    const visit=(v:unknown,sources:Map<string,Pin>,claims:Map<string,LocalClaimKey>)=>{
+      if(!v||typeof v!=="object")return
+      read.budget.check()
+      if(Array.isArray(v)){for(const x of v)visit(x,sources,claims);return}
+      const obj=v as Record<string,unknown>
+      if(Object.hasOwn(obj,"key")&&Object.hasOwn(obj,"revision")&&Object.hasOwn(obj,"representation")){
+        read.budget.candidate("dependencies",0,0,1)
+        const o=originals.get(canonical(obj));if(o)sources.set(key(o.pin),o.pin)
+        return
+      }
+      if(Object.hasOwn(obj,"record")&&Object.hasOwn(obj,"revision")&&Object.hasOwn(obj,"slot")){
+        read.budget.candidate("dependencies",0,0,1)
+        const o=byClaim.get(canonical({record:obj.record,revision:obj.revision}))
+        if(o&&typeof obj.slot==="number"&&Number.isSafeInteger(obj.slot)&&obj.slot>=0&&obj.slot<o.claimSlots){
+          const claim=id(o.pin,obj.slot);claims.set(canonical(claim),claim);sources.set(key(o.pin),o.pin)
+        }
+        return
+      }
+      for(const value of Object.values(obj))visit(value,sources,claims)
+    }
+    for(const p of props){
+      visit(p,sourceMap,claimMap)
+      visit(p.evidence,directEvidence,relatedClaims)
+      visit(p.checks,directEvidence,relatedClaims)
+      visit(p.authority,directEvidence,relatedClaims)
+      visit(p.applicability,directEvidence,relatedClaims)
+      // These positions/relations can point at exact claims outside this
+      // page. They get claim-level exploration, not only record inspection.
+      visit(p.positions,relationSources,relatedClaims)
+      visit(p.relations.filter(r=>materialKinds.has(r.kind)),relationSources,relatedClaims)
+    }
+    const label=(p:Pin)=>{
+      const o=originals.get(canonical(pin(p)))??refuse()
+      return o.record.kind+" by "+Array.from(o.record.agent).slice(0,60).join("")+" ("+p.revision.slice(0,12)+")"
+    }
+    const add=(lane:Offer[],target:LocalReadTarget,purpose:"inspect"|"expand"|"record-reference")=>{
+      read.budget.candidate("dependencies",0,0,1)
+      const identity=purpose+canonical(target)
+      if(seen.has(identity))return
+      const p=target.kind==="source"?target.pin:claimPin(target.claim,read.boundary.storeID)
+      seen.add(identity)
+      const targets=[{purpose,target}]
+      if(purpose==="inspect")lane.push({intent:{purpose,target:p},targets,render:t=>inspectAction(p,t,"Inspect "+label(p))})
+      else if(purpose==="expand")lane.push({intent:{purpose,target,direction:"both",role:null,question,limit:page.limit},targets,
+        render:t=>expandAction(target,t,"Explore "+label(p)+(target.kind==="claim"?" claim "+target.claim.slot:""))})
+      else lane.push({intent:{purpose,target},targets,reference:true,
+        render:token=>({label:"Reference "+label(p)+(target.kind==="claim"?" claim "+target.claim.slot:""),
+          description:"Use only in ordinary recording under current parent and source authority.",
+          target:target.kind==="source"?{kind:"source",pin:pin(target.pin)}:{kind:"claim",claim:target.claim},
+          reference:{kind:"returned",target_kind:target.kind,handle:token}})})
+    }
+    // Every displayed significant slot retains its own reference and
+    // expansion, and its exact original remains inspectable. Reduce the
+    // page, rather than silently strip these actions under saturation.
+    for(const c of selected.slice(0,count)){
+      for(const s of selectedSlots(c)){
+        const target:LocalReadTarget=s.meaning?{kind:"claim",claim:id(c.pin,s.slot)}:{kind:"source",pin:c.pin}
+        add(required,target,"record-reference");add(required,target,"expand")
+      }
+      add(required,{kind:"source",pin:c.pin},"inspect")
+    }
+    // Prioritize direct evidence and material claim endpoints before generic
+    // inspections/expansion of every encountered identity. Supporting source
+    // recording offers remain separate from navigation handles.
+    // Preserve an actual material route in each relevant lane even if
+    // all remaining actions have to be trimmed. Do not allow many source
+    // identities to consume the entire claim-expansion allowance.
+    const reserveFirst=(targets:Iterable<LocalReadTarget>,purpose:"inspect"|"expand")=>{
+      for(const target of targets){
+        const previous=required.length
+        add(required,target,purpose)
+        if(required.length>previous)break
+      }
+    }
+    reserveFirst(Array.from(directEvidence.values(),p=>({kind:"source" as const,pin:p})),"inspect")
+    reserveFirst(Array.from(relatedClaims.values(),claim=>({kind:"claim" as const,claim})),"expand")
+    reserveFirst(Array.from(relationSources.values(),p=>({kind:"source" as const,pin:p})),"inspect")
+    for(const p of directEvidence.values())add(material,{kind:"source",pin:p},"inspect")
+    for(const claim of relatedClaims.values())add(material,{kind:"claim",claim},"expand")
+    for(const p of relationSources.values())add(material,{kind:"source",pin:p},"inspect")
+    for(const p of directEvidence.values())add(material,{kind:"source",pin:p},"record-reference")
+    for(const claim of relatedClaims.values())add(material,{kind:"claim",claim},"record-reference")
+    const first=selected[0],second=count>1?selected[1]:undefined
+    if(first&&second&&!pair){
+      const left={kind:"source" as const,pin:first.pin},right={kind:"source" as const,pin:second.pin}
+      optional.push({intent:{purpose:"compare",left,right,question,limit:page.limit},targets:[{purpose:"compare",target:left},{purpose:"compare",target:right}],
+        render:t=>compareAction(left.pin,right.pin,t)})
+    }
+    for(const p of sourceMap.values())add(optional,{kind:"source",pin:p},"inspect")
+    for(const claim of claimMap.values()){add(optional,{kind:"claim",claim},"expand");add(optional,{kind:"claim",claim},"record-reference")}
+    for(const p of sourceMap.values()){add(optional,{kind:"source",pin:p},"expand");add(optional,{kind:"source",pin:p},"record-reference")}
+    // One slot is reserved for the named fresh discovery (not a token);
+    // the internal current-page binding also consumes registry capacity.
+    if(required.length>bound-1)continue
+    const tail=[...material,...optional]
+    const plan=[...required,...tail.slice(0,bound-1-required.length)]
+    const comparison=pair?{left:exactSubject(pair[0]),right:exactSubject(pair[1]),left_propositions:membership(pair[0],selected.slice(0,count)),
+      right_propositions:membership(pair[1],selected.slice(0,count)),
+      limitations:[gaps("historical-applicability-unknown","Scoped retained statements only; no implied equivalence or current applicability.")]}:null
+    const reselect={...baseAction,purpose:"reselect",label:"Ask a fresh question",description:"Establish a new authorized selection; no reuse of old grants.",
+      input:{operation:"discover",question,temporal:page.temporal,limit:page.limit,
+        scope:typeof read.boundary.scope==="string"?{kind:read.boundary.scope}:read.boundary.scope,
+        ...(page.subject?{subject:{kind:"known",ref:{kind:"pin",pin:pin(page.subject)}}}:page.description?{subject:{kind:"described",description:page.description}}:{})}}
+    const result=(tokens:readonly string[])=>{
+      const returnedTargets=plan.flatMap(o=>o.targets),omitted=plan.length<required.length+tail.length
+      const view=makeFoundation(read,question,page,props,more,omitted,
+        [...plan.flatMap((o,i)=>{const v=o.reference?null:o.render(tokens[i]!);return v?[v]:[]}),reselect],
+        more?tokens[1]!:null,plan.flatMap((o,i)=>o.reference?[o.render(tokens[i]!)]:[]),tokens[0]!,available)
+      view.propositions=view.propositions.map(p=>({...p,expand:returnedTargets.filter(t=>t.purpose==="expand"&&
+        canonical(t.target.kind==="source"?pin(t.target.pin):t.target.claim)===canonical(p.id)).map(t=>expansionTarget(t.target))}))
+      if(report)return {kind:"report",format,status:"unavailable",basis_status:available?"available":"insufficient",view,
+        comparison:available?comparison:null,delivery:null,limitation:{code:"delivery-unavailable",detail:"HTML delivery unavailable; equivalent authorized text foundation."}}
+      return available?{kind:"foundation",format,status:"available",view,comparison}:
+        {kind:"foundation",format,status:"insufficient",view,comparison:null,limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish an adequate scoped authored decision basis."}}
+    }
+    const bounds=page.bounds??read.budget.limits
+    const fitsBound=(s:string)=>Buffer.byteLength(s,"utf8")<=bounds.maxResponseBytes&&s.split("\n").length<=bounds.maxResponseLines
+    // Remove only the lowest-priority optional offer until both formats
+    // fit. No optional fan-out can consume the required primary capacity.
+    while(plan.length>=required.length){
+      read.budget.candidate("significant",props.length,0,0)
+      const probe=result(plan.map(()=>placeholder))
+      if(fitsBound(envelope(probe,"json"))&&fitsBound(envelope(probe,"markdown")))
+        return {intents:plan.map(o=>o.intent),returnedTargets:plan.flatMap(o=>o.targets),
+          serialize:(tokens:readonly string[])=>ensure(read,envelope(result(tokens),mode))}
+      if(plan.length===required.length)break
+      plan.pop()
+    }
+  }
+  return refuse()
+}
+function originalBasis(read:Read,p:Pin){
+  const originals=new Map(read.originals.map(o=>[key(o.pin),o])),basis=new Map<string,Pin>()
+  const visit=(target:Pin)=>{
+    read.budget.candidate("dependencies",0,0,1)
+    if(basis.has(key(target)))return
+    const original=originals.get(key(target))
+    if(!original||!original.required)return refuse()
+    basis.set(key(target),target)
+    for(const dependency of original.required)visit(dependency)
+  }
+  visit(p)
+  return [...basis.values()]
+}
+function stream(record:LedgerRecord){
+  const bytes=canonical(record,new ProcessingBudget(PROCESSING_LIMITS.recordChars))
+  return {bytes,encoded:canonical({encoding:"utf8",value:bytes},new ProcessingBudget(PROCESSING_LIMITS.valueChars))}
+}
+type FragmentBounds=Readonly<{maxResponseBytes:number;maxResponseLines:number}>
+function originalView(read:Read,p:Pin,offset:number,mode:HistoryFormat,expected?:string,standalone=false,
+  boundIntent?:Extract<ExactReadIntent,{purpose:"original-next"}>){
+  read.budget.check()
+  const found=read.originals.find(o=>same(o.pin,p))
+  if(!found)return invalidate()
+  const {bytes,encoded}=stream(found.record),hash=sha(encoded)
+  if(sha(bytes)!==p.revision||expected!==undefined&&expected!==hash||offset<0||offset>=encoded.length)return invalidate()
+  const split=(n:number)=>n>0&&n<encoded.length&&/[\uD800-\uDBFF]/.test(encoded[n-1]!)&&/[\uDC00-\uDFFF]/.test(encoded[n]!)
+  if(split(offset))return invalidate()
+  const bounds:FragmentBounds=boundIntent?.response_bounds??{maxResponseBytes:read.budget.limits.maxResponseBytes,maxResponseLines:read.budget.limits.maxResponseLines}
+  const source={kind:"source" as const,pin:p}
+  const totalBytes=Buffer.byteLength(encoded,"utf8")
+  const build=(from:number,to:number)=>{
+    const more=to<encoded.length
+    const result=(tokens:readonly string[])=>({kind:"original",format,status:"available",
+      representation:{pin:pin(p),representation_sha256:p.revision,integrity:{kind:"owner-verified",basis:"Exact canonical retained ledger bytes and revision."},
+        coverage:{kind:"complete-selected-representation",detail:"Exact retained ledger original; not complete native history."},omissions:[]},
+      fragment:{encoding:"canonical-json",offset_unit:"utf16",from,to,total_characters:encoded.length,total_utf8_bytes:totalBytes,
+        content_json:encoded.slice(from,to),content_json_sha256:hash,complete:from===0&&!more},
+      relations:[],gaps:[],navigation:[...(more?[nextAction(tokens[0]!)]:[]),...(standalone?[expandAction(source,tokens[more?1:0]!)]:[])],
+      record_references:standalone?[{label:"Reference exact source",description:"Cite the exact original in ordinary recording.",
+        target:{kind:"source",pin:pin(p)},reference:{kind:"returned",target_kind:"source",handle:tokens[more?2:1]!}}]:[]})
+    return {more,result}
+  }
+  const fitsFragment=(from:number,to:number,limits:FragmentBounds)=>{
+    const {more,result}=build(from,to),probe=result(Array.from({length:(more?1:0)+(standalone?2:0)},()=>placeholder))
+    return (["json","markdown"] as const).every(f=>{
+      const content=envelope(probe,f)
+      return Buffer.byteLength(content,"utf8")<=limits.maxResponseBytes&&content.split("\n").length<=limits.maxResponseLines
+    })
+  }
+  const choose=(from:number)=>{
+    let to=Math.min(encoded.length,from+8192)
+    while(to>from){
+      read.budget.check()
+      if(split(to))to--
+      if(to>from&&fitsFragment(from,to,bounds))return to
+      to=from+Math.floor((to-from)/2)
+    }
+    return refuse()
+  }
+  // Every newly issued continuation binds the actual next interval, not a
+  // new request's maximum. Larger capacity cannot grow it; a lower cap
+  // that cannot carry it safely withholds it, without advancing the stream.
+  const to=boundIntent?offset+boundIntent.fragment_bound:choose(offset)
+  if(to>encoded.length||split(to)||!fitsFragment(offset,to,bounds)||!fitsFragment(offset,to,read.budget.limits))return invalidate()
+  const {more,result}=build(offset,to)
+  const intents:ExactReadIntent[]=[...(more?[{purpose:"original-next" as const,offset:to,fragment_bound:choose(to)-to,response_bounds:bounds}]:[]),
+    ...(standalone?[{purpose:"expand" as const,target:source,direction:"both" as const,role:null,question:"What retained work relates to this exact source?",limit:8},
+      {purpose:"record-reference" as const,target:source}]:[])]
+  return {from:offset,to,stream_sha256:hash,more,intents,serialize:(tokens:readonly string[])=>ensure(read,envelope(result(tokens),mode))}
+}
+function failure(status:"invalid"|"invalidated"|"unavailable",code:string,mode:HistoryFormat){
+  return envelope({kind:"failure",format,status,limitation:{code,detail:status==="invalidated"?"The action is no longer valid for this recipient and purpose. Make an explicit fresh request.":status==="invalid"?"Invalid or unsupported request.":"The requested eligible view is unavailable. A narrower explicit request may help."}},mode)
+}
+/** Shared controlled local consumer. All successful views use exactly one
+ * existing owner release; failed bindings never trigger an implicit search. */
+export async function executeSemanticHistory(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
+  authority:LedgerReadAuthority&LocalCandidateAuthority,signal:AbortSignal,raw:unknown){
+  let mode:HistoryFormat="json"
+  const safeFailure=(status:"invalid"|"invalidated"|"unavailable",code:string)=>{
+    const content=failure(status,code,mode),limits=authority.limits
+    if(!limits||Buffer.byteLength(content,"utf8")>Math.min(32768,limits.maxResponseBytes)||
+      content.split("\n").length>Math.min(1000,limits.maxResponseLines))return refuse()
+    decodeSemanticHistoryEnvelope(content,mode==="markdown");return content
+  }
+  try{
+    signal.throwIfAborted()
+    const request=parseHistoryRequest(raw,store.reviews.storeID)
+    mode=request.format
+    if(!("handle" in request)&&"question" in request){
+      return await executeLocalReadSelection(store,registry,invocation,authority,signal,request.scope,request.question,bound,read=>{
+        const all=ordered(read,request.question,request.page)
+        return {ordered:orderedMembers(all),...pageView(read,all,0,request.question,request.page,mode)}
+      },{projection:true,page:request.page,exactRoots:request.page.pair??(request.page.subject?[request.page.subject]:[])})
+    }
+    if("pin" in request){
+      return await executeExactReadSelection(store,registry,invocation,authority,signal,request.pin,3,read=>originalView(read,request.pin,0,mode,undefined,true))
+    }
+     let binding:ReturnType<SemanticAcknowledgements["historyBinding"]>
+    try{binding=registry.historyBinding(invocation,request.handle,request.operation)}catch(e){if(e instanceof SemanticReaderUnavailable)return invalidate();throw e}
+    if(binding.kind==="local-read"){
+      const purpose=binding.purpose as LocalReadIntent["purpose"]
+      const resumed=await resumeLocalReadSelection(store,registry,invocation,authority,signal,request.handle,purpose,undefined,bound,{projection:true})
+      let reservation:ReturnType<SemanticAcknowledgements["reserve"]>|undefined
+      try{
+        const {read,intent,selection}=resumed
+        reservation=registry.reserve(invocation,bound)
+        if(intent.purpose==="inspect"||intent.purpose==="original-next"){
+          // The first page-bound inspection reauthorizes the complete parent.
+          // A newly delivered exact original has its own owner basis thereafter.
+          const v=originalView(read,intent.target,intent.purpose==="inspect"?0:intent.offset,mode,
+            intent.purpose==="original-next"?intent.stream_sha256:undefined,true)
+          const origin:ExactReadOrigin={source:intent.target,material:originalBasis(read,intent.target),
+            representation_sha256:intent.target.revision,stream_sha256:v.stream_sha256,from:v.from,to:v.to}
+          const staged=registry.stageExactSelection(reservation,origin,v.intents)
+          const tokens=staged.tokens,content=ensure(read,v.serialize(tokens))
+          await read.release(content,tokens.length);signal.throwIfAborted();staged.publish();return content
+        }
+        if(!selection.page)return invalidate()
+        let all:Candidate[],offset=0,count:number|undefined,need=selection.page,question=selection.question
+        if(intent.purpose==="continue-foundation"||intent.purpose==="current-page"){
+          const candidates=new Map(read.candidates.map(c=>[key(c.pin),c]))
+          all=selection.ordered.map(c=>({...candidates.get(key(c.pin))??invalidate(),selectedSlots:c.slots}));offset=intent.position
+          if(intent.purpose==="current-page")count=intent.count
+        }else if(intent.purpose==="expand"){
+          question=intent.question
+          need={limit:intent.limit,temporal:need.temporal,bounds:need.bounds,subject:intent.target.kind==="source"?intent.target.pin:claimPin(intent.target.claim,selection.storeID)}
+          all=ordered(read,question,need,intent.target)
+        }else if(intent.purpose==="compare"){
+          const targetPin=(t:LocalReadTarget)=>t.kind==="source"?t.pin:claimPin(t.claim,selection.storeID)
+          question=intent.question;need={limit:intent.limit,temporal:need.temporal,bounds:need.bounds,pair:[targetPin(intent.left),targetPin(intent.right)]}
+          all=ordered(read,question,need)
+        }else return invalidate()
+        const asOf=intent.purpose==="expand"||intent.purpose==="compare"?new Date().toISOString():selection.asOf
+        const view=pageView({...read,boundary:{...read.boundary,asOf}},all,offset,question,need,mode,count,request.operation==="open-report")
+        const nextSelection:LocalReadSelection={...selection,asOf,question,page:need,ordered:orderedMembers(all),returnedTargets:view.returnedTargets}
+        const staged=view.intents.length?registry.stageLocalSelection(reservation,nextSelection,view.intents,read.originals):undefined
+        const tokens=staged?.tokens??[],content=ensure(read,view.serialize(tokens))
+        await read.release(content,tokens.length);signal.throwIfAborted();staged?.publish();return content
+      }finally{registry.release(reservation);resumed.releaseBinding()}
+    }
+    if(request.operation==="expand"&&(binding.kind==="acknowledgement"||binding.kind==="exact-read")){
+      const budget=new SemanticReadBudget(signal,authority.limits)
+      const staged=binding.kind==="acknowledgement"?
+        await stageAcknowledgementOrigin(store,registry,invocation,authority,budget,request.handle,"expand","claim"):
+        await stageExactOrigin(store,registry,invocation,authority,budget,request.handle,"expand",
+          (record,origin)=>sha(stream(record).encoded)===origin.stream_sha256)
+      try{
+        const seed:LocalReadTarget="target" in staged?staged.target:{kind:"source",pin:staged.origin.source}
+        const question="What retained work relates to this exact source?"
+        const page:HistoryNeed={limit:8,temporal:"current",subject:seed.kind==="source"?seed.pin:claimPin(seed.claim,store.reviews.storeID)}
+        return await executeLocalReadSelection(store,registry,invocation,authority,signal,"current-location",question,bound,read=>{
+          const all=ordered(read,question,page,seed)
+          return {ordered:orderedMembers(all),...pageView(read,all,0,question,page,mode)}
+        },{budget,projection:true,page,origins:[staged]})
+      }finally{staged.releaseBinding()}
+    }
+    if(binding.kind==="acknowledgement"&&request.operation==="inspect"){
+      const resumed=await resumeAcknowledgementRead(store,registry,invocation,authority,signal,request.handle,"inspect","source",3)
+      try{
+        const {read,origin}=resumed
+        const v=originalView(read,origin.record,0,mode,undefined,true)
+        const reservation=registry.reserve(invocation,3)
+        try{
+          const exact:ExactReadOrigin={source:origin.record,material:read.material,representation_sha256:origin.record.revision,
+            stream_sha256:v.stream_sha256,from:v.from,to:v.to}
+          const staged=registry.stageExactSelection(reservation,exact,v.intents)
+          const tokens=staged?.tokens??[],content=ensure(read,v.serialize(tokens))
+          await read.release(content,tokens.length);signal.throwIfAborted();staged?.publish();return content
+        }finally{registry.release(reservation)}
+      }finally{resumed.releaseBinding()}
+    }
+    if(binding.kind==="exact-read"&&request.operation==="continue"){
+      const resumed=await resumeExactContinuation(store,registry,invocation,authority,signal,request.handle,(read,origin)=>{
+        const found=read.originals.find(o=>same(o.pin,origin.source))
+        return !!found&&sha(stream(found.record).encoded)===origin.stream_sha256
+      },3)
+      try{
+        if(resumed.intent.purpose!=="original-next")return invalidate()
+        const {read,origin}=resumed,v=originalView(read,origin.source,resumed.intent.offset,mode,origin.stream_sha256,true,resumed.intent)
+        const reservation=registry.reserve(invocation,3)
+        try{
+          const staged=registry.stageExactSelection(reservation,{...origin,from:v.from,to:v.to},v.intents)
+          const tokens=staged?.tokens??[],content=ensure(read,v.serialize(tokens))
+          await read.release(content,tokens.length);signal.throwIfAborted();staged?.publish();return content
+        }finally{registry.release(reservation)}
+      }finally{resumed.releaseBinding()}
+    }
+    return safeFailure("unavailable","scope-unavailable")
+  }catch(error){
+    signal.throwIfAborted()
+    if(error instanceof InvalidHistoryInput)return safeFailure("invalid","invalid-input-or-reference")
+    if(error instanceof UnsupportedHistoryInput)return safeFailure("unavailable",error.code)
+    const result=semanticReadFailure(error)
+    return result==="invalidated"?safeFailure("invalidated","selection-invalid"):safeFailure("unavailable","scope-unavailable")
+  }
+}

@@ -9,7 +9,7 @@ import type { SemanticReadLimits } from "./semantic-read-budget.js"
 type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
   codemode?:boolean;automation?:unknown}>
 export type NativeReadInvocation=Readonly<{invocation:LedgerReadInvocation;location:SemanticDeployment;
-  codemode:boolean;signal:AbortSignal}>
+  codemode:boolean;signal:AbortSignal;purpose:"history"|"record-reference"}>
 /** Existing deployment/source-owner authority, supplied ONLY by trusted
  * composition. These methods must not perform independent native permission
  * assertions; the one budgeted adapter below owns every such assertion.
@@ -34,12 +34,12 @@ function mapping(value:unknown):Record<string,unknown>{
  * assertion request cannot change its caller, purpose or source identity. */
 export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,store:Store,
   deployment:SemanticDeployment,registry:SemanticAcknowledgements,owner:NativeLedgerReadOwner|undefined,
-  lifetime:AbortSignal){
+  lifetime:AbortSignal,purpose:NativeReadInvocation["purpose"]="history",invocationSignal?:AbortSignal){
   if(!owner||ctx.app.version!=="2.4.2"||tc.automation!==undefined)return refuse()
-  const signal=AbortSignal.any([tc.signal,lifetime])
+  const signal=invocationSignal??AbortSignal.any([tc.signal,lifetime])
   const invocation=Object.freeze({sessionID:tc.sessionID,agent:tc.agent,messageID:tc.messageID,callID:tc.id})
   const location=Object.freeze({...deployment})
-  const actual:NativeReadInvocation=Object.freeze({invocation,location,codemode:tc.codemode===true,signal})
+  const actual:NativeReadInvocation=Object.freeze({invocation,location,codemode:tc.codemode===true,signal,purpose})
   const semanticInvocation:SemanticInvocation=Object.freeze({actor:Object.freeze({session_id:tc.sessionID,agent:tc.agent}),
     message_id:tc.messageID,call_id:tc.id,location,store_instance_id:registry.instance})
   const live=async()=>{

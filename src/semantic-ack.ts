@@ -1,9 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { canonical, ProcessingBudget, PROCESSING_LIMITS, uid, type Actor, type Focus } from "./model.js"
 import type { Store } from "./store.js"
+import { decodeSemanticAcknowledgement } from "./semantic-history-wire.js"
 import type { LocalReadScope } from "./semantic-domain.js"
 import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin, type LocalReadOriginal } from "./semantic-reader.js"
-import type { LocalBaseWriteAuthority } from "./semantic-record.js"
+import { parseLocalBaseWrite, type LocalBaseWriteAuthority, type LocalWriteFinalizer, type PageWriteBasis } from "./semantic-record.js"
+import { SemanticAdmission, type SemanticReadBudget } from "./semantic-read-budget.js"
+import type { LedgerRecord } from "./model.js"
 import { inspectLocalMeaning, claimPin, type LocalClaimKey, type LocalSemanticValue, type ReturnedReferenceResolver } from "./semantic-meaning.js"
 
 /** Trusted composition seam, not a native eligibility detector. No default
@@ -47,30 +50,39 @@ type Binding={recipient:string;intent:Intent;origin:Origin;target:Target}
 export type LocalReadSelection=Readonly<{
   question:string;scope:LocalReadScope;storeID:string;through:number;asOf:string;
   sessions:readonly string[];resources:readonly string[];material:readonly LocalResolvedLedgerPin[];
-  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[]}>[];
-  returnedTargets:readonly LocalReturnedTarget[]
+  ordered:readonly Readonly<{pin:LocalResolvedLedgerPin;role:string;basis:readonly LocalResolvedLedgerPin[];claims?:readonly LocalClaimKey[];slots?:readonly number[]}>[];
+  returnedTargets:readonly LocalReturnedTarget[];
+  page?:Readonly<{limit:number;temporal:"current"|"historical";description?:string;subject?:LocalResolvedLedgerPin;pair?:readonly [LocalResolvedLedgerPin,LocalResolvedLedgerPin];bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>;
+  // Exact standalone/known-subject origins and separately pinned target inventory.
+  exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[]}>[];
+  targetBasis?:Readonly<{material:readonly LocalResolvedLedgerPin[];resources:readonly string[]}>
 }>
 export type LocalReadIntent=
   | Readonly<{purpose:"continue-foundation";position:number}>
+  | Readonly<{purpose:"current-page";position:number;count:number}>
   | Readonly<{purpose:"inspect";target:LocalResolvedLedgerPin}>
+  | Readonly<{purpose:"original-next";target:LocalResolvedLedgerPin;offset:number;stream_sha256:string}>
   | Readonly<{purpose:"expand";target:LocalReadTarget;direction:"outgoing"|"incoming"|"both";role:string|null;question:string;limit:number}>
   | Readonly<{purpose:"compare";left:LocalReadTarget;right:LocalReadTarget;question:string;limit:number}>
   | Readonly<{purpose:"record-reference";target:LocalReadTarget}>
 /** Explicitly included targets, independently eligible for the named
  * purpose in this page. Neither ordering nor material membership is an offer. */
 export type LocalReturnedTarget=Readonly<{
-  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation">;
+  purpose:Exclude<LocalReadIntent["purpose"],"continue-foundation"|"original-next"|"current-page">;
   target:LocalReadTarget
 }>
 export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
   representation_sha256:string;stream_sha256:string;from:number;to:number}>
 export type ExactReadIntent=
-  | Readonly<{purpose:"original-next";offset:number;fragment_bound:number}>
+  | Readonly<{purpose:"original-next";offset:number;fragment_bound:number;response_bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>
   | Readonly<{purpose:"expand";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>;direction:"incoming"|"both";role:string|null;question:string;limit:number}>
   | Readonly<{purpose:"record-reference";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>}>
 type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin;intent:ExactReadIntent}
 type LocalReadBinding={kind:"local-read";recipient:string;selection:LocalReadSelection;intent:LocalReadIntent}
 type Entry={binding:Binding|LocalReadBinding|ExactReadBinding;bytes:number;borrowed:number;group?:string}
+export type PageRecordingReference=Readonly<{selection:LocalReadSelection;target:LocalReadTarget;current():boolean}>
+type BorrowedRecordReference=Readonly<{target:LocalReadTarget;material:readonly LocalResolvedLedgerPin[];selection?:LocalReadSelection;current():boolean;release():void}>
+export type PageRecordingPreparation=Readonly<{budget:SemanticReadBudget;finalize:LocalWriteFinalizer}>
 function immutable<T>(value:T):T{
   if(value&&typeof value==="object"){
     for(const child of Object.values(value))immutable(child)
@@ -162,6 +174,37 @@ export class SemanticAcknowledgements{
   release(reservation:Reservation|undefined){
     if(reservation){reservation.active=false;this.reservations.delete(reservation)}
   }
+  /** Classify only an existing recipient/purpose-bound action. No owner access
+   * or fallback after a failed read. The consumer must still borrow/revalidate. */
+  historyBinding(invocation:SemanticInvocation,token:string,operation:"inspect"|"expand"|"continue"|"compare"|"open-report"){
+    if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
+    const entry=this.entries.get(token)
+    if(!entry||entry.binding.recipient!==recipient(invocation))return refuse()
+    const b=entry.binding
+    const purpose=typeof b.intent==="string"?b.intent:b.intent.purpose
+    if(operation==="continue"?purpose!=="continue-foundation"&&purpose!=="original-next":operation==="open-report"?purpose!=="current-page":purpose!==operation)return refuse()
+    return {kind:"kind" in b?b.kind:"acknowledgement" as const,purpose}
+  }
+  /** Standalone recording offers share the ordinary writer's exact dependency
+   * closure. A page-origin reference must not detach from its parent. */
+  borrowRecordReference(invocation:SemanticInvocation,token:string,kind:"source"|"claim"):BorrowedRecordReference{
+    const entry=this.entries.get(token)
+    if(entry&&"kind" in entry.binding&&entry.binding.kind==="local-read"){
+      const borrowed=this.borrowLocalSelection(invocation,token,"record-reference",kind)
+      const {selection,intent}=borrowed.binding
+      if(intent.purpose!=="record-reference"){borrowed.release();return refuse()}
+      return {target:intent.target,selection,material:selection.material,current:borrowed.current,release:borrowed.release}
+    }
+    if(entry&&"kind" in entry.binding&&entry.binding.kind==="exact-read"){
+      if(kind!=="source")return refuse()
+      const borrowed=this.borrowExactOrigin(invocation,token,"record-reference","source")
+      const {origin,intent}=borrowed.binding
+      if(intent.purpose!=="record-reference"){borrowed.release();return refuse()}
+      return {target:intent.target,material:origin.material,current:borrowed.current,release:borrowed.release}
+    }
+    const borrowed=this.borrow(invocation,token,"record-reference",kind)
+    return {target:borrowed.binding.target,material:borrowed.binding.origin.material,current:borrowed.current,release:borrowed.release}
+  }
   borrow(invocation:SemanticInvocation,token:string,intent:Intent,kind:"source"|"claim"){
     if(this.disposed||invocation.store_instance_id!==this.instance||!/^sk1_[A-Za-z0-9_-]{32}$/.test(token))return refuse()
     const entry=this.entries.get(token)
@@ -177,12 +220,20 @@ export class SemanticAcknowledgements{
     if(!intents.length||intents.length>20)return refuse()
     const material=new Set(selection.material.map(pin=>canonical(pin)))
     if(!selection.question.trim()||selection.question.length>8000||!Number.isSafeInteger(selection.through)||selection.through<0||
-      selection.ordered.some(member=>!material.has(canonical(member.pin))||member.basis.some(pin=>!material.has(canonical(pin))))||
+      selection.ordered.some(member=>!material.has(canonical(member.pin))||member.basis.some(pin=>!material.has(canonical(pin)))||
+        (member.slots!==undefined&&(!member.slots.length||new Set(member.slots).size!==member.slots.length||
+          member.slots.some(slot=>!Number.isSafeInteger(slot)||slot<0||slot>=Math.max(1,originals.find(o=>canonical(o.pin)===canonical(member.pin))?.claimSlots??0)))))||
       new Set(selection.ordered.map(member=>canonical(member.pin.key))).size!==selection.ordered.length)return refuse()
     assertLocalReturnedTargets(selection,originals)
     for(const intent of intents){
       if(intent.purpose==="continue-foundation"){
         if(!shape(intent,["purpose","position"])||!Number.isSafeInteger(intent.position)||intent.position<0||intent.position>=selection.ordered.length)return refuse()
+      }else if(intent.purpose==="current-page"){
+        if(!shape(intent,["purpose","position","count"])||!Number.isSafeInteger(intent.position)||intent.position<0||
+          !Number.isSafeInteger(intent.count)||intent.count<1||intent.count>20||intent.position+intent.count>selection.ordered.length)return refuse()
+      }else if(intent.purpose==="original-next"){
+        if(!shape(intent,["purpose","target","offset","stream_sha256"])||!Number.isSafeInteger(intent.offset)||intent.offset<1||!validHash(intent.stream_sha256)||
+          !selectionTarget(selection,"inspect",{kind:"source",pin:intent.target}))return refuse()
       }else if(intent.purpose==="inspect"){
         if(!shape(intent,["purpose","target"])||!selectionTarget(selection,"inspect",{kind:"source",pin:intent.target}))return refuse()
       }else if(intent.purpose==="expand"){
@@ -222,8 +273,12 @@ export class SemanticAcknowledgements{
       !origin.material.some(p=>canonical(p)===canonical(origin.source))||!intents.length||intents.length>20)return refuse()
     for(const intent of intents){
       if(intent.purpose==="original-next"){
-        if(!shape(intent,["purpose","offset","fragment_bound"])||intent.offset!==origin.to||
-          !Number.isSafeInteger(intent.fragment_bound)||intent.fragment_bound<1||intent.fragment_bound>8192)return refuse()
+        const bounds=intent.response_bounds
+        if(!shape(intent,bounds===undefined?["purpose","offset","fragment_bound"]:["purpose","offset","fragment_bound","response_bounds"])||intent.offset!==origin.to||
+          !Number.isSafeInteger(intent.fragment_bound)||intent.fragment_bound<1||intent.fragment_bound>8192||
+          bounds!==undefined&&(!shape(bounds,["maxResponseBytes","maxResponseLines"])||!Number.isSafeInteger(bounds.maxResponseBytes)||
+            bounds.maxResponseBytes<1||bounds.maxResponseBytes>32768||!Number.isSafeInteger(bounds.maxResponseLines)||
+            bounds.maxResponseLines<1||bounds.maxResponseLines>1000))return refuse()
       }else if(intent.purpose==="expand"){
         if(!shape(intent,["purpose","target","direction","role","question","limit"])||!shape(intent.target,["kind","pin"])||
           intent.target.kind!=="source"||canonical(intent.target.pin)!==canonical(origin.source)||
@@ -304,6 +359,7 @@ function checkEnvelope(content:string,limit:AcknowledgementLimits){
   // Count delivered bytes and lines, after escaping, across the complete
   // envelope. Never truncate the JSON or spill protected material.
   if(Buffer.byteLength(content,"utf8")>limit.maxBytes||content.split("\n").length>limit.maxLines)return refuse()
+  decodeSemanticAcknowledgement(content)
   return content
 }
 function envelope(result:ReturnType<typeof acknowledgement>){
@@ -332,9 +388,11 @@ export function semanticRecordInput(input:unknown){
  * composed. It is still the ordinary Store record transaction. No new tool,
  * formal work prerequisite, learning execution, or automatic replay. */
 export async function executeSemanticRecord(store:Store,registry:SemanticAcknowledgements,invocation:SemanticInvocation,
-  focus:()=>Focus|undefined,input:unknown,authority:SemanticRecordingAuthority,signal:AbortSignal):Promise<string>{
+  focus:()=>Focus|undefined,input:unknown,authority:SemanticRecordingAuthority,signal:AbortSignal,
+  preparePages?:(refs:readonly PageRecordingReference[],admission:SemanticAdmission)=>Promise<PageRecordingPreparation>):Promise<string>{
   signal.throwIfAborted()
-  await authority.assertRoute()
+  const admission=new SemanticAdmission(signal),finalWrite=admission.reserve(),acknowledge=admission.reserve()
+  await admission.run(()=>authority.assertRoute())
   signal.throwIfAborted()
   const limits=qualifiedLimits(authority)
   const currentLimits=()=> {
@@ -342,13 +400,43 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     return {maxBytes:Math.min(limits.maxBytes,current.maxBytes),maxLines:Math.min(limits.maxLines,current.maxLines)}
   }
   const actualFocus=focus()
-  const borrowed:ReturnType<SemanticAcknowledgements["borrow"]>[]=[]
+  const borrowed:BorrowedRecordReference[]=[]
+  const references=new Map<string,BorrowedRecordReference>()
   let reservation:Reservation|undefined
   const resolve:ReturnedReferenceResolver=(kind,token)=>{
-    const entry=registry.borrow(invocation,token,"record-reference",kind);borrowed.push(entry)
-    return entry.binding.target
+    const key=kind+":"+token,existing=references.get(key)
+    if(existing){if(!existing.current())return refuse();return existing.target}
+    const entry=registry.borrowRecordReference(invocation,token,kind)
+    borrowed.push(entry);references.set(key,entry)
+    return entry.target
   }
   try{
+    // Decode all references before any target lookup. A page offer keeps its
+    // parent binding borrowed through both final authorization and append.
+    parseLocalBaseWrite(input,store.reviews.storeID,invocation.actor,resolve)
+    const pages=borrowed.flatMap(ref=>ref.selection?[{selection:ref.selection,target:ref.target,current:ref.current}]:[])
+    if(pages.length&&!authority.assertPageWrite)return refuse()
+    const prepared=pages.length?await (preparePages??refuse())(pages,admission):undefined
+    if(prepared&&prepared.budget.admission!==admission)return refuse()
+    signal.throwIfAborted()
+    const authorize=async(proposal:string,material:readonly LocalResolvedLedgerPin[],parent?:PageWriteBasis)=>{
+      const current=new Set(material.map(p=>canonical(p)))
+      for(const entry of borrowed)
+        if(!entry.current()||(!entry.selection&&entry.material.some(p=>!current.has(canonical(p)))))return refuse()
+      if(!!parent!==!!prepared)return refuse()
+      const parsed=JSON.parse(proposal) as {semantic:unknown}
+      const value=inspectLocalMeaning(parsed.semantic,store.reviews.storeID,invocation.actor).semantic
+      const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
+        session_id:invocation.actor.session_id,record_id:"00000000-0000-0000-0000-000000000000"},
+        revision:"0".repeat(64),representation:"ledger-original",resolution:{kind:"owner-key"}}
+      const previewContent=envelope(acknowledgement(preview,value,placeholderTokens))
+      checkEnvelope(previewContent,currentLimits())
+      reservation=registry.reserve(invocation,4)
+      if(parent)await authority.assertPageWrite!(proposal,material,parent)
+      else await authority.assertWrite(proposal,material)
+      if(borrowed.some(entry=>!entry.current()))return refuse()
+      checkEnvelope(previewContent,currentLimits())
+    }
     // Explicit delegation retains class-backed owner methods and their
     // receiver. No author field can supply any of these callbacks.
     const wrapped:LocalBaseWriteAuthority={
@@ -361,27 +449,10 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
       ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>authority.assertObservation!(actor,focus,id)}:{}),
       ...(authority.assertArtifactReference?{assertArtifactReference:ref=>authority.assertArtifactReference!(ref)}:{}),
       ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
-      assertWrite:async(proposal,material)=>{
-        // The exact origin and complete original dependency closure must be
-        // included in the freshly resolved material, not a cached handle grant.
-        const current=new Set(material.map(p=>canonical(p)))
-        for(const {binding} of borrowed)
-          if(binding.origin.material.some(p=>!current.has(canonical(p))))return refuse()
-        const parsed=JSON.parse(proposal) as {semantic:unknown}
-        const value=inspectLocalMeaning(parsed.semantic,store.reviews.storeID,invocation.actor).semantic
-        const preview:LocalResolvedLedgerPin={key:{kind:"ledger",store_id:store.reviews.storeID,
-          session_id:invocation.actor.session_id,record_id:"00000000-0000-0000-0000-000000000000"},
-          revision:"0".repeat(64),representation:"ledger-original",resolution:{kind:"owner-key"}}
-        const previewContent=envelope(acknowledgement(preview,value,placeholderTokens))
-        checkEnvelope(previewContent,currentLimits())
-        reservation=registry.reserve(invocation,4)
-        await authority.assertWrite(proposal,material)
-        // A lower effective bound known before the synchronous append is
-        // still a precommit refusal, not an acknowledgement race.
-        checkEnvelope(previewContent,currentLimits())
-      },
+      assertWrite:(proposal,material)=>authorize(proposal,material),
+      ...(authority.assertPageWrite?{assertPageWrite:(proposal:string,material:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis)=>authorize(proposal,material,parent)}:{})
     }
-    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22)
+    const committed=await store.recordAdmittedSemantic(invocation.actor,actualFocus,input,wrapped,signal,resolve,22,prepared?.finalize,{admission,finalWrite,work:prepared?.budget})
     signal.throwIfAborted()
     if(!reservation)return refuse()
     const {pin,value}=committed
@@ -399,7 +470,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     signal.throwIfAborted()
     // Separate, current actual-recipient final release. A failure here
     // withholds acknowledgement and tokens; append is already durable.
-    await authority.assertAcknowledgement(material,sha(content))
+    await acknowledge(()=>authority.assertAcknowledgement(material,sha(content)))
     signal.throwIfAborted()
     checkEnvelope(content,currentLimits())
     staged.publish()

@@ -1,0 +1,337 @@
+"""Installed controlled T05 vertical witness. Not production qualification.
+
+Use the exact packed core and real existing loom.record/loom.history tools,
+not a fixture semantic tool or directly inserted semantic ledger rows.
+"""
+from __future__ import annotations
+import argparse, hashlib, json, secrets, shutil, subprocess, tempfile, time
+from pathlib import Path
+from installed_host_smoke import PrivateHost, isolated_environment, require
+from installed_instruction_variants import verify_host_version
+from installed_historical_evidence import verify_candidate
+from installed_questions import request, idle, events, event_count, result_value
+
+QUESTION = "What do we know about watcher teardown and icon loss?"
+
+def run(args):
+    repo, output = args.repository.resolve(), args.report_directory.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    report = {"status":"UNPROVEN", "production_authority":"UNAVAILABLE", "cases":[]}
+    host = None
+    try:
+        report["identity"] = verify_candidate(args, repo)
+        with tempfile.TemporaryDirectory(prefix="loom-t05-") as tmp:
+            root = Path(tmp).resolve()
+            try:
+                env = isolated_environment(root)
+                env.update({"LOOM_T05_FIXTURE":str(root), "LOOM_T05_PACKAGE":str(args.plugin.resolve()),
+                            "OPENCODE_FILEWATCHER_DISABLE":"1", "OPENCODE_DISABLE_MODELS_FETCH":"1",
+                            "OPENCODE_FLAGS":"sqlite_fts,-media_blob,-full_codemode"})
+                verify_host_version(subprocess.check_output([str(args.opencode.resolve()),"--version"],env=env,text=True,timeout=15).strip())
+                project = root/"project"; project.mkdir()
+                subprocess.run(["git","init","-q",str(project)],env=env,check=True)
+                subprocess.run(["git","-C",str(project),"-c","user.name=T05 fixture","-c","user.email=t05@example.invalid",
+                                "commit","--allow-empty","-qm","synthetic T05"],env=env,check=True)
+                (project/".loom.yaml").write_text("agents: {}\ninstructions: {enabled: false}\nledger: {capture: off}\n")
+                def rule(action,resource,effect): return {"action":action,"resource":resource,"effect":effect}
+                def agent(role):
+                    return {"description":"Controlled T05 only","mode":"primary","model":"question-fixture/"+role,
+                            "system":"Use only the controlled local witness.",
+                            "permissions":[rule("execute","*","deny" if role=="direct" else "allow"),
+                                           rule("loom_record","*","allow"),rule("loom_history","*","allow"),rule("read","*","allow")]}
+                config = {"plugins":["*",str(repo/"tests/t05-host")],
+                          "agents":{f"t05-{role}":agent(role) for role in ("reader","direct")},
+                          "model":"question-fixture/reader","update":"disable","share":"disabled","automations":False,
+                          "compaction":{"auto":False,"background":False,"keep":{"tokens":0}}}
+                (Path(env["OPENCODE_CONFIG_DIR"])/"opencode.json").write_text(json.dumps(config))
+                def boot(label, extra):
+                    h=PrivateHost(str(args.opencode.resolve()),project,{**env,**extra},output,label)
+                    try:
+                        require(json.loads(h.get("/api/info","info"))["version"]=="2.4.2","Wrong running host")
+                        h.wait_roster("/api/plugin","plugins",lambda rows:any(p["id"]=="loom.t05.fixture" and p.get("state",{}).get("status")=="active" for p in rows))
+                        return h
+                    except Exception:
+                        h.close();raise
+                host=boot("t05-location",{"LOOM_T05_PROBE":"1"})
+                require((root/"location.json").is_file(),"Actual project identity missing")
+                host.close();host=None
+                subprocess.run([str(args.bun.resolve()),str(repo/"tests/t05-host/prepare.ts"),str(root),env["XDG_STATE_HOME"]],
+                               cwd=repo,env=env,check=True,timeout=90)
+                jobs={}
+                (root/"jobs.json").write_text("{}")
+                host=boot("t05",{})
+                def session(role):
+                    return request(host,"POST","/api/session",{"agent":"t05-"+role,"title":"Synthetic T05",
+                        "model":{"providerID":"question-fixture","id":role},"location":{"directory":str(project)}})["id"]
+                def invoke(sid,role,name,value,prompt=None,final_action=None,cancelled=False):
+                    nonce=secrets.token_hex(8)
+                    jobs[sid]={"nonce":nonce,"name":name,"role":role,"input":value,"prompt":prompt or "Controlled T05 action "+nonce,"pauseFinal":bool(final_action)}
+                    (root/"jobs.json").write_text(json.dumps(jobs))
+                    start=event_count(root)
+                    request(host,"POST",f"/api/session/{sid}/prompt",{"text":jobs[sid]["prompt"]})
+                    if final_action:
+                        deadline=time.monotonic()+30
+                        while time.monotonic()<deadline and not any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start)):
+                            time.sleep(.05)
+                        require(any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start)),"Missing consumer final barrier")
+                        final_action()
+                        (root/("release-"+nonce)).write_text("release")
+                    idle(host,[sid],timeout=120)
+                    rows=events(root,after=start)
+                    own=[e for e in rows if e["type"]=="tool-after" and e["data"].get("sessionID")==sid]
+                    nested=[e for e in own if e["data"].get("tool") in ("loom_"+name,"loom."+name)]
+                    if cancelled:
+                        require(not any(e["data"]["status"]=="completed" for e in nested),"Cancelled consumer released a completed result")
+                        require(request(host,"GET",f"/api/session/{sid}/permission")==[],"Pre-final consumer cancellation left a pending native assertion")
+                        report["cases"].append({"name":name,"role":role,"operation":value["operation"],"cancelled":True})
+                        return None
+                    require(len(nested)==1 and nested[0]["data"]["status"]=="completed","No actual registered Loom "+name+" result: "+str([(e["data"].get("tool"),e["data"].get("status"),e["data"].get("error")) for e in own]))
+                    if role=="reader":
+                        outer=[e for e in own if e["data"].get("tool")=="execute"]
+                        require(len(outer)==1 and outer[0]["data"]["status"]=="completed","Missing outer Code Mode result")
+                        require(outer[0]["data"].get("result",{}).get("metadata",{}).get("error") is not True,"Code Mode error")
+                    content=nested[0]["data"]["result"]["content"]
+                    if not isinstance(content,str):content="\n".join(p["text"] for p in content if p["type"]=="text")
+                    if value.get("response_format")=="markdown":
+                        marker="\n\n## Complete machine-readable result\n\n    "
+                        require(marker in content,"Missing complete Markdown appendix")
+                        result=json.loads(content.rsplit(marker,1)[1])["result"]
+                        require("# Decision foundation" in content or result["kind"]!="foundation" or result.get("view") is None,"Missing readable foundation")
+                    else:result=result_value(nested[0])
+                    if name=="history" and (result.get("status")=="available" or result.get("view") is not None):
+                        require(len(content.encode())<=32768 and len(content.splitlines())<=1000,"Complete response exceeds budget")
+                        tool_event=outer[0] if role=="reader" else nested[0]
+                        if role=="reader":
+                            require(tool_event["data"]["result"]["output"]["output"]==content,"Actual outer Code Mode output differs")
+                        call_id=tool_event["data"]["id"]
+                        delivered=[part for e in rows if e["type"]=="provider-request" and e["data"]["headers"].get("x-opencode-session-id")==sid
+                                   for msg in e["data"]["prompt"] if msg.get("role")=="tool"
+                                   for part in msg.get("content",[]) if part.get("toolCallId")==call_id]
+                        require(any(p.get("output",{}).get("value")==content for p in delivered),"Actual local provider delivery differs")
+                    if name=="history" and (result.get("status")=="available" or result.get("view") is not None):
+                        finals=[e for e in rows if e["type"]=="assertion" and e["data"].get("sessionID")==sid and e["data"]["metadata"].get("view_sha256")]
+                        content=nested[0]["data"]["result"]["content"]
+                        if not isinstance(content,str):content="\n".join(p["text"] for p in content if p["type"]=="text")
+                        require(len(finals)==1 and finals[0]["data"]["metadata"]["view_sha256"]==hashlib.sha256(content.encode()).hexdigest(),
+                                "Actual released bytes do not match final native assertion")
+                    assertions=[e for e in rows if e["type"]=="assertion" and e["data"]["sessionID"]==sid]
+                    require(len(assertions)<=24,"Consumer exceeded shared permission call budget")
+                    report["cases"].append({"name":name,"role":role,"operation":value["operation"],"result":result,"assertions":len(assertions)})
+                    return result
+                a,b,c,noise=[session("reader") for _ in range(4)]
+                def add(sid,statement,semantic,kind="concern",**extra):
+                    r=invoke(sid,"reader","record",{"operation":"add","kind":kind,"statement":statement,"semantic":{"version":1,**semantic},**extra})
+                    require(r["format"]=="loom-semantic-record/v1","Missing actual ordinary producer acknowledgement")
+                    return r
+                # Capture a real native tool observation before semantic
+                # production. Read it through the existing ordinary query.
+                (project/".loom.yaml").write_text("agents: {}\ninstructions: {enabled: false}\nledger: {capture: automatic}\n")
+                invoke(a,"reader","record",{"operation":"query","session_only":True})
+                (project/".loom.yaml").write_text("agents: {}\ninstructions: {enabled: false}\nledger: {capture: off}\n")
+                observations=invoke(a,"reader","record",{"operation":"query","session_only":True,"record_kinds":["observation"]})
+                observation=next(x for x in observations["items"] if x["kind"]=="observation" and x["data"].get("phase")!="agent-context-snapshot")
+                (root/"observation.json").write_text(json.dumps({"sessionID":a,"id":observation["id"]}))
+                support=add(a,"Isolated trace sample: "+"🚲 x "*2600,{},kind="result")
+                observed={"kind":"known","ref":{"kind":"pin","pin":support["record"]}}
+                diagnosis=add(a,"Watcher teardown could explain icon loss.",{"subjects":[{"kind":"described","description":"Watcher teardown"}],
+                    "evidence":[{"ref":observed,"role":"support","stage":"cited","scope":"Isolated reproduction only"}],
+                    "open_questions":["Does the installed subscription close before icon loss?"],
+                    "next_discriminating_check":"Trace the installed subscription lifecycle."},evidence_ids=[observation["id"]])
+                claim={"kind":"claim","claim":diagnosis["claims"][0]["id"]}
+                contrary=add(b,"Contrary reproduction leaves the subscription active.",{"relations":[{"kind":"challenges","target":claim,"scope":"Isolated reproduction only"}]})
+                # Same actual recipient consumes the acknowledgement's separate typed claim offer.
+                claim_offer=next(r["reference"] for r in diagnosis["record_references"] if r["target"]["kind"]=="claim")
+                correction=add(a,"Partial correction excludes one teardown path.",{"relations":[{"kind":"addresses","target":claim_offer,"scope":"Only the mock subscription"}]})
+                add(a,"Scoped A check: watcher teardown absent under the mocked lifecycle.",{"relations":[{"kind":"assesses","target":claim,"scope":"Mocked lifecycle only"}],
+                    "checks":[{"proposition":"Watcher teardown in mock","subject":{"kind":"described","description":"mock lifecycle"},
+                               "result":"pass","method":"isolated check","coverage":"A only"}]},kind="assessment",verdict="pass")
+                add(noise,"Unrelated fixture package cache cleanup.",{},kind="result")
+                views=[]
+                page_ref=None
+                page_reader=None
+                for role in ("direct","reader"):
+                    sid=session(role)
+                    foundation=invoke(sid,role,"history",{"operation":"discover","question":QUESTION},QUESTION)
+                    require(foundation["kind"]=="foundation" and foundation["status"]=="available","Natural question did not yield an authored foundation")
+                    view=foundation["view"]; props=view["propositions"]
+                    if role=="reader":
+                        page_reader=sid
+                        page_ref=next(r["reference"] for r in view["record_references"] if r["target"]["kind"]=="claim" and r["target"]["claim"]==diagnosis["claims"][0]["id"])
+                    require(any("Watcher teardown could" in p["text"] for p in props),"Missing diagnosis")
+                    require(any("Contrary reproduction" in p["text"] for p in props),"Missing contrary evidence")
+                    require(any("Partial correction" in p["text"] for p in props),"Missing scoped correction")
+                    require(any(p["next_discriminating_check"]=="Trace the installed subscription lifecycle." for p in props),"Missing discriminating check")
+                    require(not any("Unrelated fixture" in p["text"] for p in props),"Unrelated noise selected")
+                    action=next(n for n in view["navigation"] if n["purpose"]=="inspect" and n["target"]==support["record"])
+                    original=invoke(sid,role,"history",action["input"])
+                    parts=[]; offset=0; digest=None
+                    while True:
+                        require(original["kind"]=="original" and original["status"]=="available","Exact original unavailable")
+                        fragment=original["fragment"]
+                        require(fragment["from"]==offset and fragment["to"]-offset==len(fragment["content_json"].encode("utf-16-le"))//2 and 0<fragment["to"]-offset<=8192,"Original fragments did not advance exactly")
+                        require(digest is None or digest==fragment["content_json_sha256"],"Stream changed")
+                        digest=fragment["content_json_sha256"];parts.append(fragment["content_json"]);offset=fragment["to"]
+                        if offset==fragment["total_characters"]:break
+                        next_action=next(n for n in original["navigation"] if n["purpose"]=="continue")
+                        original=invoke(sid,role,"history",next_action["input"])
+                    encoded="".join(parts)
+                    require(hashlib.sha256(encoded.encode()).hexdigest()==digest,"Reconstructed canonical stream mismatch")
+                    decoded=json.loads(encoded)
+                    require(hashlib.sha256(decoded["value"].encode()).hexdigest()==support["record"]["revision"],"Wrong owner original")
+                    require(json.loads(decoded["value"])["data"]["statement"].startswith("Isolated trace sample:"),"Wrong original text")
+                    require(not any(p["id"].get("record",{}).get("record_id")==observation["id"] or p["id"].get("key",{}).get("record_id")==observation["id"] for p in props),"Supporting observation became a ranked root")
+                    obs_action=next(n for n in view["navigation"] if n["purpose"]=="inspect" and n["target"]["key"]["record_id"]==observation["id"])
+                    obs_original=invoke(sid,role,"history",obs_action["input"])
+                    require(obs_original["status"]=="available" and obs_original["fragment"]["complete"],"Named supporting observation inspection unavailable")
+                    obs_bytes=json.loads(obs_original["fragment"]["content_json"])["value"]
+                    require(json.loads(obs_bytes)["data"]==observation["data"] and hashlib.sha256(obs_bytes.encode()).hexdigest()==obs_action["target"]["revision"],"Exact observation differs from actual ordinary query")
+                    views.append(props)
+                require(views[0]==views[1],"Direct and Code Mode propositions differ")
+                require(page_reader and page_ref,"Missing eligible page-bound claim reference")
+                add(page_reader,"A new scoped challenge from the recovered page.",{"relations":[{"kind":"challenges","target":page_ref,"scope":"Recovery follow-up only"}]})
+                expanded=invoke(a,"reader","history",next(n["input"] for n in diagnosis["navigation"] if n["purpose"]=="expand"))
+                require(expanded["status"]=="available" and any("Partial correction" in p["text"] for p in expanded["view"]["propositions"]),"Acknowledgement inverse did not recover ordinary typed correction")
+                known=invoke(a,"reader","history",{"operation":"inspect","ref":{"kind":"pin","pin":diagnosis["record"]},"representation":"ledger-original"})
+                require(known["status"]=="available","Independent original unavailable")
+                related=invoke(a,"reader","history",next(n["input"] for n in known["navigation"] if n["purpose"]=="expand"))
+                require(related["status"]=="available" and any("Contrary reproduction" in p["text"] for p in related["view"]["propositions"]),"Exact-origin association unavailable")
+                ref=next(r["reference"] for r in known["record_references"] if r["target"]["kind"]=="source")
+                add(a,"Follow-up citing the retained diagnosis.",{"evidence":[{"ref":ref,"role":"citation"}]},kind="claim")
+                # Same retained knowledge through an independently authorized
+                # comparison and immutable pagination; compare side membership
+                # is explicit, not inferred from a record title.
+                sid=session("direct")
+                compare={"operation":"compare","question":QUESTION,"left":{"kind":"known","ref":{"kind":"pin","pin":diagnosis["record"]}},"right":{"kind":"known","ref":{"kind":"pin","pin":contrary["record"]}},"limit":1}
+                first=invoke(sid,"direct","history",compare)
+                require(first["status"]=="available" and first["comparison"] and first["view"]["next"],"Scoped comparison did not page")
+                left,right=set(),set()
+                page=first
+                while True:
+                    ids={json.dumps(p["id"],sort_keys=True) for p in page["view"]["propositions"]}
+                    membership=page["comparison"]
+                    l={json.dumps(p,sort_keys=True) for p in membership["left_propositions"]}
+                    r={json.dumps(p,sort_keys=True) for p in membership["right_propositions"]}
+                    require(l<=ids and r<=ids,"Comparison membership is not page-bound")
+                    left.update(l);right.update(r)
+                    if not page["view"]["next"]:break
+                    action=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
+                    following=invoke(sid,"direct","history",action)
+                    replay=invoke(sid,"direct","history",{**action,"response_format":"markdown"})
+                    require(following["status"]=="available" and following["comparison"]==replay["comparison"] and following["view"]["propositions"]==replay["view"]["propositions"] and following["view"]["as_of"]==replay["view"]["as_of"],"Pinned comparison continuation changed between JSON and Markdown")
+                    page=following
+                require(json.dumps(diagnosis["claims"][0]["id"],sort_keys=True) in left and json.dumps(contrary["claims"][0]["id"],sort_keys=True) in right,"Exact sides lost across continuation")
+                report_view=invoke(sid,"direct","history",{"operation":"open-report","handle":page["view"]["selection"]})
+                require(report_view["kind"]=="report" and report_view["status"]=="unavailable" and report_view["delivery"] is None and report_view["view"]["propositions"]==page["view"]["propositions"],"Unqualified report did not preserve exact eligible text view")
+                missing={**diagnosis["record"],"key":{**diagnosis["record"]["key"],"record_id":"missing-fixture-original"}}
+                unavailable=invoke(sid,"direct","history",{"operation":"inspect","ref":{"kind":"pin","pin":missing},"representation":"ledger-original"})
+                require(unavailable["kind"]=="failure" and unavailable["status"]=="unavailable","Missing original was not safely unavailable")
+                insufficient=invoke(sid,"direct","history",{"operation":"discover","question":"xylophone quasiparticle zeptosecond"})
+                require(insufficient["kind"]=="foundation" and insufficient["status"]=="insufficient","Missing judgment was conflated with denied scope")
+                foreign=invoke(sid,"direct","history",{"operation":"expand","handle":first["view"]["selection"]})
+                require(foreign["kind"]=="failure" and foreign["status"]=="invalidated","Wrong-purpose page token resolved")
+                independent=add(c,"Watcher teardown: separate C observation remains unresolved.",{})
+                dependent=add(c,"Watcher teardown: B-dependent interpretation must not leak.",{"evidence":[{"ref":{"kind":"known","ref":{"kind":"pin","pin":contrary["record"]}},"role":"support"}]})
+                revoke_sid=session("direct")
+                before=invoke(revoke_sid,"direct","history",{"operation":"discover","question":QUESTION})
+                require(before["status"]=="available" and before["view"]["selection"],"Missing original selection for revocation")
+                deny="loom:evidence:inspect:session:"+b+":view:engineering-history"
+                def revoke_b():
+                    rules=agent("direct")["permissions"]+[rule("read",deny,"deny")]
+                    request(host,"PATCH",f"/api/session/{revoke_sid}",{"permissions":rules})
+                revoked=invoke(revoke_sid,"direct","history",{"operation":"open-report","handle":before["view"]["selection"]},final_action=revoke_b)
+                require(revoked["kind"]=="failure" and revoked["status"]=="invalidated" and "view" not in revoked,"Final revocation released previous page")
+                fresh=invoke(revoke_sid,"direct","history",{"operation":"discover","question":QUESTION})
+                require(fresh["status"]=="available","Fresh independent A/C recovery unavailable")
+                words=json.dumps(fresh,ensure_ascii=False)
+                require("Watcher teardown could" in words and "separate C observation" in words and "B-dependent interpretation" not in words and "Contrary reproduction" not in words,"Fresh query leaked B-dependent material or lost independent A/C")
+                cancel_sid=session("direct")
+                def interrupt_consumer():
+                    require(request(host,"POST",f"/api/session/{cancel_sid}/interrupt?resume=false")=={"interrupted":True},"Native stop did not interrupt the active consumer")
+                invoke(cancel_sid,"direct","history",{"operation":"discover","question":QUESTION},final_action=interrupt_consumer,cancelled=True)
+                # M01: a separate realistic material group with competing
+                # vocabulary, an older failed B check, a partial correction
+                # and a later A-only pass. Exact underlying subject pins are
+                # not inferred from the author/record titles.
+                va=add(a,"Exact retained subject A: release 811.",{},kind="result")
+                vb=add(b,"Exact retained subject B: release 812.",{},kind="result")
+                def exact_subject(v):
+                    return {"kind":"source","ref":{"kind":"known","ref":{"kind":"pin","pin":v["record"]}}}
+                anchor=add(a,"Manifest handoff race may cause duplicate publication.",{
+                    "subjects":[{"kind":"described","description":"Manifest handoff race during rotation"}],
+                    "limitations":["Installed causation remains unestablished."],
+                    "open_questions":["Does the original failure persist on B?"],
+                    "next_discriminating_check":"Exercise the installed B handoff."})
+                anchor_claim={"kind":"claim","claim":anchor["claims"][0]["id"]}
+                old=add(b,"Earlier retry left two publishers active.",{
+                    "relations":[{"kind":"assesses","target":anchor_claim,"scope":"B installed retry only"}],
+                    "checks":[{"proposition":"Single publisher after retry","subject":exact_subject(vb),"result":"fail",
+                               "method":"Earlier installed retry","coverage":"B installed retry only"}]},kind="assessment",verdict="fail")
+                fixed=add(c,"Serialize just the first state transition.",{
+                    "subjects":[exact_subject(vb)],
+                    "relations":[{"kind":"addresses","target":anchor_claim,"scope":"B partial correction; retry still unverified"}],
+                    "limitations":["The older failure has not been retested."]})
+                passed=add(a,"Later isolated retry retained one publisher.",{
+                    "relations":[{"kind":"assesses","target":anchor_claim,"scope":"A isolated retry only"}],
+                    "checks":[{"proposition":"Single publisher after retry","subject":exact_subject(va),"result":"pass",
+                               "method":"Isolated retry","coverage":"A isolated retry only"}]},kind="assessment",verdict="pass")
+                distractor=add(noise,"Manifest handoff race during rotation duplicate publication.",{
+                    "subjects":[{"kind":"described","description":"Unrelated fixture with similar terminology"}],
+                    "limitations":["No relationship to the installed publisher incident."]})
+                q="What do we know about manifest handoff race during rotation?"
+                # Reuse the independently authorized comparison recipient.
+                # Earlier pages and acknowledgements occupy a bounded process registry;
+                # a new recipient cannot evict any of them. Start a fresh discovery,
+                # not a continuation or a reuse of earlier authorization.
+                reader2=sid
+                recovered=invoke(reader2,"direct","history",{"operation":"discover","question":q,"limit":4},q)
+                wanted=[x["claims"][0]["id"] for x in (anchor,old,fixed,passed)]
+                seen=[]
+                require(recovered["status"]=="available" and recovered["view"]["propositions"][0]["id"]==wanted[0],"Material group lost to lexical competition")
+                first_prop=recovered["view"]["propositions"][0]
+                require(first_prop["next_discriminating_check"]=="Exercise the installed B handoff." and
+                        any(p["basis"]==wanted[1] and p["scope"]=="B installed retry only" and "fail" in p["qualification"] for p in first_prop["positions"]) and
+                        any(p["basis"]==wanted[2] and "partial correction" in p["scope"] for p in first_prop["positions"]),
+                        "Older failure/correction not preserved in material positions")
+                while True:
+                    for p in recovered["view"]["propositions"]:
+                        if p["id"]==distractor["claims"][0]["id"]:
+                            require(all(x["id"] in wanted for x in seen) and len(seen)==4,"Lexical distractor displaced material evidence")
+                        elif p["id"] in wanted:seen.append(p)
+                    if len(seen)==4:break
+                    require(recovered["view"]["next"],"Material group lost on constrained page")
+                    recovered=invoke(reader2,"direct","history",next(n["input"] for n in recovered["view"]["navigation"] if n["purpose"]=="continue"))
+                require([p["id"] for p in seen]==wanted,"Material group not recovered in anchored chronological order")
+                old_check=seen[1]["checks"][0];new_check=seen[3]["checks"][0]
+                require(old_check["result"]=="fail" and old_check["coverage"]=="B installed retry only" and old_check["subject"]["ref"]["pin"]==vb["record"] and
+                        new_check["result"]=="pass" and new_check["coverage"]=="A isolated retry only" and new_check["subject"]["ref"]["pin"]==va["record"],
+                        "Actual A/B verification scopes were merged")
+                # An empty authored enrichment is not adequate judgment.
+                empty_judgment=add(noise,"Isolated zeptosecond judgment marker.",{})
+                empty_result=invoke(reader2,"direct","history",{"operation":"discover","question":"zeptosecond judgment marker"})
+                require(empty_result["status"]=="insufficient" and empty_result["view"] and
+                        any(g["kind"]=="judgment-not-established" for g in empty_result["view"]["gaps"]),"Bare enrichment promoted to adequate judgment")
+                # Compare the exact engineering subject revisions, not the
+                # diagnostic/contrary record IDs. Every page has explicit side
+                # membership; the A pass must never be counted as B evidence.
+                compared=invoke(reader2,"direct","history",{"operation":"compare","question":q,
+                    "left":{"kind":"known","ref":{"kind":"pin","pin":va["record"]}},
+                    "right":{"kind":"known","ref":{"kind":"pin","pin":vb["record"]}},"limit":3})
+                side_a=[];side_b=[]
+                for _ in range(10):
+                    require(compared["status"]=="available","Exact revision comparison unavailable")
+                    side_a.extend(compared["comparison"]["left_propositions"]);side_b.extend(compared["comparison"]["right_propositions"])
+                    if not compared["view"]["next"]:break
+                    compared=invoke(reader2,"direct","history",next(n["input"] for n in compared["view"]["navigation"] if n["purpose"]=="continue"))
+                require(wanted[3] in side_a and wanted[3] not in side_b and wanted[1] in side_b and wanted[1] not in side_a and wanted[2] in side_b,
+                        "Exact comparison conflated A and B verification membership")
+                report["status"]="CONTROLLED INSTALLED LOCAL JOURNEY PASS"
+            finally:
+                if host:host.close();host=None
+                if (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
+    finally:
+        (output/"report.json").write_text(json.dumps(report,indent=2))
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ("repository","opencode","plugin","artifact","report-directory","bun"):p.add_argument("--"+name,type=Path,required=True)
+    p.add_argument("--expect-head",required=True);p.add_argument("--expect-plugin-version",required=True)
+    run(p.parse_args())

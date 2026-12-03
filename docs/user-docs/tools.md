@@ -141,6 +141,10 @@ their existing independent owners. See [the shared contract and remaining
 boundaries](../architecture/design/ard-008-learning-engineering-history.md).
 
 
+### Controlled retained semantic history (draft local profile)
+
+When the existing history tool actually advertises semantic operations in a qualified controlled profile, ask a natural engineering question with `operation: discover` and `question`. No formal work or contributing record IDs are required. Retained authored meaning, challenge, correction and reported verification are attributed; do not infer current applicability or independent verification. Use returned `navigation[].input` unchanged with `loom.history` (do not transplant a handle into recording or a different Session). Exact fragments are canonical JSON of the encoding/value mapping; concatenate in UTF-16 offset order and verify the complete UTF-8 SHA-256 and owner revision. `response_format: markdown` retains the technical envelope. The normal production route remains dormant; unavailable views are not permission to fetch raw files or retry old readers. External owner association and some standalone reference paths are not yet implemented in T05.
+
 ## Source-linked whole-objective history
 
 `loom_objective` is an optional, authored reconstruction index in separate `learning.sqlite`. An Action is not an objective and may contain several goals or no authored goal. `find` requires exact `source_type` and `source_id`; it is not a label or text search. For an original discovered through history, use `source_type:"ledger-record"` and its `source.record_id`. Native identities also need the original Session and, for calls, message ID. `list` browses labels when no source is known. Empty results mean no indexed association, not missing engineering history. Several objectives may share a source; inspect candidate `read` results before choosing. Returned `navigation.next` requests retain the exact selectors/cursors.

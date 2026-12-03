@@ -72,6 +72,8 @@ For known Session records use `source_session_id`+`record_id` with native read p
 
 ### Discover, connect, then inspect
 
+If advertised, `discover` takes a natural `question`; copy `navigation[].input`. Dormant by default.
+
 For an unfamiliar question, start with one known Action or Session:
 
 ```json

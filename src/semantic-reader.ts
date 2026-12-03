@@ -430,15 +430,19 @@ function decodeOriginal(bytes:string,pin:LocalResolvedLedgerPin,meta:Descriptor)
   }
   return record
 }
-function original(db:SQL,pin:LocalResolvedLedgerPin,meta:Descriptor):LedgerRecord{
-  return decodeOriginal(originalBytes(db,pin.key,meta),pin,meta)
+function original(db:SQL,pin:LocalResolvedLedgerPin,meta:Descriptor,work?:SemanticReadBudget):LedgerRecord{
+  work?.check()
+  const bytes=originalBytes(db,pin.key,meta)
+  work?.preflightHydration(Buffer.byteLength(bytes,"utf8"))
+  return decodeOriginal(bytes,pin,meta)
 }
 
 /** A legacy evidence ID is not an exact pin. The existing observation owner
  * authorization must precede this bounded scoped original resolution. Only
  * ordinary observations in the recorded Action/Session qualify. No legacy
  * parent body is read here, and no external source is resolved. */
-function resolveLegacyObservation(db:SQL,storeID:string,scope:ReturnType<typeof legacyMeta>,id:string):LocalResolvedLedgerPin{
+function resolveLegacyObservation(db:SQL,storeID:string,scope:ReturnType<typeof legacyMeta>,id:string,work?:SemanticReadBudget):LocalResolvedLedgerPin{
+  work?.preflight(1,0)
   return withOwnerSnapshots([db],()=>{
     const row=db.prepare("SELECT session_id FROM ledger WHERE id=? AND kind='observation' AND "+
       (scope.action===null?"action_id IS NULL AND session_id=?":"action_id=?"))
@@ -448,6 +452,7 @@ function resolveLegacyObservation(db:SQL,storeID:string,scope:ReturnType<typeof 
     const meta=descriptor(db,key)
     if(meta.profile!=="observation")return unavailable()
     const bytes=originalBytes(db,key,meta)
+    work?.preflightHydration(Buffer.byteLength(bytes,"utf8"))
     const pin=localPin({key,revision:createHash("sha256").update(bytes,"utf8").digest("hex"),
       representation:"ledger-original",resolution:{kind:"owner-key"}},storeID)
     decodeOriginal(bytes,pin,meta)
@@ -471,11 +476,11 @@ export function localBaseContent(root:LocalResolvedLedgerPin,selected:LedgerReco
 export function readAdmittedLocalBase(db:SQL,storeID:string,requested:unknown,authority:RetainedOwnerAuthority,signal:AbortSignal){
   return readLocalMaterial(db,storeID,requested,authority,signal,false)
 }
-export function readAdmittedLocalOriginal(db:SQL,storeID:string,requested:unknown,authority:RetainedOwnerAuthority,signal:AbortSignal){
-  return readLocalMaterial(db,storeID,requested,authority,signal,true)
+export function readAdmittedLocalOriginal(db:SQL,storeID:string,requested:unknown,authority:RetainedOwnerAuthority,signal:AbortSignal,work?:SemanticReadBudget){
+  return readLocalMaterial(db,storeID,requested,authority,signal,true,work)
 }
 async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
-  authority: RetainedOwnerAuthority, signal: AbortSignal,exactOriginal:boolean): Promise<string> {
+  authority: RetainedOwnerAuthority, signal: AbortSignal,exactOriginal:boolean,work?:SemanticReadBudget): Promise<string> {
   signal.throwIfAborted()
   const root = localPin(requested, storeID)
   const staged = new Map<string, { pin: LocalResolvedLedgerPin; meta: Descriptor }>(), pending = new Set<string>()
@@ -495,6 +500,7 @@ async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
     if (pending.has(key) || staged.size + pending.size >= 10) return unavailable()
     pending.add(key)
     await boundary(() => authority.assertMetadata(pin))
+    work?.preflight(1,0)
     const meta=withOwnerSnapshots([db],()=>{
       const actual=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
       if(actual?.store_id!==storeID)return unavailable()
@@ -512,14 +518,17 @@ async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
           required.push(prior.pin)
         }else{
           if(staged.size+pending.size>=10)return unavailable()
-          const resolved=resolveLegacyObservation(db,storeID,scope,id)
+          const resolved=resolveLegacyObservation(db,storeID,scope,id,work)
           await stage(resolved)
           required.push(resolved)
         }
       }
     }
+    work?.preflight(0,required.length)
     for (const dep of required) await stage(dep)
-    for(const claim of descriptorClaims(meta,storeID))checkClaimTarget(claim,storeID,staged)
+    const claims=descriptorClaims(meta,storeID)
+    work?.preflight(0,claims.length)
+    for(const claim of claims)checkClaimTarget(claim,storeID,staged)
     checkObservationTargets(meta,staged)
     await boundary(() => authority.assertMaterial(pin, required))
     pending.delete(key); staged.set(key, { pin, meta })
@@ -534,7 +543,7 @@ async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
     let selected:LedgerRecord|undefined,hydrated=0
     const locators=new Set<string>()
     for(const {pin,meta} of staged.values()){
-      const record=original(db,pin,meta)
+      const record=original(db,pin,meta,work)
       hydrated+=Buffer.byteLength(canonical(record),"utf8")
       if(hydrated>4194304)return unavailable()
       if(meta.profile==="legacy"){
@@ -571,7 +580,7 @@ async function readLocalMaterial(db: SQL, storeID: string, requested: unknown,
 /** Revalidate the complete already-admitted exact local closure under the
  * producer's existing synchronous Store transaction. No external I/O or new
  * authorization; a new/changed/unadmitted dependency is a failed write. */
-export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:readonly LocalResolvedLedgerPin[],claims:readonly LocalClaimKey[]=[]):void {
+export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:readonly LocalResolvedLedgerPin[],claims:readonly LocalClaimKey[]=[],work?:SemanticReadBudget):void {
   if(material.length>9)return unavailable()
   const actual=db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as {store_id:string}|undefined
   if(actual?.store_id!==storeID)return unavailable()
@@ -582,8 +591,10 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
     expected.set(key,pin)
   }
   const staged=[...expected.values()].map(pin=>{
-    const meta=descriptor(db,pin.key)
-    for(const dep of dependencies(meta,storeID)){
+    work?.preflight(1,0)
+    const meta=descriptor(db,pin.key),required=dependencies(meta,storeID)
+    work?.preflight(0,required.length)
+    for(const dep of required){
       const existing=expected.get(canonical(dep.key))
       if(!existing||canonical(existing)!==canonical(dep))return unavailable()
     }
@@ -591,10 +602,12 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
   })
   const byKey=new Map(staged.map(unit=>[canonical(unit.pin.key),unit]))
   for(const unit of staged)checkObservationTargets(unit.meta,byKey)
-  for(const claim of [...claims,...staged.flatMap(unit=>descriptorClaims(unit.meta,storeID))])checkClaimTarget(claim,storeID,byKey)
+  const allClaims=[...claims,...staged.flatMap(unit=>descriptorClaims(unit.meta,storeID))]
+  work?.preflight(0,allClaims.length)
+  for(const claim of allClaims)checkClaimTarget(claim,storeID,byKey)
   let bytes=0
   for(const {pin,meta} of staged){
-    const record=original(db,pin,meta)
+    const record=original(db,pin,meta,work)
     bytes+=Buffer.byteLength(canonical(record),"utf8")
     if(bytes>4194304)return unavailable()
   }
@@ -706,7 +719,7 @@ function checkCandidateObservations(meta:Descriptor,units:ReadonlyMap<string,Can
 /** Internal exact originals already hydrated under the admitted owner plan.
  * The descriptor's slot count is not inferred from projector input. Retaining
  * supporting originals here neither ranks them nor offers navigation. */
-export type LocalReadOriginal=Readonly<{pin:LocalResolvedLedgerPin;record:LedgerRecord;claimSlots:number}>
+export type LocalReadOriginal=Readonly<{pin:LocalResolvedLedgerPin;record:LedgerRecord;claimSlots:number;required?:readonly LocalResolvedLedgerPin[]}>
 export type ExactLocalCandidate=Readonly<{
   root:LocalResolvedLedgerPin
   expected?:readonly LocalResolvedLedgerPin[]
@@ -868,7 +881,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
           const row=candidateBytes(db,unit,through,budget,id===canonical(candidate.root)?"significant":"dependencies")
           const prior=originals.get(id)
           if(prior&&prior.pin.revision!==row.pin.revision)return unavailable()
-          if(!prior)originals.set(id,Object.freeze({...row,claimSlots:descriptorSlots(unit.meta,storeID)}))
+          if(!prior)originals.set(id,Object.freeze({...row,claimSlots:descriptorSlots(unit.meta,storeID),required:unit.required}))
           closure.push(row.pin)
           if(id===canonical(candidate.root))selected=row
         }
