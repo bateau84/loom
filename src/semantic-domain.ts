@@ -264,6 +264,7 @@ export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadA
   for(const source of pinned?.ciHeads??[])await read.includeHead(source)
   if(pinned?.ciProofDigests&&canonical(pinned.ciProofDigests)!==canonical(read.ciProofDigests)||pinned?.ciHeadDigests&&canonical(pinned.ciHeadDigests)!==canonical(read.ciHeadDigests))throw new SemanticReadInvalidated()
   if(pinned&&(canonical(read.material)!==canonical(pinned.material)||canonical(read.resources)!==canonical(pinned.resources)))throw new SemanticReadInvalidated()
+  for(const pin of pinned?.publicReselectPins??[])if(!await read.qualifyReselect(pin))throw new SemanticReadInvalidated()
   return read
 }
 export async function prepareExactLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
@@ -366,19 +367,19 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   // Re-emitting a callable locator is distinct from projecting a SourcePin.
   // Only the existing explicit qualified-locator owner may admit it; reserve
   // its current recheck before returning the optional navigation action.
-  const publicLocators=new Map<string,import("./semantic-read-budget.js").AdmissionPermit>()
+  const publicLocators=new Map<string,{pin:GitHubResolvedPin;permit:import("./semantic-read-budget.js").AdmissionPermit}>()
   const qualifyReselect=async(pin:SemanticResolvedPin|undefined)=>{
-    if(!pin||isLedgerPin(pin)||!authority.assertQualifiedLocator||
-      !externalPins.has(canonical(pin))||!budget.admission.canUse(2))return undefined
+    if(!pin||isLedgerPin(pin)||!authority.assertQualifiedLocator||!externalPins.has(canonical(pin)))return undefined
     const locator=pin.resolution.locator
     if(publicLocators.has(locator))return locator
+    if(!budget.admission.canUse(2))return undefined
     let eligible=false
     await budget.admission.run(async()=>{
       try{await authority.assertQualifiedLocator!(locator);eligible=true}
       catch(error){if(!(error instanceof SemanticReaderUnavailable)||error instanceof SemanticReadInvalidated)throw error}
     })
     if(!eligible)return undefined
-    publicLocators.set(locator,budget.admission.reserve())
+    publicLocators.set(locator,{pin,permit:budget.admission.reserve()})
     return locator
   }
   const status=selected.candidates.length?"available" as const:"insufficient" as const
@@ -403,7 +404,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       }
       for(const stage of stages){await stage.plan.revalidate();budget.check()}
       for(const pin of externalPins.values()){if(!github)return unavailable();await github.assertCurrent(pin);budget.check()}
-      for(const [locator,permit] of publicLocators)await permit(()=>authority.assertQualifiedLocator!(locator))
+      for(const [locator,{permit}] of publicLocators)await permit(()=>authority.assertQualifiedLocator!(locator))
       checkOrigins();checkLimits()
       const audience=(digest:string)=>authority.assertAudience(request(admitted.invocation,resources,digest))
       const native=async(digest:string)=>{
@@ -435,7 +436,8 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   }:{}
   const ownerReads=new Map(stages.map((stage,i)=>[stage.plan,i===origins.length?selected:originReads[i]!.read]))
   return {budget,boundary:admitted,candidates:selected.candidates,originals,get material(){return material},get resources(){return resources},release,status,
-    get selectionBasis(){return ciStages.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis},ownerReads,
+    get selectionBasis(){return {...(ciStages.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
+      ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{})}},ownerReads,
     includeCI,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
@@ -493,6 +495,7 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
     if(canonical(pins)!==canonical(selection.material)||canonical(resources)!==canonical(selection.resources))
       throw new SemanticReadInvalidated()
     assertLocalReturnedTargets(selection,reads.flatMap(r=>r.originals),pins.filter(p=>!isLedgerPin(p)))
+    for(const pin of selection.publicReselectPins??[])if(!await read.qualifyReselect(pin))throw new SemanticReadInvalidated()
   }
   if(refs.some(r=>!r.current()))throw new SemanticReadInvalidated()
   const finalize:LocalWriteFinalizer=async(proposal,authorize,append)=>{
@@ -585,7 +588,7 @@ export async function resumeLocalReadSelection(store:Store,registry:SemanticAckn
     const read=await prepareCurrentLedgerRead(store,authority,signal,selection.scope,offers,selection,options)
     if(!borrowed.current())throw new SemanticReadInvalidated()
     assertLocalReturnedTargets(selection,read.originals,read.externalPins)
-    return {read:{...read,release:async(content:string,offers:number)=>{
+    return {read:{...read,get selectionBasis(){return read.selectionBasis},get material(){return read.material},get resources(){return read.resources},get externalPins(){return read.externalPins},get ciStages(){return read.ciStages},release:async(content:string,offers:number)=>{
       if(!borrowed.current())throw new SemanticReadInvalidated()
       const result=await read.release(content,offers)
       if(!borrowed.current())throw new SemanticReadInvalidated()

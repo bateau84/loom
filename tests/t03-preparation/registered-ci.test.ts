@@ -28,7 +28,7 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
   }
   const calls:string[]=[]
   let abortLog:AbortController|undefined
-  let changeHead=false,changedHead=false,denyCollection=false,denyRevision=false
+  let changeHead=false,changedHead=false,denyCollection=false,denyRevision=false,denyLocator=false
   const transport:ExternalOriginalTransport=async path=>{
     calls.push(path)
     if(path.endsWith("/logs")&&abortLog)abortLog.abort(new Error("Controlled actual source cancellation"))
@@ -63,7 +63,7 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       if(denyCollection&&request.resources.some(r=>decodeURIComponent(r).includes("/actions/runs?head_sha=")))unavailable()
       if(denyRevision&&request.resources.some(r=>decodeURIComponent(r).includes("/git/commits/"+"c".repeat(40))))unavailable()
     },assertSession(){},assertBasis(){},
-    assertQualifiedLocator(value:string){if(!value.startsWith("https://github.com/"+repo+"/"))unavailable()},
+    assertQualifiedLocator(value:string){if(denyLocator||!value.startsWith("https://github.com/"+repo+"/"))unavailable()},
     github:{transport,assertRepository(name:string){if(!external||name!==repo)unavailable()}}
   } satisfies NativeLedgerReadOwner & {github:{transport:ExternalOriginalTransport;assertRepository(name:string):void}}
   try{
@@ -156,6 +156,19 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       const again=(await host.invoke("history",fresh.input,actor.session_id,actor.agent)).result
       expect(again.status).toBe("available")
       expect(again.view.subject.ref.pin.key).toEqual(exact.key)
+      // Exact subject remains meaningful even if the distinct public
+      // locator disclosure is unavailable; do not broaden reselect.
+      denyLocator=true
+      const oldInspect=known.view.navigation.find((n:any)=>n.purpose==="inspect"&&n.target?.key.kind==="git-commit")
+      expect(oldInspect).toBeDefined()
+      const invalidParent=(await host.invoke("history",oldInspect.input,actor.session_id,actor.agent)).result
+      expect(invalidParent.status).toBe("invalidated")
+      const locatorDenied=(await host.invoke("history",fresh.input,actor.session_id,actor.agent)).result
+      expect(locatorDenied.status).toBe("available")
+      expect(locatorDenied.view.subject.ref.pin.key).toEqual(exact.key)
+      expect(locatorDenied.view.navigation.some((n:any)=>n.purpose==="reselect")).toBe(false)
+      expect(JSON.stringify(locatorDenied)).not.toContain(locator)
+      denyLocator=false
       const compare={operation:"compare",question:"Exact revision comparison",left:aRef,right:bRef,limit:2}
       const compared=(await host.invoke("history",compare,actor.session_id,actor.agent)).result
       expect(compared.status).toBe("available")
@@ -320,9 +333,16 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     expect(found.view.propositions.some((p:any)=>canonical(p.id)===canonical(cited.claims[0].id)&&p.relations.some((r:any)=>r.kind==="workflow-head"&&canonical(r.to.key)===canonical(exact.key)))).toBe(true)
     const recoveredAction=found.view.navigation.find((a:any)=>a.purpose==="inspect"&&canonical(a.target)===canonical(old.target))
     expect(recoveredAction).toBeDefined()
+    const recoveryCalls=calls.length,recoveryAssertions=host.permissionRequests.length
     const recovered=(await host.invoke("history",recoveredAction.input,actor.session_id,actor.agent)).result
     expect(recovered.status).toBe("available")
     expect(recovered.representation).toEqual(known.representation)
+    const acquired=calls.slice(recoveryCalls)
+    expect(acquired.length).toBeLessThanOrEqual(16)
+    expect(acquired.filter(p=>p===prefix+"/actions/jobs/11")).toHaveLength(1)
+    expect(acquired.filter(p=>p===prefix+"/actions/runs/100/attempts/1/jobs?per_page=100")).toHaveLength(1)
+    expect(acquired.filter(p=>p===prefix+"/actions/jobs/11/logs")).toHaveLength(1)
+    expect(host.permissionRequests.length-recoveryAssertions).toBeLessThanOrEqual(24)
     const recoveredRelated=(await host.invoke("history",recovered.navigation.find((a:any)=>a.purpose==="expand").input,actor.session_id,actor.agent)).result
     expect(recoveredRelated.status).toBe("available")
     expect(recoveredRelated.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)

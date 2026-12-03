@@ -715,9 +715,10 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
           all=ordered(read,question,need)
         }else return invalidate()
         const asOf=intent.purpose==="expand"||intent.purpose==="compare"?new Date().toISOString():selection.asOf
-        const locator=await read.qualifyReselect(need.subject)
+        const mayOfferNew=intent.purpose==="expand"||intent.purpose==="compare"
+        const locator=mayOfferNew||selection.publicReselectPins?.some(p=>need.subject&&same(p,need.subject))?await read.qualifyReselect(need.subject):undefined
         const view=pageView({...read,boundary:{...read.boundary,asOf}},all,offset,question,need,mode,count,request.operation==="open-report",locator)
-        const nextSelection:LocalReadSelection={...selection,asOf,question,page:need,ordered:orderedMembers(all),returnedTargets:view.returnedTargets}
+        const nextSelection:LocalReadSelection={...selection,...read.selectionBasis,asOf,question,page:need,ordered:orderedMembers(all),returnedTargets:view.returnedTargets}
         const staged=view.intents.length?registry.stageLocalSelection(reservation,nextSelection,view.intents,read.originals,read.externalPins):undefined
         const tokens=staged?.tokens??[],content=ensure(read,view.serialize(tokens))
         await read.release(content,tokens.length);signal.throwIfAborted();staged?.publish();return content

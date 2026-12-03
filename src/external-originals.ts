@@ -755,11 +755,8 @@ export function githubSemanticAccess(options:CIStageOptions){
         const cached=reusable.get(path)
         if(cached){budget.check();return {status:200,body:cached}}
         return budget.external(sourceID,path.endsWith("/logs")?"original":"api",async bound=>{
-          // Preserve conservative byte accounting for owner subprocess failure.
-          try{
-            const response=await transport(path,{...transportOptions,...bound,maxBytes:Math.min(bound.maxBytes,transportOptions.maxBytes)})
-            return {value:response,bytes:response.body.byteLength}
-          }catch(error){bound.signal.throwIfAborted();throw error}
+          const response=await transport(path,{...transportOptions,...bound,maxBytes:Math.min(bound.maxBytes,transportOptions.maxBytes)})
+          return {value:response,bytes:response.body.byteLength}
         })
       }
     })

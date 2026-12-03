@@ -62,6 +62,7 @@ export type LocalReadSelection=Readonly<{
   externalOrigins?:readonly Readonly<{pin:import("./semantic-github-pin.js").GitHubResolvedPin;representation_sha256:string}>[]
   externalSubjects?:readonly import("./semantic-github-pin.js").GitHubResolvedPin[]
   externalSubjectDigests?:readonly string[]
+  publicReselectPins?:readonly import("./semantic-github-pin.js").GitHubResolvedPin[]
   ciProofDigests?:readonly string[]
   ciHeads?:readonly import("./semantic-github-pin.js").GitHubCIPin[]
   ciHeadDigests?:readonly string[]

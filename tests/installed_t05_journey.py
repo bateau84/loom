@@ -415,6 +415,15 @@ def run_t06_github(root,report,sid,add,invoke,restart):
             "Actual owner did not preserve older failed attempts and rerun")
     require(all(r["to"]["key"]=={"kind":"git-commit","repo":{"host":"github.com","repository_id":repo_id},"commit":head} for r in relations),
             "Wrong actual workflow-head relation")
+    known_subject=history({"operation":"discover","question":"Different wording, exact historical revision","subject":subject,"limit":1})
+    require(known_subject["status"]=="available" and known_subject["view"]["subject"]["ref"]["pin"]["key"]["commit"]==head and
+            any(p["id"]==record["claims"][0]["id"] for p in known_subject["view"]["propositions"]),"Independent installed known-subject discovery unavailable")
+    fresh=next(n["input"] for n in known_subject["view"]["navigation"] if n["purpose"]=="reselect")
+    require(fresh["subject"]["ref"]["pin"]["key"]["commit"]==head,"Installed fresh recovery lost exact subject")
+    fresh_subject=history(fresh)
+    require(fresh_subject["status"]=="available" and fresh_subject["view"]["subject"]==known_subject["view"]["subject"],
+            "Installed subject-preserving fresh selection failed")
+    report["known_subject_recovery"]={"status":"PASS","commit":head}
     action=next(n for n in discovered["view"]["navigation"] if n["purpose"]=="inspect" and n["target"]["key"].get("job")==144423153854)
     page_reference=next(r["reference"] for r in discovered["view"]["record_references"] if r["target"].get("pin",{}).get("key",{}).get("job")==144422090856)
     before_combined=event_count(root)
