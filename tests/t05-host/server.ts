@@ -2,7 +2,7 @@
  * isolated test owner explicitly permits the whole fixture lifecycle.
  * No production eligibility is inferred, no new public qualification tool. */
 import { Plugin } from "@opencode/plugin"
-import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, readFileSync, realpathSync, writeFileSync, existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { randomUUID } from "node:crypto"
@@ -13,7 +13,7 @@ import type { LocalResolvedLedgerPin } from "../../src/semantic-reader.js"
 const provider="question-fixture"
 const providerPackage="aisdk:"+new URL("../question-host/provider.mjs",import.meta.url).href
 const usage={inputTokens:{total:1,noCache:1,cacheRead:0,cacheWrite:0},outputTokens:{total:1,text:1,reasoning:0}}
-type Job={nonce:string;prompt:string;name:"record"|"history";input:Record<string,unknown>;role:"direct"|"reader"}
+type Job={nonce:string;prompt:string;name:"record"|"history";input:Record<string,unknown>;role:"direct"|"reader";pauseFinal?:boolean}
 type Jobs=Record<string,Job>
 export default Plugin.define({
   id:"loom.t05.fixture",
@@ -44,6 +44,10 @@ export default Plugin.define({
     }
     const pin=(p:LocalResolvedLedgerPin)=>{if(p.key.store_id!==prepared.storeID)refuse();owned(p.key.session_id)}
     const material=(p:readonly LocalResolvedLedgerPin[])=>p.forEach(pin)
+    const assertObservation=(actor:{session_id:string;agent:string},focus:unknown,id:string)=>{
+      const x=JSON.parse(readFileSync(join(root,"observation.json"),"utf8"))
+      if(actor.session_id!==x.sessionID||actor.agent!=="t05-reader"||focus!==undefined||id!==x.id)refuse()
+    }
     const author:SemanticRecordingOwner={
       assertDeployment(d){if(d.state_path!==prepared.path||d.project_id!==location.project_id||d.directory!==location.directory)refuse()},
       forInvocation(invocation:SemanticInvocation){
@@ -54,6 +58,7 @@ export default Plugin.define({
           assertRoute(){route()},
           assertStorage(id,path){route();if(id!==prepared.storeID||path!==prepared.path)refuse()},
           assertMetadata:pin,
+          assertObservation,
           assertMaterial(p,required){pin(p);material(required)},
           assertFinal(p,hash){material(p);if(!/^[a-f0-9]{64}$/.test(hash))refuse()},
           assertWrite(proposal,required){const expected=route(),parsed=JSON.parse(proposal);material(required)
@@ -66,11 +71,20 @@ export default Plugin.define({
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
       assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,actual.purpose==="record-reference"?"record":"history",actual.codemode)},
       assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
-      assertAudience(actual,request){
+      async assertAudience(actual,request){
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
         audit("assertion",{sessionID:actual.invocation.sessionID,resources:request.resources,metadata:request.metadata})
+        const job=jobs()[actual.invocation.sessionID]
+        if(job?.pauseFinal&&request.metadata.view_sha256){
+          audit("final-ready",{sessionID:actual.invocation.sessionID})
+          for(let i=0;!existsSync(join(root,"release-"+job.nonce));i++){
+            actual.signal.throwIfAborted();if(i>=1200)throw Error("Synthetic final barrier timed out")
+            await new Promise(r=>setTimeout(r,25))
+          }
+        }
       },
       assertSession(_actual,sid){owned(sid)},
+      assertObservation,
       assertBasis(key,required){if(key.store_id!==prepared.storeID)refuse();owned(key.session_id);material(required)}
     }
     const model=(role:string)=>({
