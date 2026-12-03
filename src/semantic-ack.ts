@@ -74,7 +74,7 @@ export type LocalReturnedTarget=Readonly<{
 export type ExactReadOrigin=Readonly<{source:LocalResolvedLedgerPin;material:readonly LocalResolvedLedgerPin[];
   representation_sha256:string;stream_sha256:string;from:number;to:number}>
 export type ExactReadIntent=
-  | Readonly<{purpose:"original-next";offset:number;fragment_bound:number}>
+  | Readonly<{purpose:"original-next";offset:number;fragment_bound:number;response_bounds?:Readonly<{maxResponseBytes:number;maxResponseLines:number}>}>
   | Readonly<{purpose:"expand";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>;direction:"incoming"|"both";role:string|null;question:string;limit:number}>
   | Readonly<{purpose:"record-reference";target:Readonly<{kind:"source";pin:LocalResolvedLedgerPin}>}>
 type ExactReadBinding={kind:"exact-read";recipient:string;origin:ExactReadOrigin;intent:ExactReadIntent}
@@ -273,8 +273,12 @@ export class SemanticAcknowledgements{
       !origin.material.some(p=>canonical(p)===canonical(origin.source))||!intents.length||intents.length>20)return refuse()
     for(const intent of intents){
       if(intent.purpose==="original-next"){
-        if(!shape(intent,["purpose","offset","fragment_bound"])||intent.offset!==origin.to||
-          !Number.isSafeInteger(intent.fragment_bound)||intent.fragment_bound<1||intent.fragment_bound>8192)return refuse()
+        const bounds=intent.response_bounds
+        if(!shape(intent,bounds===undefined?["purpose","offset","fragment_bound"]:["purpose","offset","fragment_bound","response_bounds"])||intent.offset!==origin.to||
+          !Number.isSafeInteger(intent.fragment_bound)||intent.fragment_bound<1||intent.fragment_bound>8192||
+          bounds!==undefined&&(!shape(bounds,["maxResponseBytes","maxResponseLines"])||!Number.isSafeInteger(bounds.maxResponseBytes)||
+            bounds.maxResponseBytes<1||bounds.maxResponseBytes>32768||!Number.isSafeInteger(bounds.maxResponseLines)||
+            bounds.maxResponseLines<1||bounds.maxResponseLines>1000))return refuse()
       }else if(intent.purpose==="expand"){
         if(!shape(intent,["purpose","target","direction","role","question","limit"])||!shape(intent.target,["kind","pin"])||
           intent.target.kind!=="source"||canonical(intent.target.pin)!==canonical(origin.source)||
