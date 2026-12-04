@@ -215,16 +215,17 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
     stage("stop-and-reopen")
     restart()
 
-    # The old page is obtained before any denial. Revocation happens during
-    # the existing actual final audience barrier, then remains in effect.
+    # Obtain the exclusive B page first, then the mixed page so its parent
+    # remains the newest binding at the actual final-release barrier.
     sid = session("direct")
     report["revocation_recipient"] = sid
-    stage("initial-authorized-question")
-    before = discover(sid, QUESTION)
     stage("initial-B-only-question")
     old = discover(sid, B_QUESTION)
+    stage("initial-authorized-question")
+    before = discover(sid, QUESTION)
     reselect = offer(before, "reselect")
-    stale = offer(old, "inspect")
+    stale_mixed = offer(before, "inspect")
+    stale_b = offer(old, "inspect")
     revoked = False
 
     def revoke():
@@ -232,17 +233,22 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         set_permissions(sid, "direct", rules(sid))
         revoked = True
 
-    if denied and view(old).get("selection"):
-        stage("revocation-during-final-release")
-        history(sid, {"operation": "open-report", "handle": view(old)["selection"]}, final_action=revoke)
+    if denied and view(before).get("selection"):
+        stage("mixed-parent-revocation-during-final-release")
+        history(sid, {"operation": "open-report", "handle": view(before)["selection"]}, final_action=revoke)
+    elif denied:
+        capture.note("mixed-parent-not-returned")
     if not revoked:
         stage("explicit-denial-before-fresh-selection")
         revoke()
     if denied:
         stage("old-returned-action-after-revocation")
-        follow(sid, stale, "pre-revocation exact action")
+        follow(sid, stale_mixed, "pre-revocation mixed-parent exact action")
+        follow(sid, stale_b, "pre-revocation B-only exact action")
     stage("returned-reselection-after-denial")
-    follow(sid, reselect, "fresh selection offer")
+    follow(sid, reselect, "fresh sufficient selection offer")
+    stage("returned-B-reselection-after-denial")
+    follow(sid, offer(old, "reselect"), "fresh exclusive B selection offer")
 
     # Matching independent question-led input, not a filtered old selection.
     # Keep the same admitted fixture, policy and question across variants.
@@ -262,6 +268,8 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
     pages(reader, discover(reader, QUESTION), "matched sufficient continuation")
     stage("matched-insufficient-fresh-question")
     pages(reader, discover(reader, B_QUESTION), "matched insufficient continuation")
+    stage("foreign-recipient-action")
+    follow(reader, stale_mixed, "old mixed parent action from different recipient")
 
     # Exercise the actual returned action inputs. Each source is selected by
     # a visible type, not a hidden contributor ID or synthesized handle.
