@@ -8,6 +8,7 @@ import { fixture,actor,count,raw,unavailable } from "./fixture.js"
 import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "../../src/external-originals.js"
 import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
+import { isLedgerPin } from "../../src/semantic-reader.js"
 
 for(const scenario of ["existing","M01 conflicting head","M02 optional refusal","M03 exact subjects","T08 pinned frontier"] as const)test("T06 registered CI journey: "+scenario,async()=>{
   const f=fixture(true)
@@ -1030,8 +1031,8 @@ test("T08 grouped five-row parent recording retains the contributing frontier",a
       assertRoute(){writer.push("route");f.authority.assertRoute()},
       assertStorage(...args){writer.push("storage");f.authority.assertStorage(...args)},
       assertMetadata(...args){writer.push("metadata");f.authority.assertMetadata(...args)},
-      assertMaterial(...args){writer.push("material");f.authority.assertMaterial(...args)},
-      assertFinal(...args){writer.push("final");f.authority.assertFinal(...args)},
+      assertMaterial(pin,required){writer.push("material");f.authority.assertMaterial(pin,required.filter(isLedgerPin))},
+      assertFinal(pins,sha){writer.push("final");f.authority.assertFinal(pins.filter(isLedgerPin),sha)},
       assertWrite(){},assertPageWrite(_proposal,_material,parent){grouped.push(parent);writer.push("retention")},
       assertAcknowledgement(){writer.push("acknowledgement");if(denyAcknowledgement)unavailable()}
     }}
