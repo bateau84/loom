@@ -364,6 +364,20 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     beforeOwner=calls.length
     expect((await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result.status).not.toBe("available")
     expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    // M07: a valid selected member cannot make an inconsistent complete
+    // attempt membership response an exact original.
+    const member={id:11,run_id:100,run_attempt:1,head_sha:oid,status:"completed",conclusion:"failure"}
+    const unrelated={...member,id:31}
+    for(const jobs of [[member,unrelated,unrelated],[member,{...unrelated,run_attempt:2}],
+      [member,{...unrelated,head_sha:"c".repeat(40)}],[member,...Array.from({length:100},(_,i)=>({...unrelated,id:100+i}))]]){
+      routes.set(membership,{total_count:jobs.length,jobs})
+      beforeOwner=calls.length
+      const malformed=(await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result
+      expect(malformed.status).not.toBe("available")
+      expect(malformed.fragment).toBeUndefined()
+      expect(calls.slice(beforeOwner)).toContain(membership)
+      expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    }
     routes.set(membership,originalMembership)
     host.permission.beforeReturn=async req=>{
       if(req.metadata?.view_sha256)throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}

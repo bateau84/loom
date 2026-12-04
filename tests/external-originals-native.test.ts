@@ -423,7 +423,7 @@ function ciAssociationFixture(){
   const f=fixture(), repo={host:"github.com",repository_id:42} as const
   const subject={key:{kind:"git-commit",repo,commit},revision:`commit:${commit}`,representation:"owner-fields",
     resolution:{kind:"github",locator:`https://github.com/${repository}/commit/${commit}`}} as const
-  const runIdentity={id:100,head_sha:commit,repository:{id:42},head_repository:{id:42}}
+  const runIdentity={id:100,head_sha:commit,repository:{id:42,full_name:repository},head_repository:{id:42}}
   f.set(`/actions/runs?head_sha=${commit}&per_page=10&page=1`,{total_count:1,workflow_runs:[{...runIdentity,run_attempt:2}]})
   for(const attempt of [1,2]){
     f.set(`/actions/runs/100/attempts/${attempt}`,{...runIdentity,run_attempt:attempt,status:"completed",conclusion:attempt===1?"failure":"success"})
@@ -548,11 +548,11 @@ test("T06 M07 exact job identity and original share complete bounded membership 
     f.set(path,{total_count:variant.jobs.length,jobs:variant.jobs})
     const known={kind:"github",locator}
     const stage=await githubSemanticAccess(f.options()).identity(known)
-    expect(stage.coverage,variant.name).not.toBe("exact")
+    expect(stage.coverage).not.toBe("exact")
     f.calls.length=0
-    await expect(githubSemanticAccess(f.options()).original(known,"owner-original"),variant.name).rejects.toThrow()
-    expect(f.calls,variant.name).toContain(prefix+path)
-    expect(f.calls.some(p=>p.endsWith("/logs")),variant.name).toBe(false)
+    await expect(githubSemanticAccess(f.options()).original(known,"owner-original")).rejects.toThrow()
+    expect(f.calls).toContain(prefix+path)
+    expect(f.calls.some(p=>p.endsWith("/logs"))).toBe(false)
   }
   const f=ciAssociationFixture()
   f.set(path,{total_count:2,jobs:[job,unrelated]})
