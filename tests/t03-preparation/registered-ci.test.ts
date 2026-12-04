@@ -2,6 +2,7 @@ import { expect,test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { canonical } from "../../src/model.js"
 import { createHash } from "node:crypto"
+import { decodeSemanticHistoryEnvelope, SEMANTIC_APPENDIX } from "../../src/semantic-history-wire.js"
 import { createLoomCore } from "../../src/plugin.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { fixture,actor,count,raw,unavailable } from "./fixture.js"
@@ -246,6 +247,52 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       expect(facts.some((r:any)=>r.from.pin.key.run===100&&r.to.key.commit===oid)).toBe(true)
       expect(facts.some((r:any)=>r.from.pin.key.run===101&&r.to.key.commit===other)).toBe(true)
       expect(compared.view.propositions.find((p:any)=>canonical(p.id)===canonical(b.claims[0].id)).checks[0].coverage).toBe("B only")
+      // T08 S01: exercise a real returned comparison continuation, not a
+      // separately rendered fixture. A comparison side includes the same
+      // complete public pin as its basis, even on an empty-membership side.
+      const single=(await host.invoke("history",{...compare,limit:1},actor.session_id,actor.agent)).result
+      expect(single.status).toBe("available")
+      const next=single.view.navigation.find((n:any)=>n.purpose==="continue")
+      expect(next).toBeDefined()
+      const jsonPage=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+      expect(jsonPage.status).toBe("available")
+      const beforeMarkdown=host.permissionRequests.length
+      const markdown=(await host.tools.get("history").execute({...next.input,response_format:"markdown"},{
+        sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:new AbortController().signal
+      })).content
+      const markdownPage=decodeSemanticHistoryEnvelope(markdown,true)
+      expect(markdownPage.status).toBe("available")
+      expect(markdownPage.comparison).toEqual(jsonPage.comparison)
+      const view=markdownPage.view as typeof jsonPage.view
+      expect(view.propositions).toEqual(jsonPage.view.propositions)
+      const navigationMeaning=(actions:any[])=>actions.map(({input,...action})=>{
+        const {handle,...rest}=input
+        return {...action,input:rest}
+      })
+      const referenceMeaning=(refs:any[])=>refs.map(({reference,...offer})=>({...offer,reference:{kind:reference.kind,target_kind:reference.target_kind}}))
+      expect(navigationMeaning(view.navigation)).toEqual(navigationMeaning(jsonPage.view.navigation))
+      expect(referenceMeaning(view.record_references)).toEqual(referenceMeaning(jsonPage.view.record_references))
+      const final=host.permissionRequests.slice(beforeMarkdown).filter(r=>r.metadata?.view_sha256)
+      expect(final).toHaveLength(1)
+      expect(final[0].metadata?.view_sha256).toBe(createHash("sha256").update(markdown,"utf8").digest("hex"))
+      expect(Buffer.byteLength(markdown,"utf8")).toBeLessThanOrEqual(32768)
+      expect(markdown.split("\n").length).toBeLessThanOrEqual(1000)
+      const human=markdown.slice(0,markdown.lastIndexOf(SEMANTIC_APPENDIX))
+        .replace(/\\([\\`*_{}\[\]()#+.!|~-])/g,"$1")
+      const line=human.split("\n").find((l:string)=>l.startsWith("Comparison: "))
+      expect(line).toBeDefined()
+      const comparison=JSON.parse(line!.slice("Comparison: ".length))
+      expect(comparison.left_propositions).toEqual(jsonPage.comparison.left_propositions)
+      expect(comparison.right_propositions).toEqual(jsonPage.comparison.right_propositions)
+      for(const side of ["left","right"] as const){
+        const exact=jsonPage.comparison[side].ref.pin
+        const projected=comparison[side].ref
+        expect(projected.pin.identity).toEqual(exact)
+        expect(projected.basis).toEqual([{page_pin:projected.pin.page_pin}])
+        expect(Number.isSafeInteger(projected.pin.page_pin)).toBe(true)
+        expect(human.split(JSON.stringify(exact)).length-1).toBe(1)
+      }
+      expect(comparison.left.ref.pin.page_pin).not.toBe(comparison.right.ref.pin.page_pin)
       denyRevision=true
       const refused=(await host.invoke("history",compare,actor.session_id,actor.agent)).result
       expect(refused.status).not.toBe("available")
