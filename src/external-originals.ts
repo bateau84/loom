@@ -415,12 +415,19 @@ export type GitHubCIReference = Readonly<{pin:GitHubCIPin; workflow_head:CommitK
   conclusion:string; basis:readonly (GitHubCommitPin|GitHubCIPin)[]; qualification:"owner-established"}>
 export type GitHubCIStage = Readonly<{subject:GitHubCommitPin|null;pin:GitHubResolvedPin|null; references:readonly GitHubCIReference[];
   resources:readonly string[]; coverage:"partial"|"inconsistent"|"exact"|"unavailable"}>
+/** A bounded explicit change receipt, not an inferred Git rename or a
+ * documentary authority grant. The trusted owner evaluates this exact pair
+ * against independently established evidence; no source I/O or native
+ * permission assertions are permitted inside the callback. */
+export type DocumentContinuityEvidence=Readonly<{old:GitHubDocumentPin;next:GitHubDocumentPin;basis:GitHubCommitPin;changeMessage:string}>
+export type DocumentContinuity=Readonly<{old:GitHubDocumentPin;next:GitHubDocumentPin;basis:GitHubCommitPin;scope:string}>
 export type CIStageOptions = Readonly<{directory:string; budget:SemanticReadBudget;
   authority:Pick<LedgerReadAuthority,"invocation"|"assertRoute"|"assertAudience"|"assertNative">;
   transport?:ExternalOriginalTransport; assertRepository?:(name:string)=>void|Promise<void>;
   /** Trusted corpus binding: establish the numeric repository for this exact
    * root in the actual caller context. A model-supplied root is not a grant. */
-  assertDocumentCorpus?:(name:string,root:string)=>number|Promise<number>}>
+  assertDocumentCorpus?:(name:string,root:string)=>number|Promise<number>;
+  qualifyDocumentContinuity?:(proof:DocumentContinuityEvidence)=>string|undefined|Promise<string|undefined>}>
 
 function exactPin(value:unknown){return parseGitHubPin(value)??gap("changed","source-identity-mismatch","The retained GitHub identity does not match the exact locator.")}
 const requiredNumber=(value:unknown):number=>integer(value)??gap("unresolved","invalid-owner-response","The owner omitted a positive exact identity.")
@@ -890,6 +897,51 @@ export function githubSemanticAccess(options:CIStageOptions){
     const exact={pin:selected,subject,representation_sha256,value:result.value,resources:proof.resources,proof}
     originals.set(canonical(selected),exact);return exact
   }
-  return {identity,findCommitEvidence,assertCurrent,resourcesFor,original}
+  // Continuity is optional and only considered over already admitted exact
+  // material. No search for an undisclosed endpoint, no rename heuristic,
+  // and no additional external transport. Both endpoint originals have
+  // already passed the Git tree/blob and numeric repository checks.
+  const continuities=new Map<string,DocumentContinuity|undefined>()
+  const rechecks:Array<()=>Promise<void>>=[]
+  const qualifyContinuity=async(old:GitHubDocumentPin,next:GitHubDocumentPin,basis:GitHubCommitPin)=>{
+    const {budget}=options,owner=options.qualifyDocumentContinuity
+    if(!owner)return
+    budget.check()
+    const key=canonical([old,next,basis])
+    if(continuities.has(key))return continuities.get(key)
+    if(canonical(old.key.repo)!==canonical(next.key.repo)||canonical(old.key.repo)!==canonical(basis.key.repo)||
+      old.key.root!==next.key.root||old.key.commit===next.key.commit||next.key.commit!==basis.key.commit||
+      !originals.has(canonical(old))||!originals.has(canonical(next))||!admitted.has(canonical(basis)))return
+    const parsed=exactPin(basis),path="/repos/"+parsed.repository+"/git/commits/"+basis.key.commit
+    const metadata=identityReads.get(identityReadKey(basis.key.repo,path))
+    // For the bounded direct-change case require the actual owner response,
+    // including its parent and explicit change description. A hash or
+    // author-supplied description alone is insufficient.
+    const value=metadata?object(JSON.parse(decode(metadata))):originals.get(canonical(basis))?.value.original
+    if(!value)return
+    const commit=object(value),parents=commit.parents
+    if((commit.sha??commit.commit_sha)!==basis.key.commit||!Array.isArray(parents)||parents.length!==1||
+      (object(parents[0]).sha??object(parents[0]).commit_sha)!==old.key.commit||typeof commit.message!=="string")return
+    const evidence:DocumentContinuityEvidence=Object.freeze({old,next,basis,changeMessage:commit.message})
+    // Optional qualification may leave an independently useful exact
+    // source available. A previously bound positive proof must requalify.
+    if(!budget.admission.canUse(2))return
+    let scope:string|undefined
+    await budget.admission.run(async()=>{
+      try{scope=await owner(evidence)}
+      catch(error){if(!(error instanceof SemanticReaderUnavailable)||error instanceof SemanticReadInvalidated)throw error}
+    })
+    budget.check()
+    if(scope===undefined){continuities.set(key,undefined);return}
+    if(typeof scope!=="string"||!scope.trim()||scope.length>1000)throw new SemanticReadInvalidated()
+    const fact:DocumentContinuity=Object.freeze({old,next,basis,scope})
+    const permit=budget.admission.reserve()
+    rechecks.push(async()=>{await permit(async()=>{
+      if(await owner(evidence)!==fact.scope)throw new SemanticReadInvalidated()
+    });budget.check()})
+    continuities.set(key,fact);return fact
+  }
+  const revalidateContinuity=async()=>{for(const check of rechecks)await check()}
+  return {identity,findCommitEvidence,assertCurrent,resourcesFor,original,qualifyContinuity,revalidateContinuity}
 }
 export type GitHubSemanticAccess=ReturnType<typeof githubSemanticAccess>

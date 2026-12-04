@@ -4,7 +4,7 @@ import type { Store } from "./store.js"
 import type { SemanticDeployment, SemanticInvocation, SemanticAcknowledgements } from "./semantic-ack.js"
 import { SemanticReaderUnavailable, type LocalCandidateAuthority } from "./semantic-reader.js"
 import type { LedgerReadAuthority, LedgerReadInvocation, LocalReadScope, NativeReadRequest } from "./semantic-domain.js"
-import type { ExternalOriginalTransport } from "./external-originals.js"
+import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "./external-originals.js"
 import type { SemanticReadLimits } from "./semantic-read-budget.js"
 
 type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
@@ -20,7 +20,9 @@ export type NativeReadInvocation=Readonly<{invocation:LedgerReadInvocation;locat
 export type NativeLedgerReadOwner=LocalCandidateAuthority&{
   readonly limits:SemanticReadLimits
   readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;
-    assertDocumentCorpus?(name:string,root:string,actual:NativeReadInvocation):number|Promise<number>;transport?:ExternalOriginalTransport}>
+    assertDocumentCorpus?(name:string,root:string,actual:NativeReadInvocation):number|Promise<number>;
+    qualifyDocumentContinuity?(proof:DocumentContinuityEvidence,actual:NativeReadInvocation):string|undefined|Promise<string|undefined>;
+    transport?:ExternalOriginalTransport}>
   assertInvocation(actual:NativeReadInvocation):void|Promise<void>
   assertInventory(actual:NativeReadInvocation,scope:LocalReadScope,storeID:string):void|Promise<void>
   assertAudience(actual:NativeReadInvocation,request:NativeReadRequest):void|Promise<void>
@@ -75,6 +77,9 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
     ...(owner.github?{github:{directory:location.directory,assertRepository:async(name:string)=>{await live();await owner.github!.assertRepository(name,actual);signal.throwIfAborted()},
       ...(owner.github.assertDocumentCorpus?{assertDocumentCorpus:async(name:string,root:string)=>{
         await live();const id=await owner.github!.assertDocumentCorpus!(name,root,actual);signal.throwIfAborted();return id
+      }}:{}),
+      ...(owner.github.qualifyDocumentContinuity?{qualifyDocumentContinuity:async(proof:DocumentContinuityEvidence)=>{
+        await live();const scope=await owner.github!.qualifyDocumentContinuity!(proof,actual);signal.throwIfAborted();return scope
       }}:{}),
       ...(owner.github.transport?{transport:owner.github.transport}:{})}}:{}),
     async assertRoute(){await live();await localSession(tc.sessionID)},

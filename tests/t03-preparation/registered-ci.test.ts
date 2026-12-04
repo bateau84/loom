@@ -5,7 +5,7 @@ import { createHash } from "node:crypto"
 import { createLoomCore } from "../../src/plugin.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { fixture,actor,count,raw,unavailable } from "./fixture.js"
-import type { ExternalOriginalTransport } from "../../src/external-originals.js"
+import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "../../src/external-originals.js"
 import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 
@@ -566,7 +566,7 @@ test("T07.1 registered explicit continuity, distinct replacement, and revocation
     },
     github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
       assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="")return unavailable();return 42},
-      qualifyDocumentContinuity(proof:any){
+      qualifyDocumentContinuity(proof:DocumentContinuityEvidence){
         if(!continuity||canonical(proof.old.key)!==canonical(a.key)||canonical(proof.next.key)!==canonical(b.key)||
           proof.basis.key.commit!==moved||!proof.changeMessage.includes("Explicit owner relocation"))return undefined
         return "Independently established explicit relocation; no applicability claim."

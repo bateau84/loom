@@ -61,7 +61,9 @@ const authoredRelation=obj({meaning:lit("authored"),kind:choice("supports","chal
   from:endpoint,to:endpoint,provenance:identity,scope:text(),basis:arr(evidence),qualification:text()})
 const factRelation=obj({meaning:lit("fact"),kind:choice("references-commit","workflow-head"),from:endpoint,to:obj({kind:lit("commit-subject"),key:commitKey}),role:choice("subject","citation","workflow-head"),provenance:arr(pin),scope:text(),basis:text()})
 const documentFact=obj({meaning:lit("fact"),kind:lit("references-document"),from:endpoint,to:documentEndpoint,role:choice("subject","citation"),provenance:arr(pin),scope:text(),basis:text()})
-const relation=union(authoredRelation,factRelation,documentFact)
+const continuityFact=obj({meaning:lit("fact"),kind:lit("document-continuity"),from:documentEndpoint,to:documentEndpoint,
+  role:lit("continuity-basis"),provenance:arr(pin),scope:text(),basis:text()})
+const relation=union(authoredRelation,factRelation,documentFact,continuityFact)
 const scope=obj({subjects:arr(subject),conditions:nullable(text()),proposition:nullable(text())})
 const check=obj({proposition:text(),subject,method:nullable(text()),conditions:nullable(text()),criteria:nullable(text()),
   result:choice("pass","fail","inconclusive","observed","unknown"),coverage:nullable(text()),basis:arr(evidence),strength:lit("reported")})

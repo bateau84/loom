@@ -78,7 +78,7 @@ function hasDecisionBasis(m:Meaning|null){
     (m.scope.subjects.length>0||m.scope.proposition!==null||m.scope.conditions!==null)&&
       (m.limitations.length>0||m.open_questions.length>0||m.next_discriminating_check!==null))
 }
-const materialKinds=new Set(["supports","challenges","contradicts","addresses","assesses","contests","supersedes","governing-basis"])
+const materialKinds=new Set(["supports","challenges","contradicts","addresses","assesses","contests","supersedes","governing-basis","document-continuity"])
 function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarget){
   const terms=words(question+" "+(page.description??""))
   const scores=new Map<string,number>(),edges=new Map<string,Set<string>>(),materialEdges=new Map<string,Set<string>>()
@@ -86,7 +86,13 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
   const nodeID=(c:Candidate,slot:number)=>canonical(c.record.data.semantic_v1===undefined?pin(c.pin):id(c.pin,slot))
   const roots=new Map(read.candidates.map(c=>[key(c.pin),c]))
   const requested=seed?.kind==="source"?[seed.pin]:seed?.kind==="claim"?[]:page.pair??(page.subject?[page.subject]:[])
-  const exact=[...requested,...requested.flatMap(p=>read.ciStages.flatMap(stage=>stage.references.some(ci=>same(ci.pin,p))&&stage.subject?[stage.subject]:[]))]
+  // An explicitly qualified direct continuity edge supports related-work
+  // navigation in either direction, not equivalence of comparison sides.
+  const historicalNeighbors=page.pair?[]:requested.flatMap(p=>read.continuities.flatMap(({fact})=>{
+    read.budget.candidate("dependencies",0,0,1)
+    return same(p,fact.old)?[fact.next]:same(p,fact.next)?[fact.old]:[]
+  }))
+  const exact=[...requested,...historicalNeighbors,...requested.flatMap(p=>read.ciStages.flatMap(stage=>stage.references.some(ci=>same(ci.pin,p))&&stage.subject?[stage.subject]:[]))]
   const originals=new Set([...read.originals.map(o=>key(o.pin)),...read.externalPins.map(key)])
   if(exact.some(p=>!originals.has(key(p)))||seed?.kind==="claim"&&!originals.has(key(claimPin(seed.claim,read.boundary.storeID))))return refuse()
   for(const c of read.candidates)for(const s of slots(c)){
@@ -284,9 +290,14 @@ function documentRelations(c:Candidate,s:ReturnType<typeof slots>[number],read:R
   return [...refs.values()].map(ref=>{
     read.budget.candidate("dependencies",0,0,1)
     return {meaning:"fact",kind:"references-document",from:{kind:"claim",claim:id(c.pin,s.slot)},to:{kind:"document-subject",key:ref.pin.key},
-      role:ref.role,provenance:[pin(c.pin),pin(ref.pin)],scope:"Exact retained "+ref.role+" reference",
+      role:ref.role as string,provenance:[pin(c.pin),pin(ref.pin)],scope:"Exact retained "+ref.role+" reference",
       basis:"Owner-validated committed document identity; not independently established authority, continuity, applicability or satisfaction."}
-  })
+  }).concat(read.continuities.filter(x=>same(x.record,c.pin)&&x.slot===s.slot).map(({fact})=>{
+    read.budget.candidate("dependencies",0,0,1)
+    return {meaning:"fact",kind:"document-continuity",from:{kind:"document-subject",key:fact.old.key} as any,
+      to:{kind:"document-subject",key:fact.next.key},role:"continuity-basis",provenance:[pin(c.pin),pin(fact.old),pin(fact.next),pin(fact.basis)],
+      scope:fact.scope,basis:"Explicit owner-qualified change evidence for these two exact historical representations; no governing-standing or satisfaction inference."}
+  }))
 }
 async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number,page?:HistoryNeed){
   // Ranking and material dependency traversal precede optional owner fan-out.
@@ -309,10 +320,13 @@ const compareAction=(left:Pin,right:Pin,token:string)=>({...baseAction,purpose:"
 type FoundationView=ReturnType<typeof makeFoundation>
 function makeFoundation(read:Read,question:string,page:HistoryNeed,propositions:ReturnType<typeof proposition>[],more:boolean,omitted:boolean,
   navigation:unknown[],next:string|null,record_references:unknown[]=[],selection:string|null=null,adequate=true){
+  const documentary=page.subject?.key.kind==="git-document"||page.pair?.some(p=>p.key.kind==="git-document")||
+    propositions.some(p=>p.relations.some(r=>r.kind==="references-document"||r.kind==="document-continuity"))
   return {format:"loom-decision-foundation/v1",question,subject:page.subject?exactSubject(page.subject):page.description?{kind:"described",description:page.description}:null,
     historical_or_current:page.temporal,intent:null,propositions,gaps:[read.ciStages.length?gaps("coverage-limited","Admitted ledger and bounded GitHub CI metadata; no completeness or verification claim."):qualified(),...(more||omitted?[gapDetail()]:[]),
       ...(adequate?[]:[gaps("judgment-not-established","No adequate scoped authored decision basis was selected.")])],
-    coverage:[{state:"partial",scope:"admitted local ledger",limitation:"No completeness or cross-owner claim."},...read.ciStages.map(()=>({state:"partial",scope:"admitted GitHub CI metadata",limitation:"Bounded current owner selection; workflow head only, not tested checkout."}))],
+    coverage:[{state:"partial",scope:"admitted local ledger",limitation:"No completeness or cross-owner claim."},
+      ...(documentary?[{state:"partial",scope:"documentary discovery",limitation:"No qualified OKF scan/profile generation; only independently admitted committed sources and retained references. No absence or currentness inference."}]:[]),...read.ciStages.map(()=>({state:"partial",scope:"admitted GitHub CI metadata",limitation:"Bounded current owner selection; workflow head only, not tested checkout."}))],
     scope_label:typeof read.boundary.scope==="string"?read.boundary.scope:"requested local Sessions",as_of:read.boundary.asOf,
     selection,next,navigation,record_references}
 }
@@ -581,7 +595,7 @@ function fragmentView(read:Pick<Read,"budget">,p:SemanticResolvedPin,representat
         coverage:{kind:"complete-selected-representation",detail:isLedgerPin(p)?"Exact retained ledger original; not complete native history.":"Complete selected owner representation; not proof of tested checkout or named execution."},omissions:[]},
       fragment:{encoding:"canonical-json",offset_unit:"utf16",from,to,total_characters:encoded.length,total_utf8_bytes:totalBytes,
         content_json:encoded.slice(from,to),content_json_sha256:hash,complete:from===0&&!more},
-      relations:[],gaps:[],navigation:[...(more?[nextAction(tokens[0]!)]:[]),...(standalone?[expandAction(source,tokens[more?1:0]!)]:[])],
+      relations:[],gaps:p.key.kind==="git-document"?[gaps("coverage-limited","Exact committed original independently authorized; optional OKF discovery not qualified or consulted.")]:[],navigation:[...(more?[nextAction(tokens[0]!)]:[]),...(standalone?[expandAction(source,tokens[more?1:0]!)]:[])],
       record_references:standalone?[{label:"Reference exact source",description:"Cite the exact original in ordinary recording.",
         target:{kind:"source",pin:pin(p)},reference:{kind:"returned",target_kind:"source",handle:tokens[more?2:1]!}}]:[]})
     return {more,result}
