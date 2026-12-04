@@ -9,7 +9,7 @@ import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "../.
 import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 
-for(const scenario of ["existing","M01 conflicting head","M02 optional refusal","M03 exact subjects"] as const)test("T06 registered CI journey: "+scenario,async()=>{
+for(const scenario of ["existing","M01 conflicting head","M02 optional refusal","M03 exact subjects","T08 pinned frontier"] as const)test("T06 registered CI journey: "+scenario,async()=>{
   const f=fixture(true)
   const repo="fixture/ci",oid="a".repeat(40),prefix="/repos/"+repo,repository_id=42
   const locator="https://github.com/"+repo+"/commit/"+oid
@@ -104,6 +104,36 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     expect(JSON.stringify(discovered)).not.toContain('"resolution"')
     expect(calls.some(path=>path.endsWith("/logs"))).toBe(false)
     const old=discovered.view.navigation.find((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===1)
+    if(scenario==="T08 pinned frontier"){
+      // A later completed attempt is outside this already issued partial
+      // history basis. It may contribute to a fresh selection, not silently
+      // replace the exact contributing proof of a returned action.
+      const runs=prefix+"/actions/runs?head_sha="+oid+"&per_page=10&page=1"
+      const third=prefix+"/actions/runs/100/attempts/3"
+      routes.set(runs,{total_count:1,workflow_runs:[{...head,run_attempt:3}]})
+      routes.set(third,{...head,run_attempt:3,status:"completed",conclusion:"success"})
+      const thirdJob={id:13,run_id:100,run_attempt:3,head_sha:oid,status:"completed",conclusion:"success"}
+      routes.set(third+"/jobs?per_page=10&page=1",{total_count:1,jobs:[thirdJob]})
+      routes.set(third+"/jobs?per_page=100",{total_count:1,jobs:[thirdJob]})
+      const start=calls.length
+      const retained=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+      expect(retained.status).toBe("available")
+      expect(retained.representation.pin).toEqual(old.target)
+      expect(calls.slice(start).some(path=>path.startsWith(third))).toBe(false)
+      const fresh=(await host.invoke("history",{operation:"discover",question:"Quorum restore freshness assessment?"},actor.session_id,actor.agent)).result
+      expect(fresh.status).toBe("available")
+      expect(fresh.view.propositions.flatMap((p:any)=>p.relations).some((r:any)=>r.kind==="workflow-head"&&r.from.pin.key.attempt===3)).toBe(true)
+      // The opposite control: a selected conclusion changes, so the
+      // returned parent is invalid before any child lookup/log access.
+      const first=prefix+"/actions/runs/100/attempts/1"
+      routes.set(first,{...head,run_attempt:1,status:"completed",conclusion:"success"})
+      const invalidStart=calls.length
+      const invalid=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+      expect(invalid.status).toBe("invalidated")
+      expect(invalid.fragment).toBeUndefined()
+      expect(calls.slice(invalidStart).some(path=>path===prefix+"/actions/jobs/11"||path.endsWith("/logs"))).toBe(false)
+      return
+    }
     if(scenario==="M01 conflicting head"){
       changeHead=true
       const rejected=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
