@@ -1051,18 +1051,41 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
     f.closeConnection()
     host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
     db=new Database(f.path)
-    const record=async(session:string,statement:string,semantic:any)=>(await host!.invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}},session,actor.agent)).result
-    const a="composition-a",c="composition-c"
-    const base=await record(a,"Restore freshness base judgment",{limitations:["A reported judgment."]})
+    const record=async(session:string,statement:string,semantic:any,extra:Record<string,unknown>={})=>(await host!.invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic},...extra},session,actor.agent)).result
+    const a="composition-a",c="composition-c",mixed=scenario==="six-row inspection"
+    const base=mixed?await record(a,"Manifest handoff race during rotation may cause duplicate publication.",{
+      subjects:[{kind:"described",description:"Manifest handoff race during rotation"}],
+      limitations:["Installed incident causation is not established."],
+      open_questions:["Does the installed publisher retry preserve one active publisher?"],
+      next_discriminating_check:"Trace the installed publisher retry and ownership transition."
+    },{kind:"concern"}):await record(a,"Restore freshness base judgment",{limitations:["A reported judgment."]})
     const pin={...base.record,resolution:{kind:"owner-key"}}
     f.expected.set(pin.key.record_id,{pin,required:[]})
     const ref=base.record_references.find((r:any)=>r.target.kind==="claim")
     expect(ref).toBeDefined()
-    await record(a,"Restore freshness assessment",{relations:[{kind:"supports",target:ref.reference,scope:"Earlier judgment"}],evidence:[{ref:doc,role:"citation"},{ref:ci,role:"citation"}]})
-    await record(c,"Restore freshness independent documentary observation",{evidence:[{ref:doc,role:"citation"}]})
-    await record(c,"Restore freshness independent observation",{limitations:["No additional verification."]})
+    if(mixed){
+      const subject={kind:"source",ref:ci}
+      await record(a,"Manifest handoff race: later isolated retry retained one publisher.",{
+        subjects:[subject],relations:[{kind:"assesses",target:ref.reference,scope:"Synthetic isolated A retry only"}],
+        evidence:[{ref:doc,role:"citation"}],
+        checks:[{proposition:"One active publisher",subject,result:"pass",method:"Synthetic isolated authored check",
+          coverage:"A only; not actual workflow verification"}]
+      },{kind:"assessment",verdict:"pass"})
+      await record(c,"Manifest handoff race: documentary assessment leaves the installed retry unresolved.",{
+        evidence:[{ref:doc,role:"citation"}],relations:[{kind:"addresses",target:{kind:"claim",claim:base.claims[0].id},scope:"Partial documentary correction only"}],
+        limitations:["The committed document is not proof of applicability or a successful installed retry."]
+      })
+      await record(c,"Manifest handoff race: independent C observation remains unresolved.",{
+        subjects:[{kind:"described",description:"Manifest handoff race during rotation"}],
+        open_questions:["Which ownership transition precedes duplication?"]
+      },{kind:"concern"})
+    }else{
+      await record(a,"Restore freshness assessment",{relations:[{kind:"supports",target:ref.reference,scope:"Earlier judgment"}],evidence:[{ref:doc,role:"citation"},{ref:ci,role:"citation"}]})
+      await record(c,"Restore freshness independent documentary observation",{evidence:[{ref:doc,role:"citation"}]})
+      await record(c,"Restore freshness independent observation",{limitations:["No additional verification."]})
+    }
     expect(count(db)).toBe(5)
-    const query={operation:"discover",question:"Restore freshness"}
+    const query={operation:"discover",question:mixed?"What do we know about manifest handoff race during rotation?":"Restore freshness"}
     const recipient=scenario==="six-row inspection"?"composition-reader":actor.session_id
     const parent=(await host.invoke("history",query,recipient,actor.agent)).result
     expect(parent.status).toBe("available")
@@ -1073,7 +1096,7 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
       expect(local.status).toBe("available")
       const localRef=local.record_references.find((r:any)=>r.target.kind==="source")
       expect(localRef).toBeDefined()
-      await record(recipient,"Restore freshness retained ledger citation",{evidence:[{ref:localRef.reference,role:"citation"}]})
+      await record(recipient,"Manifest handoff retained exact ledger citation.",{evidence:[{ref:localRef.reference,role:"citation"}]})
       expect(count(db)).toBe(6)
       let page=(await host.invoke("history",query,recipient,actor.agent)).result
       expect(page.status).toBe("available")
@@ -1085,6 +1108,7 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
         expect(page.status).toBe("available")
         action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
       }
+      console.log("T08 six-row foundation",JSON.stringify({status:page.status,propositions:page.view?.propositions?.map((p:any)=>({id:p.id,relations:p.relations.map((r:any)=>r.kind)})),navigation:page.view?.navigation?.map((n:any)=>({purpose:n.purpose,target:n.target?.key?.kind})),tail:calls.slice(-16)}))
       expect(action).toBeDefined()
       const start=calls.length,permissions=host.permissionRequests.length
       const inspected=(await host.invoke("history",action.input,recipient,actor.agent)).result
