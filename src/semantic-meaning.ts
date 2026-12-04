@@ -29,14 +29,17 @@ const ledgerResolvedPin=object({...publicPin.properties!,resolution:object({kind
 const gitOID:Grammar={...string(64),pattern:"^(?:[a-f0-9]{40}|[a-f0-9]{64})$"}
 const githubRepo=object({host:literal("github.com"),repository_id:integer(1)})
 const githubLocator:Grammar={...string(1000),pattern:"^https://github[.]com/"}
-const githubRevision:Grammar={...string(128),pattern:"^(?:commit:[a-f0-9]{40}(?:[a-f0-9]{24})?|run:[1-9][0-9]*:attempt:[1-9][0-9]*(?::job:[1-9][0-9]*)?)$"}
+const githubRevision:Grammar={...string(160),pattern:"^(?:commit:[a-f0-9]{40}(?:[a-f0-9]{24})?(?::blob:[a-f0-9]{40}(?:[a-f0-9]{24})?)?|run:[1-9][0-9]*:attempt:[1-9][0-9]*(?::job:[1-9][0-9]*)?)$"}
+const corpusRoot:Grammar={type:"string",minLength:0,maxLength:1000}
 const githubPublicPin=union(
   object({key:object({kind:literal("git-commit"),repo:githubRepo,commit:gitOID}),revision:githubRevision,representation:literal("owner-fields")}),
+  object({key:object({kind:literal("git-document"),repo:githubRepo,root:corpusRoot,commit:gitOID,path:string(1000),blob:gitOID}),revision:githubRevision,representation:literal("git-blob")}),
   object({key:object({kind:literal("ci-attempt"),repo:githubRepo,run:integer(1),attempt:integer(1)}),revision:githubRevision,representation:literal("owner-fields")}),
   object({key:object({kind:literal("ci-job"),repo:githubRepo,run:integer(1),attempt:integer(1),job:integer(1)}),revision:githubRevision,representation:literal("owner-original")}))
 const githubResolvedPin=union(...githubPublicPin.oneOf!.map(pin=>object({...pin.properties!,resolution:object({kind:literal("github"),locator:githubLocator})})))
 const resolvedPin=union(ledgerResolvedPin,githubResolvedPin)
-const githubKnown=union(object({kind:literal("github"),locator:githubLocator}),object({kind:literal("pin"),pin:githubPublicPin,locator:githubLocator}))
+const githubKnown=union(object({kind:literal("github"),locator:githubLocator,corpus_root:corpusRoot},["kind","locator"]),
+  object({kind:literal("document"),locator:githubLocator,root:corpusRoot}),object({kind:literal("pin"),pin:githubPublicPin,locator:githubLocator}))
 const claim=object({record:key,revision,slot})
 const roles=choices("subject","citation","support","challenge","method","conditions","verification-result","authority-basis","applicability-basis","continuity-basis","tested-checkout","workflow-head")
 const stages=choices("requested","selected","supplied","retrieved","cited","inspection-claimed","verification-reported")

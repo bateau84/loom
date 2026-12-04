@@ -19,7 +19,8 @@ export type NativeReadInvocation=Readonly<{invocation:LedgerReadInvocation;locat
  * ordinary recipient/provider/account/retention eligibility. */
 export type NativeLedgerReadOwner=LocalCandidateAuthority&{
   readonly limits:SemanticReadLimits
-  readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;transport?:ExternalOriginalTransport}>
+  readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;
+    assertDocumentCorpus?(name:string,root:string,actual:NativeReadInvocation):number|Promise<number>;transport?:ExternalOriginalTransport}>
   assertInvocation(actual:NativeReadInvocation):void|Promise<void>
   assertInventory(actual:NativeReadInvocation,scope:LocalReadScope,storeID:string):void|Promise<void>
   assertAudience(actual:NativeReadInvocation,request:NativeReadRequest):void|Promise<void>
@@ -72,6 +73,9 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
     invocation,inventoryResources:Object.freeze([location.state_path]),
     get limits(){return owner.limits},
     ...(owner.github?{github:{directory:location.directory,assertRepository:async(name:string)=>{await live();await owner.github!.assertRepository(name,actual);signal.throwIfAborted()},
+      ...(owner.github.assertDocumentCorpus?{assertDocumentCorpus:async(name:string,root:string)=>{
+        await live();const id=await owner.github!.assertDocumentCorpus!(name,root,actual);signal.throwIfAborted();return id
+      }}:{}),
       ...(owner.github.transport?{transport:owner.github.transport}:{})}}:{}),
     async assertRoute(){await live();await localSession(tc.sessionID)},
     async assertInventory(scope){await live();await owner.assertInventory(actual,scope,store.reviews.storeID);signal.throwIfAborted()},

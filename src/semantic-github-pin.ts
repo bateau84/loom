@@ -40,17 +40,29 @@ export function locator(ref:{kind:string;id:string;session_id?:string;message_id
 }
 export type GitHubRepo = Readonly<{host:"github.com"; repository_id:number}>
 export type CommitKey = Readonly<{kind:"git-commit"; repo:GitHubRepo; commit:string}>
+export type DocumentKey = Readonly<{kind:"git-document"; repo:GitHubRepo; root:string; commit:string; path:string; blob:string}>
+export const documentPath=(value:unknown):value is string=>typeof value==="string"&&value.length<=1000&&
+  value.split("/").every(segment=>/^[A-Za-z0-9_.-]+$/.test(segment)&&segment!=="."&&segment!=="..")
+export const withinDocumentRoot=(root:unknown,path:string):root is string=>
+  documentPath(path)&&(root===""||documentPath(root)&&path.startsWith(root+"/"))
 type AttemptKey = Readonly<{kind:"ci-attempt"; repo:GitHubRepo; run:number; attempt:number}>
 type JobKey = Readonly<{kind:"ci-job"; repo:GitHubRepo; run:number; attempt:number; job:number}>
 type GitHubResolution = Readonly<{kind:"github"; locator:string}>
 export type GitHubCommitPin = Readonly<{key:CommitKey; revision:string; representation:"owner-fields"; resolution:GitHubResolution}>
 export type GitHubCIPin = Readonly<({key:AttemptKey; representation:"owner-fields"}|
   {key:JobKey; representation:"owner-original"})&{revision:string; resolution:GitHubResolution}>
-export type GitHubResolvedPin=GitHubCommitPin|GitHubCIPin
+export type GitHubDocumentPin=Readonly<{key:DocumentKey;revision:string;representation:"git-blob";resolution:GitHubResolution}>
+export type GitHubResolvedPin=GitHubCommitPin|GitHubCIPin|GitHubDocumentPin
+export const isDocumentPin=(p:GitHubResolvedPin):p is GitHubDocumentPin=>p.key.kind==="git-document"
 export const repoKey=(id:number):GitHubRepo=>({host:"github.com",repository_id:id})
 export function commitPin(repository:string,repo:GitHubRepo,commit:string):GitHubCommitPin{
   return {key:{kind:"git-commit",repo,commit},revision:`commit:${commit}`,representation:"owner-fields",
     resolution:{kind:"github",locator:`https://github.com/${repository}/commit/${commit}`}}
+}
+export function documentPin(repository:string,repo:GitHubRepo,root:string,commit:string,path:string,blob:string):GitHubDocumentPin{
+  if(!withinDocumentRoot(root,path)||!OID.test(commit)||!OID.test(blob))throw new Error("Invalid document identity")
+  return {key:{kind:"git-document",repo,root,commit,path,blob},revision:`commit:${commit}:blob:${blob}`,representation:"git-blob",
+    resolution:{kind:"github",locator:`https://github.com/${repository}/blob/${commit}/${path}`}}
 }
 export function ciPin(repository:string,repo:GitHubRepo,run:number,attempt:number,job?:number):GitHubCIPin{
   const revision=`run:${run}:attempt:${attempt}`
@@ -69,6 +81,9 @@ export function parseGitHubPin(value:unknown):{pin:GitHubResolvedPin;repository:
   const target=locator({kind:"external-ref",id:resolution.locator,required:true})
   if(!target)return
   const expected=target.kind==="commit"?commitPin(target.repository,repoKey(id),target.commit):
+    target.kind==="blob"&&value.key.kind==="git-document"&&withinDocumentRoot(value.key.root,target.path)&&
+      typeof value.key.blob==="string"&&OID.test(value.key.blob)?
+      documentPin(target.repository,repoKey(id),value.key.root,target.commit,target.path,value.key.blob):
     target.kind==="attempt"?ciPin(target.repository,repoKey(id),target.run,target.attempt):
     target.kind==="job"&&target.attempt!==undefined?ciPin(target.repository,repoKey(id),target.run,target.attempt,target.job):null
   if(!expected)return

@@ -17,7 +17,7 @@ type Read=Awaited<ReturnType<typeof prepareCurrentLedgerRead>>
 type Candidate=Read["candidates"][number]&{selectedSlots?:readonly number[]}
 type Meaning=LocalSemanticValue["statement"]
 type Pin=LocalResolvedLedgerPin
-import type { GitHubCommitPin, GitHubCIPin, GitHubResolvedPin } from "./semantic-github-pin.js"
+import type { GitHubCommitPin, GitHubCIPin, GitHubDocumentPin, GitHubResolvedPin } from "./semantic-github-pin.js"
 const isCommit=(p:SemanticResolvedPin):p is GitHubCommitPin=>p.key.kind==="git-commit"
 const refuse=():never=>{throw new SemanticReaderUnavailable()}
 const invalidate=():never=>{throw new SemanticReadInvalidated()}
@@ -25,7 +25,7 @@ const format="loom-semantic-history/v1" as const
 const sha=(text:string)=>createHash("sha256").update(text,"utf8").digest("hex")
 const pin=(p:SemanticResolvedPin)=>({key:p.key,revision:p.revision,representation:p.representation})
 const id=(p:Pin,slot:number):LocalClaimKey=>({record:p.key,revision:p.revision,slot})
-const key=(p:SemanticResolvedPin)=>canonical(p)
+const key=(p:SemanticResolvedPin)=>canonical(p.key.kind==="git-document"?pin(p):p)
 const same=(a:SemanticResolvedPin,b:SemanticResolvedPin)=>key(a)===key(b)
 const publicRef=(r:Extract<Meaning["scope"]["subjects"][number],{kind:"source"}>["ref"])=>r.state==="established"?
   {state:"established",pin:pin(r.pin),basis:r.basis.map(pin)}:{state:"qualified",locator:r.locator,reason:r.reason}
@@ -35,7 +35,7 @@ const exactSubject=(p:SemanticResolvedPin)=>({kind:"source",ref:{state:"establis
 const evidence=(e:Meaning["evidence"][number])=>({ref:publicRef(e.ref),role:e.role,stage:e.stage,strength:e.strength,
   actor:e.actor,scope:e.scope,basis:e.basis.map(pin)})
 const gaps=(kind:string,detail:string)=>({kind,detail})
-const qualified=()=>gaps("coverage-limited","Only admitted local ledger material; other owners and overall historical coverage are not established.")
+const qualified=()=>gaps("coverage-limited","Only admitted retained engineering material; optional owner discovery and overall historical coverage are not established.")
 const gapDetail=()=>gaps("permitted-detail-unselected","Additional permitted detail is not on this page; use the named next read or a narrower explicit question.")
 const textOf=(r:LedgerRecord)=>typeof r.data.statement==="string"?r.data.statement:""
 const slots=(c:Candidate)=>{
@@ -66,7 +66,9 @@ function subjectMatch(c:Candidate,m:Meaning|null,p:SemanticResolvedPin){
   // the check applies to every revision of the diagnosis's subject.
   const exact=(s:Meaning["scope"]["subjects"][number])=>s.kind==="source"&&s.ref.state==="established"&&same(s.ref.pin,p)
   return same(c.pin,p)||!!m&&(m.scope.subjects.some(exact)||m.checks.some(check=>exact(check.subject))||
-    m.applicability.some(applicability=>exact(applicability.subject)))
+    m.applicability.some(applicability=>exact(applicability.subject))||
+    p.key.kind==="git-document"&&(m.evidence.some(e=>e.ref.state==="established"&&same(e.ref.pin,p))||
+      m.relations.some(r=>r.target.kind==="source"&&r.target.ref.state==="established"&&same(r.target.ref.pin,p))))
 }
 function hasDecisionBasis(m:Meaning|null){
   // An authored statement with an empty enrichment is retained knowledge,
@@ -212,7 +214,7 @@ function proposition(c:Candidate,s:ReturnType<typeof slots>[number],read:Read,po
   read.budget.candidate("significant",1,0,0)
   const m=s.meaning
   const own=m?id(c.pin,s.slot):pin(c.pin)
-  const links=[...relations(c,s),...commitRelations(c,s,read)]
+  const links=[...relations(c,s),...commitRelations(c,s,read),...documentRelations(c,s,read)]
   const observations=s.slot===0&&Array.isArray(c.record.data.evidence_ids)?c.record.data.evidence_ids:[]
   const supporting=c.basis.flatMap(p=>isLedgerPin(p)&&observations.includes(p.key.record_id)?[{ref:{state:"established",pin:pin(p),basis:[pin(p)]},
     role:"citation",stage:"cited",strength:"reported",actor:{session_id:c.record.session_id,agent:c.record.agent},
@@ -242,7 +244,7 @@ function commitReferences(s:ReturnType<typeof slots>[number]){
 }
 function ciReferences(s:ReturnType<typeof slots>[number]){
   const refs=new Map<string,GitHubCIPin>()
-  const add=(p:SemanticResolvedPin)=>{if(!isLedgerPin(p)&&p.key.kind!=="git-commit")refs.set(canonical(p),p as GitHubCIPin)}
+  const add=(p:SemanticResolvedPin)=>{if(!isLedgerPin(p)&&(p.key.kind==="ci-attempt"||p.key.kind==="ci-job"))refs.set(canonical(p),p as GitHubCIPin)}
   for(const subject of s.meaning?.scope.subjects??[])if(subject.kind==="source"&&subject.ref.state==="established")add(subject.ref.pin)
   for(const e of s.meaning?.evidence??[])if(e.ref.state==="established")add(e.ref.pin)
   return [...refs.values()]
@@ -268,6 +270,23 @@ function commitRelations(c:Candidate,s:ReturnType<typeof slots>[number],read:Rea
       facts.set(canonical([edge.kind,edge.from,edge.to,edge.role]),edge)
   }
   return [...facts.values()]
+}
+function documentRelations(c:Candidate,s:ReturnType<typeof slots>[number],read:Read){
+  const refs=new Map<string,{pin:GitHubDocumentPin;role:"subject"|"citation"}>()
+  const add=(p:SemanticResolvedPin,role:"subject"|"citation")=>{
+    if(p.key.kind==="git-document"&&read.externalPins.some(admitted=>same(admitted,p)))
+      refs.set(canonical([p.key,role]),{pin:p as GitHubDocumentPin,role})
+  }
+  for(const subject of s.meaning?.scope.subjects??[])if(subject.kind==="source"&&subject.ref.state==="established")add(subject.ref.pin,"subject")
+  for(const e of s.meaning?.evidence??[])if(e.ref.state==="established"&&(e.role==="subject"||e.role==="citation"))add(e.ref.pin,e.role)
+  for(const relation of s.meaning?.relations??[])if(["cites","aligns-with","governing-basis"].includes(relation.kind)&&
+    relation.target.kind==="source"&&relation.target.ref.state==="established")add(relation.target.ref.pin,"citation")
+  return [...refs.values()].map(ref=>{
+    read.budget.candidate("dependencies",0,0,1)
+    return {meaning:"fact",kind:"references-document",from:{kind:"claim",claim:id(c.pin,s.slot)},to:{kind:"document-subject",key:ref.pin.key},
+      role:ref.role,provenance:[pin(c.pin),pin(ref.pin)],scope:"Exact retained "+ref.role+" reference",
+      basis:"Owner-validated committed document identity; not independently established authority, continuity, applicability or satisfaction."}
+  })
 }
 async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number,page?:HistoryNeed){
   // Ranking and material dependency traversal precede optional owner fan-out.
@@ -412,7 +431,9 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       visit(p.relations.filter(r=>materialKinds.has(r.kind)),relationSources,relatedClaims)
     }
     const label=(p:SemanticResolvedPin)=>{
-      if(!isLedgerPin(p))return p.key.kind==="git-commit"?"commit "+p.key.commit.slice(0,12):"CI run "+p.key.run+" attempt "+p.key.attempt+("job" in p.key?" job "+p.key.job:"")
+      if(!isLedgerPin(p))return p.key.kind==="git-commit"?"commit "+p.key.commit.slice(0,12):
+        p.key.kind==="git-document"?"document "+p.key.path+" ("+p.key.commit.slice(0,12)+")":
+        "CI run "+p.key.run+" attempt "+p.key.attempt+("job" in p.key?" job "+p.key.job:"")
       const o=originals.get(canonical(pin(p)))??refuse()
       return o.record.kind+" by "+Array.from(o.record.agent).slice(0,60).join("")+" ("+p.revision.slice(0,12)+")"
     }
@@ -620,7 +641,7 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
         if(!("externalRef" in ref))return ref
         const github=semanticGitHubAccess(authority,budget)??refuse()
         const stage=await github.identity(ref.externalRef)
-        if(stage.coverage!=="exact"||!stage.pin||!stage.subject)return refuse()
+        if(stage.coverage!=="exact"||!stage.pin||(!stage.subject&&stage.pin.key.kind!=="git-document"))return refuse()
         externalSubjects.push(stage.pin)
         return stage.pin
       }

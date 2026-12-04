@@ -62,6 +62,7 @@ export default Plugin.define({
       if(!enabled()||p.key.repo.host!=="github.com"||p.key.repo.repository_id!==repoID)return refuse()
       const k=p.key
       if(k.kind==="git-commit"){if(k.commit!==head&&k.commit!==prHead)return refuse();return}
+      if(k.kind==="git-document")return refuse()
       const job=runs.get(k.run)?.get(k.attempt)
       if(job===undefined||k.kind==="ci-job"&&k.job!==job)return refuse()
     }

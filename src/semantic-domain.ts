@@ -44,7 +44,8 @@ export type LedgerReadAuthority={
   readonly invocation:Invocation
   readonly limits:SemanticReadLimits
   readonly inventoryResources:readonly string[]
-  readonly github?:Readonly<{directory:string;assertRepository(name:string):void|Promise<void>;transport?:ExternalOriginalTransport}>
+  readonly github?:Readonly<{directory:string;assertRepository(name:string):void|Promise<void>;
+    assertDocumentCorpus?(name:string,root:string):number|Promise<number>;transport?:ExternalOriginalTransport}>
   assertRoute():void|Promise<void>
   assertInventory?(scope:LocalReadScope):void|Promise<void>
   assertAudience(request:NativeReadRequest):void|Promise<void>
@@ -59,7 +60,8 @@ export function semanticGitHubAccess(authority:LedgerReadAuthority,budget:Semant
   if(!github)return
   const prior=githubContexts.get(budget)
   if(prior){if(prior.authority!==authority)return unavailable();return prior.access}
-  const access=githubSemanticAccess({authority,budget,directory:github.directory,assertRepository:name=>github.assertRepository(name),transport:github.transport})
+  const access=githubSemanticAccess({authority,budget,directory:github.directory,assertRepository:name=>github.assertRepository(name),
+    ...(github.assertDocumentCorpus?{assertDocumentCorpus:(name,root)=>github.assertDocumentCorpus!(name,root)}:{}),transport:github.transport})
   githubContexts.set(budget,{authority,access});return access
 }
 function githubCandidateAuthority(authority:LocalCandidateAuthority,github:GitHubSemanticAccess|undefined,
@@ -217,16 +219,16 @@ export async function stageExactLedgerRead(store:Store,authority:LedgerReadAutho
 
 type ExternalExactOrigin=NonNullable<LocalReadSelection["externalOrigins"]>[number]
 type ExternalOriginal=Awaited<ReturnType<GitHubSemanticAccess["original"]>>
-type ExternalSubject=GitHubCIStage & Readonly<{pin:GitHubResolvedPin;subject:GitHubCommitPin}>
-const subjectMaterial=(stage:ExternalSubject)=>[stage.pin,stage.subject,...stage.references.flatMap(r=>r.basis)]
+type ExternalSubject=GitHubCIStage & Readonly<{pin:GitHubResolvedPin}>
+const subjectMaterial=(stage:ExternalSubject)=>[stage.pin,...(stage.subject?[stage.subject]:[]),...stage.references.flatMap(r=>r.basis)]
 const subjectDigest=(stage:ExternalSubject)=>digest({pin:stage.pin,subject:stage.subject,references:stage.references})
 async function stageExternalSubjects(authority:LedgerReadAuthority,budget:SemanticReadBudget,pins:readonly GitHubResolvedPin[],expected?:readonly string[]){
   const stages:ExternalSubject[]=[]
   for(const pin of pins){
     const github=semanticGitHubAccess(authority,budget)??unavailable()
     const stage=await github.identity(pin)
-    if(stage.coverage!=="exact"||!stage.pin||!stage.subject||canonical(pin)!==canonical(stage.pin))return unavailable()
-    stages.push({...stage,pin:stage.pin,subject:stage.subject})
+    if(stage.coverage!=="exact"||!stage.pin||(!stage.subject&&stage.pin.key.kind!=="git-document")||canonical(pin)!==canonical(stage.pin))return unavailable()
+    stages.push({...stage,pin:stage.pin})
   }
   if(expected&&canonical(stages.map(subjectDigest))!==canonical(expected))throw new SemanticReadInvalidated()
   return stages
@@ -326,7 +328,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   for(const e of external){addPin(e.pin);addPin(e.subject);for(const ref of e.proof.references)for(const pin of ref.basis)addPin(pin)}
   for(const subject of subjects)for(const pin of subjectMaterial(subject))addPin(pin)
   let material=Object.freeze([...union.values()])
-  const github=staged.github,ciStages:GitHubCIStage[]=[...external.map(e=>e.proof),...subjects]
+  const github=staged.github,ciStages:GitHubCIStage[]=[...external.map(e=>e.proof),...subjects].filter(s=>s.subject!==null)
   const externalPins=new Map<string,GitHubResolvedPin>(material.filter(p=>!isLedgerPin(p)).map(p=>[canonical(p),p]))
   const ciSubjects:GitHubCommitPin[]=[],ciProofDigests:string[]=[],forwardStages=new Map<string,GitHubCIStage>(),ciHeads:GitHubCIPin[]=[],ciHeadDigests:string[]=[],headStages=new Map<string,GitHubCIStage>(),externalOrigins:ExternalExactOrigin[]=external.map(e=>({pin:e.pin,representation_sha256:e.representation_sha256}))
   const addExternal=(pins:readonly GitHubResolvedPin[],selected:readonly string[])=>{
@@ -437,7 +439,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   }:{}
   const ownerReads=new Map(stages.map((stage,i)=>[stage.plan,i===origins.length?selected:originReads[i]!.read]))
   return {budget,boundary:admitted,candidates:selected.candidates,originals,get material(){return material},get resources(){return resources},release,status,
-    get selectionBasis(){return {...(ciStages.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
+    get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{})}},ownerReads,
     includeCI,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
 }
