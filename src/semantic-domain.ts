@@ -371,7 +371,12 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     const previous=forwardStages.get(key);if(previous)return previous
     budget.check()
     let stage:GitHubCIStage
-    try{stage=await github.findCommitEvidence(subject,pinned)}catch(error){budget.signal.throwIfAborted();if(!pinned&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){budget.check();return}throw error}
+    // Select the complete-membership operation before any optional CI
+    // contribution for a mixed exact documentary/commit parent. Short-page
+    // coverage remains the independently bounded ordinary discovery mode.
+    const completeMembership=!pinned&&selected.material.some(p=>!isLedgerPin(p)&&isDocumentPin(p)&&canonical(p.key.repo)===canonical(subject.key.repo))&&
+      selected.material.some(p=>canonical(p)===canonical(subject))
+    try{stage=await github.findCommitEvidence(subject,pinned,completeMembership)}catch(error){budget.signal.throwIfAborted();if(!pinned&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){budget.check();return}throw error}
     if(!stage.subject||!stage.frontier||!validCIFrontier(stage.frontier)||stage.coverage==="inconsistent"||stage.coverage==="unavailable")return
     const additions=stage.references.flatMap(ref=>[ref.pin,...ref.basis])
     if(!addExternal(additions,stage.resources))return

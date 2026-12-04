@@ -417,7 +417,9 @@ export type GitHubCIReference = Readonly<{pin:GitHubCIPin; workflow_head:CommitK
  * contributed. Neither a native authorization receipt nor an exact-original
  * membership receipt. Query modes are fixed by the discriminants. */
 type CIFrontierStep=Readonly<{kind:"attempt";run:number;attempt:number}>|
-  Readonly<{kind:"bounded-membership";run:number;attempt:number;totalCount:number}>
+  Readonly<{kind:"bounded-membership";run:number;attempt:number;totalCount:number}>|
+  Readonly<{kind:"complete-membership";run:number;attempt:number;totalCount:number;membersDigest:string}>
+type CIMembershipStep=Exclude<CIFrontierStep,{kind:"attempt"}>
 export type GitHubCIFrontier=Readonly<{kind:"bounded-ci-frontier";totalCount:number;
   runs:readonly Readonly<{run:number;through:number}>[];steps:readonly CIFrontierStep[]}>
 export function validCIFrontier(value:unknown):value is GitHubCIFrontier{
@@ -442,7 +444,11 @@ export function validCIFrontier(value:unknown):value is GitHubCIFrontier{
       if(Object.keys(step).length!==3||step.kind!=="attempt")return false
       membership=true
     }else{
-      if(Object.keys(step).length!==4||step.kind!=="bounded-membership"||!count(step.totalCount))return false
+      if(!count(step.totalCount))return false
+      if(step.kind==="bounded-membership"){if(Object.keys(step).length!==4)return false}
+      else if(step.kind==="complete-membership"){
+        if(Object.keys(step).length!==5||step.totalCount>100||typeof step.membersDigest!=="string"||! /^[a-f0-9]{64}$/.test(step.membersDigest))return false
+      }else return false
       membership=false
       if(attempt===run.through){index++;attempt=1}else attempt++
     }
@@ -629,7 +635,7 @@ function documentaryInput(value:unknown){
 }
 
 const identityReadKey=(repo:GitHubRepo,path:string)=>canonical({repo,path})
-async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier,grouped?:GroupIO):Promise<GitHubCIStage>{
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false):Promise<GitHubCIStage>{
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
@@ -766,6 +772,12 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       return {members,totalCount}
     }
     const jobs=async(run:number,attempt:number,head:string,complete=false)=>parseJobs(await read(membershipPath(run,attempt,complete)),run,attempt,head,complete)
+    const membershipProof=(kind:CIMembershipStep["kind"],run:number,attempt:number,membership:ReturnType<typeof parseJobs>):CIMembershipStep=>{
+      const {totalCount,members}=membership
+      return kind==="complete-membership"?{kind,run,attempt,totalCount,
+        membersDigest:digest([...members].map(([job,member])=>({job,conclusion:conclusion(member.conclusion)})))}:
+        {kind,run,attempt,totalCount}
+    }
     const add=(pin:GitHubCIPin,head:GitHubCommitPin,reported:string,attempt?:GitHubCIPin)=>{
       references.push({pin,workflow_head:head.key,head_repository:repo,conclusion:reported,
         basis:Object.freeze(attempt?[head,attempt,pin]:[head,pin]),qualification:"owner-established"})
@@ -810,13 +822,14 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       }
       if(pinned&&grouped){
         const attemptSteps=pinned.steps.filter(s=>s.kind==="attempt")
-        const membershipSteps=pinned.steps.filter(s=>s.kind==="bounded-membership")
+        const membershipSteps=pinned.steps.filter(s=>s.kind!=="attempt")
         const initialResources=[...resources]
         const attempts=attemptSteps.length?await readMany(attemptSteps.map(s=>attemptPath(s.run,s.attempt))):[]
         const validatedAttempts=new Map(attemptSteps.map((s,i)=>[attemptPath(s.run,s.attempt),parseAttempt(attempts[i]!,s.run,s.attempt,subject!.key.commit)]))
         // All exact attempts are now validated, before any membership GET.
-        const memberships=membershipSteps.length?await readMany(membershipSteps.map(s=>membershipPath(s.run,s.attempt))):[]
-        const validatedMemberships=new Map(membershipSteps.map((s,i)=>[membershipPath(s.run,s.attempt),parseJobs(memberships[i]!,s.run,s.attempt,subject!.key.commit)]))
+        const membershipEndpoint=(s:CIMembershipStep)=>membershipPath(s.run,s.attempt,s.kind==="complete-membership")
+        const memberships=membershipSteps.length?await readMany(membershipSteps.map(membershipEndpoint)):[]
+        const validatedMemberships=new Map(membershipSteps.map((s,i)=>[membershipEndpoint(s),parseJobs(memberships[i]!,s.run,s.attempt,subject!.key.commit,s.kind==="complete-membership")]))
         // Transport order is not contribution order. Reconstruct the exact
         // previously published proof and resource array, without a new rank.
         resources.clear();for(const resource of initialResources)resources.add(resource)
@@ -827,12 +840,14 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
             resources.add(githubResource(repository,attemptPath(step.run,step.attempt),invocation.sessionID))
             add(attempt.pin,subject,attempt.conclusion);complete(step)
           }else{
-            const membership=validatedMemberships.get(membershipPath(step.run,step.attempt))
-            if(!membership||membership.totalCount!==step.totalCount)throw new SemanticReadInvalidated()
-            resources.add(githubResource(repository,membershipPath(step.run,step.attempt),invocation.sessionID))
-            for(const [job,member] of membership.members)
+            const path=membershipEndpoint(step),membership=validatedMemberships.get(path)
+            if(!membership)throw new SemanticReadInvalidated()
+            const proof=membershipProof(step.kind,step.run,step.attempt,membership)
+            if(canonical(proof)!==canonical(step))throw new SemanticReadInvalidated()
+            resources.add(githubResource(repository,path,invocation.sessionID))
+            for(const [job,member] of [...membership.members].slice(0,10))
               add(ciPin(repository,repo,step.run,step.attempt,job),subject,conclusion(member.conclusion),attempt.pin)
-            complete(step)
+            complete(proof)
           }
         }
         return result("partial")
@@ -843,11 +858,13 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
           const attempt=await exactAttempt(id,number,subject.key.commit)
           add(attempt.pin,subject,attempt.conclusion)
           complete({kind:"attempt",run:id,attempt:number})
-          if(!proceed("bounded-membership",id,number))return result("partial")
-          const {members,totalCount}=await jobs(id,number,subject.key.commit)
-          for(const [job,member] of members)
+          const next=pinned?.steps[steps.length]
+          const kind:CIMembershipStep["kind"]=next&&next.kind!=="attempt"?next.kind:completeMembership?"complete-membership":"bounded-membership"
+          if(!proceed(kind,id,number))return result("partial")
+          const membership=await jobs(id,number,subject.key.commit,kind==="complete-membership")
+          for(const [job,member] of [...membership.members].slice(0,10))
             add(ciPin(repository,repo,id,number,job),subject,conclusion(member.conclusion),attempt.pin)
-          complete({kind:"bounded-membership",run:id,attempt:number,totalCount})
+          complete(membershipProof(kind,id,number,membership))
         }
       }
       if(pinned&&steps.length!==pinned.steps.length)throw new SemanticReadInvalidated()
@@ -899,6 +916,7 @@ export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):P
  * resources in the final release. Nothing survives the invocation. */
 export function githubSemanticAccess(options:CIStageOptions){
   const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>(),identityReads=new Map<string,Uint8Array>()
+  const completeMemberships=new Map<string,Readonly<{subject:GitHubCommitPin;step:Extract<CIFrontierStep,{kind:"complete-membership"}>;bytes:Uint8Array}>>()
   // Canonical attempt identity, independent of slug or job representation.
   // Every exact job also establishes its containing attempt's head.
   const heads=new Map<string,string>(),documents=new Map<string,string>()
@@ -950,12 +968,13 @@ export function githubSemanticAccess(options:CIStageOptions){
     }
     return stage
   }
-  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO)=>{
-    const key=canonical(pinned?[value,pinned]:value),prior=forward.get(key)
+  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false)=>{
+    const key=canonical(pinned?[value,pinned]:completeMembership?[value,"complete-membership"]:value),prior=forward.get(key)
     if(prior){options.budget.check();return prior}
     const proof=await identity(value,"required",false,grouped)
     if(proof.coverage!=="exact"||!proof.subject)return proof
-    const stage=await stageGitHubCI(value,options,"forward",proof.subject,undefined,"required",pinned,grouped)
+    const acquired=new Map<string,Uint8Array>()
+    const stage=await stageGitHubCI(value,options,"forward",proof.subject,{prior:identityReads,acquired},"required",pinned,grouped,completeMembership)
     if(pinned&&(!stage.frontier||canonical(stage.frontier)!==canonical(pinned)))throw new SemanticReadInvalidated()
     const result={...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
     if(result.subject&&(result.coverage==="partial"||result.coverage==="exact")){
@@ -966,6 +985,16 @@ export function githubSemanticAccess(options:CIStageOptions){
         const id=canonical(ref.pin),previous=admitted.get(id)
         if(previous&&canonical(previous.subject?.key)!==canonical(result.subject.key))throw new SemanticReadInvalidated()
         if(!previous)admitted.set(id,{subject:result.subject,pin:ref.pin,references:[ref],coverage:"exact",resources:result.resources})
+      }
+      // Only a whole validated complete membership can serve the exact
+      // child. Never retain a short page, runs page, failed or incomplete
+      // collection as an exact membership receipt.
+      const prefix="/repos/"+exactPin(value).repository
+      for(const step of stage.frontier?.steps??[])if(step.kind==="complete-membership"){
+        const key=identityReadKey(value.key.repo,prefix+"/actions/runs/"+step.run+"/attempts/"+step.attempt+"/jobs?per_page=100")
+        const bytes=acquired.get(key)
+        if(!bytes)throw new SemanticReadInvalidated()
+        completeMemberships.set(key,{subject:value,step,bytes})
       }
       forward.set(key,result)
     }
@@ -1044,6 +1073,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     }
     const resources=new Set<string>(),transport=options.transport??githubCLITransport()
     const reusable=new Map<string,Uint8Array>(),reuseResources=new Set<string>()
+    let reuseCompleteMembership=false,reuseAuthorized=false
     // Original resolution can consume already admitted exact metadata
     // instead of reacquiring the same source past its eight-call cap.
     // Always re-query repository and exact attempt, including the head
@@ -1052,11 +1082,13 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(expected&&target.kind!=="blob"){
       const prefix="/repos/"+target.repository,repo=expected.key.repo
       const head=target.kind==="commit"?target.commit:heads.get(attemptKey(repo,target.run,requiredNumber(target.attempt)))
+      const membershipPath=target.kind==="job"?prefix+"/actions/runs/"+target.run+"/attempts/"+target.attempt+"/jobs?per_page=100":undefined
+      const complete=membershipPath?completeMemberships.get(identityReadKey(repo,membershipPath)):undefined
+      reuseCompleteMembership=!!complete&&complete.subject.key.commit===head&&canonical(complete.subject.key.repo)===canonical(repo)
       const paths=[...(head?[prefix+"/git/commits/"+head]:[]),
-        ...(target.kind==="job"?[prefix+"/actions/jobs/"+target.job,
-          prefix+"/actions/runs/"+target.run+"/attempts/"+target.attempt+"/jobs?per_page=100"]:[])]
+        ...(target.kind==="job"?[...(!reuseCompleteMembership?[prefix+"/actions/jobs/"+target.job]:[]),membershipPath!]:[])]
       for(const path of paths){
-        const bytes=identityReads.get(identityReadKey(repo,path))
+        const bytes=reuseCompleteMembership&&path===membershipPath?complete!.bytes:identityReads.get(identityReadKey(repo,path))
         if(bytes){reusable.set(path,bytes);reuseResources.add(githubResource(target.repository,path,authority.invocation.sessionID))}
       }
     }
@@ -1073,8 +1105,20 @@ export function githubSemanticAccess(options:CIStageOptions){
           return
         }
         const req=semanticNativeReadRequest(authority.invocation,selected)
-        if(selected.length===1&&reuseResources.has(selected[0]!)){
-          await authority.assertAudience(req);budget.check()
+        if(phase==="acquire"&&selected.length===1&&reuseResources.has(selected[0]!)){
+          if(reuseCompleteMembership){
+            // The fresh repository, direct job and exact attempt have
+            // qualified before this complete membership and immutable head
+            // metadata can be consumed by the child. This is one current
+            // native decision over the exact metadata resources, not a grant
+            // from the parent or a substitution of a short-page endpoint.
+            if(!reuseAuthorized){
+              const current=semanticNativeReadRequest(authority.invocation,[...reuseResources])
+              await budget.permission(current.resources,"common",0,()=>authority.assertAudience(current),()=>authority.assertNative(current))
+              reuseAuthorized=true
+            }
+            budget.check()
+          }else{await authority.assertAudience(req);budget.check()}
         }else if(target.kind==="blob"){
           // An uncached required endpoint must have shared acquisition
           // capacity before any audience/native authorization can refuse it.
@@ -1090,7 +1134,10 @@ export function githubSemanticAccess(options:CIStageOptions){
             }
           },admission==="candidate")
           if(!allowed||denied)return gap("unresolved","source-owner-unavailable","Exact document unavailable.")
-        }else await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
+        }else{
+          if(phase==="acquire")budget.requireExternalStage(sourceID)
+          await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
+        }
         for(const resource of selected)resources.add(resource)
       },
       transport:async(path,transportOptions)=>{
@@ -1225,7 +1272,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     })
     await groupedOwnerStages(options,repository,lanes)
   }
-  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),supportsPinnedGroup,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier)=>findCommitEvidence(value,pinned),
+  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),supportsPinnedGroup,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false)=>findCommitEvidence(value,pinned,undefined,completeMembership),
     assertCurrent,resourcesFor,original:(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>original(value,representation,expectedRevision,expectedHash),
     qualifyContinuity,revalidateContinuity}
 }
