@@ -993,7 +993,7 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
 },20000)
 
 
-test("T08 grouped five-row parent recording retains the contributing frontier",async()=>{
+for(const scenario of ["five-row recording","six-row inspection"] as const)test("T08 grouped parent: "+scenario,async()=>{
   const f=fixture(true),repo="fixture/composition",prefix="/repos/"+repo
   const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
   const content=Buffer.from("# Restore freshness\nReviewed documentary specification.")
@@ -1063,8 +1063,40 @@ test("T08 grouped five-row parent recording retains the contributing frontier",a
     await record(c,"Restore freshness independent observation",{limitations:["No additional verification."]})
     expect(count(db)).toBe(5)
     const query={operation:"discover",question:"Restore freshness"}
-    const parent=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+    const recipient=scenario==="six-row inspection"?"composition-reader":actor.session_id
+    const parent=(await host.invoke("history",query,recipient,actor.agent)).result
     expect(parent.status).toBe("available")
+    if(scenario==="six-row inspection"){
+      const localAction=parent.view.navigation.find((r:any)=>r.purpose==="inspect"&&canonical(r.target)===canonical(base.record))
+      expect(localAction).toBeDefined()
+      const local=(await host.invoke("history",localAction.input,recipient,actor.agent)).result
+      expect(local.status).toBe("available")
+      const localRef=local.record_references.find((r:any)=>r.target.kind==="source")
+      expect(localRef).toBeDefined()
+      await record(recipient,"Restore freshness retained ledger citation",{evidence:[{ref:localRef.reference,role:"citation"}]})
+      expect(count(db)).toBe(6)
+      let page=(await host.invoke("history",query,recipient,actor.agent)).result
+      expect(page.status).toBe("available")
+      let action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
+      for(let i=0;!action&&i<4;i++){
+        const next=page.view.navigation.find((r:any)=>r.purpose==="continue")
+        if(!next)break
+        page=(await host.invoke("history",next.input,recipient,actor.agent)).result
+        expect(page.status).toBe("available")
+        action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
+      }
+      expect(action).toBeDefined()
+      const start=calls.length,permissions=host.permissionRequests.length
+      const inspected=(await host.invoke("history",action.input,recipient,actor.agent)).result
+      expect(inspected.status).toBe("available")
+      expect(inspected.representation.pin).toEqual(action.target)
+      const get=calls.slice(start),requests=host.permissionRequests.slice(permissions)
+      console.log("T08 six-row inspection",JSON.stringify({get,decisions:requests.map(r=>r.resources)}))
+      expect(get).toHaveLength(16)
+      expect(requests.length).toBeLessThanOrEqual(24)
+      expect(get.filter(p=>p.endsWith("/logs"))).toHaveLength(1)
+      return
+    }
     const offer=parent.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(base.claims[0].id))
     expect(offer).toBeDefined()
     const input={operation:"add",kind:"result",statement:"Restore freshness composed recording",semantic:{version:1,
