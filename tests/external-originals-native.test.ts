@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EXTERNAL_ORIGINAL_LIMITS, externalOriginalDescriptor, resolveExternalOriginal,
   type ExternalOriginalTransport, stageGitHubCommitEvidence, stageGitHubWorkflowHead, githubSemanticAccess } from "../src/external-originals.js"
-import { SemanticReadBudget } from "../src/semantic-read-budget.js"
+import { SemanticReadBudget, SEMANTIC_READ_LIMITS } from "../src/semantic-read-budget.js"
 import type { NativeReadRequest } from "../src/semantic-domain.js"
 import type { RetrospectiveSourceRequest } from "../src/retrospective-populations.js"
 
@@ -560,4 +560,13 @@ test("T06 M07 exact job identity and original share complete bounded membership 
   const original=await owner.original({kind:"github",locator},"owner-original")
   expect(original.pin.key).toMatchObject({kind:"ci-job",run:100,attempt:1,job:11})
   expect(f.calls.filter(p=>p.endsWith("/logs"))).toHaveLength(1)
+})
+
+test("T06 M06 required candidate preflight cannot discard a unit on shared budget exhaustion",async()=>{
+  const f=ciAssociationFixture(),options=f.options()
+  for(let i=0;i<SEMANTIC_READ_LIMITS.permissionCalls-1;i++)await options.budget.admission.run(()=>{})
+  await expect(githubSemanticAccess(options).identity(f.subject,"candidate")).rejects.toThrow()
+  expect(f.calls).toEqual([])
+  expect(f.native).toEqual([])
+  expect(()=>options.budget.check()).toThrow()
 })

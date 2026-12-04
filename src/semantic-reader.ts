@@ -852,10 +852,13 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         staged.set(id,Object.freeze({key,meta,required:Object.freeze(required),revision,locators,visits:required.length+evidenceCount+claims.length+locators.length}))
         return true
       }catch(error){
-        // Exhausted shared budget or live cancellation must not turn into a
-        // recoverably excluded candidate/partial inventory.
-        budget.check()
-        if(error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated))return false
+        // Preserve terminal native errors and cancellation. A failed budget
+        // must not turn a seemingly recoverable unit refusal into exclusion.
+        budget.signal.throwIfAborted()
+        if(error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){
+          budget.check()
+          return false
+        }
         throw error
       }
     }

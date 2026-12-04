@@ -170,6 +170,11 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       const invalidParent=(await host.invoke("history",parentInspect.input,actor.session_id,actor.agent)).result
       expect(invalidParent.status).toBe("invalidated")
       expect(invalidParent.fragment).toBeUndefined()
+      const survivingInspect=surviving.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target)===canonical(ack.record))
+      expect(survivingInspect).toBeDefined()
+      const admittedAgain=(await host.invoke("history",survivingInspect.input,actor.session_id,actor.agent)).result
+      expect(admittedAgain.status).toBe("available")
+      expect(admittedAgain.representation.pin).toEqual(ack.record)
       const exactB=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:b.record},representation:"ledger-original"},actor.session_id,actor.agent)).result
       expect(exactB.status).not.toBe("available")
       expect(exactB.fragment).toBeUndefined()
