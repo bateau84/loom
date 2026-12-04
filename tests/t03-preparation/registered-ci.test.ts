@@ -775,3 +775,109 @@ test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed ow
     expect((await history(direct)).status).toBe("available")
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)
+
+
+// T07-R1 M01: the four durable documentary dependencies deliberately reach
+// the invocation-wide owner ceiling through ordinary registered acquisition.
+// Only the external transport and authority boundary are controlled here.
+for(const mode of ["allowed","native-refusal","audience-refusal","exact-ceiling"] as const)
+test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
+  const f=fixture(true),repo="fixture/document-budget",prefix="/repos/"+repo
+  const routes=new Map<string,unknown>([[prefix,{id:42,full_name:repo}]])
+  const docs=Array.from({length:4},(_,i)=>{
+    const commit=String(i+1).repeat(40),bytes=Buffer.from("# Documentary budget witness "+i)
+    const blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex")
+    const tree=createHash("sha1").update("tree"+commit).digest("hex")
+    const sub=createHash("sha1").update("subtree"+commit).digest("hex")
+    const path=mode==="exact-ceiling"?"anchor.md":"docs/anchor.md"
+    const entry={path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:bytes.length}
+    routes.set(prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:[],message:"Fixture",author:{},committer:{}})
+    routes.set(prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:mode==="exact-ceiling"?[entry]:[{path:"docs",mode:"040000",type:"tree",sha:sub}]})
+    routes.set(prefix+"/git/trees/"+sub,{sha:sub,truncated:false,tree:[entry]})
+    routes.set(prefix+"/git/blobs/"+blob,{sha:blob,size:bytes.length,encoding:"base64",content:bytes.toString("base64")})
+    return {commit,blob,path,ref:{kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/blob/"+commit+"/"+path,corpus_root:""}}}
+  })
+  const calls:string[]=[]
+  const audienceLog:string[][]=[]
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  let measuring=false,nativeAtCeiling=-1,audienceAtCeiling=-1
+  const transport:ExternalOriginalTransport=async endpoint=>{
+    if(!routes.has(endpoint))throw Error("Unexpected documentary endpoint")
+    if(measuring){
+      calls.push(endpoint)
+      if(calls.length===16){
+        nativeAtCeiling=host!.permissionRequests.length
+        audienceAtCeiling=audienceLog.length
+      }
+    }
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(endpoint)))}
+  }
+  const nextCommit=(resources:readonly string[])=>measuring&&calls.length===16&&resources.length===1&&
+    decodeURIComponent(resources[0]!).includes(prefix+"/git/commits/")
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
+    assertAudience(_actual,request){
+      if(measuring)audienceLog.push([...request.resources])
+      if(mode==="audience-refusal"&&nextCommit(request.resources))unavailable()
+    },
+    github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="")return unavailable();return 42}}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    db=new Database(f.path)
+    const retained=new Map<string,string>()
+    for(const [i,d] of docs.entries()){
+      const ack=(await host.invoke("record",{operation:"add",kind:"result",statement:"Documentary budget witness "+i,
+        semantic:{version:1,evidence:[{ref:d.ref,role:"citation"}]}},actor.session_id,actor.agent)).result
+      expect(ack.format).toBe("loom-semantic-record/v1")
+      const bytes=raw(db,ack.record.key.record_id),saved=JSON.parse(bytes)
+      expect(saved.data.artifact_refs).toEqual([])
+      expect(saved.data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:{
+        key:{kind:"git-document",repo:{host:"github.com",repository_id:42},root:"",commit:d.commit,path:d.path,blob:d.blob},
+        revision:"commit:"+d.commit+":blob:"+d.blob,representation:"git-blob",resolution:{kind:"github",locator:d.ref.ref.locator}}})
+      retained.set(ack.record.key.record_id,bytes)
+    }
+    const before=count(db),start=host.permissionRequests.length
+    host.permission.beforeReturn=async req=>{
+      if(mode==="native-refusal"&&nextCommit(req.resources))throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
+    }
+    measuring=true
+    const result=(await host.invoke("history",{operation:"discover",question:"Documentary budget witness",scope:{kind:"current-session"}},actor.session_id,actor.agent)).result
+    expect(calls).toHaveLength(16)
+    expect(nativeAtCeiling).toBeGreaterThan(start)
+    expect(audienceAtCeiling).toBeGreaterThan(0)
+    if(mode==="exact-ceiling"){
+      // Reaching the ceiling is legal. The last original's resource-union
+      // revalidation and the one final digest-bound release still occur.
+      expect(calls.filter(p=>p.includes("/git/blobs/"))).toHaveLength(4)
+      expect(result.status).toBe("available")
+      const after=host.permissionRequests.slice(nativeAtCeiling)
+      expect(after).toHaveLength(2)
+      expect(after[0].resources).toHaveLength(4)
+      expect(after[0].metadata.view_sha256).toBeUndefined()
+      expect(after[1].metadata.view_sha256).toMatch(/^[a-f0-9]{64}$/)
+      expect(after[1].resources.filter((r:string)=>r.includes("external:github:"))).toHaveLength(13)
+      expect(host.permissionRequests.length-start).toBeLessThanOrEqual(24)
+    }else{
+      expect(calls.filter(p=>p.includes("/git/blobs/"))).toHaveLength(3)
+      expect(calls.at(-1)).toBe(prefix)
+      // Both would-be allow and refusal are terminal before another
+      // audience/native decision, not a partial foundation/handle release.
+      expect(result).toEqual({kind:"failure",format:"loom-semantic-history/v1",status:"unavailable",
+        limitation:{code:"scope-unavailable",detail:"The requested eligible view is unavailable. A narrower explicit request may help."}})
+      expect(host.permissionRequests.length).toBe(nativeAtCeiling)
+      expect(audienceLog.length).toBe(audienceAtCeiling)
+      expect(host.permissionRequests.slice(start).some(r=>r.metadata?.view_sha256)).toBe(false)
+    }
+    expect(count(db)).toBe(before)
+    for(const [id,bytes] of retained)expect(raw(db,id)).toBe(bytes)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
