@@ -9,6 +9,7 @@ import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "../.
 import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 import { isLedgerPin } from "../../src/semantic-reader.js"
+import { futureReadFits, SemanticReadBudget } from "../../src/semantic-read-budget.js"
 
 for(const scenario of ["existing","M01 conflicting head","M02 optional refusal","M03 exact subjects","T08 pinned frontier"] as const)test("T06 registered CI journey: "+scenario,async()=>{
   const f=fixture(true)
@@ -993,7 +994,7 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
 },20000)
 
 
-for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording","M01 job conclusion","M01 attempt conclusion","M02 resource ceiling"] as const)test("T08 grouped parent: "+scenario,async()=>{
+for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording","M01 job conclusion","M01 attempt conclusion","M02 resource ceiling","M02 direct evidence lane"] as const)test("T08 grouped parent: "+scenario,async()=>{
   const f=fixture(true),repo="fixture/composition",prefix="/repos/"+repo
   const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
   const content=Buffer.from("# Restore freshness\nReviewed documentary specification.")
@@ -1108,6 +1109,30 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       }
       return undefined
     }
+    // Observe the complete returned page sequence, not just the first
+    // allocation lane or the first page containing a CI relation.
+    const scan=async(question=query)=>{
+      let current=(await host!.invoke("history",question,recipient,actor.agent)).result
+      const propositions=new Map<string,string>(),jobActions:any[]=[],kinds=new Set<string>()
+      let bounded=false,finished=false
+      for(let i=0;i<8;i++){
+        expect(current.status).toBe("available")
+        for(const p of current.view.propositions){
+          const {expand,...material}=p
+          propositions.set(canonical(p.id),canonical(material))
+        }
+        for(const a of current.view.navigation)if(a.purpose==="inspect"){
+          kinds.add(a.target.key.kind)
+          if(a.target.key.kind==="ci-job")jobActions.push(a)
+        }
+        bounded ||= current.view.gaps.some((g:any)=>JSON.stringify(g).includes("Exact CI job inspection is not offered"))
+        const next=current.view.navigation.find((a:any)=>a.purpose==="continue")
+        if(!next){finished=true;break}
+        current=(await host!.invoke("history",next.input,recipient,actor.agent)).result
+      }
+      expect(finished).toBe(true)
+      return {propositions:[...propositions.entries()].sort((a,b)=>a[0].localeCompare(b[0])),jobActions,kinds,bounded}
+    }
     let parent=await discover()
     expect(parent.status).toBe("available")
     if(citations){
@@ -1120,7 +1145,25 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       await record(recipient,"Manifest handoff retained exact ledger citation.",{evidence:[{ref:localRef.reference,role:"citation"}]})
       expect(count(db)).toBe(6)
       if(scenario!=="seven-row recording"){
-      if(scenario==="M02 resource ceiling")reader.limits.maxResources=25
+      if(scenario==="M02 resource ceiling"){
+        const eligible=await scan()
+        expect(eligible.jobActions.length).toBeGreaterThan(0)
+        expect(eligible.propositions.some(([,p])=>p.includes("workflow-head"))).toBe(true)
+        for(const limit of [25,26]){
+          reader.limits.maxResources=limit
+          const before=calls.length
+          const constrained=await scan()
+          expect(constrained.jobActions).toHaveLength(0)
+          expect(constrained.bounded).toBe(true)
+          expect(constrained.propositions).toEqual(eligible.propositions)
+          expect(constrained.kinds.has("ledger")).toBe(true)
+          expect(constrained.kinds.has("git-document")).toBe(true)
+          expect(calls.slice(before).some(p=>p.endsWith("/logs"))).toBe(false)
+          console.log("T08 C1.3 resource ceiling",JSON.stringify({limit,offers:constrained.jobActions.length,propositions:constrained.propositions.length,inspections:[...constrained.kinds],finalResources:host.permissionRequests.at(-1)?.resources.length}))
+        }
+        return
+      }
+      if(scenario==="six-row inspection")reader.limits.maxResources=27
       let page=await discover()
       expect(page.status).toBe("available")
       let action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
@@ -1133,11 +1176,6 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
         action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
       }
       console.log("T08 six-row foundation",JSON.stringify({status:page.status,propositions:page.view?.propositions?.map((p:any)=>({id:p.id,relations:p.relations.map((r:any)=>r.kind)})),navigation:page.view?.navigation?.map((n:any)=>({purpose:n.purpose,target:n.target?.key?.kind})),tail:calls.slice(-16)}))
-      if(scenario==="M02 resource ceiling"){
-        console.log("T08 C1.3 resource ceiling",JSON.stringify({limit:reader.limits.maxResources,status:page.status,offer:action?.target,final:host.permissionRequests.at(-1)?.resources}))
-        expect(action).toBeUndefined()
-        return
-      }
       expect(action).toBeDefined()
       const start=calls.length,permissions=host.permissionRequests.length
       if(scenario==="M01 job conclusion"||scenario==="M01 attempt conclusion"){
@@ -1165,6 +1203,50 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       const membership=prefix+"/actions/runs/"+jobKey.run+"/attempts/"+jobKey.attempt+"/jobs?per_page=100"
       expect(get.filter(p=>p===membership)).toHaveLength(1)
       expect(get.some(p=>p.endsWith("jobs?per_page=10&page=1"))).toBe(false)
+      if(scenario==="six-row inspection"){
+        const final=requests.at(-1)!.resources,resourceBytes=Buffer.byteLength(JSON.stringify(final),"utf8")
+        expect(final).toHaveLength(27)
+        expect(requests).toHaveLength(17)
+        // Actual registered requests witness the planned phase arrays.
+        // Exercise the exact admission/held/final and per-source ceilings
+        // separately without granting any authority from this cost check.
+        const parentWork={decisions:requests.slice(0,10).map(r=>r.resources),ownerCalls:12,
+          exactCalls:new Map([[prefix+"/commit/"+commit,7],[prefix+"/blob/"+docCommit+"/docs/deep/anchor.md",6]])}
+        const source=prefix+"/actions/runs/"+jobKey.run+"/attempts/"+jobKey.attempt+"/jobs/"+jobKey.job
+        const childWork={decisions:requests.slice(10,-1).map(r=>r.resources),ownerCalls:4,exactCalls:new Map([[source,4]])}
+        const profile={...reader.limits,maxResourceBytes:resourceBytes}
+        expect(futureReadFits(profile,parentWork,childWork,final,7)).toBe(true)
+        expect(futureReadFits(profile,parentWork,childWork,final,8)).toBe(false)
+        expect(futureReadFits(profile,{...parentWork,ownerCalls:13},childWork,final,0)).toBe(false)
+        expect(futureReadFits(profile,{...parentWork,exactCalls:new Map([...parentWork.exactCalls,[source,4]])},childWork,final,0)).toBe(true)
+        expect(futureReadFits(profile,{...parentWork,exactCalls:new Map([...parentWork.exactCalls,[source,5]])},childWork,final,0)).toBe(false)
+        expect(futureReadFits({...profile,maxResources:26},parentWork,childWork,final,0)).toBe(false)
+        expect(futureReadFits({...profile,maxResourceBytes:resourceBytes-1},parentWork,childWork,final,0)).toBe(false)
+        const accounting=new SemanticReadBudget(new AbortController().signal,profile)
+        accounting.reserveFinal(final,3)
+        await accounting.admission.run(()=>{})
+        accounting.admission.reserve()
+        expect(accounting.futureOpaqueAdmissions()).toBe(2)
+        console.log("T08 C1.3 structural boundaries",JSON.stringify({native:requests.length,owners:get.length,finalResources:final.length,finalBytes:resourceBytes,admissionExact:24,admissionOver:25,sourceExact:8,sourceOver:9,heldAndUsedOpaque:accounting.futureOpaqueAdmissions()}))
+        reader.limits.maxResourceBytes=resourceBytes
+        const exactByteAction=await findAction("ci-job")
+        expect(exactByteAction).toBeDefined()
+        const byteStart=calls.length,bytePermissions=host.permissionRequests.length
+        const exactByte=(await host.invoke("history",exactByteAction.input,recipient,actor.agent)).result
+        expect(exactByte.status).toBe("available")
+        expect(calls.length-byteStart).toBe(16)
+        expect(Buffer.byteLength(JSON.stringify(host.permissionRequests.at(-1)!.resources),"utf8")).toBe(resourceBytes)
+        expect(host.permissionRequests.length-bytePermissions).toBe(17)
+        const eligible=await scan()
+        reader.limits.maxResourceBytes=resourceBytes-1
+        const constrained=await scan()
+        expect(constrained.jobActions).toHaveLength(0)
+        expect(constrained.bounded).toBe(true)
+        expect(constrained.propositions).toEqual(eligible.propositions)
+        expect(constrained.kinds.has("git-document")).toBe(true)
+        console.log("T08 C1.3 byte boundary",JSON.stringify({exact:resourceBytes,over:resourceBytes-1,exactInspection:exactByte.status,overOffers:constrained.jobActions.length,propositions:constrained.propositions.length}))
+        reader.limits.maxResources=902;reader.limits.maxResourceBytes=1048576
+      }
       const originalMembership=routes.get(membership)
       const member=(originalMembership as {jobs:Record<string,unknown>[]}).jobs[0]!
       routes.set(membership,{total_count:2,jobs:[member,{...member,id:900,run_attempt:99}]})
@@ -1212,6 +1294,23 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       expect(jobRef).toBeDefined()
       await record(recipient,"Manifest handoff retained exact ci-job citation.",{evidence:[{ref:jobRef.reference,role:"citation"}]})
       expect(count(db)).toBe(7)
+      if(scenario==="M02 direct evidence lane"){
+        const direct={operation:"discover",question:"Manifest handoff retained exact ci-job citation."}
+        const eligible=(await host.invoke("history",direct,recipient,actor.agent)).result
+        expect(eligible.status).toBe("available")
+        const final=host.permissionRequests.at(-1)!.resources
+        expect(eligible.view.propositions.some((p:any)=>JSON.stringify(p.evidence).includes('"kind":"ci-job"'))).toBe(true)
+        expect(final.some(r=>decodeURIComponent(r).includes("/actions/jobs/11:"))).toBe(true)
+        expect(final.some(r=>decodeURIComponent(r).includes("/logs"))).toBe(false)
+        reader.limits.maxResources=final.length
+        const constrained=await scan(direct)
+        expect(constrained.jobActions).toHaveLength(0)
+        expect(constrained.bounded).toBe(true)
+        expect(constrained.propositions.some(([,p])=>p.includes('"kind":"ci-job"'))).toBe(true)
+        expect(constrained.kinds.has("ledger")).toBe(true)
+        console.log("T08 C1.3 direct evidence bound",JSON.stringify({limit:final.length,offers:constrained.jobActions.length,propositions:constrained.propositions.length}))
+        return
+      }
       }
       const docAction=await findAction("git-document")
       expect(docAction).toBeDefined()
