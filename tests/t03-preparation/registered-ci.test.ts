@@ -990,3 +990,105 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
     for(const [id,bytes] of retained)expect(raw(db,id)).toBe(bytes)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)
+
+
+test("T08 grouped five-row parent recording retains the contributing frontier",async()=>{
+  const f=fixture(true),repo="fixture/composition",prefix="/repos/"+repo
+  const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
+  const content=Buffer.from("# Restore freshness\nReviewed documentary specification.")
+  const blob=createHash("sha1").update("blob "+content.length+"\0").update(content).digest("hex")
+  const repository={id:42,full_name:repo},head={id:100,head_sha:commit,repository,head_repository:repository}
+  const routes=new Map<string,unknown>([[prefix,repository],
+    [prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:trees[0]},parents:[],message:"CI",author:{},committer:{}}],
+    [prefix+"/git/commits/"+docCommit,{sha:docCommit,tree:{sha:trees[0]},parents:[],message:"Document",author:{},committer:{}}],
+    [prefix+"/git/trees/"+trees[0],{sha:trees[0],truncated:false,tree:[{path:"docs",mode:"040000",type:"tree",sha:trees[1]}]}],
+    [prefix+"/git/trees/"+trees[1],{sha:trees[1],truncated:false,tree:[{path:"deep",mode:"040000",type:"tree",sha:trees[2]}]}],
+    [prefix+"/git/trees/"+trees[2],{sha:trees[2],truncated:false,tree:[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:content.length}]}],
+    [prefix+"/git/blobs/"+blob,{sha:blob,size:content.length,encoding:"base64",content:content.toString("base64")}],
+    [prefix+"/actions/runs?head_sha="+commit+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...head,run_attempt:3}]}]])
+  for(const n of [1,2,3]){
+    const conclusion=n===1?"failure":"success"
+    const job={id:10+n,run_id:100,run_attempt:n,head_sha:commit,status:"completed",conclusion}
+    routes.set(prefix+"/actions/runs/100/attempts/"+n,{...head,run_attempt:n,status:"completed",conclusion})
+    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=10&page=1",{total_count:1,jobs:[job]})
+    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=100",{total_count:1,jobs:[job]})
+    routes.set(prefix+"/actions/jobs/"+(10+n),job)
+    routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","Controlled test log")
+  }
+  const calls:string[]=[],writer:string[]=[],grouped:unknown[]=[]
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path)
+    if(!routes.has(path))throw new Error("Unexpected fixture endpoint "+path)
+    return {status:200,body:Buffer.from(path.endsWith("/logs")?String(routes.get(path)):JSON.stringify(routes.get(path)))}
+  }
+  const doc={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/blob/"+docCommit+"/docs/deep/anchor.md",corpus_root:"docs"}}
+  const ci={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/commit/"+commit}}
+  let denyGroup=false,denyAcknowledgement=false,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertRoute(){writer.push("route");f.authority.assertRoute()},
+      assertStorage(...args){writer.push("storage");f.authority.assertStorage(...args)},
+      assertMetadata(...args){writer.push("metadata");f.authority.assertMetadata(...args)},
+      assertMaterial(...args){writer.push("material");f.authority.assertMaterial(...args)},
+      assertFinal(...args){writer.push("final");f.authority.assertFinal(...args)},
+      assertWrite(){},assertPageWrite(_proposal,_material,parent){grouped.push(parent);writer.push("retention")},
+      assertAcknowledgement(){writer.push("acknowledgement");if(denyAcknowledgement)unavailable()}
+    }}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
+    assertAudience(_actual,request){
+      const endpoints=request.resources.map(r=>decodeURIComponent(r))
+      if(denyGroup&&endpoints.some(r=>r.includes("/git/commits/"+commit))&&endpoints.some(r=>r.includes("/git/commits/"+docCommit)))unavailable()
+    },
+    github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="docs")unavailable();return 42}}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    db=new Database(f.path)
+    const record=async(session:string,statement:string,semantic:any)=>(await host!.invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}},session,actor.agent)).result
+    const a="composition-a",c="composition-c"
+    const base=await record(a,"Restore freshness base judgment",{limitations:["A reported judgment."]})
+    const pin={...base.record,resolution:{kind:"owner-key"}}
+    f.expected.set(pin.key.record_id,{pin,required:[]})
+    const ref=base.record_references.find((r:any)=>r.target.kind==="claim")
+    expect(ref).toBeDefined()
+    await record(a,"Restore freshness assessment",{relations:[{kind:"supports",target:ref.reference,scope:"Earlier judgment"}],evidence:[{ref:doc,role:"citation"},{ref:ci,role:"citation"}]})
+    await record(c,"Restore freshness independent documentary observation",{evidence:[{ref:doc,role:"citation"}]})
+    await record(c,"Restore freshness independent observation",{limitations:["No additional verification."]})
+    expect(count(db)).toBe(5)
+    const query={operation:"discover",question:"Restore freshness"}
+    const parent=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+    expect(parent.status).toBe("available")
+    const offer=parent.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(base.claims[0].id))
+    expect(offer).toBeDefined()
+    const input={operation:"add",kind:"result",statement:"Restore freshness composed recording",semantic:{version:1,
+      relations:[{kind:"supports",target:offer.reference,scope:"Returned judgment"}],evidence:[{ref:doc,role:"citation"}]}}
+    const start=calls.length,permissions=host.permissionRequests.length
+    writer.length=0
+    const combined=(await host.invoke("record",input,actor.session_id,actor.agent)).result
+    expect(combined.format).toBe("loom-semantic-record/v1")
+    expect(count(db)).toBe(6)
+    const get=calls.slice(start),requests=host.permissionRequests.slice(permissions)
+    console.log("T08 five-row group",JSON.stringify({get,decisions:requests.map(r=>r.resources),writer}))
+    expect(get.filter(p=>p===prefix)).toHaveLength(1)
+    expect(get.length).toBeLessThanOrEqual(16)
+    expect(requests.length+writer.length).toBeLessThanOrEqual(24)
+    expect(grouped).toHaveLength(1)
+    expect(requests.filter(r=>r.metadata?.view_sha256)).toHaveLength(1)
+    expect(get.filter(p=>p===prefix+"/git/blobs/"+blob)).toHaveLength(1)
+    const before=count(db),refusalStart=calls.length
+    denyGroup=true
+    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(before)
+    expect(calls.slice(refusalStart)).toEqual([prefix])
+    denyGroup=false
+    denyAcknowledgement=true
+    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(before+1)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
