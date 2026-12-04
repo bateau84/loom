@@ -993,7 +993,7 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
 },20000)
 
 
-for(const scenario of ["five-row recording","six-row inspection"] as const)test("T08 grouped parent: "+scenario,async()=>{
+for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording"] as const)test("T08 grouped parent: "+scenario,async()=>{
   const f=fixture(true),repo="fixture/composition",prefix="/repos/"+repo
   const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
   const content=Buffer.from("# Restore freshness\nReviewed documentary specification.")
@@ -1014,7 +1014,7 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
     routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=10&page=1",{total_count:1,jobs:[job]})
     routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=100",{total_count:1,jobs:[job]})
     routes.set(prefix+"/actions/jobs/"+(10+n),job)
-    routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","Controlled test log")
+    routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","Controlled test log\n"+("test event 🚲\n".repeat(1500)))
   }
   const calls:string[]=[],writer:string[]=[],grouped:unknown[]=[]
   const transport:ExternalOriginalTransport=async path=>{
@@ -1052,7 +1052,7 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
     host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
     db=new Database(f.path)
     const record=async(session:string,statement:string,semantic:any,extra:Record<string,unknown>={})=>(await host!.invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic},...extra},session,actor.agent)).result
-    const a="composition-a",c="composition-c",mixed=scenario==="six-row inspection"
+    const a="composition-a",c="composition-c",mixed=scenario!=="five-row recording"
     const base=mixed?await record(a,"Manifest handoff race during rotation may cause duplicate publication.",{
       subjects:[{kind:"described",description:"Manifest handoff race during rotation"}],
       limitations:["Installed incident causation is not established."],
@@ -1086,10 +1086,24 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
     }
     expect(count(db)).toBe(5)
     const query={operation:"discover",question:mixed?"What do we know about manifest handoff race during rotation?":"Restore freshness"}
-    const recipient=scenario==="six-row inspection"?"composition-reader":actor.session_id
-    const parent=(await host.invoke("history",query,recipient,actor.agent)).result
+    const citations=scenario==="six-row inspection"||scenario==="seven-row recording"||scenario==="eight-row recording"
+    const recipient=citations?"composition-reader":actor.session_id
+    const discover=async()=>(await host!.invoke("history",query,recipient,actor.agent)).result
+    const findAction=async(kind:string)=>{
+      let current=await discover()
+      for(let i=0;i<8;i++){
+        expect(current.status).toBe("available")
+        const action=current.view.navigation.find((n:any)=>n.purpose==="inspect"&&n.target?.key.kind===kind)
+        if(action)return action
+        const next=current.view.navigation.find((n:any)=>n.purpose==="continue")
+        if(!next)break
+        current=(await host!.invoke("history",next.input,recipient,actor.agent)).result
+      }
+      return undefined
+    }
+    let parent=await discover()
     expect(parent.status).toBe("available")
-    if(scenario==="six-row inspection"){
+    if(citations){
       const localAction=parent.view.navigation.find((r:any)=>r.purpose==="inspect"&&canonical(r.target)===canonical(base.record))
       expect(localAction).toBeDefined()
       const local=(await host.invoke("history",localAction.input,recipient,actor.agent)).result
@@ -1098,7 +1112,8 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
       expect(localRef).toBeDefined()
       await record(recipient,"Manifest handoff retained exact ledger citation.",{evidence:[{ref:localRef.reference,role:"citation"}]})
       expect(count(db)).toBe(6)
-      let page=(await host.invoke("history",query,recipient,actor.agent)).result
+      if(scenario!=="seven-row recording"){
+      let page=await discover()
       expect(page.status).toBe("available")
       let action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
       console.log("T08 six-row first page",JSON.stringify({relations:page.view.propositions.map((p:any)=>p.relations.map((r:any)=>r.kind)),navigation:page.view.navigation.map((n:any)=>({purpose:n.purpose,kind:n.target?.key?.kind}))}))
@@ -1120,33 +1135,104 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
       expect(get).toHaveLength(16)
       expect(requests.length).toBeLessThanOrEqual(24)
       expect(get.filter(p=>p.endsWith("/logs"))).toHaveLength(1)
-      return
+      const jobKey=action.target.key
+      const membership=prefix+"/actions/runs/"+jobKey.run+"/attempts/"+jobKey.attempt+"/jobs?per_page=100"
+      expect(get.filter(p=>p===membership)).toHaveLength(1)
+      expect(get.some(p=>p.endsWith("jobs?per_page=10&page=1"))).toBe(false)
+      const originalMembership=routes.get(membership)
+      const member=(originalMembership as {jobs:Record<string,unknown>[]}).jobs[0]!
+      routes.set(membership,{total_count:2,jobs:[member,{...member,id:900,run_attempt:99}]})
+      const invalidStart=calls.length
+      try{
+        const invalid=(await host.invoke("history",action.input,recipient,actor.agent)).result
+        expect(invalid.status).not.toBe("available")
+        expect(invalid.fragment).toBeUndefined()
+        expect(calls.slice(invalidStart).some(p=>p.includes("/actions/jobs/"))).toBe(false)
+      }finally{routes.set(membership,originalMembership)}
+      let part=inspected,offset=0
+      const pieces:string[]=[]
+      for(let i=0;i<20;i++){
+        expect(part.status).toBe("available")
+        expect(part.representation).toEqual(inspected.representation)
+        expect(part.fragment.from).toBe(offset)
+        expect(part.fragment.content_json_sha256).toBe(inspected.fragment.content_json_sha256)
+        pieces.push(part.fragment.content_json);offset=part.fragment.to
+        const next=part.navigation.find((n:any)=>n.purpose==="continue")
+        if(offset===inspected.fragment.total_characters){expect(next).toBeUndefined();break}
+        expect(next).toBeDefined()
+        part=(await host.invoke("history",next.input,recipient,actor.agent)).result
+      }
+      const stream=pieces.join(""),hash=(value:string)=>createHash("sha256").update(value).digest("hex")
+      expect(offset).toBe(inspected.fragment.total_characters)
+      expect(Buffer.byteLength(stream)).toBe(inspected.fragment.total_utf8_bytes)
+      expect(hash(stream)).toBe(inspected.fragment.content_json_sha256)
+      const original=JSON.parse(stream)
+      expect(hash(canonical(original.value))).toBe(inspected.representation.representation_sha256)
+      expect(original.value.original.log.content).toBe(routes.get(prefix+"/actions/jobs/"+jobKey.job+"/logs"))
+      const inverse=inspected.navigation.find((n:any)=>n.purpose==="expand")
+      expect(inverse).toBeDefined()
+      const back=(await host.invoke("history",inverse.input,recipient,actor.agent)).result
+      expect(back.status).toBe("available")
+      if(scenario==="six-row inspection")return
+      const freshAction=await findAction("ci-job")
+      expect(freshAction).toBeDefined()
+      const fresh=(await host.invoke("history",freshAction.input,recipient,actor.agent)).result
+      expect(fresh.status).toBe("available")
+      const jobRef=fresh.record_references.find((r:any)=>r.target.kind==="source")
+      expect(jobRef).toBeDefined()
+      await record(recipient,"Manifest handoff retained exact ci-job citation.",{evidence:[{ref:jobRef.reference,role:"citation"}]})
+      expect(count(db)).toBe(7)
+      }
+      const docAction=await findAction("git-document")
+      expect(docAction).toBeDefined()
+      const inspectedDoc=(await host.invoke("history",docAction.input,recipient,actor.agent)).result
+      expect(inspectedDoc.status).toBe("available")
+      const docRef=inspectedDoc.record_references.find((r:any)=>r.target.kind==="source")
+      expect(docRef).toBeDefined()
+      await record(recipient,"Manifest handoff retained exact git-document citation.",{evidence:[{ref:docRef.reference,role:"citation"}]})
+      expect(count(db)).toBe(scenario==="eight-row recording"?8:7)
+      parent=await discover()
+      expect(parent.status).toBe("available")
     }
-    const offer=parent.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(base.claims[0].id))
+    let offer=parent.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(base.claims[0].id))
+    for(let i=0;!offer&&i<8;i++){
+      const next=parent.view.navigation.find((n:any)=>n.purpose==="continue")
+      if(!next)break
+      parent=(await host.invoke("history",next.input,recipient,actor.agent)).result
+      expect(parent.status).toBe("available")
+      offer=parent.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(base.claims[0].id))
+    }
     expect(offer).toBeDefined()
     const input={operation:"add",kind:"result",statement:"Restore freshness composed recording",semantic:{version:1,
       relations:[{kind:"supports",target:offer.reference,scope:"Returned judgment"}],evidence:[{ref:doc,role:"citation"}]}}
-    const start=calls.length,permissions=host.permissionRequests.length
-    writer.length=0
-    const combined=(await host.invoke("record",input,actor.session_id,actor.agent)).result
+    const start=calls.length,permissions=host.permissionRequests.length,oldCount=count(db)
+    const beforeRows=db.query("SELECT * FROM ledger ORDER BY seq").all()
+    writer.length=0;grouped.length=0
+    const combined=(await host.invoke("record",input,recipient,actor.agent)).result
     expect(combined.format).toBe("loom-semantic-record/v1")
-    expect(count(db)).toBe(6)
+    expect(count(db)).toBe(oldCount+1)
+    expect(db.query("SELECT * FROM ledger ORDER BY seq").all().slice(0,oldCount)).toEqual(beforeRows)
+    const required=JSON.parse(raw(db,combined.record.key.record_id)).data.semantic_v1.statement.dependencies.required
+    expect(required.map((r:any)=>r.pin.key.kind).sort()).toEqual(["git-document","ledger"])
     const get=calls.slice(start),requests=host.permissionRequests.slice(permissions)
-    console.log("T08 five-row group",JSON.stringify({get,decisions:requests.map(r=>r.resources),writer}))
+    console.log("T08 parent recording",JSON.stringify({scenario,rows:oldCount,get,decisions:requests.map(r=>r.resources),writer}))
     expect(get.filter(p=>p===prefix)).toHaveLength(1)
     expect(get.length).toBeLessThanOrEqual(16)
-    expect(requests.length+writer.length).toBeLessThanOrEqual(24)
+    expect(requests.length+writer.length).toBe(24)
+    expect(writer).toEqual(["route","route","storage","route","metadata","material","route","final","route","storage","retention","acknowledgement"])
+    if(oldCount===5){expect(get).toHaveLength(13);expect(get).toContain(prefix+"/actions/runs/100/attempts/3")}
+    if(oldCount===7){expect(get).toHaveLength(12);expect(get).not.toContain(prefix+"/actions/runs/100/attempts/3")}
     expect(grouped).toHaveLength(1)
     expect(requests.filter(r=>r.metadata?.view_sha256)).toHaveLength(1)
     expect(get.filter(p=>p===prefix+"/git/blobs/"+blob)).toHaveLength(1)
     const before=count(db),refusalStart=calls.length
     denyGroup=true
-    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    await expect(host.invoke("record",input,recipient,actor.agent)).rejects.toThrow()
     expect(count(db)).toBe(before)
     expect(calls.slice(refusalStart)).toEqual([prefix])
     denyGroup=false
     denyAcknowledgement=true
-    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    await expect(host.invoke("record",input,recipient,actor.agent)).rejects.toThrow()
     expect(count(db)).toBe(before+1)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)
