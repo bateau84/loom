@@ -413,8 +413,44 @@ function isUTF8(bytes: Uint8Array): boolean {
 // public response, a retained Store reference, or an authorization receipt.
 export type GitHubCIReference = Readonly<{pin:GitHubCIPin; workflow_head:CommitKey; head_repository:GitHubRepo;
   conclusion:string; basis:readonly (GitHubCommitPin|GitHubCIPin)[]; qualification:"owner-established"}>
+/** Private, process-local description of the forward proof that actually
+ * contributed. Neither a native authorization receipt nor an exact-original
+ * membership receipt. Query modes are fixed by the discriminants. */
+type CIFrontierStep=Readonly<{kind:"attempt";run:number;attempt:number}>|
+  Readonly<{kind:"bounded-membership";run:number;attempt:number;totalCount:number}>
+export type GitHubCIFrontier=Readonly<{kind:"bounded-ci-frontier";totalCount:number;
+  runs:readonly Readonly<{run:number;through:number}>[];steps:readonly CIFrontierStep[]}>
+export function validCIFrontier(value:unknown):value is GitHubCIFrontier{
+  const plain=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v)&&
+    [Object.prototype,null].includes(Object.getPrototypeOf(v))
+  const count=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0
+  const positive=(v:unknown):v is number=>count(v)&&v>0
+  if(!plain(value)||Object.keys(value).length!==4||value.kind!=="bounded-ci-frontier"||
+    !count(value.totalCount)||!Array.isArray(value.runs)||value.runs.length>10||
+    value.totalCount<value.runs.length||value.totalCount>value.runs.length&&value.runs.length<10||
+    !Array.isArray(value.steps)||value.steps.length>=EXTERNAL_ORIGINAL_LIMITS.calls)return false
+  const runs:{run:number;through:number}[]=[],seen=new Set<number>()
+  for(const row of value.runs){
+    if(!plain(row)||Object.keys(row).length!==2||!positive(row.run)||!positive(row.through)||seen.has(row.run))return false
+    seen.add(row.run);runs.push({run:row.run,through:row.through})
+  }
+  let index=0,attempt=1,membership=false
+  for(const step of value.steps){
+    const run=runs[index]
+    if(!run||!plain(step)||step.run!==run.run||step.attempt!==attempt)return false
+    if(!membership){
+      if(Object.keys(step).length!==3||step.kind!=="attempt")return false
+      membership=true
+    }else{
+      if(Object.keys(step).length!==4||step.kind!=="bounded-membership"||!count(step.totalCount))return false
+      membership=false
+      if(attempt===run.through){index++;attempt=1}else attempt++
+    }
+  }
+  return true
+}
 export type GitHubCIStage = Readonly<{subject:GitHubCommitPin|null;pin:GitHubResolvedPin|null; references:readonly GitHubCIReference[];
-  resources:readonly string[]; coverage:"partial"|"inconsistent"|"exact"|"unavailable"}>
+  resources:readonly string[]; coverage:"partial"|"inconsistent"|"exact"|"unavailable";frontier?:GitHubCIFrontier}>
 /** A bounded explicit change receipt, not an inferred Git rename or a
  * documentary authority grant. The trusted owner evaluates this exact pair
  * against independently established evidence; no source I/O or native
@@ -494,14 +530,18 @@ function documentaryInput(value:unknown){
 }
 
 const identityReadKey=(repo:GitHubRepo,path:string)=>canonical({repo,path})
-async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required"):Promise<GitHubCIStage>{
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier):Promise<GitHubCIStage>{
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
   let completedResources:readonly string[]=[],validatedRepo:GitHubRepo|undefined
+  let runPage:Pick<GitHubCIFrontier,"totalCount"|"runs">|undefined
+  const steps:CIFrontierStep[]=[]
   const result=(coverage:GitHubCIStage["coverage"]):GitHubCIStage=>({
-    subject,pin:selected,references:Object.freeze([...references]),resources:Object.freeze([...resources]),coverage
+    subject,pin:selected,references:Object.freeze([...references]),resources:Object.freeze([...resources]),coverage,
+    ...(runPage?{frontier:Object.freeze({kind:"bounded-ci-frontier" as const,...runPage,steps:Object.freeze([...steps])})}:{})
   })
+  if(pinned&&(!validCIFrontier(pinned)||direction!=="forward"||!verified))throw new SemanticReadInvalidated()
   try{
     // A known locator can request initial owner establishment. A retained
     // pin additionally binds the expected numeric repository and exact tuple.
@@ -521,7 +561,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const invocation=Object.freeze({...authority.invocation})
     // Owner-local ceilings are subordinate to, not replacements for, the
     // invocation-wide owner, byte, elapsed-time and native decision budget.
-    const recoverAudience=direction==="forward"||direction==="identity"&&admission==="candidate"
+    const recoverAudience=!pinned&&(direction==="forward"||direction==="identity"&&admission==="candidate")
     let calls=0
     const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
       budget.canExternal(sourceID)&&budget.canStage(1)
@@ -542,7 +582,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         resources.add(resource)
         return object(JSON.parse(decode(retained)))
       }
-      if(direction==="forward"){
+      if(direction==="forward"&&!pinned){
         if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
       }else budget.requireExternalStage(sourceID)
       let denied=false
@@ -604,7 +644,10 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     }
     const jobs=async(run:number,attempt:number,head:string,complete=false)=>{
       const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}/jobs?`+(complete?"per_page=100":"per_page=10&page=1"))
-      return validateSemanticJobMembership(row,run,attempt,head,complete,()=>budget.preflight(0,1))
+      const members=validateSemanticJobMembership(row,run,attempt,head,complete,()=>budget.preflight(0,1))
+      const totalCount=row.total_count
+      if(typeof totalCount!=="number")return gap("unresolved","invalid-owner-response","Missing membership count.")
+      return {members,totalCount}
     }
     const add=(pin:GitHubCIPin,head:GitHubCommitPin,reported:string,attempt?:GitHubCIPin)=>{
       references.push({pin,workflow_head:head.key,head_repository:repo,conclusion:reported,
@@ -620,22 +663,48 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       if(!Array.isArray(row.workflow_runs)||row.workflow_runs.length>10||typeof row.total_count!=="number"||
         !Number.isSafeInteger(row.total_count)||row.total_count<row.workflow_runs.length||row.total_count>row.workflow_runs.length&&row.workflow_runs.length<10)
         return gap("unresolved","invalid-owner-response","The bounded run response is incomplete or invalid.")
-      const seen=new Set<number>()
+      const seen=new Set<number>(),runs:{run:number;through:number}[]=[]
       for(const raw of row.workflow_runs){
         budget.preflight(0,1)
         const run=object(raw), id=requiredNumber(run.id), ceiling=requiredNumber(run.run_attempt)
         validateRunIdentity(run,repo,subject.key.commit)
         if(seen.has(id))return gap("unresolved","invalid-owner-response","The bounded run response contains duplicate identities.")
-        seen.add(id)
+        seen.add(id);runs.push(Object.freeze({run:id,through:ceiling}))
+      }
+      // The head-qualified page is itself part of the proof (including an
+      // empty page). Later attempts of an existing run are outside the
+      // bound frontier. Changed run membership/order or loss of a required
+      // attempt invalidates, rather than substituting a different proof.
+      if(pinned&&(pinned.totalCount!==row.total_count||pinned.runs.length!==runs.length||
+        pinned.runs.some((r,i)=>r.run!==runs[i]?.run||r.through>(runs[i]?.through??0))))
+        throw new SemanticReadInvalidated()
+      runPage={totalCount:row.total_count,runs:pinned?.runs??Object.freeze(runs)}
+      completedResources=Object.freeze([...resources])
+      const proceed=(kind:CIFrontierStep["kind"],run:number,attempt:number)=>{
+        if(!pinned)return available()
+        const next=pinned.steps[steps.length]
+        if(!next)return false
+        if(next.kind!==kind||next.run!==run||next.attempt!==attempt)throw new SemanticReadInvalidated()
+        return true
+      }
+      const complete=(step:CIFrontierStep)=>{
+        if(pinned&&canonical(step)!==canonical(pinned.steps[steps.length]))throw new SemanticReadInvalidated()
+        steps.push(Object.freeze(step));completedResources=Object.freeze([...resources])
+      }
+      for(const {run:id,through:ceiling} of runPage.runs){
         for(let number=1;number<=ceiling;number++){
-          if(!available())return result("partial")
+          if(!proceed("attempt",id,number))return result("partial")
           const attempt=await exactAttempt(id,number,subject.key.commit)
           add(attempt.pin,subject,attempt.conclusion)
-          if(!available())return result("partial")
-          for(const [job,member] of await jobs(id,number,subject.key.commit))
+          complete({kind:"attempt",run:id,attempt:number})
+          if(!proceed("bounded-membership",id,number))return result("partial")
+          const {members,totalCount}=await jobs(id,number,subject.key.commit)
+          for(const [job,member] of members)
             add(ciPin(repository,repo,id,number,job),subject,conclusion(member.conclusion),attempt.pin)
+          complete({kind:"bounded-membership",run:id,attempt:number,totalCount})
         }
       }
+      if(pinned&&steps.length!==pinned.steps.length)throw new SemanticReadInvalidated()
       // The live GitHub collection does not establish a stable continuation
       // or complete historical coverage, even if this first page is short.
       return result("partial")
@@ -644,8 +713,8 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const selectedAttempt=await exactAttempt(run,attempt)
     let reported=selectedAttempt.conclusion
     if(target.kind==="job"){
-      const ids=await jobs(run,attempt,selectedAttempt.head,true)
-      if(!ids.has(target.job))return result("unavailable")
+      const {members}=await jobs(run,attempt,selectedAttempt.head,true)
+      if(!members.has(target.job))return result("unavailable")
       const exact=await read(`${prefix}/actions/jobs/${target.job}`)
       same(validateJobIdentity(exact,run,attempt,selectedAttempt.head),target.job)
       reported=conclusion(exact.conclusion)
@@ -660,7 +729,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     if(!(error instanceof SourceGap))throw error
     // A later incomplete/refused independent attempt does not revoke the
     // earlier complete exact facts. Never include failed-unit resources.
-    if(direction==="forward"&&subject&&references.length&&error.status==="unresolved"&&
+    if(direction==="forward"&&!pinned&&subject&&references.length&&error.status==="unresolved"&&
       ["incomplete-source","source-owner-unavailable","processing-limit"].includes(error.code)){
       resources.clear();for(const resource of completedResources)resources.add(resource)
       return result("partial")
@@ -735,12 +804,13 @@ export function githubSemanticAccess(options:CIStageOptions){
     }
     return stage
   }
-  const findCommitEvidence=async(value:GitHubCommitPin)=>{
-    const key=canonical(value),prior=forward.get(key)
+  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier)=>{
+    const key=canonical(pinned?[value,pinned]:value),prior=forward.get(key)
     if(prior){options.budget.check();return prior}
     const proof=await identity(value)
     if(proof.coverage!=="exact"||!proof.subject)return proof
-    const stage=await stageGitHubCI(value,options,"forward",proof.subject)
+    const stage=await stageGitHubCI(value,options,"forward",proof.subject,undefined,"required",pinned)
+    if(pinned&&(!stage.frontier||canonical(stage.frontier)!==canonical(pinned)))throw new SemanticReadInvalidated()
     const result={...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
     if(result.subject&&(result.coverage==="partial"||result.coverage==="exact")){
       reconcile(result)
