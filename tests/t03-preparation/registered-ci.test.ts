@@ -993,7 +993,7 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
 },20000)
 
 
-for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording"] as const)test("T08 grouped parent: "+scenario,async()=>{
+for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording","M01 job conclusion","M01 attempt conclusion","M02 resource ceiling"] as const)test("T08 grouped parent: "+scenario,async()=>{
   const f=fixture(true),repo="fixture/composition",prefix="/repos/"+repo
   const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
   const content=Buffer.from("# Restore freshness\nReviewed documentary specification.")
@@ -1017,10 +1017,17 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","Controlled test log\n"+("test event 🚲\n".repeat(1500)))
   }
   const calls:string[]=[],writer:string[]=[],grouped:unknown[]=[]
+  let conflictingJob=false,conflictingAttempt=false,childStarted=false
   const transport:ExternalOriginalTransport=async path=>{
     calls.push(path)
     if(!routes.has(path))throw new Error("Unexpected fixture endpoint "+path)
-    return {status:200,body:Buffer.from(path.endsWith("/logs")?String(routes.get(path)):JSON.stringify(routes.get(path)))}
+    const value=routes.get(path)
+    if(path===prefix+"/actions/jobs/11"&&(conflictingJob||conflictingAttempt)){
+      childStarted=true
+      if(conflictingJob)return {status:200,body:Buffer.from(JSON.stringify({...value as object,conclusion:"success"}))}
+    }
+    if(conflictingAttempt&&childStarted&&path===prefix+"/actions/runs/100/attempts/1")return {status:200,body:Buffer.from(JSON.stringify({...value as object,conclusion:"success"}))}
+    return {status:200,body:Buffer.from(path.endsWith("/logs")?String(value):JSON.stringify(value))}
   }
   const doc={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/blob/"+docCommit+"/docs/deep/anchor.md",corpus_root:"docs"}}
   const ci={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/commit/"+commit}}
@@ -1086,7 +1093,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     }
     expect(count(db)).toBe(5)
     const query={operation:"discover",question:mixed?"What do we know about manifest handoff race during rotation?":"Restore freshness"}
-    const citations=scenario==="six-row inspection"||scenario==="seven-row recording"||scenario==="eight-row recording"
+    const citations=scenario==="six-row inspection"||scenario==="seven-row recording"||scenario==="eight-row recording"||scenario.startsWith("M0")
     const recipient=citations?"composition-reader":actor.session_id
     const discover=async()=>(await host!.invoke("history",query,recipient,actor.agent)).result
     const findAction=async(kind:string)=>{
@@ -1113,6 +1120,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       await record(recipient,"Manifest handoff retained exact ledger citation.",{evidence:[{ref:localRef.reference,role:"citation"}]})
       expect(count(db)).toBe(6)
       if(scenario!=="seven-row recording"){
+      if(scenario==="M02 resource ceiling")reader.limits.maxResources=25
       let page=await discover()
       expect(page.status).toBe("available")
       let action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
@@ -1125,8 +1133,26 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
         action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
       }
       console.log("T08 six-row foundation",JSON.stringify({status:page.status,propositions:page.view?.propositions?.map((p:any)=>({id:p.id,relations:p.relations.map((r:any)=>r.kind)})),navigation:page.view?.navigation?.map((n:any)=>({purpose:n.purpose,target:n.target?.key?.kind})),tail:calls.slice(-16)}))
+      if(scenario==="M02 resource ceiling"){
+        console.log("T08 C1.3 resource ceiling",JSON.stringify({limit:reader.limits.maxResources,status:page.status,offer:action?.target,final:host.permissionRequests.at(-1)?.resources}))
+        expect(action).toBeUndefined()
+        return
+      }
       expect(action).toBeDefined()
       const start=calls.length,permissions=host.permissionRequests.length
+      if(scenario==="M01 job conclusion"||scenario==="M01 attempt conclusion"){
+        conflictingJob=scenario==="M01 job conclusion"
+        conflictingAttempt=scenario==="M01 attempt conclusion"
+        const contradictory=(await host.invoke("history",action.input,recipient,actor.agent)).result
+        console.log("T08 C1.3 conflicting conclusion",JSON.stringify({scenario,status:contradictory.status,childStarted,get:calls.slice(start)}))
+        expect(childStarted).toBe(true)
+        expect(contradictory.status).not.toBe("available")
+        expect(contradictory.fragment).toBeUndefined()
+        expect(contradictory.representation).toBeUndefined()
+        expect(contradictory.record_references).toBeUndefined()
+        expect(calls.slice(start).some(p=>p.endsWith("/logs"))).toBe(false)
+        return
+      }
       const inspected=(await host.invoke("history",action.input,recipient,actor.agent)).result
       expect(inspected.status).toBe("available")
       expect(inspected.representation.pin).toEqual(action.target)
