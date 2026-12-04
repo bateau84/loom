@@ -460,7 +460,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     }
     for(const request of known){
       if(!github)return refuse()
-      const stage=await github.identity(request)
+      const stage=prepared?await github.recordKnownIdentity(request):await github.identity(request)
       if(stage.coverage!=="exact"||!stage.pin)return refuse()
       exact.set(canonical(request),stage.pin)
       acceptExternal(stage.pin,stage.resources)

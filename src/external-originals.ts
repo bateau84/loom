@@ -706,14 +706,15 @@ export function githubSemanticAccess(options:CIStageOptions){
     // Commit only after the entire staged fact set is consistent.
     for(const [id,head] of next)heads.set(id,head)
   }
-  const identity=async(value:unknown,admission:IdentityAdmission="required"):Promise<GitHubCIStage>=>{
+  const identity=async(value:unknown,admission:IdentityAdmission="required",freshKnownDocumentUse=false):Promise<GitHubCIStage>=>{
     const exact=validateGitHubPin(value)
     const key=canonical(exact??value)
     const prior=admitted.get(key)
-    if(prior){options.budget.check();return prior}
+    const reauthorizeDocument=freshKnownDocumentUse&&documentaryInput(value)&&knownOriginalInput(object(value))!==undefined
+    if(prior&&!reauthorizeDocument){options.budget.check();return prior}
     if(documentaryInput(value)){
       try{
-        const selected=await original(value,"git-blob",undefined,undefined,admission)
+        const selected=await original(value,"git-blob",undefined,undefined,admission,reauthorizeDocument)
         admitted.set(key,selected.proof)
         return selected.proof
       }catch(error){
@@ -769,7 +770,7 @@ export function githubSemanticAccess(options:CIStageOptions){
    * assertion to the same invocation. Preserve the existing authorized
    * owner envelope and its digest; never serialize a private ResolvedPin. */
   const originals=new Map<string,{pin:GitHubResolvedPin;subject:GitHubCommitPin|GitHubDocumentPin;representation_sha256:string;value:Record<string,unknown>;resources:readonly string[];proof:GitHubCIStage}>()
-  const original=async(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string,admission:IdentityAdmission="required")=>{
+  const original=async(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string,admission:IdentityAdmission="required",freshKnownDocumentUse=false)=>{
     const {authority,budget}=options
     const input=object(value),known=knownOriginalInput(input)
     const expected=known?undefined:exactPin(input.kind==="pin"&&Object.keys(input).length===3?
@@ -801,6 +802,30 @@ export function githubSemanticAccess(options:CIStageOptions){
       requiredNumber(await options.assertDocumentCorpus!(target.repository,documentRoot)):undefined
     if(corpusRepositoryID!==undefined&&expected)same(corpusRepositoryID,expected.key.repo.repository_id)
     budget.check()
+    // An authored known citation following parent replay can consume the
+    // completed immutable original, not its prior authorization. Rebuild
+    // the exact pin from the currently qualified numeric corpus, full commit,
+    // root and path; a different mapping or scope cannot hit this entry.
+    if(freshKnownDocumentUse&&known&&target.kind==="blob"&&corpusRepositoryID!==undefined){
+      const repo=repoKey(corpusRepositoryID),blob=documents.get(canonical({repo,commit:target.commit,path:target.path}))
+      const pin=blob===undefined?undefined:documentPin(target.repository,repo,documentRoot!,target.commit,target.path,blob)
+      const previous=pin&&originals.get(canonical(pin))
+      if(previous){
+        if(expectedRevision!==undefined&&expectedRevision!==previous.pin.revision||expectedHash!==undefined&&expectedHash!==previous.representation_sha256)
+          return gap("changed","source-version-changed","Exact representation changed.")
+        const req=semanticNativeReadRequest(authority.invocation,previous.resources)
+        let denied=false
+        await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
+          try{await authority.assertNative(req)}catch(error){
+            budget.signal.throwIfAborted()
+            if(!isRecoverableSemanticReadRefusal(error))throw error
+            denied=true
+          }
+        })
+        if(denied)return gap("unresolved","source-owner-unavailable","Exact document unavailable.")
+        budget.check();return previous
+      }
+    }
     const resources=new Set<string>(),transport=options.transport??githubCLITransport()
     const reusable=new Map<string,Uint8Array>(),reuseResources=new Set<string>()
     // Original resolution can consume already admitted exact metadata
@@ -950,6 +975,6 @@ export function githubSemanticAccess(options:CIStageOptions){
     continuities.set(key,fact);return fact
   }
   const revalidateContinuity=async()=>{for(const check of rechecks)await check()}
-  return {identity,findCommitEvidence,assertCurrent,resourcesFor,original,qualifyContinuity,revalidateContinuity}
+  return {identity,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence,assertCurrent,resourcesFor,original,qualifyContinuity,revalidateContinuity}
 }
 export type GitHubSemanticAccess=ReturnType<typeof githubSemanticAccess>
