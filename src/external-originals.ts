@@ -59,7 +59,7 @@ export type ExternalOriginalTransport = (endpoint: string, options: {
   directory: string; signal: AbortSignal; maxBytes: number;
 }) => Promise<{ status: number; body: Uint8Array }>
 export type ExternalOriginalOptions = { signal: AbortSignal; directory: string;
-  authorize: (resources: string[]) => Promise<void>;
+  authorize: (resources: string[], phase: "acquire" | "revalidate") => Promise<void>;
   /** Expected numeric identity from a retained exact semantic reference. */
   expectedRepositoryID?: number;
   /** Retained documentary identity must be reconciled before blob acquisition. */
@@ -213,7 +213,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
     if (++calls > EXTERNAL_ORIGINAL_LIMITS.calls) return gap("unresolved", "processing-limit", "The complete original exceeds the bounded owner-read budget.")
     const resource = githubResource(target.repository,path,request.recipient_session_id)
     resources.add(resource)
-    await options.authorize([resource])
+    await options.authorize([resource], "acquire")
     options.signal.throwIfAborted()
     const response = await transport(path, { directory: options.directory, signal: options.signal, maxBytes })
     options.signal.throwIfAborted()
@@ -385,7 +385,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
       return gap("unresolved", "processing-limit", "The complete permitted source view exceeds the response bound.")
     // Recheck every selected owner resource after all async reads. This observes
     // current permission; gh/GitHub do not offer an atomic native release fence.
-    await options.authorize([...resources])
+    await options.authorize([...resources], "revalidate")
     options.signal.throwIfAborted()
     const sha256 = digest(value, new ProcessingBudget(EXTERNAL_ORIGINAL_LIMITS.responseBytes, 100000))
     if (request.source.revision !== undefined && request.source.revision !== revision
@@ -396,7 +396,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
     if (error instanceof SourceGap || error instanceof ProcessingLimitError) {
       // A failed independently selected documentary unit releases no owner
       // bytes and contributes no material. Do not reassert a refused endpoint.
-      if(!(options.semanticExact&&target.kind==="blob"))await options.authorize([...resources])
+      if(!(options.semanticExact&&target.kind==="blob"))await options.authorize([...resources], "revalidate")
       options.signal.throwIfAborted()
       return error instanceof SourceGap ? { ...request, status: error.status, gap: { code: error.code, detail: error.detail } }
         : { ...request, status: "unresolved", gap: { code: "processing-limit", detail: "The complete original exceeds the bounded representation; no excerpt was substituted." } }
@@ -823,12 +823,17 @@ export function githubSemanticAccess(options:CIStageOptions){
       directory:options.directory,signal:budget.signal,semanticExact:true,expectedRepositoryID:corpusRepositoryID??expected?.key.repo.repository_id,
       ...(expected&&isDocumentPin(expected)?{expectedBlobID:expected.key.blob}:{}),assertSemanticHead:checkHead,
       visitSemanticMember:()=>budget.preflight(0,1),
-      authorize:async selected=>{
+      authorize:async (selected,phase)=>{
         if(!selected.length)return
         const req=semanticNativeReadRequest(authority.invocation,selected)
         if(selected.length===1&&reuseResources.has(selected[0]!)){
           await authority.assertAudience(req);budget.check()
         }else if(target.kind==="blob"){
+          // An uncached required endpoint must have shared acquisition
+          // capacity before any audience/native authorization can refuse it.
+          // Final union revalidation acquires no bytes and remains legal
+          // when the last permitted owner call has already completed.
+          if(phase==="acquire")budget.requireExternalStage(sourceID)
           let denied=false
           const allowed=await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
             try{await authority.assertNative(req)}catch(error){
