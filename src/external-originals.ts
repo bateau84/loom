@@ -466,7 +466,9 @@ export function validCIFrontier(value:unknown):value is GitHubCIFrontier{
 export type GitHubCIStage = Readonly<{subject:GitHubCommitPin|null;pin:GitHubResolvedPin|null; references:readonly GitHubCIReference[];
   resources:readonly string[]; coverage:"partial"|"inconsistent"|"exact"|"unavailable";frontier?:GitHubCIFrontier;
   /** Containing attempt observed during an exact job proof; not a projected reference. */
-  observedAttempt?:Readonly<{pin:GitHubCIPin;conclusion:string}>}>
+  observedAttempt?:Readonly<{pin:GitHubCIPin;conclusion:string}>;
+  /** Complete validated membership from the exact identity path, not a forward page. */
+  observedMembership?:Readonly<{path:string;memberCount:number}>}>
 /** A bounded explicit change receipt, not an inferred Git rename or a
  * documentary authority grant. The trusted owner evaluates this exact pair
  * against independently established evidence; no source I/O or native
@@ -890,6 +892,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const {run}=target,attempt=requiredNumber(target.attempt)
     const selectedAttempt=await exactAttempt(run,attempt)
     let reported=selectedAttempt.conclusion
+    let observedMembership:GitHubCIStage["observedMembership"]
     if(target.kind==="job"){
       const {members}=await jobs(run,attempt,selectedAttempt.head,true)
       const member=members.get(target.job)
@@ -898,12 +901,14 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       same(validateJobIdentity(exact,run,attempt,selectedAttempt.head),target.job)
       reported=conclusion(exact.conclusion)
       same(reported,conclusion(member.conclusion))
+      observedMembership={path:membershipPath(run,attempt,true),memberCount:members.size}
     }
     subject=await resolveCommit(selectedAttempt.head)
     selected=ciPin(repository,repo,run,attempt,target.kind==="job"?target.job:undefined)
     if(expected)same(canonical(selected),canonical(expected))
     add(selected,subject,reported,target.kind==="job"?selectedAttempt.pin:undefined)
-    return {...result("exact"),...(target.kind==="job"?{observedAttempt:{pin:selectedAttempt.pin,conclusion:selectedAttempt.conclusion}}:{})}
+    return {...result("exact"),...(target.kind==="job"?{observedAttempt:{pin:selectedAttempt.pin,conclusion:selectedAttempt.conclusion}}:{}),
+      ...(observedMembership?{observedMembership}:{})}
   }catch(error){
     budget.signal.throwIfAborted()
     if(!(error instanceof SourceGap))throw error
@@ -937,6 +942,10 @@ export function githubSemanticAccess(options:CIStageOptions){
   // same read invocation. Retain that fact, not a reusable permission grant.
   const originalHeadProofs=new Map<string,GitHubCIStage>()
   const completeMemberships=new Map<string,Readonly<{subject:GitHubCommitPin;step:Extract<CIFrontierStep,{kind:"complete-membership"}>;bytes:Uint8Array}>>()
+  // The exact job identity path validates complete membership too. Associate
+  // its count with that successful identity and the actual retained bytes.
+  // If another acquisition replaces those bytes, this receipt cannot price it.
+  const exactIdentityMemberships=new Map<string,Readonly<{subject:GitHubCommitPin;path:string;memberCount:number;bytes:Uint8Array}>>()
   // Canonical attempt identity, independent of slug or job representation.
   // Every exact job also establishes its containing attempt's head.
   const heads=new Map<string,string>(),documents=new Map<string,string>(),conclusions=new Map<string,string>()
@@ -1017,6 +1026,12 @@ export function githubSemanticAccess(options:CIStageOptions){
       reconcile(stage)
       // Publish acquired metadata only after the whole exact identity proof
       // succeeds. Never reuse pending, failed or broad collection data.
+      if(stage.pin.key.kind==="ci-job"&&stage.observedMembership&&stage.subject){
+        const {path,memberCount}=stage.observedMembership
+        const bytes=acquired.get(identityReadKey(stage.pin.key.repo,path))
+        if(!bytes||!stage.resources.includes(githubResource(exactPin(stage.pin).repository,path,options.authority.invocation.sessionID)))throw new SemanticReadInvalidated()
+        exactIdentityMemberships.set(canonical(stage.pin),{subject:stage.subject,path,memberCount,bytes})
+      }
       for(const [key,bytes] of acquired)identityReads.set(key,bytes)
       admitted.set(key,stage);admitted.set(canonical(stage.pin),stage)
     }
@@ -1425,7 +1440,15 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(complete&&reuse.size)decisions.push([...reuse].map(resource))
     const resources=paths.map(resource)
     decisions.push(resources)
-    return {resources,memberVisits:complete?completeStep!.totalCount:100,work:{decisions,ownerCalls:fresh.length,exactCalls:new Map([[attempt+"/jobs/"+k.job,fresh.length]])}}
+    // A retained exact job has already validated every member. Count only
+    // the complete bytes this bound identity will actually reuse, never a
+    // short page or an unrelated/replaced identity receipt. Replay still
+    // re-establishes current membership and charges every actual visit.
+    const exactMembership=exactJob&&reuse.has(member)?exactIdentityMemberships.get(canonical(pin)):undefined
+    const exactMemberVisits=exactMembership&&exactMembership.path===member&&
+      exactMembership.subject.key.commit===head&&canonical(exactMembership.subject.key.repo)===canonical(k.repo)&&
+      exactMembership.bytes===identityReads.get(identityReadKey(k.repo,member))?exactMembership.memberCount:100
+    return {resources,memberVisits:complete?completeStep!.totalCount:exactMemberVisits,work:{decisions,ownerCalls:fresh.length,exactCalls:new Map([[attempt+"/jobs/"+k.job,fresh.length]])}}
   }
   const replayPinnedGroup=async(pins:readonly GitHubResolvedPin[],proofs:readonly PinnedForward[])=>{
     if(!supportsPinnedGroup(pins,proofs))throw new SemanticReadInvalidated()
