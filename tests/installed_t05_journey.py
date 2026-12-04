@@ -25,9 +25,9 @@ def run(args):
             try:
                 env = isolated_environment(root)
                 host_output=output
-                if args.t06_github:
+                if args.t06_github or args.t07_document:
                     require(bool(os.environ.get("GH_TOKEN")), "Scoped read-only GitHub Actions token unavailable")
-                    env.update({"GH_TOKEN":os.environ["GH_TOKEN"],"GH_HOST":"github.com","LOOM_T06_GITHUB":"1"})
+                    env.update({"GH_TOKEN":os.environ["GH_TOKEN"],"GH_HOST":"github.com","LOOM_T06_GITHUB":"1" if args.t06_github else "0","LOOM_T07_DOCUMENT":"1" if args.t07_document else "0"})
                     host_output=root/"host-evidence";host_output.mkdir()
                 env.update({"LOOM_T05_FIXTURE":str(root), "LOOM_T05_PACKAGE":str(args.plugin.resolve()),
                             "OPENCODE_FILEWATCHER_DISABLE":"1", "OPENCODE_DISABLE_MODELS_FETCH":"1",
@@ -120,7 +120,7 @@ def run(args):
                         require(len(finals)==1 and finals[0]["data"]["metadata"]["view_sha256"]==hashlib.sha256(content.encode()).hexdigest(),
                                 "Actual released bytes do not match final native assertion")
                     assertions=[e for e in rows if e["type"]=="assertion" and e["data"]["sessionID"]==sid]
-                    if args.t06_github:
+                    if args.t06_github or args.t07_document:
                         # The controlled owner's assertion audit is emitted at
                         # assertAudience, not at the native permission boundary.
                         # Same-invocation metadata reuse can repeat that check
@@ -162,12 +162,13 @@ def run(args):
                     r=invoke(sid,"reader","record",{"operation":"add","kind":kind,"statement":statement,"semantic":{"version":1,**semantic},**extra})
                     require(r["format"]=="loom-semantic-record/v1","Missing actual ordinary producer acknowledgement")
                     return r
-                if args.t06_github:
+                if args.t06_github or args.t07_document:
                     def restart():
                         nonlocal host
                         host.close();host=None
                         host=boot("t06-restart",{})
-                    run_t06_github(root,report,a,add,invoke,restart)
+                    if args.t07_document:run_t07_document(root,report,a,add,invoke,restart)
+                    else:run_t06_github(root,report,a,add,invoke,restart)
                     return
                 # Capture a real native tool observation before semantic
                 # production. Read it through the existing ordinary query.
@@ -373,10 +374,10 @@ def run(args):
                 report["status"]="CONTROLLED INSTALLED LOCAL JOURNEY PASS"
             finally:
                 if host:host.close();host=None
-                if not args.t06_github and (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
+                if not (args.t06_github or args.t07_document) and (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
     finally:
         (output/"report.json").write_text(json.dumps(report,indent=2))
-def reconstruct_t06_original(first,history):
+def reconstruct_t06_original(first,history,document=False):
     """Independent reconstruction oracle. Keep owner bytes in process only."""
     def u16(s):return len(s.encode("utf-16-le"))//2
     def sha(s):return hashlib.sha256(s.encode("utf-8")).hexdigest()
@@ -409,6 +410,15 @@ def reconstruct_t06_original(first,history):
             "Reconstructed owner stream is not the exact canonical mapping")
     owner=content["value"]
     require(sha(canonical_json(owner))==representation["representation_sha256"],"Reconstructed owner representation digest mismatch")
+    if document:
+        original=owner["original"];key=representation["pin"]["key"]
+        data=original["content"].encode("utf-8")
+        require(original["encoding"]=="utf8" and original["path"]==key["path"] and original["commit_sha"]==key["commit"] and original["blob_sha"]==key["blob"],
+                "Reconstructed actual committed document identity differs")
+        require(hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==key["blob"] and
+                hashlib.sha256(data).hexdigest()==original["content_sha256"] and len(data)==original["byte_length"],"Git object hash or byte digest mismatch")
+        return {"status":"PASS","fragments":len(pieces),"utf8_bytes":byte_total,"stream_sha256":digest,
+                "representation_sha256":representation["representation_sha256"],"blob_sha256":original["content_sha256"]}
     require(owner["original"]["job"]["job_id"]==representation["pin"]["key"]["job"],"Reconstructed owner job differs from selected pin")
     log=owner["original"]["log"]
     require(sha(log["content"])==log["content_sha256"] and len(log["content"].encode("utf-8"))==log["byte_length"],"Reconstructed owner log byte digest mismatch")
@@ -535,9 +545,53 @@ def run_t06_github(root,report,sid,add,invoke,restart):
         "representation_sha256":original["representation"]["representation_sha256"],"stream_sha256":original["fragment"]["content_json_sha256"]}
     report["status"]="CONTROLLED INSTALLED ACTUAL GITHUB OWNER JOURNEY PASS"
 
+def run_t07_document(root,report,sid,add,invoke,restart):
+    commit="fef94a3d239d468708c2e1637c7443cd706cebc2"
+    path="docs/anchors/semantic-engineering.md";blob="9f8394cf215fdedf19cb999e118cae823fd113e1"
+    locator="https://github.com/bateau84/loom/blob/"+commit+"/"+path
+    ref={"kind":"known","ref":{"kind":"github","locator":locator,"corpus_root":""}}
+    key={"kind":"git-document","repo":{"host":"github.com","repository_id":1378151150},"root":"","commit":commit,"path":path,"blob":blob}
+    def history(value):return invoke(sid,"reader","history",value)
+    record=add(sid,"Documentary anchor assessment for semantic engineering",{"evidence":[{"ref":ref,"role":"citation"}],
+        "limitations":["Reported reading, not a verification verdict or proof of governing authority."]},kind="assessment",verdict="inconclusive")
+    require("resolution" not in json.dumps(record) and locator not in json.dumps(record),"Private resolution in acknowledgement")
+    restart()
+    def discover(question,claim):
+        view=history({"operation":"discover","question":question})
+        require(view["status"]=="available" and any(p["id"]==claim for p in view["view"]["propositions"]),"Ordinary retained documentary claim unavailable")
+        require("resolution" not in json.dumps(view),"Private resolution in public history")
+        relations=[r for p in view["view"]["propositions"] for r in p["relations"]]
+        require(any(r["kind"]=="references-document" for r in relations),"No independently established documentary association")
+        return next(n for n in view["view"]["navigation"] if n["purpose"]=="inspect" and n.get("target",{}).get("key")==key)
+    action=discover("Documentary anchor assessment for semantic engineering",record["claims"][0]["id"])
+    original=history(action["input"])
+    require(original["status"]=="available" and original["representation"]["pin"]["key"]==key,"Exact committed document unavailable")
+    back=history(next(n["input"] for n in original["navigation"] if n["purpose"]=="expand"))
+    require(back["status"]=="available" and any(p["id"]==record["claims"][0]["id"] for p in back["view"]["propositions"]),"Document inverse failed")
+    cite=add(sid,"Sparse documentary citation recovery",{"evidence":[{"ref":original["record_references"][0]["reference"],"role":"citation"}]},kind="result")
+    restart()
+    recovery=discover("Sparse documentary citation recovery",cite["claims"][0]["id"])
+    recovered=history(recovery["input"])
+    require(recovered["status"]=="available" and recovered["representation"]==original["representation"],"Restart substituted documentary original")
+    report["fragment_reconstruction"]=reconstruct_t06_original(recovered,history,document=True)
+    request={"operation":"inspect","ref":ref["ref"],"representation":"git-blob","expected_representation_sha256":original["representation"]["representation_sha256"]}
+    exact=history(request)
+    require(exact["status"]=="available" and exact["representation"]==original["representation"],"Independent inspection unavailable without OKF scan")
+    related=history(next(n["input"] for n in exact["navigation"] if n["purpose"]=="expand"))
+    require(related["status"]=="available" and any(p["id"]==record["claims"][0]["id"] for p in related["view"]["propositions"]),"Independent inverse unavailable")
+    wrong=json.loads(json.dumps(action["target"]));wrong["key"]["repo"]["repository_id"]+=1
+    require(history({"operation":"inspect","ref":{"kind":"pin","pin":wrong,"locator":locator},"representation":"git-blob"})["status"]!="available","Wrong repository accepted")
+    (root/"disable-github").write_text("disabled")
+    try:require(history(request)["status"]!="available","Disabled document owner released original")
+    finally:(root/"disable-github").unlink()
+    report["actual_owner"]={"key":key,"profile_scan":"UNPROVEN; not queried","continuity":"UNPROVEN","record":record["record"]["key"],"citation":cite["record"]["key"]}
+    report["status"]="CONTROLLED INSTALLED ACTUAL GITHUB DOCUMENT JOURNEY PASS"
+
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("repository","opencode","plugin","artifact","report-directory","bun"):p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--expect-head",required=True);p.add_argument("--expect-plugin-version",required=True)
-    p.add_argument("--t06-github",action="store_true")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--t06-github",action="store_true")
+    mode.add_argument("--t07-document",action="store_true")
     run(p.parse_args())

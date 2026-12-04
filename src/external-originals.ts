@@ -679,7 +679,7 @@ export function githubSemanticAccess(options:CIStageOptions){
   const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>(),identityReads=new Map<string,Uint8Array>()
   // Canonical attempt identity, independent of slug or job representation.
   // Every exact job also establishes its containing attempt's head.
-  const heads=new Map<string,string>()
+  const heads=new Map<string,string>(),documents=new Map<string,string>()
   const attemptKey=(repo:GitHubRepo,run:number,attempt:number)=>canonical({repo,run,attempt})
   const checkHead=(repo:GitHubRepo,run:number,attempt:number,head:string)=>{
     const old=heads.get(attemptKey(repo,run,attempt))
@@ -866,6 +866,10 @@ export function githubSemanticAccess(options:CIStageOptions){
       const representation_sha256=result.source.sha256
       if(!representation_sha256||digest(result.value,new ProcessingBudget(EXTERNAL_ORIGINAL_LIMITS.responseBytes,100000))!==representation_sha256||
         expectedHash!==undefined&&expectedHash!==representation_sha256)return gap("changed","source-version-changed","Exact representation changed.")
+      const documentIdentity=canonical({repo,commit:target.commit,path:target.path})
+      const priorBlob=documents.get(documentIdentity)
+      if(priorBlob!==undefined&&priorBlob!==selected.key.blob)throw new SemanticReadInvalidated()
+      documents.set(documentIdentity,selected.key.blob)
       const proof:GitHubCIStage={subject:null,pin:selected,references:[],coverage:"exact",resources:Object.freeze([...resources])}
       const exact={pin:selected,subject:selected,representation_sha256,value:result.value,resources:proof.resources,proof}
       admitted.set(canonical(selected),proof);originals.set(canonical(selected),exact);return exact

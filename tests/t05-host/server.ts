@@ -45,7 +45,7 @@ export default Plugin.define({
     // T06 is a separate, deliberately bounded installed witness. It reads
     // completed public CI sources in this repository using the real gh CLI,
     // not a transport double. No new production profile is created.
-    const t06=process.env.LOOM_T06_GITHUB==="1",githubRepo="bateau84/loom",repoID=1378151150
+    const t06=process.env.LOOM_T06_GITHUB==="1",t07=process.env.LOOM_T07_DOCUMENT==="1",githubRepo="bateau84/loom",repoID=1378151150
     const head="db4bb9331666edf7a9b75969a6ac04bd4160177c",prHead="31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
     const runs=new Map<number,Map<number,number>>([[47153775923,new Map([[1,144422090856],[2,144423153854],[3,144426582788]])],
       [47158232794,new Map([[1,144438102889]])]])
@@ -56,13 +56,27 @@ export default Plugin.define({
       paths.add(prefix);paths.add(prefix+"/jobs?per_page=10&page=1");paths.add(prefix+"/jobs?per_page=100")
       paths.add("/repos/"+githubRepo+"/actions/jobs/"+job);paths.add("/repos/"+githubRepo+"/actions/jobs/"+job+"/logs")
     }
-    const enabled=()=>t06&&!existsSync(join(root,"disable-github"))
+    // T07 uses the real immutable baseline Anchor, with a fixed bounded
+    // corpus/endpoint grant. No worktree scan or production authority.
+    const docCommit="fef94a3d239d468708c2e1637c7443cd706cebc2",docPath="docs/anchors/semantic-engineering.md",
+      docBlob="9f8394cf215fdedf19cb999e118cae823fd113e1",docRoot=""
+    const docLocator="https://github.com/"+githubRepo+"/blob/"+docCommit+"/"+docPath
+    if(t07){
+      paths.clear()
+      for(const endpoint of ["","/git/commits/"+docCommit,...["97f45c5f0dc9eb4eb6f9a34e10f9df8066b6a14d","82f14a80ae3aa8fa445faa3c7df3718e4de01f15","956bf302092336f84917957e302a808bdccd9865"].map(id=>"/git/trees/"+id),"/git/blobs/"+docBlob])
+        paths.add("/repos/"+githubRepo+endpoint)
+    }
+    const enabled=()=>(t06||t07)&&!existsSync(join(root,"disable-github"))
     const pin=(p:SemanticResolvedPin)=>{
       if(p.key.kind==="ledger"){if(p.key.store_id!==prepared.storeID)return refuse();owned(p.key.session_id);return}
       if(!enabled()||p.key.repo.host!=="github.com"||p.key.repo.repository_id!==repoID)return refuse()
       const k=p.key
+      if(k.kind==="git-document"){
+        if(!t07||k.commit!==docCommit||k.path!==docPath||k.blob!==docBlob||k.root!==docRoot)return refuse()
+        return
+      }
+      if(!t06)return refuse()
       if(k.kind==="git-commit"){if(k.commit!==head&&k.commit!==prHead)return refuse();return}
-      if(k.kind==="git-document")return refuse()
       const job=runs.get(k.run)?.get(k.attempt)
       if(job===undefined||k.kind==="ci-job"&&k.job!==job)return refuse()
     }
@@ -98,11 +112,12 @@ export default Plugin.define({
     }
     const reader:NativeLedgerReadOwner={
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
-      ...(t06?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()}}}:{}),
+      ...((t06||t07)?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()},
+        ...(t07?{assertDocumentCorpus(name:string,root:string){if(!enabled()||name!==githubRepo||root!==docRoot)return refuse();return repoID}}:{})}}:{}),
       assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,actual.purpose==="record-reference"?"record":"history",actual.codemode)},
       assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
-      ...(t06?{assertQualifiedLocator(locator:string){
-        if(!enabled()||!["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead].includes(locator))return refuse()
+      ...((t06||t07)?{assertQualifiedLocator(locator:string){
+        if(!enabled()||!(t07?[docLocator]:["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead]).includes(locator))return refuse()
       }}:{}),
       async assertAudience(actual,request){
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
