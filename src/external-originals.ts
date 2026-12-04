@@ -66,6 +66,7 @@ export type ExternalOriginalOptions = { signal: AbortSignal; directory: string;
   expectedBlobID?: string;
   semanticExact?: boolean;
   assertSemanticHead?:(repo:GitHubRepo,run:number,attempt:number,head:string)=>void;
+  assertSemanticConclusion?:(repo:GitHubRepo,run:number,attempt:number,reported:string,job?:number)=>void;
   visitSemanticMember?:()=>void;
   /** Controlled owner/transport qualification seam; production uses existing gh. */
   transport?: ExternalOriginalTransport }
@@ -263,6 +264,7 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
       options.assertSemanticHead?.(repoIdentity,run,number,head)
     }
     if (value.status !== "completed") return gap("unresolved", "incomplete-source", "The selected CI attempt is not complete; its later result is not substituted.")
+    if(options.semanticExact&&repoIdentity)options.assertSemanticConclusion?.(repoIdentity,run,number,conclusion(value.conclusion))
     return { run_id: run, run_attempt: number, workflow_head_sha: value.head_sha,
       ...selected(value, ["workflow_id", "event", "status", "conclusion", "name", "path", "created_at", "run_started_at"]),
       tested_revision: "unknown; a workflow head is not proof of any job's actual checkout",
@@ -350,7 +352,13 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
         }
         if (!exact) return gap("changed", "job-attempt-mismatch", "The selected job does not belong to the exact CI attempt.")
         same(exact.run_id, target.run); same(exact.head_sha, job.head_sha)
-        if(options.semanticExact)await commit(oid(run.workflow_head_sha))
+        if(options.semanticExact){
+          // Compare the same completed selected job, not its containing attempt.
+          same(conclusion(job.conclusion),conclusion(exact.conclusion))
+          if(!repoIdentity)return gap("unresolved","repository-identity-unavailable","Repository identity unavailable.")
+          options.assertSemanticConclusion?.(repoIdentity,target.run,number,conclusion(job.conclusion),target.job)
+          await commit(oid(run.workflow_head_sha))
+        }
       }
       if (job.status !== "completed") return gap("unresolved", "incomplete-source", "The selected CI job is not complete.")
       const log = await read(`${prefix}/actions/jobs/${target.job}/logs`, EXTERNAL_ORIGINAL_LIMITS.originalBytes)
@@ -456,7 +464,9 @@ export function validCIFrontier(value:unknown):value is GitHubCIFrontier{
   return true
 }
 export type GitHubCIStage = Readonly<{subject:GitHubCommitPin|null;pin:GitHubResolvedPin|null; references:readonly GitHubCIReference[];
-  resources:readonly string[]; coverage:"partial"|"inconsistent"|"exact"|"unavailable";frontier?:GitHubCIFrontier}>
+  resources:readonly string[]; coverage:"partial"|"inconsistent"|"exact"|"unavailable";frontier?:GitHubCIFrontier;
+  /** Containing attempt observed during an exact job proof; not a projected reference. */
+  observedAttempt?:Readonly<{pin:GitHubCIPin;conclusion:string}>}>
 /** A bounded explicit change receipt, not an inferred Git rename or a
  * documentary authority grant. The trusted owner evaluates this exact pair
  * against independently established evidence; no source I/O or native
@@ -882,16 +892,18 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     let reported=selectedAttempt.conclusion
     if(target.kind==="job"){
       const {members}=await jobs(run,attempt,selectedAttempt.head,true)
-      if(!members.has(target.job))return result("unavailable")
+      const member=members.get(target.job)
+      if(!member)return result("unavailable")
       const exact=await read(`${prefix}/actions/jobs/${target.job}`)
       same(validateJobIdentity(exact,run,attempt,selectedAttempt.head),target.job)
       reported=conclusion(exact.conclusion)
+      same(reported,conclusion(member.conclusion))
     }
     subject=await resolveCommit(selectedAttempt.head)
     selected=ciPin(repository,repo,run,attempt,target.kind==="job"?target.job:undefined)
     if(expected)same(canonical(selected),canonical(expected))
     add(selected,subject,reported,target.kind==="job"?selectedAttempt.pin:undefined)
-    return result("exact")
+    return {...result("exact"),...(target.kind==="job"?{observedAttempt:{pin:selectedAttempt.pin,conclusion:selectedAttempt.conclusion}}:{})}
   }catch(error){
     budget.signal.throwIfAborted()
     if(!(error instanceof SourceGap))throw error
@@ -927,14 +939,26 @@ export function githubSemanticAccess(options:CIStageOptions){
   const completeMemberships=new Map<string,Readonly<{subject:GitHubCommitPin;step:Extract<CIFrontierStep,{kind:"complete-membership"}>;bytes:Uint8Array}>>()
   // Canonical attempt identity, independent of slug or job representation.
   // Every exact job also establishes its containing attempt's head.
-  const heads=new Map<string,string>(),documents=new Map<string,string>()
+  const heads=new Map<string,string>(),documents=new Map<string,string>(),conclusions=new Map<string,string>()
   const attemptKey=(repo:GitHubRepo,run:number,attempt:number)=>canonical({repo,run,attempt})
   const checkHead=(repo:GitHubRepo,run:number,attempt:number,head:string)=>{
     const old=heads.get(attemptKey(repo,run,attempt))
     if(old!==undefined&&old!==head)throw new SemanticReadInvalidated()
   }
+  const conclusionKey=(repo:GitHubRepo,run:number,attempt:number,job?:number)=>canonical({repo,run,attempt,...(job===undefined?{}:{job})})
+  const checkConclusion=(repo:GitHubRepo,run:number,attempt:number,reported:string,job?:number)=>{
+    const old=conclusions.get(conclusionKey(repo,run,attempt,job))
+    if(old!==undefined&&old!==reported)throw new SemanticReadInvalidated()
+  }
   const reconcile=(stage:GitHubCIStage)=>{
-    const next=new Map<string,string>()
+    const next=new Map<string,string>(),nextConclusions=new Map<string,string>()
+    const addConclusion=(pin:GitHubCIPin,reported:string)=>{
+      const k=pin.key,job=k.kind==="ci-job"?k.job:undefined,id=conclusionKey(k.repo,k.run,k.attempt,job)
+      checkConclusion(k.repo,k.run,k.attempt,reported,job)
+      const prior=nextConclusions.get(id)
+      if(prior!==undefined&&prior!==reported)throw new SemanticReadInvalidated()
+      nextConclusions.set(id,reported)
+    }
     for(const ref of stage.references){
       const k=ref.pin.key,head=ref.workflow_head
       if(canonical(k.repo)!==canonical(head.repo)||!stage.subject||
@@ -943,9 +967,12 @@ export function githubSemanticAccess(options:CIStageOptions){
       checkHead(k.repo,k.run,k.attempt,head.commit)
       if(prior!==undefined&&prior!==head.commit)throw new SemanticReadInvalidated()
       next.set(id,head.commit)
+      addConclusion(ref.pin,ref.conclusion)
     }
+    if(stage.observedAttempt)addConclusion(stage.observedAttempt.pin,stage.observedAttempt.conclusion)
     // Commit only after the entire staged fact set is consistent.
     for(const [id,head] of next)heads.set(id,head)
+    for(const [id,reported] of nextConclusions)conclusions.set(id,reported)
   }
   const identity=async(value:unknown,admission:IdentityAdmission="required",freshKnownDocumentUse=false,grouped?:GroupIO):Promise<GitHubCIStage>=>{
     const exact=validateGitHubPin(value)
@@ -1121,7 +1148,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     }
     const result=await resolveExternalOriginal({...descriptor,source:{...descriptor.source,id:url},recipient_session_id:authority.invocation.sessionID,purpose:"inspect"},{
       directory:options.directory,signal:budget.signal,semanticExact:true,expectedRepositoryID:corpusRepositoryID??expected?.key.repo.repository_id,
-      ...(expected&&isDocumentPin(expected)?{expectedBlobID:expected.key.blob}:{}),assertSemanticHead:checkHead,
+      ...(expected&&isDocumentPin(expected)?{expectedBlobID:expected.key.blob}:{}),assertSemanticHead:checkHead,assertSemanticConclusion:checkConclusion,
       visitSemanticMember:()=>budget.preflight(0,1),
       authorize:async (selected,phase)=>{
         if(!selected.length)return
@@ -1219,7 +1246,9 @@ export function githubSemanticAccess(options:CIStageOptions){
     const representation_sha256=result.source.sha256
     if(!representation_sha256||digest(result.value,new ProcessingBudget(EXTERNAL_ORIGINAL_LIMITS.responseBytes,100000))!==representation_sha256)return gap("changed","source-version-changed","Exact representation digest mismatch.")
     if(expectedHash!==undefined&&expectedHash!==representation_sha256)return gap("changed","source-version-changed","Exact representation changed.")
-    const proof:GitHubCIStage={subject,pin:selected,coverage:"exact",resources:Object.freeze([...resources]),references:selected.key.kind==="git-commit"?[]:[{
+    const proof:GitHubCIStage={subject,pin:selected,coverage:"exact",resources:Object.freeze([...resources]),
+      ...(target.kind==="job"?{observedAttempt:{pin:ciPin(target.repository,repo,target.run,requiredNumber(target.attempt)),conclusion:conclusion(object(body.run).conclusion)}}:{}),
+      references:selected.key.kind==="git-commit"?[]:[{
       pin:selected as GitHubCIPin,workflow_head:subject.key,head_repository:repo,
       conclusion:conclusion(target.kind==="job"?object(body.job).conclusion:body.conclusion),basis:target.kind==="job"?[subject,ciPin(target.repository,repo,target.run,requiredNumber(target.attempt)),selected]:[subject,selected],qualification:"owner-established"}]}
     reconcile(proof)
