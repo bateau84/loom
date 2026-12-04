@@ -994,7 +994,7 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
 },20000)
 
 
-for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording","M01 job conclusion","M01 attempt conclusion","M02 resource ceiling","M02 direct evidence lane"] as const)test("T08 grouped parent: "+scenario,async()=>{
+for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording","M01 job conclusion","M01 attempt conclusion","M02 resource ceiling","M02 capacity boundaries","M02 direct evidence lane"] as const)test("T08 grouped parent: "+scenario,async()=>{
   const f=fixture(true),repo="fixture/composition",prefix="/repos/"+repo
   const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
   const content=Buffer.from("# Restore freshness\nReviewed documentary specification.")
@@ -1114,10 +1114,11 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     const scan=async(question=query)=>{
       let current=(await host!.invoke("history",question,recipient,actor.agent)).result
       const propositions=new Map<string,string>(),jobActions:any[]=[],kinds=new Set<string>()
-      let bounded=false,finished=false
+      let bounded=false,finished=false,directCI=false
       for(let i=0;i<8;i++){
         expect(current.status).toBe("available")
         for(const p of current.view.propositions){
+          directCI ||= p.evidence.some((e:any)=>e.ref?.pin?.key?.kind==="ci-job")
           const {expand,...material}=p
           propositions.set(canonical(p.id),canonical(material))
         }
@@ -1131,7 +1132,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
         current=(await host!.invoke("history",next.input,recipient,actor.agent)).result
       }
       expect(finished).toBe(true)
-      return {propositions:[...propositions.entries()].sort((a,b)=>a[0].localeCompare(b[0])),jobActions,kinds,bounded}
+      return {propositions:[...propositions.entries()].sort((a,b)=>a[0].localeCompare(b[0])),jobActions,kinds,bounded,directCI}
     }
     let parent=await discover()
     expect(parent.status).toBe("available")
@@ -1163,7 +1164,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
         }
         return
       }
-      if(scenario==="six-row inspection")reader.limits.maxResources=27
+      if(scenario==="M02 capacity boundaries")reader.limits.maxResources=27
       let page=await discover()
       expect(page.status).toBe("available")
       let action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
@@ -1203,7 +1204,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       const membership=prefix+"/actions/runs/"+jobKey.run+"/attempts/"+jobKey.attempt+"/jobs?per_page=100"
       expect(get.filter(p=>p===membership)).toHaveLength(1)
       expect(get.some(p=>p.endsWith("jobs?per_page=10&page=1"))).toBe(false)
-      if(scenario==="six-row inspection"){
+      if(scenario==="M02 capacity boundaries"){
         const final=requests.at(-1)!.resources,resourceBytes=Buffer.byteLength(JSON.stringify(final),"utf8")
         expect(final).toHaveLength(27)
         expect(requests).toHaveLength(17)
@@ -1245,7 +1246,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
         expect(constrained.propositions).toEqual(eligible.propositions)
         expect(constrained.kinds.has("git-document")).toBe(true)
         console.log("T08 C1.3 byte boundary",JSON.stringify({exact:resourceBytes,over:resourceBytes-1,exactInspection:exactByte.status,overOffers:constrained.jobActions.length,propositions:constrained.propositions.length}))
-        reader.limits.maxResources=902;reader.limits.maxResourceBytes=1048576
+        return
       }
       const originalMembership=routes.get(membership)
       const member=(originalMembership as {jobs:Record<string,unknown>[]}).jobs[0]!
@@ -1296,19 +1297,19 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       expect(count(db)).toBe(7)
       if(scenario==="M02 direct evidence lane"){
         const direct={operation:"discover",question:"Manifest handoff retained exact ci-job citation."}
-        const eligible=(await host.invoke("history",direct,recipient,actor.agent)).result
-        expect(eligible.status).toBe("available")
+        const eligible=await scan(direct)
         const final:readonly string[]=host.permissionRequests.at(-1)!.resources
-        expect(eligible.view.propositions.some((p:any)=>JSON.stringify(p.evidence).includes('"kind":"ci-job"'))).toBe(true)
-        expect(final.some(r=>decodeURIComponent(r).includes("/actions/jobs/11:"))).toBe(true)
+        expect(eligible.directCI).toBe(true)
+        expect(final.some(r=>decodeURIComponent(r).includes("/actions/jobs/"+fresh.representation.pin.key.job+":"))).toBe(true)
         expect(final.some(r=>decodeURIComponent(r).includes("/logs"))).toBe(false)
         reader.limits.maxResources=final.length
         const constrained=await scan(direct)
         expect(constrained.jobActions).toHaveLength(0)
         expect(constrained.bounded).toBe(true)
-        expect(constrained.propositions.some(([,p])=>p.includes('"kind":"ci-job"'))).toBe(true)
+        expect(constrained.directCI).toBe(true)
+        expect(constrained.propositions).toEqual(eligible.propositions)
         expect(constrained.kinds.has("ledger")).toBe(true)
-        console.log("T08 C1.3 direct evidence bound",JSON.stringify({limit:final.length,offers:constrained.jobActions.length,propositions:constrained.propositions.length}))
+        console.log("T08 C1.3 direct evidence bound",JSON.stringify({limit:final.length,eligibleOffers:eligible.jobActions.length,offers:constrained.jobActions.length,propositions:constrained.propositions.length}))
         return
       }
       }

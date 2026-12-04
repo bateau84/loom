@@ -374,7 +374,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       const grouped=github.planPinnedGroup(pins,proofs)
       // All additional exact-head identities must already be established by
       // the planned parent, or their independent replay cost is unproven.
-      const knownHeads=[...ciStages,...(extraForward?[extraForward]:[])].flatMap(stage=>stage.references.map(ref=>ref.pin))
+      const knownHeads=[...forwardStages.values(),...(extraForward?[extraForward]:[])].flatMap(stage=>stage.references.map(ref=>ref.pin))
       if(!grouped||heads.some(p=>![...pins,...knownHeads].some(q=>canonical(q)===canonical(p))))parent=undefined
       else parent={...grouped,decisions:[admitted.common,...(admitted.domains.length?[
         admitted.domains.map(d=>discovery(d.sessionID)),admitted.domains.flatMap(d=>view(d.sessionID,admitted.invocation.sessionID))]:[]),...grouped.decisions]}
@@ -386,7 +386,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       const child=parent&&github.planJobChild(pin,nextResources,proofs,identities,external.some(e=>canonical(e.pin)===canonical(pin)))
       const complete=proofs.some(p=>canonical(p.subject.key.repo)===canonical(key.repo)&&
         p.frontier.steps.some(s=>s.kind==="complete-membership"&&s.run===key.run&&s.attempt===key.attempt))
-      const fits=!!child&&!!parent&&futureReadFits(budget.limits,parent,child.work,distinct([...nextResources,...child.resources]),opaque)
+      const fits=!!child&&!!parent&&budget.futurePreflightFits(child.memberVisits)&&futureReadFits(budget.limits,parent,child.work,distinct([...nextResources,...child.resources]),opaque)
       planned.set(canonical(pin),fits?(complete?true:undefined):false)
     }
     return planned

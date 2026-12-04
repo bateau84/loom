@@ -209,6 +209,10 @@ export class SemanticReadBudget {
     return {decisions:[...this.decisionHistory.filter(d=>d.stage!=="source").map(d=>d.resources),...sourceDecisions],
       ownerCalls:this.used.ownerCalls,exactCalls:new Map(this.exactCalls)}
   }
+  futurePreflightFits(extraVisits:number){
+    this.check()
+    return nonnegative(extraVisits)<=SEMANTIC_READ_LIMITS.preflightVisits-this.used.preflightVisits-this.reserved.visits
+  }
   futureOpaqueAdmissions(){
     this.check()
     return this.admission.committed-this.used.permissionCalls-(this.finalPermit?1:0)

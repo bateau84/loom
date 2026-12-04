@@ -1394,12 +1394,12 @@ export function githubSemanticAccess(options:CIStageOptions){
    * the complete selected original. Count only metadata reuse established
    * by the bound parent, never an unrelated optional acquisition. */
   const planJobChild=(pin:GitHubResolvedPin,parentResources:readonly string[],proofs:readonly PinnedForward[],
-    identityPins:readonly GitHubResolvedPin[],boundOriginal:boolean):{work:FutureReadWork;resources:readonly string[]}|undefined=>{
+    identityPins:readonly GitHubResolvedPin[],boundOriginal:boolean):{work:FutureReadWork;resources:readonly string[];memberVisits:number}|undefined=>{
     const k=pin.key
     if(k.kind!=="ci-job")return
     if(boundOriginal){
       const resources=originals.get(canonical(pin))?.resources
-      if(resources&&resources.every(r=>parentResources.includes(r)))return {resources,work:{decisions:[],ownerCalls:0,exactCalls:new Map()}}
+      if(resources&&resources.every(r=>parentResources.includes(r)))return {resources,memberVisits:0,work:{decisions:[],ownerCalls:0,exactCalls:new Map()}}
       return
     }
     const head=heads.get(attemptKey(k.repo,k.run,k.attempt))
@@ -1408,8 +1408,10 @@ export function githubSemanticAccess(options:CIStageOptions){
     const job=prefix+"/actions/jobs/"+k.job,member=attempt+"/jobs?per_page=100",commit=prefix+"/git/commits/"+head,log=job+"/logs"
     const resource=(path:string)=>githubResource(repository,path,options.authority.invocation.sessionID)
     const bound=(path:string)=>parentResources.includes(resource(path))
-    const complete=proofs.some(p=>p.subject.key.commit===head&&canonical(p.subject.key.repo)===canonical(k.repo)&&
-      p.frontier.steps.some(step=>step.kind==="complete-membership"&&step.run===k.run&&step.attempt===k.attempt))&&bound(member)
+    const completeStep=proofs.filter(p=>p.subject.key.commit===head&&canonical(p.subject.key.repo)===canonical(k.repo))
+      .flatMap(p=>p.frontier.steps).find((step):step is Extract<CIFrontierStep,{kind:"complete-membership"}>=>
+        step.kind==="complete-membership"&&step.run===k.run&&step.attempt===k.attempt)
+    const complete=!!completeStep&&bound(member)
     const exactJob=identityPins.some(p=>canonical(p)===canonical(pin))&&bound(job)&&bound(member)
     const exactHead=identityPins.some(p=>p.key.kind==="git-commit"&&p.key.commit===head&&canonical(p.key.repo)===canonical(k.repo))||
       proofs.some(p=>p.subject.key.commit===head&&canonical(p.subject.key.repo)===canonical(k.repo))||exactJob
@@ -1423,7 +1425,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(complete&&reuse.size)decisions.push([...reuse].map(resource))
     const resources=paths.map(resource)
     decisions.push(resources)
-    return {resources,work:{decisions,ownerCalls:fresh.length,exactCalls:new Map([[attempt+"/jobs/"+k.job,fresh.length]])}}
+    return {resources,memberVisits:complete?completeStep!.totalCount:100,work:{decisions,ownerCalls:fresh.length,exactCalls:new Map([[attempt+"/jobs/"+k.job,fresh.length]])}}
   }
   const replayPinnedGroup=async(pins:readonly GitHubResolvedPin[],proofs:readonly PinnedForward[])=>{
     if(!supportsPinnedGroup(pins,proofs))throw new SemanticReadInvalidated()
