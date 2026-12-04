@@ -824,7 +824,7 @@ test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed ow
     if(mode==="known-document-reuse"){
       assertOneDocumentAcquisition(acquisitionStart)
       expect(documentUnions).toBe(2)
-      const unions=host.permissionRequests.slice(start).filter(r=>r.resources.length===4&&r.resources.some(p=>decodeURIComponent(p).includes("/git/blobs/"+blob)))
+      const unions=host.permissionRequests.slice(start).filter(r=>r.resources.length===4&&r.resources.some((p:string)=>decodeURIComponent(p).includes("/git/blobs/"+blob)))
       expect(unions).toHaveLength(2)
       expect(unions[1]!.resources).toEqual(unions[0]!.resources)
     }
