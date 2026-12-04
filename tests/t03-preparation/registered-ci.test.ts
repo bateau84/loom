@@ -706,7 +706,8 @@ test("T07.1 registered explicit continuity, distinct replacement, and revocation
 },20000)
 
 
-test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed owner page retention",async()=>{
+for(const mode of ["existing","known-document-reuse"] as const)
+test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed owner page retention: "+mode,async()=>{
   const f=fixture(true),repoA="fixture/corpus-a",repoB="fixture/corpus-b",commit="a".repeat(40),tree="b".repeat(40)
   const content=Buffer.from("# Same title\nIdentical bytes in independent corpora")
   const blob=createHash("sha1").update("blob "+content.length+"\0").update(content).digest("hex")
@@ -731,6 +732,7 @@ test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed ow
   const b={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repoB+"/blob/"+commit+"/anchor.md",corpus_root:""}}
   const ci={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repoA+"/actions/runs/100/attempts/1"}}
   let denyB=false,denyA=false,abort:AbortController|undefined,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  let denyReuse=false,documentUnions=0
   const combined:unknown[][]=[],acknowledged:unknown[][]=[]
   const author:SemanticRecordingOwner={
     assertDeployment(location){if(location.state_path!==f.path)unavailable()},
@@ -743,6 +745,10 @@ test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed ow
     assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
     assertAudience(_actual,request){
       if(request.resources.some(r=>r.includes("external:github:"+repoB+":"))&&denyB)unavailable()
+      if(request.resources.length===4&&request.resources.some(r=>r.includes("external:github:"+repoA+":")&&decodeURIComponent(r).includes("/git/blobs/"))){
+        documentUnions++
+        if(denyReuse&&documentUnions===2)unavailable()
+      }
       if(request.resources.some(r=>r.includes("external:github:"+repoA+":")&&decodeURIComponent(r).includes("/git/blobs/"))){
         if(abort)abort.abort(new Error("Controlled actual documentary cancellation"))
         if(denyA)unavailable()
@@ -793,11 +799,35 @@ test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed ow
     expect(blockedComparison.status).not.toBe("available")
     const freshOffer=fresh.view.record_references.find((r:any)=>r.target.kind==="source"&&r.target.pin?.key.kind==="git-document")
     expect(freshOffer).toBeDefined()
-    const freshInput={operation:"add",kind:"result",statement:"Current independently admitted document reference",semantic:{version:1,evidence:[{ref:freshOffer.reference,role:"citation"}]}}
+    const freshInput={operation:"add",kind:"result",statement:"Current independently admitted document reference",semantic:{version:1,evidence:mode==="known-document-reuse"?[{ref:freshOffer.reference,role:"support"},{ref:a,role:"citation"}]:[{ref:freshOffer.reference,role:"citation"}]}}
+    const assertOneDocumentAcquisition=(start:number)=>{
+      const actual=callLog.slice(start)
+      expect(actual.filter(p=>p===prefix+"/git/trees/"+tree)).toHaveLength(1)
+      expect(actual.filter(p=>p===prefix+"/git/blobs/"+blob)).toHaveLength(1)
+    }
+    if(mode==="known-document-reuse"){
+      const deniedCount=count(db),deniedAck=acknowledged.length,deniedCalls=callLog.length
+      documentUnions=0;denyReuse=true
+      await expect(host.invoke("record",freshInput,actor.session_id,actor.agent)).rejects.toThrow()
+      expect(documentUnions).toBe(2)
+      expect(count(db)).toBe(deniedCount)
+      expect(acknowledged.length).toBe(deniedAck)
+      assertOneDocumentAcquisition(deniedCalls)
+      denyReuse=false
+    }
+    documentUnions=0
+    const acquisitionStart=callLog.length
     const start=host.permissionRequests.length
     const ackCount=acknowledged.length
     const recorded=await host.invoke("record",freshInput,actor.session_id,actor.agent)
     expect(recorded.result.format).toBe("loom-semantic-record/v1")
+    if(mode==="known-document-reuse"){
+      assertOneDocumentAcquisition(acquisitionStart)
+      expect(documentUnions).toBe(2)
+      const unions=host.permissionRequests.slice(start).filter(r=>r.resources.length===4&&r.resources.some(p=>decodeURIComponent(p).includes("/git/blobs/"+blob)))
+      expect(unions).toHaveLength(2)
+      expect(unions[1]!.resources).toEqual(unions[0]!.resources)
+    }
     expect(combined.at(-1)?.some((p:any)=>p.key.kind==="git-document")).toBe(true)
     expect(combined.at(-1)?.some((p:any)=>p.key.kind==="ci-attempt")).toBe(true)
     expect(combined.at(-1)?.some((p:any)=>p.key.kind==="ledger")).toBe(true)
