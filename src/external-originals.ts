@@ -515,6 +515,105 @@ function validateSemanticJobMembership(row:Record<string,unknown>,run:number,att
  * This owner-local primitive is intentionally not a registered reader. */
 type IdentityReads=Readonly<{prior:ReadonlyMap<string,Uint8Array>;acquired:Map<string,Uint8Array>}>
 type IdentityAdmission="candidate"|"required"
+type OwnerResponse=Awaited<ReturnType<ExternalOriginalTransport>>
+type OwnerRead=Readonly<{path:string;maxBytes:number}>
+type OwnerStage=Readonly<{kind:"read";reads:readonly OwnerRead[]}>|Readonly<{kind:"decision";resources:readonly string[]}>
+type GroupIO=Readonly<{read(reads:readonly OwnerRead[]):Promise<readonly OwnerResponse[]>;decide(resources:readonly string[]):Promise<void>}>
+type GroupLane=Readonly<{sourceID:string;run(io:GroupIO):Promise<void>}>
+type LaneEvent={kind:"stage";stage:OwnerStage}|{kind:"done"}|{kind:"failed";error:unknown}
+function deferred<T>(){
+  let resolve!:(value:T)=>void,reject!:(error:unknown)=>void
+  const promise=new Promise<T>((r,j)=>{resolve=r;reject=j})
+  return {promise,resolve,reject}
+}
+/** Cooperative owner-local staging. Only the coordinator performs actual
+ * permission and transport operations. Each lane runs until its next exact
+ * prerequisite is known, then suspends; validation is serial, no competing
+ * native awaits, speculative path derivation or retained authorization. */
+async function groupedOwnerStages(options:CIStageOptions,repository:string,specs:readonly GroupLane[]){
+  const {authority,budget}=options,invocation=Object.freeze({...authority.invocation})
+  const transport=options.transport??githubCLITransport()
+  const lanes=specs.map(spec=>{
+    let event=deferred<LaneEvent>(),pending:ReturnType<typeof deferred<readonly OwnerResponse[]>>|undefined
+    let cancelled:{error:unknown}|undefined,task:Promise<void>|undefined
+    const exchange=(stage:OwnerStage)=>{
+      if(cancelled)throw cancelled.error
+      if(pending)throw new SemanticReadInvalidated()
+      pending=deferred<readonly OwnerResponse[]>()
+      event.resolve({kind:"stage",stage})
+      return pending.promise
+    }
+    const io:GroupIO={read:reads=>exchange({kind:"read",reads}),decide:async resources=>{await exchange({kind:"decision",resources})}}
+    return {sourceID:spec.sourceID,
+      start(){task=Promise.resolve().then(()=>spec.run(io)).then(()=>event.resolve({kind:"done"}),error=>event.resolve({kind:"failed",error}));return event.promise},
+      resume(values:readonly OwnerResponse[]){
+        if(!pending)throw new SemanticReadInvalidated()
+        const current=pending;pending=undefined;event=deferred<LaneEvent>();current.resolve(values);return event.promise
+      },
+      cancel(error:unknown){cancelled={error};pending?.reject(error);pending=undefined},
+      async finish(){await task}
+    }
+  })
+  const events:LaneEvent[]=[]
+  try{
+    for(const lane of lanes){const event=await lane.start();if(event.kind==="failed")throw event.error;events.push(event)}
+    while(events.some(e=>e.kind==="stage")){
+      budget.check()
+      if(canonical(authority.invocation)!==canonical(invocation))throw new SemanticReadInvalidated()
+      const ready=events.flatMap((event,index)=>event.kind==="stage"?[{index,stage:event.stage}]:[])
+      // Revalidation is a separate stage, including at the exact GET ceiling.
+      const reads=ready.filter(e=>e.stage.kind==="read")
+      const group=reads.length?reads:ready
+      const acquisitions=new Map<string,{maxBytes:number;sources:Set<string>}>()
+      const resources=new Set<string>()
+      for(const {index,stage} of group){
+        if(stage.kind==="decision"){
+          for(const resource of stage.resources)resources.add(resource)
+        }else{
+          if(!stage.reads.length)throw new SemanticReadInvalidated()
+          for(const read of stage.reads){
+            if(!read.path.startsWith("/repos/"+repository+"/")&&read.path!=="/repos/"+repository)throw new SemanticReadInvalidated()
+            const prior=acquisitions.get(read.path)
+            if(prior){prior.maxBytes=Math.min(prior.maxBytes,read.maxBytes);prior.sources.add(lanes[index]!.sourceID)}
+            else acquisitions.set(read.path,{maxBytes:read.maxBytes,sources:new Set([lanes[index]!.sourceID])})
+            resources.add(githubResource(repository,read.path,invocation.sessionID))
+          }
+        }
+      }
+      if(acquisitions.size)budget.requireExternalGroup([...acquisitions.values()].map(a=>[...a.sources]))
+      const req=semanticNativeReadRequest(invocation,[...resources])
+      // The entire exact stage is indivisible. Refusal is terminal, without
+      // splitting, retrying members, or interpreting a partial grant.
+      await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
+      const responses=new Map<string,OwnerResponse>()
+      for(const [path,acquisition] of acquisitions){
+        const acquired=await budget.external<{response:OwnerResponse}|{error:SourceGap}>([...acquisition.sources],"api",async bound=>{
+          const maxBytes=Math.min(bound.maxBytes,acquisition.maxBytes)
+          try{
+            const response=await transport(path,{directory:options.directory,signal:bound.signal,maxBytes})
+            return {value:{response},bytes:response.body.byteLength}
+          }catch(error){
+            bound.signal.throwIfAborted()
+            if(!(error instanceof SourceGap))throw error
+            return {value:{error},bytes:maxBytes}
+          }
+        })
+        if("error" in acquired)throw acquired.error
+        responses.set(path,acquired.response)
+      }
+      // Resume and validate one lane at a time until its next prerequisite.
+      // No further stage is authorized until all active lanes have qualified.
+      for(const {index,stage} of group){
+        const event=await lanes[index]!.resume(stage.kind==="read"?stage.reads.map(r=>responses.get(r.path)!):[])
+        if(event.kind==="failed")throw event.error
+        events[index]=event
+      }
+    }
+  }catch(error){
+    for(const lane of lanes)lane.cancel(new SemanticReadInvalidated())
+    throw error
+  }finally{for(const lane of lanes)await lane.finish()}
+}
 function knownOriginalInput(input:Record<string,unknown>){
   if(typeof input.locator!=="string")return undefined
   if(input.kind==="github"&&Object.keys(input).length===2)return {url:input.locator,root:undefined}
@@ -530,7 +629,7 @@ function documentaryInput(value:unknown){
 }
 
 const identityReadKey=(repo:GitHubRepo,path:string)=>canonical({repo,path})
-async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier):Promise<GitHubCIStage>{
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier,grouped?:GroupIO):Promise<GitHubCIStage>{
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
@@ -565,7 +664,23 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     let calls=0
     const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
       budget.canExternal(sourceID)&&budget.canStage(1)
+    const readMany=async(paths:readonly string[])=>{
+      if(!grouped||calls+paths.length>EXTERNAL_ORIGINAL_LIMITS.calls)throw new SemanticReadInvalidated()
+      budget.check()
+      if(canonical(authority.invocation)!==canonical(invocation))throw new SemanticReadInvalidated()
+      const responses=await grouped.read(paths.map(path=>({path,maxBytes:EXTERNAL_ORIGINAL_LIMITS.apiBytes})))
+      calls+=paths.length
+      return paths.map((path,index)=>{
+        const response=responses[index]
+        if(!response||response.status!==200)return gap("unresolved","source-owner-unavailable","The selected owner is unavailable.")
+        resources.add(githubResource(repository,path,invocation.sessionID))
+        const value=object(JSON.parse(decode(response.body)))
+        if(reads&&validatedRepo)reads.acquired.set(identityReadKey(validatedRepo,path),Uint8Array.from(response.body))
+        return value
+      })
+    }
     const read=async(path:string)=>{
+      if(grouped)return (await readMany([path]))[0]!
       budget.check()
       if(canonical(authority.invocation)!==canonical(invocation))
         return gap("unresolved","recipient-changed","The selected owner is unavailable.")
@@ -635,20 +750,22 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       same(commit.sha,head);oid(object(commit.tree).sha)
       return commitPin(repository,repo,head)
     }
-    const exactAttempt=async(run:number,attempt:number,head?:string)=>{
-      const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}`)
+    const attemptPath=(run:number,attempt:number)=>`${prefix}/actions/runs/${run}/attempts/${attempt}`
+    const membershipPath=(run:number,attempt:number,complete=false)=>attemptPath(run,attempt)+"/jobs?"+(complete?"per_page=100":"per_page=10&page=1")
+    const parseAttempt=(row:Record<string,unknown>,run:number,attempt:number,head?:string)=>{
       same(row.id,run);same(row.run_attempt,attempt)
       const actual=validateRunIdentity(row,repo,head)
       if(row.status!=="completed")return gap("unresolved","incomplete-source","The exact CI attempt is not complete.")
       return {pin:ciPin(repository,repo,run,attempt),head:actual,conclusion:conclusion(row.conclusion)}
     }
-    const jobs=async(run:number,attempt:number,head:string,complete=false)=>{
-      const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}/jobs?`+(complete?"per_page=100":"per_page=10&page=1"))
+    const exactAttempt=async(run:number,attempt:number,head?:string)=>parseAttempt(await read(attemptPath(run,attempt)),run,attempt,head)
+    const parseJobs=(row:Record<string,unknown>,run:number,attempt:number,head:string,complete=false)=>{
       const members=validateSemanticJobMembership(row,run,attempt,head,complete,()=>budget.preflight(0,1))
       const totalCount=row.total_count
       if(typeof totalCount!=="number")return gap("unresolved","invalid-owner-response","Missing membership count.")
       return {members,totalCount}
     }
+    const jobs=async(run:number,attempt:number,head:string,complete=false)=>parseJobs(await read(membershipPath(run,attempt,complete)),run,attempt,head,complete)
     const add=(pin:GitHubCIPin,head:GitHubCommitPin,reported:string,attempt?:GitHubCIPin)=>{
       references.push({pin,workflow_head:head.key,head_repository:repo,conclusion:reported,
         basis:Object.freeze(attempt?[head,attempt,pin]:[head,pin]),qualification:"owner-established"})
@@ -690,6 +807,35 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       const complete=(step:CIFrontierStep)=>{
         if(pinned&&canonical(step)!==canonical(pinned.steps[steps.length]))throw new SemanticReadInvalidated()
         steps.push(Object.freeze(step));completedResources=Object.freeze([...resources])
+      }
+      if(pinned&&grouped){
+        const attemptSteps=pinned.steps.filter(s=>s.kind==="attempt")
+        const membershipSteps=pinned.steps.filter(s=>s.kind==="bounded-membership")
+        const initialResources=[...resources]
+        const attempts=attemptSteps.length?await readMany(attemptSteps.map(s=>attemptPath(s.run,s.attempt))):[]
+        const validatedAttempts=new Map(attemptSteps.map((s,i)=>[attemptPath(s.run,s.attempt),parseAttempt(attempts[i]!,s.run,s.attempt,subject!.key.commit)]))
+        // All exact attempts are now validated, before any membership GET.
+        const memberships=membershipSteps.length?await readMany(membershipSteps.map(s=>membershipPath(s.run,s.attempt))):[]
+        const validatedMemberships=new Map(membershipSteps.map((s,i)=>[membershipPath(s.run,s.attempt),parseJobs(memberships[i]!,s.run,s.attempt,subject!.key.commit)]))
+        // Transport order is not contribution order. Reconstruct the exact
+        // previously published proof and resource array, without a new rank.
+        resources.clear();for(const resource of initialResources)resources.add(resource)
+        for(const step of pinned.steps){
+          const attempt=validatedAttempts.get(attemptPath(step.run,step.attempt))
+          if(!attempt)throw new SemanticReadInvalidated()
+          if(step.kind==="attempt"){
+            resources.add(githubResource(repository,attemptPath(step.run,step.attempt),invocation.sessionID))
+            add(attempt.pin,subject,attempt.conclusion);complete(step)
+          }else{
+            const membership=validatedMemberships.get(membershipPath(step.run,step.attempt))
+            if(!membership||membership.totalCount!==step.totalCount)throw new SemanticReadInvalidated()
+            resources.add(githubResource(repository,membershipPath(step.run,step.attempt),invocation.sessionID))
+            for(const [job,member] of membership.members)
+              add(ciPin(repository,repo,step.run,step.attempt,job),subject,conclusion(member.conclusion),attempt.pin)
+            complete(step)
+          }
+        }
+        return result("partial")
       }
       for(const {run:id,through:ceiling} of runPage.runs){
         for(let number=1;number<=ceiling;number++){
@@ -775,7 +921,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     // Commit only after the entire staged fact set is consistent.
     for(const [id,head] of next)heads.set(id,head)
   }
-  const identity=async(value:unknown,admission:IdentityAdmission="required",freshKnownDocumentUse=false):Promise<GitHubCIStage>=>{
+  const identity=async(value:unknown,admission:IdentityAdmission="required",freshKnownDocumentUse=false,grouped?:GroupIO):Promise<GitHubCIStage>=>{
     const exact=validateGitHubPin(value)
     const key=canonical(exact??value)
     const prior=admitted.get(key)
@@ -783,7 +929,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(prior&&!reauthorizeDocument){options.budget.check();return prior}
     if(documentaryInput(value)){
       try{
-        const selected=await original(value,"git-blob",undefined,undefined,admission,reauthorizeDocument)
+        const selected=await original(value,"git-blob",undefined,undefined,admission,reauthorizeDocument,grouped)
         admitted.set(key,selected.proof)
         return selected.proof
       }catch(error){
@@ -794,7 +940,7 @@ export function githubSemanticAccess(options:CIStageOptions){
       }
     }
     const acquired=new Map<string,Uint8Array>()
-    const stage=await stageGitHubCI(value,options,"identity",undefined,{prior:identityReads,acquired},admission)
+    const stage=await stageGitHubCI(value,options,"identity",undefined,{prior:identityReads,acquired},admission,undefined,grouped)
     if(stage.coverage==="exact"&&stage.pin){
       reconcile(stage)
       // Publish acquired metadata only after the whole exact identity proof
@@ -804,12 +950,12 @@ export function githubSemanticAccess(options:CIStageOptions){
     }
     return stage
   }
-  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier)=>{
+  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO)=>{
     const key=canonical(pinned?[value,pinned]:value),prior=forward.get(key)
     if(prior){options.budget.check();return prior}
-    const proof=await identity(value)
+    const proof=await identity(value,"required",false,grouped)
     if(proof.coverage!=="exact"||!proof.subject)return proof
-    const stage=await stageGitHubCI(value,options,"forward",proof.subject,undefined,"required",pinned)
+    const stage=await stageGitHubCI(value,options,"forward",proof.subject,undefined,"required",pinned,grouped)
     if(pinned&&(!stage.frontier||canonical(stage.frontier)!==canonical(pinned)))throw new SemanticReadInvalidated()
     const result={...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
     if(result.subject&&(result.coverage==="partial"||result.coverage==="exact")){
@@ -840,7 +986,7 @@ export function githubSemanticAccess(options:CIStageOptions){
    * assertion to the same invocation. Preserve the existing authorized
    * owner envelope and its digest; never serialize a private ResolvedPin. */
   const originals=new Map<string,{pin:GitHubResolvedPin;subject:GitHubCommitPin|GitHubDocumentPin;representation_sha256:string;value:Record<string,unknown>;resources:readonly string[];proof:GitHubCIStage}>()
-  const original=async(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string,admission:IdentityAdmission="required",freshKnownDocumentUse=false)=>{
+  const original=async(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string,admission:IdentityAdmission="required",freshKnownDocumentUse=false,grouped?:GroupIO)=>{
     const {authority,budget}=options
     const input=object(value),known=knownOriginalInput(input)
     const expected=known?undefined:exactPin(input.kind==="pin"&&Object.keys(input).length===3?
@@ -920,6 +1066,12 @@ export function githubSemanticAccess(options:CIStageOptions){
       visitSemanticMember:()=>budget.preflight(0,1),
       authorize:async (selected,phase)=>{
         if(!selected.length)return
+        if(grouped){
+          if(target.kind!=="blob"||admission!=="required")throw new SemanticReadInvalidated()
+          if(phase==="revalidate")await grouped.decide(selected)
+          for(const resource of selected)resources.add(resource)
+          return
+        }
         const req=semanticNativeReadRequest(authority.invocation,selected)
         if(selected.length===1&&reuseResources.has(selected[0]!)){
           await authority.assertAudience(req);budget.check()
@@ -942,6 +1094,7 @@ export function githubSemanticAccess(options:CIStageOptions){
         for(const resource of selected)resources.add(resource)
       },
       transport:async(path,transportOptions)=>{
+        if(grouped)return (await grouped.read([{path,maxBytes:transportOptions.maxBytes}]))[0]!
         const cached=reusable.get(path)
         if(cached){budget.check();return {status:200,body:cached}}
         if(target.kind==="blob"){
@@ -1045,6 +1198,35 @@ export function githubSemanticAccess(options:CIStageOptions){
     continuities.set(key,fact);return fact
   }
   const revalidateContinuity=async()=>{for(const check of rechecks)await check()}
-  return {identity,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence,assertCurrent,resourcesFor,original,qualifyContinuity,revalidateContinuity}
+  type PinnedForward=Readonly<{subject:GitHubCommitPin;frontier:GitHubCIFrontier;digest:string}>
+  // Only a previously published indivisible local closure may select this
+  // schedule. Other owner combinations retain their established reader.
+  const supportsPinnedGroup=(pins:readonly GitHubResolvedPin[],proofs:readonly PinnedForward[])=>{
+    if(!pins.some(isDocumentPin)||!proofs.length||pins.some(p=>!isDocumentPin(p)&&p.key.kind!=="git-commit"))return false
+    const parsed=pins.map(exactPin),owner=parsed[0]
+    return !!owner&&parsed.every(p=>p.repository===owner.repository&&canonical(p.pin.key.repo)===canonical(owner.pin.key.repo))&&
+      proofs.every(p=>pins.some(pin=>canonical(pin)===canonical(p.subject))&&validCIFrontier(p.frontier))
+  }
+  const replayPinnedGroup=async(pins:readonly GitHubResolvedPin[],proofs:readonly PinnedForward[])=>{
+    if(!supportsPinnedGroup(pins,proofs))throw new SemanticReadInvalidated()
+    const repository=exactPin(pins[0]!).repository,prefix="/repos/"+repository
+    const lanes:GroupLane[]=pins.map(pin=>{
+      const document=isDocumentPin(pin)
+      if(!document&&pin.key.kind!=="git-commit")throw new SemanticReadInvalidated()
+      const sourceID=document?prefix+"/blob/"+pin.key.commit+"/"+pin.key.path:prefix+"/commit/"+(pin as GitHubCommitPin).key.commit
+      return {sourceID,run:async io=>{
+        const stage=await identity(pin,"required",false,io)
+        if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))throw new SemanticReadInvalidated()
+        for(const proof of proofs.filter(p=>canonical(p.subject)===canonical(pin))){
+          const replayed=await findCommitEvidence(proof.subject,proof.frontier,io)
+          if(!replayed.subject||replayed.coverage!=="partial"||digest(replayed.references)!==proof.digest)throw new SemanticReadInvalidated()
+        }
+      }}
+    })
+    await groupedOwnerStages(options,repository,lanes)
+  }
+  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),supportsPinnedGroup,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier)=>findCommitEvidence(value,pinned),
+    assertCurrent,resourcesFor,original:(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>original(value,representation,expectedRevision,expectedHash),
+    qualifyContinuity,revalidateContinuity}
 }
 export type GitHubSemanticAccess=ReturnType<typeof githubSemanticAccess>

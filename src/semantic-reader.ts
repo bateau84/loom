@@ -640,6 +640,9 @@ export function recheckLocalBaseMaterial(db: SQL, storeID: string, material:read
 export type LocalCandidateAuthority = {
   /** Private exact external owner admission; the adapter owns all native calls. */
   assertExternal?(pin:GitHubResolvedPin):Promise<void>
+  /** Indivisible replay only: called with the actual eligible local closure
+   * after every containing unit and locator has qualified. */
+  assertExternalGroup?(pins:readonly GitHubResolvedPin[]):Promise<void>
   assertBasis(key:LedgerKey, required:readonly SemanticResolvedPin[]):void|Promise<void>
   /** Same scoped observation owner contract as the retained exact reader. */
   assertObservation?(actor:Actor,focus:Focus|undefined,id:string):void|Promise<void>
@@ -836,8 +839,9 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
           const id=canonical(dep.key),previous=external.get(id)
           if(expected&&canonical(expected.get(id)??null)!==canonical(dep))return false
           if(previous){if(canonical(previous)!==canonical(dep))return false;continue}
-          if(!authority.assertExternal||staged.size+pending.size+external.size>=10)return false
-          await authority.assertExternal(dep);budget.check();external.set(id,dep)
+          if((!authority.assertExternal&&!authority.assertExternalGroup)||staged.size+pending.size+external.size>=10)return false
+          if(!authority.assertExternalGroup)await authority.assertExternal!(dep)
+          budget.check();external.set(id,dep)
         }
         // The complete record basis qualifies before legacy locator
         // identities are extracted; no inferred exact legacy source.
@@ -864,6 +868,10 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
     }
     if(await stage(root,exactRoot?.revision??null,true))candidates.push({root,units:Object.freeze([...staged.values()]),external:Object.freeze([...external.values()])})
     else if(exact)return unavailable()
+  }
+  if(authority.assertExternalGroup){
+    const pins=Object.freeze([...new Map(candidates.flatMap(c=>c.external).map(p=>[canonical(p),p])).values()])
+    await authority.assertExternalGroup(pins);budget.check()
   }
   // Origin reuse verifies the exact old closure under current authority
   // before any subsequent target lookup or fresh selection. This is

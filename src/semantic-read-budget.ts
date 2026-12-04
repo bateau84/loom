@@ -287,20 +287,37 @@ export class SemanticReadBudget {
   requireExternalStage(source:string){
     if(!this.canExternal(source)||!this.canStage(1))return this.fail()
   }
+  /** Check an indivisible acquisition stage before its audience/native
+   * decision. A shared response spends one aggregate call and one call for
+   * each participating exact source; the owner still acquires serially. */
+  requireExternalGroup(groups:readonly (readonly string[])[]){
+    this.check()
+    if(this.busy||!groups.length||!this.canStage(1)||
+      groups.length>SEMANTIC_READ_LIMITS.ownerCalls-this.used.ownerCalls||
+      groups.length>SEMANTIC_READ_LIMITS.externalBytes-this.used.externalBytes)return this.fail()
+    const needed=new Map<string,number>()
+    for(const group of groups){
+      const sources=[...new Set(group)]
+      if(!sources.length||sources.some(s=>!s))return this.fail()
+      for(const source of sources)needed.set(source,(needed.get(source)??0)+1)
+    }
+    for(const [source,calls] of needed)
+      if(calls>SEMANTIC_READ_LIMITS.exactOwnerCalls-(this.exactCalls.get(source)??0))return this.fail()
+  }
   /** Future qualified owners must enforce the supplied byte ceiling during
    * acquisition, not just return a length after unbounded I/O. This method
    * is accounting, not an external-source authorization or adapter. */
-  async external<T>(source:string,kind:"api"|"original",
+  async external<T>(source:string|readonly string[],kind:"api"|"original",
     read:(bound:{maxBytes:number;signal:AbortSignal})=>Promise<{value:T;bytes:number}>):Promise<T>{
     this.check()
-    if(this.busy||!source)return this.fail()
-    const calls=this.exactCalls.get(source)??0
-    if(calls>=SEMANTIC_READ_LIMITS.exactOwnerCalls)return this.fail()
+    const sources=[...new Set(typeof source==="string"?[source]:source)]
+    if(this.busy||!sources.length||sources.some(s=>!s))return this.fail()
+    if(sources.some(s=>(this.exactCalls.get(s)??0)>=SEMANTIC_READ_LIMITS.exactOwnerCalls))return this.fail()
     const maxBytes=Math.min(kind==="original"?SEMANTIC_READ_LIMITS.originalBytes:SEMANTIC_READ_LIMITS.apiBytes,
       SEMANTIC_READ_LIMITS.externalBytes-this.used.externalBytes)
     if(maxBytes<1)return this.fail()
     this.add("ownerCalls",1,SEMANTIC_READ_LIMITS.ownerCalls)
-    this.exactCalls.set(source,calls+1)
+    for(const source of sources)this.exactCalls.set(source,(this.exactCalls.get(source)??0)+1)
     const ms=Math.floor(Math.min(SEMANTIC_READ_LIMITS.ownerCallMs,SEMANTIC_READ_LIMITS.requestMs-this.elapsed()))
     if(ms<1)return this.fail()
     const callSignal=AbortSignal.any([this.signal,AbortSignal.timeout(ms)])

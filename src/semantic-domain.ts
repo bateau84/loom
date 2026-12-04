@@ -69,11 +69,12 @@ export function semanticGitHubAccess(authority:LedgerReadAuthority,budget:Semant
   githubContexts.set(budget,{authority,access});return access
 }
 function githubCandidateAuthority(authority:LocalCandidateAuthority,github:GitHubSemanticAccess|undefined,
-  context:"candidate"|"required"):LocalCandidateAuthority{
+  context:"candidate"|"required",group?:LocalCandidateAuthority["assertExternalGroup"]):LocalCandidateAuthority{
   return {assertBasis:(key,required)=>authority.assertBasis(key,required),
     ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>authority.assertObservation!(actor,focus,id)}:{}),
     ...(authority.assertArtifactReference?{assertArtifactReference:locator=>authority.assertArtifactReference!(locator)}:{}),
     ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
+    ...(group?{assertExternalGroup:group}:{}),
     ...(github?{assertExternal:async(pin:GitHubResolvedPin)=>{
       const stage=await github.identity(pin,context)
       if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))return unavailable()
@@ -159,9 +160,17 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
  * hydrate. No caller-selected/pre-admitted rows or parallel allowances. */
 export async function stageCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
   budget:SemanticReadBudget,scope:LocalReadScope,pinned?:LocalReadSelection,groupPinned=false){
-  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned,groupPinned)
   const github=semanticGitHubAccess(authority,budget)
-  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,githubCandidateAuthority(authority,github,"candidate"))
+  const pins=pinned?.material.filter((p):p is GitHubResolvedPin=>!isLedgerPin(p))??[]
+  const proofs=pinned?pinnedForward(pinned):[]
+  const grouped=!!pinned&&!!github&&!pinned.exactOrigins?.length&&!pinned.externalOrigins?.length&&!pinned.externalSubjects?.length&&
+    github.supportsPinnedGroup(pins,proofs)
+  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned,groupPinned||grouped)
+  const group=grouped?async(actual:readonly GitHubResolvedPin[])=>{
+    if(canonical(actual)!==canonical(pins))throw new SemanticReadInvalidated()
+    await github!.replayPinnedGroup(actual,proofs)
+  }:undefined
+  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,githubCandidateAuthority(authority,github,"candidate",group))
   const used=new Set(plan.scannedSessions)
   // All actually scanned admitted scopes influence bounded coverage, even
   // a coherent zero-candidate scope. No failed/pending/unused owner enters.
