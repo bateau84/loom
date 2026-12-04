@@ -10,6 +10,7 @@ import { providerIdentity } from "../question-host/review-script.js"
 import type { SemanticRecordingOwner, SemanticInvocation } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 import type { SemanticResolvedPin } from "../../src/semantic-reader.js"
+import type { DocumentContinuityEvidence } from "../../src/external-originals.js"
 const provider="question-fixture"
 const providerPackage="aisdk:"+new URL("../question-host/provider.mjs",import.meta.url).href
 const usage={inputTokens:{total:1,noCache:1,cacheRead:0,cacheWrite:0},outputTokens:{total:1,text:1,reasoning:0}}
@@ -45,7 +46,7 @@ export default Plugin.define({
     // T06 is a separate, deliberately bounded installed witness. It reads
     // completed public CI sources in this repository using the real gh CLI,
     // not a transport double. No new production profile is created.
-    const t06=process.env.LOOM_T06_GITHUB==="1",t07=process.env.LOOM_T07_DOCUMENT==="1",githubRepo="bateau84/loom",repoID=1378151150
+    const t06=process.env.LOOM_T06_GITHUB==="1",t07=process.env.LOOM_T07_DOCUMENT==="1",t071=process.env.LOOM_T07_CONTINUITY==="1",githubRepo="bateau84/loom",repoID=1378151150
     const head="db4bb9331666edf7a9b75969a6ac04bd4160177c",prHead="31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
     const runs=new Map<number,Map<number,number>>([[47153775923,new Map([[1,144422090856],[2,144423153854],[3,144426582788]])],
       [47158232794,new Map([[1,144438102889]])]])
@@ -66,15 +67,34 @@ export default Plugin.define({
       for(const endpoint of ["","/git/commits/"+docCommit,...["97f45c5f0dc9eb4eb6f9a34e10f9df8066b6a14d","82f14a80ae3aa8fa445faa3c7df3718e4de01f15","956bf302092336f84917957e302a808bdccd9865"].map(id=>"/git/trees/"+id),"/git/blobs/"+docBlob])
         paths.add("/repos/"+githubRepo+endpoint)
     }
-    const enabled=()=>(t06||t07)&&!existsSync(join(root,"disable-github"))
+    // Explicitly admitted, specific #260 relocation. The source change
+    // record declares the intentional move and independent preservation
+    // review; the witness additionally reconstructs both actual blobs.
+    // No generic Git rename algorithm, no arbitrary corpus discovery.
+    const oldCommit="389598a0d88645a76c6ef77b91eb060a721e7607",moveCommit="5b22b1b99b8cabc90d8146e2997cc50e49f77d64"
+    const oldDoc={commit:oldCommit,path:"docs/retrospective-qa-b-controls.md",blob:"1b6de020c50b375f0051547a6c95614a01d23d87",roots:["","docs"]}
+    const moveDoc={commit:moveCommit,path:"docs/user-docs/retrospective-qa-b-controls.md",blob:"c9bead27c2f4063e8089f4b825517fb739395f7f",roots:["","docs/user-docs"]}
+    const profile={commit:moveCommit,path:".okf-profile.yaml",blob:"37a276c8310cdaa67e1a29705d5299589edbd72f",roots:[""]}
+    const docs=t071?[oldDoc,moveDoc,profile]:t07?[{commit:docCommit,path:docPath,blob:docBlob,roots:[docRoot]}]:[]
+    const docLocators=docs.map(d=>"https://github.com/"+githubRepo+"/blob/"+d.commit+"/"+d.path)
+    const moveReceipt="https://github.com/"+githubRepo+"/commit/"+moveCommit
+    if(t071){
+      paths.clear()
+      for(const endpoint of ["","/git/commits/"+oldCommit,"/git/commits/"+moveCommit,
+        ...["b84ad3c85c7f3629829bb8cde4fcdecff2bebd4c","3a5e33bf18dbf5e9acf857faf9c39a3dfcaffdf6",
+          "ddfa824bd96d3984c28566cab70a3a36f896f614","9520cf4bf6945d88ff827013aeb2d5ac03f93852","363122a134c8d76f47e553665b0ecb680ce8db59"].map(id=>"/git/trees/"+id),
+        ...docs.map(d=>"/git/blobs/"+d.blob)])paths.add("/repos/"+githubRepo+endpoint)
+    }
+    const enabled=()=>(t06||t07||t071)&&!existsSync(join(root,"disable-github"))
     const pin=(p:SemanticResolvedPin)=>{
       if(p.key.kind==="ledger"){if(p.key.store_id!==prepared.storeID)return refuse();owned(p.key.session_id);return}
       if(!enabled()||p.key.repo.host!=="github.com"||p.key.repo.repository_id!==repoID)return refuse()
       const k=p.key
       if(k.kind==="git-document"){
-        if(!t07||k.commit!==docCommit||k.path!==docPath||k.blob!==docBlob||k.root!==docRoot)return refuse()
+        if(!docs.some(d=>k.commit===d.commit&&k.path===d.path&&k.blob===d.blob&&d.roots.includes(k.root)))return refuse()
         return
       }
+      if(t071&&k.kind==="git-commit"&&k.commit===moveCommit)return
       if(!t06)return refuse()
       if(k.kind==="git-commit"){if(k.commit!==head&&k.commit!==prHead)return refuse();return}
       const job=runs.get(k.run)?.get(k.attempt)
@@ -112,12 +132,23 @@ export default Plugin.define({
     }
     const reader:NativeLedgerReadOwner={
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
-      ...((t06||t07)?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()},
-        ...(t07?{assertDocumentCorpus(name:string,root:string){if(!enabled()||name!==githubRepo||root!==docRoot)return refuse();return repoID}}:{})}}:{}),
+      ...((t06||t07||t071)?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()},
+        ...((t07||t071)?{assertDocumentCorpus(name:string,root:string){
+          if(!enabled()||name!==githubRepo||!docs.some(d=>d.roots.includes(root)))return refuse();return repoID
+        }}:{}),
+        ...(t071?{qualifyDocumentContinuity(proof:DocumentContinuityEvidence){
+          if(!enabled()||existsSync(join(root,"disable-continuity")))return undefined
+          pin(proof.old);pin(proof.next);pin(proof.basis)
+          const a=proof.old.key,b=proof.next.key
+          if(a.root!==""||b.root!==""||a.commit!==oldDoc.commit||a.path!==oldDoc.path||a.blob!==oldDoc.blob||
+            b.commit!==moveDoc.commit||b.path!==moveDoc.path||b.blob!==moveDoc.blob||proof.basis.key.commit!==moveCommit||
+            !proof.changeMessage.includes("Move 101 existing files")||!proof.changeMessage.includes("Independent review checked 94 substantive document bodies"))return undefined
+          return "Explicit #260 documented relocation of QA-B control evidence; original applicability and satisfaction are not established by this move."
+        }}:{})}}:{}),
       assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,actual.purpose==="record-reference"?"record":"history",actual.codemode)},
       assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
-      ...((t06||t07)?{assertQualifiedLocator(locator:string){
-        if(!enabled()||!(t07?[docLocator]:["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead]).includes(locator))return refuse()
+      ...((t06||t07||t071)?{assertQualifiedLocator(locator:string){
+        if(!enabled()||!(t071?[...docLocators,moveReceipt]:t07?[docLocator]:["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead]).includes(locator))return refuse()
       }}:{}),
       async assertAudience(actual,request){
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()

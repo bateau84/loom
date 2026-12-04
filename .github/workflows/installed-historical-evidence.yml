@@ -99,6 +99,29 @@ jobs:
           path: ${{ runner.temp }}/loom-t07-installed-report/report.json
           if-no-files-found: warn
           retention-days: 7
+      - name: Verify installed T07.1 actual documentary continuity journey
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo -n --preserve-env=GH_TOKEN -- unshare --mount --pid --fork --mount-proc python3 tests/installed_t05_journey.py \
+            --t07-continuity \
+            --bun "$(command -v bun)" \
+            --opencode "$RUNNER_TEMP/loom-historical-host/node_modules/.bin/opencode" \
+            --plugin "$RUNNER_TEMP/loom-historical-install/node_modules/loom-plugin" \
+            --artifact "$(find "$RUNNER_TEMP/loom-historical-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" \
+            --repository "$GITHUB_WORKSPACE" \
+            --expect-head "${{ github.event.pull_request.head.sha }}" \
+            --expect-plugin-version "$(node -p 'require("./package.json").version')" \
+            --report-directory "$RUNNER_TEMP/loom-t071-installed-report"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-t07-continuity-journey-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-t071-installed-report/report.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify current-host T04 product-owned read admission
         if: ${{ !cancelled() }}
         run: >-
