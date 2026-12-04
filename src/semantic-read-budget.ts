@@ -34,6 +34,33 @@ function measure(resources:readonly string[]){
   return {set,chars:processing.chars,values:processing.values,bytes:bytes(serialized)}
 }
 type ResourceMeasure=ReturnType<typeof measure>
+/** Private structural cost of a fresh invocation under unchanged eligible
+ * material. A prediction is never an admission, reservation or grant. */
+export type FutureReadWork=Readonly<{
+  decisions:readonly (readonly string[])[];ownerCalls:number;exactCalls:ReadonlyMap<string,number>
+}>
+export function futureReadFits(limits:SemanticReadLimits,parent:FutureReadWork,child:FutureReadWork,
+  finalResources:readonly string[],opaqueAdmissions:number):boolean{
+  if(!Number.isSafeInteger(opaqueAdmissions)||opaqueAdmissions<0||
+    parent.decisions.length+child.decisions.length+opaqueAdmissions+1>SEMANTIC_READ_LIMITS.permissionCalls||
+    parent.ownerCalls+child.ownerCalls>SEMANTIC_READ_LIMITS.ownerCalls)return false
+  // Every acquisition is bounded by at most apiBytes, including the log.
+  if((parent.ownerCalls+child.ownerCalls)*SEMANTIC_READ_LIMITS.apiBytes>SEMANTIC_READ_LIMITS.externalBytes)return false
+  for(const source of new Set([...parent.exactCalls.keys(),...child.exactCalls.keys()]))
+    if((parent.exactCalls.get(source)??0)+(child.exactCalls.get(source)??0)>SEMANTIC_READ_LIMITS.exactOwnerCalls)return false
+  let bytes=0,chars=0,values=0
+  try{
+    // Includes the final held union exactly once, just as runtime capacity
+    // reserves it alongside each preceding decision.
+    for(const resources of [...parent.decisions,...child.decisions,finalResources]){
+      const m=measure(resources)
+      if(m.set.length>limits.maxResources||m.bytes>limits.maxResourceBytes)return false
+      bytes+=m.bytes;chars+=m.chars;values+=m.values
+      if(bytes>PROCESSING_LIMITS.valueChars||chars>PROCESSING_LIMITS.valueChars||values>PROCESSING_LIMITS.values)return false
+    }
+    return true
+  }catch(error){if(error instanceof SemanticReaderUnavailable)return false;throw error}
+}
 
 /** Invocation-wide serial admission allowance. Opaque recording-owner
  * stages consume one conservative slot each; native adapters consume one
@@ -50,6 +77,7 @@ export class SemanticAdmission {
   private permissionWait=0
   constructor(readonly signal:AbortSignal){}
   get calls(){return this.used}
+  get committed(){return this.used+this.held}
   elapsed(){const now=performance.now();return now-this.started-this.permissionWait-(this.waitingSince===null?0:now-this.waitingSince)}
   check(){this.signal.throwIfAborted();if(this.elapsed()>=SEMANTIC_READ_LIMITS.requestMs)return unavailable()}
   canUse(count:number){this.check();return nonnegative(count)<=SEMANTIC_READ_LIMITS.permissionCalls-this.used-this.held}
@@ -92,6 +120,7 @@ export class SemanticReadBudget {
   private reserved={candidates:0,storedBytes:0,units:0,visits:0}
   private laneUse=new Map<Lane,{candidates:number;visits:number}>()
   private exactCalls=new Map<string,number>()
+  private readonly decisionHistory:{stage:Stage;resources:readonly string[]}[]=[]
   private used={permissionCalls:0,permissionResources:0,permissionBytes:0,permissionChars:0,permissionValues:0,
     inventoryUnits:0,sourceDecisions:0,preflightUnits:0,preflightVisits:0,preflightDecisions:0,
     recordCandidates:0,storedBytes:0,admittedVisits:0,ownerCalls:0,externalBytes:0}
@@ -172,7 +201,20 @@ export class SemanticReadBudget {
       this.used.permissionChars+m.chars+(reserved?.chars??0)>PROCESSING_LIMITS.valueChars||
       this.used.permissionValues+m.values+(reserved?.values??0)>PROCESSING_LIMITS.values)return this.fail()
   }
-  private charge(m:ResourceMeasure){
+  /** A conservative replay bound for the same independently admitted
+   * owners. Source-domain decisions are planned separately, because a
+   * pinned invocation can use a different grouping from discovery. */
+  futureWork(sourceDecisions:readonly (readonly string[])[]):FutureReadWork{
+    this.check()
+    return {decisions:[...this.decisionHistory.filter(d=>d.stage!=="source").map(d=>d.resources),...sourceDecisions],
+      ownerCalls:this.used.ownerCalls,exactCalls:new Map(this.exactCalls)}
+  }
+  futureOpaqueAdmissions(){
+    this.check()
+    return this.admission.committed-this.used.permissionCalls-(this.finalPermit?1:0)
+  }
+  private charge(m:ResourceMeasure,stage?:Stage){
+    if(stage)this.decisionHistory.push({stage,resources:m.set})
     this.used.permissionCalls++
     this.used.permissionResources+=m.set.length
     this.used.permissionBytes+=m.bytes
@@ -182,7 +224,7 @@ export class SemanticReadBudget {
   /** The audience check is separate from the native decision. Only time
    * actually awaiting the native permission boundary is excluded from the
    * non-interactive clock. No racing or abandoned assertion. */
-  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false){
+  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false,stage?:Stage){
     this.check()
     if(this.busy)return this.fail()
     this.busy=true
@@ -195,7 +237,7 @@ export class SemanticReadBudget {
         throw error
       }
       this.check()
-      const run=async()=>{this.charge(m);await native()}
+      const run=async()=>{this.charge(m,stage);await native()}
       if(permit)await permit(run,true)
       else await this.admission.run(run,true)
       this.check();return true
@@ -211,7 +253,7 @@ export class SemanticReadBudget {
     if(stage==="source")this.add("sourceDecisions",positive(units),2*this.used.inventoryUnits)
     else if(stage==="preflight")this.add("preflightDecisions",positive(units),2*this.used.preflightUnits)
     else if(stage!=="common"||units!==0)return this.fail()
-    return this.invoke(m,audience,native,undefined,recoverOptionalAudience)
+    return this.invoke(m,audience,native,undefined,recoverOptionalAudience,stage)
   }
   /** Reserve the complete possible material union, not a guessed count. All
    * resources used later by computation/serialization must fit this set.

@@ -9,7 +9,7 @@ export type { GitHubCommitPin, GitHubCIPin, GitHubResolvedPin } from "./semantic
 import { semanticNativeReadRequest, isRecoverableSemanticReadRefusal } from "./semantic-native-request.js"
 import { SemanticReadInvalidated, SemanticReaderUnavailable } from "./semantic-reader.js"
 import type { LedgerReadAuthority } from "./semantic-domain.js"
-import type { SemanticReadBudget } from "./semantic-read-budget.js"
+import type { SemanticReadBudget, FutureReadWork } from "./semantic-read-budget.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
 import type { RetrospectiveSourceRequest, RetrospectiveSourceResolution } from "./retrospective-populations.js"
 
@@ -1322,6 +1322,109 @@ export function githubSemanticAccess(options:CIStageOptions){
     return !!owner&&parsed.every(p=>p.repository===owner.repository&&canonical(p.pin.key.repo)===canonical(owner.pin.key.repo))&&
       proofs.every(p=>pins.some(pin=>canonical(pin)===canonical(p.subject))&&validCIFrontier(p.frontier))
   }
+  /** Plan the existing pinned group's acquisition phases from admitted exact
+   * paths and the proposed bound frontier. No transport, permission, or
+   * speculative path discovery occurs. The plan charges each participating
+   * source even when a same-phase acquisition is shared. */
+  const planPinnedGroup=(pins:readonly GitHubResolvedPin[],proofs:readonly PinnedForward[]):FutureReadWork|undefined=>{
+    if(!supportsPinnedGroup(pins,proofs))return
+    const repository=exactPin(pins[0]!).repository,prefix="/repos/"+repository
+    const resource=(path:string)=>githubResource(repository,path,options.authority.invocation.sessionID)
+    type PlannedStage={order:number;resources:readonly string[];acquire:boolean}
+    const lanes:{source:string;stages:PlannedStage[]}[]=[]
+    const commitHeads=new Set(pins.flatMap(p=>p.key.kind==="git-commit"?[p.key.commit]:[]))
+    for(const pin of pins){
+      const k=pin.key
+      const source=k.kind==="git-document"?prefix+"/blob/"+k.commit+"/"+k.path:k.kind==="git-commit"?prefix+"/commit/"+k.commit:
+        prefix+"/actions/runs/"+k.run+"/attempts/"+k.attempt+(k.kind==="ci-job"?"/jobs/"+k.job:"")
+      const stages:PlannedStage[]=[]
+      const read=(order:number,...paths:string[])=>{if(paths.length)stages.push({order,resources:paths.map(resource),acquire:true})}
+      if(k.kind==="git-document"){
+        const actual=resourcesFor(pin)
+        // Each immutable tree step contributes one actual endpoint in order.
+        // Do not extrapolate a chain from path depth alone.
+        if(actual.length!==3+k.path.split("/").length||actual[0]!==resource(prefix)||
+          actual[1]!==resource(prefix+"/git/commits/"+k.commit)||
+          actual.at(-1)!==resource(prefix+"/git/blobs/"+k.blob))return
+        for(const [order,r] of actual.entries())stages.push({order,resources:[r],acquire:true})
+        stages.push({order:Infinity,resources:actual,acquire:false})
+      }else if(k.kind==="git-commit"){
+        read(0,prefix);read(1,prefix+"/git/commits/"+k.commit)
+        for(const {frontier} of proofs.filter(p=>canonical(p.subject)===canonical(pin))){
+          read(2,prefix+"/actions/runs?head_sha="+k.commit+"&per_page=10&page=1")
+          const attemptPath=(step:CIFrontierStep)=>prefix+"/actions/runs/"+step.run+"/attempts/"+step.attempt
+          read(3,...frontier.steps.filter(step=>step.kind==="attempt").map(attemptPath))
+          read(4,...frontier.steps.filter(step=>step.kind!=="attempt").map(step=>attemptPath(step)+"/jobs?"+(step.kind==="complete-membership"?"per_page=100":"per_page=10&page=1")))
+        }
+      }else{
+        const head=heads.get(attemptKey(k.repo,k.run,k.attempt))
+        if(!head)return
+        const attempt=prefix+"/actions/runs/"+k.run+"/attempts/"+k.attempt
+        read(0,prefix);read(3,attempt)
+        if(k.kind==="ci-job"){read(4,attempt+"/jobs?per_page=100");read(5,prefix+"/actions/jobs/"+k.job)}
+        // The base commit lanes complete before any CI attempt lane. Other
+        // possible immutable-head reuse is conservatively charged in full.
+        if(!commitHeads.has(head))read(1,prefix+"/git/commits/"+head)
+      }
+      lanes.push({source,stages})
+    }
+    const decisions:string[][]=[],exactCalls=new Map<string,number>()
+    let ownerCalls=0
+    while(lanes.some(l=>l.stages.length)){
+      const order=Math.min(...lanes.flatMap(l=>l.stages.length?[l.stages[0]!.order]:[]))
+      const resources=new Set<string>(),acquisitions=new Map<string,Set<string>>()
+      for(const lane of lanes){
+        if(lane.stages[0]?.order!==order)continue
+        const stage=lane.stages.shift()!
+        for(const r of stage.resources){
+          resources.add(r)
+          if(stage.acquire){
+            const sources=acquisitions.get(r)??new Set<string>()
+            sources.add(lane.source);acquisitions.set(r,sources)
+          }
+        }
+      }
+      decisions.push([...resources]);ownerCalls+=acquisitions.size
+      for(const sources of acquisitions.values())for(const source of sources)
+        exactCalls.set(source,(exactCalls.get(source)??0)+1)
+    }
+    return {decisions,ownerCalls,exactCalls}
+  }
+  /** The job child still obtains fresh repository/attempt authority and
+   * the complete selected original. Count only metadata reuse established
+   * by the bound parent, never an unrelated optional acquisition. */
+  const planJobChild=(pin:GitHubResolvedPin,parentResources:readonly string[],proofs:readonly PinnedForward[],
+    identityPins:readonly GitHubResolvedPin[],boundOriginal:boolean):{work:FutureReadWork;resources:readonly string[]}|undefined=>{
+    const k=pin.key
+    if(k.kind!=="ci-job")return
+    if(boundOriginal){
+      const resources=originals.get(canonical(pin))?.resources
+      if(resources&&resources.every(r=>parentResources.includes(r)))return {resources,work:{decisions:[],ownerCalls:0,exactCalls:new Map()}}
+      return
+    }
+    const head=heads.get(attemptKey(k.repo,k.run,k.attempt))
+    if(!head)return
+    const repository=exactPin(pin).repository,prefix="/repos/"+repository,attempt=prefix+"/actions/runs/"+k.run+"/attempts/"+k.attempt
+    const job=prefix+"/actions/jobs/"+k.job,member=attempt+"/jobs?per_page=100",commit=prefix+"/git/commits/"+head,log=job+"/logs"
+    const resource=(path:string)=>githubResource(repository,path,options.authority.invocation.sessionID)
+    const bound=(path:string)=>parentResources.includes(resource(path))
+    const complete=proofs.some(p=>p.subject.key.commit===head&&canonical(p.subject.key.repo)===canonical(k.repo)&&
+      p.frontier.steps.some(step=>step.kind==="complete-membership"&&step.run===k.run&&step.attempt===k.attempt))&&bound(member)
+    const exactJob=identityPins.some(p=>canonical(p)===canonical(pin))&&bound(job)&&bound(member)
+    const exactHead=identityPins.some(p=>p.key.kind==="git-commit"&&p.key.commit===head&&canonical(p.key.repo)===canonical(k.repo))||
+      proofs.some(p=>p.subject.key.commit===head&&canonical(p.subject.key.repo)===canonical(k.repo))||exactJob
+    const hasMetadata=(path:string)=>bound(path)&&identityReads.has(identityReadKey(k.repo,path))
+    const reuse=new Set<string>()
+    if(exactHead&&hasMetadata(commit))reuse.add(commit)
+    if(complete||exactJob&&hasMetadata(member))reuse.add(member)
+    if(!complete&&exactJob&&hasMetadata(job))reuse.add(job)
+    const paths=[prefix,job,attempt,member,commit,log],fresh=paths.filter(path=>!reuse.has(path))
+    const decisions=fresh.map(path=>[resource(path)])
+    if(complete&&reuse.size)decisions.push([...reuse].map(resource))
+    const resources=paths.map(resource)
+    decisions.push(resources)
+    return {resources,work:{decisions,ownerCalls:fresh.length,exactCalls:new Map([[attempt+"/jobs/"+k.job,fresh.length]])}}
+  }
   const replayPinnedGroup=async(pins:readonly GitHubResolvedPin[],proofs:readonly PinnedForward[])=>{
     if(!supportsPinnedGroup(pins,proofs))throw new SemanticReadInvalidated()
     const repository=exactPin(pins[0]!).repository,prefix="/repos/"+repository
@@ -1340,7 +1443,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     })
     await groupedOwnerStages(options,repository,lanes)
   }
-  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),supportsPinnedGroup,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false)=>findCommitEvidence(value,pinned,undefined,completeMembership),
+  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),supportsPinnedGroup,planPinnedGroup,planJobChild,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false)=>findCommitEvidence(value,pinned,undefined,completeMembership),
     assertCurrent,resourcesFor,original:(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>original(value,representation,expectedRevision,expectedHash),
     qualifyContinuity,revalidateContinuity}
 }

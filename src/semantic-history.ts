@@ -455,6 +455,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     const required:Offer[]=[{intent:{purpose:"current-page",position:offset,count},targets:[],render:()=>null}]
     if(more)required.push({intent:{purpose:"continue-foundation",position:offset+count},targets:[],render:nextAction})
     const material:Offer[]=[],optional:Offer[]=[],seen=new Set<string>()
+    let jobInspectionLimited=false
     const sourceMap=new Map<string,SemanticResolvedPin>(),claimMap=new Map<string,LocalClaimKey>()
     const directEvidence=new Map<string,SemanticResolvedPin>(),relationSources=new Map<string,SemanticResolvedPin>(),relatedClaims=new Map<string,LocalClaimKey>()
     // Extract only actually public identities, not the owner's private
@@ -503,7 +504,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       const identity=purpose+canonical(target)
       if(seen.has(identity))return
       const p=target.kind==="source"?target.pin:claimPin(target.claim,read.boundary.storeID)
-      if(purpose==="inspect"&&lane!==required&&read.completeJobOffer(p)===false)return
+      if(purpose==="inspect"&&read.completeJobOffer(p)===false){jobInspectionLimited=true;return}
       seen.add(identity)
       const targets=[{purpose,target}]
       if(purpose==="inspect")lane.push({intent:{purpose,target:p},targets,render:t=>inspectAction(p,t,"Inspect "+label(p))})
@@ -587,6 +588,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       const view=makeFoundation(read,question,page,props,more,omitted,
         [...plan.flatMap((o,i)=>{const v=o.reference?null:o.render(tokens[i]!);return v?[v]:[]}),...(reselect?[reselect]:[])],
         more?tokens[1]!:null,plan.flatMap((o,i)=>o.reference?[o.render(tokens[i]!)]:[]),tokens[0]!,available)
+      if(jobInspectionLimited)view.gaps.push(gaps("coverage-limited","Exact CI job inspection is not offered for this bounded selection. Admitted CI metadata remains independently useful; an explicit exact-source request requires fresh authority."))
       if(cannotReselect)view.gaps.push(gaps("coverage-limited","Fresh exact-subject selection requires an independently supplied eligible locator; this subject has not been broadened."))
       view.propositions=view.propositions.map(p=>({...p,expand:returnedTargets.filter(t=>t.purpose==="expand"&&
         canonical(t.target.kind==="source"?pin(t.target.pin):t.target.claim)===canonical(p.id)).map(t=>expansionTarget(t.target))}))
