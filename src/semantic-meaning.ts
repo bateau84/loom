@@ -30,10 +30,11 @@ const gitOID:Grammar={...string(64),pattern:"^(?:[a-f0-9]{40}|[a-f0-9]{64})$"}
 const githubRepo=object({host:literal("github.com"),repository_id:integer(1)})
 const githubLocator:Grammar={...string(1000),pattern:"^https://github[.]com/"}
 const githubRevision:Grammar={...string(160),pattern:"^(?:commit:[a-f0-9]{40}(?:[a-f0-9]{24})?(?::blob:[a-f0-9]{40}(?:[a-f0-9]{24})?)?|run:[1-9][0-9]*:attempt:[1-9][0-9]*(?::job:[1-9][0-9]*)?)$"}
-const corpusRoot:Grammar={type:"string",minLength:0,maxLength:1000}
+const corpusRoot:Grammar={type:"string",minLength:0,maxLength:1000,pattern:"^.*$"}
+const documentPath:Grammar={...string(1000),pattern:"^.+$"}
 const githubPublicPin=union(
   object({key:object({kind:literal("git-commit"),repo:githubRepo,commit:gitOID}),revision:githubRevision,representation:literal("owner-fields")}),
-  object({key:object({kind:literal("git-document"),repo:githubRepo,root:corpusRoot,commit:gitOID,path:string(1000),blob:gitOID}),revision:githubRevision,representation:literal("git-blob")}),
+  object({key:object({kind:literal("git-document"),repo:githubRepo,root:corpusRoot,commit:gitOID,path:documentPath,blob:gitOID}),revision:githubRevision,representation:literal("git-blob")}),
   object({key:object({kind:literal("ci-attempt"),repo:githubRepo,run:integer(1),attempt:integer(1)}),revision:githubRevision,representation:literal("owner-fields")}),
   object({key:object({kind:literal("ci-job"),repo:githubRepo,run:integer(1),attempt:integer(1),job:integer(1)}),revision:githubRevision,representation:literal("owner-original")}))
 const githubResolvedPin=union(...githubPublicPin.oneOf!.map(pin=>object({...pin.properties!,resolution:object({kind:literal("github"),locator:githubLocator})})))
@@ -340,7 +341,7 @@ function grammarPaths(schema:Grammar,path="",meta=new Set<string>(),keys=new Set
   return {meta,keys}
 }
 const paths=grammarPaths(retained)
-const locatorPaths=[...paths.meta].filter(path=>path.endsWith('/"resolution"/"locator"'))
+const locatorPaths=[...paths.meta].filter(path=>path.endsWith('/"resolution"/"locator"')||path.endsWith('/"key"/"root"')||path.endsWith('/"key"/"path"'))
 const sqlList=(values:Iterable<string>)=>[...values].map(v=>"'"+v.replaceAll("'","''")+"'").join(",")
 // Correlated with the owner-selected ledger row. Bounded by the existing
 // record size and the value budget; no arbitrary body value crosses this query.
