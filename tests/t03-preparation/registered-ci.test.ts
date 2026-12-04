@@ -432,3 +432,96 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     expect(raw(db,ack.record.key.record_id)).toBe(original)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)
+
+test("T07 ordinary documentary reference survives restart and supports exact standalone inverse",async()=>{
+  const f=fixture(true),repo="fixture/documents",prefix="/repos/"+repo,commit="a".repeat(40),tree="b".repeat(40)
+  const source=Buffer.from("# Governing proposal only\n"+("documentary evidence 🚲\n".repeat(600)))
+  const blob=createHash("sha1").update("blob "+source.length+"\0").update(source).digest("hex")
+  const locator="https://github.com/"+repo+"/blob/"+commit+"/anchor.md"
+  const key={kind:"git-document",repo:{host:"github.com",repository_id:42},root:"",commit,path:"anchor.md",blob}
+  const exact={key,revision:"commit:"+commit+":blob:"+blob,representation:"git-blob",resolution:{kind:"github",locator}}
+  const routes=new Map<string,unknown>([[prefix,{id:42,full_name:repo}],[prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:[],message:"Fixture",author:{},committer:{}}],
+    [prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:source.length}]}],
+    [prefix+"/git/blobs/"+blob,{sha:blob,size:source.length,encoding:"base64",content:source.toString("base64")}]])
+  const calls:string[]=[]
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path);if(!routes.has(path))throw Error("Unexpected document owner endpoint")
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+  }
+  let enabled=true,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){if(!enabled)unavailable()},assertPageWrite(){if(!enabled)unavailable()},assertAcknowledgement(){if(!enabled)unavailable()}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
+    assertQualifiedLocator(value:string){if(!enabled||value!==locator)unavailable()},
+    github:{transport,assertRepository(name:string){if(!enabled||name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(!enabled||name!==repo||root!=="")return unavailable();return 42}}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await start();db=new Database(f.path)
+    const ref={kind:"known",ref:{kind:"github",locator,corpus_root:""}}
+    const input={operation:"add",kind:"assessment",statement:"Documentary proposal applicability assessment",verdict:"inconclusive",session_only:true,
+      semantic:{version:1,evidence:[{ref,role:"citation"}],authority:{standing:"proposal"},limitations:["Not governing or verified."]}}
+    const ack=(await host.invoke("record",input,actor.session_id,actor.agent)).result
+    const saved=raw(db,ack.record.key.record_id),data=JSON.parse(saved).data
+    expect(data.artifact_refs).toEqual([])
+    expect(data.semantic_v1.statement.evidence[0].ref.pin).toEqual(exact)
+    expect(data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:exact})
+    expect(JSON.stringify(ack)).not.toContain('"resolution"')
+    await host.close();host=await start()
+    const view=(await host.invoke("history",{operation:"discover",question:input.statement},actor.session_id,actor.agent)).result
+    expect(view.status).toBe("available")
+    expect(view.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id)&&p.relations.some((r:any)=>r.kind==="references-document"&&canonical(r.to.key)===canonical(key)))).toBe(true)
+    expect(JSON.stringify(view)).not.toContain('"resolution"')
+    const action=view.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(key))
+    expect(action).toBeDefined()
+    const original=(await host.invoke("history",action.input,actor.session_id,actor.agent)).result
+    expect(original.status).toBe("available")
+    expect(original.representation.pin).toEqual(action.target)
+    const back=(await host.invoke("history",original.navigation.find((n:any)=>n.purpose==="expand").input,actor.session_id,actor.agent)).result
+    expect(back.status).toBe("available")
+    expect(back.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const before=count(db)
+    enabled=false
+    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(before)
+    enabled=true
+    const known={operation:"inspect",ref:ref.ref,representation:"git-blob"}
+    const standalone=(await host.invoke("history",known,actor.session_id,actor.agent)).result
+    expect(standalone.status).toBe("available")
+    expect(standalone.representation).toEqual(original.representation)
+    const inverse=(await host.invoke("history",standalone.navigation.find((n:any)=>n.purpose==="expand").input,actor.session_id,actor.agent)).result
+    expect(inverse.status).toBe("available")
+    expect(inverse.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const cite=(await host.invoke("record",{operation:"add",kind:"result",statement:"Sparse documentary reference recovery",semantic:{version:1,evidence:[{ref:standalone.record_references[0].reference,role:"citation"}]}},actor.session_id,actor.agent)).result
+    expect(JSON.parse(raw(db,cite.record.key.record_id)).data.artifact_refs).toEqual([])
+    await host.close();host=await start()
+    const recovered=(await host.invoke("history",{operation:"discover",question:"Sparse documentary reference recovery"},actor.session_id,actor.agent)).result
+    expect(recovered.status).toBe("available")
+    const recoveredAction=recovered.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(key))
+    const read=(await host.invoke("history",recoveredAction.input,actor.session_id,actor.agent)).result
+    expect(read.status).toBe("available")
+    expect(read.representation).toEqual(original.representation)
+    const parts:string[]=[];let part=read,offset=0
+    for(let i=0;i<20;i++){
+      expect(part.status).toBe("available");expect(part.representation).toEqual(read.representation)
+      expect(part.fragment.from).toBe(offset);parts.push(part.fragment.content_json);offset=part.fragment.to
+      const next=part.navigation.find((n:any)=>n.purpose==="continue")
+      if(!next)break
+      part=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    }
+    const stream=parts.join(""),hash=(v:string)=>createHash("sha256").update(v).digest("hex")
+    expect(offset).toBe(read.fragment.total_characters);expect(hash(stream)).toBe(read.fragment.content_json_sha256)
+    const owner=JSON.parse(stream).value
+    expect(hash(canonical(owner))).toBe(read.representation.representation_sha256)
+    expect(owner.original.content).toBe(source.toString("utf8"))
+    expect(raw(db,ack.record.key.record_id)).toBe(saved)
+    expect(calls.every(p=>routes.has(p))).toBe(true)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
