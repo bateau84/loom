@@ -2,7 +2,6 @@ import { expect,test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { canonical } from "../../src/model.js"
 import { createHash } from "node:crypto"
-import { decodeSemanticHistoryEnvelope, SEMANTIC_APPENDIX } from "../../src/semantic-history-wire.js"
 import { createLoomCore } from "../../src/plugin.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { fixture,actor,count,raw,unavailable } from "./fixture.js"
@@ -260,7 +259,10 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       const markdown=(await host.tools.get("history").execute({...next.input,response_format:"markdown"},{
         sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:new AbortController().signal
       })).content
-      const markdownPage=decodeSemanticHistoryEnvelope(markdown,true)
+      const marker="\n\n## Complete machine-readable result\n\n    "
+      const appendix=markdown.lastIndexOf(marker)
+      expect(appendix).toBeGreaterThan(0)
+      const markdownPage=JSON.parse(markdown.slice(appendix+marker.length)).result
       expect(markdownPage.status).toBe("available")
       expect(markdownPage.comparison).toEqual(jsonPage.comparison)
       const view=markdownPage.view as typeof jsonPage.view
@@ -277,7 +279,7 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       expect(final[0].metadata?.view_sha256).toBe(createHash("sha256").update(markdown,"utf8").digest("hex"))
       expect(Buffer.byteLength(markdown,"utf8")).toBeLessThanOrEqual(32768)
       expect(markdown.split("\n").length).toBeLessThanOrEqual(1000)
-      const human=markdown.slice(0,markdown.lastIndexOf(SEMANTIC_APPENDIX))
+      const human=markdown.slice(0,appendix)
         .replace(/\\([\\`*_{}\[\]()#+.!|~-])/g,"$1")
       const line=human.split("\n").find((l:string)=>l.startsWith("Comparison: "))
       expect(line).toBeDefined()
