@@ -1101,6 +1101,7 @@ for(const scenario of ["five-row recording","six-row inspection"] as const)test(
       let page=(await host.invoke("history",query,recipient,actor.agent)).result
       expect(page.status).toBe("available")
       let action=page.view.navigation.find((r:any)=>r.purpose==="inspect"&&r.target?.key.kind==="ci-job")
+      console.log("T08 six-row first page",JSON.stringify({relations:page.view.propositions.map((p:any)=>p.relations.map((r:any)=>r.kind)),navigation:page.view.navigation.map((n:any)=>({purpose:n.purpose,kind:n.target?.key?.kind}))}))
       for(let i=0;!action&&i<4;i++){
         const next=page.view.navigation.find((r:any)=>r.purpose==="continue")
         if(!next)break

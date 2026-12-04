@@ -503,6 +503,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       const identity=purpose+canonical(target)
       if(seen.has(identity))return
       const p=target.kind==="source"?target.pin:claimPin(target.claim,read.boundary.storeID)
+      if(purpose==="inspect"&&lane!==required&&read.completeJobOffer(p)===false)return
       seen.add(identity)
       const targets=[{purpose,target}]
       if(purpose==="inspect")lane.push({intent:{purpose,target:p},targets,render:t=>inspectAction(p,t,"Inspect "+label(p))})
@@ -548,6 +549,12 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       if(fact){requiredContinuityEndpoints.set(key(fact.old),fact.old);requiredContinuityEndpoints.set(key(fact.next),fact.next)}
     }
     for(const p of requiredContinuityEndpoints.values())add(required,{kind:"source",pin:p},"inspect")
+    // A viable newly issued exact CI route is more useful than redundant
+    // source fan-out. It remains optional: mandatory page material, comparison
+    // membership and required navigation are not removed to make it fit.
+    for(const p of sourceMap.values())if(read.completeJobOffer(p)===true){
+      add(material,{kind:"source",pin:p},"inspect");break
+    }
     for(const p of directEvidence.values())add(material,{kind:"source",pin:p},"inspect")
     for(const claim of relatedClaims.values())add(material,{kind:"claim",claim},"expand")
     for(const p of relationSources.values())add(material,{kind:"source",pin:p},"inspect")

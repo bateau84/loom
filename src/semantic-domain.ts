@@ -382,6 +382,26 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     if(!addExternal(additions,stage.resources))return
     ciStages.push(stage);ciSubjects.push(subject);ciProofDigests.push(digest(stage.references));ciFrontiers.push(stage.frontier);forwardStages.set(key,stage);return stage
   }
+  /** A newly selected complete membership can support the exact job path
+   * only if the required parent replay and four fresh child GETs fit.
+   * This is a conservative acquisition calculation, not an authorization
+   * receipt. Legacy/isolated short-page navigation retains its contract. */
+  const completeJobOffer=(pin:SemanticResolvedPin):boolean|undefined=>{
+    if(pin.key.kind!=="ci-job")return undefined
+    const key=pin.key
+    const proof=ciStages.find(s=>s.references.some(r=>canonical(r.pin)===canonical(pin))&&
+      s.frontier?.steps.some(step=>step.kind==="complete-membership"&&step.run===key.run&&step.attempt===key.attempt))
+    if(!proof)return undefined
+    const pins=selected.material.filter((p):p is GitHubResolvedPin=>!isLedgerPin(p))
+    const proofs=ciSubjects.map((subject,i)=>({subject,frontier:ciFrontiers[i]!,digest:ciProofDigests[i]!}))
+    if(origins.length||external.length||subjects.length||!github?.supportsPinnedGroup(pins,proofs))return false
+    // Charge every exact source's complete identity chain, sharing only
+    // the same current repository acquisition. Other identical same-stage
+    // GETs may reduce actual cost but never inflate this issuance bound.
+    const parent=pins.reduce((n,p)=>n+(isDocumentPin(p)?3+p.key.path.split("/").length:2),0)-
+      (pins.length-1)+proofs.reduce((n,p)=>n+1+p.frontier.steps.length,0)
+    return parent+4<=SEMANTIC_READ_LIMITS.ownerCalls
+  }
   const includeHead=async(pin:GitHubCIPin)=>{
     if(!github)return
     const key=canonical(pin),previous=headStages.get(key)
@@ -507,7 +527,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciFrontiers:Object.freeze([...ciFrontiers]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{}),
       ...(options?.projection||options?.continuity?{documentContinuityDigest}:{})}},ownerReads,
-    includeCI,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
+    includeCI,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,completeJobOffer,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"
