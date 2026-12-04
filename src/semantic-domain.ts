@@ -62,13 +62,14 @@ export function semanticGitHubAccess(authority:LedgerReadAuthority,budget:Semant
   const access=githubSemanticAccess({authority,budget,directory:github.directory,assertRepository:name=>github.assertRepository(name),transport:github.transport})
   githubContexts.set(budget,{authority,access});return access
 }
-function githubCandidateAuthority(authority:LocalCandidateAuthority,github:GitHubSemanticAccess|undefined):LocalCandidateAuthority{
+function githubCandidateAuthority(authority:LocalCandidateAuthority,github:GitHubSemanticAccess|undefined,
+  context:"candidate"|"required"):LocalCandidateAuthority{
   return {assertBasis:(key,required)=>authority.assertBasis(key,required),
     ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>authority.assertObservation!(actor,focus,id)}:{}),
     ...(authority.assertArtifactReference?{assertArtifactReference:locator=>authority.assertArtifactReference!(locator)}:{}),
     ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
     ...(github?{assertExternal:async(pin:GitHubResolvedPin)=>{
-      const stage=await github.identity(pin)
+      const stage=await github.identity(pin,context)
       if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))return unavailable()
     }}:{})}
 }
@@ -154,7 +155,7 @@ export async function stageCurrentLedgerRead(store:Store,authority:LedgerReadAut
   budget:SemanticReadBudget,scope:LocalReadScope,pinned?:LocalReadSelection,groupPinned=false){
   const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned,groupPinned)
   const github=semanticGitHubAccess(authority,budget)
-  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,githubCandidateAuthority(authority,github))
+  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,githubCandidateAuthority(authority,github,"candidate"))
   const used=new Set(plan.scannedSessions)
   // All actually scanned admitted scopes influence bounded coverage, even
   // a coherent zero-candidate scope. No failed/pending/unused owner enters.
@@ -204,7 +205,7 @@ export async function stageExactLedgerRead(store:Store,authority:LedgerReadAutho
     admittedKeys.set(id,distinct([discover,...views]));sessions.add(key.session_id)
   }
   const github=semanticGitHubAccess(authority,budget)
-  const plan=await store.stageSemanticLedgerCandidates(boundary,[],budget,githubCandidateAuthority(authority,github),{root,admit,...(expected?{expected}:{})})
+  const plan=await store.stageSemanticLedgerCandidates(boundary,[],budget,githubCandidateAuthority(authority,github,"required"),{root,admit,...(expected?{expected}:{})})
   const resources=distinct([...common,...[...admittedKeys.values()].flat(),...plan.externalPins.flatMap(p=>github?.resourcesFor(p)??[])])
   const domains=Object.freeze([...sessions].sort().map(sessionID=>Object.freeze({sessionID,resources:Object.freeze([] as string[])})))
   const admitted=Object.freeze({...boundary,scope,invocation,common,domains})

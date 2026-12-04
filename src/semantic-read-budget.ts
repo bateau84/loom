@@ -281,6 +281,12 @@ export class SemanticReadBudget {
     return !this.busy&&!!source&&(this.exactCalls.get(source)??0)<SEMANTIC_READ_LIMITS.exactOwnerCalls&&
       this.used.ownerCalls<SEMANTIC_READ_LIMITS.ownerCalls&&this.used.externalBytes<SEMANTIC_READ_LIMITS.externalBytes
   }
+  /** Required dependency preflight cannot turn exhaustion of the shared
+   * allowance into coherent candidate exclusion. Check before any assertion
+   * or acquisition, retaining the final reservation and monotonic accounting. */
+  requireExternalStage(source:string){
+    if(!this.canExternal(source)||!this.canStage(1))return this.fail()
+  }
   /** Future qualified owners must enforce the supplied byte ceiling during
    * acquisition, not just return a length after unbounded I/O. This method
    * is accounting, not an external-source authorization or adapter. */

@@ -64,6 +64,7 @@ export type ExternalOriginalOptions = { signal: AbortSignal; directory: string;
   expectedRepositoryID?: number;
   semanticExact?: boolean;
   assertSemanticHead?:(repo:GitHubRepo,run:number,attempt:number,head:string)=>void;
+  visitSemanticMember?:()=>void;
   /** Controlled owner/transport qualification seam; production uses existing gh. */
   transport?: ExternalOriginalTransport }
 
@@ -330,14 +331,19 @@ export async function resolveExternalOriginal(request: RetrospectiveSourceReques
       // can establish it without ever reading the latest-attempt collection.
       if (options.semanticExact||job.run_attempt === undefined) {
         const jobs = await json(`${prefix}/actions/runs/${target.run}/attempts/${number}/jobs?per_page=100`)
-        if (!Array.isArray(jobs.jobs) || !Number.isSafeInteger(jobs.total_count) || (jobs.total_count as number) !== jobs.jobs.length)
-          return gap("unresolved", "incomplete-attempt-job-coverage", "The bounded attempt jobs response is incomplete; latest jobs are not substituted.")
-        const matches=jobs.jobs.map(object).filter(item=>item.id===target.job)
-        if(options.semanticExact&&matches.length!==1)return gap("changed","job-attempt-mismatch","The exact job membership is missing or ambiguous.")
-        const exact=matches[0]
+        let exact:Record<string,unknown>|undefined
+        if(options.semanticExact){
+          const head=oid(run.workflow_head_sha)
+          exact=validateSemanticJobMembership(jobs,target.run,number,head,true,options.visitSemanticMember).get(target.job)
+          validateJobIdentity(job,target.run,number,head)
+        }else{
+          if (!Array.isArray(jobs.jobs) || !Number.isSafeInteger(jobs.total_count) || (jobs.total_count as number) !== jobs.jobs.length)
+            return gap("unresolved", "incomplete-attempt-job-coverage", "The bounded attempt jobs response is incomplete; latest jobs are not substituted.")
+          exact=jobs.jobs.map(object).find(item=>item.id===target.job)
+        }
         if (!exact) return gap("changed", "job-attempt-mismatch", "The selected job does not belong to the exact CI attempt.")
         same(exact.run_id, target.run); same(exact.head_sha, job.head_sha)
-        if(options.semanticExact){validateJobIdentity(exact,target.run,number,oid(run.workflow_head_sha));validateJobIdentity(job,target.run,number,oid(run.workflow_head_sha));await commit(oid(run.workflow_head_sha))}
+        if(options.semanticExact)await commit(oid(run.workflow_head_sha))
       }
       if (job.status !== "completed") return gap("unresolved", "incomplete-source", "The selected CI job is not complete.")
       const log = await read(`${prefix}/actions/jobs/${target.job}/logs`, EXTERNAL_ORIGINAL_LIMITS.originalBytes)
@@ -425,6 +431,27 @@ function validateJobIdentity(value:Record<string,unknown>,run:number,attempt:num
   return job
 }
 
+/** Shared semantic membership contract. Validate the whole bounded owner
+ * response, including nonselected members, before using any membership fact.
+ * Complete membership is required for a known job/original; forward discovery
+ * may establish only its qualified bounded first page. */
+function validateSemanticJobMembership(row:Record<string,unknown>,run:number,attempt:number,head:string,
+  complete:boolean,visit:()=>void=()=>{}):Map<number,Record<string,unknown>>{
+  const limit=complete?100:10
+  if(!Array.isArray(row.jobs)||row.jobs.length>limit||typeof row.total_count!=="number"||
+    !Number.isSafeInteger(row.total_count)||row.total_count<row.jobs.length||
+    row.total_count>row.jobs.length&&(complete||row.jobs.length<limit))
+    return gap("unresolved","invalid-owner-response","The bounded job response is incomplete or invalid.")
+  const members=new Map<number,Record<string,unknown>>()
+  for(const raw of row.jobs){
+    visit()
+    const member=object(raw),id=validateJobIdentity(member,run,attempt,head)
+    if(members.has(id))return gap("unresolved","invalid-owner-response","The bounded job response contains duplicate identities.")
+    members.set(id,member)
+  }
+  return members
+}
+
 /** Stages fixed owner lookups using the existing transport and the caller's
  * single invocation budget. No raw continuation, total, original content,
  * separate policy, or inferred checkout/verification. The caller must admit
@@ -432,8 +459,9 @@ function validateJobIdentity(value:Record<string,unknown>,run:number,attempt:num
  * the parent/dependency authority, and re-resolve on subsequent requests.
  * This owner-local primitive is intentionally not a registered reader. */
 type IdentityReads=Readonly<{prior:ReadonlyMap<string,Uint8Array>;acquired:Map<string,Uint8Array>}>
+type IdentityAdmission="candidate"|"required"
 const identityReadKey=(repo:GitHubRepo,path:string)=>canonical({repo,path})
-async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads):Promise<GitHubCIStage>{
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required"):Promise<GitHubCIStage>{
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
@@ -460,6 +488,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const invocation=Object.freeze({...authority.invocation})
     // Owner-local ceilings are subordinate to, not replacements for, the
     // invocation-wide owner, byte, elapsed-time and native decision budget.
+    const recoverAudience=direction==="forward"||direction==="identity"&&admission==="candidate"
     let calls=0
     const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
       budget.canExternal(sourceID)&&budget.canStage(1)
@@ -480,7 +509,9 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         resources.add(resource)
         return object(JSON.parse(decode(retained)))
       }
-      if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
+      if(direction==="forward"){
+        if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
+      }else budget.requireExternalStage(sourceID)
       let denied=false
       const eligible=await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
         try{await authority.assertNative(req)}
@@ -489,8 +520,8 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
           if(!isRecoverableSemanticReadRefusal(error))throw error
           denied=true
         }
-      },direction==="forward")
-      if(!eligible){await authority.assertRoute();budget.check();return gap("unresolved","source-owner-unavailable","The optional owner selection is unavailable.")}
+      },recoverAudience)
+      if(!eligible){await authority.assertRoute();budget.check();return gap("unresolved","source-owner-unavailable","The independently attempted owner unit is unavailable.")}
       if(denied)return gap("unresolved","source-owner-unavailable","The selected owner is unavailable.")
       resources.add(resource)
       calls++
@@ -539,20 +570,8 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       return {pin:ciPin(repository,repo,run,attempt),head:actual,conclusion:conclusion(row.conclusion)}
     }
     const jobs=async(run:number,attempt:number,head:string,complete=false)=>{
-      const limit=complete?100:10
       const row=await read(`${prefix}/actions/runs/${run}/attempts/${attempt}/jobs?`+(complete?"per_page=100":"per_page=10&page=1"))
-      if(!Array.isArray(row.jobs)||row.jobs.length>limit||typeof row.total_count!=="number"||
-        !Number.isSafeInteger(row.total_count)||row.total_count<row.jobs.length||
-        row.total_count>row.jobs.length&&(complete||row.jobs.length<limit))
-        return gap("unresolved","invalid-owner-response","The bounded job response is incomplete or invalid.")
-      const ids=new Map<number,string>()
-      for(const raw of row.jobs){
-        budget.preflight(0,1)
-        const id=validateJobIdentity(object(raw),run,attempt,head)
-        if(ids.has(id))return gap("unresolved","invalid-owner-response","The bounded job response contains duplicate identities.")
-        ids.set(id,conclusion(object(raw).conclusion))
-      }
-      return ids
+      return validateSemanticJobMembership(row,run,attempt,head,complete,()=>budget.preflight(0,1))
     }
     const add=(pin:GitHubCIPin,head:GitHubCommitPin,reported:string,attempt?:GitHubCIPin)=>{
       references.push({pin,workflow_head:head.key,head_repository:repo,conclusion:reported,
@@ -580,8 +599,8 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
           const attempt=await exactAttempt(id,number,subject.key.commit)
           add(attempt.pin,subject,attempt.conclusion)
           if(!available())return result("partial")
-          for(const [job,reported] of await jobs(id,number,subject.key.commit))
-            add(ciPin(repository,repo,id,number,job),subject,reported,attempt.pin)
+          for(const [job,member] of await jobs(id,number,subject.key.commit))
+            add(ciPin(repository,repo,id,number,job),subject,conclusion(member.conclusion),attempt.pin)
         }
       }
       // The live GitHub collection does not establish a stable continuation
@@ -654,13 +673,13 @@ export function githubSemanticAccess(options:CIStageOptions){
     // Commit only after the entire staged fact set is consistent.
     for(const [id,head] of next)heads.set(id,head)
   }
-  const identity=async(value:unknown)=>{
+  const identity=async(value:unknown,admission:IdentityAdmission="required")=>{
     const exact=validateGitHubPin(value)
     const key=canonical(exact??value)
     const prior=admitted.get(key)
     if(prior){options.budget.check();return prior}
     const acquired=new Map<string,Uint8Array>()
-    const stage=await stageGitHubCI(value,options,"identity",undefined,{prior:identityReads,acquired})
+    const stage=await stageGitHubCI(value,options,"identity",undefined,{prior:identityReads,acquired},admission)
     if(stage.coverage==="exact"&&stage.pin){
       reconcile(stage)
       // Publish acquired metadata only after the whole exact identity proof
@@ -743,6 +762,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     }
     const result=await resolveExternalOriginal({...descriptor,source:{...descriptor.source,id:url},recipient_session_id:authority.invocation.sessionID,purpose:"inspect"},{
       directory:options.directory,signal:budget.signal,semanticExact:true,expectedRepositoryID:expected?.key.repo.repository_id,assertSemanticHead:checkHead,
+      visitSemanticMember:()=>budget.preflight(0,1),
       authorize:async selected=>{
         if(!selected.length)return
         const req=semanticNativeReadRequest(authority.invocation,selected)

@@ -855,7 +855,7 @@ export async function stageLocalLedgerCandidates(db:SQL,storeID:string,through:n
         // Exhausted shared budget or live cancellation must not turn into a
         // recoverably excluded candidate/partial inventory.
         budget.check()
-        if(error instanceof SemanticReaderUnavailable)return false
+        if(error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated))return false
         throw error
       }
     }
