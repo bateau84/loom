@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, type LocalResolvedLedgerPin, type RetainedOwnerAuthority, stageLocalLedgerCandidates, type LocalCandidateAuthority, type ExactLocalCandidate } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, requireLegacyRecord, requireDormantWriter, classifiedLedgerSQL, initializeClassification, classificationGeneration, admitClassification, assertClassification, withOwnerSnapshots, readAdmittedLocalBase, readAdmittedLocalOriginal, recheckLocalBaseMaterial, localBaseContent, SemanticReaderUnavailable, isLedgerPin, type LocalResolvedLedgerPin, type RetainedOwnerAuthority, stageLocalLedgerCandidates, type LocalCandidateAuthority, type ExactLocalCandidate } from "./semantic-reader.js"
 import type { SemanticReadBudget } from "./semantic-read-budget.js"
 import { Collaboration, checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { parseLocalBaseWrite, writeBoundary, resolveLocalBaseMaterial, localBaseProposal, type LocalBaseWriteAuthority, type LocalBaseCommit, type LocalWriteFinalizer, type LocalWriteAccounting, type PageWriteBasis } from "./semantic-record.js"
@@ -272,7 +272,7 @@ export class Store {
     const location=this.captureScope()
     if(typeof location!=="string")throw new SemanticReaderUnavailable()
     await boundary(()=>authority.assertStorage(storeID,location))
-    const {ordinary,roots,value:draft,priorClaims,workRefs,qualified}=parseLocalBaseWrite(input,storeID,actualActor,resolve)
+    const {ordinary,roots,value:draft,priorClaims,workRefs,qualified}=parseLocalBaseWrite(input,storeID,actualActor,resolve,accounting?.resolveKnown)
     for(const locator of qualified){
       if(!authority.assertQualifiedLocator)throw new SemanticReaderUnavailable()
       await boundary(()=>authority.assertQualifiedLocator!(locator))
@@ -323,7 +323,7 @@ export class Store {
       appended=true
       return this.recordOrdinary(actualActor,actualFocus,ordinary,{storeID,material,value,signal,fingerprint,claims:priorClaims,workRefs,work},verifyParent)
     }
-    const record=finalize?await finalize(proposal,authorize,append):(await authorize(),append())
+    const record=finalize?await finalize(proposal,authorize,append):accounting?.externalFinal?await accounting.externalFinal(proposal,()=>authorize(),()=>append()):(await authorize(),append())
     // Cancellation after the durable transaction withholds the internal
     // receipt. It is NOT a rollback or an automatic replay instruction.
     signal.throwIfAborted()
@@ -516,7 +516,7 @@ export class Store {
       if(semantic&&fingerprint!==semantic.fingerprint)throw new SemanticReaderUnavailable()
       for (const id of ids) {
         const r=this.validatedObservation(actor,focus,id)
-        if(semantic&&!semantic.material.some(pin=>pin.key.record_id===r.id&&pin.key.session_id===r.session_id&&pin.revision===digest(r)))
+        if(semantic&&!semantic.material.some(pin=>isLedgerPin(pin)&&pin.key.record_id===r.id&&pin.key.session_id===r.session_id&&pin.revision===digest(r)))
           throw new SemanticReaderUnavailable()
       }
       const original:Omit<LedgerRecord,"id"|"created_at"> = { ...actor, ...(focus ?? {}), ...(fingerprint === undefined ? {} : { fingerprint }),

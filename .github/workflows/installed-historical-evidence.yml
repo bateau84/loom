@@ -6,6 +6,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+  actions: read
 jobs:
   historical-evidence:
     runs-on: ubuntu-latest
@@ -50,6 +51,29 @@ jobs:
         with:
           name: installed-t05-journey-${{ github.sha }}
           path: ${{ runner.temp }}/loom-t05-installed-report/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verify installed T06 actual GitHub owner journey
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo -n --preserve-env=GH_TOKEN -- unshare --mount --pid --fork --mount-proc python3 tests/installed_t05_journey.py \
+            --t06-github \
+            --bun "$(command -v bun)" \
+            --opencode "$RUNNER_TEMP/loom-historical-host/node_modules/.bin/opencode" \
+            --plugin "$RUNNER_TEMP/loom-historical-install/node_modules/loom-plugin" \
+            --artifact "$(find "$RUNNER_TEMP/loom-historical-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" \
+            --repository "$GITHUB_WORKSPACE" \
+            --expect-head "${{ github.event.pull_request.head.sha }}" \
+            --expect-plugin-version "$(node -p 'require("./package.json").version')" \
+            --report-directory "$RUNNER_TEMP/loom-t06-installed-report"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-t06-github-journey-${{ github.sha }}
+          path: ${{ runner.temp }}/loom-t06-installed-report/report.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify current-host T04 product-owned read admission

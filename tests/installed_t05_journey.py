@@ -4,7 +4,7 @@ Use the exact packed core and real existing loom.record/loom.history tools,
 not a fixture semantic tool or directly inserted semantic ledger rows.
 """
 from __future__ import annotations
-import argparse, hashlib, json, secrets, shutil, subprocess, tempfile, time
+import argparse, hashlib, json, os, secrets, shutil, subprocess, tempfile, time
 from pathlib import Path
 from installed_host_smoke import PrivateHost, isolated_environment, require
 from installed_instruction_variants import verify_host_version
@@ -24,6 +24,11 @@ def run(args):
             root = Path(tmp).resolve()
             try:
                 env = isolated_environment(root)
+                host_output=output
+                if args.t06_github:
+                    require(bool(os.environ.get("GH_TOKEN")), "Scoped read-only GitHub Actions token unavailable")
+                    env.update({"GH_TOKEN":os.environ["GH_TOKEN"],"GH_HOST":"github.com","LOOM_T06_GITHUB":"1"})
+                    host_output=root/"host-evidence";host_output.mkdir()
                 env.update({"LOOM_T05_FIXTURE":str(root), "LOOM_T05_PACKAGE":str(args.plugin.resolve()),
                             "OPENCODE_FILEWATCHER_DISABLE":"1", "OPENCODE_DISABLE_MODELS_FETCH":"1",
                             "OPENCODE_FLAGS":"sqlite_fts,-media_blob,-full_codemode"})
@@ -45,7 +50,7 @@ def run(args):
                           "compaction":{"auto":False,"background":False,"keep":{"tokens":0}}}
                 (Path(env["OPENCODE_CONFIG_DIR"])/"opencode.json").write_text(json.dumps(config))
                 def boot(label, extra):
-                    h=PrivateHost(str(args.opencode.resolve()),project,{**env,**extra},output,label)
+                    h=PrivateHost(str(args.opencode.resolve()),project,{**env,**extra},host_output,label)
                     try:
                         require(json.loads(h.get("/api/info","info"))["version"]=="2.4.2","Wrong running host")
                         h.wait_roster("/api/plugin","plugins",lambda rows:any(p["id"]=="loom.t05.fixture" and p.get("state",{}).get("status")=="active" for p in rows))
@@ -115,14 +120,55 @@ def run(args):
                         require(len(finals)==1 and finals[0]["data"]["metadata"]["view_sha256"]==hashlib.sha256(content.encode()).hexdigest(),
                                 "Actual released bytes do not match final native assertion")
                     assertions=[e for e in rows if e["type"]=="assertion" and e["data"]["sessionID"]==sid]
-                    require(len(assertions)<=24,"Consumer exceeded shared permission call budget")
-                    report["cases"].append({"name":name,"role":role,"operation":value["operation"],"result":result,"assertions":len(assertions)})
+                    if args.t06_github:
+                        # The controlled owner's assertion audit is emitted at
+                        # assertAudience, not at the native permission boundary.
+                        # Same-invocation metadata reuse can repeat that check
+                        # without acquiring bytes or issuing a native assertion.
+                        # Count the actual host hook and independently pair
+                        # every native decision with a preceding audience check.
+                        pending={}
+                        native=[]
+                        def decision_key(data):
+                            return json.dumps([data["resources"],data["metadata"]],sort_keys=True,separators=(",",":"))
+                        for event in rows:
+                            data=event["data"]
+                            if data.get("sessionID")!=sid:continue
+                            if event["type"]=="assertion":
+                                key=decision_key(data)
+                                pending[key]=pending.get(key,0)+1
+                            elif event["type"]=="permission-evaluate" and data.get("metadata",{}).get("purpose")=="historical-engineering-evidence":
+                                key=decision_key(data)
+                                require(pending.get(key,0)>0,"Native evidence assertion without preceding audience check")
+                                pending[key]-=1
+                                native.append(event)
+                        # Preserve the final native exact-output digest oracle,
+                        # rather than accepting an audience audit as the grant.
+                        if name=="history" and (result.get("status")=="available" or result.get("view") is not None):
+                            native_finals=[e for e in native if e["data"]["metadata"].get("view_sha256")]
+                            require(len(native_finals)==1 and native_finals[0]["data"]["metadata"]["view_sha256"]==hashlib.sha256(content.encode()).hexdigest()
+                                    and native_finals[0]["data"].get("effect")=="allow","Actual final native decision does not bind released bytes")
+                        report["cases"].append({"name":name,"role":role,"operation":value["operation"],
+                            "status":result.get("status",result.get("format")),"content_sha256":hashlib.sha256(content.encode()).hexdigest(),
+                            "assertions":len(native),"audience_checks":len(assertions)})
+                        require(len(native)<=24,"Consumer exceeded shared native permission call budget")
+                    else:
+                        require(len(assertions)<=24,"Consumer exceeded shared permission call budget")
+                        report["cases"].append({"name":name,"role":role,"operation":value["operation"],
+                            "result":result,"assertions":len(assertions)})
                     return result
                 a,b,c,noise=[session("reader") for _ in range(4)]
                 def add(sid,statement,semantic,kind="concern",**extra):
                     r=invoke(sid,"reader","record",{"operation":"add","kind":kind,"statement":statement,"semantic":{"version":1,**semantic},**extra})
                     require(r["format"]=="loom-semantic-record/v1","Missing actual ordinary producer acknowledgement")
                     return r
+                if args.t06_github:
+                    def restart():
+                        nonlocal host
+                        host.close();host=None
+                        host=boot("t06-restart",{})
+                    run_t06_github(root,report,a,add,invoke,restart)
+                    return
                 # Capture a real native tool observation before semantic
                 # production. Read it through the existing ordinary query.
                 (project/".loom.yaml").write_text("agents: {}\ninstructions: {enabled: false}\nledger: {capture: automatic}\n")
@@ -327,11 +373,171 @@ def run(args):
                 report["status"]="CONTROLLED INSTALLED LOCAL JOURNEY PASS"
             finally:
                 if host:host.close();host=None
-                if (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
+                if not args.t06_github and (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
     finally:
         (output/"report.json").write_text(json.dumps(report,indent=2))
+def reconstruct_t06_original(first,history):
+    """Independent reconstruction oracle. Keep owner bytes in process only."""
+    def u16(s):return len(s.encode("utf-16-le"))//2
+    def sha(s):return hashlib.sha256(s.encode("utf-8")).hexdigest()
+    def canonical_json(v):return json.dumps(v,ensure_ascii=False,separators=(",",":"),sort_keys=True,allow_nan=False)
+    initial=first["fragment"]
+    representation=first["representation"]
+    total,byte_total=initial["total_characters"],initial["total_utf8_bytes"]
+    digest=initial["content_json_sha256"]
+    require(0<total<=1048576 and 0<byte_total<=1048576,"Actual source exceeds selected reconstruction bound")
+    pieces=[];offset=0;part=first
+    for _ in range(256):
+        require(part["status"]=="available" and part["representation"]==representation,"Fragment changed representation")
+        frag=part["fragment"];piece=frag["content_json"]
+        require(frag["encoding"]=="canonical-json" and frag["offset_unit"]=="utf16" and frag["from"]==offset and
+                frag["total_characters"]==total and frag["total_utf8_bytes"]==byte_total and frag["content_json_sha256"]==digest,
+                "Fragment identity, bounds or digest changed")
+        require(0<u16(piece)<=8192 and frag["to"]==offset+u16(piece) and frag["to"]<=total and
+                frag["complete"]==(offset==0 and frag["to"]==total),"Fragment interval does not cover the returned UTF-16 code units")
+        pieces.append(piece);offset=frag["to"]
+        next_actions=[n["input"] for n in part["navigation"] if n["purpose"]=="continue"]
+        if offset==total:
+            require(not next_actions,"Unexpected continuation after final fragment");break
+        require(len(next_actions)==1,"Missing or duplicate exact fragment continuation")
+        part=history(next_actions[0])
+    require(offset==total and len(pieces)>1,"Complete multi-fragment actual original was not recovered")
+    stream="".join(pieces)
+    require(u16(stream)==total and len(stream.encode("utf-8"))==byte_total and sha(stream)==digest,"Reconstructed actual stream digest/length mismatch")
+    content=json.loads(stream)
+    require(set(content)=={"encoding","value"} and content["encoding"]=="owner-fields" and canonical_json(content)==stream,
+            "Reconstructed owner stream is not the exact canonical mapping")
+    owner=content["value"]
+    require(sha(canonical_json(owner))==representation["representation_sha256"],"Reconstructed owner representation digest mismatch")
+    require(owner["original"]["job"]["job_id"]==representation["pin"]["key"]["job"],"Reconstructed owner job differs from selected pin")
+    log=owner["original"]["log"]
+    require(sha(log["content"])==log["content_sha256"] and len(log["content"].encode("utf-8"))==log["byte_length"],"Reconstructed owner log byte digest mismatch")
+    return {"status":"PASS","fragments":len(pieces),"utf16_code_units":total,"utf8_bytes":byte_total,
+            "stream_sha256":digest,"representation_sha256":representation["representation_sha256"],"log_sha256":log["content_sha256"]}
+
+def run_t06_github(root,report,sid,add,invoke,restart):
+    """Actual installed Loom + OpenCode + gh + current public GitHub owner.
+
+    Expected identifiers are independent observations of completed CI runs,
+    never injected ledger rows or a prelinked association. Raw source content
+    is deliberately confined to the ephemeral controlled local profile.
+    """
+    repo="bateau84/loom"; repo_id=1378151150
+    head="db4bb9331666edf7a9b75969a6ac04bd4160177c"
+    pr_head="31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
+    checkout="63591037311792fec98ffd16ba9f6853d43835ca"
+    base="https://github.com/"+repo
+    def known(locator): return {"kind":"known","ref":{"kind":"github","locator":locator}}
+    def history(value): return invoke(sid,"reader","history",value)
+    question="What does the retained quorum restore assessment say?"
+    subject=known(base+"/commit/"+head)
+    record=add(sid,"Quorum restore assessment, reported judgment only.",
+               {"subjects":[{"kind":"source","ref":subject}],"limitations":["No proposition verification established."]},
+               kind="assessment",verdict="inconclusive")
+    restart()
+    discovered=history({"operation":"discover","question":question,"limit":1})
+    require(discovered["status"]=="available","Actual registered owner discovery unavailable")
+    propositions=discovered["view"]["propositions"]
+    require(any(p["id"]==record["claims"][0]["id"] for p in propositions),"Persisted ordinary assessment missing")
+    relations=[r for p in propositions for r in p["relations"] if r["kind"]=="workflow-head"]
+    tuples={(r["from"]["pin"]["key"]["kind"],r["from"]["pin"]["key"]["attempt"],r["from"]["pin"]["key"].get("job")) for r in relations}
+    require(("ci-job",1,144422090856) in tuples and ("ci-job",2,144423153854) in tuples and ("ci-attempt",3,None) in tuples,
+            "Actual owner did not preserve older failed attempts and rerun")
+    require(all(r["to"]["key"]=={"kind":"git-commit","repo":{"host":"github.com","repository_id":repo_id},"commit":head} for r in relations),
+            "Wrong actual workflow-head relation")
+    known_subject=history({"operation":"discover","question":"Different wording, exact historical revision","subject":subject,"limit":1})
+    require(known_subject["status"]=="available" and known_subject["view"]["subject"]["ref"]["pin"]["key"]["commit"]==head and
+            any(p["id"]==record["claims"][0]["id"] for p in known_subject["view"]["propositions"]),"Independent installed known-subject discovery unavailable")
+    fresh=next(n["input"] for n in known_subject["view"]["navigation"] if n["purpose"]=="reselect")
+    require(fresh["subject"]["ref"]["pin"]["key"]["commit"]==head,"Installed fresh recovery lost exact subject")
+    fresh_subject=history(fresh)
+    require(fresh_subject["status"]=="available" and fresh_subject["view"]["subject"]==known_subject["view"]["subject"],
+            "Installed subject-preserving fresh selection failed")
+    report["known_subject_recovery"]={"status":"PASS","commit":head}
+    action=next(n for n in discovered["view"]["navigation"] if n["purpose"]=="inspect" and n["target"]["key"].get("job")==144423153854)
+    page_reference=next(r["reference"] for r in discovered["view"]["record_references"] if r["target"].get("pin",{}).get("key",{}).get("job")==144422090856)
+    before_combined=event_count(root)
+    combined=add(sid,"Independently cited historical CI and separate revision",{"evidence":[
+        {"ref":page_reference,"role":"citation"},{"ref":known(base+"/commit/"+pr_head),"role":"citation"}]},kind="result")
+    combined_events=events(root,after=before_combined)
+    combined_decisions=[e for e in combined_events if e["type"]=="combined-write" and e["data"]["sessionID"]==sid]
+    require(len(combined_decisions)==1 and combined_decisions[0]["data"]["writeSources"]==2,"Missing actual combined page-bound write decision")
+    finals=[e for e in combined_events if e["type"]=="assertion" and e["data"]["sessionID"]==sid and e["data"]["metadata"].get("view_sha256")]
+    require(len(finals)==1 and any(pr_head in r for r in finals[0]["data"]["resources"]) and any("47153775923" in r for r in finals[0]["data"]["resources"]),
+            "Actual combined write final resource union incomplete")
+    original=history(action["input"])
+    require(original["status"]=="available" and original["representation"]["pin"]==action["target"],"Returned actual CI inspection failed")
+    require(original["fragment"]["from"]==0 and not original["fragment"]["complete"],"Expected bounded actual CI stream")
+    next_action=next(n["input"] for n in original["navigation"] if n["purpose"]=="continue")
+    second=history(next_action)
+    require(second["status"]=="available" and second["fragment"]["from"]==original["fragment"]["to"] and
+            second["fragment"]["content_json_sha256"]==original["fragment"]["content_json_sha256"],"Actual exact stream continuation changed")
+    inverse=next(n["input"] for n in original["navigation"] if n["purpose"]=="expand")
+    related=history(inverse)
+    require(related["status"]=="available" and any(p["id"]==record["claims"][0]["id"] for p in related["view"]["propositions"]),
+            "Actual owner inverse navigation did not recover the retained assessment")
+    # Record the source through a standalone exact original offer.
+    cite=add(sid,"Sparse exact historical CI citation",{"evidence":[{"ref":original["record_references"][0]["reference"],"role":"citation"}]},kind="result")
+    restart()
+    rediscovered=history({"operation":"discover","question":"Sparse exact historical CI citation","limit":1})
+    require(rediscovered["status"]=="available" and any(p["id"]==cite["claims"][0]["id"] for p in rediscovered["view"]["propositions"]),
+            "Sparse exact CI citation did not survive restart")
+    # M05: the fresh question itself supplies the new binding. No old handle,
+    # independently supplied locator or manually reconstructed source request.
+    recovered_action=next(n["input"] for n in rediscovered["view"]["navigation"]
+        if n["purpose"]=="inspect" and n["target"]==action["target"])
+    recovered=history(recovered_action)
+    require(recovered["status"]=="available" and recovered["representation"]["pin"]==action["target"] and
+            recovered["representation"]["representation_sha256"]==original["representation"]["representation_sha256"],
+            "Fresh retained-citation inspection unavailable or changed")
+    recovered_related=history(next(n["input"] for n in recovered["navigation"] if n["purpose"]=="expand"))
+    require(recovered_related["status"]=="available" and any(p["id"]==record["claims"][0]["id"] for p in recovered_related["view"]["propositions"]),
+            "Fresh retained-citation inverse did not recover the actual assessment")
+    report["retained_citation_recovery"]={"status":"PASS","record":cite["record"]["key"],"target":action["target"]["key"]}
+    # M04: consume the complete real owner stream, independently validate
+    # both digests, and retain only proof metadata. Consume inverse/reference
+    # offers first: a long fragment chain may legitimately evict old handles.
+    report["fragment_reconstruction"]=reconstruct_t06_original(recovered,history)
+    locator=base+"/actions/runs/47153775923/attempts/2/jobs/144423153854"
+    exact=history({"operation":"inspect","ref":{"kind":"github","locator":locator},"representation":"owner-original",
+        "expected_representation_sha256":original["representation"]["representation_sha256"]})
+    require(exact["status"]=="available" and exact["representation"]["pin"]==action["target"],"Known actual source failed independently after restart")
+    independently_related=history(next(n["input"] for n in exact["navigation"] if n["purpose"]=="expand"))
+    require(independently_related["status"]=="available" and any(p["id"]==record["claims"][0]["id"] for p in independently_related["view"]["propositions"]),
+            "Known actual source inverse unavailable after restart")
+    wrong=json.loads(json.dumps(action["target"]));wrong["key"]["repo"]["repository_id"]+=1
+    denied=history({"operation":"inspect","ref":{"kind":"pin","pin":wrong,"locator":locator},"representation":"owner-original"})
+    require(denied["status"]!="available","Wrong numeric repository was accepted")
+    # Independent actual PR job: workflow head differs from the checkout
+    # observed in the exact log. Do not interpret this as named test proof.
+    other=history({"operation":"inspect","ref":{"kind":"github","locator":base+"/actions/runs/47158232794/attempts/1/jobs/144438102889"},
+                   "representation":"owner-original"})
+    require(other["status"]=="available","Actual PR job original unavailable")
+    stream=other["fragment"]["content_json"]
+    for _ in range(5):
+        if checkout in stream and "git log -1 --format=%H" in stream:break
+        n=next((n["input"] for n in other["navigation"] if n["purpose"]=="continue"),None)
+        require(n is not None,"Actual checkout observation absent")
+        other=history(n);require(other["status"]=="available","Actual PR fragment unavailable")
+        stream+=other["fragment"]["content_json"]
+    require(checkout in stream and "git log -1 --format=%H" in stream and checkout!=pr_head,"Independent checkout observation missing")
+    local=add(sid,"Independent local judgment about fallback",{"subjects":[{"kind":"described","description":"local fallback"}],"limitations":["No CI needed."]})
+    (root/"disable-github").write_text("disabled")
+    try:
+        withheld=history({"operation":"inspect","ref":{"kind":"github","locator":locator},"representation":"owner-original"})
+        require(withheld["status"]!="available","Disabled actual owner released original")
+        fallback=history({"operation":"discover","question":"Independent local judgment about fallback","limit":1})
+        require(fallback["status"]=="available" and any(p["id"]==local["claims"][0]["id"] for p in fallback["view"]["propositions"]),
+                "Optional unavailable owner suppressed independent local evidence")
+    finally:(root/"disable-github").unlink()
+    report["actual_owner"]={"repository":repo,"repository_id":repo_id,"head":head,"run":47153775923,"older_job":144423153854,
+        "workflow_head":pr_head,"independently_observed_checkout":checkout,
+        "representation_sha256":original["representation"]["representation_sha256"],"stream_sha256":original["fragment"]["content_json_sha256"]}
+    report["status"]="CONTROLLED INSTALLED ACTUAL GITHUB OWNER JOURNEY PASS"
+
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("repository","opencode","plugin","artifact","report-directory","bun"):p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--expect-head",required=True);p.add_argument("--expect-plugin-version",required=True)
+    p.add_argument("--t06-github",action="store_true")
     run(p.parse_args())

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { canonical, PROCESSING_LIMITS, ProcessingBudget } from "./model.js"
-import { SemanticReaderUnavailable } from "./semantic-reader.js"
+import { SemanticReaderUnavailable, SemanticReadInvalidated } from "./semantic-reader.js"
 
 const unavailable=():never=>{throw new SemanticReaderUnavailable()}
 const KiB=1024, MiB=1024*KiB
@@ -182,22 +182,28 @@ export class SemanticReadBudget {
   /** The audience check is separate from the native decision. Only time
    * actually awaiting the native permission boundary is excluded from the
    * non-interactive clock. No racing or abandoned assertion. */
-  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit){
+  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false){
     this.check()
     if(this.busy)return this.fail()
     this.busy=true
     try{
-      await audience()
+      try{await audience()}catch(error){
+        // Only explicitly optional eligibility refusal before native assertion
+        // may leave the shared invocation usable.
+        this.check()
+        if(recoverOptionalAudience&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated))return false
+        throw error
+      }
       this.check()
       const run=async()=>{this.charge(m);await native()}
       if(permit)await permit(run,true)
       else await this.admission.run(run,true)
-      this.check()
+      this.check();return true
     }catch(error){this.failed=true;throw error}
     finally{this.busy=false;this.signal.throwIfAborted()}
   }
   async permission(resources:readonly string[],stage:Stage,units:number,
-    audience:()=>void|Promise<void>,native:()=>void|Promise<void>){
+    audience:()=>void|Promise<void>,native:()=>void|Promise<void>,recoverOptionalAudience=false){
     this.check()
     if(this.busy||!this.canStage(1))return this.fail()
     const m=measure(resources)
@@ -205,7 +211,7 @@ export class SemanticReadBudget {
     if(stage==="source")this.add("sourceDecisions",positive(units),2*this.used.inventoryUnits)
     else if(stage==="preflight")this.add("preflightDecisions",positive(units),2*this.used.preflightUnits)
     else if(stage!=="common"||units!==0)return this.fail()
-    await this.invoke(m,audience,native)
+    return this.invoke(m,audience,native,undefined,recoverOptionalAudience)
   }
   /** Reserve the complete possible material union, not a guessed count. All
    * resources used later by computation/serialization must fit this set.
@@ -218,6 +224,21 @@ export class SemanticReadBudget {
     if(nonnegative(offers)>SEMANTIC_READ_LIMITS.offers)return this.fail()
     this.finalPermit=this.admission.reserve()
     this.finalReservation=Object.freeze({measure:m,offers})
+  }
+  /** Extend the existing final reservation only with the actual owner union.
+   * Optional fan-out cannot consume the final permit or truncate mandatory
+   * resource/offer capacity. A non-fitting optional unit is not published. */
+  tryExtendFinal(resources:readonly string[]):boolean{
+    this.check()
+    const old=this.finalReservation
+    if(!old||this.busy||!this.finalPermit)return false
+    const m=measure(resources),set=new Set(m.set)
+    if(old.measure.set.some(r=>!set.has(r)))return this.fail()
+    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes||
+      this.used.permissionBytes+m.bytes>PROCESSING_LIMITS.valueChars||
+      this.used.permissionChars+m.chars>PROCESSING_LIMITS.valueChars||
+      this.used.permissionValues+m.values>PROCESSING_LIMITS.values)return false
+    this.finalReservation=Object.freeze({measure:m,offers:old.offers});return true
   }
   allocateLanes(plan:LaneAllocation){
     this.check()
@@ -252,6 +273,19 @@ export class SemanticReadBudget {
     const used=this.laneUse.get(from)??{candidates:0,visits:0},cap=this.allocation[from],target=this.allocation[to]
     target.candidates+=cap.candidates-used.candidates;target.visits+=cap.visits-used.visits
     cap.candidates=used.candidates;cap.visits=used.visits
+  }
+  /** Non-consuming availability check for bounded optional owner expansion.
+   * Acquisition still enforces every limit; this is not a grant or reservation. */
+  canExternal(source:string):boolean{
+    this.check()
+    return !this.busy&&!!source&&(this.exactCalls.get(source)??0)<SEMANTIC_READ_LIMITS.exactOwnerCalls&&
+      this.used.ownerCalls<SEMANTIC_READ_LIMITS.ownerCalls&&this.used.externalBytes<SEMANTIC_READ_LIMITS.externalBytes
+  }
+  /** Required dependency preflight cannot turn exhaustion of the shared
+   * allowance into coherent candidate exclusion. Check before any assertion
+   * or acquisition, retaining the final reservation and monotonic accounting. */
+  requireExternalStage(source:string){
+    if(!this.canExternal(source)||!this.canStage(1))return this.fail()
   }
   /** Future qualified owners must enforce the supplied byte ceiling during
    * acquisition, not just return a length after unbounded I/O. This method

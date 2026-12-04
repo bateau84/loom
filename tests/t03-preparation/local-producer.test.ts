@@ -452,6 +452,11 @@ test("T03.2 M02 registered reference to ordinary legacy assessment and QA retain
 },15000)
 
 
+// This is a multi-invocation integration journey, not a five-second product
+// latency assertion. Accepted CI completed it in 3064.91 and 4973.05 ms;
+// repeated default-deadline failures reached 5023.01 and 5283.88 ms.
+// Bound the aggregate harness independently; per-invocation admission,
+// response, elapsed-work limits and every existing assertion remain intact.
 test("T05 controlled registered producer and natural-question consumer preserve the exact supporting original",async()=>{
   const f=fixture(true)
   const diagnosis={session_id:"t05-diagnosis",agent:"author"}
@@ -489,7 +494,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
         },
         assertWrite(proposal:string,required:readonly LocalResolvedLedgerPin[]){checkWrite(invocation,proposal,required)},
         assertPageWrite(proposal:string,required:readonly LocalResolvedLedgerPin[],parent:PageWriteBasis){
-          if(!parent.resources.length||parent.material.some(p=>canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
+          if(!parent.resources.length||parent.material.some(p=>p.key.kind!=="ledger"||canonical(f.expected.get(p.key.record_id)?.pin??null)!==canonical(p)))unavailable()
           lastPage=parent;checkWrite(invocation,proposal,required)
         },
         assertAcknowledgement(_material:readonly LocalResolvedLedgerPin[],hash:string){
@@ -635,7 +640,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     const permitted=await add(reader,combinedRequest.statement,combinedRequest.semantic,[a.pin,f.sourcePin,observed])
     expect(permitted.result.format).toBe("loom-semantic-record/v1")
     expect(writeChecks-writeStart).toBe(1)
-    expect(lastPage?.material.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,b.pin.key.record_id,observed.key.record_id].sort())
+    expect(lastPage?.material.map(p=>p.key.kind==="ledger"?p.key.record_id:p.key.kind).sort()).toEqual([a.pin.key.record_id,b.pin.key.record_id,observed.key.record_id].sort())
     expect(lastMaterial.map(p=>p.key.record_id).sort()).toEqual([a.pin.key.record_id,f.sourcePin.key.record_id,observed.key.record_id].sort())
     expect(host.permissionRequests.length-permissionStart).toBe(4)
     expect(host.permissionRequests.length-permissionStart+ownerStages.length-stageStart).toBeLessThanOrEqual(24)
@@ -725,4 +730,4 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     readOwner.limits.maxResponseBytes=32
     await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
-})
+},15000)

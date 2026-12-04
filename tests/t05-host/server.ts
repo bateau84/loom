@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto"
 import { providerIdentity } from "../question-host/review-script.js"
 import type { SemanticRecordingOwner, SemanticInvocation } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
-import type { LocalResolvedLedgerPin } from "../../src/semantic-reader.js"
+import type { SemanticResolvedPin } from "../../src/semantic-reader.js"
 const provider="question-fixture"
 const providerPackage="aisdk:"+new URL("../question-host/provider.mjs",import.meta.url).href
 const usage={inputTokens:{total:1,noCache:1,cacheRead:0,cacheWrite:0},outputTokens:{total:1,text:1,reasoning:0}}
@@ -42,8 +42,30 @@ export default Plugin.define({
       if(job.name!==name||agent!=="t05-"+job.role||codemode!==undefined&&codemode!==(job.role==="reader"))refuse()
       return job
     }
-    const pin=(p:LocalResolvedLedgerPin)=>{if(p.key.store_id!==prepared.storeID)refuse();owned(p.key.session_id)}
-    const material=(p:readonly LocalResolvedLedgerPin[])=>p.forEach(pin)
+    // T06 is a separate, deliberately bounded installed witness. It reads
+    // completed public CI sources in this repository using the real gh CLI,
+    // not a transport double. No new production profile is created.
+    const t06=process.env.LOOM_T06_GITHUB==="1",githubRepo="bateau84/loom",repoID=1378151150
+    const head="db4bb9331666edf7a9b75969a6ac04bd4160177c",prHead="31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
+    const runs=new Map<number,Map<number,number>>([[47153775923,new Map([[1,144422090856],[2,144423153854],[3,144426582788]])],
+      [47158232794,new Map([[1,144438102889]])]])
+    const paths=new Set<string>(["/repos/"+githubRepo,...[head,prHead].map(sha=>"/repos/"+githubRepo+"/git/commits/"+sha),
+      "/repos/"+githubRepo+"/actions/runs?head_sha="+head+"&per_page=10&page=1"])
+    for(const [run,attempts] of runs)for(const [attempt,job] of attempts){
+      const prefix="/repos/"+githubRepo+"/actions/runs/"+run+"/attempts/"+attempt
+      paths.add(prefix);paths.add(prefix+"/jobs?per_page=10&page=1");paths.add(prefix+"/jobs?per_page=100")
+      paths.add("/repos/"+githubRepo+"/actions/jobs/"+job);paths.add("/repos/"+githubRepo+"/actions/jobs/"+job+"/logs")
+    }
+    const enabled=()=>t06&&!existsSync(join(root,"disable-github"))
+    const pin=(p:SemanticResolvedPin)=>{
+      if(p.key.kind==="ledger"){if(p.key.store_id!==prepared.storeID)return refuse();owned(p.key.session_id);return}
+      if(!enabled()||p.key.repo.host!=="github.com"||p.key.repo.repository_id!==repoID)return refuse()
+      const k=p.key
+      if(k.kind==="git-commit"){if(k.commit!==head&&k.commit!==prHead)return refuse();return}
+      const job=runs.get(k.run)?.get(k.attempt)
+      if(job===undefined||k.kind==="ci-job"&&k.job!==job)return refuse()
+    }
+    const material=(p:readonly SemanticResolvedPin[])=>p.forEach(pin)
     const assertObservation=(actor:{session_id:string;agent:string},focus:unknown,id:string)=>{
       const x=JSON.parse(readFileSync(join(root,"observation.json"),"utf8"))
       if(actor.session_id!==x.sessionID||actor.agent!=="t05-reader"||focus!==undefined||id!==x.id)refuse()
@@ -75,10 +97,20 @@ export default Plugin.define({
     }
     const reader:NativeLedgerReadOwner={
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+      ...(t06?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()}}}:{}),
       assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,actual.purpose==="record-reference"?"record":"history",actual.codemode)},
       assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
+      ...(t06?{assertQualifiedLocator(locator:string){
+        if(!enabled()||!["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead].includes(locator))return refuse()
+      }}:{}),
       async assertAudience(actual,request){
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
+        for(const resource of request.resources){
+          if(!resource.startsWith("loom:evidence:external:"))continue
+          const prefix="loom:evidence:external:github:"+githubRepo+":GET:",suffix=":recipient:"+encodeURIComponent(actual.invocation.sessionID)
+          if(!enabled()||!resource.startsWith(prefix)||!resource.endsWith(suffix))return refuse()
+          if(!paths.has(decodeURIComponent(resource.slice(prefix.length,-suffix.length))))return refuse()
+        }
         audit("assertion",{sessionID:actual.invocation.sessionID,resources:request.resources,metadata:request.metadata})
         const job=jobs()[actual.invocation.sessionID]
         if(job?.pauseFinal&&request.metadata.view_sha256){

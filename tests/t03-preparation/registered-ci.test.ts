@@ -1,0 +1,434 @@
+import { expect,test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { canonical } from "../../src/model.js"
+import { createHash } from "node:crypto"
+import { createLoomCore } from "../../src/plugin.js"
+import { registeredLoom } from "../helpers/registered-loom.js"
+import { fixture,actor,count,raw,unavailable } from "./fixture.js"
+import type { ExternalOriginalTransport } from "../../src/external-originals.js"
+import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
+import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
+
+for(const scenario of ["existing","M01 conflicting head","M02 optional refusal","M03 exact subjects"] as const)test("T06 registered CI journey: "+scenario,async()=>{
+  const f=fixture(true)
+  const repo="fixture/ci",oid="a".repeat(40),prefix="/repos/"+repo,repository_id=42
+  const locator="https://github.com/"+repo+"/commit/"+oid
+  const repository={id:repository_id,full_name:repo},head={id:100,head_sha:oid,repository,head_repository:repository}
+  const routes=new Map<string,unknown>([[prefix,repository],[prefix+"/git/commits/"+oid,{sha:oid,tree:{sha:"b".repeat(40)},parents:[],message:"Fixture commit",author:{},committer:{}}],
+    [prefix+"/git/commits/"+"c".repeat(40),{sha:"c".repeat(40),tree:{sha:"b".repeat(40)},parents:[],message:"Different checkout",author:{},committer:{}}],
+    [prefix+"/actions/runs?head_sha="+oid+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...head,run_attempt:2}]}]])
+  for(const n of [1,2]){
+    const conclusion=n===1?"failure":"success"
+    routes.set(prefix+"/actions/runs/100/attempts/"+n,{...head,run_attempt:n,status:"completed",conclusion})
+    const job={id:10+n,run_id:100,run_attempt:n,head_sha:oid,status:"completed",conclusion}
+    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=10&page=1",{total_count:1,jobs:[job]})
+    routes.set(prefix+"/actions/runs/100/attempts/"+n+"/jobs?per_page=100",{total_count:1,jobs:[job]})
+    routes.set(prefix+"/actions/jobs/"+(10+n),job)
+    routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","fixture checkout "+("c".repeat(40))+"\n"+("test event 🚲\n".repeat(900)))
+  }
+  const calls:string[]=[]
+  let abortLog:AbortController|undefined,abortAudience:AbortController|undefined
+  let changeHead=false,changedHead=false,denyCollection=false,denyRevision=false,denyLocator=false
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path)
+    if(path.endsWith("/logs")&&abortLog)abortLog.abort(new Error("Controlled actual source cancellation"))
+    if(!routes.has(path))throw Error("Unexpected fixture endpoint")
+    if(changeHead&&path===prefix+"/actions/jobs/11")changedHead=true
+    const original=routes.get(path)
+    const value=changedHead&&path.startsWith(prefix+"/actions/")&&original&&typeof original==="object"?
+      JSON.parse(JSON.stringify(original).replaceAll(oid,"c".repeat(40))):original
+    return {status:200,body:Buffer.from(path.endsWith("/logs")?String(value):JSON.stringify(value))}
+  }
+  let write=true,external=true,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const exact={key:{kind:"git-commit",repo:{host:"github.com",repository_id},commit:oid},revision:"commit:"+oid,representation:"owner-fields",resolution:{kind:"github",locator}}
+  const writeMaterial:unknown[][]=[],combined:unknown[]=[]
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(invocation){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(proposal,material){
+        if(!write||JSON.parse(proposal).actor.session_id!==invocation.actor.session_id)unavailable()
+        writeMaterial.push([...material])
+      },
+      assertPageWrite(proposal,material,parent){
+        if(!write||JSON.parse(proposal).actor.session_id!==invocation.actor.session_id)unavailable()
+        combined.push(parent);writeMaterial.push([...material])
+      },
+      assertAcknowledgement(){if(!write)unavailable()}
+    }}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},
+    assertAudience(_actual,request){
+      if(denyCollection&&request.resources.some(r=>decodeURIComponent(r).includes("/actions/runs?head_sha=")))unavailable()
+      if(denyRevision&&request.resources.some(r=>decodeURIComponent(r).includes("/git/commits/"+"c".repeat(40)))){
+        abortAudience?.abort(new Error("Controlled external dependency cancellation"))
+        unavailable()
+      }
+    },assertSession(){},assertBasis(){},
+    assertQualifiedLocator(value:string){if(denyLocator||!value.startsWith("https://github.com/"+repo+"/"))unavailable()},
+    github:{transport,assertRepository(name:string){if(!external||name!==repo)unavailable()}}
+  } satisfies NativeLedgerReadOwner & {github:{transport:ExternalOriginalTransport;assertRepository(name:string):void}}
+  try{
+    f.closeConnection()
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await start()
+    db=new Database(f.path)
+    const input={operation:"add",kind:"assessment",statement:"Quorum restore freshness assessment",verdict:"inconclusive",session_only:true,
+      semantic:{version:1,subjects:[{kind:"source",ref:{kind:"known",ref:{kind:"github",locator}}}],limitations:["Reported judgment, not verified."]}}
+    const before=count(db)
+    write=false
+    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(before)
+    write=true
+    const ack=(await host.invoke("record",input,actor.session_id,actor.agent)).result
+    expect(ack.format).toBe("loom-semantic-record/v1")
+    const original=raw(db,ack.record.key.record_id),saved=JSON.parse(original)
+    expect(saved.data.artifact_refs).toEqual([])
+    expect(saved.action_id).toBeUndefined()
+    expect(saved.data.semantic_v1.statement.scope.subjects[0].ref.pin).toEqual(exact)
+    expect(saved.data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:exact})
+    expect(writeMaterial.at(-1)).toContainEqual(exact)
+    expect(JSON.stringify(ack)).not.toContain(locator)
+    expect(JSON.stringify(ack)).not.toContain('"resolution"')
+    expect(calls.some(path=>path.includes("/actions/"))).toBe(false)
+    await host.close();host=await start()
+    const discovered=(await host.invoke("history",{operation:"discover",question:"Quorum restore freshness assessment?"},actor.session_id,actor.agent)).result
+    expect(discovered.status).toBe("available")
+    expect(discovered.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const relations=discovered.view.propositions.flatMap((p:any)=>p.relations)
+    expect(relations.some((rel:any)=>rel.kind==="references-commit")).toBe(true)
+    expect(relations.filter((rel:any)=>rel.kind==="workflow-head").length).toBeGreaterThanOrEqual(4)
+    expect(discovered.view.navigation.some((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===1)).toBe(true)
+    expect(discovered.view.navigation.some((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===2)).toBe(true)
+    expect(JSON.stringify(discovered)).not.toContain('"resolution"')
+    expect(calls.some(path=>path.endsWith("/logs"))).toBe(false)
+    const old=discovered.view.navigation.find((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-job"&&a.target.key.attempt===1)
+    if(scenario==="M01 conflicting head"){
+      changeHead=true
+      const rejected=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+      expect(changedHead).toBe(true)
+      expect(rejected.status).toBe("invalidated")
+      expect(rejected.fragment).toBeUndefined()
+      expect(rejected.navigation).toBeUndefined()
+      expect(calls.some(p=>p.endsWith("/logs"))).toBe(false)
+      changeHead=false;changedHead=false
+      const recovered=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+      expect(recovered.status).toBe("available")
+      return
+    }
+    if(scenario==="M02 optional refusal"){
+      const query={operation:"discover",question:"Quorum restore freshness assessment?"}
+      denyCollection=true
+      const start=calls.length
+      const result=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(result.status).toBe("available")
+      expect(result.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+      expect(result.view.propositions.flatMap((p:any)=>p.relations).some((r:any)=>r.kind==="workflow-head")).toBe(false)
+      expect(calls.slice(start).some(p=>p.includes("/actions/"))).toBe(false)
+      denyCollection=false
+      const rerun=prefix+"/actions/runs/100/attempts/2"
+      routes.set(rerun,{...head,run_attempt:2,status:"in_progress",conclusion:null})
+      const partial=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(partial.status).toBe("available")
+      const facts=partial.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="workflow-head")
+      expect(facts.some((r:any)=>r.from.pin.key.kind==="ci-job"&&r.from.pin.key.attempt===1&&r.basis.includes("failure"))).toBe(true)
+      expect(facts.some((r:any)=>r.from.pin.key.attempt===2)).toBe(false)
+      expect(partial.view.coverage.every((x:any)=>x.state==="partial")).toBe(true)
+      // M06: B requires a separate retained external revision. Its
+      // refusal is required for B, not for independently eligible A/C.
+      const other="c".repeat(40),otherLocator="https://github.com/"+repo+"/commit/"+other
+      const bRef={kind:"known",ref:{kind:"github",locator:otherLocator}}
+      const b=(await host.invoke("record",{...input,statement:"Quorum restore freshness assessment B confidential control",semantic:{version:1,
+        subjects:[{kind:"source",ref:bRef}],limitations:["B dependent only"]}},actor.session_id,actor.agent)).result
+      const c=(await host.invoke("record",{...input,statement:"Quorum restore freshness assessment C independent support",semantic:{version:1,
+        subjects:[{kind:"described",description:"Quorum restore freshness"}],limitations:["Independent supporting judgment"]}},actor.session_id,actor.agent)).result
+      // Keep optional collection refusal independent of B's required
+      // identity refusal; A and C must survive with no B contribution.
+      denyCollection=true
+      const parent=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(parent.status).toBe("available")
+      for(const id of [ack.claims[0].id,b.claims[0].id,c.claims[0].id])
+        expect(parent.view.propositions.some((p:any)=>canonical(p.id)===canonical(id))).toBe(true)
+      const parentInspect=parent.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target)===canonical(ack.record))
+      expect(parentInspect).toBeDefined()
+      denyRevision=true
+      const beforeCalls=calls.length,beforeAssertions=host.permissionRequests.length
+      const surviving=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(surviving.status).toBe("available")
+      for(const id of [ack.claims[0].id,c.claims[0].id])
+        expect(surviving.view.propositions.some((p:any)=>canonical(p.id)===canonical(id))).toBe(true)
+      const publicView=JSON.stringify(surviving)
+      expect(publicView).not.toContain("B confidential control")
+      expect(publicView).not.toContain(b.record.key.record_id)
+      expect(publicView).not.toContain(other)
+      expect(calls.slice(beforeCalls)).not.toContain(prefix+"/git/commits/"+other)
+      const final=host.permissionRequests.slice(beforeAssertions).filter(req=>req.metadata?.view_sha256)
+      expect(final).toHaveLength(1)
+      expect(final[0].resources.some((r:string)=>decodeURIComponent(r).includes("/git/commits/"+oid))).toBe(true)
+      expect(final[0].resources.some((r:string)=>decodeURIComponent(r).includes(other))).toBe(false)
+      const invalidParent=(await host.invoke("history",parentInspect.input,actor.session_id,actor.agent)).result
+      expect(invalidParent.status).toBe("invalidated")
+      expect(invalidParent.fragment).toBeUndefined()
+      const survivingInspect=surviving.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target)===canonical(ack.record))
+      expect(survivingInspect).toBeDefined()
+      const admittedAgain=(await host.invoke("history",survivingInspect.input,actor.session_id,actor.agent)).result
+      expect(admittedAgain.status).toBe("available")
+      expect(admittedAgain.representation.pin).toEqual(ack.record)
+      const exactB=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:b.record},representation:"ledger-original"},actor.session_id,actor.agent)).result
+      expect(exactB.status).not.toBe("available")
+      expect(exactB.fragment).toBeUndefined()
+      const exactExternal=(await host.invoke("history",{operation:"inspect",ref:bRef.ref,representation:"owner-fields"},actor.session_id,actor.agent)).result
+      expect(exactExternal.status).not.toBe("available")
+      const refusedCompare=(await host.invoke("history",{operation:"compare",question:"Quorum restore freshness",
+        left:{kind:"known",ref:{kind:"github",locator}},right:bRef},actor.session_id,actor.agent)).result
+      expect(refusedCompare.status).not.toBe("available")
+      expect(refusedCompare.comparison??null).toBeNull()
+      expect(refusedCompare.view??null).toBeNull()
+      denyRevision=false
+      host.permission.beforeReturn=async req=>{
+        if(req.resources.some((r:string)=>decodeURIComponent(r).includes("/git/commits/"+other)))throw Error("Terminal external dependency refusal")
+      }
+      try{
+        await expect(host.invoke("history",query,actor.session_id,actor.agent)).rejects.toThrow("Terminal external dependency refusal")
+      }finally{host.permission.beforeReturn=undefined}
+      denyRevision=true;abortAudience=new AbortController()
+      try{
+        await expect(host.tools.get("history").execute(query,{sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:abortAudience.signal})).rejects.toThrow("Controlled external dependency cancellation")
+      }finally{abortAudience=undefined;denyRevision=false}
+      const restored=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(restored.status).toBe("available")
+      expect(restored.view.propositions.some((p:any)=>canonical(p.id)===canonical(b.claims[0].id))).toBe(true)
+      expect(raw(db,ack.record.key.record_id)).toBe(original)
+      return
+    }
+    if(scenario==="M03 exact subjects"){
+      const other="c".repeat(40),otherLocator="https://github.com/"+repo+"/commit/"+other
+      const otherHead={id:101,head_sha:other,repository,head_repository:repository}
+      routes.set(prefix+"/actions/runs?head_sha="+other+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...otherHead,run_attempt:1}]})
+      routes.set(prefix+"/actions/runs/101/attempts/1",{...otherHead,run_attempt:1,status:"completed",conclusion:"success"})
+      routes.set(prefix+"/actions/runs/101/attempts/1/jobs?per_page=10&page=1",{total_count:1,jobs:[{id:21,run_id:101,run_attempt:1,head_sha:other,status:"completed",conclusion:"success"}]})
+      const ref=(url:string)=>({kind:"known",ref:{kind:"github",locator:url}})
+      const aRef=ref(locator),bRef=ref(otherLocator)
+      const b=(await host.invoke("record",{...input,statement:"Contrary revision beta judgment",semantic:{version:1,
+        subjects:[{kind:"source",ref:bRef}],checks:[{proposition:"Revision B check",subject:{kind:"source",ref:bRef},
+          result:"pass",coverage:"B only"}],limitations:["B only"]}},actor.session_id,actor.agent)).result
+      const known=(await host.invoke("history",{operation:"discover",question:"Completely different vocabulary",subject:aRef},actor.session_id,actor.agent)).result
+      expect(known.status).toBe("available")
+      expect(known.view.subject.ref.pin.key).toEqual(exact.key)
+      expect(known.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+      expect(known.view.propositions.some((p:any)=>canonical(p.id)===canonical(b.claims[0].id))).toBe(false)
+      expect(JSON.stringify(known)).not.toContain('"resolution"')
+      const fresh=known.view.navigation.find((n:any)=>n.purpose==="reselect")
+      expect(fresh.input.subject.ref.pin.key).toEqual(exact.key)
+      const again=(await host.invoke("history",fresh.input,actor.session_id,actor.agent)).result
+      expect(again.status).toBe("available")
+      expect(again.view.subject.ref.pin.key).toEqual(exact.key)
+      // Exact subject remains meaningful even if the distinct public
+      // locator disclosure is unavailable; do not broaden reselect.
+      denyLocator=true
+      const oldInspect=known.view.navigation.find((n:any)=>n.purpose==="inspect"&&n.target?.key.kind==="git-commit")
+      expect(oldInspect).toBeDefined()
+      const invalidParent=(await host.invoke("history",oldInspect.input,actor.session_id,actor.agent)).result
+      expect(invalidParent.status).toBe("invalidated")
+      const locatorDenied=(await host.invoke("history",fresh.input,actor.session_id,actor.agent)).result
+      expect(locatorDenied.status).toBe("available")
+      expect(locatorDenied.view.subject.ref.pin.key).toEqual(exact.key)
+      expect(locatorDenied.view.navigation.some((n:any)=>n.purpose==="reselect")).toBe(false)
+      expect(JSON.stringify(locatorDenied)).not.toContain(locator)
+      denyLocator=false
+      const compare={operation:"compare",question:"Exact revision comparison",left:aRef,right:bRef,limit:2}
+      const compared=(await host.invoke("history",compare,actor.session_id,actor.agent)).result
+      expect(compared.status).toBe("available")
+      expect(compared.comparison.left_propositions).toEqual([ack.claims[0].id])
+      expect(compared.comparison.right_propositions).toEqual([b.claims[0].id])
+      const facts=compared.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="workflow-head")
+      expect(facts.some((r:any)=>r.from.pin.key.run===100&&r.to.key.commit===oid)).toBe(true)
+      expect(facts.some((r:any)=>r.from.pin.key.run===101&&r.to.key.commit===other)).toBe(true)
+      expect(compared.view.propositions.find((p:any)=>canonical(p.id)===canonical(b.claims[0].id)).checks[0].coverage).toBe("B only")
+      denyRevision=true
+      const refused=(await host.invoke("history",compare,actor.session_id,actor.agent)).result
+      expect(refused.status).not.toBe("available")
+      expect(refused.comparison??null).toBeNull()
+      expect(refused.view??null).toBeNull()
+      denyRevision=false
+      return
+    }
+    const pageOffer=discovered.view.record_references.find((a:any)=>a.target?.pin?.key.kind==="ci-job"&&a.target.pin.key.attempt===1)
+    expect(pageOffer).toBeDefined()
+    const combinedInput={operation:"add",kind:"result",statement:"Explicit different checkout evidence",semantic:{version:1,evidence:[
+      {ref:pageOffer.reference,role:"citation",stage:"cited"},
+      {ref:{kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/commit/"+"c".repeat(40)}},role:"tested-checkout",stage:"cited"}
+    ]}}
+    const beforeCombined=count(db)
+    const blockedCalls=calls.length
+    const foreign=(await host.invoke("history",old.input,"foreign-recipient",actor.agent)).result
+    expect(foreign.status).toBe("invalidated")
+    expect(calls.length).toBe(blockedCalls)
+    external=false
+    await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeCombined)
+    external=true
+    const resourceLimit=reader.limits.maxResources
+    reader.limits.maxResources=2
+    await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeCombined)
+    reader.limits.maxResources=resourceLimit
+    write=false
+    await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeCombined)
+    write=true
+    host.permission.beforeReturn=async req=>{if(req.metadata?.view_sha256)write=false}
+    try{
+      await expect(host.invoke("record",combinedInput,actor.session_id,actor.agent)).rejects.toThrow()
+      expect(count(db)).toBe(beforeCombined)
+    }finally{host.permission.beforeReturn=undefined;write=true}
+    const permissionStart=host.permissionRequests.length,ownerStart=calls.length
+    const combinedAck=(await host.invoke("record",combinedInput,actor.session_id,actor.agent)).result
+    expect(combinedAck.format).toBe("loom-semantic-record/v1")
+    expect(combined).toHaveLength(1)
+    const writePermissions=host.permissionRequests.slice(permissionStart)
+    expect(writePermissions.length).toBeLessThanOrEqual(24)
+    expect(calls.length-ownerStart).toBeLessThanOrEqual(16)
+    const finalRequests=writePermissions.filter(req=>req.metadata?.view_sha256)
+    expect(finalRequests).toHaveLength(1)
+    expect(finalRequests[0].resources.some((r:string)=>decodeURIComponent(r).includes("/git/commits/"+"c".repeat(40)))).toBe(true)
+    expect(finalRequests[0].resources.some((r:string)=>decodeURIComponent(r).includes("/actions/runs/100/attempts/1/jobs"))).toBe(true)
+    const combinedSaved=JSON.parse(raw(db,combinedAck.record.key.record_id))
+    expect(combinedSaved.data.artifact_refs).toEqual([])
+    expect(combinedSaved.data.semantic_v1.statement.evidence.map((e:any)=>e.role)).toEqual(["citation","tested-checkout"])
+    expect(combinedSaved.data.semantic_v1.statement.evidence.every((e:any)=>e.strength==="reported")).toBe(true)
+    const attempt=discovered.view.navigation.find((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="ci-attempt"&&a.target.key.attempt===1)
+    const inspectedAttempt=(await host.invoke("history",attempt.input,actor.session_id,actor.agent)).result
+    expect(inspectedAttempt.status).toBe("available")
+    expect(inspectedAttempt.representation.pin).toEqual(attempt.target)
+    const ownerFields=JSON.parse(inspectedAttempt.fragment.content_json)
+    expect(ownerFields.encoding).toBe("owner-fields")
+    expect(ownerFields.value.original.conclusion).toBe("failure")
+    const inspected=(await host.invoke("history",old.input,actor.session_id,actor.agent)).result
+    expect(inspected.status).toBe("available")
+    expect(inspected.representation.pin).toEqual(old.target)
+    expect(inspected.fragment.content_json).toContain("fixture checkout")
+    expect(JSON.stringify(inspected)).not.toContain('"resolution"')
+    const next=inspected.navigation.find((a:any)=>a.purpose==="continue")
+    expect(next).toBeDefined()
+    const logPath=prefix+"/actions/jobs/11/logs",oldLog=routes.get(logPath)
+    routes.set(logPath,String(oldLog)+"changed")
+    const changed=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    expect(changed.status).not.toBe("available")
+    expect(changed.fragment).toBeUndefined()
+    routes.set(logPath,oldLog)
+    const second=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    expect(second.status).toBe("available")
+    expect(second.fragment.from).toBe(inspected.fragment.to)
+    expect(second.fragment.content_json_sha256).toBe(inspected.fragment.content_json_sha256)
+    const pieces=[inspected.fragment.content_json]
+    let part=second,offset=inspected.fragment.to
+    for(let i=0;i<20;i++){
+      expect(part.status).toBe("available")
+      expect(part.representation).toEqual(inspected.representation)
+      expect(part.fragment.from).toBe(offset)
+      expect(part.fragment.to-offset).toBe(part.fragment.content_json.length)
+      expect(part.fragment.content_json_sha256).toBe(inspected.fragment.content_json_sha256)
+      expect(Buffer.from(part.fragment.content_json).toString("utf8")).toBe(part.fragment.content_json)
+      pieces.push(part.fragment.content_json);offset=part.fragment.to
+      const next=part.navigation.find((n:any)=>n.purpose==="continue")
+      if(offset===inspected.fragment.total_characters){expect(next).toBeUndefined();break}
+      expect(next).toBeDefined()
+      part=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    }
+    const stream=pieces.join(""),hash=(value:string)=>createHash("sha256").update(value).digest("hex")
+    expect(offset).toBe(inspected.fragment.total_characters)
+    expect(stream.length).toBe(inspected.fragment.total_characters)
+    expect(Buffer.byteLength(stream)).toBe(inspected.fragment.total_utf8_bytes)
+    expect(hash(stream)).toBe(inspected.fragment.content_json_sha256)
+    const reconstructed=JSON.parse(stream)
+    expect(canonical(reconstructed)).toBe(stream)
+    expect(hash(canonical(reconstructed.value))).toBe(inspected.representation.representation_sha256)
+    expect(reconstructed.value.original.log.content).toBe(oldLog)
+    const inverse=inspected.navigation.find((a:any)=>a.purpose==="expand")
+    expect(inverse).toBeDefined()
+    const back=(await host.invoke("history",inverse.input,actor.session_id,actor.agent)).result
+    expect(back.status).toBe("available")
+    expect(back.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const jobLocator="https://github.com/"+repo+"/actions/runs/100/attempts/1/jobs/11"
+    await host.close();host=await start()
+    const inspectRequest={operation:"inspect",ref:{kind:"github",locator:jobLocator},representation:"owner-original"}
+    const wrongAttempt={...inspectRequest,ref:{kind:"github",locator:jobLocator.replace("/attempts/1/","/attempts/2/")}}
+    const wrongFork=prefix+"/actions/runs/100/attempts/1",originalAttempt=routes.get(wrongFork)
+    let beforeOwner=calls.length
+    expect((await host.invoke("history",wrongAttempt,actor.session_id,actor.agent)).result.status).not.toBe("available")
+    expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    routes.set(wrongFork,{...head,head_repository:{id:43},run_attempt:1,status:"completed"})
+    beforeOwner=calls.length
+    expect((await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result.status).not.toBe("available")
+    expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    routes.set(wrongFork,originalAttempt)
+    const membership=prefix+"/actions/runs/100/attempts/1/jobs?per_page=100",originalMembership=routes.get(membership)
+    routes.set(membership,{total_count:2,jobs:[{id:11,run_id:100,run_attempt:1,head_sha:oid,status:"completed"},{id:11,run_id:100,run_attempt:1,head_sha:oid,status:"completed"}]})
+    beforeOwner=calls.length
+    expect((await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result.status).not.toBe("available")
+    expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    // M07: a valid selected member cannot make an inconsistent complete
+    // attempt membership response an exact original.
+    const member={id:11,run_id:100,run_attempt:1,head_sha:oid,status:"completed",conclusion:"failure"}
+    const unrelated={...member,id:31}
+    for(const jobs of [[member,unrelated,unrelated],[member,{...unrelated,run_attempt:2}],
+      [member,{...unrelated,head_sha:"c".repeat(40)}],[member,...Array.from({length:100},(_,i)=>({...unrelated,id:100+i}))]]){
+      routes.set(membership,{total_count:jobs.length,jobs})
+      beforeOwner=calls.length
+      const malformed=(await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result
+      expect(malformed.status).not.toBe("available")
+      expect(malformed.fragment).toBeUndefined()
+      expect(calls.slice(beforeOwner)).toContain(membership)
+      expect(calls.slice(beforeOwner).some(p=>p.endsWith("/logs"))).toBe(false)
+    }
+    routes.set(membership,originalMembership)
+    host.permission.beforeReturn=async req=>{
+      if(req.metadata?.view_sha256)throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
+    }
+    try{
+      const revoked=(await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result
+      expect(revoked.status).not.toBe("available");expect(revoked.fragment).toBeUndefined()
+    }finally{host.permission.beforeReturn=undefined}
+    abortLog=new AbortController()
+    try{
+      await expect(host.tools.get("history").execute(inspectRequest,{sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:abortLog.signal})).rejects.toThrow("Controlled actual source cancellation")
+    }finally{abortLog=undefined}
+    const known=(await host.invoke("history",inspectRequest,actor.session_id,actor.agent)).result
+    expect(known.status).toBe("available")
+    expect(known.representation.pin).toEqual(old.target)
+    const reference=known.record_references[0].reference
+    const sparse={operation:"add",kind:"result",statement:"Sparse exact job citation",semantic:{version:1,evidence:[{ref:reference,role:"citation"}]}}
+    const beforeSparse=count(db)
+    routes.set(logPath,String(oldLog)+"changed")
+    await expect(host.invoke("record",sparse,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(beforeSparse)
+    routes.set(logPath,oldLog)
+    const cited=(await host.invoke("record",sparse,actor.session_id,actor.agent)).result
+    const retained=raw(db,cited.record.key.record_id)
+    expect(JSON.parse(retained).data.artifact_refs).toEqual([])
+    expect(JSON.parse(retained).data.semantic_v1.statement.evidence[0].ref.pin.key).toEqual(old.target.key)
+    await host.close();host=await start()
+    const found=(await host.invoke("history",{operation:"discover",question:"Sparse exact job citation"},actor.session_id,actor.agent)).result
+    expect(found.status).toBe("available")
+    expect(found.view.propositions.some((p:any)=>canonical(p.id)===canonical(cited.claims[0].id)&&p.relations.some((r:any)=>r.kind==="workflow-head"&&canonical(r.to.key)===canonical(exact.key)))).toBe(true)
+    const recoveredAction=found.view.navigation.find((a:any)=>a.purpose==="inspect"&&canonical(a.target)===canonical(old.target))
+    expect(recoveredAction).toBeDefined()
+    const recoveryCalls=calls.length,recoveryAssertions=host.permissionRequests.length
+    const recovered=(await host.invoke("history",recoveredAction.input,actor.session_id,actor.agent)).result
+    expect(recovered.status).toBe("available")
+    expect(recovered.representation).toEqual(known.representation)
+    const acquired=calls.slice(recoveryCalls)
+    expect(acquired.length).toBeLessThanOrEqual(16)
+    expect(acquired.filter(p=>p===prefix+"/actions/jobs/11")).toHaveLength(1)
+    expect(acquired.filter(p=>p===prefix+"/actions/runs/100/attempts/1/jobs?per_page=100")).toHaveLength(1)
+    expect(acquired.filter(p=>p===prefix+"/actions/jobs/11/logs")).toHaveLength(1)
+    expect(host.permissionRequests.length-recoveryAssertions).toBeLessThanOrEqual(24)
+    const recoveredRelated=(await host.invoke("history",recovered.navigation.find((a:any)=>a.purpose==="expand").input,actor.session_id,actor.agent)).result
+    expect(recoveredRelated.status).toBe("available")
+    expect(recoveredRelated.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    expect(raw(db,cited.record.key.record_id)).toBe(retained)
+    expect(raw(db,ack.record.key.record_id)).toBe(original)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)

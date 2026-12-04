@@ -1,5 +1,5 @@
 import { canonical, PROCESSING_LIMITS, ProcessingBudget, type Actor } from "./model.js"
-import { SemanticReaderUnavailable, localPin, type LocalResolvedLedgerPin } from "./semantic-reader.js"
+import { SemanticReaderUnavailable, localPin, semanticPin, isLedgerPin, type SemanticResolvedPin, type LocalResolvedLedgerPin } from "./semantic-reader.js"
 
 /** Closed author and retained grammars for the local ledger owner. Neither
  * grammar provides authority. The reader uses the retained grammar on a
@@ -25,7 +25,18 @@ const revision:Grammar={...string(64),pattern:"^[a-f0-9]{64}$"}
 const slot=integer(0,50)
 const key=object({kind:literal("ledger"),store_id:identifier,session_id:identifier,record_id:identifier})
 const publicPin=object({key,revision,representation:literal("ledger-original")})
-const resolvedPin=object({...publicPin.properties!,resolution:object({kind:literal("owner-key")})})
+const ledgerResolvedPin=object({...publicPin.properties!,resolution:object({kind:literal("owner-key")})})
+const gitOID:Grammar={...string(64),pattern:"^(?:[a-f0-9]{40}|[a-f0-9]{64})$"}
+const githubRepo=object({host:literal("github.com"),repository_id:integer(1)})
+const githubLocator:Grammar={...string(1000),pattern:"^https://github[.]com/"}
+const githubRevision:Grammar={...string(128),pattern:"^(?:commit:[a-f0-9]{40}(?:[a-f0-9]{24})?|run:[1-9][0-9]*:attempt:[1-9][0-9]*(?::job:[1-9][0-9]*)?)$"}
+const githubPublicPin=union(
+  object({key:object({kind:literal("git-commit"),repo:githubRepo,commit:gitOID}),revision:githubRevision,representation:literal("owner-fields")}),
+  object({key:object({kind:literal("ci-attempt"),repo:githubRepo,run:integer(1),attempt:integer(1)}),revision:githubRevision,representation:literal("owner-fields")}),
+  object({key:object({kind:literal("ci-job"),repo:githubRepo,run:integer(1),attempt:integer(1),job:integer(1)}),revision:githubRevision,representation:literal("owner-original")}))
+const githubResolvedPin=union(...githubPublicPin.oneOf!.map(pin=>object({...pin.properties!,resolution:object({kind:literal("github"),locator:githubLocator})})))
+const resolvedPin=union(ledgerResolvedPin,githubResolvedPin)
+const githubKnown=union(object({kind:literal("github"),locator:githubLocator}),object({kind:literal("pin"),pin:githubPublicPin,locator:githubLocator}))
 const claim=object({record:key,revision,slot})
 const roles=choices("subject","citation","support","challenge","method","conditions","verification-result","authority-basis","applicability-basis","continuity-basis","tested-checkout","workflow-head")
 const stages=choices("requested","selected","supplied","retrieved","cited","inspection-claimed","verification-reported")
@@ -37,11 +48,11 @@ const token:Grammar={...string(36),pattern:"^sk1_[A-Za-z0-9_-]{32}$"}
 const returnedClaim=object({kind:literal("returned"),target_kind:literal("claim"),handle:token})
 const returnedSource=object({kind:literal("returned"),target_kind:literal("source"),handle:token})
 const authorKnown=union(object({kind:literal("record"),store_id:identifier,session_id:identifier,record_id:identifier,revision}),
-  object({kind:literal("pin"),pin:publicPin}))
+  object({kind:literal("pin"),pin:publicPin}),githubKnown)
 export const localKnownRefSchema=authorKnown
 export function parseLocalKnownRef(value:unknown,storeID:string){
   if(!matches(value,authorKnown))return refuse()
-  return knownPin(value,storeID)
+  const pin=knownPin(value,storeID);if(!isLedgerPin(pin))return refuse();return pin
 }
 const authorRef=union(object({kind:literal("known"),ref:authorKnown}),object({kind:literal("locator"),locator:string()}),returnedSource)
 const work=object({action_id:identifier,node_id:identifier,action_revision:integer(1),plan_revision:integer(1),hash:revision})
@@ -115,11 +126,11 @@ const list=(v:unknown):unknown[]=>v===undefined?[]:Array.isArray(v)?v:refuse()
 const text=(v:unknown):string=>typeof v==="string"&&v.trim()?v:refuse()
 const number=(v:unknown):number=>typeof v==="number"&&Number.isSafeInteger(v)?v:refuse()
 export type LocalClaimKey={record:LocalResolvedLedgerPin["key"];revision:string;slot:number}
-export type LocalDependency={kind:"source";pin:LocalResolvedLedgerPin}|{kind:"claim";claim:LocalClaimKey}|{kind:"local-claim";slot:number}
-type LocalReference={state:"established";pin:LocalResolvedLedgerPin;basis:LocalResolvedLedgerPin[]}|{state:"qualified";locator:string;reason:"unqualified"}
+export type LocalDependency={kind:"source";pin:SemanticResolvedPin}|{kind:"claim";claim:LocalClaimKey}|{kind:"local-claim";slot:number}
+type LocalReference={state:"established";pin:SemanticResolvedPin;basis:SemanticResolvedPin[]}|{state:"qualified";locator:string;reason:"unqualified"}
 type WorkReference={action_id:string;node_id:string;action_revision:number;plan_revision:number;hash:string}
 type LocalSubject={kind:"source";ref:LocalReference}|{kind:"described";description:string}|{kind:"work";ref:WorkReference}
-type LocalEvidence={ref:LocalReference;role:string;stage:string;strength:"reported";actor:Actor;scope:string;basis:LocalResolvedLedgerPin[]}
+type LocalEvidence={ref:LocalReference;role:string;stage:string;strength:"reported";actor:Actor;scope:string;basis:SemanticResolvedPin[]}
 type DependencyBasis={required:LocalDependency[];qualification:"identified"}
 type LocalTarget={kind:"source";ref:LocalReference}|{kind:"prior-claim";claim:LocalClaimKey}|{kind:"local-claim";slot:number}
 type LocalMeaning={
@@ -132,7 +143,7 @@ type LocalMeaning={
   dependencies:DependencyBasis;
 }
 export type LocalSemanticValue={version:1;statement:LocalMeaning;additional:{statement:string;meaning:LocalMeaning}[]}
-export type ReturnedReferenceResolver=(kind:"source"|"claim",handle:string)=>{kind:"source";pin:LocalResolvedLedgerPin}|{kind:"claim";claim:LocalClaimKey}
+export type ReturnedReferenceResolver=(kind:"source"|"claim",handle:string)=>{kind:"source";pin:SemanticResolvedPin}|{kind:"claim";claim:LocalClaimKey}
 export function claimPin(value:LocalClaimKey,storeID:string):LocalResolvedLedgerPin{
   return localPin({key:value.record,revision:value.revision,representation:"ledger-original",resolution:{kind:"owner-key"}},storeID)
 }
@@ -141,8 +152,10 @@ function checkedClaim(value:unknown,storeID:string):LocalClaimKey{
   const raw=map(value), pin=localPin({key:raw.record,revision:raw.revision,representation:"ledger-original",resolution:{kind:"owner-key"}},storeID)
   return {record:pin.key,revision:pin.revision,slot:number(raw.slot)}
 }
-function knownPin(value:unknown,storeID:string):LocalResolvedLedgerPin{
+export type KnownGitHubResolver=(value:unknown)=>SemanticResolvedPin
+function knownPin(value:unknown,storeID:string,resolveKnown?:KnownGitHubResolver):SemanticResolvedPin{
   const raw=map(value)
+  if(matches(value,githubKnown)){if(!resolveKnown)return refuse();return resolveKnown(value)}
   if(raw.kind==="record")return localPin({key:{kind:"ledger",store_id:raw.store_id,session_id:raw.session_id,record_id:raw.record_id},
     revision:raw.revision,representation:"ledger-original",resolution:{kind:"owner-key"}},storeID)
   if(raw.kind==="pin"){const p=map(raw.pin);return localPin({key:p.key,revision:p.revision,representation:p.representation,resolution:{kind:"owner-key"}},storeID)}
@@ -156,14 +169,14 @@ function uniqueDependencies(values:LocalDependency[]):LocalDependency[]{
 /** Drafts are normalized locally, but their identified closure is only
  * persistable after the owner accepts the complete actual proposed write. */
 export function normalizeLocalMeaning(input:unknown,storeID:string,actor:Actor,statement:string,
-  resolve?:ReturnedReferenceResolver){
+  resolve?:ReturnedReferenceResolver,resolveKnown?:KnownGitHubResolver){
   canonical(input,new ProcessingBudget(PROCESSING_LIMITS.recordChars))
   if(!matches(input,localSemanticInputSchema))return refuse()
   const raw=map(input), additional=list(raw.additional), count=1+additional.length
-  const roots=new Map<string,LocalResolvedLedgerPin>(), priorClaims=new Map<string,LocalClaimKey>(), workRefs=new Map<string,WorkReference>(), qualified=new Set<string>()
-  function admit(pin:LocalResolvedLedgerPin){
-    const checked=localPin(pin,storeID), id=canonical(checked.key), previous=roots.get(id)
-    if(previous&&previous.revision!==checked.revision)return refuse()
+  const roots=new Map<string,SemanticResolvedPin>(), priorClaims=new Map<string,LocalClaimKey>(), workRefs=new Map<string,WorkReference>(), qualified=new Set<string>()
+  function admit(pin:SemanticResolvedPin){
+    const checked=semanticPin(pin,storeID), id=canonical(checked.key), previous=roots.get(id)
+    if(previous&&canonical(previous)!==canonical(checked))return refuse()
     roots.set(id,checked);return checked
   }
   const returned=(v:Mapping,kind:"source"|"claim")=>{
@@ -175,7 +188,7 @@ export function normalizeLocalMeaning(input:unknown,storeID:string,actor:Actor,s
   function reference(v:unknown):LocalReference{
     const r=map(v)
     if(r.kind==="locator"){const locator=text(r.locator);qualified.add(locator);return {state:"qualified",locator,reason:"unqualified"}}
-    const pin=r.kind==="known"?knownPin(r.ref,storeID):(()=>{
+    const pin=r.kind==="known"?knownPin(r.ref,storeID,resolveKnown):(()=>{
       const binding=returned(r,"source");if(binding.kind!=="source")return refuse();return binding.pin
     })()
     const p=admit(pin);return {state:"established",pin:p,basis:[p]}
@@ -251,7 +264,7 @@ export function normalizeLocalMeaning(input:unknown,storeID:string,actor:Actor,s
 
 /** Conservatively retain the exact source closure for the indivisible record.
  * Local/claim dependency declarations retain their own typed identities. */
-export function attachLocalMaterial(value:LocalSemanticValue,material:readonly LocalResolvedLedgerPin[]):LocalSemanticValue{
+export function attachLocalMaterial(value:LocalSemanticValue,material:readonly SemanticResolvedPin[]):LocalSemanticValue{
   const units=[value.statement,...value.additional.map(x=>x.meaning)]
   for(const unit of units){
     unit.dependencies.required=uniqueDependencies([...unit.dependencies.required,...material.map(pin=>({kind:"source" as const,pin}))])
@@ -269,16 +282,16 @@ export function inspectLocalMeaning(value:unknown,storeID:string,actor?:Actor){
   // This cast follows the closed recursive runtime grammar above, not an
   // assertion about arbitrary JSON. Identity and cross-field rules follow.
   const semantic=value as LocalSemanticValue, count=1+semantic.additional.length
-  const roots:LocalResolvedLedgerPin[]=[], claimRefs=new Map<string,LocalClaimKey>()
-  const expected=new Map<string,LocalResolvedLedgerPin>()
+  const roots:SemanticResolvedPin[]=[], claimRefs=new Map<string,LocalClaimKey>()
+  const expected=new Map<string,SemanticResolvedPin>()
   for(const d of semantic.statement.dependencies.required){
     if(d.kind!=="source")continue
-    const p=localPin(d.pin,storeID), id=canonical(p.key)
+    const p=semanticPin(d.pin,storeID), id=canonical(p.key)
     if(expected.has(id))return refuse()
     expected.set(id,p);roots.push(p)
   }
   const checkPin=(v:unknown)=>{
-    const p=localPin(v,storeID), e=expected.get(canonical(p.key))
+    const p=semanticPin(v,storeID), e=expected.get(canonical(p.key))
     if(!e||canonical(p)!==canonical(e))return refuse()
     return p
   }
@@ -324,6 +337,7 @@ function grammarPaths(schema:Grammar,path="",meta=new Set<string>(),keys=new Set
   return {meta,keys}
 }
 const paths=grammarPaths(retained)
+const locatorPaths=[...paths.meta].filter(path=>path.endsWith('/"resolution"/"locator"'))
 const sqlList=(values:Iterable<string>)=>[...values].map(v=>"'"+v.replaceAll("'","''")+"'").join(",")
 // Correlated with the owner-selected ledger row. Bounded by the existing
 // record size and the value budget; no arbitrary body value crosses this query.
@@ -331,7 +345,7 @@ export const richDescriptorSQL="(WITH RECURSIVE nodes AS MATERIALIZED (SELECT id
   " paths AS (SELECT id,parent,key,type,atom,'' AS route FROM nodes WHERE parent IS NULL UNION ALL "+
   "SELECT n.id,n.parent,n.key,n.type,n.atom,p.route||CASE WHEN typeof(n.key)='integer' THEN '/[]' ELSE '/'||json_quote(n.key) END FROM nodes n JOIN paths p ON n.parent=p.id) "+
   "SELECT json_group_array(json_array(id,parent,CASE WHEN parent IS NULL THEN NULL WHEN typeof(key)='integer' OR key IN ("+sqlList(paths.keys)+") THEN key ELSE '__invalid__' END,type,"+
-  "CASE WHEN type='text' THEN CASE WHEN route IN ("+sqlList(paths.meta)+") THEN CASE WHEN length(atom)<=200 THEN atom ELSE '' END "+
+  "CASE WHEN type='text' THEN CASE WHEN route IN ("+sqlList(locatorPaths)+") THEN CASE WHEN length(atom)<=1000 THEN atom ELSE '' END WHEN route IN ("+sqlList(paths.meta)+") THEN CASE WHEN length(atom)<=200 THEN atom ELSE '' END "+
   "WHEN length(trim(atom))>0 THEN 'x' ELSE '' END WHEN type IN ('integer','real','true','false') THEN atom END)) FROM (SELECT * FROM paths ORDER BY id))"
 
 export function parseRichDescriptor(raw:string,storeID:string){
@@ -367,4 +381,20 @@ export function parseRichDescriptor(raw:string,storeID:string){
   }
   if(roots!==1)return refuse()
   return inspectLocalMeaning(root,storeID)
+}
+
+/** Closed author grammar precedes any external lookup. Borrowed offers
+ * are validated before external acquisition, not treated as owner grants. */
+export function knownGitHubRequests(value:unknown,borrow?:ReturnedReferenceResolver){
+  if(!matches(value,localSemanticInputSchema))return refuse()
+  const found=new Map<string,unknown>()
+  function visit(v:unknown){
+    if(Array.isArray(v)){for(const x of v)visit(x);return}
+    if(!mapping(v))return
+    if(v.kind==="known"&&matches(v.ref,githubKnown)){found.set(canonical(v.ref),v.ref);return}
+    if(v.kind==="returned"){if(!borrow)return refuse();borrow(v.target_kind==="source"?"source":"claim",text(v.handle));return}
+    for(const x of Object.values(v))visit(x)
+  }
+  visit(value)
+  return [...found.values()]
 }
