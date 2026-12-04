@@ -9,7 +9,7 @@ import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "../.
 import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 import { isLedgerPin } from "../../src/semantic-reader.js"
-import { futureReadFits, SemanticReadBudget } from "../../src/semantic-read-budget.js"
+import { futureReadFits, SemanticReadBudget, SEMANTIC_READ_LIMITS } from "../../src/semantic-read-budget.js"
 
 for(const scenario of ["existing","M01 conflicting head","M02 optional refusal","M03 exact subjects","T08 pinned frontier"] as const)test("T06 registered CI journey: "+scenario,async()=>{
   const f=fixture(true)
@@ -1366,3 +1366,180 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     expect(count(db)).toBe(before+1)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)
+
+
+// C1.4: vary real, complete documentary tree width rather than the
+// preflight ceiling, internal selection or charged counters. Exact job
+// membership comes from a retained ordinary citation, not forward fan-out.
+test("T08 retained exact job uses its validated membership at the preflight boundary",async()=>{
+  type Accounting=ReturnType<SemanticReadBudget["accounting"]>
+  type Work=ReturnType<SemanticReadBudget["futureWork"]>
+  type Snapshot={used:Accounting;reserved:number;held:number;opaque:number;work:Work}
+  type Trace={reserved:number;plans:{snapshot:Snapshot;estimate:number;fits:boolean}[];beforeFinal?:Snapshot;afterFinal?:Accounting}
+  const proto=SemanticReadBudget.prototype
+  const reserve=proto.reserveRevalidation,revalidate=proto.revalidation,fits=proto.futurePreflightFits,final=proto.final
+  let active:Trace|undefined
+  const snapshot=(budget:SemanticReadBudget,trace:Trace):Snapshot=>({
+    used:budget.accounting(),reserved:trace.reserved,held:budget.admission.committed-budget.admission.calls,
+    opaque:budget.futureOpaqueAdmissions(),work:budget.futureWork([])
+  })
+  // Read-only observers around the real methods. All actual charges,
+  // reservations, capacity checks, I/O and final decisions remain unchanged.
+  proto.reserveRevalidation=function(cost){
+    reserve.call(this,cost)
+    if(active)active.reserved+=cost.visits
+  }
+  proto.revalidation=function(storedBytes,visits){
+    revalidate.call(this,storedBytes,visits)
+    if(active)active.reserved-=visits
+  }
+  proto.futurePreflightFits=function(estimate){
+    const accepted=fits.call(this,estimate)
+    if(active)active.plans.push({snapshot:snapshot(this,active),estimate,fits:accepted})
+    return accepted
+  }
+  proto.final=async function(...args){
+    const trace=active
+    if(trace)trace.beforeFinal=snapshot(this,trace)
+    const result=await final.apply(this,args)
+    if(trace)trace.afterFinal=this.accounting()
+    return result
+  }
+  const memberCount=2
+  const run=async(padding:number)=>{
+    const f=fixture(true),repo="fixture/retained-job",prefix="/repos/"+repo
+    const commit="a".repeat(40),docCommit="b".repeat(40)
+    const source=Buffer.from("# Independent documentary evidence\n")
+    const blob=createHash("sha1").update("blob "+source.length+"\0").update(source).digest("hex")
+    const entries=[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:source.length},
+      ...Array.from({length:padding},(_,i)=>({path:"sibling-"+String(i).padStart(4,"0")+".md",mode:"100644",type:"blob",sha:blob,size:source.length}))]
+    const treeBytes=Buffer.concat(entries.map(e=>Buffer.concat([Buffer.from(e.mode+" "+e.path+"\0"),Buffer.from(e.sha,"hex")])))
+    const tree=createHash("sha1").update("tree "+treeBytes.length+"\0").update(treeBytes).digest("hex")
+    const repository={id:42,full_name:repo},attempt=prefix+"/actions/runs/100/attempts/1"
+    const jobPath=prefix+"/actions/jobs/11",membership=attempt+"/jobs?per_page=100",logPath=jobPath+"/logs"
+    const head={id:100,head_sha:commit,repository,head_repository:repository,run_attempt:1,status:"completed",conclusion:"failure"}
+    const job={id:11,run_id:100,run_attempt:1,head_sha:commit,status:"completed",conclusion:"failure"}
+    const members=[job,{...job,id:12,conclusion:"success"}]
+    const log="Exact retained job log: independently inspectable failure.\n"
+    const routes=new Map<string,unknown>([
+      [prefix,repository],[prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:"c".repeat(40)},parents:[],message:"CI",author:{},committer:{}}],
+      [prefix+"/git/commits/"+docCommit,{sha:docCommit,tree:{sha:tree},parents:[],message:"Document",author:{},committer:{}}],
+      [prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:entries}],
+      [prefix+"/git/blobs/"+blob,{sha:blob,size:source.length,encoding:"base64",content:source.toString("base64")}],
+      [attempt,head],[membership,{total_count:members.length,jobs:members}],[jobPath,job],[logPath,log]
+    ])
+    const calls:string[]=[]
+    const transport:ExternalOriginalTransport=async path=>{
+      calls.push(path)
+      if(!routes.has(path))throw Error("Unexpected exact owner endpoint "+path)
+      return {status:200,body:Buffer.from(path===logPath?log:JSON.stringify(routes.get(path)))}
+    }
+    const author:SemanticRecordingOwner={
+      assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+      forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+        assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
+    }
+    const reader={
+      limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+      assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},assertAudience(){},
+      github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+        assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="")unavailable();return 42}}
+    } satisfies NativeLedgerReadOwner
+    let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+    try{
+      f.closeConnection()
+      host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+      db=new Database(f.path)
+      const invoke=async(tool:string,input:Record<string,unknown>)=>(await host!.invoke(tool,input,actor.session_id,actor.agent)).result
+      const observed=async(input:Record<string,unknown>)=>{
+        const start=calls.length,permissions=host!.permissionRequests.length,trace:Trace={reserved:0,plans:[]}
+        active=trace
+        try{
+          const result=await invoke("history",input)
+          const requests=host!.permissionRequests.slice(permissions)
+          return {result,trace,get:calls.slice(start),decisions:requests.map(r=>r.resources as readonly string[])}
+        }finally{active=undefined}
+      }
+      const known=await invoke("history",{operation:"inspect",ref:{kind:"github",locator:"https://github.com/"+repo+"/actions/runs/100/attempts/1/jobs/11"},representation:"owner-original"})
+      expect(known.status).toBe("available")
+      const cited=await invoke("record",{operation:"add",kind:"result",statement:"Retained job preflight evidence: exact CI observation",
+        semantic:{version:1,evidence:[{ref:known.record_references[0].reference,role:"citation"}]}})
+      const doc=await invoke("record",{operation:"add",kind:"result",statement:"Retained job preflight evidence: independent document",
+        semantic:{version:1,evidence:[{ref:{kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/blob/"+docCommit+"/anchor.md",corpus_root:""}},role:"citation"}]}})
+      expect(count(db)).toBe(3)
+      expect(JSON.parse(raw(db,cited.record.key.record_id)).data.semantic_v1.statement.evidence[0].ref.pin.key).toEqual(known.representation.pin.key)
+      const query={operation:"discover",question:"Retained job preflight evidence",scope:{kind:"current-session"}}
+      const parent=await observed(query)
+      expect(parent.result.status).toBe("available")
+      expect(parent.result.view.propositions.some((p:any)=>canonical(p.id)===canonical(cited.claims[0].id))).toBe(true)
+      expect(parent.result.view.propositions.some((p:any)=>canonical(p.id)===canonical(doc.claims[0].id))).toBe(true)
+      expect(parent.result.view.propositions.some((p:any)=>p.evidence.some((e:any)=>canonical(e.ref.pin?.key)===canonical(known.representation.pin.key)))).toBe(true)
+      expect(parent.result.view.navigation.some((a:any)=>a.purpose==="inspect"&&a.target?.key.kind==="git-document")).toBe(true)
+      expect(parent.result.view.navigation.some((a:any)=>a.purpose==="continue")).toBe(false)
+      expect(parent.get.filter(p=>p===membership)).toHaveLength(1)
+      expect(parent.get.some(p=>p.includes("/actions/runs?")||p.includes("per_page=10&page=1")||p.endsWith("/logs"))).toBe(false)
+      const planned=parent.trace.plans.at(-1)!
+      expect(planned).toBeDefined()
+      const remaining=SEMANTIC_READ_LIMITS.preflightVisits-planned.snapshot.used.preflightVisits-planned.snapshot.reserved
+      expect(parent.trace.afterFinal!.preflightVisits).toBe(SEMANTIC_READ_LIMITS.preflightVisits-remaining)
+      const action=parent.result.view.navigation.find((a:any)=>a.purpose==="inspect"&&canonical(a.target)===canonical(known.representation.pin))
+      const qualified=parent.result.view.gaps.some((g:any)=>JSON.stringify(g).includes("Exact CI job inspection is not offered"))
+      console.log("T08 C1.4 parent",JSON.stringify({padding,members:members.length,remaining,estimate:planned.estimate,fit:planned.fits,
+        offer:!!action,qualified,used:planned.snapshot.used,reserved:planned.snapshot.reserved,held:planned.snapshot.held,
+        opaque:planned.snapshot.opaque,exactCalls:[...planned.snapshot.work.exactCalls],get:parent.get,decisions:parent.decisions,
+        final:parent.trace.afterFinal}))
+      let inspected:Awaited<ReturnType<typeof observed>>|undefined
+      if(action){
+        inspected=await observed(action.input)
+        expect(inspected.result.status).toBe("available")
+        expect(inspected.result.representation).toEqual(known.representation)
+        expect(inspected.result.fragment).toEqual(known.fragment)
+        expect(inspected.get.filter(p=>p===membership)).toHaveLength(1)
+        expect(inspected.get.filter(p=>p===logPath)).toHaveLength(1)
+        expect(inspected.get.some(p=>p.includes("/actions/runs?"))).toBe(false)
+        expect(inspected.trace.afterFinal!.preflightVisits).toBe(parent.trace.afterFinal!.preflightVisits+memberCount)
+        console.log("T08 C1.4 inspection",JSON.stringify({padding,members:members.length,used:inspected.trace.beforeFinal!.used,reserved:inspected.trace.beforeFinal!.reserved,
+          held:inspected.trace.beforeFinal!.held,opaque:inspected.trace.beforeFinal!.opaque,exactCalls:[...inspected.trace.beforeFinal!.work.exactCalls],
+          get:inspected.get,decisions:inspected.decisions,final:inspected.trace.afterFinal}))
+      }
+      return {remaining,qualified,action:!!action,parent,inspected,profile:reader.limits}
+    }finally{active=undefined;await host?.close();db?.close(true);f.close()}
+  }
+  try{
+    const control=await run(0)
+    expect(control.action).toBe(true)
+    const reference=control.inspected!
+    expect(reference).toBeDefined()
+    const parentCount=control.parent.decisions.length-1
+    const actualParent=control.parent.trace.plans.at(-1)!.snapshot.work
+    const actualReplay=reference.trace.beforeFinal!.work
+    const childWork={decisions:reference.decisions.slice(parentCount,-1),
+      ownerCalls:actualReplay.ownerCalls-actualParent.ownerCalls,exactCalls:new Map([...actualReplay.exactCalls].map(([key,n])=>[key,n-(actualParent.exactCalls.get(key)??0)] as const))}
+    const padding=control.remaining-memberCount
+    expect(padding).toBeGreaterThan(0)
+    const at=await run(padding),over=await run(padding+1)
+    for(const row of [at,over]){
+      const planned=row.parent.trace.plans.at(-1)!.snapshot
+      const finalResources=[...new Set([...row.parent.decisions.at(-1)!,...childWork.decisions.flat()])]
+      const parentWork={...planned.work,decisions:row.parent.decisions.slice(0,-1)}
+      expect(parentWork.ownerCalls).toBe(actualParent.ownerCalls)
+      expect([...parentWork.exactCalls]).toEqual([...actualParent.exactCalls])
+      expect(parentWork.decisions.map(a=>a.length)).toEqual(control.parent.decisions.slice(0,-1).map(a=>a.length))
+      expect(futureReadFits(row.profile,parentWork,childWork,finalResources,planned.opaque)).toBe(true)
+      expect(reference.trace.afterFinal!.admittedVisits).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.admittedVisits)
+      expect(reference.trace.afterFinal!.preflightUnits).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.preflightUnits)
+      expect(reference.trace.afterFinal!.externalBytes+row.parent.trace.afterFinal!.externalBytes-control.parent.trace.afterFinal!.externalBytes).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.externalBytes)
+      console.log("T08 C1.4 otherwise feasible",JSON.stringify({remaining:row.remaining,visits:memberCount,
+        admissions:parentWork.decisions.length+childWork.decisions.length+planned.opaque+1,
+        acquisitions:parentWork.ownerCalls+childWork.ownerCalls,finalResources:finalResources.length,finalBytes:Buffer.byteLength(JSON.stringify(finalResources))}))
+    }
+    expect(at.remaining).toBe(memberCount)
+    expect(over.remaining).toBe(memberCount-1)
+    expect(over.action).toBe(false)
+    expect(over.qualified).toBe(true)
+    expect(at.action).toBe(true)
+    expect(at.inspected?.trace.afterFinal?.preflightVisits).toBe(SEMANTIC_READ_LIMITS.preflightVisits)
+  }finally{
+    active=undefined;proto.reserveRevalidation=reserve;proto.revalidation=revalidate;proto.futurePreflightFits=fits;proto.final=final
+  }
+},30000)
