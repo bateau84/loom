@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EXTERNAL_ORIGINAL_LIMITS, externalOriginalDescriptor, resolveExternalOriginal,
-  type ExternalOriginalTransport, stageGitHubCommitEvidence, stageGitHubWorkflowHead } from "../src/external-originals.js"
+  type ExternalOriginalTransport, stageGitHubCommitEvidence, stageGitHubWorkflowHead, githubSemanticAccess } from "../src/external-originals.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
 import type { NativeReadRequest } from "../src/semantic-domain.js"
 import type { RetrospectiveSourceRequest } from "../src/retrospective-populations.js"
@@ -530,4 +530,34 @@ test("T06 existing exact original checks expected repository ID before source or
   expect(result).toMatchObject({status:"changed",gap:{code:"source-identity-mismatch"}})
   expect(result.value).toBeUndefined()
   expect(f.calls).toEqual([prefix])
+})
+
+test("T06 M07 exact job identity and original share complete bounded membership validation",async()=>{
+  const path="/actions/runs/100/attempts/1/jobs?per_page=100"
+  const job={id:11,run_id:100,run_attempt:1,head_sha:commit,status:"completed",conclusion:"failure"}
+  const unrelated={...job,id:21}
+  const variants=[
+    {name:"duplicate unrelated identity",jobs:[job,unrelated,unrelated]},
+    {name:"unrelated wrong attempt",jobs:[job,{...unrelated,run_attempt:2}]},
+    {name:"unrelated wrong head",jobs:[job,{...unrelated,head_sha:"c".repeat(40)}]},
+    {name:"over bound",jobs:[job,...Array.from({length:100},(_,i)=>({...unrelated,id:100+i}))]},
+  ]
+  const locator="https://github.com/"+repository+"/actions/runs/100/attempts/1/jobs/11"
+  for(const variant of variants){
+    const f=ciAssociationFixture()
+    f.set(path,{total_count:variant.jobs.length,jobs:variant.jobs})
+    const known={kind:"github",locator}
+    const stage=await githubSemanticAccess(f.options()).identity(known)
+    expect(stage.coverage,variant.name).not.toBe("exact")
+    f.calls.length=0
+    await expect(githubSemanticAccess(f.options()).original(known,"owner-original"),variant.name).rejects.toThrow()
+    expect(f.calls,variant.name).toContain(prefix+path)
+    expect(f.calls.some(p=>p.endsWith("/logs")),variant.name).toBe(false)
+  }
+  const f=ciAssociationFixture()
+  f.set(path,{total_count:2,jobs:[job,unrelated]})
+  const owner=githubSemanticAccess(f.options())
+  const original=await owner.original({kind:"github",locator},"owner-original")
+  expect(original.pin.key).toMatchObject({kind:"ci-job",run:100,attempt:1,job:11})
+  expect(f.calls.filter(p=>p.endsWith("/logs"))).toHaveLength(1)
 })

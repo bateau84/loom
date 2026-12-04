@@ -27,7 +27,7 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     routes.set(prefix+"/actions/jobs/"+(10+n)+"/logs","fixture checkout "+("c".repeat(40))+"\n"+("test event 🚲\n".repeat(900)))
   }
   const calls:string[]=[]
-  let abortLog:AbortController|undefined
+  let abortLog:AbortController|undefined,abortAudience:AbortController|undefined
   let changeHead=false,changedHead=false,denyCollection=false,denyRevision=false,denyLocator=false
   const transport:ExternalOriginalTransport=async path=>{
     calls.push(path)
@@ -61,7 +61,10 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     assertInvocation(){},assertInventory(){},
     assertAudience(_actual,request){
       if(denyCollection&&request.resources.some(r=>decodeURIComponent(r).includes("/actions/runs?head_sha=")))unavailable()
-      if(denyRevision&&request.resources.some(r=>decodeURIComponent(r).includes("/git/commits/"+"c".repeat(40))))unavailable()
+      if(denyRevision&&request.resources.some(r=>decodeURIComponent(r).includes("/git/commits/"+"c".repeat(40)))){
+        abortAudience?.abort(new Error("Controlled external dependency cancellation"))
+        unavailable()
+      }
     },assertSession(){},assertBasis(){},
     assertQualifiedLocator(value:string){if(denyLocator||!value.startsWith("https://github.com/"+repo+"/"))unavailable()},
     github:{transport,assertRepository(name:string){if(!external||name!==repo)unavailable()}}
@@ -132,6 +135,66 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       expect(facts.some((r:any)=>r.from.pin.key.kind==="ci-job"&&r.from.pin.key.attempt===1&&r.basis.includes("failure"))).toBe(true)
       expect(facts.some((r:any)=>r.from.pin.key.attempt===2)).toBe(false)
       expect(partial.view.coverage.every((x:any)=>x.state==="partial")).toBe(true)
+      // M06: B requires a separate retained external revision. Its
+      // refusal is required for B, not for independently eligible A/C.
+      const other="c".repeat(40),otherLocator="https://github.com/"+repo+"/commit/"+other
+      const bRef={kind:"known",ref:{kind:"github",locator:otherLocator}}
+      const b=(await host.invoke("record",{...input,statement:"Quorum restore freshness assessment B confidential control",semantic:{version:1,
+        subjects:[{kind:"source",ref:bRef}],limitations:["B dependent only"]}},actor.session_id,actor.agent)).result
+      const c=(await host.invoke("record",{...input,statement:"Quorum restore freshness assessment C independent support",semantic:{version:1,
+        subjects:[{kind:"described",description:"Quorum restore freshness"}],limitations:["Independent supporting judgment"]}},actor.session_id,actor.agent)).result
+      // Keep optional collection refusal independent of B's required
+      // identity refusal; A and C must survive with no B contribution.
+      denyCollection=true
+      const parent=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(parent.status).toBe("available")
+      for(const id of [ack.claims[0].id,b.claims[0].id,c.claims[0].id])
+        expect(parent.view.propositions.some((p:any)=>canonical(p.id)===canonical(id))).toBe(true)
+      const parentInspect=parent.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target)===canonical(ack.record))
+      expect(parentInspect).toBeDefined()
+      denyRevision=true
+      const beforeCalls=calls.length,beforeAssertions=host.permissionRequests.length
+      const surviving=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(surviving.status).toBe("available")
+      for(const id of [ack.claims[0].id,c.claims[0].id])
+        expect(surviving.view.propositions.some((p:any)=>canonical(p.id)===canonical(id))).toBe(true)
+      const publicView=JSON.stringify(surviving)
+      expect(publicView).not.toContain("B confidential control")
+      expect(publicView).not.toContain(b.record.key.record_id)
+      expect(publicView).not.toContain(other)
+      expect(calls.slice(beforeCalls)).not.toContain(prefix+"/git/commits/"+other)
+      const final=host.permissionRequests.slice(beforeAssertions).filter(req=>req.metadata?.view_sha256)
+      expect(final).toHaveLength(1)
+      expect(final[0].resources.some((r:string)=>decodeURIComponent(r).includes("/git/commits/"+oid))).toBe(true)
+      expect(final[0].resources.some((r:string)=>decodeURIComponent(r).includes(other))).toBe(false)
+      const invalidParent=(await host.invoke("history",parentInspect.input,actor.session_id,actor.agent)).result
+      expect(invalidParent.status).toBe("invalidated")
+      expect(invalidParent.fragment).toBeUndefined()
+      const exactB=(await host.invoke("history",{operation:"inspect",ref:{kind:"pin",pin:b.record},representation:"ledger-original"},actor.session_id,actor.agent)).result
+      expect(exactB.status).not.toBe("available")
+      expect(exactB.fragment).toBeUndefined()
+      const exactExternal=(await host.invoke("history",{operation:"inspect",ref:bRef.ref,representation:"owner-fields"},actor.session_id,actor.agent)).result
+      expect(exactExternal.status).not.toBe("available")
+      const refusedCompare=(await host.invoke("history",{operation:"compare",question:"Quorum restore freshness",
+        left:{kind:"known",ref:{kind:"github",locator}},right:bRef},actor.session_id,actor.agent)).result
+      expect(refusedCompare.status).not.toBe("available")
+      expect(refusedCompare.comparison??null).toBeNull()
+      expect(refusedCompare.view??null).toBeNull()
+      denyRevision=false
+      host.permission.beforeReturn=async req=>{
+        if(req.resources.some((r:string)=>decodeURIComponent(r).includes("/git/commits/"+other)))throw Error("Terminal external dependency refusal")
+      }
+      try{
+        await expect(host.invoke("history",query,actor.session_id,actor.agent)).rejects.toThrow("Terminal external dependency refusal")
+      }finally{host.permission.beforeReturn=undefined}
+      denyRevision=true;abortAudience=new AbortController()
+      try{
+        await expect(host.tools.get("history").execute(query,{sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:abortAudience.signal})).rejects.toThrow("Controlled external dependency cancellation")
+      }finally{abortAudience=undefined;denyRevision=false}
+      const restored=(await host.invoke("history",query,actor.session_id,actor.agent)).result
+      expect(restored.status).toBe("available")
+      expect(restored.view.propositions.some((p:any)=>canonical(p.id)===canonical(b.claims[0].id))).toBe(true)
+      expect(raw(db,ack.record.key.record_id)).toBe(original)
       return
     }
     if(scenario==="M03 exact subjects"){
