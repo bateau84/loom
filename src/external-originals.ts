@@ -921,6 +921,9 @@ export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):P
  * resources in the final release. Nothing survives the invocation. */
 export function githubSemanticAccess(options:CIStageOptions){
   const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>(),identityReads=new Map<string,Uint8Array>()
+  // A completed exact original establishes its immutable head commit in the
+  // same read invocation. Retain that fact, not a reusable permission grant.
+  const originalHeadProofs=new Map<string,GitHubCIStage>()
   const completeMemberships=new Map<string,Readonly<{subject:GitHubCommitPin;step:Extract<CIFrontierStep,{kind:"complete-membership"}>;bytes:Uint8Array}>>()
   // Canonical attempt identity, independent of slug or job representation.
   // Every exact job also establishes its containing attempt's head.
@@ -950,6 +953,25 @@ export function githubSemanticAccess(options:CIStageOptions){
     const prior=admitted.get(key)
     const reauthorizeDocument=freshKnownDocumentUse&&documentaryInput(value)&&knownOriginalInput(object(value))!==undefined
     if(prior&&!reauthorizeDocument){options.budget.check();return prior}
+    const headProof=exact?.key.kind==="git-commit"?originalHeadProofs.get(key):undefined
+    if(headProof){
+      // The original's completed acquisition and current union assertion
+      // already included these exact resources. Recheck this use's current
+      // route, repository and audience after local containing-unit admission.
+      // The consumer still includes them in its actual final native union.
+      const {authority,budget}=options
+      await authority.assertRoute();budget.check()
+      await options.assertRepository?.(exactPin(exact).repository);budget.check()
+      try{
+        await authority.assertAudience(semanticNativeReadRequest(authority.invocation,headProof.resources))
+        budget.check()
+      }catch(error){
+        budget.signal.throwIfAborted()
+        if(admission!=="candidate"||!isRecoverableSemanticReadRefusal(error))throw error
+        return {subject:null,pin:null,references:[],resources:[],coverage:"unavailable"}
+      }
+      admitted.set(key,headProof);return headProof
+    }
     if(documentaryInput(value)){
       try{
         const selected=await original(value,"git-blob",undefined,undefined,admission,reauthorizeDocument,grouped)
@@ -1201,6 +1223,15 @@ export function githubSemanticAccess(options:CIStageOptions){
       pin:selected as GitHubCIPin,workflow_head:subject.key,head_repository:repo,
       conclusion:conclusion(target.kind==="job"?object(body.job).conclusion:body.conclusion),basis:target.kind==="job"?[subject,ciPin(target.repository,repo,target.run,requiredNumber(target.attempt)),selected]:[subject,selected],qualification:"owner-established"}]}
     reconcile(proof)
+    if(selected.key.kind!=="git-commit"){
+      const prefix="/repos/"+target.repository
+      const headResources=Object.freeze([githubResource(target.repository,prefix,authority.invocation.sessionID),
+        githubResource(target.repository,prefix+"/git/commits/"+subject.key.commit,authority.invocation.sessionID)])
+      // Only the exact successful original, not a partial collection or a
+      // failed original, can establish this already validated subject.
+      if(!headResources.every(resource=>resources.has(resource)))throw new SemanticReadInvalidated()
+      originalHeadProofs.set(canonical(subject),{subject,pin:subject,references:[],resources:headResources,coverage:"exact"})
+    }
     admitted.set(canonical(selected),proof)
     const exact={pin:selected,subject,representation_sha256,value:result.value,resources:proof.resources,proof}
     originals.set(canonical(selected),exact);return exact
