@@ -400,7 +400,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   const continuityByPlan=new Map<typeof plan,readonly ContinuityFact[]>()
   if(github&&authority.github?.qualifyDocumentContinuity&&(options?.projection||options?.continuity)){
     for(const [ownerPlan,ownerRead] of ownerReads){
-      const facts:ContinuityFact[]=[]
+      const facts:ContinuityFact[]=[],seenFacts=new Set<string>()
       for(const c of ownerRead.candidates){
         budget.preflight(0,1)
         if(c.record.data.semantic_v1===undefined)continue
@@ -412,13 +412,18 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
           const receipts=m.evidence.flatMap(e=>e.role==="continuity-basis"&&e.ref.state==="established"&&e.ref.pin.key.kind==="git-commit"?[e.ref.pin as GitHubCommitPin]:[])
           if(docs.length!==2||receipts.length!==1||[...docs,...receipts].some(p=>!c.basis.some(b=>canonical(b)===canonical(p))))continue
           const fact=await github.qualifyContinuity(docs[0]!,docs[1]!,receipts[0]!)
-          if(fact)facts.push(Object.freeze({record:c.pin,slot,fact}))
+          if(fact){
+            const identity=canonical(fact)
+            if(!seenFacts.has(identity)){seenFacts.add(identity);facts.push(Object.freeze({record:c.pin,slot,fact}))}
+          }
         }
       }
       continuityByPlan.set(ownerPlan,Object.freeze(facts))
     }
   }
   const continuities=continuityByPlan.get(plan)??[]
+  const byContinuitySlot=new Map(continuities.map(x=>[canonical([x.record,x.slot]),x.fact]))
+  const continuityFor=(record:LocalResolvedLedgerPin,slot:number)=>byContinuitySlot.get(canonical([record,slot]))
   const documentContinuityDigest=digest(continuities)
   const status=selected.candidates.length?"available" as const:"insufficient" as const
   let released=false
@@ -473,7 +478,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     targetBasis:{material:selected.material,resources:staged.resources},
     exactOrigins:originReads.map(o=>({root:o.root??unavailable(),material:o.read.material}))
   }:{}
-  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,documentContinuityDigest,
+  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,
     continuityDigestFor:(p:typeof plan)=>digest(continuityByPlan.get(p)??[]),get material(){return material},get resources(){return resources},release,status,
     get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{}),

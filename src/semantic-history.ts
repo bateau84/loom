@@ -88,9 +88,12 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
   const requested=seed?.kind==="source"?[seed.pin]:seed?.kind==="claim"?[]:page.pair??(page.subject?[page.subject]:[])
   // An explicitly qualified direct continuity edge supports related-work
   // navigation in either direction, not equivalence of comparison sides.
-  const historicalNeighbors=page.pair?[]:requested.flatMap(p=>read.continuities.flatMap(({fact})=>{
+  const continuitySlots=new Set<string>()
+  const historicalNeighbors=page.pair?[]:requested.flatMap(p=>read.continuities.flatMap(({record,slot,fact})=>{
     read.budget.candidate("dependencies",0,0,1)
-    return same(p,fact.old)?[fact.next]:same(p,fact.next)?[fact.old]:[]
+    if(!same(p,fact.old)&&!same(p,fact.next))return []
+    continuitySlots.add(canonical(id(record,slot)))
+    return same(p,fact.old)?[fact.next]:[fact.old]
   }))
   const exact=[...requested,...historicalNeighbors,...requested.flatMap(p=>read.ciStages.flatMap(stage=>stage.references.some(ci=>same(ci.pin,p))&&stage.subject?[stage.subject]:[]))]
   const originals=new Set([...read.originals.map(o=>key(o.pin)),...read.externalPins.map(key)])
@@ -140,8 +143,7 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
       if(score>0){
         // Keep the explicit change receipt in view before neighboring
         // historical work. The comparison membership itself stays exact.
-        if(!page.pair&&requested.some(p=>p.key.kind==="git-document")&&read.continuities.some(x=>
-          same(x.record,c.pin)&&x.slot===s.slot&&requested.some(p=>same(p,x.fact.old)||same(p,x.fact.next))))score=Math.max(score,2)
+        if(continuitySlots.has(here))score=Math.max(score,2)
         scores.set(here,score)
       }
     }
@@ -299,7 +301,8 @@ function documentRelations(c:Candidate,s:ReturnType<typeof slots>[number],read:R
       role:ref.role,provenance:[pin(c.pin),pin(ref.pin)],scope:"Exact retained "+ref.role+" reference",
       basis:"Owner-validated committed document identity; not independently established authority, continuity, applicability or satisfaction."}
   })
-  const continuity=read.continuities.filter(x=>same(x.record,c.pin)&&x.slot===s.slot).map(({fact})=>{
+  const selectedFact=read.continuityFor(c.pin,s.slot)
+  const continuity=(selectedFact?[selectedFact]:[]).map(fact=>{
     read.budget.candidate("dependencies",0,0,1)
     return {meaning:"fact",kind:"document-continuity",from:{kind:"document-subject",key:fact.old.key},
       to:{kind:"document-subject",key:fact.next.key},role:"continuity-basis",provenance:[pin(c.pin),pin(fact.old),pin(fact.next),pin(fact.basis)],
@@ -501,6 +504,14 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     reserveFirst(Array.from(directEvidence.values(),p=>({kind:"source" as const,pin:p})),"inspect")
     reserveFirst(Array.from(relatedClaims.values(),claim=>({kind:"claim" as const,claim})),"expand")
     reserveFirst(Array.from(relationSources.values(),p=>({kind:"source" as const,pin:p})),"inspect")
+    // A displayed continuity fact must have callable exact endpoints in
+    // the same bounded page. Reduce the page instead of dropping the move.
+    const requiredContinuityEndpoints=new Map<string,SemanticResolvedPin>()
+    for(const c of selected.slice(0,count))for(const s of selectedSlots(c)){
+      const fact=read.continuityFor(c.pin,s.slot)
+      if(fact){requiredContinuityEndpoints.set(key(fact.old),fact.old);requiredContinuityEndpoints.set(key(fact.next),fact.next)}
+    }
+    for(const p of requiredContinuityEndpoints.values())add(required,{kind:"source",pin:p},"inspect")
     for(const p of directEvidence.values())add(material,{kind:"source",pin:p},"inspect")
     for(const claim of relatedClaims.values())add(material,{kind:"claim",claim},"expand")
     for(const p of relationSources.values())add(material,{kind:"source",pin:p},"inspect")

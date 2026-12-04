@@ -920,6 +920,9 @@ export function githubSemanticAccess(options:CIStageOptions){
     const value=metadata?object(JSON.parse(decode(metadata))):originals.get(canonical(basis))?.value.original
     if(!value)return
     const commit=object(value),parents=commit.parents
+    const nextOriginal=object(originals.get(canonical(next))!.value.original)
+    const receiptTree=commit.tree===undefined?commit.tree_sha:object(commit.tree).sha
+    if(receiptTree!==nextOriginal.tree_sha)throw new SemanticReadInvalidated()
     if((commit.sha??commit.commit_sha)!==basis.key.commit||!Array.isArray(parents)||parents.length!==1||
       (object(parents[0]).sha??object(parents[0]).commit_sha)!==old.key.commit||typeof commit.message!=="string")return
     const evidence:DocumentContinuityEvidence=Object.freeze({old,next,basis,changeMessage:commit.message})
