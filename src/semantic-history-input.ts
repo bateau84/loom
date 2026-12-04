@@ -57,7 +57,7 @@ export type HistoryKnownSubject=LocalResolvedLedgerPin|Readonly<{externalRef:unk
 export type HistoryRequest=
   | {operation:"discover"|"compare";question:string;scope:LocalReadScope;page:HistoryNeed;knownSubject?:HistoryKnownSubject;knownPair?:readonly [HistoryKnownSubject,HistoryKnownSubject];format:HistoryFormat}
   | {operation:"inspect";pin:LocalResolvedLedgerPin;format:HistoryFormat}
-  | {operation:"inspect";externalRef:unknown;representation:"owner-fields"|"owner-original";expectedRevision?:string;expectedHash?:string;format:HistoryFormat}
+  | {operation:"inspect";externalRef:unknown;representation:"owner-fields"|"owner-original"|"git-blob";expectedRevision?:string;expectedHash?:string;format:HistoryFormat}
   | {operation:"inspect"|"compare"|"expand"|"continue"|"open-report";handle:string;format:HistoryFormat}
 function localKnownRef(value:unknown,storeID:string){
   if(!matchesSemanticGrammar(value,historyKnownRefSchema))return invalid()
@@ -80,14 +80,19 @@ function requestedScope(value:unknown):LocalReadScope{
   }
   return localReadScope(v)
 }
+function externalKnown(ref:Record<string,unknown>){
+  return ref.kind==="github"&&(shape(ref,["kind","locator"])||shape(ref,["kind","locator","corpus_root"]))||
+    ref.kind==="document"&&shape(ref,["kind","locator","root"])||ref.kind==="pin"&&shape(ref,["kind","pin","locator"])
+}
 function known(v:unknown,storeID:string):HistoryKnownSubject{
   const x=mapping(v)
   if(!shape(x,["kind","ref"])||x.kind!=="known")return invalid()
   if(!matchesSemanticGrammar(x.ref,historyKnownRefSchema))return invalid()
   const ref=mapping(x.ref)
-  if(ref.kind==="github"&&shape(ref,["kind","locator"])||ref.kind==="pin"&&shape(ref,["kind","pin","locator"])){
+  if(externalKnown(ref)){
     const target=typeof ref.locator==="string"?locator({kind:"external-ref",id:ref.locator,required:true}):undefined
-    if(!target||!(target.kind==="commit"||target.kind==="attempt"||target.kind==="job"&&target.attempt!==undefined))throw new UnsupportedHistoryInput("scope-unavailable")
+    if(!target||!(target.kind==="commit"||target.kind==="blob"||target.kind==="attempt"||target.kind==="job"&&target.attempt!==undefined)||
+      target.kind!=="blob"&&(ref.kind==="document"||Object.hasOwn(ref,"corpus_root")))throw new UnsupportedHistoryInput("scope-unavailable")
     if(ref.kind==="pin"&&!parseGitHubPin({...mapping(ref.pin),resolution:{kind:"github",locator:ref.locator}}))return invalid()
     return {externalRef:x.ref}
   }
@@ -109,9 +114,9 @@ export function parseHistoryRequest(value:unknown,storeID:string):HistoryRequest
       if(!matchesSemanticGrammar(v.representation,representationKindSchema)||!matchesSemanticGrammar(v.ref,historyKnownRefSchema))return invalid()
       if(v.expected_revision!==undefined)nonempty(v.expected_revision,131072)
       if(v.expected_representation_sha256!==undefined)hash(v.expected_representation_sha256)
-      if(v.representation==="owner-fields"||v.representation==="owner-original"){
+      if(v.representation==="owner-fields"||v.representation==="owner-original"||v.representation==="git-blob"){
         const ref=mapping(v.ref)
-        if(!(ref.kind==="github"&&shape(ref,["kind","locator"])||ref.kind==="pin"&&shape(ref,["kind","pin","locator"])))throw new UnsupportedHistoryInput("scope-unavailable")
+        if(!externalKnown(ref))throw new UnsupportedHistoryInput("scope-unavailable")
         return {operation:"inspect",externalRef:v.ref,representation:v.representation,expectedRevision:v.expected_revision===undefined?undefined:nonempty(v.expected_revision,131072),expectedHash:v.expected_representation_sha256===undefined?undefined:hash(v.expected_representation_sha256),format}
       }
       if(v.representation!=="ledger-original")throw new UnsupportedHistoryInput("representation-unavailable")

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto"
 import { createLoomCore } from "../../src/plugin.js"
 import { registeredLoom } from "../helpers/registered-loom.js"
 import { fixture,actor,count,raw,unavailable } from "./fixture.js"
-import type { ExternalOriginalTransport } from "../../src/external-originals.js"
+import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "../../src/external-originals.js"
 import type { SemanticRecordingOwner } from "../../src/semantic-ack.js"
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 
@@ -430,5 +430,454 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
     expect(recoveredRelated.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
     expect(raw(db,cited.record.key.record_id)).toBe(retained)
     expect(raw(db,ack.record.key.record_id)).toBe(original)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
+
+test("T07 ordinary documentary reference survives restart and supports exact standalone inverse",async()=>{
+  const f=fixture(true),repo="fixture/documents",prefix="/repos/"+repo,commit="a".repeat(40),tree="b".repeat(40)
+  const source=Buffer.from("# Governing proposal only\n"+("documentary evidence 🚲\n".repeat(600)))
+  const blob=createHash("sha1").update("blob "+source.length+"\0").update(source).digest("hex")
+  const locator="https://github.com/"+repo+"/blob/"+commit+"/anchor.md"
+  const key={kind:"git-document",repo:{host:"github.com",repository_id:42},root:"",commit,path:"anchor.md",blob}
+  const exact={key,revision:"commit:"+commit+":blob:"+blob,representation:"git-blob",resolution:{kind:"github",locator}}
+  const routes=new Map<string,unknown>([[prefix,{id:42,full_name:repo}],[prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:[],message:"Fixture",author:{},committer:{}}],
+    [prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:source.length}]}],
+    [prefix+"/git/blobs/"+blob,{sha:blob,size:source.length,encoding:"base64",content:source.toString("base64")}]])
+  const calls:string[]=[]
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path);if(!routes.has(path))throw Error("Unexpected document owner endpoint")
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+  }
+  let enabled=true,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){if(!enabled)unavailable()},assertPageWrite(){if(!enabled)unavailable()},assertAcknowledgement(){if(!enabled)unavailable()}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
+    assertQualifiedLocator(value:string){if(!enabled||value!==locator)unavailable()},
+    github:{transport,assertRepository(name:string){if(!enabled||name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(!enabled||name!==repo||root!=="")return unavailable();return 42}}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await start();db=new Database(f.path)
+    const ref={kind:"known",ref:{kind:"github",locator,corpus_root:""}}
+    const input={operation:"add",kind:"assessment",statement:"Documentary proposal applicability assessment",verdict:"inconclusive",session_only:true,
+      semantic:{version:1,evidence:[{ref,role:"citation"}],authority:{standing:"proposal"},limitations:["Not governing or verified."]}}
+    const ack=(await host.invoke("record",input,actor.session_id,actor.agent)).result
+    const saved=raw(db,ack.record.key.record_id),data=JSON.parse(saved).data
+    expect(data.artifact_refs).toEqual([])
+    expect(data.semantic_v1.statement.evidence[0].ref.pin).toEqual(exact)
+    expect(data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:exact})
+    expect(JSON.stringify(ack)).not.toContain('"resolution"')
+    await host.close();host=await start()
+    const view=(await host.invoke("history",{operation:"discover",question:input.statement},actor.session_id,actor.agent)).result
+    expect(view.status).toBe("available")
+    expect(view.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id)&&p.relations.some((r:any)=>r.kind==="references-document"&&canonical(r.to.key)===canonical(key)))).toBe(true)
+    expect(JSON.stringify(view)).not.toContain('"resolution"')
+    const action=view.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(key))
+    expect(action).toBeDefined()
+    const original=(await host.invoke("history",action.input,actor.session_id,actor.agent)).result
+    expect(original.status).toBe("available")
+    expect(original.representation.pin).toEqual(action.target)
+    const back=(await host.invoke("history",original.navigation.find((n:any)=>n.purpose==="expand").input,actor.session_id,actor.agent)).result
+    expect(back.status).toBe("available")
+    expect(back.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const before=count(db)
+    enabled=false
+    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(before)
+    enabled=true
+    const known={operation:"inspect",ref:ref.ref,representation:"git-blob"}
+    const standalone=(await host.invoke("history",known,actor.session_id,actor.agent)).result
+    expect(standalone.status).toBe("available")
+    expect(standalone.representation).toEqual(original.representation)
+    const inverse=(await host.invoke("history",standalone.navigation.find((n:any)=>n.purpose==="expand").input,actor.session_id,actor.agent)).result
+    expect(inverse.status).toBe("available")
+    expect(inverse.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))).toBe(true)
+    const cite=(await host.invoke("record",{operation:"add",kind:"result",statement:"Sparse documentary reference recovery",semantic:{version:1,evidence:[{ref:standalone.record_references[0].reference,role:"citation"}]}},actor.session_id,actor.agent)).result
+    expect(JSON.parse(raw(db,cite.record.key.record_id)).data.artifact_refs).toEqual([])
+    await host.close();host=await start()
+    const recovered=(await host.invoke("history",{operation:"discover",question:"Sparse documentary reference recovery"},actor.session_id,actor.agent)).result
+    expect(recovered.status).toBe("available")
+    const recoveredAction=recovered.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(key))
+    const read=(await host.invoke("history",recoveredAction.input,actor.session_id,actor.agent)).result
+    expect(read.status).toBe("available")
+    expect(read.representation).toEqual(original.representation)
+    const parts:string[]=[];let part=read,offset=0
+    for(let i=0;i<20;i++){
+      expect(part.status).toBe("available");expect(part.representation).toEqual(read.representation)
+      expect(part.fragment.from).toBe(offset);parts.push(part.fragment.content_json);offset=part.fragment.to
+      const next=part.navigation.find((n:any)=>n.purpose==="continue")
+      if(!next)break
+      part=(await host.invoke("history",next.input,actor.session_id,actor.agent)).result
+    }
+    const stream=parts.join(""),hash=(v:string)=>createHash("sha256").update(v).digest("hex")
+    expect(offset).toBe(read.fragment.total_characters);expect(hash(stream)).toBe(read.fragment.content_json_sha256)
+    const owner=JSON.parse(stream).value
+    expect(hash(canonical(owner))).toBe(read.representation.representation_sha256)
+    expect(owner.original.content).toBe(source.toString("utf8"))
+    expect(raw(db,ack.record.key.record_id)).toBe(saved)
+    expect(calls.every(p=>routes.has(p))).toBe(true)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
+
+/** Continuity requires explicit independent owner evidence; an ordinary
+ * continuity-basis citation is a candidate, not the owner fact itself. */
+test("T07.1 registered explicit continuity, distinct replacement, and revocation",async()=>{
+  const f=fixture(true),repo="fixture/continuity",prefix="/repos/"+repo
+  const old="a".repeat(40),moved="b".repeat(40),replacement="c".repeat(40)
+  const routes=new Map<string,unknown>([[prefix,{id:42,full_name:repo}]])
+  const make=(commit:string,path:string,body:string,parent?:string)=>{
+    const bytes=Buffer.from(body),blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex")
+    const tree=createHash("sha1").update(commit+path).digest("hex")
+    routes.set(prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:parent?[{sha:parent}]:[],message:parent===old?"Explicit owner relocation of anchor.md to moved.md":"Other change",author:{},committer:{}})
+    routes.set(prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:[{path,mode:"100644",type:"blob",sha:blob,size:bytes.length}]})
+    routes.set(prefix+"/git/blobs/"+blob,{sha:blob,size:bytes.length,encoding:"base64",content:bytes.toString("base64")})
+    const locator="https://github.com/"+repo+"/blob/"+commit+"/"+path
+    const key={kind:"git-document",repo:{host:"github.com",repository_id:42},root:"",commit,path,blob}
+    return {key,locator,ref:{kind:"known",ref:{kind:"github",locator,corpus_root:""}}}
+  }
+  const a=make(old,"anchor.md","# Same title\nHistorical obligation")
+  const b=make(moved,"moved.md","# Same title\nHistorical obligation, relocated",old)
+  const c=make(replacement,"anchor.md","# Same title\nUnrelated proposal",moved)
+  const basisLocator="https://github.com/"+repo+"/commit/"+moved
+  const basis={kind:"known",ref:{kind:"github",locator:basisLocator}}
+  const calls:string[]=[]
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path);if(!routes.has(path))throw Error("Unexpected owner endpoint")
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+  }
+  let continuity=true,denyMove=false,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
+    assertAudience(_actual,request){
+      if(denyMove&&request.resources.some(r=>decodeURIComponent(r).includes("/git/blobs/"+b.key.blob)))unavailable()
+    },
+    github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="")return unavailable();return 42},
+      qualifyDocumentContinuity(proof:DocumentContinuityEvidence){
+        if(!continuity||canonical(proof.old.key)!==canonical(a.key)||canonical(proof.next.key)!==canonical(b.key)||
+          proof.basis.key.commit!==moved||!proof.changeMessage.includes("Explicit owner relocation"))return undefined
+        return "Independently established explicit relocation; no applicability claim."
+      }}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await start();db=new Database(f.path)
+    const invoke=async(name:string,input:any)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
+    const record=async(statement:string,semantic:any)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})
+    const before=await record("Historical obligation assessment",{evidence:[{ref:a.ref,role:"citation"}]})
+    const after=await record("Relocated obligation assessment",{evidence:[{ref:b.ref,role:"citation"}]})
+    const change=await record("Documented relocation",{subjects:[{kind:"source",ref:a.ref},{kind:"source",ref:b.ref}],
+      evidence:[{ref:basis,role:"continuity-basis"}],limitations:["Historical continuity only."]})
+    const oldBytes=raw(db,before.record.key.record_id)
+    await host.close();host=await start()
+    const history=(input:any)=>invoke("history",input)
+    const select=(d:typeof a)=>({operation:"discover",question:"Related documentary work",subject:{kind:"known",ref:d.ref.ref}})
+    const ids=(view:any)=>view.view.propositions.map((p:any)=>canonical(p.id))
+    const continuityFacts=(view:any)=>view.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="document-continuity")
+    const pages=async(first:any)=>{
+      const views=[first];let page=first
+      for(let i=0;i<8&&page.view?.next;i++){
+        page=await history(page.view.navigation.find((n:any)=>n.purpose==="continue").input)
+        expect(page.status).toBe("available");views.push(page)
+      }
+      expect(page.view?.next).toBeNull()
+      return views
+    }
+    const forward=await history(select(a))
+    expect(forward.status).toBe("available")
+    const forwardPages=await pages(forward)
+    expect(forwardPages.flatMap(ids)).toContain(canonical(after.claims[0].id))
+    expect(forwardPages.flatMap(continuityFacts)).toHaveLength(1)
+    const fact=forwardPages.flatMap(continuityFacts)[0]
+    expect(fact.from.key).toEqual(a.key);expect(fact.to.key).toEqual(b.key)
+    expect(fact.provenance.map((p:any)=>p.key)).toContainEqual(a.key)
+    expect(fact.provenance.map((p:any)=>p.key)).toContainEqual(b.key)
+    expect(JSON.stringify(forward)).not.toContain('"resolution"')
+    expect(forward.view.coverage.some((x:any)=>x.state==="partial"&&x.scope==="documentary discovery")).toBe(true)
+    const inverse=await history(select(b))
+    expect(inverse.status).toBe("available")
+    const inversePages=await pages(inverse)
+    expect(inversePages.flatMap(ids)).toContain(canonical(before.claims[0].id))
+    expect(inversePages.flatMap(continuityFacts)).toEqual([fact])
+    const comparison=await history({operation:"compare",question:"Compare documentary revisions",left:{kind:"known",ref:a.ref.ref},right:{kind:"known",ref:b.ref.ref}})
+    expect(comparison.status).toBe("available")
+    const comparisonPages=await pages(comparison)
+    const left=comparisonPages.flatMap(v=>v.comparison.left_propositions),right=comparisonPages.flatMap(v=>v.comparison.right_propositions)
+    expect(left).toContainEqual(before.claims[0].id)
+    expect(left).not.toContainEqual(after.claims[0].id)
+    expect(right).toContainEqual(after.claims[0].id)
+    const parent=await history(select(a))
+    const oldAction=parent.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(a.key))
+    expect(oldAction).toBeDefined()
+    expect((await history(oldAction.input)).status).toBe("available")
+    const offered=parent.view.record_references.find((r:any)=>r.target.kind==="claim")
+    expect(offered).toBeDefined()
+    const beforeRevocation=count(db)
+    continuity=false
+    expect((await history(oldAction.input)).status).toBe("invalidated")
+    await expect(record("Revoked parent must not append",{relations:[{kind:"supports",target:offered.reference,scope:"historical"}]})).rejects.toThrow()
+    expect(count(db)).toBe(beforeRevocation)
+    const independent=await history({operation:"inspect",ref:a.ref.ref,representation:"git-blob"})
+    expect(independent.status).toBe("available")
+    const narrowed=await history(select(a))
+    expect(narrowed.status).toBe("available")
+    expect(continuityFacts(narrowed)).toEqual([])
+    expect(ids(narrowed)).not.toContain(canonical(after.claims[0].id))
+    continuity=true
+    denyMove=true
+    const withheld=await history(select(a))
+    expect(withheld.status).toBe("available")
+    expect(ids(withheld)).toContain(canonical(before.claims[0].id))
+    expect(ids(withheld)).not.toContain(canonical(change.claims[0].id))
+    expect(JSON.stringify(withheld)).not.toContain(b.key.blob)
+    expect((await history(select(b))).status).not.toBe("available")
+    denyMove=false
+    const unrelated=await record("Same title unrelated replacement",{evidence:[{ref:c.ref,role:"citation"}]})
+    const result=await history(select(c))
+    expect(result.status).toBe("available")
+    expect(ids(result)).toContain(canonical(unrelated.claims[0].id))
+    expect(ids(result)).not.toContain(canonical(before.claims[0].id))
+    expect(continuityFacts(result)).toEqual([])
+    expect(raw(db,before.record.key.record_id)).toBe(oldBytes)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
+
+
+test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed owner page retention",async()=>{
+  const f=fixture(true),repoA="fixture/corpus-a",repoB="fixture/corpus-b",commit="a".repeat(40),tree="b".repeat(40)
+  const content=Buffer.from("# Same title\nIdentical bytes in independent corpora")
+  const blob=createHash("sha1").update("blob "+content.length+"\0").update(content).digest("hex")
+  const routes=new Map<string,unknown>()
+  for(const [repo,id] of [[repoA,42],[repoB,43]] as const){
+    const prefix="/repos/"+repo
+    routes.set(prefix,{id,full_name:repo})
+    routes.set(prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:[],message:"Separate corpus",author:{},committer:{}})
+    routes.set(prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:content.length}]})
+    routes.set(prefix+"/git/blobs/"+blob,{sha:blob,size:content.length,encoding:"base64",content:content.toString("base64")})
+  }
+  const prefix="/repos/"+repoA
+  const head={id:100,head_sha:commit,repository:{id:42},head_repository:{id:42},run_attempt:1,status:"completed",conclusion:"success"}
+  routes.set(prefix+"/actions/runs/100/attempts/1",head)
+  const callLog:string[]=[]
+  const transport:ExternalOriginalTransport=async path=>{
+    callLog.push(path)
+    if(!routes.has(path))throw Error("Unexpected owner endpoint")
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+  }
+  const a={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repoA+"/blob/"+commit+"/anchor.md",corpus_root:""}}
+  const b={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repoB+"/blob/"+commit+"/anchor.md",corpus_root:""}}
+  const ci={kind:"known",ref:{kind:"github",locator:"https://github.com/"+repoA+"/actions/runs/100/attempts/1"}}
+  let denyB=false,denyA=false,abort:AbortController|undefined,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const combined:unknown[][]=[],acknowledged:unknown[][]=[]
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){},assertPageWrite(_proposal,material,parent){combined.push([...material,...parent.material])},
+      assertAcknowledgement(material){acknowledged.push([...material])}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
+    assertAudience(_actual,request){
+      if(request.resources.some(r=>r.includes("external:github:"+repoB+":"))&&denyB)unavailable()
+      if(request.resources.some(r=>r.includes("external:github:"+repoA+":")&&decodeURIComponent(r).includes("/git/blobs/"))){
+        if(abort)abort.abort(new Error("Controlled actual documentary cancellation"))
+        if(denyA)unavailable()
+      }
+    },
+    github:{transport,assertRepository(name:string){if(![repoA,repoB].includes(name))unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(root!==""||![repoA,repoB].includes(name))return unavailable();return name===repoA?42:43}}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    db=new Database(f.path)
+    const invoke=async(name:string,input:any)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
+    const record=async(statement:string,semantic:any)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})
+    const history=(input:any)=>invoke("history",input)
+    const local=await record("Independent local mixed-owner support",{limitations:["Local only."]})
+    const localRef={kind:"known",ref:{kind:"pin",pin:local.record}}
+    // A genuine prior local source already exists in the stopped promoted
+    // fixture; use its exact owner pin for the mixed closure.
+    const localBasis={kind:"known",ref:{kind:"pin",pin:{key:f.sourcePin.key,revision:f.sourcePin.revision,representation:f.sourcePin.representation}}}
+    const first=await record("Same title A documentary and CI assessment",{evidence:[{ref:a,role:"citation"},{ref:ci,role:"citation"},{ref:localBasis,role:"support"}]})
+    const second=await record("Same title B unrelated proposal",{evidence:[{ref:b,role:"citation"}],authority:{standing:"proposal"}})
+    const select=(ref:any)=>({operation:"discover",question:"Same title documentary assessment",subject:ref})
+    const found=await history(select(a))
+    expect(found.status).toBe("available")
+    expect(found.view.propositions.some((p:any)=>canonical(p.id)===canonical(first.claims[0].id))).toBe(true)
+    expect(found.view.propositions.some((p:any)=>canonical(p.id)===canonical(second.claims[0].id))).toBe(false)
+    const action=found.view.navigation.find((n:any)=>n.purpose==="inspect"&&n.target?.key.kind==="git-document")
+    expect(action.target.key.repo.repository_id).toBe(42)
+    const directB=await history({operation:"inspect",ref:b.ref,representation:"git-blob"})
+    expect(directB.status).toBe("available")
+    expect(directB.representation.pin.key.repo.repository_id).toBe(43)
+    expect(directB.representation.pin.key.blob).toBe(action.target.key.blob)
+    const parent=await history(select(a))
+    const offer=parent.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(first.claims[0].id))
+    expect(offer).toBeDefined()
+    const input={operation:"add",kind:"result",statement:"Combined mixed owner citation",semantic:{version:1,relations:[{kind:"supports",target:offer.reference,scope:"Exact admitted mixed owner parent"}]}}
+    const before=count(db)
+    denyB=true
+    await expect(host.invoke("record",input,actor.session_id,actor.agent)).rejects.toThrow()
+    expect(count(db)).toBe(before)
+    const deniedStart=callLog.length
+    const fresh=await history(select(a))
+    expect(fresh.status).toBe("available")
+    expect(JSON.stringify(fresh)).not.toContain("Same title B unrelated proposal")
+    expect(callLog.slice(deniedStart).some(p=>p.startsWith("/repos/"+repoB))).toBe(false)
+    const blockedComparison=await history({operation:"compare",question:"Compare exact documents",left:a,right:b})
+    expect(blockedComparison.status).not.toBe("available")
+    const freshOffer=fresh.view.record_references.find((r:any)=>r.target.kind==="source"&&r.target.pin?.key.kind==="git-document")
+    expect(freshOffer).toBeDefined()
+    const freshInput={operation:"add",kind:"result",statement:"Current independently admitted document reference",semantic:{version:1,evidence:[{ref:freshOffer.reference,role:"citation"}]}}
+    const start=host.permissionRequests.length
+    const ackCount=acknowledged.length
+    const recorded=await host.invoke("record",freshInput,actor.session_id,actor.agent)
+    expect(recorded.result.format).toBe("loom-semantic-record/v1")
+    expect(combined.at(-1)?.some((p:any)=>p.key.kind==="git-document")).toBe(true)
+    expect(combined.at(-1)?.some((p:any)=>p.key.kind==="ci-attempt")).toBe(true)
+    expect(combined.at(-1)?.some((p:any)=>p.key.kind==="ledger")).toBe(true)
+    expect(acknowledged.length).toBe(ackCount+1)
+    const decisions=host.permissionRequests.slice(start)
+    const final=decisions.find(r=>r.metadata?.view_sha256)
+    expect(final).toBeDefined()
+    expect(final.resources.some((r:string)=>decodeURIComponent(r).includes("/git/blobs/"+blob))).toBe(true)
+    expect(final.resources.some((r:string)=>decodeURIComponent(r).includes("/actions/runs/100/attempts/1"))).toBe(true)
+    expect(final.resources.some((r:string)=>r.includes("external:github:"+repoB+":"))).toBe(false)
+    expect(decisions.length).toBeLessThanOrEqual(24)
+    const direct={operation:"inspect",ref:a.ref,representation:"git-blob"}
+    const beforeForeign=callLog.length
+    const inspect=fresh.view.navigation.find((n:any)=>n.purpose==="inspect"&&n.target?.key.kind==="git-document")
+    expect((await host.invoke("history",inspect.input,"different-recipient",actor.agent)).result.status).toBe("invalidated")
+    expect(callLog.length).toBe(beforeForeign)
+    await expect(host.invoke("record",{...freshInput,semantic:{version:1,evidence:[{ref:{kind:"returned",target_kind:"source",handle:inspect.input.handle},role:"citation"}]}},actor.session_id,actor.agent)).rejects.toThrow()
+    denyA=true
+    expect((await history(direct)).status).not.toBe("available")
+    denyA=false
+    abort=new AbortController()
+    await expect(host.tools.get("history").execute(direct,{sessionID:actor.session_id,agent:actor.agent,messageID:"message",id:"tool-call",signal:abort.signal})).rejects.toThrow("Controlled actual documentary cancellation")
+    abort=undefined
+    expect((await history(direct)).status).toBe("available")
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
+
+
+// T07-R1 M01: the four durable documentary dependencies deliberately reach
+// the invocation-wide owner ceiling through ordinary registered acquisition.
+// Only the external transport and authority boundary are controlled here.
+for(const mode of ["allowed","native-refusal","audience-refusal","exact-ceiling"] as const)
+test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
+  const f=fixture(true),repo="fixture/document-budget",prefix="/repos/"+repo
+  const routes=new Map<string,unknown>([[prefix,{id:42,full_name:repo}]])
+  const docs=Array.from({length:4},(_,i)=>{
+    const commit=String(i+1).repeat(40),bytes=Buffer.from("# Documentary budget witness "+i)
+    const blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex")
+    const tree=createHash("sha1").update("tree"+commit).digest("hex")
+    const sub=createHash("sha1").update("subtree"+commit).digest("hex")
+    const path=mode==="exact-ceiling"?"anchor.md":"docs/anchor.md"
+    const entry={path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:bytes.length}
+    routes.set(prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:[],message:"Fixture",author:{},committer:{}})
+    routes.set(prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:mode==="exact-ceiling"?[entry]:[{path:"docs",mode:"040000",type:"tree",sha:sub}]})
+    routes.set(prefix+"/git/trees/"+sub,{sha:sub,truncated:false,tree:[entry]})
+    routes.set(prefix+"/git/blobs/"+blob,{sha:blob,size:bytes.length,encoding:"base64",content:bytes.toString("base64")})
+    return {commit,blob,path,ref:{kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/blob/"+commit+"/"+path,corpus_root:""}}}
+  })
+  const calls:string[]=[]
+  const audienceLog:string[][]=[]
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  let measuring=false,nativeAtCeiling=-1,audienceAtCeiling=-1
+  const transport:ExternalOriginalTransport=async endpoint=>{
+    if(!routes.has(endpoint))throw Error("Unexpected documentary endpoint")
+    if(measuring){
+      calls.push(endpoint)
+      if(calls.length===16){
+        nativeAtCeiling=host!.permissionRequests.length
+        audienceAtCeiling=audienceLog.length
+      }
+    }
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(endpoint)))}
+  }
+  const nextCommit=(resources:readonly string[])=>measuring&&calls.length===16&&resources.length===1&&
+    decodeURIComponent(resources[0]!).includes(prefix+"/git/commits/")
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
+    assertAudience(_actual,request){
+      if(measuring)audienceLog.push([...request.resources])
+      if(mode==="audience-refusal"&&nextCommit(request.resources))unavailable()
+    },
+    github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="")return unavailable();return 42}}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    db=new Database(f.path)
+    const retained=new Map<string,string>()
+    for(const [i,d] of docs.entries()){
+      const ack=(await host.invoke("record",{operation:"add",kind:"result",statement:"Documentary budget witness "+i,
+        semantic:{version:1,evidence:[{ref:d.ref,role:"citation"}]}},actor.session_id,actor.agent)).result
+      expect(ack.format).toBe("loom-semantic-record/v1")
+      const bytes=raw(db,ack.record.key.record_id),saved=JSON.parse(bytes)
+      expect(saved.data.artifact_refs).toEqual([])
+      expect(saved.data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:{
+        key:{kind:"git-document",repo:{host:"github.com",repository_id:42},root:"",commit:d.commit,path:d.path,blob:d.blob},
+        revision:"commit:"+d.commit+":blob:"+d.blob,representation:"git-blob",resolution:{kind:"github",locator:d.ref.ref.locator}}})
+      retained.set(ack.record.key.record_id,bytes)
+    }
+    const before=count(db),start=host.permissionRequests.length
+    host.permission.beforeReturn=async req=>{
+      if(mode==="native-refusal"&&nextCommit(req.resources))throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
+    }
+    measuring=true
+    const result=(await host.invoke("history",{operation:"discover",question:"Documentary budget witness",scope:{kind:"current-session"}},actor.session_id,actor.agent)).result
+    expect(calls).toHaveLength(16)
+    expect(nativeAtCeiling).toBeGreaterThan(start)
+    expect(audienceAtCeiling).toBeGreaterThan(0)
+    if(mode==="exact-ceiling"){
+      // Reaching the ceiling is legal. The last original's resource-union
+      // revalidation and the one final digest-bound release still occur.
+      expect(calls.filter(p=>p.includes("/git/blobs/"))).toHaveLength(4)
+      expect(result.status).toBe("available")
+      const after=host.permissionRequests.slice(nativeAtCeiling)
+      expect(after).toHaveLength(2)
+      expect(after[0].resources).toHaveLength(4)
+      expect(after[0].metadata.view_sha256).toBeUndefined()
+      expect(after[1].metadata.view_sha256).toMatch(/^[a-f0-9]{64}$/)
+      expect(after[1].resources.filter((r:string)=>r.includes("external:github:"))).toHaveLength(13)
+      expect(host.permissionRequests.length-start).toBeLessThanOrEqual(24)
+    }else{
+      expect(calls.filter(p=>p.includes("/git/blobs/"))).toHaveLength(3)
+      expect(calls.at(-1)).toBe(prefix)
+      // Both would-be allow and refusal are terminal before another
+      // audience/native decision, not a partial foundation/handle release.
+      expect(result).toEqual({kind:"failure",format:"loom-semantic-history/v1",status:"unavailable",
+        limitation:{code:"scope-unavailable",detail:"The requested eligible view is unavailable. A narrower explicit request may help."}})
+      expect(host.permissionRequests.length).toBe(nativeAtCeiling)
+      expect(audienceLog.length).toBe(audienceAtCeiling)
+      expect(host.permissionRequests.slice(start).some(r=>r.metadata?.view_sha256)).toBe(false)
+    }
+    expect(count(db)).toBe(before)
+    for(const [id,bytes] of retained)expect(raw(db,id)).toBe(bytes)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)

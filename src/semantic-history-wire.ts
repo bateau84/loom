@@ -25,7 +25,7 @@ const repo=obj({host:lit("github.com"),repository_id:positive})
 const githubKey=union(obj({kind:lit("git-commit"),repo,commit:oid}),obj({kind:lit("git-document"),repo,root:empty(1000),commit:oid,path:text(1000),blob:oid}),
   obj({kind:lit("ci-attempt"),repo,run:positive,attempt:positive}),obj({kind:lit("ci-job"),repo,run:positive,attempt:positive,job:positive}),
   obj({kind:lit("ci-artifact"),repo,run:positive,artifact:positive}))
-const pin=union(ledgerPin,obj({key:githubKey,revision:text(128),representation:choice("owner-fields","owner-original","git-blob")}))
+const pin=union(ledgerPin,obj({key:githubKey,revision:text(160),representation:choice("owner-fields","owner-original","git-blob")}))
 const identity=union(pin,claim)
 const nativeScope=union(obj({kind:lit("owner"),namespace:text()}),obj({kind:lit("local-context"),project_id:text(),workspace_id:nullable(text()),actual_session_id:uid}))
 const nativeFields={reference_store_id:uid,scope:nativeScope,session_id:uid,message_id:uid}
@@ -54,11 +54,16 @@ const role=choice("subject","citation","support","challenge","method","condition
 const evidence=obj({ref,role,stage:choice("requested","selected","supplied","retrieved","cited","inspection-claimed","verification-reported"),
   strength:lit("reported"),actor,scope:text(),basis:arr(pin)})
 const commitKey=obj({kind:lit("git-commit"),repo,commit:oid})
-const endpoint=union(obj({kind:lit("claim"),claim}),obj({kind:lit("source"),pin}),obj({kind:lit("commit-subject"),key:commitKey}))
+const documentKey=obj({kind:lit("git-document"),repo,root:empty(1000),commit:oid,path:text(1000),blob:oid})
+const documentEndpoint=obj({kind:lit("document-subject"),key:documentKey})
+const endpoint=union(obj({kind:lit("claim"),claim}),obj({kind:lit("source"),pin}),obj({kind:lit("commit-subject"),key:commitKey}),documentEndpoint)
 const authoredRelation=obj({meaning:lit("authored"),kind:choice("supports","challenges","contradicts","addresses","assesses","contests","supersedes","cites","aligns-with","governing-basis"),
   from:endpoint,to:endpoint,provenance:identity,scope:text(),basis:arr(evidence),qualification:text()})
 const factRelation=obj({meaning:lit("fact"),kind:choice("references-commit","workflow-head"),from:endpoint,to:obj({kind:lit("commit-subject"),key:commitKey}),role:choice("subject","citation","workflow-head"),provenance:arr(pin),scope:text(),basis:text()})
-const relation=union(authoredRelation,factRelation)
+const documentFact=obj({meaning:lit("fact"),kind:lit("references-document"),from:endpoint,to:documentEndpoint,role:choice("subject","citation"),provenance:arr(pin),scope:text(),basis:text()})
+const continuityFact=obj({meaning:lit("fact"),kind:lit("document-continuity"),from:documentEndpoint,to:documentEndpoint,
+  role:lit("continuity-basis"),provenance:arr(pin),scope:text(),basis:text()})
+const relation=union(authoredRelation,factRelation,documentFact,continuityFact)
 const scope=obj({subjects:arr(subject),conditions:nullable(text()),proposition:nullable(text())})
 const check=obj({proposition:text(),subject,method:nullable(text()),conditions:nullable(text()),criteria:nullable(text()),
   result:choice("pass","fail","inconclusive","observed","unknown"),coverage:nullable(text()),basis:arr(evidence),strength:lit("reported")})
