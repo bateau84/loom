@@ -10,13 +10,21 @@ from installed_host_smoke import PrivateHost, isolated_environment, require
 from installed_instruction_variants import verify_host_version
 from installed_historical_evidence import verify_candidate
 from installed_questions import request, idle, events, event_count, result_value
+from installed_t08_observations import Capture, composed_journey
 
 QUESTION = "What do we know about watcher teardown and icon loss?"
 
 def run(args):
     repo, output = args.repository.resolve(), args.report_directory.resolve()
-    output.mkdir(parents=True, exist_ok=False)
+    t08 = getattr(args, "t08_variant", None)
+    external = bool(t08 or args.t06_github or args.t07_document or args.t07_continuity)
+    if t08: os.umask(0o077)
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    capture = Capture(output) if t08 else None
     report = {"status":"UNPROVEN", "production_authority":"UNAVAILABLE", "cases":[]}
+    if t08:
+        report.update(status="INCOMPLETE OBSERVATIONS", variant=t08, acceptance="NOT ASSESSED",
+                      host_profile="existing controlled installed T05/T06/T07; scripted engineering only")
     host = None
     try:
         report["identity"] = verify_candidate(args, repo)
@@ -25,10 +33,10 @@ def run(args):
             try:
                 env = isolated_environment(root)
                 host_output=output
-                if args.t06_github or args.t07_document or args.t07_continuity:
+                if external:
                     require(bool(os.environ.get("GH_TOKEN")), "Scoped read-only GitHub Actions token unavailable")
-                    env.update({"GH_TOKEN":os.environ["GH_TOKEN"],"GH_HOST":"github.com","LOOM_T06_GITHUB":"1" if args.t06_github else "0","LOOM_T07_DOCUMENT":"1" if args.t07_document else "0",
-                                "LOOM_T07_CONTINUITY":"1" if args.t07_continuity else "0"})
+                    env.update({"GH_TOKEN":os.environ["GH_TOKEN"],"GH_HOST":"github.com","LOOM_T06_GITHUB":"1" if (args.t06_github or t08) else "0","LOOM_T07_DOCUMENT":"1" if (args.t07_document or t08) else "0",
+                                "LOOM_T07_CONTINUITY":"1" if args.t07_continuity else "0", "LOOM_T08_COMPOSED":"1" if t08 else "0"})
                     host_output=root/"host-evidence";host_output.mkdir()
                 env.update({"LOOM_T05_FIXTURE":str(root), "LOOM_T05_PACKAGE":str(args.plugin.resolve()),
                             "OPENCODE_FILEWATCHER_DISABLE":"1", "OPENCODE_DISABLE_MODELS_FETCH":"1",
@@ -74,18 +82,24 @@ def run(args):
                     jobs[sid]={"nonce":nonce,"name":name,"role":role,"input":value,"prompt":prompt or "Controlled T05 action "+nonce,"pauseFinal":bool(final_action)}
                     (root/"jobs.json").write_text(json.dumps(jobs))
                     start=event_count(root)
+                    observation = capture.begin(sid, jobs[sid], start) if capture else None
                     request(host,"POST",f"/api/session/{sid}/prompt",{"text":jobs[sid]["prompt"]})
                     if final_action:
                         deadline=time.monotonic()+30
                         while time.monotonic()<deadline and not any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start)):
                             time.sleep(.05)
-                        require(any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start)),"Missing consumer final barrier")
-                        final_action()
-                        (root/("release-"+nonce)).write_text("release")
+                        ready=any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start))
+                        if capture: capture.note("final-barrier", session=sid, reached=ready, invocation=observation)
+                        else: require(ready,"Missing consumer final barrier")
+                        if ready:
+                            final_action()
+                            (root/("release-"+nonce)).write_text("release")
                     idle(host,[sid],timeout=120)
                     rows=events(root,after=start)
                     own=[e for e in rows if e["type"]=="tool-after" and e["data"].get("sessionID")==sid]
                     nested=[e for e in own if e["data"].get("tool") in ("loom_"+name,"loom."+name)]
+                    if capture:
+                        return capture.finish(observation, rows, nested)
                     if cancelled:
                         require(not any(e["data"]["status"]=="completed" for e in nested),"Cancelled consumer released a completed result")
                         require(request(host,"GET",f"/api/session/{sid}/permission")==[],"Pre-final consumer cancellation left a pending native assertion")
@@ -121,7 +135,7 @@ def run(args):
                         require(len(finals)==1 and finals[0]["data"]["metadata"]["view_sha256"]==hashlib.sha256(content.encode()).hexdigest(),
                                 "Actual released bytes do not match final native assertion")
                     assertions=[e for e in rows if e["type"]=="assertion" and e["data"]["sessionID"]==sid]
-                    if args.t06_github or args.t07_document or args.t07_continuity:
+                    if external:
                         # The controlled owner's assertion audit is emitted at
                         # assertAudience, not at the native permission boundary.
                         # Same-invocation metadata reuse can repeat that check
@@ -163,12 +177,18 @@ def run(args):
                     r=invoke(sid,"reader","record",{"operation":"add","kind":kind,"statement":statement,"semantic":{"version":1,**semantic},**extra})
                     require(r["format"]=="loom-semantic-record/v1","Missing actual ordinary producer acknowledgement")
                     return r
-                if args.t06_github or args.t07_document or args.t07_continuity:
+                if external:
                     def restart():
                         nonlocal host
                         host.close();host=None
                         host=boot("t06-restart",{})
-                    if args.t07_document:run_t07_document(root,report,a,add,invoke,restart)
+                    if t08:
+                        def set_permissions(sid, role, extra):
+                            permissions=agent(role)["permissions"]+extra
+                            capture.note("native-policy", session=sid, rules=permissions)
+                            return request(host,"PATCH",f"/api/session/{sid}",{"permissions":permissions})
+                        composed_journey(root, report, capture, t08, (a,b,c,noise), session, add, invoke, restart, set_permissions)
+                    elif args.t07_document:run_t07_document(root,report,a,add,invoke,restart)
                     elif args.t07_continuity:run_t07_continuity(root,report,a,add,invoke,restart)
                     else:run_t06_github(root,report,a,add,invoke,restart)
                     return
@@ -376,7 +396,10 @@ def run(args):
                 report["status"]="CONTROLLED INSTALLED LOCAL JOURNEY PASS"
             finally:
                 if host:host.close();host=None
-                if not (args.t06_github or args.t07_document or args.t07_continuity) and (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
+                if (capture or not external) and (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
+                if capture:
+                    for name in ("location.json","prepared.json"):
+                        if (root/name).is_file(): shutil.copyfile(root/name,output/name)
     finally:
         (output/"report.json").write_text(json.dumps(report,indent=2))
 def reconstruct_t06_original(first,history,document=False):
@@ -683,4 +706,5 @@ if __name__=="__main__":
     mode.add_argument("--t06-github",action="store_true")
     mode.add_argument("--t07-document",action="store_true")
     mode.add_argument("--t07-continuity",action="store_true")
+    mode.add_argument("--t08-variant", choices=("permitted-only","denied-early","denied-late"))
     run(p.parse_args())
