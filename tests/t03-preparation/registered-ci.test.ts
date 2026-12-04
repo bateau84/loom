@@ -588,25 +588,39 @@ test("T07.1 registered explicit continuity, distinct replacement, and revocation
     const select=(d:typeof a)=>({operation:"discover",question:"Related documentary work",subject:{kind:"known",ref:d.ref.ref}})
     const ids=(view:any)=>view.view.propositions.map((p:any)=>canonical(p.id))
     const continuityFacts=(view:any)=>view.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="document-continuity")
+    const pages=async(first:any)=>{
+      const views=[first];let page=first
+      for(let i=0;i<8&&page.view?.next;i++){
+        page=await history(page.view.navigation.find((n:any)=>n.purpose==="continue").input)
+        expect(page.status).toBe("available");views.push(page)
+      }
+      expect(page.view?.next).toBeNull()
+      return views
+    }
     const forward=await history(select(a))
     expect(forward.status).toBe("available")
-    expect(ids(forward)).toContain(canonical(after.claims[0].id))
-    expect(continuityFacts(forward)).toHaveLength(1)
-    const fact=continuityFacts(forward)[0]
+    const forwardPages=await pages(forward)
+    expect(forwardPages.flatMap(ids)).toContain(canonical(after.claims[0].id))
+    expect(forwardPages.flatMap(continuityFacts)).toHaveLength(1)
+    const fact=forwardPages.flatMap(continuityFacts)[0]
     expect(fact.from.key).toEqual(a.key);expect(fact.to.key).toEqual(b.key)
     expect(fact.provenance.map((p:any)=>p.key)).toContainEqual(a.key)
     expect(fact.provenance.map((p:any)=>p.key)).toContainEqual(b.key)
     expect(JSON.stringify(forward)).not.toContain('"resolution"')
     expect(forward.view.coverage.some((x:any)=>x.state==="partial"&&x.scope==="documentary discovery")).toBe(true)
     const inverse=await history(select(b))
-    expect(inverse.status).toBe("available");expect(ids(inverse)).toContain(canonical(before.claims[0].id))
-    expect(continuityFacts(inverse)).toEqual([fact])
+    expect(inverse.status).toBe("available")
+    const inversePages=await pages(inverse)
+    expect(inversePages.flatMap(ids)).toContain(canonical(before.claims[0].id))
+    expect(inversePages.flatMap(continuityFacts)).toEqual([fact])
     const comparison=await history({operation:"compare",question:"Compare documentary revisions",left:{kind:"known",ref:a.ref.ref},right:{kind:"known",ref:b.ref.ref}})
     expect(comparison.status).toBe("available")
-    expect(comparison.comparison.left_propositions).toContainEqual(before.claims[0].id)
-    expect(comparison.comparison.left_propositions).not.toContainEqual(after.claims[0].id)
-    expect(comparison.comparison.right_propositions).toContainEqual(after.claims[0].id)
-    const oldAction=forward.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(a.key))
+    const comparisonPages=await pages(comparison)
+    const left=comparisonPages.flatMap(v=>v.comparison.left_propositions),right=comparisonPages.flatMap(v=>v.comparison.right_propositions)
+    expect(left).toContainEqual(before.claims[0].id)
+    expect(left).not.toContainEqual(after.claims[0].id)
+    expect(right).toContainEqual(after.claims[0].id)
+    const oldAction=forwardPages.flatMap(v=>v.view.navigation).find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(a.key))
     expect(oldAction).toBeDefined()
     continuity=false
     expect((await history(oldAction.input)).status).toBe("invalidated")

@@ -137,7 +137,13 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
           if(exact.some(p=>same(p,targetPin)))score=Math.max(score,1)
         }
       }
-      if(score>0)scores.set(here,score)
+      if(score>0){
+        // Keep the explicit change receipt in view before neighboring
+        // historical work. The comparison membership itself stays exact.
+        if(!page.pair&&requested.some(p=>p.key.kind==="git-document")&&read.continuities.some(x=>
+          same(x.record,c.pin)&&x.slot===s.slot&&requested.some(p=>same(p,x.fact.old)||same(p,x.fact.next))))score=Math.max(score,2)
+        scores.set(here,score)
+      }
     }
   }
   // Follow exact authored adjacency by slot, not all claims in a record.
@@ -287,17 +293,19 @@ function documentRelations(c:Candidate,s:ReturnType<typeof slots>[number],read:R
   for(const e of s.meaning?.evidence??[])if(e.ref.state==="established"&&(e.role==="subject"||e.role==="citation"))add(e.ref.pin,e.role)
   for(const relation of s.meaning?.relations??[])if(["cites","aligns-with","governing-basis"].includes(relation.kind)&&
     relation.target.kind==="source"&&relation.target.ref.state==="established")add(relation.target.ref.pin,"citation")
-  return [...refs.values()].map(ref=>{
+  const references=[...refs.values()].map(ref=>{
     read.budget.candidate("dependencies",0,0,1)
     return {meaning:"fact",kind:"references-document",from:{kind:"claim",claim:id(c.pin,s.slot)},to:{kind:"document-subject",key:ref.pin.key},
-      role:ref.role as string,provenance:[pin(c.pin),pin(ref.pin)],scope:"Exact retained "+ref.role+" reference",
+      role:ref.role,provenance:[pin(c.pin),pin(ref.pin)],scope:"Exact retained "+ref.role+" reference",
       basis:"Owner-validated committed document identity; not independently established authority, continuity, applicability or satisfaction."}
-  }).concat(read.continuities.filter(x=>same(x.record,c.pin)&&x.slot===s.slot).map(({fact})=>{
+  })
+  const continuity=read.continuities.filter(x=>same(x.record,c.pin)&&x.slot===s.slot).map(({fact})=>{
     read.budget.candidate("dependencies",0,0,1)
-    return {meaning:"fact",kind:"document-continuity",from:{kind:"document-subject",key:fact.old.key} as any,
+    return {meaning:"fact",kind:"document-continuity",from:{kind:"document-subject",key:fact.old.key},
       to:{kind:"document-subject",key:fact.next.key},role:"continuity-basis",provenance:[pin(c.pin),pin(fact.old),pin(fact.next),pin(fact.basis)],
       scope:fact.scope,basis:"Explicit owner-qualified change evidence for these two exact historical representations; no governing-standing or satisfaction inference."}
-  }))
+  })
+  return [...references,...continuity]
 }
 async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number,page?:HistoryNeed){
   // Ranking and material dependency traversal precede optional owner fan-out.
