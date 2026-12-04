@@ -1298,7 +1298,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
         const direct={operation:"discover",question:"Manifest handoff retained exact ci-job citation."}
         const eligible=(await host.invoke("history",direct,recipient,actor.agent)).result
         expect(eligible.status).toBe("available")
-        const final=host.permissionRequests.at(-1)!.resources
+        const final:readonly string[]=host.permissionRequests.at(-1)!.resources
         expect(eligible.view.propositions.some((p:any)=>JSON.stringify(p.evidence).includes('"kind":"ci-job"'))).toBe(true)
         expect(final.some(r=>decodeURIComponent(r).includes("/actions/jobs/11:"))).toBe(true)
         expect(final.some(r=>decodeURIComponent(r).includes("/logs"))).toBe(false)
