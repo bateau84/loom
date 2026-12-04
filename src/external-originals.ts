@@ -523,8 +523,8 @@ type IdentityReads=Readonly<{prior:ReadonlyMap<string,Uint8Array>;acquired:Map<s
 type IdentityAdmission="candidate"|"required"
 type OwnerResponse=Awaited<ReturnType<ExternalOriginalTransport>>
 type OwnerRead=Readonly<{path:string;maxBytes:number}>
-type OwnerStage=Readonly<{kind:"read";reads:readonly OwnerRead[]}>|Readonly<{kind:"decision";resources:readonly string[]}>
-type GroupIO=Readonly<{read(reads:readonly OwnerRead[]):Promise<readonly OwnerResponse[]>;decide(resources:readonly string[]):Promise<void>}>
+type OwnerStage=Readonly<{kind:"read";reads:readonly OwnerRead[];order:number}>|Readonly<{kind:"decision";resources:readonly string[]}>
+type GroupIO=Readonly<{read(reads:readonly OwnerRead[],order:number):Promise<readonly OwnerResponse[]>;decide(resources:readonly string[]):Promise<void>}>
 type GroupLane=Readonly<{sourceID:string;run(io:GroupIO):Promise<void>}>
 type LaneEvent={kind:"stage";stage:OwnerStage}|{kind:"done"}|{kind:"failed";error:unknown}
 function deferred<T>(){
@@ -549,7 +549,7 @@ async function groupedOwnerStages(options:CIStageOptions,repository:string,specs
       event.resolve({kind:"stage",stage})
       return pending.promise
     }
-    const io:GroupIO={read:reads=>exchange({kind:"read",reads}),decide:async resources=>{await exchange({kind:"decision",resources})}}
+    const io:GroupIO={read:(reads,order)=>exchange({kind:"read",reads,order}),decide:async resources=>{await exchange({kind:"decision",resources})}}
     return {sourceID:spec.sourceID,
       start(){task=Promise.resolve().then(()=>spec.run(io)).then(()=>event.resolve({kind:"done"}),error=>event.resolve({kind:"failed",error}));return event.promise},
       resume(values:readonly OwnerResponse[]){
@@ -569,7 +569,8 @@ async function groupedOwnerStages(options:CIStageOptions,repository:string,specs
       const ready=events.flatMap((event,index)=>event.kind==="stage"?[{index,stage:event.stage}]:[])
       // Revalidation is a separate stage, including at the exact GET ceiling.
       const reads=ready.filter(e=>e.stage.kind==="read")
-      const group=reads.length?reads:ready
+      const order=Math.min(...reads.map(e=>e.stage.kind==="read"?e.stage.order:Infinity))
+      const group=reads.length?reads.filter(e=>e.stage.kind==="read"&&e.stage.order===order):ready
       const acquisitions=new Map<string,{maxBytes:number;sources:Set<string>}>()
       const resources=new Set<string>()
       for(const {index,stage} of group){
@@ -674,7 +675,11 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       if(!grouped||calls+paths.length>EXTERNAL_ORIGINAL_LIMITS.calls)throw new SemanticReadInvalidated()
       budget.check()
       if(canonical(authority.invocation)!==canonical(invocation))throw new SemanticReadInvalidated()
-      const responses=await grouped.read(paths.map(path=>({path,maxBytes:EXTERNAL_ORIGINAL_LIMITS.apiBytes})))
+      const order=(path:string)=>path===prefix?0:path.startsWith(prefix+"/git/commits/")?1:
+        path.startsWith(prefix+"/actions/runs?")?2:path.includes("/jobs?")?4:path.startsWith(prefix+"/actions/jobs/")?5:3
+      const phase=order(paths[0]!)
+      if(paths.some(path=>order(path)!==phase))throw new SemanticReadInvalidated()
+      const responses=await grouped.read(paths.map(path=>({path,maxBytes:EXTERNAL_ORIGINAL_LIMITS.apiBytes})),phase)
       calls+=paths.length
       return paths.map((path,index)=>{
         const response=responses[index]
@@ -686,7 +691,6 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       })
     }
     const read=async(path:string)=>{
-      if(grouped)return (await readMany([path]))[0]!
       budget.check()
       if(canonical(authority.invocation)!==canonical(invocation))
         return gap("unresolved","recipient-changed","The selected owner is unavailable.")
@@ -703,6 +707,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         resources.add(resource)
         return object(JSON.parse(decode(retained)))
       }
+      if(grouped)return (await readMany([path]))[0]!
       if(direction==="forward"&&!pinned){
         if(!available())return gap("unresolved","processing-limit","The bounded owner selection is incomplete.")
       }else budget.requireExternalStage(sourceID)
@@ -1073,7 +1078,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     }
     const resources=new Set<string>(),transport=options.transport??githubCLITransport()
     const reusable=new Map<string,Uint8Array>(),reuseResources=new Set<string>()
-    let reuseCompleteMembership=false,reuseAuthorized=false
+    let reuseCompleteMembership=false,reuseAuthorized=false,treeDepth=0
     // Original resolution can consume already admitted exact metadata
     // instead of reacquiring the same source past its eight-call cap.
     // Always re-query repository and exact attempt, including the head
@@ -1141,7 +1146,10 @@ export function githubSemanticAccess(options:CIStageOptions){
         for(const resource of selected)resources.add(resource)
       },
       transport:async(path,transportOptions)=>{
-        if(grouped)return (await grouped.read([{path,maxBytes:transportOptions.maxBytes}]))[0]!
+        if(grouped){
+          const phase=path==="/repos/"+target.repository?0:path.includes("/git/commits/")?1:path.includes("/git/trees/")?2+treeDepth++:2+treeDepth
+          return (await grouped.read([{path,maxBytes:transportOptions.maxBytes}],phase))[0]!
+        }
         const cached=reusable.get(path)
         if(cached){budget.check();return {status:200,body:cached}}
         if(target.kind==="blob"){
@@ -1249,7 +1257,7 @@ export function githubSemanticAccess(options:CIStageOptions){
   // Only a previously published indivisible local closure may select this
   // schedule. Other owner combinations retain their established reader.
   const supportsPinnedGroup=(pins:readonly GitHubResolvedPin[],proofs:readonly PinnedForward[])=>{
-    if(!pins.some(isDocumentPin)||!proofs.length||pins.some(p=>!isDocumentPin(p)&&p.key.kind!=="git-commit"))return false
+    if(!pins.some(isDocumentPin)||!pins.some(p=>p.key.kind==="git-commit")||!proofs.length&&!pins.some(p=>p.key.kind==="ci-job"||p.key.kind==="ci-attempt"))return false
     const parsed=pins.map(exactPin),owner=parsed[0]
     return !!owner&&parsed.every(p=>p.repository===owner.repository&&canonical(p.pin.key.repo)===canonical(owner.pin.key.repo))&&
       proofs.every(p=>pins.some(pin=>canonical(pin)===canonical(p.subject))&&validCIFrontier(p.frontier))
@@ -1258,9 +1266,9 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(!supportsPinnedGroup(pins,proofs))throw new SemanticReadInvalidated()
     const repository=exactPin(pins[0]!).repository,prefix="/repos/"+repository
     const lanes:GroupLane[]=pins.map(pin=>{
-      const document=isDocumentPin(pin)
-      if(!document&&pin.key.kind!=="git-commit")throw new SemanticReadInvalidated()
-      const sourceID=document?prefix+"/blob/"+pin.key.commit+"/"+pin.key.path:prefix+"/commit/"+(pin as GitHubCommitPin).key.commit
+      const key=pin.key
+      const sourceID=key.kind==="git-document"?prefix+"/blob/"+key.commit+"/"+key.path:key.kind==="git-commit"?prefix+"/commit/"+key.commit:
+        prefix+"/actions/runs/"+key.run+"/attempts/"+key.attempt+(key.kind==="ci-job"?"/jobs/"+key.job:"")
       return {sourceID,run:async io=>{
         const stage=await identity(pin,"required",false,io)
         if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))throw new SemanticReadInvalidated()

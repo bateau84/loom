@@ -394,7 +394,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     if(!proof)return undefined
     const pins=selected.material.filter((p):p is GitHubResolvedPin=>!isLedgerPin(p))
     const proofs=ciSubjects.map((subject,i)=>({subject,frontier:ciFrontiers[i]!,digest:ciProofDigests[i]!}))
-    if(origins.length||external.length||subjects.length||!github?.supportsPinnedGroup(pins,proofs))return false
+    if(origins.length||external.length||subjects.length||pins.some(p=>!isDocumentPin(p)&&p.key.kind!=="git-commit")||!github?.supportsPinnedGroup(pins,proofs))return false
     // Charge every exact source's complete identity chain, sharing only
     // the same current repository acquisition. Other identical same-stage
     // GETs may reduce actual cost but never inflate this issuance bound.

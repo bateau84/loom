@@ -1169,11 +1169,15 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
       const original=JSON.parse(stream)
       expect(hash(canonical(original.value))).toBe(inspected.representation.representation_sha256)
       expect(original.value.original.log.content).toBe(routes.get(prefix+"/actions/jobs/"+jobKey.job+"/logs"))
-      const inverse=inspected.navigation.find((n:any)=>n.purpose==="expand")
-      expect(inverse).toBeDefined()
-      const back=(await host.invoke("history",inverse.input,recipient,actor.agent)).result
-      expect(back.status).toBe("available")
-      if(scenario==="six-row inspection")return
+      if(scenario==="six-row inspection"){
+        const inverse=inspected.navigation.find((n:any)=>n.purpose==="expand")
+        expect(inverse).toBeDefined()
+        const inverseStart=calls.length,inversePermissions=host.permissionRequests.length
+        const back=(await host.invoke("history",inverse.input,recipient,actor.agent)).result
+        console.log("T08 inverse",JSON.stringify({status:back.status,result:back.status==="available"?undefined:back,get:calls.slice(inverseStart),decisions:host.permissionRequests.length-inversePermissions}))
+        expect(back.status).toBe("available")
+        return
+      }
       const freshAction=await findAction("ci-job")
       expect(freshAction).toBeDefined()
       const fresh=(await host.invoke("history",freshAction.input,recipient,actor.agent)).result
