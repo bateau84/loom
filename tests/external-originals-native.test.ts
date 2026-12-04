@@ -570,3 +570,53 @@ test("T06 M06 required candidate preflight cannot discard a unit on shared budge
   expect(f.native).toEqual([])
   expect(()=>options.budget.check()).toThrow()
 })
+
+
+/** T07 owner-local discriminators. No claim of installed corpus qualification. */
+test("T07 independently establishes an exact committed document only within an authorized corpus",async()=>{
+  const f=ciAssociationFixture()
+  const url="https://github.com/"+repository+"/blob/"+commit+"/restore_test.go"
+  const corpusCalls:string[][]=[]
+  const options={...f.options(),assertDocumentCorpus:async(name:string,root:string)=>{
+    corpusCalls.push([name,root]);return 42
+  }}
+  const access=githubSemanticAccess(options)
+  const selected=await access.identity({kind:"github",locator:url,corpus_root:""})
+  expect(selected.coverage).toBe("exact")
+  expect(selected.pin).toEqual({key:{kind:"git-document",repo:f.repo,root:"",commit,path:"restore_test.go",blob:f.blob},
+    revision:`commit:${commit}:blob:${f.blob}`,representation:"git-blob",resolution:{kind:"github",locator:url}})
+  expect(corpusCalls).toEqual([[repository,""]])
+  expect(f.calls).toEqual([prefix,prefix+"/git/commits/"+commit,prefix+"/git/trees/"+tree,prefix+"/git/blobs/"+f.blob])
+  const original=await access.original(selected.pin,"git-blob")
+  expect(original.value.original).toMatchObject({blob_sha:f.blob,content:f.source.toString("utf8"),content_sha256:hash(f.source)})
+  expect(original.representation_sha256).toMatch(/^[a-f0-9]{64}$/)
+  expect(f.calls).toHaveLength(4)
+})
+
+test("T07 missing corpus authority, path outside root and numeric repository mismatch fail before original reads",async()=>{
+  const url="https://github.com/"+repository+"/blob/"+commit+"/restore_test.go"
+  for(const control of ["absent","outside","wrong-repository"]){
+    const f=ciAssociationFixture()
+    const options={...f.options(),...(control==="absent"?{}:{assertDocumentCorpus:async()=>control==="wrong-repository"?43:42})}
+    const selected=await githubSemanticAccess(options).identity({kind:"github",locator:url,corpus_root:control==="outside"?"docs":""})
+    expect(selected.coverage).not.toBe("exact")
+    expect(selected.pin).toBeNull()
+    expect(f.calls).toEqual(control==="wrong-repository"?[prefix]:[])
+  }
+})
+
+test("T07 retained exact document cannot substitute a changed blob or another corpus",async()=>{
+  const f=ciAssociationFixture()
+  const url="https://github.com/"+repository+"/blob/"+commit+"/restore_test.go"
+  const options={...f.options(),assertDocumentCorpus:async()=>42}
+  const forged={key:{kind:"git-document",repo:f.repo,root:"",commit,path:"restore_test.go",blob:"f".repeat(40)},
+    revision:`commit:${commit}:blob:${"f".repeat(40)}`,representation:"git-blob",resolution:{kind:"github",locator:url}}
+  const selected=await githubSemanticAccess(options).identity(forged)
+  expect(selected.coverage).not.toBe("exact")
+  expect(selected.pin).toBeNull()
+  expect(f.calls).not.toContain(prefix+"/git/blobs/"+f.blob)
+  const other={...forged,key:{...forged.key,root:"docs"}}
+  const calls=f.calls.length
+  expect((await githubSemanticAccess(options).identity(other)).coverage).not.toBe("exact")
+  expect(f.calls).toHaveLength(calls)
+})
