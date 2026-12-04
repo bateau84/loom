@@ -10,7 +10,8 @@ from installed_host_smoke import PrivateHost, isolated_environment, require
 from installed_instruction_variants import verify_host_version
 from installed_historical_evidence import verify_candidate
 from installed_questions import request, idle, events, event_count, result_value
-from installed_t08_observations import Capture, composed_journey
+from installed_t08_observations import Capture, composed_journey, dump
+from t08_fixture_support import VARIANTS, fixture_inputs, install_owner_probe
 
 QUESTION = "What do we know about watcher teardown and icon loss?"
 
@@ -28,6 +29,10 @@ def run(args):
     host = None
     try:
         report["identity"] = verify_candidate(args, repo)
+        fixture_config = fixture_inputs(t08, getattr(args, "t08_inputs", None)) if t08 else None
+        if capture:
+            dump(output/"fixture-inputs.json", fixture_config)
+            report["fixture_input_sha256"] = hashlib.sha256((output/"fixture-inputs.json").read_bytes()).hexdigest()
         with tempfile.TemporaryDirectory(prefix="loom-t05-") as tmp:
             root = Path(tmp).resolve()
             try:
@@ -38,6 +43,7 @@ def run(args):
                     env.update({"GH_TOKEN":os.environ["GH_TOKEN"],"GH_HOST":"github.com","LOOM_T06_GITHUB":"1" if (args.t06_github or t08) else "0","LOOM_T07_DOCUMENT":"1" if (args.t07_document or t08) else "0",
                                 "LOOM_T07_CONTINUITY":"1" if args.t07_continuity else "0", "LOOM_T08_COMPOSED":"1" if t08 else "0"})
                     host_output=root/"host-evidence";host_output.mkdir()
+                    if capture: report["owner_probe"] = install_owner_probe(root, env, output)
                 env.update({"LOOM_T05_FIXTURE":str(root), "LOOM_T05_PACKAGE":str(args.plugin.resolve()),
                             "OPENCODE_FILEWATCHER_DISABLE":"1", "OPENCODE_DISABLE_MODELS_FETCH":"1",
                             "OPENCODE_FLAGS":"sqlite_fts,-media_blob,-full_codemode"})
@@ -46,7 +52,10 @@ def run(args):
                 subprocess.run(["git","init","-q",str(project)],env=env,check=True)
                 subprocess.run(["git","-C",str(project),"-c","user.name=T05 fixture","-c","user.email=t05@example.invalid",
                                 "commit","--allow-empty","-qm","synthetic T05"],env=env,check=True)
-                (project/".loom.yaml").write_text("agents: {}\ninstructions: {enabled: false}\nledger: {capture: off}\n")
+                fixture_yaml="agents: {}\ninstructions: {enabled: false}\nledger: {capture: off}\n"
+                if capture: fixture_yaml+="learning: {incremental: false, interpretation: {enabled: false}}\n"
+                (project/".loom.yaml").write_text(fixture_yaml)
+                if capture: (output/"fixture-loom.yaml").write_text(fixture_yaml)
                 def rule(action,resource,effect): return {"action":action,"resource":resource,"effect":effect}
                 def agent(role):
                     return {"description":"Controlled T05 only","mode":"primary","model":"question-fixture/"+role,
@@ -77,20 +86,71 @@ def run(args):
                 def session(role):
                     return request(host,"POST","/api/session",{"agent":"t05-"+role,"title":"Synthetic T05",
                         "model":{"providerID":"question-fixture","id":role},"location":{"directory":str(project)}})["id"]
-                def invoke(sid,role,name,value,prompt=None,final_action=None,cancelled=False):
+                def drive_native(sid, decision):
+                    require(decision in ("once", "reject"), "Unsupported controlled reply")
+                    deadline=time.monotonic()+60
+                    replied=set()
+                    while time.monotonic()<deadline:
+                        pending=request(host,"GET",f"/api/session/{sid}/permission")
+                        if pending:
+                            require(len(pending)==1, "Multiple pending native assertions")
+                            item=pending[0]
+                            metadata=item.get("metadata",{})
+                            require(metadata.get("purpose")=="historical-engineering-evidence" and metadata.get("recipient_session_id")==sid,
+                                    "Unexpected native permission audience")
+                            if item["id"] not in replied:
+                                require(len(replied)<24 and (decision!="reject" or not replied), "Unexpected repeated native prompt")
+                                capture.note("native-asked", session=sid, request=item)
+                                reply={"decision":decision}
+                                result=request(host,"POST",f"/api/session/{sid}/permission/{item['id']}/reply",reply)
+                                capture.note("native-reply", session=sid, request_id=item["id"], reply=reply, result=result)
+                                replied.add(item["id"])
+                        elif sid not in request(host,"GET","/api/session/active"):
+                            break
+                        time.sleep(.05)
+                    else:
+                        raise RuntimeError("Controlled permission observation deadline")
+                    capture.note("native-prompt-count", session=sid, replies=len(replied))
+
+                def invoke(sid,role,name,value,prompt=None,final_action=None,cancelled=False,permission_reply=None):
                     nonce=secrets.token_hex(8)
                     jobs[sid]={"nonce":nonce,"name":name,"role":role,"input":value,"prompt":prompt or "Controlled T05 action "+nonce,"pauseFinal":bool(final_action)}
                     (root/"jobs.json").write_text(json.dumps(jobs))
                     start=event_count(root)
                     observation = capture.begin(sid, jobs[sid], start) if capture else None
+                    if capture:
+                        try:
+                            request(host,"POST",f"/api/session/{sid}/prompt",{"text":jobs[sid]["prompt"]})
+                            if permission_reply is not None:
+                                drive_native(sid,permission_reply)
+                            if final_action:
+                                deadline=time.monotonic()+30
+                                def at_barrier():
+                                    return any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start))
+                                while time.monotonic()<deadline and not at_barrier():
+                                    if any(e["type"]=="tool-after" and e["data"].get("sessionID")==sid for e in events(root,after=start)):break
+                                    time.sleep(.05)
+                                ready=at_barrier()
+                                capture.note("final-barrier",session=sid,reached=ready,invocation=observation)
+                                if ready:
+                                    try: final_action()
+                                    finally: (root/("release-"+nonce)).write_text("release")
+                            idle(host,[sid],timeout=120)
+                        finally:
+                            rows=events(root,after=start)
+                            own=[e for e in rows if e["type"]=="tool-after" and e["data"].get("sessionID")==sid]
+                            nested=[e for e in own if e["data"].get("tool") in ("loom_"+name,"loom."+name)]
+                            captured=capture.finish(observation,rows,nested)
+                            try: capture.note("native-pending-after",session=sid,requests=request(host,"GET",f"/api/session/{sid}/permission"))
+                            except Exception as error: capture.note("native-pending-observation-error",session=sid,error_type=type(error).__name__)
+                        return captured
                     request(host,"POST",f"/api/session/{sid}/prompt",{"text":jobs[sid]["prompt"]})
                     if final_action:
                         deadline=time.monotonic()+30
                         while time.monotonic()<deadline and not any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start)):
                             time.sleep(.05)
                         ready=any(e["type"]=="final-ready" and e["data"]["sessionID"]==sid for e in events(root,after=start))
-                        if capture: capture.note("final-barrier", session=sid, reached=ready, invocation=observation)
-                        else: require(ready,"Missing consumer final barrier")
+                        require(ready,"Missing consumer final barrier")
                         if ready:
                             final_action()
                             (root/("release-"+nonce)).write_text("release")
@@ -98,8 +158,6 @@ def run(args):
                     rows=events(root,after=start)
                     own=[e for e in rows if e["type"]=="tool-after" and e["data"].get("sessionID")==sid]
                     nested=[e for e in own if e["data"].get("tool") in ("loom_"+name,"loom."+name)]
-                    if capture:
-                        return capture.finish(observation, rows, nested)
                     if cancelled:
                         require(not any(e["data"]["status"]=="completed" for e in nested),"Cancelled consumer released a completed result")
                         require(request(host,"GET",f"/api/session/{sid}/permission")==[],"Pre-final consumer cancellation left a pending native assertion")
@@ -175,13 +233,36 @@ def run(args):
                 a,b,c,noise=[session("reader") for _ in range(4)]
                 def add(sid,statement,semantic,kind="concern",**extra):
                     r=invoke(sid,"reader","record",{"operation":"add","kind":kind,"statement":statement,"semantic":{"version":1,**semantic},**extra})
-                    require(r["format"]=="loom-semantic-record/v1","Missing actual ordinary producer acknowledgement")
+                    require(r is not None and r.get("format")=="loom-semantic-record/v1","Missing actual ordinary producer acknowledgement")
                     return r
                 if external:
-                    def restart():
+                    def restart(label="restart", review=False):
                         nonlocal host
                         host.close();host=None
+                        if capture:
+                            snapshot=capture.snapshot(root,label+"-stopped")
+                            if review:
+                                for name in ("location.json","prepared.json"):
+                                    shutil.copyfile(root/name,output/name)
+                                ready=output/"fixture-ready.json"
+                                dump(ready,{"variant":t08,"fixture_inputs":fixture_config,"source":report["identity"]["source_head"],
+                                            "roles":report["fixture_roles"],"snapshot":snapshot,
+                                            "owner_inputs":report["owner_inputs"]})
+                                digest=hashlib.sha256(ready.read_bytes()).hexdigest()
+                                report["fixture_ready_sha256"]=digest
+                                capture.note("fixture-ready",sha256=digest)
+                                if getattr(args,"t08_await_review",False):
+                                    marker=output/"fixture-approved.sha256"
+                                    deadline=time.monotonic()+900
+                                    while not marker.exists() and time.monotonic()<deadline: time.sleep(.25)
+                                    require(marker.is_file() and marker.read_text().strip()==digest,
+                                            "Reviewer fixture acknowledgement absent, expired, or mismatched")
+                                    capture.note("fixture-acknowledged",sha256=digest)
+                                    report["fixture_gate"]="ACKNOWLEDGED"
+                                else:
+                                    report["fixture_gate"]="NOT REQUESTED"
                         host=boot("t06-restart",{})
+                        if capture: capture.snapshot(root,label+"-reopened")
                     if t08:
                         def set_permissions(sid, role, extra):
                             permissions=agent(role)["permissions"]+extra
@@ -189,7 +270,11 @@ def run(args):
                             result=request(host,"PATCH",f"/api/session/{sid}",{"permissions":permissions})
                             capture.note("native-policy-response", session=sid, result=result)
                             return result
-                        composed_journey(root, report, capture, t08, (a,b,c,noise), session, add, invoke, restart, set_permissions)
+                        def interrupt(sid):
+                            result=request(host,"POST",f"/api/session/{sid}/interrupt?resume=false")
+                            capture.note("native-interrupt",session=sid,result=result)
+                            return result
+                        composed_journey(root, report, capture, t08, fixture_config, (a,b,c,noise), session, add, invoke, restart, set_permissions, interrupt)
                     elif args.t07_document:run_t07_document(root,report,a,add,invoke,restart)
                     elif args.t07_continuity:run_t07_continuity(root,report,a,add,invoke,restart)
                     else:run_t06_github(root,report,a,add,invoke,restart)
@@ -402,6 +487,9 @@ def run(args):
                 if capture:
                     for name in ("location.json","prepared.json"):
                         if (root/name).is_file(): shutil.copyfile(root/name,output/name)
+                    if (root/"prepared.json").is_file():
+                        try: report["final_store"]=capture.snapshot(root,"final-stopped")
+                        except Exception as error: capture.note("final-snapshot-error",error_type=type(error).__name__)
     except Exception as error:
         if capture: capture.note("runner-error", error_type=type(error).__name__, error=str(error))
         raise
@@ -711,5 +799,7 @@ if __name__=="__main__":
     mode.add_argument("--t06-github",action="store_true")
     mode.add_argument("--t07-document",action="store_true")
     mode.add_argument("--t07-continuity",action="store_true")
-    mode.add_argument("--t08-variant", choices=("permitted-only","denied-early","denied-late"))
+    mode.add_argument("--t08-variant", choices=tuple(VARIANTS))
+    p.add_argument("--t08-inputs", type=Path, help="Bounded synthetic fixture parameter JSON")
+    p.add_argument("--t08-await-review", action="store_true", help="Require fixture receipt acknowledgement before consumers")
     run(p.parse_args())

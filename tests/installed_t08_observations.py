@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from urllib.parse import quote
+from t08_fixture_support import ledger_snapshot
 
 REPOSITORY = "bateau84/loom"
 BASE = "https://github.com/" + REPOSITORY
@@ -18,8 +20,6 @@ HEAD = "db4bb9331666edf7a9b75969a6ac04bd4160177c"
 OTHER = "31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
 DOC = "fef94a3d239d468708c2e1637c7443cd706cebc2"
 DOC_PATH = "docs/anchors/semantic-engineering.md"
-QUESTION = "What do we know about manifest handoff race during rotation?"
-B_QUESTION = "What is the remaining zeptosecond xenolith gyroscope decision?"
 
 
 def dump(path: Path, value):
@@ -48,12 +48,29 @@ class Capture:
         dump(directory / "invocation.json", {
             "stage": self.label, "session": sid, "job": job,
             "audit_offset": audit_offset,
+            "owner_io_offset": self.owner_io_offset(), "started_ns": time.time_ns(),
         })
         return name
+
+    def owner_io_offset(self):
+        trace = self.output / "owner-io.ndjson"
+        return trace.stat().st_size if trace.exists() else 0
+
+    def snapshot(self, root, label):
+        prepared = json.loads((root / "prepared.json").read_text())
+        path = Path(prepared["path"]).resolve(strict=True)
+        if not path.is_relative_to(root.resolve()):
+            raise RuntimeError("Diagnostic Store is not within private fixture")
+        result = ledger_snapshot(path)
+        result["store_id"] = prepared["storeID"]
+        dump(self.output / ("ledger-" + label + ".json"), result)
+        self.note("ledger-snapshot", label=label, rows=len(result["rows"]), rows_sha256=result["rows_sha256"])
+        return {"store_id": prepared["storeID"], "rows_sha256": result["rows_sha256"], "rows": len(result["rows"])}
 
     def finish(self, name, rows, nested):
         directory = self.calls / name
         dump(directory / "events.json", rows)
+        dump(directory / "observation-end.json", {"owner_io_offset": self.owner_io_offset(), "ended_ns": time.time_ns()})
         # Record rather than silently choose between missing/multiple calls.
         dump(directory / "nested-tool-events.json", nested)
         completed = [e for e in nested if e["data"].get("status") == "completed"]
@@ -113,8 +130,9 @@ def offer(result, purpose, kind=None):
                  (kind is None or n.get("target", {}).get("key", {}).get("kind") == kind)), None)
 
 
-def composed_journey(root, report, capture, variant, producers, session, add, invoke, restart, set_permissions):
+def composed_journey(root, report, capture, variant, config, producers, session, add, invoke, restart, set_permissions, interrupt):
     a, b, c, noise = producers
+    question, b_question = config["question"], config["b_question"]
     report["fixture_roles"] = {"A": a, "B": b, "C": c, "noise": noise}
     report["owner_inputs"] = {"repository": REPOSITORY, "ci_commit": HEAD,
                               "other_commit": OTHER, "document_commit": DOC, "document_path": DOC_PATH}
@@ -159,9 +177,14 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         "next_discriminating_check": "Trace the installed publisher retry and ownership transition.",
     })
     claim = {"kind": "claim", "claim": anchor["claims"][0]["id"]}
-    record(a, "Manifest handoff race: later isolated retry retained one publisher.", {
+    acknowledgement_offer = next((r["reference"] for r in anchor["record_references"] if r["target"]["kind"] == "claim"), None)
+    capture.note("returned-record-reference", reference=acknowledgement_offer, session=a)
+    if acknowledgement_offer is None:
+        raise RuntimeError("Ordinary anchor acknowledgement lacks its required typed claim offer")
+    a_check = record(a, "Manifest handoff race: later isolated retry retained one publisher.", {
         "subjects": [source(known_commit(HEAD))],
-        "relations": [{"kind": "assesses", "target": claim, "scope": "Synthetic isolated A retry only"}],
+        "relations": [{"kind": "assesses", "target": acknowledgement_offer, "scope": "Synthetic isolated A retry only"}],
+        "evidence": [{"ref": document(), "role": "citation"}],
         "checks": [{"proposition": "One active publisher", "subject": source(known_commit(HEAD)),
                     "result": "pass", "method": "Synthetic isolated authored check",
                     "coverage": "A only; not actual workflow verification"}],
@@ -169,9 +192,14 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
 
     def seed_b():
         stage("B-denied-source")
-        contrary = record(b, "Manifest handoff race: an earlier isolated retry left two publishers active.", {
+        extra_relations = [
+            {"kind": "challenges", "target": {"kind": "claim", "claim": a_check["claims"][0]["id"]}, "scope": "Synthetic B-only degree variation"},
+            {"kind": "challenges", "target": claim, "scope": "Independent synthetic B-only challenge"},
+        ][:config["extra_relations"]]
+        padding = (" hidden rotation" * (config["padding"] + 1))[:config["padding"]]
+        contrary = record(b, config["b_text"] + padding, {
             "subjects": [source(known_commit(OTHER))],
-            "relations": [{"kind": "assesses", "target": claim, "scope": "Synthetic B retry only"}],
+            "relations": [{"kind": "assesses", "target": claim, "scope": "Synthetic B retry only"}, *extra_relations],
             "checks": [{"proposition": "One active publisher", "subject": source(known_commit(OTHER)),
                         "result": "fail", "method": "Synthetic B authored check", "coverage": "B only"}],
             "evidence": [{"ref": document(), "role": "citation"}],
@@ -182,15 +210,14 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
             "next_discriminating_check": "Reproduce the zeptosecond xenolith gyroscope retry.",
             "limitations": ["Only B has this attributed judgment."],
         })
-        if variant == "denied-late":
-            record(b, "Manifest handoff race during rotation duplicate publication duplicate publication.", {
-                "relations": [{"kind": "challenges", "target": claim, "scope": "Synthetic B lexical competitor"}],
+        for index in range(config["extra_records"]):
+            record(b, f"Manifest handoff race during rotation duplicate publication, hidden competitor {index}.", {
                 "limitations": ["B-only additional material."],
             })
         return contrary, exclusive
 
     denied = variant != "permitted-only"
-    b_records = seed_b() if variant == "denied-early" else None
+    b_records = seed_b() if denied and config["order"] == "early" else None
     stage("C-independent-document")
     record(c, "Manifest handoff race: documentary assessment leaves the installed retry unresolved.", {
         "evidence": [{"ref": document(), "role": "citation"}],
@@ -203,7 +230,7 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
     })
     stage("unrelated-distractor")
     record(noise, "Unrelated fixture package cache cleanup.", {}, kind="result")
-    if variant == "denied-late":
+    if denied and config["order"] == "late":
         b_records = seed_b()
     if denied:
         stage("C-dependent-on-B")
@@ -213,19 +240,20 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
             "limitations": ["Depends on B; no independent claim about the shared document."],
         })
     stage("stop-and-reopen")
-    restart()
+    restart("ordinary-fixture", review=True)
 
     # Obtain the exclusive B page first, then the mixed page so its parent
     # remains the newest binding at the actual final-release barrier.
     sid = session("direct")
     report["revocation_recipient"] = sid
     stage("initial-B-only-question")
-    old = discover(sid, B_QUESTION)
+    old = discover(sid, b_question)
     stage("initial-authorized-question")
-    before = discover(sid, QUESTION)
+    before = discover(sid, question)
     reselect = offer(before, "reselect")
     stale_mixed = offer(before, "inspect")
     stale_b = offer(old, "inspect")
+    stale_reference = next((r for r in view(before).get("record_references", []) if r["target"]["kind"] == "claim"), None)
     revoked = False
 
     def revoke():
@@ -245,6 +273,20 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         stage("old-returned-action-after-revocation")
         follow(sid, stale_mixed, "pre-revocation mixed-parent exact action")
         follow(sid, stale_b, "pre-revocation B-only exact action")
+        stage("old-parent-write-after-revocation")
+        capture.note("returned-record-reference", reference=stale_reference, session=sid)
+        if stale_reference is not None:
+            capture.snapshot(root, "before-refused-write")
+            invoke(sid, "direct", "record", {"operation": "add", "kind": "result",
+                "statement": "Synthetic post-revocation write control.", "semantic": {"version": 1,
+                "relations": [{"kind": "supports", "target": stale_reference["reference"], "scope": "Previously returned parent"}],
+                "evidence": [{"ref": document(), "role": "citation"}]}})
+            capture.snapshot(root, "after-refused-write")
+        stage("indivisible-exact-comparison-after-denial")
+        history(sid, {"operation": "compare", "question": question,
+            "left": known_commit(HEAD), "right": known_commit(OTHER)})
+        stage("indivisible-known-original-after-denial")
+        history(sid, {"operation": "inspect", "ref": known_commit(OTHER)["ref"], "representation": "owner-original"})
     stage("returned-reselection-after-denial")
     follow(sid, reselect, "fresh sufficient selection offer")
     stage("returned-B-reselection-after-denial")
@@ -265,11 +307,25 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         capture.note("page-chain-stop", label=label, continuation_still_returned=offer(current, "continue") is not None)
 
     stage("matched-sufficient-fresh-question")
-    pages(reader, discover(reader, QUESTION), "matched sufficient continuation")
+    pages(reader, discover(reader, question), "matched sufficient continuation")
     stage("matched-insufficient-fresh-question")
-    pages(reader, discover(reader, B_QUESTION), "matched insufficient continuation")
+    pages(reader, discover(reader, b_question), "matched insufficient continuation")
     stage("foreign-recipient-action")
     follow(reader, stale_mixed, "old mixed parent action from different recipient")
+
+    # These scripted operator replies exercise native permission mechanics,
+    # not participant consent. Run after the matched observations.
+    if not denied:
+        ask = {"action": "read", "resource": "loom:evidence:discover:session:" + a, "effect": "ask"}
+        for decision in ("once", "reject"):
+            stage("native-" + decision)
+            set_permissions(reader, "direct", [*rules(reader), ask])
+            history(reader, {"operation": "discover", "question": question}, prompt=question,
+                    permission_reply=decision)
+        set_permissions(reader, "direct", rules(reader))
+        stage("native-pre-final-interruption")
+        history(reader, {"operation": "discover", "question": question}, prompt=question,
+                final_action=lambda: interrupt(reader))
 
     # Exercise the actual returned action inputs. Each source is selected by
     # a visible type, not a hidden contributor ID or synthesized handle.
@@ -288,11 +344,11 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         return None
 
     stage("returned-comparison")
-    pages(reader, follow(reader, find_action(QUESTION, "compare"), "comparison"), "comparison continuation")
+    pages(reader, follow(reader, find_action(question, "compare"), "comparison"), "comparison continuation")
     citations = []
     for kind in ("ledger", "ci-job", "git-document"):
         stage("returned-exact-" + kind)
-        action = find_action(QUESTION, "inspect", kind)
+        action = find_action(question, "inspect", kind)
         original = follow(reader, action, "named exact " + kind)
         if original is None:
             continue
@@ -313,7 +369,7 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         # Retrieve a fresh exact binding, not a potentially evicted offer.
         if not denied:
             stage("standalone-reference-" + kind)
-            original = follow(reader, find_action(QUESTION, "inspect", kind), "fresh exact for reference")
+            original = follow(reader, find_action(question, "inspect", kind), "fresh exact for reference")
             refs = (original or {}).get("record_references", [])
             if refs:
                 statement = "Manifest handoff retained exact " + kind + " citation."
@@ -326,9 +382,21 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
             else:
                 capture.note("record-reference-not-returned", target_kind=kind)
 
+    if not denied:
+        stage("permitted-combined-page-write")
+        parent = discover(reader, question)
+        ref = next((r for r in view(parent).get("record_references", []) if r["target"]["kind"] == "claim"), None)
+        capture.note("returned-record-reference", reference=ref, session=reader)
+        if ref is not None:
+            capture.snapshot(root, "before-permitted-write")
+            invoke(reader, "direct", "record", {"operation": "add", "kind": "result",
+                "statement": "Synthetic combined parent write control.", "semantic": {"version": 1,
+                "relations": [{"kind": "supports", "target": ref["reference"], "scope": "Current parent"}],
+                "evidence": [{"ref": document(), "role": "citation"}]}})
+            capture.snapshot(root, "after-permitted-write")
     if citations:
         stage("restart-for-retained-references")
-        restart()
+        restart("retained-references")
         fresh = session("direct")
         set_permissions(fresh, "direct", rules(fresh))
         for kind, statement in citations:
@@ -340,7 +408,7 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         stage("optional-owner-disabled")
         (root / "disable-github").write_text("disabled")
         try:
-            discover(reader, QUESTION)
+            discover(reader, question)
         finally:
             (root / "disable-github").unlink()
     report["status"] = "OBSERVATION SEQUENCE FINISHED"
