@@ -1523,8 +1523,10 @@ test("T08 retained exact job uses its validated membership at the preflight boun
       const finalResources=[...new Set([...row.parent.decisions.at(-1)!,...childWork.decisions.flat()])]
       const parentWork={...planned.work,decisions:row.parent.decisions.slice(0,-1)}
       expect(parentWork.ownerCalls).toBe(actualParent.ownerCalls)
-      expect([...parentWork.exactCalls]).toEqual([...actualParent.exactCalls])
-      expect(parentWork.decisions.map(a=>a.length)).toEqual(control.parent.decisions.slice(0,-1).map(a=>a.length))
+      expect([...parentWork.exactCalls].sort()).toEqual([...actualParent.exactCalls].sort())
+      // Fresh fixtures use generated record IDs, so independent owner admission
+      // order can differ. Capacity depends on the whole charged stage sets.
+      expect(parentWork.decisions.map(a=>a.length).sort((a,b)=>a-b)).toEqual(control.parent.decisions.slice(0,-1).map(a=>a.length).sort((a,b)=>a-b))
       expect(futureReadFits(row.profile,parentWork,childWork,finalResources,planned.opaque)).toBe(true)
       expect(reference.trace.afterFinal!.admittedVisits).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.admittedVisits)
       expect(reference.trace.afterFinal!.preflightUnits).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.preflightUnits)
