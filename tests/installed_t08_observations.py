@@ -19,7 +19,7 @@ OTHER = "31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
 DOC = "fef94a3d239d468708c2e1637c7443cd706cebc2"
 DOC_PATH = "docs/anchors/semantic-engineering.md"
 QUESTION = "What do we know about manifest handoff race during rotation?"
-B_QUESTION = "What is the remaining zeptosecond publisher isolation decision?"
+B_QUESTION = "What is the remaining zeptosecond xenolith gyroscope decision?"
 
 
 def dump(path: Path, value):
@@ -177,9 +177,9 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
             "evidence": [{"ref": document(), "role": "citation"}],
             "limitations": ["Shared documentary citation is not proof of B failure."],
         }, kind="assessment", verdict="fail")
-        exclusive = record(b, "Zeptosecond publisher isolation decision requires an additional retry check.", {
-            "subjects": [{"kind": "described", "description": "Zeptosecond publisher isolation decision"}],
-            "next_discriminating_check": "Reproduce the zeptosecond isolation retry.",
+        exclusive = record(b, "Zeptosecond xenolith gyroscope decision requires an additional retry check.", {
+            "subjects": [{"kind": "described", "description": "Zeptosecond xenolith gyroscope decision"}],
+            "next_discriminating_check": "Reproduce the zeptosecond xenolith gyroscope retry.",
             "limitations": ["Only B has this attributed judgment."],
         })
         if variant == "denied-late":
@@ -249,10 +249,19 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
     reader = session("direct")
     report["matched_recipient"] = reader
     set_permissions(reader, "direct", rules(reader))
+    def pages(sid, first, label):
+        current = first
+        for _ in range(32):
+            continuation = offer(current, "continue")
+            if continuation is None:
+                break
+            current = follow(sid, continuation, label)
+        capture.note("page-chain-stop", label=label, continuation_still_returned=offer(current, "continue") is not None)
+
     stage("matched-sufficient-fresh-question")
-    matched = discover(reader, QUESTION)
+    pages(reader, discover(reader, QUESTION), "matched sufficient continuation")
     stage("matched-insufficient-fresh-question")
-    discover(reader, B_QUESTION)
+    pages(reader, discover(reader, B_QUESTION), "matched insufficient continuation")
 
     # Exercise the actual returned action inputs. Each source is selected by
     # a visible type, not a hidden contributor ID or synthesized handle.
@@ -271,7 +280,7 @@ def composed_journey(root, report, capture, variant, producers, session, add, in
         return None
 
     stage("returned-comparison")
-    follow(reader, find_action(QUESTION, "compare"), "comparison")
+    pages(reader, follow(reader, find_action(QUESTION, "compare"), "comparison"), "comparison continuation")
     citations = []
     for kind in ("ledger", "ci-job", "git-document"):
         stage("returned-exact-" + kind)

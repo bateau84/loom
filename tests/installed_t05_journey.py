@@ -19,7 +19,7 @@ def run(args):
     t08 = getattr(args, "t08_variant", None)
     external = bool(t08 or args.t06_github or args.t07_document or args.t07_continuity)
     if t08: os.umask(0o077)
-    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    output.mkdir(parents=True, exist_ok=False, mode=0o700 if t08 else 0o777)
     capture = Capture(output) if t08 else None
     report = {"status":"UNPROVEN", "production_authority":"UNAVAILABLE", "cases":[]}
     if t08:
@@ -186,7 +186,9 @@ def run(args):
                         def set_permissions(sid, role, extra):
                             permissions=agent(role)["permissions"]+extra
                             capture.note("native-policy", session=sid, rules=permissions)
-                            return request(host,"PATCH",f"/api/session/{sid}",{"permissions":permissions})
+                            result=request(host,"PATCH",f"/api/session/{sid}",{"permissions":permissions})
+                            capture.note("native-policy-response", session=sid, result=result)
+                            return result
                         composed_journey(root, report, capture, t08, (a,b,c,noise), session, add, invoke, restart, set_permissions)
                     elif args.t07_document:run_t07_document(root,report,a,add,invoke,restart)
                     elif args.t07_continuity:run_t07_continuity(root,report,a,add,invoke,restart)
@@ -400,6 +402,9 @@ def run(args):
                 if capture:
                     for name in ("location.json","prepared.json"):
                         if (root/name).is_file(): shutil.copyfile(root/name,output/name)
+    except Exception as error:
+        if capture: capture.note("runner-error", error_type=type(error).__name__, error=str(error))
+        raise
     finally:
         (output/"report.json").write_text(json.dumps(report,indent=2))
 def reconstruct_t06_original(first,history,document=False):
