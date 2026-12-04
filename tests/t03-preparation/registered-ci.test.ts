@@ -525,3 +525,112 @@ test("T07 ordinary documentary reference survives restart and supports exact sta
     expect(calls.every(p=>routes.has(p))).toBe(true)
   }finally{await host?.close();db?.close(true);f.close()}
 },20000)
+
+/** Continuity requires explicit independent owner evidence; an ordinary
+ * continuity-basis citation is a candidate, not the owner fact itself. */
+test("T07.1 registered explicit continuity, distinct replacement, and revocation",async()=>{
+  const f=fixture(true),repo="fixture/continuity",prefix="/repos/"+repo
+  const old="a".repeat(40),moved="b".repeat(40),replacement="c".repeat(40)
+  const routes=new Map<string,unknown>([[prefix,{id:42,full_name:repo}]])
+  const make=(commit:string,path:string,body:string,parent?:string)=>{
+    const bytes=Buffer.from(body),blob=createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex")
+    const tree=createHash("sha1").update(commit+path).digest("hex")
+    routes.set(prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:parent?[{sha:parent}]:[],message:parent===old?"Explicit owner relocation of anchor.md to moved.md":"Other change",author:{},committer:{}})
+    routes.set(prefix+"/git/trees/"+tree,{sha:tree,truncated:false,tree:[{path,mode:"100644",type:"blob",sha:blob,size:bytes.length}]})
+    routes.set(prefix+"/git/blobs/"+blob,{sha:blob,size:bytes.length,encoding:"base64",content:bytes.toString("base64")})
+    const locator="https://github.com/"+repo+"/blob/"+commit+"/"+path
+    const key={kind:"git-document",repo:{host:"github.com",repository_id:42},root:"",commit,path,blob}
+    return {key,locator,ref:{kind:"known",ref:{kind:"github",locator,corpus_root:""}}}
+  }
+  const a=make(old,"anchor.md","# Same title\nHistorical obligation")
+  const b=make(moved,"moved.md","# Same title\nHistorical obligation, relocated",old)
+  const c=make(replacement,"anchor.md","# Same title\nUnrelated proposal",moved)
+  const basisLocator="https://github.com/"+repo+"/commit/"+moved
+  const basis={kind:"known",ref:{kind:"github",locator:basisLocator}}
+  const calls:string[]=[]
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path);if(!routes.has(path))throw Error("Unexpected owner endpoint")
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+  }
+  let continuity=true,denyMove=false,host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
+    assertAudience(_actual,request){
+      if(denyMove&&request.resources.some(r=>decodeURIComponent(r).includes("/git/blobs/"+b.key.blob)))unavailable()
+    },
+    github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="")return unavailable();return 42},
+      qualifyDocumentContinuity(proof:any){
+        if(!continuity||canonical(proof.old.key)!==canonical(a.key)||canonical(proof.next.key)!==canonical(b.key)||
+          proof.basis.key.commit!==moved||!proof.changeMessage.includes("Explicit owner relocation"))return undefined
+        return "Independently established explicit relocation; no applicability claim."
+      }}
+  } satisfies NativeLedgerReadOwner
+  try{
+    f.closeConnection()
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await start();db=new Database(f.path)
+    const invoke=async(name:string,input:any)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
+    const record=async(statement:string,semantic:any)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})
+    const before=await record("Historical obligation assessment",{evidence:[{ref:a.ref,role:"citation"}]})
+    const after=await record("Relocated obligation assessment",{evidence:[{ref:b.ref,role:"citation"}]})
+    const change=await record("Documented relocation",{subjects:[{kind:"source",ref:a.ref},{kind:"source",ref:b.ref}],
+      evidence:[{ref:basis,role:"continuity-basis"}],limitations:["Historical continuity only."]})
+    const oldBytes=raw(db,before.record.key.record_id)
+    await host.close();host=await start()
+    const history=(input:any)=>invoke("history",input)
+    const select=(d:typeof a)=>({operation:"discover",question:"Related documentary work",subject:{kind:"known",ref:d.ref.ref}})
+    const ids=(view:any)=>view.view.propositions.map((p:any)=>canonical(p.id))
+    const continuityFacts=(view:any)=>view.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="document-continuity")
+    const forward=await history(select(a))
+    expect(forward.status).toBe("available")
+    expect(ids(forward)).toContain(canonical(after.claims[0].id))
+    expect(continuityFacts(forward)).toHaveLength(1)
+    const fact=continuityFacts(forward)[0]
+    expect(fact.from.key).toEqual(a.key);expect(fact.to.key).toEqual(b.key)
+    expect(fact.provenance.map((p:any)=>p.key)).toContainEqual(a.key)
+    expect(fact.provenance.map((p:any)=>p.key)).toContainEqual(b.key)
+    expect(JSON.stringify(forward)).not.toContain('"resolution"')
+    expect(forward.view.coverage.some((x:any)=>x.state==="partial"&&x.scope==="documentary discovery")).toBe(true)
+    const inverse=await history(select(b))
+    expect(inverse.status).toBe("available");expect(ids(inverse)).toContain(canonical(before.claims[0].id))
+    expect(continuityFacts(inverse)).toEqual([fact])
+    const comparison=await history({operation:"compare",question:"Compare documentary revisions",left:{kind:"known",ref:a.ref.ref},right:{kind:"known",ref:b.ref.ref}})
+    expect(comparison.status).toBe("available")
+    expect(comparison.comparison.left_propositions).toContainEqual(before.claims[0].id)
+    expect(comparison.comparison.left_propositions).not.toContainEqual(after.claims[0].id)
+    expect(comparison.comparison.right_propositions).toContainEqual(after.claims[0].id)
+    const oldAction=forward.view.navigation.find((n:any)=>n.purpose==="inspect"&&canonical(n.target?.key)===canonical(a.key))
+    expect(oldAction).toBeDefined()
+    continuity=false
+    expect((await history(oldAction.input)).status).toBe("invalidated")
+    const independent=await history({operation:"inspect",ref:a.ref.ref,representation:"git-blob"})
+    expect(independent.status).toBe("available")
+    const narrowed=await history(select(a))
+    expect(narrowed.status).toBe("available")
+    expect(continuityFacts(narrowed)).toEqual([])
+    expect(ids(narrowed)).not.toContain(canonical(after.claims[0].id))
+    continuity=true
+    denyMove=true
+    const withheld=await history(select(a))
+    expect(withheld.status).toBe("available")
+    expect(ids(withheld)).toContain(canonical(before.claims[0].id))
+    expect(ids(withheld)).not.toContain(canonical(change.claims[0].id))
+    expect(JSON.stringify(withheld)).not.toContain(b.key.blob)
+    expect((await history(select(b))).status).not.toBe("available")
+    denyMove=false
+    const unrelated=await record("Same title unrelated replacement",{evidence:[{ref:c.ref,role:"citation"}]})
+    const result=await history(select(c))
+    expect(result.status).toBe("available")
+    expect(ids(result)).toContain(canonical(unrelated.claims[0].id))
+    expect(ids(result)).not.toContain(canonical(before.claims[0].id))
+    expect(continuityFacts(result)).toEqual([])
+    expect(raw(db,before.record.key.record_id)).toBe(oldBytes)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
