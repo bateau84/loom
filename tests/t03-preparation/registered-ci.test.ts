@@ -1545,3 +1545,153 @@ test("T08 retained exact job uses its validated membership at the preflight boun
     active=undefined;proto.reserveRevalidation=reserve;proto.revalidation=revalidate;proto.futurePreflightFits=fits;proto.final=final
   }
 },30000)
+
+
+// C2-R1: two independently retained non-grouped parents. Use a returned
+// claim from the excluded parent and a returned exact source from the healthy
+// parent, so the ordinary writer requires one local root and one document.
+// A root-tree failure costs three native decisions; a recoverable audience
+// refusal before native admission costs none. Exercise both without changing
+// any shared limits or replacing qualification, parent replay or the writer.
+for(const mode of ["root-tree failure","pre-acquisition audience refusal"] as const)
+test("T08-C2-R1 independently bound non-grouped retained parents: "+mode,async()=>{
+  const f=fixture(true),repo="fixture/parent-negative",prefix="/repos/"+repo
+  const commit="a".repeat(40),tree="b".repeat(40),source=Buffer.from("# Parent composition evidence\n")
+  const blob=createHash("sha1").update("blob "+source.length+"\0").update(source).digest("hex")
+  const locator="https://github.com/"+repo+"/blob/"+commit+"/anchor.md"
+  const rootTree=prefix+"/git/trees/"+tree,blobPath=prefix+"/git/blobs/"+blob
+  const exact={key:{kind:"git-document",repo:{host:"github.com",repository_id:42},root:"",commit,path:"anchor.md",blob},
+    revision:"commit:"+commit+":blob:"+blob,representation:"git-blob",resolution:{kind:"github",locator}}
+  const routes=new Map<string,unknown>([[prefix,{id:42,full_name:repo}],
+    [prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:tree},parents:[],message:"Fixture",author:{},committer:{}}],
+    [rootTree,{sha:tree,truncated:false,tree:[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:source.length}]}],
+    [blobPath,{sha:blob,size:source.length,encoding:"base64",content:source.toString("base64")}]])
+  const calls:string[]=[],writer:string[]=[],refusals:string[]=[]
+  let failFirst=false,failAll=false,measuring=false
+  const rejected=(path:string)=>{
+    if(!failFirst&&!failAll)return false
+    failFirst=false;refusals.push(path);return true
+  }
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path)
+    if(!routes.has(path))throw Error("Unexpected owner endpoint "+path)
+    if(mode==="root-tree failure"&&path===rootTree&&rejected(path))return {status:503,body:Buffer.from("{}")}
+    return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
+  }
+  const parents:{proposal:string;material:readonly unknown[];parent:{material:readonly unknown[];resources:readonly string[]}}[]=[]
+  const acks:{material:readonly unknown[];hash:string}[]=[]
+  const mark=(stage:string)=>{if(measuring)writer.push(stage)}
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertRoute(){mark("route");f.authority.assertRoute()},
+      assertStorage(...args){mark("storage");f.authority.assertStorage(...args)},
+      assertMetadata(pin){mark("metadata");f.authority.assertMetadata(pin)},
+      assertMaterial(pin,required){mark("material");f.authority.assertMaterial(pin,required.filter(isLedgerPin))},
+      assertFinal(material,hash){mark("final");f.authority.assertFinal(material.filter(isLedgerPin),hash)},
+      assertWrite(){},
+      assertPageWrite(proposal,material,parent){mark("retention");parents.push({proposal,material,parent})},
+      assertAcknowledgement(material,hash){mark("acknowledgement");acks.push({material,hash})}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},
+    assertAudience(_actual,request){
+      if(mode==="pre-acquisition audience refusal"&&request.resources.length===1&&
+        decodeURIComponent(request.resources[0]!).includes("GET:"+prefix+":recipient:")&&rejected(prefix))unavailable()
+    },
+    github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(name!==repo||root!=="")return unavailable();return 42}}
+  } satisfies NativeLedgerReadOwner
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  try{
+    f.closeConnection()
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    db=new Database(f.path)
+    const invoke=async(name:string,input:unknown)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
+    const record=(statement:string,semantic:Record<string,unknown>)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})
+    const local=await record("Parent composition independent local observation",{limitations:["Synthetic observation only."]})
+    const localPin={...local.record,resolution:{kind:"owner-key"}}
+    f.expected.set(local.record.key.record_id,{pin:localPin,required:[]})
+    const dependent=await record("Parent composition documentary observation",{evidence:[{ref:{kind:"known",ref:{kind:"github",locator,corpus_root:""}},role:"citation"}]})
+    const before=count(db)
+    expect(before).toBe(3)
+    const retained=[local,dependent].map(a=>[a.record.key.record_id,raw(db!,a.record.key.record_id)] as const)
+    expect(JSON.parse(retained[1]![1]).data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:exact})
+    const query={operation:"discover",question:"Parent composition observation",scope:{kind:"current-session"}}
+    const has=(r:any,a:any)=>r.view.propositions.some((p:any)=>canonical(p.id)===canonical(a.claims[0].id))
+    failFirst=true
+    const a=await invoke("history",query)
+    expect(a.status).toBe("available")
+    expect(has(a,local)).toBe(true);expect(has(a,dependent)).toBe(false)
+    expect(failFirst).toBe(false)
+    const first=a.view.record_references.find((r:any)=>r.target.kind==="claim"&&canonical(r.target.claim)===canonical(local.claims[0].id))
+    expect(first).toBeDefined()
+    const b=await invoke("history",query)
+    expect(b.status).toBe("available")
+    expect(has(b,dependent)).toBe(true)
+    const second=b.view.record_references.find((r:any)=>r.target.kind==="source"&&canonical(r.target.pin.key)===canonical(exact.key))
+    expect(second).toBeDefined()
+    const input={operation:"add",kind:"result",statement:"Parent composition combined ordinary recording",
+      semantic:{version:1,dependencies:[first.reference,{kind:"source",ref:second.reference}]}}
+    // Input dependency order binds parent A before parent B. The first
+    // controlled refusal is consumed only once; B's owner is now healthy.
+    const observe=async(persistent=false)=>{
+      const start=calls.length,native=host!.permissionRequests.length
+      writer.length=0;parents.length=0;acks.length=0;refusals.length=0
+      failFirst=true;failAll=persistent;measuring=true
+      let output:string|undefined,error:unknown
+      try{
+        output=(await host!.tools.get("record").execute(input,{sessionID:actor.session_id,agent:actor.agent,
+          messageID:"message",id:"tool-call",signal:new AbortController().signal})).content
+      }catch(e){error=e}
+      finally{measuring=false;failAll=false;failFirst=false}
+      const get=calls.slice(start),requests=host!.permissionRequests.slice(native),finals=requests.filter(r=>r.metadata?.view_sha256)
+      console.log("T08-C2-R1 parent replay",JSON.stringify({mode,persistent,ok:!!output,error:error instanceof Error?error.message:String(error??""),
+        get,refusals,writer,native:requests.length,decisions:requests.map(r=>r.resources),
+        finals:finals.map(r=>r.metadata.view_sha256),retention:parents.length,acknowledgements:acks.length,rows:count(db!)}))
+      return {output,error,get,requests,finals,refusals:[...refusals]}
+    }
+    const combined=await observe()
+    if(mode==="root-tree failure"){
+      // Even with an exact source (rather than a second local root), three
+      // extra native decisions cannot fit the 24-slot recording composition.
+      expect(combined.error).toBeDefined()
+      expect(count(db)).toBe(before)
+      expect(combined.get).toEqual([prefix,prefix+"/git/commits/"+commit,rootTree,prefix,prefix+"/git/commits/"+commit,rootTree,blobPath])
+      expect(combined.finals).toHaveLength(0)
+      expect(parents).toHaveLength(0);expect(acks).toHaveLength(0)
+      return
+    }
+    expect(combined.error).toBeUndefined()
+    expect(combined.output).toBeDefined()
+    const ack=JSON.parse(combined.output!).result
+    expect(ack.format).toBe("loom-semantic-record/v1")
+    expect(combined.refusals).toEqual([prefix])
+    expect(combined.get).toEqual([prefix,prefix+"/git/commits/"+commit,rootTree,blobPath])
+    expect(combined.requests).toHaveLength(12)
+    expect(writer).toEqual(["route","route","storage","route","metadata","material","route","final","route","storage","retention","acknowledgement"])
+    expect(combined.requests.length+writer.length).toBe(SEMANTIC_READ_LIMITS.permissionCalls)
+    expect(combined.finals).toHaveLength(1)
+    expect(parents).toHaveLength(1);expect(acks).toHaveLength(1)
+    expect(combined.finals[0].metadata.view_sha256).toBe(createHash("sha256").update(parents[0]!.proposal,"utf8").digest("hex"))
+    expect(combined.finals[0].resources).toEqual(parents[0]!.parent.resources)
+    expect(parents[0]!.parent.material).toContainEqual(exact)
+    expect(parents[0]!.parent.material).toContainEqual({...dependent.record,resolution:{kind:"owner-key"}})
+    expect(parents[0]!.material).toContainEqual(localPin)
+    expect(parents[0]!.material).toContainEqual(exact)
+    expect(acks[0]!.hash).toBe(createHash("sha256").update(combined.output!,"utf8").digest("hex"))
+    expect(count(db)).toBe(before+1)
+    const required=JSON.parse(raw(db,ack.record.key.record_id)).data.semantic_v1.statement.dependencies.required
+    expect(required).toContainEqual({kind:"claim",claim:local.claims[0].id})
+    expect(required).toContainEqual({kind:"source",pin:exact})
+    const refused=await observe(true)
+    expect(refused.error).toBeDefined()
+    expect(refused.refusals).toEqual([prefix,prefix])
+    expect(refused.get).toEqual([])
+    expect(refused.finals).toHaveLength(0)
+    expect(parents).toHaveLength(0);expect(acks).toHaveLength(0)
+    expect(count(db)).toBe(before+1)
+    for(const [id,bytes] of retained)expect(raw(db,id)).toBe(bytes)
+  }finally{await host?.close();db?.close(true);f.close()}
+},20000)
