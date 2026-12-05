@@ -350,39 +350,75 @@ function envelope(result:Record<string,unknown>,mode:HistoryFormat){
   const literal=(s:string)=>s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,c=>"\\u"+c.codePointAt(0)!.toString(16).padStart(4,"0"))
     .replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]!))
     .replace(/[\\`*_{}\[\]()#+.!|~-]/g,c=>"\\"+c)
-  const detail=(v:unknown):string=>literal(typeof v==="string"?v:JSON.stringify(v)??"unknown")
-  const view=result.kind==="foundation"||result.kind==="report"?(result as FoundationResult).view:null
-  const lines:string[]=[]
-  if(view){
-    lines.push("# Decision foundation",detail(view.question),"Scope: "+detail(view.scope_label)+"; "+view.historical_or_current+".",
-      "As of: "+detail(view.as_of))
-    if(view.subject)lines.push("Subject: "+detail(view.subject))
-    if(result.comparison)lines.push("Comparison: "+detail(result.comparison))
-    for(const [i,p] of view.propositions.entries()){
-      lines.push("## "+(i+1)+". "+detail(p.text),"Attribution: "+detail(p.attribution)+"; "+p.meaning)
-      if(p.subject_scope.subjects.length||p.subject_scope.conditions||p.subject_scope.proposition)lines.push("Scope: "+detail(p.subject_scope))
-      for(const x of p.limitations)lines.push("- Limitation: "+detail(x))
-      for(const x of p.positions)lines.push("- Attributed position: "+detail(x.stance)+"; "+detail(x.scope)+"; "+detail(x.qualification)+"; basis "+detail(x.basis))
-      for(const x of p.evidence)lines.push("- Evidence: "+detail(x.role)+"; "+detail(x.stage)+"; "+detail(x.strength)+"; "+detail(x.scope)+"; source "+detail(x.ref))
-      for(const x of p.relations)lines.push("- "+(x.meaning==="fact"?"Owner fact":"Authored relation")+": "+detail(x.kind)+"; "+detail(x.scope)+"; "+detail("qualification" in x?x.qualification:x.basis)+"; target "+detail(x.to)+"; provenance "+detail(x.provenance))
-      for(const x of p.checks)lines.push("- Check: "+detail(x))
-      if(p.authority)lines.push("- Authority: "+detail(p.authority))
-      for(const x of p.applicability)lines.push("- Applicability: "+detail(x))
-      for(const x of p.gaps)lines.push("- Gap: "+detail(x.detail))
-      for(const x of p.open_questions)lines.push("- Open question: "+detail(x))
-      if(p.next_discriminating_check)lines.push("Next discriminating check: "+detail(p.next_discriminating_check))
+  const humanLines=(detail:(v:unknown)=>string)=>{
+    const view=result.kind==="foundation"||result.kind==="report"?(result as FoundationResult).view:null
+    const lines:string[]=[]
+    if(view){
+      lines.push("# Decision foundation",detail(view.question),"Scope: "+detail(view.scope_label)+"; "+view.historical_or_current+".",
+        "As of: "+detail(view.as_of))
+      if(view.subject)lines.push("Subject: "+detail(view.subject))
+      if(result.comparison)lines.push("Comparison: "+detail(result.comparison))
+      for(const [i,p] of view.propositions.entries()){
+        lines.push("## "+(i+1)+". "+detail(p.text),"Attribution: "+detail(p.attribution)+"; "+p.meaning)
+        if(p.subject_scope.subjects.length||p.subject_scope.conditions||p.subject_scope.proposition)lines.push("Scope: "+detail(p.subject_scope))
+        for(const x of p.limitations)lines.push("- Limitation: "+detail(x))
+        for(const x of p.positions)lines.push("- Attributed position: "+detail(x.stance)+"; "+detail(x.scope)+"; "+detail(x.qualification)+"; basis "+detail(x.basis))
+        for(const x of p.evidence)lines.push("- Evidence: "+detail(x.role)+"; "+detail(x.stage)+"; "+detail(x.strength)+"; "+detail(x.scope)+"; source "+detail(x.ref))
+        for(const x of p.relations)lines.push("- "+(x.meaning==="fact"?"Owner fact":"Authored relation")+": "+detail(x.kind)+"; "+detail(x.scope)+"; "+detail("qualification" in x?x.qualification:x.basis)+"; target "+detail(x.to)+"; provenance "+detail(x.provenance))
+        for(const x of p.checks)lines.push("- Check: "+detail(x))
+        if(p.authority)lines.push("- Authority: "+detail(p.authority))
+        for(const x of p.applicability)lines.push("- Applicability: "+detail(x))
+        for(const x of p.gaps)lines.push("- Gap: "+detail(x.detail))
+        for(const x of p.open_questions)lines.push("- Open question: "+detail(x))
+        if(p.next_discriminating_check)lines.push("Next discriminating check: "+detail(p.next_discriminating_check))
+      }
+      lines.push("## Coverage and limitations",...view.gaps.map(g=>"- "+detail(g.detail)),...view.coverage.map(c=>"- "+detail(c)))
+    }else if(result.kind==="original"){
+      lines.push("# Exact retained original","Representation: "+detail(result.representation),
+        "The canonical fragment, offsets and complete stream digest appear in the technical appendix.")
+    }else lines.push("# Semantic history","The requested view is not available.")
+    if(result.limitation)lines.push("Limitation: "+detail(result.limitation))
+    const navigation=view?.navigation??(Array.isArray(result.navigation)?result.navigation:[])
+    const refs=view?.record_references??(Array.isArray(result.record_references)?result.record_references:[])
+    const label=(v:unknown)=>v&&typeof v==="object"&&"label" in v&&"description" in v?
+      "- "+detail(v.label)+": "+detail(v.description):""
+    if(navigation.length||refs.length)lines.push("## Next reads and recording references",...navigation.map(label),...refs.map(label))
+    return lines
+  }
+  // Count only the structured public identities actually rendered in the
+  // human projection. Never interpret authored strings as pin references.
+  const identityKey=(v:unknown):string|undefined=>{
+    if(!v||typeof v!=="object"||Array.isArray(v))return
+    const p=v as Record<string,unknown>
+    if(Object.keys(p).length!==3||!Object.hasOwn(p,"key")||!Object.hasOwn(p,"revision")||
+      !Object.hasOwn(p,"representation")||!p.key||typeof p.key!=="object"||
+      typeof p.revision!=="string"||typeof p.representation!=="string")return
+    return canonical(p)
+  }
+  const occurrences=new Map<string,number>()
+  const count=(v:unknown)=>{
+    const key=identityKey(v)
+    if(key!==undefined){occurrences.set(key,(occurrences.get(key)??0)+1);return}
+    if(v&&typeof v==="object")for(const item of Object.values(v))count(item)
+  }
+  humanLines(v=>{count(v);return ""})
+  const labels=new Map<string,number>()
+  const project=(v:unknown):unknown=>{
+    const key=identityKey(v)
+    if(key!==undefined){
+      if((occurrences.get(key)??0)<2)return v
+      const existing=labels.get(key)
+      if(existing!==undefined)return {page_pin:existing}
+      const page_pin=labels.size+1
+      labels.set(key,page_pin)
+      return {page_pin,identity:v}
     }
-    lines.push("## Coverage and limitations",...view.gaps.map(g=>"- "+detail(g.detail)),...view.coverage.map(c=>"- "+detail(c)))
-  }else if(result.kind==="original"){
-    lines.push("# Exact retained original","Representation: "+detail(result.representation),
-      "The canonical fragment, offsets and complete stream digest appear in the technical appendix.")
-  }else lines.push("# Semantic history","The requested view is not available.")
-  if(result.limitation)lines.push("Limitation: "+detail(result.limitation))
-  const navigation=view?.navigation??(Array.isArray(result.navigation)?result.navigation:[])
-  const refs=view?.record_references??(Array.isArray(result.record_references)?result.record_references:[])
-  const label=(v:unknown)=>v&&typeof v==="object"&&"label" in v&&"description" in v?
-    "- "+detail(v.label)+": "+detail(v.description):""
-  if(navigation.length||refs.length)lines.push("## Next reads and recording references",...navigation.map(label),...refs.map(label))
+    if(Array.isArray(v))return v.map(project)
+    if(v&&typeof v==="object")return Object.fromEntries(Object.entries(v).map(([k,value])=>[k,project(value)]))
+    return v
+  }
+  const lines=humanLines(v=>literal(typeof v==="string"?v:JSON.stringify(project(v))??"unknown"))
+  if(labels.size)lines.splice(1,0,"Repeated exact public identities: page pin numbers refer to the complete identity at first occurrence.")
   return lines.join("\n\n")+SEMANTIC_APPENDIX+json
 }
 const placeholder="sk1_"+"0".repeat(32)
@@ -419,6 +455,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     const required:Offer[]=[{intent:{purpose:"current-page",position:offset,count},targets:[],render:()=>null}]
     if(more)required.push({intent:{purpose:"continue-foundation",position:offset+count},targets:[],render:nextAction})
     const material:Offer[]=[],optional:Offer[]=[],seen=new Set<string>()
+    let jobInspectionLimited=false
     const sourceMap=new Map<string,SemanticResolvedPin>(),claimMap=new Map<string,LocalClaimKey>()
     const directEvidence=new Map<string,SemanticResolvedPin>(),relationSources=new Map<string,SemanticResolvedPin>(),relatedClaims=new Map<string,LocalClaimKey>()
     // Extract only actually public identities, not the owner's private
@@ -467,6 +504,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       const identity=purpose+canonical(target)
       if(seen.has(identity))return
       const p=target.kind==="source"?target.pin:claimPin(target.claim,read.boundary.storeID)
+      if(purpose==="inspect"&&read.completeJobOffer(p)===false){jobInspectionLimited=true;return}
       seen.add(identity)
       const targets=[{purpose,target}]
       if(purpose==="inspect")lane.push({intent:{purpose,target:p},targets,render:t=>inspectAction(p,t,"Inspect "+label(p))})
@@ -512,6 +550,12 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       if(fact){requiredContinuityEndpoints.set(key(fact.old),fact.old);requiredContinuityEndpoints.set(key(fact.next),fact.next)}
     }
     for(const p of requiredContinuityEndpoints.values())add(required,{kind:"source",pin:p},"inspect")
+    // A viable newly issued exact CI route is more useful than redundant
+    // source fan-out. It remains optional: mandatory page material, comparison
+    // membership and required navigation are not removed to make it fit.
+    for(const p of sourceMap.values())if(read.completeJobOffer(p)===true){
+      add(material,{kind:"source",pin:p},"inspect");break
+    }
     for(const p of directEvidence.values())add(material,{kind:"source",pin:p},"inspect")
     for(const claim of relatedClaims.values())add(material,{kind:"claim",claim},"expand")
     for(const p of relationSources.values())add(material,{kind:"source",pin:p},"inspect")
@@ -544,6 +588,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       const view=makeFoundation(read,question,page,props,more,omitted,
         [...plan.flatMap((o,i)=>{const v=o.reference?null:o.render(tokens[i]!);return v?[v]:[]}),...(reselect?[reselect]:[])],
         more?tokens[1]!:null,plan.flatMap((o,i)=>o.reference?[o.render(tokens[i]!)]:[]),tokens[0]!,available)
+      if(jobInspectionLimited)view.gaps.push(gaps("coverage-limited","Exact CI job inspection is not offered for this bounded selection. Admitted CI metadata remains independently useful; an explicit exact-source request requires fresh authority."))
       if(cannotReselect)view.gaps.push(gaps("coverage-limited","Fresh exact-subject selection requires an independently supplied eligible locator; this subject has not been broadened."))
       view.propositions=view.propositions.map(p=>({...p,expand:returnedTargets.filter(t=>t.purpose==="expand"&&
         canonical(t.target.kind==="source"?pin(t.target.pin):t.target.claim)===canonical(p.id)).map(t=>expansionTarget(t.target))}))

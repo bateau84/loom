@@ -4,6 +4,7 @@ import type { Store } from "./store.js"
 import { decodeSemanticAcknowledgement } from "./semantic-history-wire.js"
 import { semanticGitHubAccess, type LedgerReadAuthority } from "./semantic-domain.js"
 import { semanticNativeReadRequest } from "./semantic-native-request.js"
+import { validCIFrontier, type GitHubCIFrontier } from "./external-originals.js"
 import type { LocalReadScope } from "./semantic-domain.js"
 import { SemanticReaderUnavailable, localPin, semanticPin, isLedgerPin, type LocalResolvedLedgerPin, type SemanticResolvedPin, type LocalReadOriginal } from "./semantic-reader.js"
 import { parseLocalBaseWrite, recordKnownGitHubRequests, type LocalBaseWriteAuthority, type LocalWriteFinalizer, type PageWriteBasis } from "./semantic-record.js"
@@ -64,6 +65,7 @@ export type LocalReadSelection=Readonly<{
   externalSubjectDigests?:readonly string[]
   publicReselectPins?:readonly import("./semantic-github-pin.js").GitHubResolvedPin[]
   ciProofDigests?:readonly string[]
+  ciFrontiers?:readonly GitHubCIFrontier[]
   ciHeads?:readonly import("./semantic-github-pin.js").GitHubCIPin[]
   ciHeadDigests?:readonly string[]
   documentContinuityDigest?:string
@@ -236,6 +238,9 @@ export class SemanticAcknowledgements{
         (member.slots!==undefined&&(!member.slots.length||new Set(member.slots).size!==member.slots.length||
           member.slots.some(slot=>!Number.isSafeInteger(slot)||slot<0||slot>=Math.max(1,originals.find(o=>canonical(o.pin)===canonical(member.pin))?.claimSlots??0)))))||
       new Set(selection.ordered.map(member=>canonical(member.pin.key))).size!==selection.ordered.length)return refuse()
+    const subjects=selection.ciSubjects??[],frontiers=selection.ciFrontiers??[],digests=selection.ciProofDigests??[]
+    if(subjects.length!==frontiers.length||subjects.length!==digests.length||
+      frontiers.some(f=>!validCIFrontier(f))||digests.some(d=>!validHash(d)))return refuse()
     assertLocalReturnedTargets(selection,originals,external)
     for(const intent of intents){
       if(intent.purpose==="continue-foundation"){
@@ -460,7 +465,7 @@ export async function executeSemanticRecord(store:Store,registry:SemanticAcknowl
     }
     for(const request of known){
       if(!github)return refuse()
-      const stage=await github.identity(request)
+      const stage=prepared?await github.recordKnownIdentity(request):await github.identity(request)
       if(stage.coverage!=="exact"||!stage.pin)return refuse()
       exact.set(canonical(request),stage.pin)
       acceptExternal(stage.pin,stage.resources)

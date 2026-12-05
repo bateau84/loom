@@ -34,6 +34,33 @@ function measure(resources:readonly string[]){
   return {set,chars:processing.chars,values:processing.values,bytes:bytes(serialized)}
 }
 type ResourceMeasure=ReturnType<typeof measure>
+/** Private structural cost of a fresh invocation under unchanged eligible
+ * material. A prediction is never an admission, reservation or grant. */
+export type FutureReadWork=Readonly<{
+  decisions:readonly (readonly string[])[];ownerCalls:number;exactCalls:ReadonlyMap<string,number>
+}>
+export function futureReadFits(limits:SemanticReadLimits,parent:FutureReadWork,child:FutureReadWork,
+  finalResources:readonly string[],opaqueAdmissions:number):boolean{
+  if(!Number.isSafeInteger(opaqueAdmissions)||opaqueAdmissions<0||
+    parent.decisions.length+child.decisions.length+opaqueAdmissions+1>SEMANTIC_READ_LIMITS.permissionCalls||
+    parent.ownerCalls+child.ownerCalls>SEMANTIC_READ_LIMITS.ownerCalls)return false
+  // Every acquisition is bounded by at most apiBytes, including the log.
+  if((parent.ownerCalls+child.ownerCalls)*SEMANTIC_READ_LIMITS.apiBytes>SEMANTIC_READ_LIMITS.externalBytes)return false
+  for(const source of new Set([...parent.exactCalls.keys(),...child.exactCalls.keys()]))
+    if((parent.exactCalls.get(source)??0)+(child.exactCalls.get(source)??0)>SEMANTIC_READ_LIMITS.exactOwnerCalls)return false
+  let bytes=0,chars=0,values=0
+  try{
+    // Includes the final held union exactly once, just as runtime capacity
+    // reserves it alongside each preceding decision.
+    for(const resources of [...parent.decisions,...child.decisions,finalResources]){
+      const m=measure(resources)
+      if(m.set.length>limits.maxResources||m.bytes>limits.maxResourceBytes)return false
+      bytes+=m.bytes;chars+=m.chars;values+=m.values
+      if(bytes>PROCESSING_LIMITS.valueChars||chars>PROCESSING_LIMITS.valueChars||values>PROCESSING_LIMITS.values)return false
+    }
+    return true
+  }catch(error){if(error instanceof SemanticReaderUnavailable)return false;throw error}
+}
 
 /** Invocation-wide serial admission allowance. Opaque recording-owner
  * stages consume one conservative slot each; native adapters consume one
@@ -50,6 +77,7 @@ export class SemanticAdmission {
   private permissionWait=0
   constructor(readonly signal:AbortSignal){}
   get calls(){return this.used}
+  get committed(){return this.used+this.held}
   elapsed(){const now=performance.now();return now-this.started-this.permissionWait-(this.waitingSince===null?0:now-this.waitingSince)}
   check(){this.signal.throwIfAborted();if(this.elapsed()>=SEMANTIC_READ_LIMITS.requestMs)return unavailable()}
   canUse(count:number){this.check();return nonnegative(count)<=SEMANTIC_READ_LIMITS.permissionCalls-this.used-this.held}
@@ -92,6 +120,7 @@ export class SemanticReadBudget {
   private reserved={candidates:0,storedBytes:0,units:0,visits:0}
   private laneUse=new Map<Lane,{candidates:number;visits:number}>()
   private exactCalls=new Map<string,number>()
+  private readonly decisionHistory:{stage:Stage;resources:readonly string[]}[]=[]
   private used={permissionCalls:0,permissionResources:0,permissionBytes:0,permissionChars:0,permissionValues:0,
     inventoryUnits:0,sourceDecisions:0,preflightUnits:0,preflightVisits:0,preflightDecisions:0,
     recordCandidates:0,storedBytes:0,admittedVisits:0,ownerCalls:0,externalBytes:0}
@@ -172,7 +201,24 @@ export class SemanticReadBudget {
       this.used.permissionChars+m.chars+(reserved?.chars??0)>PROCESSING_LIMITS.valueChars||
       this.used.permissionValues+m.values+(reserved?.values??0)>PROCESSING_LIMITS.values)return this.fail()
   }
-  private charge(m:ResourceMeasure){
+  /** A conservative replay bound for the same independently admitted
+   * owners. Source-domain decisions are planned separately, because a
+   * pinned invocation can use a different grouping from discovery. */
+  futureWork(sourceDecisions:readonly (readonly string[])[]):FutureReadWork{
+    this.check()
+    return {decisions:[...this.decisionHistory.filter(d=>d.stage!=="source").map(d=>d.resources),...sourceDecisions],
+      ownerCalls:this.used.ownerCalls,exactCalls:new Map(this.exactCalls)}
+  }
+  futurePreflightFits(extraVisits:number){
+    this.check()
+    return nonnegative(extraVisits)<=SEMANTIC_READ_LIMITS.preflightVisits-this.used.preflightVisits-this.reserved.visits
+  }
+  futureOpaqueAdmissions(){
+    this.check()
+    return this.admission.committed-this.used.permissionCalls-(this.finalPermit?1:0)
+  }
+  private charge(m:ResourceMeasure,stage?:Stage){
+    if(stage)this.decisionHistory.push({stage,resources:m.set})
     this.used.permissionCalls++
     this.used.permissionResources+=m.set.length
     this.used.permissionBytes+=m.bytes
@@ -182,7 +228,7 @@ export class SemanticReadBudget {
   /** The audience check is separate from the native decision. Only time
    * actually awaiting the native permission boundary is excluded from the
    * non-interactive clock. No racing or abandoned assertion. */
-  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false){
+  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false,stage?:Stage){
     this.check()
     if(this.busy)return this.fail()
     this.busy=true
@@ -195,7 +241,7 @@ export class SemanticReadBudget {
         throw error
       }
       this.check()
-      const run=async()=>{this.charge(m);await native()}
+      const run=async()=>{this.charge(m,stage);await native()}
       if(permit)await permit(run,true)
       else await this.admission.run(run,true)
       this.check();return true
@@ -211,7 +257,7 @@ export class SemanticReadBudget {
     if(stage==="source")this.add("sourceDecisions",positive(units),2*this.used.inventoryUnits)
     else if(stage==="preflight")this.add("preflightDecisions",positive(units),2*this.used.preflightUnits)
     else if(stage!=="common"||units!==0)return this.fail()
-    return this.invoke(m,audience,native,undefined,recoverOptionalAudience)
+    return this.invoke(m,audience,native,undefined,recoverOptionalAudience,stage)
   }
   /** Reserve the complete possible material union, not a guessed count. All
    * resources used later by computation/serialization must fit this set.
@@ -287,20 +333,37 @@ export class SemanticReadBudget {
   requireExternalStage(source:string){
     if(!this.canExternal(source)||!this.canStage(1))return this.fail()
   }
+  /** Check an indivisible acquisition stage before its audience/native
+   * decision. A shared response spends one aggregate call and one call for
+   * each participating exact source; the owner still acquires serially. */
+  requireExternalGroup(groups:readonly (readonly string[])[]){
+    this.check()
+    if(this.busy||!groups.length||!this.canStage(1)||
+      groups.length>SEMANTIC_READ_LIMITS.ownerCalls-this.used.ownerCalls||
+      groups.length>SEMANTIC_READ_LIMITS.externalBytes-this.used.externalBytes)return this.fail()
+    const needed=new Map<string,number>()
+    for(const group of groups){
+      const sources=[...new Set(group)]
+      if(!sources.length||sources.some(s=>!s))return this.fail()
+      for(const source of sources)needed.set(source,(needed.get(source)??0)+1)
+    }
+    for(const [source,calls] of needed)
+      if(calls>SEMANTIC_READ_LIMITS.exactOwnerCalls-(this.exactCalls.get(source)??0))return this.fail()
+  }
   /** Future qualified owners must enforce the supplied byte ceiling during
    * acquisition, not just return a length after unbounded I/O. This method
    * is accounting, not an external-source authorization or adapter. */
-  async external<T>(source:string,kind:"api"|"original",
+  async external<T>(source:string|readonly string[],kind:"api"|"original",
     read:(bound:{maxBytes:number;signal:AbortSignal})=>Promise<{value:T;bytes:number}>):Promise<T>{
     this.check()
-    if(this.busy||!source)return this.fail()
-    const calls=this.exactCalls.get(source)??0
-    if(calls>=SEMANTIC_READ_LIMITS.exactOwnerCalls)return this.fail()
+    const sources=[...new Set(typeof source==="string"?[source]:source)]
+    if(this.busy||!sources.length||sources.some(s=>!s))return this.fail()
+    if(sources.some(s=>(this.exactCalls.get(s)??0)>=SEMANTIC_READ_LIMITS.exactOwnerCalls))return this.fail()
     const maxBytes=Math.min(kind==="original"?SEMANTIC_READ_LIMITS.originalBytes:SEMANTIC_READ_LIMITS.apiBytes,
       SEMANTIC_READ_LIMITS.externalBytes-this.used.externalBytes)
     if(maxBytes<1)return this.fail()
     this.add("ownerCalls",1,SEMANTIC_READ_LIMITS.ownerCalls)
-    this.exactCalls.set(source,calls+1)
+    for(const source of sources)this.exactCalls.set(source,(this.exactCalls.get(source)??0)+1)
     const ms=Math.floor(Math.min(SEMANTIC_READ_LIMITS.ownerCallMs,SEMANTIC_READ_LIMITS.requestMs-this.elapsed()))
     if(ms<1)return this.fail()
     const callSignal=AbortSignal.any([this.signal,AbortSignal.timeout(ms)])

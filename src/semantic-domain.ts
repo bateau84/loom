@@ -5,9 +5,9 @@ import type { LocalWriteFinalizer } from "./semantic-record.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, isLedgerPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin, type SemanticResolvedPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin } from "./semantic-meaning.js"
 import type { Store } from "./store.js"
-import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIPin, type GitHubCIStage, type DocumentContinuityEvidence, type DocumentContinuity } from "./external-originals.js"
+import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIPin, type GitHubCIStage, type GitHubCIFrontier, validCIFrontier, type DocumentContinuityEvidence, type DocumentContinuity } from "./external-originals.js"
 import { isDocumentPin, type GitHubDocumentPin } from "./semantic-github-pin.js"
-import { SemanticReadBudget, SEMANTIC_READ_LIMITS, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
+import { SemanticReadBudget, SEMANTIC_READ_LIMITS, futureReadFits, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
 type Invocation=LedgerReadInvocation
@@ -69,11 +69,12 @@ export function semanticGitHubAccess(authority:LedgerReadAuthority,budget:Semant
   githubContexts.set(budget,{authority,access});return access
 }
 function githubCandidateAuthority(authority:LocalCandidateAuthority,github:GitHubSemanticAccess|undefined,
-  context:"candidate"|"required"):LocalCandidateAuthority{
+  context:"candidate"|"required",group?:LocalCandidateAuthority["assertExternalGroup"]):LocalCandidateAuthority{
   return {assertBasis:(key,required)=>authority.assertBasis(key,required),
     ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>authority.assertObservation!(actor,focus,id)}:{}),
     ...(authority.assertArtifactReference?{assertArtifactReference:locator=>authority.assertArtifactReference!(locator)}:{}),
     ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
+    ...(group?{assertExternalGroup:group}:{}),
     ...(github?{assertExternal:async(pin:GitHubResolvedPin)=>{
       const stage=await github.identity(pin,context)
       if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))return unavailable()
@@ -159,9 +160,17 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
  * hydrate. No caller-selected/pre-admitted rows or parallel allowances. */
 export async function stageCurrentLedgerRead(store:Store,authority:LedgerReadAuthority&LocalCandidateAuthority,
   budget:SemanticReadBudget,scope:LocalReadScope,pinned?:LocalReadSelection,groupPinned=false){
-  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned,groupPinned)
   const github=semanticGitHubAccess(authority,budget)
-  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,githubCandidateAuthority(authority,github,"candidate"))
+  const pins=pinned?.material.filter((p):p is GitHubResolvedPin=>!isLedgerPin(p))??[]
+  const proofs=pinned?pinnedForward(pinned):[]
+  const grouped=!!pinned&&!!github&&!pinned.exactOrigins?.length&&!pinned.externalOrigins?.length&&!pinned.externalSubjects?.length&&
+    github.supportsPinnedGroup(pins,proofs)
+  const admitted=await admitCurrentLedgerDomains(store,authority,budget,scope,0,pinned,groupPinned||grouped)
+  const group=grouped?async(actual:readonly GitHubResolvedPin[])=>{
+    if(canonical(actual)!==canonical(pins))throw new SemanticReadInvalidated()
+    await github!.replayPinnedGroup(actual,proofs)
+  }:undefined
+  const plan=await store.stageSemanticLedgerCandidates(admitted,admitted.domains.map(d=>d.sessionID),budget,githubCandidateAuthority(authority,github,"candidate",group))
   const used=new Set(plan.scannedSessions)
   // All actually scanned admitted scopes influence bounded coverage, even
   // a coherent zero-candidate scope. No failed/pending/unused owner enters.
@@ -237,6 +246,12 @@ async function stageExternalSubjects(authority:LedgerReadAuthority,budget:Semant
   if(expected&&canonical(stages.map(subjectDigest))!==canonical(expected))throw new SemanticReadInvalidated()
   return stages
 }
+function pinnedForward(selection:LocalReadSelection){
+  const subjects=selection.ciSubjects??[],frontiers=selection.ciFrontiers??[],digests=selection.ciProofDigests??[]
+  if(subjects.length!==frontiers.length||subjects.length!==digests.length||frontiers.some(f=>!validCIFrontier(f)))
+    throw new SemanticReadInvalidated()
+  return subjects.map((subject,index)=>({subject,frontier:frontiers[index]!,digest:digests[index]!}))
+}
 export type LocalReadOptions=Readonly<{budget?:SemanticReadBudget;lanes?:LaneAllocation;projection?:boolean;continuity?:boolean;page?:LocalReadSelection["page"];origins?:readonly StagedLocalOrigin[];exactRoots?:readonly LocalResolvedLedgerPin[];externalOrigins?:readonly ExternalExactOrigin[];externalSubjects?:readonly GitHubResolvedPin[];externalCurrent?:()=>boolean}>
 /** Local-only composition for T05. General owner composition stages each
  * qualified owner above, then reserves the actual union and lane allocation.
@@ -268,7 +283,10 @@ export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadA
   const staged=await stageCurrentLedgerRead(store,authority,budget,scope,target)
   const read=await finishLocalLedgerRead(store,authority,signal,staged,offers,target?.material,options,origins,external,subjects)
   if(pinned?.documentContinuityDigest!==undefined&&pinned.documentContinuityDigest!==read.documentContinuityDigest)throw new SemanticReadInvalidated()
-  for(const subject of pinned?.ciSubjects??[])await read.includeCI(subject)
+  for(const {subject,frontier,digest:expected} of pinned?pinnedForward(pinned):[]){
+    const proof=await read.includeCI(subject,frontier)
+    if(!proof||digest(proof.references)!==expected)throw new SemanticReadInvalidated()
+  }
   for(const source of pinned?.ciHeads??[])await read.includeHead(source)
   if(pinned?.ciProofDigests&&canonical(pinned.ciProofDigests)!==canonical(read.ciProofDigests)||pinned?.ciHeadDigests&&canonical(pinned.ciHeadDigests)!==canonical(read.ciHeadDigests))throw new SemanticReadInvalidated()
   if(pinned&&(canonical(read.material)!==canonical(pinned.material)||canonical(read.resources)!==canonical(pinned.resources)))throw new SemanticReadInvalidated()
@@ -335,7 +353,46 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   let material=Object.freeze([...union.values()])
   const github=staged.github,ciStages:GitHubCIStage[]=[...external.map(e=>e.proof),...subjects].filter(s=>s.subject!==null)
   const externalPins=new Map<string,GitHubResolvedPin>(material.filter(p=>!isLedgerPin(p)).map(p=>[canonical(p),p]))
-  const ciSubjects:GitHubCommitPin[]=[],ciProofDigests:string[]=[],forwardStages=new Map<string,GitHubCIStage>(),ciHeads:GitHubCIPin[]=[],ciHeadDigests:string[]=[],headStages=new Map<string,GitHubCIStage>(),externalOrigins:ExternalExactOrigin[]=external.map(e=>({pin:e.pin,representation_sha256:e.representation_sha256}))
+  const ciSubjects:GitHubCommitPin[]=[],ciProofDigests:string[]=[],ciFrontiers:GitHubCIFrontier[]=[],forwardStages=new Map<string,GitHubCIStage>(),ciHeads:GitHubCIPin[]=[],ciHeadDigests:string[]=[],headStages=new Map<string,GitHubCIStage>(),externalOrigins:ExternalExactOrigin[]=external.map(e=>({pin:e.pin,representation_sha256:e.representation_sha256}))
+  // Plans are prepared for the prospective bound computation before any
+  // optional contribution joins it. Failed action feasibility does not
+  // remove independently useful admitted metadata or change its frontier.
+  let jobOffers=new Map<string,boolean|undefined>(),continuityAdmissions=0
+  const planJobOffers=(nextResources:readonly string[],extraPins:readonly GitHubResolvedPin[]=[],extraForward?:GitHubCIStage,extraHead?:GitHubCIPin)=>{
+    const planned=new Map<string,boolean|undefined>()
+    if(!options?.projection||!github)return planned
+    budget.check()
+    const pins=selected.material.filter((p):p is GitHubResolvedPin=>!isLedgerPin(p))
+    const proofs=ciSubjects.map((subject,i)=>({subject,frontier:ciFrontiers[i]!,digest:ciProofDigests[i]!}))
+    if(extraForward?.subject&&extraForward.frontier)proofs.push({subject:extraForward.subject,frontier:extraForward.frontier,digest:digest(extraForward.references)})
+    const identities=[...pins,...originMaterials.filter((p):p is GitHubResolvedPin=>!isLedgerPin(p)),...subjects.map(s=>s.pin),...ciHeads,...(extraHead?[extraHead]:[])]
+    const heads=[...ciHeads,...(extraHead?[extraHead]:[])]
+    const group=!origins.length&&!external.length&&!subjects.length&&github.supportsPinnedGroup(pins,proofs)
+    const sourceDecisions=admitted.domains.flatMap(d=>[[discovery(d.sessionID)],view(d.sessionID,admitted.invocation.sessionID)])
+    let parent:import("./semantic-read-budget.js").FutureReadWork|undefined=budget.futureWork(sourceDecisions)
+    if(group){
+      const grouped=github.planPinnedGroup(pins,proofs)
+      // All additional exact-head identities must already be established by
+      // the planned parent, or their independent replay cost is unproven.
+      const knownHeads=[...forwardStages.values(),...(extraForward?[extraForward]:[])].flatMap(stage=>stage.references.map(ref=>ref.pin))
+      if(!grouped||heads.some(p=>![...pins,...knownHeads].some(q=>canonical(q)===canonical(p))))parent=undefined
+      else parent={...grouped,decisions:[admitted.common,...(admitted.domains.length?[
+        admitted.domains.map(d=>discovery(d.sessionID)),admitted.domains.flatMap(d=>view(d.sessionID,admitted.invocation.sessionID))]:[]),...grouped.decisions]}
+    }
+    const opaque=Math.max(budget.futureOpaqueAdmissions(),continuityAdmissions+2*publicLocators.size)
+    for(const pin of new Map([...externalPins.values(),...extraPins].map(p=>[canonical(p),p])).values()){
+      if(pin.key.kind!=="ci-job")continue
+      const key=pin.key
+      const child=parent&&github.planJobChild(pin,nextResources,proofs,identities,external.some(e=>canonical(e.pin)===canonical(pin)))
+      const complete=proofs.some(p=>canonical(p.subject.key.repo)===canonical(key.repo)&&
+        p.frontier.steps.some(s=>s.kind==="complete-membership"&&s.run===key.run&&s.attempt===key.attempt))
+      const fits=!!child&&!!parent&&budget.futurePreflightFits(child.memberVisits)&&futureReadFits(budget.limits,parent,child.work,distinct([...nextResources,...child.resources]),opaque)
+      planned.set(canonical(pin),fits?(complete?true:undefined):false)
+    }
+    return planned
+  }
+  const completeJobOffer=(pin:SemanticResolvedPin):boolean|undefined=>pin.key.kind==="ci-job"?
+    (jobOffers.has(canonical(pin))?jobOffers.get(canonical(pin)):false):undefined
   const addExternal=(pins:readonly GitHubResolvedPin[],selected:readonly string[])=>{
     const next=distinct([...resources,...selected]);if(!budget.tryExtendFinal(next))return false
     resources=next;for(const p of pins){addPin(p);externalPins.set(canonical(p),p)}
@@ -347,16 +404,24 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     if(!addExternal([exact.pin,exact.subject,...exact.proof.references.flatMap(r=>r.basis)],exact.resources))return unavailable()
     return exact
   }
-  const includeCI=async(subject:GitHubCommitPin)=>{
+  const includeCI=async(subject:GitHubCommitPin,pinned?:GitHubCIFrontier)=>{
     if(!github)return
-    const previous=forwardStages.get(canonical(subject));if(previous)return previous
+    const key=canonical(pinned?[subject,pinned]:subject)
+    const previous=forwardStages.get(key);if(previous)return previous
     budget.check()
     let stage:GitHubCIStage
-    try{stage=await github.findCommitEvidence(subject)}catch(error){budget.signal.throwIfAborted();if(error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){budget.check();return}throw error}
-    if(!stage.subject||stage.coverage==="inconsistent"||stage.coverage==="unavailable")return
+    // Select the complete-membership operation before any optional CI
+    // contribution for a mixed exact documentary/commit parent. Short-page
+    // coverage remains the independently bounded ordinary discovery mode.
+    const completeMembership=!pinned&&selected.material.some(p=>!isLedgerPin(p)&&isDocumentPin(p)&&canonical(p.key.repo)===canonical(subject.key.repo))&&
+      selected.material.some(p=>canonical(p)===canonical(subject))
+    try{stage=await github.findCommitEvidence(subject,pinned,completeMembership)}catch(error){budget.signal.throwIfAborted();if(!pinned&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){budget.check();return}throw error}
+    if(!stage.subject||!stage.frontier||!validCIFrontier(stage.frontier)||stage.coverage==="inconsistent"||stage.coverage==="unavailable")return
     const additions=stage.references.flatMap(ref=>[ref.pin,...ref.basis])
+    const planned=planJobOffers(distinct([...resources,...stage.resources]),additions,stage)
     if(!addExternal(additions,stage.resources))return
-    ciStages.push(stage);ciSubjects.push(subject);ciProofDigests.push(digest(stage.references));forwardStages.set(canonical(subject),stage);return stage
+    jobOffers=planned
+    ciStages.push(stage);ciSubjects.push(subject);ciProofDigests.push(digest(stage.references));ciFrontiers.push(stage.frontier);forwardStages.set(key,stage);return stage
   }
   const includeHead=async(pin:GitHubCIPin)=>{
     if(!github)return
@@ -364,7 +429,10 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     if(previous)return previous
     const proof=await github.identity(pin)
     if(proof.coverage!=="exact"||!proof.subject||!proof.pin||canonical(proof.pin)!==key)return
-    if(!addExternal([pin,proof.subject,...proof.references.flatMap(r=>r.basis)],proof.resources))return
+    const additions=[pin,proof.subject,...proof.references.flatMap(r=>r.basis)]
+    const planned=planJobOffers(distinct([...resources,...proof.resources]),additions,undefined,pin)
+    if(!addExternal(additions,proof.resources))return
+    jobOffers=planned
     ciStages.push(proof);ciHeads.push(pin);ciHeadDigests.push(digest(proof.references));headStages.set(key,proof)
     return proof
   }
@@ -388,6 +456,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     })
     if(!eligible)return undefined
     publicLocators.set(locator,{pin,permit:budget.admission.reserve()})
+    jobOffers=planJobOffers(resources)
     return locator
   }
   // Derive only from hydrated, fully admitted ordinary records. The
@@ -398,6 +467,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   type ContinuityFact=Readonly<{record:LocalResolvedLedgerPin;slot:number;fact:DocumentContinuity}>
   const ownerReads=new Map(stages.map((stage,i)=>[stage.plan,i===origins.length?selected:originReads[i]!.read]))
   const continuityByPlan=new Map<typeof plan,readonly ContinuityFact[]>()
+  const continuityCandidates=new Set<string>()
   if(github&&authority.github?.qualifyDocumentContinuity&&(options?.projection||options?.continuity)){
     for(const [ownerPlan,ownerRead] of ownerReads){
       const facts:ContinuityFact[]=[],seenFacts=new Set<string>()
@@ -411,6 +481,8 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
           const docs=m.scope.subjects.flatMap(s=>s.kind==="source"&&s.ref.state==="established"&&!isLedgerPin(s.ref.pin)&&isDocumentPin(s.ref.pin)?[s.ref.pin]:[])
           const receipts=m.evidence.flatMap(e=>e.role==="continuity-basis"&&e.ref.state==="established"&&e.ref.pin.key.kind==="git-commit"?[e.ref.pin as GitHubCommitPin]:[])
           if(docs.length!==2||receipts.length!==1||[...docs,...receipts].some(p=>!c.basis.some(b=>canonical(b)===canonical(p))))continue
+          const candidate=canonical([docs[0],docs[1],receipts[0]])
+          if(!continuityCandidates.has(candidate)){continuityCandidates.add(candidate);continuityAdmissions+=2}
           const fact=await github.qualifyContinuity(docs[0]!,docs[1]!,receipts[0]!)
           if(fact){
             const identity=canonical(fact)
@@ -425,6 +497,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   const byContinuitySlot=new Map(continuities.map(x=>[canonical([x.record,x.slot]),x.fact]))
   const continuityFor=(record:LocalResolvedLedgerPin,slot:number)=>byContinuitySlot.get(canonical([record,slot]))
   const documentContinuityDigest=digest(continuities)
+  jobOffers=planJobOffers(resources)
   const status=selected.candidates.length?"available" as const:"insufficient" as const
   let released=false
   const release=async(content:string,actualOffers:number,commit?:Readonly<{authorize:()=>Promise<void>;append:(verify:()=>void)=>void}>)=>{
@@ -480,10 +553,10 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   }:{}
   return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,
     continuityDigestFor:(p:typeof plan)=>digest(continuityByPlan.get(p)??[]),get material(){return material},get resources(){return resources},release,status,
-    get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
+    get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciFrontiers:Object.freeze([...ciFrontiers]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{}),
       ...(options?.projection||options?.continuity?{documentContinuityDigest}:{})}},ownerReads,
-    includeCI,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
+    includeCI,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,completeJobOffer,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"
@@ -531,7 +604,11 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
     const reads=stages.map(stage=>read.ownerReads.get(stage.plan)??unavailable())
     if(selection.documentContinuityDigest!==undefined&&selection.documentContinuityDigest!==read.continuityDigestFor(stages.at(-1)!.plan))throw new SemanticReadInvalidated()
     const ci:GitHubCIStage[]=[]
-    for(const subject of selection.ciSubjects??[]){const stage=await read.includeCI(subject);if(!stage)throw new SemanticReadInvalidated();ci.push(stage)}
+    for(const {subject,frontier,digest:expected} of pinnedForward(selection)){
+      const stage=await read.includeCI(subject,frontier)
+      if(!stage||digest(stage.references)!==expected)throw new SemanticReadInvalidated()
+      ci.push(stage)
+    }
     if(selection.ciProofDigests&&canonical(selection.ciProofDigests)!==canonical(ci.map(s=>digest(s.references))))throw new SemanticReadInvalidated()
     const heads:GitHubCIStage[]=[]
     for(const source of selection.ciHeads??[]){const stage=await read.includeHead(source);if(!stage)throw new SemanticReadInvalidated();heads.push(stage)}
