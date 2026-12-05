@@ -47,6 +47,10 @@ export default Plugin.define({
     // completed public CI sources in this repository using the real gh CLI,
     // not a transport double. No new production profile is created.
     const t06=process.env.LOOM_T06_GITHUB==="1",t07=process.env.LOOM_T07_DOCUMENT==="1",t071=process.env.LOOM_T07_CONTINUITY==="1",githubRepo="bateau84/loom",repoID=1378151150
+    // T08 composes only the already qualified T06 and T07 fixture allowlists.
+    // Preserve isolated legacy modes; no new repository, corpus or endpoint.
+    const t08=process.env.LOOM_T08_COMPOSED==="1"
+    if(t08&&(!t06||!t07||t071))throw Error("Invalid composed fixture mode")
     const head="db4bb9331666edf7a9b75969a6ac04bd4160177c",prHead="31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
     const runs=new Map<number,Map<number,number>>([[47153775923,new Map([[1,144422090856],[2,144423153854],[3,144426582788]])],
       [47158232794,new Map([[1,144438102889]])]])
@@ -63,7 +67,7 @@ export default Plugin.define({
       docBlob="9f8394cf215fdedf19cb999e118cae823fd113e1",docRoot=""
     const docLocator="https://github.com/"+githubRepo+"/blob/"+docCommit+"/"+docPath
     if(t07){
-      paths.clear()
+      if(!t08)paths.clear()
       for(const endpoint of ["","/git/commits/"+docCommit,...["97f45c5f0dc9eb4eb6f9a34e10f9df8066b6a14d","82f14a80ae3aa8fa445faa3c7df3718e4de01f15","956bf302092336f84917957e302a808bdccd9865"].map(id=>"/git/trees/"+id),"/git/blobs/"+docBlob])
         paths.add("/repos/"+githubRepo+endpoint)
     }
@@ -148,7 +152,9 @@ export default Plugin.define({
       assertInvocation(actual){qualified(actual.invocation.sessionID,actual.invocation.agent,actual.purpose==="record-reference"?"record":"history",actual.codemode)},
       assertInventory(_actual,_scope,storeID){if(storeID!==prepared.storeID)refuse()},
       ...((t06||t07||t071)?{assertQualifiedLocator(locator:string){
-        if(!enabled()||!(t071?[...docLocators,moveReceipt]:t07?[docLocator]:["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead]).includes(locator))return refuse()
+        const ciLocators=["https://github.com/"+githubRepo+"/commit/"+head,"https://github.com/"+githubRepo+"/commit/"+prHead]
+        const allowed=t08?[...ciLocators,docLocator]:t071?[...docLocators,moveReceipt]:t07?[docLocator]:ciLocators
+        if(!enabled()||!allowed.includes(locator))return refuse()
       }}:{}),
       async assertAudience(actual,request){
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
