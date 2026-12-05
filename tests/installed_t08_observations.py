@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import stat
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -20,6 +22,25 @@ HEAD = "db4bb9331666edf7a9b75969a6ac04bd4160177c"
 OTHER = "31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
 DOC = "fef94a3d239d468708c2e1637c7443cd706cebc2"
 DOC_PATH = "docs/anchors/semantic-engineering.md"
+
+# The five ordinary producer writes of the permitted-only fixture, in call order:
+# (stage, role, kind, statement). The producer phase and the independent setup
+# verification share this one table, so the recorded evidence is checked against
+# exactly what was asked to be written.
+PRODUCER_BINDINGS = (
+    ("A-local-and-CI", "A", "concern", "Manifest handoff race during rotation may cause duplicate publication."),
+    ("A-local-and-CI", "A", "assessment", "Manifest handoff race: later isolated retry retained one publisher."),
+    ("C-independent-document", "C", "result", "Manifest handoff race: documentary assessment leaves the installed retry unresolved."),
+    ("C-independent-document", "C", "concern", "Manifest handoff race: independent C observation remains unresolved."),
+    ("unrelated-distractor", "noise", "result", "Unrelated fixture package cache cleanup."),
+)
+CITATION_KINDS = ("ledger", "ci-job", "git-document")
+FOCUSED_SETUP_CONTRACT = "t08-h131-focused-setup/v1"
+CI_FOCUSED_MODE = "ci-citation-recovery"
+
+
+def citation_statement(kind):
+    return "Manifest handoff retained exact " + kind + " citation."
 
 
 def dump(path: Path, value):
@@ -333,6 +354,243 @@ def verify_citation_original(original, action, citation):
     if original_identity(original, action) != citation["source"]:
         raise IncompleteWitness("recovered original differs from the cited pin or representation digest")
 
+
+MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
+
+
+def read_artifact(output, rel, seen):
+    """One captured regular file, bounded and never through a link; remember its digest."""
+    path = output / rel
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise IncompleteWitness("captured artifact missing: " + rel) from error
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARTIFACT_BYTES:
+        raise IncompleteWitness("captured artifact is not a bounded regular file: " + rel)
+    raw = path.read_bytes()
+    seen[rel] = hashlib.sha256(raw).hexdigest()
+    try:
+        return json.loads(raw)
+    except ValueError as error:
+        raise IncompleteWitness("captured artifact unreadable: " + rel) from error
+
+
+def read_snapshot(output, label, seen):
+    """A Store snapshot receipt whose rows still match their own recorded digest."""
+    value = read_artifact(output, f"ledger-{label}.json", seen)
+    if (not isinstance(value, dict) or not isinstance(value.get("rows"), list) or
+            not isinstance(value.get("store_id"), str) or not value["store_id"] or
+            not isinstance(value.get("rows_sha256"), str)):
+        raise IncompleteWitness(f"Store snapshot {label} is malformed")
+    serialized = json.dumps(value["rows"], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if hashlib.sha256(serialized).hexdigest() != value["rows_sha256"]:
+        raise IncompleteWitness(f"Store snapshot {label} rows do not match their recorded digest")
+    return value
+
+
+def read_calls(output, seen):
+    """The contiguous call inventory: invocation records by number; results are read on demand."""
+    directory = output / "calls"
+    try:
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise OSError("not a directory")
+        names = sorted(p.name for p in directory.iterdir())
+    except OSError as error:
+        raise IncompleteWitness("captured call inventory unavailable") from error
+    if not names or names != [f"{i:04d}" for i in range(1, len(names) + 1)]:
+        raise IncompleteWitness("captured call inventory is not contiguous")
+    calls = {}
+    for number, name in enumerate(names, 1):
+        invocation = read_artifact(output, f"calls/{name}/invocation.json", seen)
+        if not isinstance(invocation, dict) or not isinstance(invocation.get("job"), dict):
+            raise IncompleteWitness(f"call {name} invocation is malformed")
+        calls[number] = invocation
+    return calls
+
+
+def call_result(output, number, seen):
+    return read_artifact(output, f"calls/{number:04d}/public-result.json", seen)
+
+
+def verify_producers(output, calls, stopped, seen, roles):
+    """Five ordinary producer bindings: call, acknowledgement and the actual persisted row agree."""
+    sessions = {}
+    found = []
+    for number, (stage, role, kind, statement) in enumerate(PRODUCER_BINDINGS, 1):
+        invocation = calls.get(number)
+        if invocation is None:
+            raise IncompleteWitness(f"producer binding {number} has no captured call")
+        job = invocation["job"]
+        given = job.get("input") or {}
+        if (invocation.get("stage") != stage or job.get("name") != "record" or job.get("role") != "reader" or
+                given.get("operation") != "add" or given.get("kind") != kind or given.get("statement") != statement or
+                not isinstance(invocation.get("session"), str) or not invocation["session"]):
+            raise IncompleteWitness(f"producer binding {number} is not the ordinary {kind} write for stage {stage}")
+        sid = invocation["session"]
+        if sessions.setdefault(role, sid) != sid:
+            raise IncompleteWitness(f"producer binding {number} was written by a different session than its role")
+        ack = call_result(output, number, seen)
+        record = (ack or {}).get("record")
+        if (not isinstance(ack, dict) or ack.get("format") != "loom-semantic-record/v1" or not complete_pin(record) or
+                record["key"]["kind"] != "ledger" or record["key"]["session_id"] != sid or
+                record["key"]["store_id"] != stopped["store_id"]):
+            raise IncompleteWitness(f"producer binding {number} lacks its ordinary recording acknowledgement")
+        rows = [r for r in stopped["rows"] if r.get("id") == record["key"]["record_id"]]
+        if len(rows) != 1:
+            raise IncompleteWitness(f"producer binding {number} acknowledgement does not name exactly one persisted row")
+        row = rows[0]
+        try:
+            raw = json.loads(row["data"])
+            persisted = (row["session_id"] == sid and row["kind"] == kind and raw["id"] == row["id"] and
+                         raw["session_id"] == sid and raw["kind"] == kind and raw["data"]["statement"] == statement and
+                         hashlib.sha256(row["data"].encode("utf-8")).hexdigest() == record["revision"])
+        except (KeyError, TypeError, ValueError):
+            persisted = False
+        if not persisted:
+            raise IncompleteWitness(f"producer binding {number} persisted row differs from its call or acknowledgement")
+        found.append({"call": number, "stage": stage, "role": role, "kind": kind,
+                      "record_id": row["id"], "revision": record["revision"]})
+    if len(set(sessions.values())) != len(sessions):
+        raise IncompleteWitness("producer roles are not distinct sessions")
+    if roles is not None and {k: sessions.get(k) for k in roles} != dict(roles):
+        raise IncompleteWitness("producer sessions differ from the fixture roles")
+    return found, sessions
+
+
+def verify_citations(output, calls, stopped, producer_sessions, seen):
+    """Three exact citation writes, each bound to its own persisted append, evidence and required source."""
+    found = []
+    previous = stopped
+    writers = set()
+    for kind in CITATION_KINDS:
+        stage = "standalone-reference-" + kind
+        writes = [n for n, c in calls.items() if c.get("stage") == stage and c["job"].get("name") == "record"]
+        if len(writes) != 1:
+            raise IncompleteWitness(f"{kind} citation has {len(writes)} recording calls, not exactly one")
+        number = writes[0]
+        invocation = calls[number]
+        given = invocation["job"].get("input") or {}
+        sid = invocation.get("session")
+        statement = citation_statement(kind)
+        if (given.get("operation") != "add" or given.get("kind") != "result" or given.get("statement") != statement or
+                not isinstance(sid, str) or not sid or sid in producer_sessions.values()):
+            raise IncompleteWitness(f"{kind} citation write is not the exact recipient result write")
+        writers.add(sid)
+        originals = [n for n, c in calls.items() if c.get("stage") == "focused-original-" + kind and
+                     c["job"].get("name") == "history" and n < number]
+        if not originals:
+            raise IncompleteWitness(f"{kind} citation has no captured exact original")
+        original = call_result(output, originals[-1], seen)
+        representation = (original or {}).get("representation") or {}
+        identity = original_identity(original, {"purpose": "inspect", "target": representation.get("pin")})
+        if identity["pin"]["key"]["kind"] != kind:
+            raise IncompleteWitness(f"{kind} citation source is a different kind of original")
+        before = read_snapshot(output, "before-citation-" + kind, seen)
+        after = read_snapshot(output, "after-citation-" + kind, seen)
+        if before["store_id"] != previous["store_id"] or before["rows"] != previous["rows"]:
+            raise IncompleteWitness(f"{kind} citation did not start from the preceding Store state")
+        try:
+            bound = bind_citation(call_result(output, number, seen), before, after, sid, statement, identity)
+        except IncompleteWitness as error:
+            raise IncompleteWitness(f"{kind} citation: {error}") from error
+        found.append({"kind": kind, "call": number, "record_id": bound["record"]["key"]["record_id"],
+                      "revision": bound["record"]["revision"], "claim": bound["claim"],
+                      "source_pin": identity["pin"], "source_representation_sha256": identity["representation_sha256"]})
+        previous = after
+    if len(writers) != 1:
+        raise IncompleteWitness("the three citations were not written by one matched recipient")
+    if [c["call"] for c in found] != sorted(c["call"] for c in found):
+        raise IncompleteWitness("citation writes are out of order")
+    return found, previous
+
+
+def verify_focused_setup(output, *, restarted, roles=None):
+    """Recompute the mixed-composition setup from captured artifacts alone.
+
+    Reads only the private call inventory and Store snapshot receipts under
+    ``output``; takes no report, status or count from the driver. ``restarted``
+    additionally requires that the reopened Store preserved every row. Missing,
+    wrong, duplicate or partial evidence is INCOMPLETE and reported by reason;
+    nothing here grants raw acquisition by itself.
+    """
+    output = Path(output)
+    seen = {}
+    result = {"contract": FOCUSED_SETUP_CONTRACT, "status": "INCOMPLETE", "restart_checked": bool(restarted),
+              "restart_preserved": False, "checks": {}, "reasons": [], "producers": [], "citations": [], "rows": {}}
+    checks = result["checks"]
+
+    def check(name, action, *args):
+        try:
+            return action(*args)
+        except IncompleteWitness as error:
+            checks[name] = "FAIL"
+            result["reasons"].append(f"{name}: {error}")
+        except (KeyError, TypeError, AttributeError, ValueError, IndexError) as error:
+            checks[name] = "FAIL"
+            result["reasons"].append(f"{name}: malformed captured evidence ({type(error).__name__})")
+        return None
+
+    stopped = check("store", read_snapshot, output, "ordinary-fixture-stopped", seen)
+    if stopped is not None:
+        reopened = check("store", read_snapshot, output, "ordinary-fixture-reopened", seen)
+        if reopened is not None and (reopened["store_id"] != stopped["store_id"] or reopened["rows"] != stopped["rows"]):
+            checks["store"] = "FAIL"
+            result["reasons"].append("store: the reopened Store differs from the stopped producer Store")
+        result["store_id"] = stopped["store_id"]
+        result["rows"]["stopped_sha256"] = stopped["rows_sha256"]
+    checks.setdefault("store", "PASS" if stopped is not None and not result["reasons"] else "FAIL")
+    calls = check("calls", read_calls, output, seen)
+    checks.setdefault("calls", "PASS")
+    producers = citations = final = None
+    if stopped is not None and calls is not None:
+        found = check("producers", verify_producers, output, calls, stopped, seen, roles)
+        if found is not None:
+            producers, sessions = found
+            result["producers"] = producers
+            checks["producers"] = "PASS"
+            found = check("citations", verify_citations, output, calls, stopped, sessions, seen)
+            if found is not None:
+                citations, final = found
+                result["citations"] = citations
+                checks["citations"] = "PASS"
+                ids = [p["record_id"] for p in producers] + [c["record_id"] for c in citations]
+                claims = [json.dumps(c["claim"], sort_keys=True) for c in citations]
+                pins = [json.dumps(c["source_pin"], sort_keys=True) for c in citations]
+                if len(set(ids)) != 8 or len(set(claims)) != 3 or len(set(pins)) != 3:
+                    checks["identities"] = "FAIL"
+                    result["reasons"].append("identities: producer and citation records, claims or sources are not eight, "
+                                             "three and three distinct identities")
+                else:
+                    checks["identities"] = "PASS"
+                result["rows"]["setup_sha256"] = final["rows_sha256"]
+    for name in ("producers", "citations", "identities"):
+        checks.setdefault(name, "FAIL")
+    if restarted:
+        def preserved():
+            if final is None:
+                raise IncompleteWitness("no verified post-citation Store to compare")
+            stopped_again = read_snapshot(output, "retained-references-stopped", seen)
+            reopened_again = read_snapshot(output, "retained-references-reopened", seen)
+            for label, snap in (("stopped", stopped_again), ("reopened", reopened_again)):
+                if snap["store_id"] != final["store_id"] or snap["rows"] != final["rows"]:
+                    raise IncompleteWitness(f"restart: the {label} Store is not the verified post-citation Store")
+            return reopened_again["rows_sha256"]
+        digest = check("restart", preserved)
+        checks["restart"] = "PASS" if digest else "FAIL"
+        result["restart_preserved"] = bool(digest)
+        if digest:
+            result["rows"]["restarted_sha256"] = digest
+    else:
+        checks["restart"] = "NOT-CHECKED"
+    result["artifacts"] = dict(sorted(seen.items()))
+    required = ("store", "calls", "producers", "citations", "identities")
+    complete = (all(checks.get(n) == "PASS" for n in required) and not result["reasons"] and
+                (checks["restart"] == "PASS" if restarted else True))
+    result["status"] = "COMPLETE" if complete else "INCOMPLETE"
+    result["eligible_for_ci_recovery"] = bool(complete and restarted)
+    return result
+
+
 def read_call(capture, index, recipient):
     """Read one completed call's own start/end slice of the preserved evidence."""
     directory = capture.calls / f"{index:04d}"
@@ -377,36 +635,181 @@ UNOBSERVED_OWNER_INTERNALS = (
 )
 
 
-def owner_correlation(capture, first, last, recipient):
-    """Private call-correlated counts only; never infer what was not observed.
+MAX_CORRELATED_CALLS = 128
+_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,79}")
+_TOKEN = re.compile(r"[a-z][a-z0-9-]{0,31}")
 
-    Each call keeps its own slice of the existing owner trace, audience
-    assertions and the fixture gate's own audit. Observed transport attempts,
-    native audience assertions and the fixture guard's refusals stay separate
-    counters. No handle, argument, body, identity, environment or credential is
-    copied. A call whose slice cannot be read is UNAVAILABLE, not zero.
+
+def label(value, pattern=_LABEL):
+    """A bounded identifier or the literal 'unrecognized'; free text never enters the evidence."""
+    return value if isinstance(value, str) and pattern.fullmatch(value) else "unrecognized"
+
+
+def endpoint_class(endpoint):
+    """Name the kind of repository endpoint without keeping its path, identifiers or query."""
+    if not isinstance(endpoint, str):
+        return "unclassified"
+    parts = endpoint.split("?", 1)[0].split("/")
+    if len(parts) < 4 or parts[0] != "" or parts[1] != "repos":
+        return "other"
+    rest = parts[4:]
+    if not rest:
+        return "repository"
+    if rest[0] == "actions":
+        if rest[1:2] == ["jobs"]:
+            return "ci-job-logs" if rest[-1] == "logs" else "ci-job"
+        return "ci-run" if rest[1:2] == ["runs"] else "actions-other"
+    if rest[0] == "commits" or rest[:2] == ["git", "commits"]:
+        return "commit"
+    if rest[0] == "contents" or rest[:2] in (["git", "blobs"], ["git", "trees"]):
+        return "document"
+    return "other"
+
+
+def trace_slice(trace, start, end):
+    """The owner-trace rows between a call's own recorded offsets, or exactly why they cannot be trusted.
+
+    Returns (state, rows-or-reason): OBSERVED with the parsed rows (possibly none),
+    TRACE-MISSING when the trace does not exist, TRACE-MISMATCHED when it exists but
+    cannot be the stream these offsets were taken from.
     """
-    calls = []
-    for index in range(first, last + 1):
+    try:
+        info = trace.lstat()
+    except OSError:
+        return "TRACE-MISSING", "owner I/O trace unavailable"
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARTIFACT_BYTES:
+        return "TRACE-MISMATCHED", "owner I/O trace is not a bounded regular file"
+    raw = trace.read_bytes()
+    if (type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(raw) or
+            (start and raw[start - 1:start] != b"\n") or (end > start and raw[end - 1:end] != b"\n")):
+        return "TRACE-MISMATCHED", "recorded call offsets do not fit the trace stream"
+    try:
+        rows = [json.loads(line) for line in raw[start:end].decode("utf-8").splitlines() if line]
+    except ValueError:
+        return "TRACE-MISMATCHED", "recorded call slice is not trace rows"
+    if not all(isinstance(r, dict) and r.get("event") == "gh-exec-attempt" for r in rows):
+        return "TRACE-MISMATCHED", "recorded call slice holds unexpected rows"
+    return "OBSERVED", rows
+
+
+def observe_call(capture, index, recipient):
+    """One call's own correlated slice; whatever cannot be read is named, never defaulted."""
+    directory = capture.calls / f"{index:04d}"
+    reasons = []
+
+    def load(name):
         try:
-            call = read_call(capture, index, recipient)
-            operation = (call["job"].get("input") or {}).get("operation")
-        except (IncompleteWitness, OSError, ValueError, KeyError, AttributeError) as error:
-            calls.append({"call": index, "status": "UNAVAILABLE", "reason": str(error)})
-            continue
-        calls.append({"call": index, "status": "OBSERVED", "operation": operation,
-                      "started_ns": call["started_ns"], "ended_ns": call["ended_ns"],
-                      "audience_assertions": call["audience_assertions"],
-                      "owner_gate_refusals": call["owner_gate_refusals"],
-                      "released_view": call["released_view"],
-                      "owner_transport_attempts": call["owner_transport_attempts"]})
-    observed = sum(c["status"] == "OBSERVED" for c in calls)
-    status = "UNAVAILABLE" if not observed else "OBSERVED" if observed == len(calls) else "PARTIAL"
-    return {"status": status, "calls": calls, "not_observed": list(UNOBSERVED_OWNER_INTERNALS),
-            "counters": {"owner_transport_attempts": "observed gh exec attempts for existing repository endpoints",
-                         "owner_gate_refusals": "fixture guard outcomes for the disable-github control",
-                         "audience_assertions": "native audience assertions for this recipient"},
-            "scope": "private counts and booleans only; no handles, arguments, bodies, identities or credentials"}
+            return json.loads((directory / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            reasons.append(f"{name} unavailable")
+            return None
+
+    start = load("invocation.json")
+    if not isinstance(start, dict):
+        return {"call": index, "status": "UNAVAILABLE", "reasons": reasons}
+    call = {"call": index, "status": "PARTIAL", "stage": label(start.get("stage")),
+            "recipient": "matched" if start.get("session") == recipient else "other"}
+    operation = ((start.get("job") or {}).get("input") or {}).get("operation")
+    if isinstance(operation, str):
+        call["operation"] = label(operation, _TOKEN)
+    if type(start.get("started_ns")) is int:
+        call["started_ns"] = start["started_ns"]
+    end = load("observation-end.json")
+    events = load("events.json")
+    nested = load("nested-tool-events.json")
+    result = None
+    if (directory / "public-result.json").is_file():   # absent when no single completed result was parsed
+        result = load("public-result.json")
+    if isinstance(end, dict) and type(end.get("ended_ns")) is int:
+        call["ended_ns"] = end["ended_ns"]
+    if isinstance(result, dict):
+        terminal = {"kind": label(result.get("kind"), _TOKEN)}
+        if "status" in result:
+            terminal["status"] = label(result["status"], _TOKEN)
+        call["terminal"] = terminal
+    elif isinstance(nested, list):
+        completed = sum(isinstance(e, dict) and (e.get("data") or {}).get("status") == "completed" for e in nested)
+        call["terminal"] = {"state": "UNPARSED-RESULT" if completed == 1 else "NO-COMPLETED-RESULT",
+                            "nested": len(nested), "completed": completed}
+    if isinstance(events, list):
+        mine = [e["data"] for e in events if e.get("type") == "assertion" and (e.get("data") or {}).get("sessionID") == recipient]
+        decisions = {"allow": 0, "deny": 0, "ask": 0, "other": 0}
+        for e in events:
+            data = e.get("data") or {}
+            if (e.get("type") == "permission-evaluate" and data.get("sessionID") == recipient and
+                    (data.get("metadata") or {}).get("purpose") == "historical-engineering-evidence"):
+                decisions[data.get("effect") if data.get("effect") in decisions else "other"] += 1
+        call["audience_assertions"] = len(mine)
+        call["released_view"] = any((a.get("metadata") or {}).get("view_sha256") for a in mine)
+        call["native_decisions"] = decisions
+        if "started_ns" in call and "ended_ns" in call:
+            low, high = call["started_ns"] // 1_000_000, call["ended_ns"] // 1_000_000
+            call["owner_gate_refusals"] = len([
+                e for e in events if e.get("type") == "owner-gate-refused" and (e.get("data") or {}).get("control") == "disable-github"
+                and type(e.get("at")) is int and low <= e["at"] <= high])
+    transport = {"state": "UNAVAILABLE"}
+    offsets = (start.get("owner_io_offset"), (end or {}).get("owner_io_offset") if isinstance(end, dict) else None)
+    if isinstance(end, dict) and isinstance(events, list):
+        call["slice"] = {"owner_io": list(offsets), "events": len(events)}
+        state, rows = trace_slice(capture.output / "owner-io.ndjson", *offsets)
+        transport = {"state": state}
+        if state == "OBSERVED":
+            classes = {}
+            for row in rows:
+                name = endpoint_class(row.get("endpoint"))
+                classes[name] = classes.get(name, 0) + 1
+            transport.update(attempts=len(rows), endpoint_classes=dict(sorted(classes.items())))
+            call["owner_transport_attempts"] = len(rows)
+        else:
+            reasons.append(rows)
+    call["owner_transport"] = transport
+    # Not observable from the passive probe, and never inferred from a status or a count.
+    call["owner_qualification"] = "UNKNOWN"
+    call["budget_guard_cause"] = "UNKNOWN"
+    if reasons:
+        call["reasons"] = reasons
+    elif transport["state"] == "OBSERVED":
+        call["status"] = "OBSERVED"
+    return call
+
+
+def owner_correlation(capture, first, last, recipient, outcome=None, error_type=None):
+    """Private call-correlated evidence for a recovery attempt, whatever its outcome.
+
+    Each call keeps its own slice of the existing owner trace, the audience and
+    native-decision evidence actually captured for the matched recipient, the
+    terminal result kind and the fixture gate's own audit. Observed transport
+    attempts (by endpoint class), audience assertions and guard refusals stay
+    separate counters. A call whose pieces cannot be read keeps what was read and
+    names the rest; a missing or mismatched trace is never zero attempts. No
+    handle, argument, body, identity, endpoint path, environment or credential is
+    copied, and the owner qualification outcome and internal budget-guard cause
+    are UNKNOWN because the passive probe cannot see them.
+    """
+    numbers = list(range(first, last + 1))
+    truncated = len(numbers) > MAX_CORRELATED_CALLS
+    calls = [observe_call(capture, index, recipient) for index in numbers[:MAX_CORRELATED_CALLS]]
+    usable = [c for c in calls if c["status"] != "UNAVAILABLE"]
+    status = ("UNAVAILABLE" if not usable else "OBSERVED" if all(c["status"] == "OBSERVED" for c in calls) and not truncated
+              else "PARTIAL")
+    trace = capture.output / "owner-io.ndjson"
+    states = [c["owner_transport"]["state"] for c in calls if "owner_transport" in c]
+    value = {"status": status, "calls": calls, "span": [first, last], "truncated": truncated,
+             "transport_summary": {"trace": "PRESENT" if trace.is_file() else "MISSING",
+                                   "calls_with_attempts": sum(c.get("owner_transport_attempts", 0) > 0 for c in calls),
+                                   "calls_without_attempts": sum(c.get("owner_transport_attempts") == 0 for c in calls),
+                                   "calls_trace_unusable": sum(s != "OBSERVED" for s in states)},
+             "unobserved": {"owner_qualification_outcome": "UNKNOWN", "internal_budget_guard_cause": "UNKNOWN"},
+             "not_observed": list(UNOBSERVED_OWNER_INTERNALS),
+             "counters": {"owner_transport_attempts": "observed gh exec attempts for existing repository endpoints",
+                          "owner_gate_refusals": "fixture guard outcomes for the disable-github control",
+                          "audience_assertions": "native audience assertions for this recipient"},
+             "scope": "private counts and booleans only; no handles, arguments, bodies, identities, paths or credentials"}
+    if outcome is not None:
+        value["outcome"] = outcome
+    if error_type is not None:
+        value["error_type"] = error_type
+    return value
 
 
 def observe_required_owner_loss(root, capture, recipient, citation, acquire, follow):
@@ -496,6 +899,7 @@ def owner_inputs():
 
 def composed_journey(root, report, capture, variant, config, producers, session, add, invoke, restart, set_permissions, interrupt, *, resume=False):
     a, b, c, noise = producers
+    roles = {"A": a, "C": c, "noise": noise}
     question, b_question = config["question"], config["b_question"]
     denied = variant != "permitted-only"
     if not resume:
@@ -536,7 +940,7 @@ def composed_journey(root, report, capture, variant, config, producers, session,
         # Ordinary registered producer path. Statements are explicitly synthetic
         # attributed judgments; they make no claim about the actual CI log or doc.
         stage("A-local-and-CI")
-        anchor = record(a, "Manifest handoff race during rotation may cause duplicate publication.", {
+        anchor = record(a, PRODUCER_BINDINGS[0][3], {
             "subjects": [{"kind": "described", "description": "Manifest handoff race during rotation"}],
             "limitations": ["Installed incident causation is not established."],
             "open_questions": ["Does the installed publisher retry preserve one active publisher?"],
@@ -547,7 +951,7 @@ def composed_journey(root, report, capture, variant, config, producers, session,
         capture.note("returned-record-reference", reference=acknowledgement_offer, session=a)
         if acknowledgement_offer is None:
             raise RuntimeError("Ordinary anchor acknowledgement lacks its required typed claim offer")
-        a_check = record(a, "Manifest handoff race: later isolated retry retained one publisher.", {
+        a_check = record(a, PRODUCER_BINDINGS[1][3], {
             "subjects": [source(known_commit(HEAD))],
             "relations": [{"kind": "assesses", "target": acknowledgement_offer, "scope": "Synthetic isolated A retry only"}],
             "evidence": [{"ref": document(), "role": "citation"}],
@@ -584,17 +988,17 @@ def composed_journey(root, report, capture, variant, config, producers, session,
 
         b_records = seed_b() if denied and config["order"] == "early" else None
         stage("C-independent-document")
-        record(c, "Manifest handoff race: documentary assessment leaves the installed retry unresolved.", {
+        record(c, PRODUCER_BINDINGS[2][3], {
             "evidence": [{"ref": document(), "role": "citation"}],
             "relations": [{"kind": "addresses", "target": claim, "scope": "Partial documentary correction only"}],
             "limitations": ["The committed document is not proof of applicability or a successful installed retry."],
         }, kind="result")
-        record(c, "Manifest handoff race: independent C observation remains unresolved.", {
+        record(c, PRODUCER_BINDINGS[3][3], {
             "subjects": [{"kind": "described", "description": "Manifest handoff race during rotation"}],
             "open_questions": ["Which ownership transition precedes duplication?"],
         })
         stage("unrelated-distractor")
-        record(noise, "Unrelated fixture package cache cleanup.", {}, kind="result")
+        record(noise, PRODUCER_BINDINGS[4][3], {}, kind="result")
         if denied and config["order"] == "late":
             b_records = seed_b()
         if denied:
@@ -632,7 +1036,7 @@ def composed_journey(root, report, capture, variant, config, producers, session,
             identity, ref = citation_reference(original, action)
             if identity["pin"]["key"]["kind"] != kind:
                 raise IncompleteWitness("returned source kind differs from exploratory request")
-            statement = "Manifest handoff retained exact " + kind + " citation."
+            statement = citation_statement(kind)
             capture.note("returned-record-reference", reference=ref, session=reader)
             before = capture.snapshot(root, "before-citation-" + kind, include_rows=True)
             ack = invoke(reader, "direct", "record", {"operation": "add", "kind": "result",
@@ -735,29 +1139,81 @@ def composed_journey(root, report, capture, variant, config, producers, session,
         report["required_owner_unavailable"] = value
         capture.note("required_owner_unavailable", **value)
 
-    def recover_citations(citations, *, focused=False, kinds=None, correlate=False):
+    def publish_setup(setup):
+        """Retain the setup receipt privately and in the report, complete or not."""
+        report["focused_setup"] = setup
+        dump(capture.output / "focused-setup.json", setup)
+        capture.note("focused-setup", status=setup["status"], checks=setup["checks"], reasons=setup["reasons"],
+                     restart_checked=setup["restart_checked"])
+
+    def emit_correlation(first, last, recipient, outcome, error=None):
+        """Always leave the recovery attempt's own call-correlated evidence; never mask the failure that follows."""
+        try:
+            value = owner_correlation(capture, first, last, recipient, outcome,
+                                      type(error).__name__ if error is not None else None)
+        except Exception as assembly:
+            if error is None:
+                raise
+            value = {"status": "UNAVAILABLE", "calls": [], "outcome": outcome, "error_type": type(error).__name__,
+                     "reason": "correlation could not be assembled: " + type(assembly).__name__}
+        report["ci_owner_correlation"] = value
+        dump(capture.output / "ci-owner-correlation.json", value)
+        capture.note("ci_owner_correlation", **value)
+
+    def setup_incomplete(setup):
+        """No dependent witness is credited, nothing is raw-pending, and the partial evidence stays as captured."""
+        reason = "focused setup incomplete; exact CI citation recovery not established: " + "; ".join(setup["reasons"][:4])
+        for name in ("ci_inverse_followup", "ci_raw_comparison", "required_owner_unavailable"):
+            report[name] = {"status": "INCOMPLETE", "reason": reason}
+        report["status"] = "FOCUSED SETUP INCOMPLETE"
+        report["observed_calls"] = capture.index
+        report["acceptance"] = "NOT ASSESSED"
+
+    def recover_citations(citations, *, focused=False, kinds=None, correlate=False, gate=False):
+        """Restart and recover the selected citations; returns False when the mandatory setup gate refused."""
         selected = [c for c in citations if kinds is None or c["source"]["pin"]["key"]["kind"] in kinds]
         if not selected:
-            return
+            return True
         mark = capture.index
-        stage("restart-for-retained-references")
-        restart("retained-references")
-        fresh = session("direct")
-        set_permissions(fresh, "direct", rules(fresh))
-        for citation in selected:
-            kind = citation["source"]["pin"]["key"]["kind"]
-            stage("retained-reference-recovery-" + kind)
-            try:
-                opened = open_citation(fresh, citation)
-                witness(kind, "OBSERVED", citation=citation)
-            except IncompleteWitness as error:
-                witness(kind, "INCOMPLETE", citation=citation, reason=str(error))
-                continue
-            if focused and kind == "ci-job":
-                ci_followup(fresh, citation, opened)
-                if correlate:
-                    report["ci_owner_correlation"] = owner_correlation(capture, mark + 1, capture.index, fresh)
-                    capture.note("ci_owner_correlation", **report["ci_owner_correlation"])
+        fresh = ""
+        outcome = "NOT-ATTEMPTED"
+        failure = None
+        admitted = True
+        try:
+            stage("restart-for-retained-references")
+            restart("retained-references")
+            if gate:
+                # Restart preservation is part of the mandatory setup: the reopened Store must still hold
+                # every verified row before any recovery can be credited.
+                setup = verify_focused_setup(capture.output, restarted=True, roles=roles)
+                publish_setup(setup)
+                if setup["status"] != "COMPLETE":
+                    setup_incomplete(setup)
+                    admitted = False
+                    return False
+            fresh = session("direct")
+            set_permissions(fresh, "direct", rules(fresh))
+            for citation in selected:
+                kind = citation["source"]["pin"]["key"]["kind"]
+                stage("retained-reference-recovery-" + kind)
+                try:
+                    opened = open_citation(fresh, citation)
+                    witness(kind, "OBSERVED", citation=citation)
+                except IncompleteWitness as error:
+                    witness(kind, "INCOMPLETE", citation=citation, reason=str(error))
+                    outcome = "RECOVERY-INCOMPLETE"
+                    continue
+                outcome = "RECOVERY-OBSERVED"
+                if focused and kind == "ci-job":
+                    ci_followup(fresh, citation, opened)
+            return True
+        except BaseException as error:
+            failure = error
+            outcome = "RECOVERY-ABORTED" if admitted and fresh else outcome
+            raise
+        finally:
+            if correlate:
+                emit_correlation(mark + 1, capture.index, fresh, outcome, failure)
 
     mode = config.get("observation_mode")
     if mode in OBSERVATION_MODES:
@@ -777,12 +1233,26 @@ def composed_journey(root, report, capture, variant, config, producers, session,
             citation = record_exact_citation(kind, action, follow(reader, action, "fresh exact for reference"))
             if citation is not None:
                 citations.append(citation)
-        omitted = [k for k in ("ledger", "ci-job", "git-document") if k not in recovered]
+        omitted = [k for k in CITATION_KINDS if k not in recovered]
         if omitted:
             # Already accepted recovery exercises are not repeated; say so explicitly.
             report["recovery_omitted_by_mode"] = omitted
             capture.note("recovery-omitted-by-mode", kinds=omitted, mode=mode)
-        recover_citations(citations, focused=True, kinds=recovered, correlate=mode == "ci-citation-recovery")
+        gated = mode == CI_FOCUSED_MODE
+        admitted = True
+        if gated:
+            # Mandatory mixed-composition setup: the five ordinary producers and all three exact persisted
+            # citation writes must be established from the captured evidence itself before the focused CI
+            # recovery or any dependent witness can be credited. Incomplete setup keeps what was captured.
+            setup = verify_focused_setup(capture.output, restarted=False, roles=roles)
+            publish_setup(setup)
+            if setup["status"] != "COMPLETE":
+                setup_incomplete(setup)
+                emit_correlation(capture.index + 1, capture.index, "", "NOT-ATTEMPTED")
+                return
+        admitted = recover_citations(citations, focused=True, kinds=recovered, correlate=gated, gate=gated)
+        if not admitted:
+            return
         for name in ("ci_inverse_followup", "ci_raw_comparison", "required_owner_unavailable"):
             report.setdefault(name, {"status": "INCOMPLETE", "reason": "exact CI citation recovery not established"})
         report["status"] = "OBSERVATION SEQUENCE FINISHED"

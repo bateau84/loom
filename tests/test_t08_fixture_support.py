@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sqlite3
 import symtable
@@ -743,6 +744,9 @@ class ScriptedHost:
         self.digests = {"ledger": "a" * 64, "ci-job": "d" * 64, "git-document": "c" * 64}
         self.fragments = 3
         self.producers = ("prod-a", "prod-b", "prod-c", "prod-noise")
+        self.report = {}
+        self.producer_count = 0
+        self.abort_call = False
 
     # -- helpers -------------------------------------------------------
     def handle(self, payload):
@@ -823,29 +827,80 @@ class ScriptedHost:
         self.permissions.append((sid, role, len(rules)))
 
     def restart(self, label, review=False):
+        """Mirror the runner: the stopped Store is snapshotted; a reopen snapshots it again."""
+        stopped = self.capture.snapshot(self.root, label + "-stopped")
+        self.restarts.append((label, review))
+        if review:
+            self.report["stopped_store"] = stopped
+            return
         self.epoch += 1
         self.calls_at_restart = self.capture.index
-        self.restarts.append((label, review))
+        db = sqlite3.connect(self.store)
+        if "restart_drops_row" in self.faults:
+            db.execute("DELETE FROM ledger WHERE seq=(SELECT MAX(seq) FROM ledger)")
+        if "restart_mutates_row" in self.faults:
+            db.execute("UPDATE ledger SET data=data||' ' WHERE seq=(SELECT MAX(seq) FROM ledger)")
+        db.commit()
+        db.close()
+        self.capture.snapshot(self.root, label + "-reopened")
+
+    def insert(self, rid, sid, kind, data):
+        db = sqlite3.connect(self.store)
+        db.execute("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)",
+                   (rid, None, sid, kind, data))
+        db.commit()
+        db.close()
+
+    def producer(self, sid, value):
+        """An ordinary registered producer write: persisted row plus its acknowledgement."""
+        self.producer_count += 1
+        n = self.producer_count
+        rid = f"row-{n}"
+        statement = value["statement"]
+        stored = statement + " (altered)" if ("producer_wrong_statement" in self.faults and n == 3) else statement
+        raw = {"id": rid, "session_id": sid, "agent": "scripted", "kind": value["kind"],
+               "data": {"statement": stored, "semantic_v1": {"version": 1}}}
+        data = json.dumps(raw, sort_keys=True, separators=(",", ":"))
+        if not ("producer_row_missing" in self.faults and n == 2):
+            self.insert(rid, sid, value["kind"], data)
+        key = {"kind": "ledger", "store_id": "store-a", "session_id": sid, "record_id": rid}
+        revision = self.hashlib.sha256(data.encode()).hexdigest()
+        if "producer_revision_mismatch" in self.faults and n == 4:
+            revision = "0" * 64
+        record = {"key": key, "revision": revision, "representation": "ledger-original"}
+        claim = {"record": key, "revision": revision, "slot": 0}
+        return {"format": "loom-semantic-record/v1", "record": record,
+                "claims": [{"id": claim, "qualification": "authored", "scope": {}}],
+                "navigation": [], "record_references": [
+                    {"target": {"kind": "claim", "claim": claim},
+                     "reference": {"kind": "returned", "target_kind": "claim", "handle": self.handle(("claim", n))}}]}, []
 
     def record(self, sid, value):
-        reference = value["semantic"]["evidence"][0]["ref"]
+        reference = ((value["semantic"].get("evidence") or [{}])[0].get("ref") or {})
+        if "handle" not in reference:
+            return self.producer(sid, value)
         epoch, payload = self.handles[reference["handle"]]
         kind = payload[1]
         pin = self.pins[kind]
+        shown = {**pin, "revision": "tampered"} if ("ledger_wrong_pin" in self.faults and kind == "ledger") else pin
         actor = {"session_id": sid, "agent": "scripted"}
         evidence = {"role": "citation", "stage": "cited", "strength": "reported", "actor": actor, "scope": "authored",
-                    "basis": [], "ref": {"state": "established", "pin": pin, "basis": [pin]}}
-        raw = {"id": f"cite-{kind}", "session_id": sid, "agent": "scripted", "kind": "result",
+                    "basis": [], "ref": {"state": "established", "pin": shown, "basis": [shown]}}
+        required = [] if ("document_dependency_missing" in self.faults and kind == "git-document") else [{"kind": "source", "pin": pin}]
+        rid = "cite-ledger" if ("duplicate_record_id" in self.faults and kind == "git-document") else f"cite-{kind}"
+        raw = {"id": rid, "session_id": sid, "agent": "scripted", "kind": "result",
                "data": {"statement": value["statement"], "semantic_v1": {"version": 1, "statement": {
-                   "evidence": [evidence], "dependencies": {"required": [{"kind": "source", "pin": pin}]}}}}}
+                   "evidence": [evidence], "dependencies": {"required": required}}}}}
         data = json.dumps(raw, sort_keys=True, separators=(",", ":"))
-        db = sqlite3.connect(self.store)
-        db.execute("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)",
-                   (raw["id"], None, sid, "result", data))
-        db.commit()
-        db.close()
-        key = {"kind": "ledger", "store_id": "store-a", "session_id": sid, "record_id": raw["id"]}
+        missing = f"{kind.replace('git-document', 'document')}_write_missing" in self.faults
+        if not missing:
+            self.insert(rid, sid, "result", data)
+            if "duplicate_row" in self.faults and kind == "git-document":
+                self.insert(rid, sid, "result", data)
+        key = {"kind": "ledger", "store_id": "store-a", "session_id": sid, "record_id": rid}
         revision = self.hashlib.sha256(data.encode()).hexdigest()
+        if "document_ack_revision_mismatch" in self.faults and kind == "git-document":
+            revision = "0" * 64
         record = {"key": key, "revision": revision, "representation": "ledger-original"}
         claim = {"record": key, "revision": revision, "slot": 0}
         self.citations[value["statement"]] = {"kind": kind, "pin": pin, "actor": actor, "claim": claim,
@@ -865,6 +920,8 @@ class ScriptedHost:
             citation = self.citations.get(value["question"])
             self.log.append(("discover-recovery", sid, citation["kind"] if citation else None,
                              tuple(d["session_id"] for d in value["scope"]["domains"])))
+            if "scope_unavailable" in self.faults:
+                return self.failure("unavailable"), events
             return (self.recovery(citation) if citation else self.foundation([], value["question"])), events
         epoch, payload = self.handles[value["handle"]]
         if epoch != self.epoch:
@@ -881,8 +938,14 @@ class ScriptedHost:
                     events.append({"type": "owner-gate-refused", "at": time.time_ns() // 1_000_000,
                                    "data": {"control": "disable-github"}})
                     return self.failure("unavailable"), events
-                with (self.output / "owner-io.ndjson").open("a") as stream:
-                    stream.write('{"event":"gh-exec-attempt"}\n')
+                for fault in ("ci_inspect_unavailable_after_attempt", "ci_inspect_unavailable_no_attempt", "ci_inspect_aborts"):
+                    if fault in self.faults and self.epoch > 0:   # only the post-restart recovery inspection fails
+                        events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {}}})
+                        if fault != "ci_inspect_unavailable_no_attempt":
+                            self.trace_attempt()
+                        self.abort_call = fault == "ci_inspect_aborts"
+                        return self.failure("unavailable"), events
+                self.trace_attempt()
             events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [],
                                                         "metadata": {"view_sha256": "c" * 64}}})
             return self.original(kind), events
@@ -892,21 +955,54 @@ class ScriptedHost:
             return self.inverse(payload[2]), events
         return self.failure(), events
 
+    def trace_attempt(self):
+        row = {"event": "gh-exec-attempt", "endpoint": "/repos/bateau84/loom/actions/jobs/144422090856",
+               "pid": 1, "at_ns": time.time_ns()}
+        with (self.output / "owner-io.ndjson").open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+
     def invoke(self, sid, role, name, value, prompt=None, final_action=None, cancelled=False, permission_reply=None):
         index = self.capture.begin(sid, {"name": name, "role": role, "input": value}, 0)
         result, events = self.record(sid, value) if name == "record" else self.history(sid, value)
         text = "# Result\n\n## Complete machine-readable result\n\n    " + json.dumps({"result": result})
         nested = [{"data": {"status": "completed", "result": {"content": text}}}]
-        return self.capture.finish(index, events, nested)
+        if (name == "record" and "ledger_ack_missing" in self.faults and "exact ledger citation" in value.get("statement", "")) \
+                or self.abort_call:
+            nested = []
+        captured = self.capture.finish(index, events, nested)
+        if self.abort_call:
+            self.abort_call = False
+            raise RuntimeError("No actual registered Loom history result")
+        return captured
 
-    def run(self, mode, producers=None):
+    def prepare(self):
+        """Run the real producer phase through the ordinary callbacks, then stop as the runner does."""
+        from installed_t08_observations import composed_journey
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("consumer callback during producer phase")
+
+        def add(sid, statement, semantic, kind="concern", **extra):
+            return self.invoke(sid, "reader", "record", {"operation": "add", "kind": kind, "statement": statement,
+                                                         "semantic": {"version": 1, **semantic}, **extra})
+
+        self.report = {}
+        composed_journey(self.root, self.report, self.capture, "permitted-only", fixture_inputs("permitted-only"),
+                         self.producers, forbidden, add, forbidden, self.restart, forbidden, forbidden)
+        return self.report
+
+    def run(self, mode, producers=None, prepare=True):
         from installed_t08_observations import composed_journey
 
         def forbidden(*args, **kwargs):
             raise AssertionError("producer or interrupt callback during resume")
 
+        if prepare:
+            self.prepare()
+        # Resume as the runner does: the same report and Store, reopened and compared before any consumer.
+        reopened = self.capture.snapshot(self.root, "ordinary-fixture-reopened")
+        assert reopened == self.report["stopped_store"], "Reopened Store changed before consumer"
         config = {**fixture_inputs("permitted-only"), "observation_mode": mode}
-        self.report = {}
         composed_journey(self.root, self.report, self.capture, "permitted-only", config, producers or self.producers,
                          self.session, forbidden, self.invoke, self.restart, self.set_permissions, forbidden,
                          resume=True)
@@ -932,10 +1028,10 @@ class CiFocusedJourneyTests(unittest.TestCase):
         self.assertEqual(sorted(host.citations[s]["kind"] for s in host.citations),
                          ["ci-job", "git-document", "ledger"])
         db = sqlite3.connect(host.store)
-        self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger").fetchone()[0], 3)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger").fetchone()[0], 5 + 3)
         db.close()
-        # One restart and a fresh recipient; only the CI citation is recovered afterwards.
-        self.assertEqual(host.restarts, [("retained-references", False)])
+        # The producer phase stops once; one restart and a fresh recipient follow, and only the CI citation is recovered.
+        self.assertEqual(host.restarts, [("ordinary-fixture", True), ("retained-references", False)])
         witnesses = report["retained_citation_witnesses"]
         self.assertEqual(witnesses["ci-job"]["status"], "OBSERVED")
         for kind in ("ledger", "git-document"):
@@ -980,8 +1076,9 @@ class CiFocusedJourneyTests(unittest.TestCase):
         self.assertTrue(evidence["not_observed"])
         calls = evidence["calls"]
         self.assertTrue(calls)
-        allowed = {"call", "operation", "started_ns", "ended_ns", "audience_assertions", "owner_gate_refusals",
-                   "released_view", "owner_transport_attempts", "status"}
+        allowed = {"call", "status", "stage", "recipient", "operation", "started_ns", "ended_ns", "slice", "terminal",
+                   "audience_assertions", "owner_gate_refusals", "released_view", "native_decisions",
+                   "owner_transport", "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons"}
         for call in calls:
             self.assertLessEqual(set(call), allowed)
         serialized = json.dumps(evidence)
@@ -1001,8 +1098,10 @@ class CiFocusedJourneyTests(unittest.TestCase):
                                            "direct-2")["status"], "OBSERVED")
         (host.output / "owner-io.ndjson").unlink()
         result = owner_correlation(host.capture, host.calls_at_restart + 1, host.capture.index, "direct-2")
-        self.assertEqual(result["status"], "UNAVAILABLE")
-        self.assertTrue(all(c["status"] == "UNAVAILABLE" for c in result["calls"]))
+        # Other observations survive; the unreadable transport is never read as zero attempts.
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertTrue(all(c["status"] == "PARTIAL" for c in result["calls"]))
+        self.assertTrue(all(c["owner_transport"]["state"] == "TRACE-MISSING" for c in result["calls"]))
         self.assertTrue(all("owner_transport_attempts" not in c for c in result["calls"]))
 
     def test_exact_ci_recovery_failure_is_incomplete_and_runs_no_followup(self):
@@ -1014,7 +1113,8 @@ class CiFocusedJourneyTests(unittest.TestCase):
                 for name in ("ci_inverse_followup", "ci_raw_comparison", "required_owner_unavailable"):
                     self.assertEqual(report[name]["status"], "INCOMPLETE")
                     self.assertIn("recovery not established", report[name]["reason"])
-                self.assertNotIn("ci_owner_correlation", report)
+                # The failed recovery still leaves its own call-correlated private evidence.
+                self.assertIn("ci_owner_correlation", report)
                 self.assertEqual(report["acceptance"], "NOT ASSESSED")
 
     def test_absent_unbounded_or_wrong_inverse_continuation_is_not_accepted(self):
@@ -1048,6 +1148,407 @@ class CiFocusedJourneyTests(unittest.TestCase):
         self.assertNotIn("recovery_omitted_by_mode", report)
         self.assertNotIn("ci_owner_correlation", report)
         self.assertEqual(report["required_owner_unavailable"]["status"], "OBSERVED")
+
+
+class FocusedSetupGateTests(unittest.TestCase):
+    """R1-M01: five producers and three exact persisted citation writes are mandatory for focused CI."""
+
+    MODE = "ci-citation-recovery"
+    DEPENDENT = ("ci_inverse_followup", "ci_raw_comparison", "required_owner_unavailable")
+    CITATION_FAULTS = ("ledger_write_missing", "document_write_missing", "ledger_ack_missing",
+                       "document_dependency_missing", "ledger_wrong_pin", "document_ack_revision_mismatch",
+                       "duplicate_row", "duplicate_record_id")
+    PRODUCER_FAULTS = ("producer_row_missing", "producer_wrong_statement", "producer_revision_mismatch")
+    RESTART_FAULTS = ("restart_drops_row", "restart_mutates_row")
+
+    def host(self, *faults):
+        return ScriptedHost(self, faults)
+
+    def assert_not_eligible(self, host, report):
+        # The defect: otherwise-good CI recovery was credited and raw-pending despite an incomplete setup.
+        self.assertNotEqual(report["ci_raw_comparison"]["status"], "PENDING REVIEWER RAW COMPARISON",
+                            "incomplete mixed setup must not leave CI raw comparison pending/eligible")
+        self.assertNotEqual(report["status"], "OBSERVATION SEQUENCE FINISHED")
+        self.assertEqual(host.recovery_kinds(), [], "focused CI recovery must not be credited or attempted")
+        setup = report["focused_setup"]
+        self.assertEqual(setup["status"], "INCOMPLETE")
+        self.assertTrue(setup["reasons"])
+        self.assertEqual(report["status"], "FOCUSED SETUP INCOMPLETE")
+        self.assertEqual(report["acceptance"], "NOT ASSESSED")
+        for name in self.DEPENDENT:
+            self.assertEqual(report[name]["status"], "INCOMPLETE", name)
+            self.assertIn("setup incomplete", report[name]["reason"])
+        self.assertNotEqual(report["ci_raw_comparison"]["status"], "PENDING REVIEWER RAW COMPARISON")
+        self.assertEqual(host.recovery_kinds(), [], "focused CI recovery must not be credited or attempted")
+        retained = json.loads((host.output / "focused-setup.json").read_text())
+        self.assertEqual(retained["status"], "INCOMPLETE")
+        self.assertEqual(retained["reasons"], setup["reasons"])
+
+    def test_complete_setup_binds_producers_citations_and_restart_from_persisted_evidence(self):
+        host = self.host()
+        report = host.run(self.MODE)
+        setup = report["focused_setup"]
+        self.assertEqual(setup["status"], "COMPLETE", setup)
+        self.assertEqual(setup["contract"], "t08-h131-focused-setup/v1")
+        self.assertEqual(len(setup["producers"]), 5)
+        self.assertEqual([c["kind"] for c in setup["citations"]], ["ledger", "ci-job", "git-document"])
+        self.assertTrue(setup["restart_preserved"])
+        self.assertTrue(all(v == "PASS" for v in setup["checks"].values()), setup["checks"])
+        ids = [p["record_id"] for p in setup["producers"]] + [c["record_id"] for c in setup["citations"]]
+        self.assertEqual(len(set(ids)), 8)
+        self.assertEqual(json.loads((host.output / "focused-setup.json").read_text()), setup)
+        self.assertEqual(report["status"], "OBSERVATION SEQUENCE FINISHED")
+        self.assertEqual(report["ci_raw_comparison"]["status"], "PENDING REVIEWER RAW COMPARISON")
+        self.assertEqual(report["recovery_omitted_by_mode"], ["ledger", "git-document"])
+
+    def test_missing_ledger_citation_with_otherwise_good_ci_is_not_eligible(self):
+        host = self.host("ledger_write_missing")
+        report = host.run(self.MODE)
+        self.assert_not_eligible(host, report)
+        self.assertTrue(any("ledger" in r for r in report["focused_setup"]["reasons"]))
+
+    def test_missing_document_citation_with_otherwise_good_ci_is_not_eligible(self):
+        host = self.host("document_write_missing")
+        report = host.run(self.MODE)
+        self.assert_not_eligible(host, report)
+        self.assertTrue(any("git-document" in r for r in report["focused_setup"]["reasons"]))
+
+    def test_every_missing_wrong_or_duplicate_citation_write_is_incomplete(self):
+        for fault in self.CITATION_FAULTS:
+            with self.subTest(fault=fault):
+                host = self.host(fault)
+                self.assert_not_eligible(host, host.run(self.MODE))
+
+    def test_duplicate_record_identity_across_citations_is_named(self):
+        host = self.host("duplicate_record_id")
+        report = host.run(self.MODE)
+        self.assertTrue(any("distinct" in r for r in report["focused_setup"]["reasons"]), report["focused_setup"])
+
+    def test_incomplete_or_unbound_producer_setup_is_incomplete(self):
+        for fault in self.PRODUCER_FAULTS:
+            with self.subTest(fault=fault):
+                host = self.host(fault)
+                report = host.run(self.MODE)
+                self.assert_not_eligible(host, report)
+                self.assertTrue(any("producer" in r for r in report["focused_setup"]["reasons"]))
+
+    def test_restart_must_preserve_every_persisted_row_before_recovery_is_credited(self):
+        for fault in self.RESTART_FAULTS:
+            with self.subTest(fault=fault):
+                host = self.host(fault)
+                report = host.run(self.MODE)
+                self.assert_not_eligible(host, report)
+                self.assertEqual(host.restarts[-1], ("retained-references", False))
+                self.assertTrue(any("restart" in r for r in report["focused_setup"]["reasons"]))
+
+    def test_partial_evidence_is_retained_when_one_write_is_missing(self):
+        host = self.host("ledger_write_missing")
+        report = host.run(self.MODE)
+        witnesses = report["retained_citation_witnesses"]
+        self.assertEqual(witnesses["ledger"]["status"], "INCOMPLETE")
+        self.assertEqual(witnesses["ci-job"]["status"], "RECORDED; RECOVERY PENDING")
+        self.assertEqual(witnesses["git-document"]["status"], "RECORDED; RECOVERY PENDING")
+        for name in ("ledger-before-citation-ledger", "ledger-after-citation-ledger", "ledger-after-citation-ci-job",
+                     "ledger-after-citation-git-document"):
+            self.assertTrue((host.output / (name + ".json")).is_file(), name)
+        self.assertEqual(sorted(p.name for p in host.capture.calls.iterdir()), [f"{i:04d}" for i in range(1, host.capture.index + 1)])
+        self.assertEqual(report["recovery_omitted_by_mode"], ["ledger", "git-document"])
+
+    def test_previous_retained_mode_is_not_gated_by_the_ci_focused_contract(self):
+        host = self.host("ledger_write_missing")
+        report = host.run("retained-citation-followup")
+        self.assertNotIn("focused_setup", report)
+        self.assertEqual(report["status"], "OBSERVATION SEQUENCE FINISHED")
+        self.assertEqual(set(host.recovery_kinds()), {"ci-job", "git-document"})
+
+    # -- independent recomputation from captured artifacts ----------------
+    def good(self):
+        from installed_t08_observations import verify_focused_setup
+        host = self.host()
+        host.run(self.MODE)
+        self.assertEqual(verify_focused_setup(host.output, restarted=True)["status"], "COMPLETE")
+        return host, verify_focused_setup
+
+    def tampered(self, mutate):
+        host, verify = self.good()
+        copy = Path(host.tmp.name) / "tampered"
+        shutil.copytree(host.output, copy)
+        mutate(copy)
+        return verify(copy, restarted=True)
+
+    def edit_json(self, path, change):
+        value = json.loads(path.read_text())
+        change(value)
+        path.write_text(json.dumps(value))
+
+    def test_verifier_needs_only_captured_artifacts_not_a_self_attested_report(self):
+        from installed_t08_observations import verify_focused_setup
+        host = self.host()
+        report = host.run(self.MODE)
+        report["focused_setup"]["status"] = "COMPLETE"   # forged or stale self-attestation is irrelevant
+        (host.output / "report.json").write_text(json.dumps(report))
+        self.assertEqual(verify_focused_setup(host.output, restarted=True)["status"], "COMPLETE")
+        (host.output / "calls" / "0003").rename(host.output / "calls" / "0003-gone")
+        result = verify_focused_setup(host.output, restarted=True)
+        self.assertEqual(result["status"], "INCOMPLETE")
+        self.assertEqual(report["focused_setup"]["status"], "COMPLETE")
+
+    def test_verifier_rejects_each_tampered_or_substituted_artifact(self):
+        def drop_call(root):
+            (root / "calls" / "0004").rename(root / "calls" / "0004-gone")
+
+        def wrong_stage(root):
+            self.edit_json(root / "calls" / "0003" / "invocation.json", lambda v: v.update(stage="elsewhere"))
+
+        def swapped_session(root):
+            sid = json.loads((root / "calls" / "0001" / "invocation.json").read_text())["session"]
+            self.edit_json(root / "calls" / "0005" / "invocation.json", lambda v: v.update(session=sid))
+
+        def statement_changed(root):
+            self.edit_json(root / "calls" / "0002" / "invocation.json",
+                           lambda v: v["job"]["input"].update(statement="Another statement."))
+
+        def duplicate_stage(root):
+            names = sorted(p.name for p in (root / "calls").iterdir())
+            targets = [n for n in names if json.loads((root / "calls" / n / "invocation.json").read_text())["stage"]
+                       == "standalone-reference-ci-job"]
+            self.edit_json(root / "calls" / targets[0] / "invocation.json", lambda v: v.update(stage="standalone-reference-ledger"))
+
+        def ack_removed(root):
+            for p in (root / "calls").iterdir():
+                inv = json.loads((p / "invocation.json").read_text())
+                if inv["stage"] == "standalone-reference-git-document" and inv["job"]["name"] == "record":
+                    (p / "public-result.json").unlink()
+
+        def citation_row_removed(root):
+            self.edit_json(root / "ledger-after-citation-ledger.json", lambda v: v["rows"].pop())
+
+        def stale_store(root):
+            self.edit_json(root / "ledger-retained-references-reopened.json", lambda v: v.update(store_id="store-old"))
+
+        def restart_rows_changed(root):
+            self.edit_json(root / "ledger-retained-references-reopened.json", lambda v: v["rows"].pop())
+
+        def missing_snapshot(root):
+            (root / "ledger-before-citation-ci-job.json").unlink()
+
+        for mutate in (drop_call, wrong_stage, swapped_session, statement_changed, duplicate_stage, ack_removed,
+                       citation_row_removed, stale_store, restart_rows_changed, missing_snapshot):
+            with self.subTest(mutation=mutate.__name__):
+                result = self.tampered(mutate)
+                self.assertEqual(result["status"], "INCOMPLETE", result)
+                self.assertTrue(result["reasons"])
+
+    def test_fixture_roles_supplied_by_the_resumed_run_must_match_the_captured_producers(self):
+        from installed_t08_observations import verify_focused_setup
+        host = self.host()
+        host.run(self.MODE)
+        roles = {"A": "prod-a", "C": "prod-c", "noise": "prod-noise"}
+        self.assertEqual(verify_focused_setup(host.output, restarted=True, roles=roles)["status"], "COMPLETE")
+        for wrong in ({**roles, "C": "prod-b"}, {**roles, "A": "prod-c", "C": "prod-a"}):
+            with self.subTest(roles=wrong):
+                self.assertEqual(verify_focused_setup(host.output, restarted=True, roles=wrong)["status"], "INCOMPLETE")
+
+    def test_pre_restart_verification_does_not_require_restart_receipts(self):
+        from installed_t08_observations import verify_focused_setup
+        host = self.host()
+        host.run(self.MODE)
+        (host.output / "ledger-retained-references-reopened.json").unlink()
+        self.assertEqual(verify_focused_setup(host.output, restarted=False)["status"], "COMPLETE")
+        self.assertEqual(verify_focused_setup(host.output, restarted=True)["status"], "INCOMPLETE")
+
+
+class OwnerFailureEvidenceTests(unittest.TestCase):
+    """R1-M02: bounded private call-correlated evidence on failure paths as well as success."""
+
+    MODE = "ci-citation-recovery"
+    CALL_KEYS = {"call", "status", "stage", "recipient", "operation", "started_ns", "ended_ns", "slice", "terminal",
+                 "audience_assertions", "owner_gate_refusals", "released_view", "native_decisions", "owner_transport",
+                 "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons"}
+
+    def host(self, *faults):
+        return ScriptedHost(self, faults)
+
+    def evidence(self, host, report):
+        value = report["ci_owner_correlation"]
+        self.assertEqual(json.loads((host.output / "ci-owner-correlation.json").read_text()), value)
+        for call in value["calls"]:
+            self.assertLessEqual(set(call), self.CALL_KEYS)
+        serialized = json.dumps(value)
+        for private in ("sk1_", "direct-", "prod-", "github_pat", "\"input\"", "\"job\"", "/repos/", "Authorization"):
+            self.assertNotIn(private, serialized)
+        self.assertLess(len(serialized), 64 * 1024)
+        return value
+
+    def test_early_scope_unavailable_still_emits_call_evidence(self):
+        host = self.host("scope_unavailable")
+        report = host.run(self.MODE)
+        self.assertEqual(report["retained_citation_witnesses"]["ci-job"]["status"], "INCOMPLETE")
+        value = self.evidence(host, report)
+        self.assertEqual(value["outcome"], "RECOVERY-INCOMPLETE")
+        self.assertEqual(value["status"], "OBSERVED")
+        (call,) = value["calls"]
+        self.assertEqual(call["stage"], "retained-reference-recovery-ci-job")
+        self.assertEqual(call["recipient"], "matched")
+        self.assertEqual(call["operation"], "discover")
+        self.assertEqual(call["terminal"], {"kind": "failure", "status": "unavailable"})
+        self.assertEqual(call["owner_transport"], {"state": "OBSERVED", "attempts": 0, "endpoint_classes": {}})
+        self.assertEqual(call["owner_transport_attempts"], 0)
+        self.assertEqual(call["slice"]["owner_io"][0], call["slice"]["owner_io"][1])
+
+    def test_failure_after_page_and_inspection_keeps_every_call_and_the_observed_attempt(self):
+        host = self.host("ci_inspect_unavailable_after_attempt")
+        report = host.run(self.MODE)
+        self.assertEqual(report["retained_citation_witnesses"]["ci-job"]["status"], "INCOMPLETE")
+        value = self.evidence(host, report)
+        self.assertEqual(value["outcome"], "RECOVERY-INCOMPLETE")
+        first, last = value["calls"]
+        self.assertEqual((first["terminal"]["kind"], first["terminal"]["status"]), ("foundation", "available"))
+        self.assertEqual(first["owner_transport"]["attempts"], 0)
+        self.assertEqual((last["terminal"]["kind"], last["terminal"]["status"]), ("failure", "unavailable"))
+        self.assertEqual(last["owner_transport"], {"state": "OBSERVED", "attempts": 1, "endpoint_classes": {"ci-job": 1}})
+        self.assertEqual(last["audience_assertions"], 1)
+        self.assertFalse(last["released_view"])
+
+    def test_no_observed_attempt_is_distinct_from_a_missing_trace(self):
+        host = self.host("ci_inspect_unavailable_no_attempt")
+        value = self.evidence(host, host.run(self.MODE))
+        last = value["calls"][-1]
+        self.assertEqual(last["owner_transport"]["state"], "OBSERVED")
+        self.assertEqual(last["owner_transport_attempts"], 0)
+        self.assertEqual(value["transport_summary"]["trace"], "PRESENT")
+        self.assertEqual(value["transport_summary"]["calls_with_attempts"], 0)
+
+    def test_missing_empty_and_mismatched_traces_are_never_read_as_zero_attempts(self):
+        from installed_t08_observations import owner_correlation
+        trace = lambda host: host.output / "owner-io.ndjson"
+        span = lambda host: (host.calls_at_restart + 1, host.capture.index, "direct-2")
+
+        host = self.host("ci_inspect_unavailable_after_attempt")
+        host.run(self.MODE)
+        original = trace(host).read_bytes()
+        self.assertTrue(original)
+
+        trace(host).unlink()
+        missing = owner_correlation(host.capture, *span(host))
+        self.assertEqual(missing["status"], "PARTIAL")
+        self.assertEqual(missing["transport_summary"]["trace"], "MISSING")
+        for call in missing["calls"]:
+            self.assertEqual(call["owner_transport"], {"state": "TRACE-MISSING"})
+            self.assertNotIn("owner_transport_attempts", call)
+            self.assertEqual(call["recipient"], "matched")
+            self.assertIn("terminal", call)
+
+        trace(host).write_bytes(b"")   # emptied after the fact: recorded offsets no longer fit
+        truncated = owner_correlation(host.capture, *span(host))
+        self.assertEqual(truncated["calls"][-1]["owner_transport"]["state"], "TRACE-MISMATCHED")
+        self.assertNotIn("owner_transport_attempts", truncated["calls"][-1])
+
+        trace(host).write_bytes(b"x" * len(original))   # same size, not the recorded stream
+        garbage = owner_correlation(host.capture, *span(host))
+        self.assertEqual(garbage["calls"][-1]["owner_transport"]["state"], "TRACE-MISMATCHED")
+
+        trace(host).write_bytes(b"\n" + original)       # recorded offsets no longer start on a line boundary
+        shifted = owner_correlation(host.capture, *span(host))
+        self.assertEqual(shifted["calls"][-1]["owner_transport"]["state"], "TRACE-MISMATCHED")
+
+        trace(host).write_bytes(original)
+        self.assertEqual(owner_correlation(host.capture, *span(host))["calls"][-1]["owner_transport"]["attempts"], 1)
+
+    def test_empty_trace_slice_is_zero_observed_attempts_but_an_emptied_trace_is_a_mismatch(self):
+        from installed_t08_observations import trace_slice
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "owner-io.ndjson"
+            self.assertEqual(trace_slice(trace, 0, 0)[0], "TRACE-MISSING")
+            trace.write_bytes(b"")
+            self.assertEqual(trace_slice(trace, 0, 0), ("OBSERVED", []))
+            self.assertEqual(trace_slice(trace, 5, 5)[0], "TRACE-MISMATCHED")
+            row = b'{"event":"gh-exec-attempt","endpoint":"/repos/bateau84/loom"}\n'
+            trace.write_bytes(row * 2)
+            self.assertEqual(len(trace_slice(trace, len(row), 2 * len(row))[1]), 1)
+            self.assertEqual(trace_slice(trace, len(row), len(row))[1], [])
+            self.assertEqual(trace_slice(trace, 3, len(row))[0], "TRACE-MISMATCHED")
+            self.assertEqual(trace_slice(trace, 0, len(row) - 1)[0], "TRACE-MISMATCHED")
+            trace.write_bytes(b'{"event":"something-else"}\n')
+            self.assertEqual(trace_slice(trace, 0, 27)[0], "TRACE-MISMATCHED")
+
+    def test_endpoint_classes_never_keep_paths_or_identifiers(self):
+        from installed_t08_observations import endpoint_class
+        for endpoint, expected in (("/repos/bateau84/loom", "repository"),
+                                   ("/repos/bateau84/loom/actions/jobs/1", "ci-job"),
+                                   ("/repos/bateau84/loom/actions/jobs/1/logs", "ci-job-logs"),
+                                   ("/repos/bateau84/loom/actions/runs/9?x=1", "ci-run"),
+                                   ("/repos/bateau84/loom/git/commits/abc", "commit"),
+                                   ("/repos/bateau84/loom/contents/docs/a.md?ref=abc", "document"),
+                                   ("/repos/bateau84/loom/pulls", "other"), ("/user", "other"), (None, "unclassified")):
+            self.assertEqual(endpoint_class(endpoint), expected)
+
+    def test_a_call_with_no_owner_traffic_is_zero_observed_attempts(self):
+        host = self.host("scope_unavailable")
+        host.run(self.MODE)
+        from installed_t08_observations import owner_correlation
+        value = owner_correlation(host.capture, host.calls_at_restart + 1, host.capture.index, "direct-2")
+        self.assertEqual(value["calls"][0]["owner_transport"]["attempts"], 0)
+
+    def test_call_with_missing_end_record_is_partial_and_keeps_its_start_slice(self):
+        from installed_t08_observations import owner_correlation
+        host = self.host()
+        host.run(self.MODE)
+        victim = host.calls_at_restart + 2
+        (host.capture.calls / f"{victim:04d}" / "observation-end.json").unlink()
+        value = owner_correlation(host.capture, host.calls_at_restart + 1, host.capture.index, "direct-2")
+        self.assertEqual(value["status"], "PARTIAL")
+        call = next(c for c in value["calls"] if c["call"] == victim)
+        self.assertEqual(call["status"], "PARTIAL")
+        self.assertIn("started_ns", call)
+        self.assertNotIn("ended_ns", call)
+        self.assertEqual(call["owner_transport"]["state"], "UNAVAILABLE")
+        self.assertTrue(call["reasons"])
+        self.assertEqual(sum(c["status"] == "OBSERVED" for c in value["calls"]), len(value["calls"]) - 1)
+
+    def test_aborted_recovery_call_emits_partial_evidence_and_still_raises(self):
+        host = self.host("ci_inspect_aborts")
+        with self.assertRaises(RuntimeError):
+            host.run(self.MODE)
+        value = self.evidence(host, host.report)
+        self.assertEqual(value["outcome"], "RECOVERY-ABORTED")
+        self.assertEqual(value["error_type"], "RuntimeError")
+        last = value["calls"][-1]
+        self.assertEqual(last["terminal"]["state"], "NO-COMPLETED-RESULT")
+        self.assertEqual(last["owner_transport"]["attempts"], 1)
+        self.assertEqual(len(value["calls"]), 2)
+
+    def test_normal_success_reports_outcome_terminals_and_unknown_internals(self):
+        host = self.host()
+        report = host.run(self.MODE)
+        value = self.evidence(host, report)
+        self.assertEqual((value["status"], value["outcome"]), ("OBSERVED", "RECOVERY-OBSERVED"))
+        self.assertTrue(all(c["status"] == "OBSERVED" for c in value["calls"]))
+        self.assertTrue(all(c["recipient"] == "matched" for c in value["calls"]))
+        self.assertTrue(all("kind" in c["terminal"] for c in value["calls"]))
+        self.assertTrue(all(c["owner_qualification"] == "UNKNOWN" and c["budget_guard_cause"] == "UNKNOWN"
+                            for c in value["calls"]))
+        self.assertEqual(value["unobserved"], {"owner_qualification_outcome": "UNKNOWN",
+                                               "internal_budget_guard_cause": "UNKNOWN"})
+        self.assertEqual(value["transport_summary"]["trace"], "PRESENT")
+        self.assertTrue(value["transport_summary"]["calls_with_attempts"] >= 1)
+        self.assertEqual(sum(c["owner_gate_refusals"] for c in value["calls"]), 1)
+        self.assertEqual([c["call"] for c in value["calls"]], list(range(host.calls_at_restart + 1, host.capture.index + 1)))
+        self.assertTrue(all(c["slice"]["events"] >= 0 for c in value["calls"]))
+
+    def test_setup_failure_after_restart_has_no_recipient_calls_but_still_emits_a_record(self):
+        host = self.host("restart_drops_row")
+        report = host.run(self.MODE)
+        value = self.evidence(host, report)
+        self.assertEqual(value["status"], "UNAVAILABLE")
+        self.assertEqual(value["calls"], [])
+        self.assertEqual(value["outcome"], "NOT-ATTEMPTED")
+
+    def test_previous_retained_mode_still_emits_no_owner_correlation(self):
+        host = self.host("scope_unavailable")
+        report = host.run("retained-citation-followup")
+        self.assertNotIn("ci_owner_correlation", report)
+        self.assertFalse((host.output / "ci-owner-correlation.json").exists())
 
 
 if __name__ == "__main__":
