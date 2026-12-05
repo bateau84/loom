@@ -416,12 +416,12 @@ def run(args):
                     "evidence":[{"ref":observed,"role":"support","stage":"cited","scope":"Isolated reproduction only"}],
                     "open_questions":["Does the installed subscription close before icon loss?"],
                     "next_discriminating_check":"Trace the installed subscription lifecycle."},evidence_ids=[observation["id"]])
-                claim={"kind":"claim","claim":diagnosis["claims"][0]["id"]}
-                contrary=add(b,"Contrary reproduction leaves the subscription active.",{"relations":[{"kind":"challenges","target":claim,"scope":"Isolated reproduction only"}]})
+                diagnosis_claim={"kind":"claim","claim":diagnosis["claims"][0]["id"]}
+                contrary=add(b,"Contrary reproduction leaves the subscription active.",{"relations":[{"kind":"challenges","target":diagnosis_claim,"scope":"Isolated reproduction only"}]})
                 # Same actual recipient consumes the acknowledgement's separate typed claim offer.
                 claim_offer=next(r["reference"] for r in diagnosis["record_references"] if r["target"]["kind"]=="claim")
                 correction=add(a,"Partial correction excludes one teardown path.",{"relations":[{"kind":"addresses","target":claim_offer,"scope":"Only the mock subscription"}]})
-                add(a,"Scoped A check: watcher teardown absent under the mocked lifecycle.",{"relations":[{"kind":"assesses","target":claim,"scope":"Mocked lifecycle only"}],
+                add(a,"Scoped A check: watcher teardown absent under the mocked lifecycle.",{"relations":[{"kind":"assesses","target":diagnosis_claim,"scope":"Mocked lifecycle only"}],
                     "checks":[{"proposition":"Watcher teardown in mock","subject":{"kind":"described","description":"mock lifecycle"},
                                "result":"pass","method":"isolated check","coverage":"A only"}]},kind="assessment",verdict="pass")
                 add(noise,"Unrelated fixture package cache cleanup.",{},kind="result")
@@ -443,18 +443,18 @@ def run(args):
                     require(not any("Unrelated fixture" in p["text"] for p in props),"Unrelated noise selected")
                     action=next(n for n in view["navigation"] if n["purpose"]=="inspect" and n["target"]==support["record"])
                     original=invoke(sid,role,"history",action["input"])
-                    parts=[]; offset=0; digest=None
+                    parts=[]; offset=0; stream_digest=None
                     while True:
                         require(original["kind"]=="original" and original["status"]=="available","Exact original unavailable")
                         fragment=original["fragment"]
                         require(fragment["from"]==offset and fragment["to"]-offset==len(fragment["content_json"].encode("utf-16-le"))//2 and 0<fragment["to"]-offset<=8192,"Original fragments did not advance exactly")
-                        require(digest is None or digest==fragment["content_json_sha256"],"Stream changed")
-                        digest=fragment["content_json_sha256"];parts.append(fragment["content_json"]);offset=fragment["to"]
+                        require(stream_digest is None or stream_digest==fragment["content_json_sha256"],"Stream changed")
+                        stream_digest=fragment["content_json_sha256"];parts.append(fragment["content_json"]);offset=fragment["to"]
                         if offset==fragment["total_characters"]:break
                         next_action=next(n for n in original["navigation"] if n["purpose"]=="continue")
                         original=invoke(sid,role,"history",next_action["input"])
                     encoded="".join(parts)
-                    require(hashlib.sha256(encoded.encode()).hexdigest()==digest,"Reconstructed canonical stream mismatch")
+                    require(hashlib.sha256(encoded.encode()).hexdigest()==stream_digest,"Reconstructed canonical stream mismatch")
                     decoded=json.loads(encoded)
                     require(hashlib.sha256(decoded["value"].encode()).hexdigest()==support["record"]["revision"],"Wrong owner original")
                     require(json.loads(decoded["value"])["data"]["statement"].startswith("Isolated trace sample:"),"Wrong original text")
