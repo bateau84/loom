@@ -35,8 +35,11 @@ def fixture_inputs(variant: str, path: Path | None = None) -> dict:
         if len(raw) > 16384:
             raise ValueError("Fixture input exceeds 16 KiB")
         supplied = json.loads(raw)
-        if not isinstance(supplied, dict) or not supplied.keys() <= DEFAULTS.keys():
+        if not isinstance(supplied, dict) or not supplied.keys() <= (DEFAULTS.keys() | {"observation_mode"}):
             raise ValueError("Unknown fixture input field")
+        if "observation_mode" in supplied and (variant != "permitted-only" or
+                supplied != {"observation_mode": "retained-citation-followup"}):
+            raise ValueError("Focused follow-up requires permitted-only and unchanged producer inputs")
         config.update(supplied)
     for field in ("question", "b_question", "b_text"):
         value = config[field]

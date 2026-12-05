@@ -62,7 +62,7 @@ class Capture:
         trace = self.output / "owner-io.ndjson"
         return trace.stat().st_size if trace.exists() else 0
 
-    def snapshot(self, root, label):
+    def snapshot(self, root, label, *, include_rows=False):
         prepared = json.loads((root / "prepared.json").read_text())
         path = Path(prepared["path"]).resolve(strict=True)
         if not path.is_relative_to(root.resolve()):
@@ -71,6 +71,8 @@ class Capture:
         result["store_id"] = prepared["storeID"]
         dump(self.output / ("ledger-" + label + ".json"), result)
         self.note("ledger-snapshot", label=label, rows=len(result["rows"]), rows_sha256=result["rows_sha256"])
+        if include_rows:
+            return result
         return {"store_id": prepared["storeID"], "rows_sha256": result["rows_sha256"], "rows": len(result["rows"])}
 
     def finish(self, name, rows, nested):
@@ -131,21 +133,23 @@ def actions(result):
     return view(result).get("navigation", (result or {}).get("navigation", [])) or []
 
 
-def offer(result, purpose, kind=None):
+def offer(result, purpose, kind=None, *, target_pin=None):
     return next((n for n in actions(result) if n["purpose"] == purpose and
-                 (kind is None or n.get("target", {}).get("key", {}).get("kind") == kind)), None)
+                 (kind is None or n.get("target", {}).get("key", {}).get("kind") == kind) and
+                 (target_pin is None or n.get("target") == target_pin)), None)
 
 
-def find_returned_action(first, purpose, kind, follow, on_cycle):
-    """Follow only returned inputs; initial page plus at most seven continuations."""
+def returned_pages(first, follow, on_cycle, on_bound=lambda _: None):
+    """Initial page plus at most seven actual returned continuations."""
     current = first
     seen = set()
     for page in range(8):
-        action = offer(current, purpose, kind)
-        if action is not None:
-            return action
+        yield current
         next_page = offer(current, "continue")
-        if next_page is None or page == 7:
+        if next_page is None:
+            break
+        if page == 7:
+            on_bound(next_page)
             break
         exact = json.dumps(next_page["input"], sort_keys=True)
         if exact in seen:
@@ -153,8 +157,167 @@ def find_returned_action(first, purpose, kind, follow, on_cycle):
             break
         seen.add(exact)
         current = follow(next_page)
+
+
+def find_returned_action(first, purpose, kind, follow, on_cycle, *, target_pin=None):
+    for current in returned_pages(first, follow, on_cycle):
+        action = offer(current, purpose, kind, target_pin=target_pin)
+        if action is not None:
+            return action
     return None
 
+
+class IncompleteWitness(ValueError):
+    """Missing or contradictory evidence, not a product acceptance verdict."""
+
+
+def complete_pin(pin):
+    if not isinstance(pin, dict) or set(pin) != {"key", "revision", "representation"}:
+        return False
+    key = pin["key"]
+    if not isinstance(key, dict) or not isinstance(pin["revision"], str) or not pin["revision"]:
+        return False
+    shape = {
+        "ledger": ({"kind", "store_id", "session_id", "record_id"}, "ledger-original"),
+        "ci-job": ({"kind", "repo", "run", "attempt", "job"}, "owner-original"),
+        "git-document": ({"kind", "repo", "root", "commit", "path", "blob"}, "git-blob"),
+    }.get(key.get("kind"))
+    if shape is None or set(key) != shape[0] or pin["representation"] != shape[1]:
+        return False
+    if key["kind"] == "ledger":
+        return all(isinstance(key[k], str) and key[k] for k in ("store_id", "session_id", "record_id"))
+    repo = key["repo"]
+    return (isinstance(repo, dict) and set(repo) == {"host", "repository_id"} and
+            repo["host"] == "github.com" and type(repo["repository_id"]) is int and repo["repository_id"] > 0 and
+            (all(type(key[k]) is int and key[k] > 0 for k in ("run", "attempt", "job")) if key["kind"] == "ci-job"
+             else isinstance(key["root"], str) and all(isinstance(key[k], str) and key[k] for k in ("commit", "path", "blob"))))
+
+
+def original_identity(original, action):
+    result = original or {}
+    representation = result.get("representation") or {}
+    pin = representation.get("pin")
+    digest = representation.get("representation_sha256")
+    if (result.get("format") != "loom-semantic-history/v1" or result.get("kind") != "original" or
+            result.get("status") != "available" or (result.get("fragment") or {}).get("from") != 0 or
+            not complete_pin(pin) or not action or action.get("purpose") != "inspect" or action.get("target") != pin or
+            not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest) or
+            (pin["key"]["kind"] == "ledger" and digest != pin["revision"])):
+        raise IncompleteWitness("opened original lacks the exact returned pin or representation digest")
+    return {"pin": pin, "representation_sha256": digest}
+
+
+def citation_reference(original, action):
+    identity = original_identity(original, action)
+    references = [r for r in original.get("record_references", [])
+                  if r.get("target") == {"kind": "source", "pin": identity["pin"]} and
+                  r.get("reference", {}).get("kind") == "returned" and
+                  r["reference"].get("target_kind") == "source" and r["reference"].get("handle")]
+    if len(references) != 1:
+        raise IncompleteWitness("no unique returned source reference for the opened original")
+    return identity, references[0]
+
+
+def cites(evidence, pin, actor, *, persisted=False):
+    # Only the internal owner resolution is absent from the public pin.
+    # Compare complete structured pins; do not use a locator or title.
+    def public(p):
+        return {k: v for k, v in p.items() if k != "resolution"} if persisted else p
+
+    for e in evidence:
+        ref = e.get("ref", {})
+        if (e.get("role") == "citation" and e.get("stage") == "cited" and e.get("actor") == actor and
+                ref.get("state") == "established" and public(ref.get("pin", {})) == pin and
+                any(public(p) == pin for p in ref.get("basis", []))):
+            return True
+    return False
+
+
+def bind_citation(ack, before, after, sid, statement, identity):
+    """Bind the actual acknowledgement to one newly appended canonical row."""
+    try:
+        record = (ack or {}).get("record")
+        if (not ack or ack.get("format") != "loom-semantic-record/v1" or not complete_pin(record) or
+                record["key"]["kind"] != "ledger" or record["key"]["session_id"] != sid or
+                not isinstance(ack.get("navigation"), list) or not isinstance(ack.get("record_references"), list)):
+            raise IncompleteWitness("missing complete ordinary recording acknowledgement")
+        claim = {"record": record["key"], "revision": record["revision"], "slot": 0}
+        claims = ack.get("claims", [])
+        if (len(claims) != 1 or claims[0].get("id") != claim or claims[0].get("qualification") != "authored" or
+                not isinstance(claims[0].get("scope"), dict)):
+            raise IncompleteWitness("acknowledgement lacks its authored claim identity")
+        if (before["store_id"] != record["key"]["store_id"] or after["store_id"] != before["store_id"] or
+                len(after["rows"]) != len(before["rows"]) + 1 or after["rows"][:-1] != before["rows"]):
+            raise IncompleteWitness("ordinary citation did not preserve rows and append exactly once")
+        row = after["rows"][-1]
+        raw = json.loads(row["data"])
+        actor = {"session_id": sid, "agent": raw["agent"]}
+        if (row["id"] != record["key"]["record_id"] or row["session_id"] != sid or row["kind"] != "result" or
+                raw["id"] != row["id"] or raw["session_id"] != sid or raw["kind"] != "result" or
+                hashlib.sha256(row["data"].encode("utf-8")).hexdigest() != record["revision"] or
+                raw["data"]["statement"] != statement or raw["data"]["semantic_v1"]["version"] != 1 or
+                not cites(raw["data"]["semantic_v1"]["statement"]["evidence"], identity["pin"], actor, persisted=True)):
+            raise IncompleteWitness("persisted acknowledged citation does not bind the exact evidence pin")
+        return {"record": record, "claim": claim, "actor": actor, "statement": statement, "source": identity}
+    except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as error:
+        raise IncompleteWitness("incomplete persisted citation or acknowledgement fields") from error
+
+
+def citation_question(citation, producer_sessions):
+    # Include eligible producer contexts for transitive ledger dependencies.
+    # No cited source locator, answer record ID or old handle enters the request.
+    sessions = dict.fromkeys((citation["actor"]["session_id"], *producer_sessions))
+    return {"operation": "discover", "question": citation["statement"], "limit": 1,
+            "scope": {"kind": "domains", "domains": [{"kind": "session", "session_id": sid} for sid in sessions]}}
+
+
+def find_citation_action(first, citation, follow, on_cycle, on_incomplete):
+    """Prove citation provenance before using an exact offer in its returned chain."""
+    source = citation["source"]["pin"]
+    if not complete_pin(source):
+        on_incomplete("incomplete cited pin")
+        return None
+    provenance = False
+    binding = None
+    for result in returned_pages(first, follow, on_cycle,
+                                 lambda _: on_incomplete("citation continuation bound reached")):
+        page = view(result)
+        if ((result or {}).get("format") != "loom-semantic-history/v1" or result.get("kind") != "foundation" or
+                result.get("status") != "available" or page.get("format") != "loom-decision-foundation/v1" or
+                page.get("question") != citation["statement"] or page.get("scope_label") != "requested local Sessions" or
+                not page.get("as_of") or not page.get("selection")):
+            on_incomplete("fresh citation foundation unavailable or not bound to the requested question/scope")
+            return None
+        current = tuple(page.get(k) for k in ("question", "scope_label", "as_of", "historical_or_current", "subject"))
+        if binding is not None and current != binding:
+            on_incomplete("citation continuation changed selection context")
+            return None
+        binding = current
+        continuation = offer(result, "continue")
+        if ((continuation is None and page.get("next") is not None) or
+                (continuation is not None and (continuation["input"].get("operation") != "continue" or
+                 continuation["input"].get("handle") != page.get("next")))):
+            on_incomplete("citation continuation is not the returned page continuation")
+            return None
+        for p in page.get("propositions", []):
+            if p.get("id") != citation["claim"]:
+                continue
+            if (p.get("text") != citation["statement"] or p.get("meaning") != "authored" or
+                    p.get("attribution") != citation["actor"] or not cites(p.get("evidence", []), source, citation["actor"])):
+                on_incomplete("acknowledged claim lacks the exact newly recorded citation dependency")
+                return None
+            provenance = True
+        if provenance:
+            action = offer(result, "inspect", target_pin=source)
+            if action is not None:
+                return action
+    on_incomplete("exact citation inspection not returned" if provenance else "newly acknowledged citation provenance not returned")
+    return None
+
+
+def verify_citation_original(original, action, citation):
+    if original_identity(original, action) != citation["source"]:
+        raise IncompleteWitness("recovered original differs from the cited pin or representation digest")
 
 def owner_inputs():
     return {"repository": REPOSITORY, "ci_commit": HEAD,
@@ -277,6 +440,184 @@ def composed_journey(root, report, capture, variant, config, producers, session,
         report["producer_calls"] = capture.index
         return
 
+    def find_action(question, purpose, kind=None, recipient=None):
+        recipient = reader if recipient is None else recipient
+        action = find_returned_action(
+            discover(recipient, question), purpose, kind,
+            lambda page: follow(recipient, page, "foundation continuation"),
+            lambda page: capture.note("continuation-cycle", action=page, session=recipient),
+        )
+        if action is None:
+            capture.note("action-not-returned", purpose=purpose, target_kind=kind, question=question)
+        return action
+
+    def witness(kind, status, **details):
+        value = {"status": status, **details}
+        report.setdefault("retained_citation_witnesses", {})[kind] = value
+        capture.note("retained-citation-witness", target_kind=kind, **value)
+
+    def record_exact_citation(kind, action, original):
+        stage("standalone-reference-" + kind)
+        try:
+            identity, ref = citation_reference(original, action)
+            if identity["pin"]["key"]["kind"] != kind:
+                raise IncompleteWitness("returned source kind differs from exploratory request")
+            statement = "Manifest handoff retained exact " + kind + " citation."
+            capture.note("returned-record-reference", reference=ref, session=reader)
+            before = capture.snapshot(root, "before-citation-" + kind, include_rows=True)
+            ack = invoke(reader, "direct", "record", {"operation": "add", "kind": "result",
+                "statement": statement, "semantic": {"version": 1,
+                "evidence": [{"ref": ref["reference"], "role": "citation"}]}})
+            after = capture.snapshot(root, "after-citation-" + kind, include_rows=True)
+            citation = bind_citation(ack, before, after, reader, statement, identity)
+            witness(kind, "RECORDED; RECOVERY PENDING", citation=citation)
+            return citation
+        except IncompleteWitness as error:
+            witness(kind, "INCOMPLETE", reason=str(error))
+            return None
+
+    def recovery_action(recipient, citation):
+        request = citation_question(citation, (a, c))
+        reasons = []
+        def cycle(page):
+            capture.note("continuation-cycle", action=page, session=recipient)
+            reasons.append("citation continuation cycle")
+        action = find_citation_action(history(recipient, request, prompt=request["question"]), citation,
+            lambda page: follow(recipient, page, "citation foundation continuation"), cycle, reasons.append)
+        if action is None:
+            raise IncompleteWitness("; ".join(reasons))
+        return action
+
+    def open_citation(recipient, citation):
+        action = recovery_action(recipient, citation)
+        opened = follow(recipient, action, "fresh citation question returned exact original")
+        verify_citation_original(opened, action, citation)
+        return opened
+
+    def ci_followup(recipient, citation, original):
+        pin = citation["source"]["pin"]
+        def observe(name, status, **details):
+            value = {"status": status, **details}
+            report[name] = value
+            capture.note(name, **value)
+
+        stage("focused-ci-inverse-continuation")
+        try:
+            inverse = offer(original, "expand")
+            if not inverse or inverse.get("target") != {"kind": "source", "pin": pin}:
+                raise IncompleteWitness("exact CI inverse action not returned")
+            stop = []
+            count = 0
+            remaining = None
+            first = follow(recipient, inverse, "recovered CI exact inverse")
+            for result in returned_pages(first, lambda page: follow(recipient, page, "CI inverse continuation"),
+                                         lambda _: stop.append("cycle"), lambda _: stop.append("bound")):
+                count += 1
+                remaining = offer(result, "continue")
+                if ((result or {}).get("kind") != "foundation" or result.get("status") != "available" or
+                        (view(result).get("subject") or {}).get("ref", {}).get("pin") != pin):
+                    stop.append("inverse page unavailable or changed exact subject")
+                    break
+            if count < 2:
+                stop.append("no CI inverse continuation observed")
+            if remaining is not None:
+                stop.append("CI inverse continuation remains returned")
+            observe("ci_inverse_followup", "INCOMPLETE" if stop else "OBSERVED",
+                    pages=count, remaining=remaining, reasons=stop)
+        except IncompleteWitness as error:
+            observe("ci_inverse_followup", "INCOMPLETE", reason=str(error))
+
+        # A separate fresh citation selection avoids reusing an inspection's
+        # potentially evicted continuation after consuming inverse pages.
+        stage("focused-ci-raw-comparison-capture")
+        try:
+            current = open_citation(recipient, citation)
+            identity = current["representation"]
+            initial = current["fragment"]
+            seen = set()
+            count = 1
+            while offer(current, "continue") is not None and count < 256:
+                continuation = offer(current, "continue")
+                token = json.dumps(continuation["input"], sort_keys=True)
+                if token in seen:
+                    raise IncompleteWitness("CI original continuation cycle")
+                seen.add(token)
+                offset = current["fragment"]["to"]
+                current = follow(recipient, continuation, "CI original continuation for Reviewer")
+                count += 1
+                if ((current or {}).get("kind") != "original" or current.get("status") != "available" or
+                        current.get("representation") != identity or current["fragment"]["from"] != offset or
+                        any(current["fragment"][k] != initial[k] for k in
+                            ("content_json_sha256", "total_characters", "total_utf8_bytes"))):
+                    raise IncompleteWitness("CI original continuation unavailable or changed representation/stream")
+            if offer(current, "continue") is not None or current["fragment"]["to"] != initial["total_characters"]:
+                raise IncompleteWitness("CI original stream incomplete within existing bound")
+            observe("ci_raw_comparison", "PENDING REVIEWER RAW COMPARISON", source=citation["source"], fragments=count)
+        except IncompleteWitness as error:
+            observe("ci_raw_comparison", "INCOMPLETE", reason=str(error))
+
+        stage("focused-required-owner-unavailable")
+        try:
+            # Acquire an actual current action while enabled. Its exact CI
+            # original is indispensable; this is not optional discovery.
+            action = recovery_action(recipient, citation)
+            toggle = root / "disable-github"
+            with toggle.open("x", encoding="utf-8") as stream:
+                stream.write("disabled")
+            try:
+                capture.note("required-owner-disabled", action=action, session=recipient)
+                terminal = follow(recipient, action, "exact required CI owner disabled")
+            finally:
+                toggle.unlink()
+                capture.note("required-owner-restored")
+            if ((terminal or {}).get("kind") != "failure" or terminal.get("status") not in ("unavailable", "invalidated") or
+                    terminal.get("view") is not None or terminal.get("representation") is not None):
+                raise IncompleteWitness("required-owner loss did not return an explicit non-delivery failure")
+            observe("required_owner_unavailable", "OBSERVED", terminal=terminal)
+        except IncompleteWitness as error:
+            observe("required_owner_unavailable", "INCOMPLETE", reason=str(error))
+
+    def recover_citations(citations, *, focused=False):
+        if not citations:
+            return
+        stage("restart-for-retained-references")
+        restart("retained-references")
+        fresh = session("direct")
+        set_permissions(fresh, "direct", rules(fresh))
+        for citation in citations:
+            kind = citation["source"]["pin"]["key"]["kind"]
+            stage("retained-reference-recovery-" + kind)
+            try:
+                opened = open_citation(fresh, citation)
+                witness(kind, "OBSERVED", citation=citation)
+            except IncompleteWitness as error:
+                witness(kind, "INCOMPLETE", citation=citation, reason=str(error))
+                continue
+            if focused and kind == "ci-job":
+                ci_followup(fresh, citation, opened)
+
+    if config.get("observation_mode") == "retained-citation-followup":
+        if denied:
+            raise RuntimeError("Focused citation follow-up is permitted-only")
+        report["observation_mode"] = "retained-citation-followup"
+        reader = session("direct")
+        report["matched_recipient"] = reader
+        set_permissions(reader, "direct", rules(reader))
+        citations = []
+        for kind in ("ledger", "ci-job", "git-document"):
+            stage("focused-original-" + kind)
+            action = find_action(question, "inspect", kind)
+            citation = record_exact_citation(kind, action, follow(reader, action, "fresh exact for reference"))
+            if citation is not None:
+                citations.append(citation)
+        recover_citations(citations, focused=True)
+        for name in ("ci_inverse_followup", "ci_raw_comparison", "required_owner_unavailable"):
+            report.setdefault(name, {"status": "INCOMPLETE", "reason": "exact CI citation recovery not established"})
+        report["status"] = "OBSERVATION SEQUENCE FINISHED"
+        report["observed_calls"] = capture.index
+        report["acceptance"] = "NOT ASSESSED"
+        return
+
     # Obtain the exclusive B page first, then the mixed page so its parent
     # remains the newest binding at the actual final-release barrier.
     sid = session("direct")
@@ -365,18 +706,6 @@ def composed_journey(root, report, capture, variant, config, producers, session,
     # Exercise the actual returned action inputs. Each source is selected by
     # a visible type, not a hidden contributor ID or synthesized handle.
     # Re-select before each independent action family to bound handle age.
-    def find_action(question, purpose, kind=None, recipient=None):
-        recipient = reader if recipient is None else recipient
-        action = find_returned_action(
-            discover(recipient, question), purpose, kind,
-            lambda page: follow(recipient, page, "foundation continuation"),
-            lambda page: capture.note("continuation-cycle", action=page, session=recipient),
-        )
-        if action is not None:
-            return action
-        capture.note("action-not-returned", purpose=purpose, target_kind=kind, question=question)
-        return None
-
     stage("returned-comparison")
     pages(reader, follow(reader, find_action(question, "compare"), "comparison"), "comparison continuation")
     citations = []
@@ -385,6 +714,8 @@ def composed_journey(root, report, capture, variant, config, producers, session,
         action = find_action(question, "inspect", kind)
         original = follow(reader, action, "named exact " + kind)
         if original is None:
+            if not denied:
+                witness(kind, "INCOMPLETE", reason="exploratory original unavailable")
             continue
         stage("returned-inverse-" + kind)
         follow(reader, offer(original, "expand"), "exact inverse")
@@ -403,18 +734,10 @@ def composed_journey(root, report, capture, variant, config, producers, session,
         # Retrieve a fresh exact binding, not a potentially evicted offer.
         if not denied:
             stage("standalone-reference-" + kind)
-            original = follow(reader, find_action(question, "inspect", kind), "fresh exact for reference")
-            refs = (original or {}).get("record_references", [])
-            if refs:
-                statement = "Manifest handoff retained exact " + kind + " citation."
-                capture.note("returned-record-reference", reference=refs[0], session=reader)
-                result = invoke(reader, "direct", "record", {"operation": "add", "kind": "result",
-                    "statement": statement, "semantic": {"version": 1,
-                    "evidence": [{"ref": refs[0]["reference"], "role": "citation"}]}})
-                if result is not None:
-                    citations.append((kind, statement))
-            else:
-                capture.note("record-reference-not-returned", target_kind=kind)
+            action = find_action(question, "inspect", kind)
+            citation = record_exact_citation(kind, action, follow(reader, action, "fresh exact for reference"))
+            if citation is not None:
+                citations.append(citation)
 
     if not denied:
         stage("permitted-combined-page-write")
@@ -428,17 +751,7 @@ def composed_journey(root, report, capture, variant, config, producers, session,
                 "relations": [{"kind": "supports", "target": ref["reference"], "scope": "Current parent"}],
                 "evidence": [{"ref": document(), "role": "citation"}]}})
             capture.snapshot(root, "after-permitted-write")
-    if citations:
-        stage("restart-for-retained-references")
-        restart("retained-references")
-        fresh = session("direct")
-        set_permissions(fresh, "direct", rules(fresh))
-        for kind, statement in citations:
-            stage("retained-reference-recovery-" + kind)
-            # C1.2: the exact retained CI inspection can be on a returned
-            # continuation, not the initial fresh recovery page.
-            recovery = find_action(statement, "inspect", kind, recipient=fresh)
-            follow(fresh, recovery, "fresh question returned original")
+    recover_citations(citations)
 
     if not denied:
         stage("optional-owner-disabled")
