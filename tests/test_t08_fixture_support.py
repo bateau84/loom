@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sqlite3
+import symtable
 import tempfile
 import unittest
 from pathlib import Path
@@ -125,6 +126,17 @@ class T08FixtureSupportTests(unittest.TestCase):
                     "input": {"handle": str(len(pages))}}]}}
         self.assertIsNone(find_returned_action(first, "inspect", "ci-job", next_page, self.fail))
         self.assertEqual(len(pages), 7)
+
+
+    def test_runner_gate_helpers_not_shadowed_by_legacy_locals(self):
+        # Compilation alone does not catch an unbound local in another branch.
+        runner = Path(__file__).with_name("installed_t05_journey.py")
+        symbols = symtable.symtable(runner.read_text(encoding="utf-8"), str(runner), "exec")
+        run_scope = next(scope for scope in symbols.get_children() if scope.get_name() == "run")
+        for name in ("abandon", "claim", "digest", "seal"):
+            with self.subTest(helper=name):
+                self.assertTrue(run_scope.lookup(name).is_global(),
+                                f"run shadows imported gate helper {name}")
 
 
 if __name__ == "__main__":
