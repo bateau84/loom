@@ -1610,7 +1610,7 @@ test("T08-C2-R1 independently bound non-grouped retained parents: "+mode,async()
     db=new Database(f.path)
     const invoke=async(name:string,input:unknown)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
     const record=(statement:string,semantic:Record<string,unknown>)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})
-    const local=await record("Parent composition independent local observation",{limitations:["Synthetic observation only."]})
+    const local=await record("Parent composition independent local observation",{subjects:[{kind:"described",description:"Parent composition observation"}],limitations:["Synthetic observation only."]})
     const localPin={...local.record,resolution:{kind:"owner-key"}}
     f.expected.set(local.record.key.record_id,{pin:localPin,required:[]})
     const dependent=await record("Parent composition documentary observation",{evidence:[{ref:{kind:"known",ref:{kind:"github",locator,corpus_root:""}},role:"citation"}]})
