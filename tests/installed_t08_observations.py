@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 from urllib.parse import quote
-from t08_fixture_support import ledger_snapshot
+from t08_fixture_support import OBSERVATION_MODES, ledger_snapshot
 
 REPOSITORY = "bateau84/loom"
 BASE = "https://github.com/" + REPOSITORY
@@ -369,6 +369,46 @@ def observed_boundary(call, delivered):
     return "refused-before-audience-assertion"
 
 
+# What the passive probe can and cannot see on the genuine installed transport.
+UNOBSERVED_OWNER_INTERNALS = (
+    "owner qualification and guard stages inside the product",
+    "per-attempt transport exit status and byte counts (the probe execs the real CLI)",
+    "attribution of a transport attempt beyond the call's own start/end trace window",
+)
+
+
+def owner_correlation(capture, first, last, recipient):
+    """Private call-correlated counts only; never infer what was not observed.
+
+    Each call keeps its own slice of the existing owner trace, audience
+    assertions and the fixture gate's own audit. Observed transport attempts,
+    native audience assertions and the fixture guard's refusals stay separate
+    counters. No handle, argument, body, identity, environment or credential is
+    copied. A call whose slice cannot be read is UNAVAILABLE, not zero.
+    """
+    calls = []
+    for index in range(first, last + 1):
+        try:
+            call = read_call(capture, index, recipient)
+            operation = (call["job"].get("input") or {}).get("operation")
+        except (IncompleteWitness, OSError, ValueError, KeyError, AttributeError) as error:
+            calls.append({"call": index, "status": "UNAVAILABLE", "reason": str(error)})
+            continue
+        calls.append({"call": index, "status": "OBSERVED", "operation": operation,
+                      "started_ns": call["started_ns"], "ended_ns": call["ended_ns"],
+                      "audience_assertions": call["audience_assertions"],
+                      "owner_gate_refusals": call["owner_gate_refusals"],
+                      "released_view": call["released_view"],
+                      "owner_transport_attempts": call["owner_transport_attempts"]})
+    observed = sum(c["status"] == "OBSERVED" for c in calls)
+    status = "UNAVAILABLE" if not observed else "OBSERVED" if observed == len(calls) else "PARTIAL"
+    return {"status": status, "calls": calls, "not_observed": list(UNOBSERVED_OWNER_INTERNALS),
+            "counters": {"owner_transport_attempts": "observed gh exec attempts for existing repository endpoints",
+                         "owner_gate_refusals": "fixture guard outcomes for the disable-github control",
+                         "audience_assertions": "native audience assertions for this recipient"},
+            "scope": "private counts and booleans only; no handles, arguments, bodies, identities or credentials"}
+
+
 def observe_required_owner_loss(root, capture, recipient, citation, acquire, follow):
     """Matched enabled/disabled/restored fresh exact CI actions.
 
@@ -695,14 +735,16 @@ def composed_journey(root, report, capture, variant, config, producers, session,
         report["required_owner_unavailable"] = value
         capture.note("required_owner_unavailable", **value)
 
-    def recover_citations(citations, *, focused=False):
-        if not citations:
+    def recover_citations(citations, *, focused=False, kinds=None, correlate=False):
+        selected = [c for c in citations if kinds is None or c["source"]["pin"]["key"]["kind"] in kinds]
+        if not selected:
             return
+        mark = capture.index
         stage("restart-for-retained-references")
         restart("retained-references")
         fresh = session("direct")
         set_permissions(fresh, "direct", rules(fresh))
-        for citation in citations:
+        for citation in selected:
             kind = citation["source"]["pin"]["key"]["kind"]
             stage("retained-reference-recovery-" + kind)
             try:
@@ -713,22 +755,34 @@ def composed_journey(root, report, capture, variant, config, producers, session,
                 continue
             if focused and kind == "ci-job":
                 ci_followup(fresh, citation, opened)
+                if correlate:
+                    report["ci_owner_correlation"] = owner_correlation(capture, mark + 1, capture.index, fresh)
+                    capture.note("ci_owner_correlation", **report["ci_owner_correlation"])
 
-    if config.get("observation_mode") == "retained-citation-followup":
+    mode = config.get("observation_mode")
+    if mode in OBSERVATION_MODES:
         if denied:
             raise RuntimeError("Focused citation follow-up is permitted-only")
-        report["observation_mode"] = "retained-citation-followup"
+        recovered = OBSERVATION_MODES[mode]
+        report["observation_mode"] = mode
         reader = session("direct")
         report["matched_recipient"] = reader
         set_permissions(reader, "direct", rules(reader))
         citations = []
+        # Setup is identical in every mode: all three exact citations are
+        # recorded in the same Store so the mixed dependency composition remains.
         for kind in ("ledger", "ci-job", "git-document"):
             stage("focused-original-" + kind)
             action = find_action(question, "inspect", kind)
             citation = record_exact_citation(kind, action, follow(reader, action, "fresh exact for reference"))
             if citation is not None:
                 citations.append(citation)
-        recover_citations(citations, focused=True)
+        omitted = [k for k in ("ledger", "ci-job", "git-document") if k not in recovered]
+        if omitted:
+            # Already accepted recovery exercises are not repeated; say so explicitly.
+            report["recovery_omitted_by_mode"] = omitted
+            capture.note("recovery-omitted-by-mode", kinds=omitted, mode=mode)
+        recover_citations(citations, focused=True, kinds=recovered, correlate=mode == "ci-citation-recovery")
         for name in ("ci_inverse_followup", "ci_raw_comparison", "required_owner_unavailable"):
             report.setdefault(name, {"status": "INCOMPLETE", "reason": "exact CI citation recovery not established"})
         report["status"] = "OBSERVATION SEQUENCE FINISHED"

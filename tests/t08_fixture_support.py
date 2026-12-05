@@ -17,6 +17,13 @@ VARIANTS = {
     "denied-degree": {"extra_relations": 2},
     "denied-order": {"order": "late"},
 }
+# Sealed permitted-only observation modes, each supplied alone. The value is the
+# set of exact citation kinds recovered after restart; every mode records the
+# same three citations first so the mixed dependency composition is retained.
+OBSERVATION_MODES = {
+    "retained-citation-followup": ("ledger", "ci-job", "git-document"),
+    "ci-citation-recovery": ("ci-job",),
+}
 DEFAULTS = {
     "question": "What do we know about manifest handoff race during rotation?",
     "b_question": "What is the remaining zeptosecond xenolith gyroscope decision?",
@@ -37,9 +44,11 @@ def fixture_inputs(variant: str, path: Path | None = None) -> dict:
         supplied = json.loads(raw)
         if not isinstance(supplied, dict) or not supplied.keys() <= (DEFAULTS.keys() | {"observation_mode"}):
             raise ValueError("Unknown fixture input field")
-        if "observation_mode" in supplied and (variant != "permitted-only" or
-                supplied != {"observation_mode": "retained-citation-followup"}):
-            raise ValueError("Focused follow-up requires permitted-only and unchanged producer inputs")
+        if "observation_mode" in supplied and (
+                variant != "permitted-only" or set(supplied) != {"observation_mode"} or
+                not isinstance(supplied["observation_mode"], str) or
+                supplied["observation_mode"] not in OBSERVATION_MODES):
+            raise ValueError("Focused follow-up requires permitted-only, a sealed mode and unchanged producer inputs")
         config.update(supplied)
     for field in ("question", "b_question", "b_text"):
         value = config[field]

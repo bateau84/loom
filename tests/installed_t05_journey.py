@@ -17,7 +17,7 @@ from t08_fixture_support import VARIANTS, fixture_inputs, install_owner_probe
 
 QUESTION = "What do we know about watcher teardown and icon loss?"
 
-T08_BASE = "73b46f7c5aee3f69572e5652993144c8e5a9c8cc"
+T08_BASE = "8cc119b22be74ce9be884f85478c443302c8650a"
 T08_PATHS = {
     "tests/T08-H1.md", "tests/installed_t05_journey.py",
     "tests/installed_t08_observations.py", "tests/t05-host/server.ts",
