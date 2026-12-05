@@ -89,7 +89,14 @@ export default Plugin.define({
           "ddfa824bd96d3984c28566cab70a3a36f896f614","9520cf4bf6945d88ff827013aeb2d5ac03f93852","363122a134c8d76f47e553665b0ecb680ce8db59"].map(id=>"/git/trees/"+id),
         ...docs.map(d=>"/git/blobs/"+d.blob)])paths.add("/repos/"+githubRepo+endpoint)
     }
-    const enabled=()=>(t06||t07||t071)&&!existsSync(join(root,"disable-github"))
+    // The single owner gate. Each refusal caused by the disable-github control
+    // is audited so a harness can tell it from an unrelated earlier refusal.
+    const enabled=()=>{
+      if(!(t06||t07||t071))return false
+      if(!existsSync(join(root,"disable-github")))return true
+      audit("owner-gate-refused",{control:"disable-github"})
+      return false
+    }
     const pin=(p:SemanticResolvedPin)=>{
       if(p.key.kind==="ledger"){if(p.key.store_id!==prepared.storeID)return refuse();owned(p.key.session_id);return}
       if(!enabled()||p.key.repo.host!=="github.com"||p.key.repo.repository_id!==repoID)return refuse()

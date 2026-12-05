@@ -427,8 +427,18 @@ class RequiredOwnerLossTests(unittest.TestCase):
         trace = self.capture.output / "owner-io.ndjson"
         mode = self.behavior.get("disabled" if disabled else len(self.toggle_seen), None)
         events = []
+        gate = {"type": "owner-gate-refused", "at": time.time_ns() // 1_000_000, "data": {"control": "disable-github"}}
         if self.behavior.get("always_refuse") or (disabled and mode != "delivered"):
             result = {"kind": "failure", "status": "unavailable", "view": None, "representation": None}
+            if disabled and mode == "invalidated":
+                # Unrelated handle invalidation: refused before any owner gate or lookup.
+                result["status"] = "invalidated"
+            elif disabled and mode == "stale-gate":
+                events.append({**gate, "at": 1})
+            elif disabled and mode == "wrong-control":
+                events.append({**gate, "data": {"control": "other"}})
+            elif disabled:
+                events.append(gate)
             if disabled and mode == "after-audience":
                 events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {"purpose": "historical-engineering-evidence"}}})
             if disabled and mode == "released-failure":
@@ -439,6 +449,8 @@ class RequiredOwnerLossTests(unittest.TestCase):
         else:
             result = self.original()
             events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {"view_sha256": "c" * 64}}})
+            if self.behavior.get("control_gate"):
+                events.append(gate)
             if trace.exists():
                 with trace.open("a") as stream:
                     stream.write('{"event":"gh-exec-attempt"}\n')
@@ -456,6 +468,8 @@ class RequiredOwnerLossTests(unittest.TestCase):
         result = self.observe()
         self.assertEqual(result["status"], "OBSERVED", result)
         self.assertEqual(self.toggle_seen, [False, True, False])
+        self.assertEqual(result["disabled"]["owner_gate_refusals"], 1)
+        self.assertEqual(result["enabled"]["owner_gate_refusals"], 0)
         self.assertEqual(result["disabled"]["boundary"], "refused-before-audience-assertion")
         self.assertFalse(result["disabled"]["owner_transport_attempted"])
         self.assertEqual(result["enabled"]["boundary"], "delivered")
@@ -482,6 +496,40 @@ class RequiredOwnerLossTests(unittest.TestCase):
         self.assertIn("enabled control", result["reason"])
         self.assertFalse((self.root / "disable-github").exists())
         self.assertEqual(self.toggle_seen, [False])
+
+    def test_fixture_gate_emits_the_audit_the_observer_requires(self):
+        # Contract between the Python observer and the TypeScript fixture host.
+        host = Path(__file__).with_name("t05-host") / "server.ts"
+        text = host.read_text(encoding="utf-8")
+        self.assertEqual(text.count('audit("owner-gate-refused",{control:"disable-github"})'), 1)
+        gate = text[text.index("const enabled=()=>{"):]
+        gate = gate[:gate.index("\n    }")]
+        self.assertLess(gate.index('existsSync(join(root,"disable-github"))'), gate.index("owner-gate-refused"))
+
+    def test_middle_only_unrelated_invalidation_is_not_owner_loss(self):
+        # Enabled and restored fresh actions deliver; only the disabled-window
+        # action is invalidated, before any owner gate or lookup.
+        self.behavior = {"disabled": "invalidated"}
+        result = self.observe()
+        self.assertEqual(self.toggle_seen[:2], [False, True])
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("owner gate", result["reason"])
+        self.assertNotEqual(result["disabled"].get("boundary"), "refused-before-audience-assertion")
+        self.assertFalse((self.root / "disable-github").exists())
+
+    def test_gate_evidence_must_be_the_disable_control_inside_the_disabled_call(self):
+        for mode in ("stale-gate", "wrong-control"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.behavior = {"disabled": mode}
+                result = self.observe()
+                self.assertEqual(result["status"], "INCOMPLETE", result)
+                self.assertIn("owner gate", result["reason"])
+        self.setUp()
+        self.behavior = {"control_gate": True}
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("control", result["reason"])
 
     def test_restored_fresh_action_must_deliver(self):
         # Delivered before disabling, still refused after restoration: not attributable to the toggle alone.

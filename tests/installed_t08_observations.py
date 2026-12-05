@@ -347,8 +347,13 @@ def read_call(capture, index, recipient):
     raw = trace.read_bytes()[start["owner_io_offset"]:end["owner_io_offset"]]
     attempts = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
     mine = [e["data"] for e in events if e.get("type") == "assertion" and e["data"].get("sessionID") == recipient]
+    # The fixture's own gate audits each refusal caused by the disable-github
+    # control. Count only those whose host timestamp lies inside this call.
+    low, high = start["started_ns"] // 1_000_000, end["ended_ns"] // 1_000_000
+    gate = [e for e in events if e.get("type") == "owner-gate-refused" and (e.get("data") or {}).get("control") == "disable-github"
+            and type(e.get("at")) is int and low <= e["at"] <= high]
     return {"call": index, "job": start.get("job"), "started_ns": start["started_ns"], "ended_ns": end["ended_ns"],
-            "audience_assertions": len(mine),
+            "audience_assertions": len(mine), "owner_gate_refusals": len(gate),
             "released_view": any((a.get("metadata") or {}).get("view_sha256") for a in mine),
             "owner_transport_attempts": len(attempts)}
 
@@ -371,8 +376,10 @@ def observe_required_owner_loss(root, capture, recipient, citation, acquire, fol
     alone cannot show which boundary lost the owner or that the toggle (not an
     unrelated handle invalidation) caused it. Each case therefore starts from a
     fresh exact action for the same recipient, purpose and cited pin, and the
-    disabled refusal is correlated with its own call slice and the toggle
-    window. A transport attempt is neither required nor assumed.
+    disabled refusal must be correlated with its own call slice and the toggle
+    window and with the fixture gate's own audit that disable-github refused
+    it; a non-delivery without that evidence is INCOMPLETE. A transport attempt
+    is neither required nor assumed.
     """
     pin = citation["source"]["pin"]
     value = {"status": "INCOMPLETE", "cited": citation["source"]}
@@ -400,6 +407,8 @@ def observe_required_owner_loss(root, capture, recipient, citation, acquire, fol
             raise IncompleteWitness(f"{name} control did not deliver the exact original: {error}") from error
         if not call["released_view"]:
             raise IncompleteWitness(f"{name} control has no final released-view assertion")
+        if call["owner_gate_refusals"]:
+            raise IncompleteWitness(f"{name} control call recorded an owner gate refusal")
         call["boundary"] = "delivered"
 
     try:
@@ -422,6 +431,9 @@ def observe_required_owner_loss(root, capture, recipient, citation, acquire, fol
         if (not isinstance(terminal, dict) or terminal.get("kind") != "failure" or terminal.get("status") not in ("unavailable", "invalidated") or
                 terminal.get("view") is not None or terminal.get("representation") is not None or call["released_view"]):
             raise IncompleteWitness("disabled call did not return explicit non-delivery without a released view")
+        if not call["owner_gate_refusals"]:
+            raise IncompleteWitness("disabled call has no correlated owner gate refusal for disable-github; "
+                                    "the refusal is not attributable to the owner toggle")
         call["boundary"] = observed_boundary(call, False)
         call["owner_transport_attempted"] = bool(call["owner_transport_attempts"])
         value["terminal"] = terminal
