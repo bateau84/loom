@@ -938,6 +938,11 @@ export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):P
  * resources in the final release. Nothing survives the invocation. */
 export function githubSemanticAccess(options:CIStageOptions){
   const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>(),identityReads=new Map<string,Uint8Array>()
+  // A recoverably unavailable exact documentary dependency excludes every
+  // candidate requiring it in this invocation. Retain only the negative
+  // qualification, keyed by the complete validated pin, not owner bytes or
+  // authority. Independent required reads and fresh invocations still qualify.
+  const unavailableDocumentCandidates=new Set<string>()
   // A completed exact original establishes its immutable head commit in the
   // same read invocation. Retain that fact, not a reusable permission grant.
   const originalHeadProofs=new Map<string,GitHubCIStage>()
@@ -986,6 +991,11 @@ export function githubSemanticAccess(options:CIStageOptions){
   const identity=async(value:unknown,admission:IdentityAdmission="required",freshKnownDocumentUse=false,grouped?:GroupIO):Promise<GitHubCIStage>=>{
     const exact=validateGitHubPin(value)
     const key=canonical(exact??value)
+    const candidateDocument=admission==="candidate"&&!grouped&&exact!==undefined&&isDocumentPin(exact)
+    if(candidateDocument&&unavailableDocumentCandidates.has(key)){
+      options.budget.check()
+      return {subject:null,pin:null,references:[],resources:[],coverage:"unavailable"}
+    }
     const prior=admitted.get(key)
     const reauthorizeDocument=freshKnownDocumentUse&&documentaryInput(value)&&knownOriginalInput(object(value))!==undefined
     if(prior&&!reauthorizeDocument){options.budget.check();return prior}
@@ -1016,8 +1026,13 @@ export function githubSemanticAccess(options:CIStageOptions){
       }catch(error){
         options.budget.signal.throwIfAborted()
         if(!(error instanceof SourceGap)&&!(admission==="candidate"&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)))throw error
+        // Cancellation, invalidation and terminal budget failure must escape
+        // before any negative result can be retained. Changed identity is not
+        // a recoverably unavailable exact dependency and is not memoized.
         options.budget.check()
-        return {subject:null,pin:null,references:[],resources:[],coverage:error instanceof SourceGap&&error.status==="changed"?"inconsistent":"unavailable"}
+        const coverage=error instanceof SourceGap&&error.status==="changed"?"inconsistent":"unavailable"
+        if(candidateDocument&&coverage==="unavailable")unavailableDocumentCandidates.add(key)
+        return {subject:null,pin:null,references:[],resources:[],coverage}
       }
     }
     const acquired=new Map<string,Uint8Array>()
