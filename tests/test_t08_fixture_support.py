@@ -4,6 +4,7 @@ import subprocess
 import sqlite3
 import symtable
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -242,14 +243,20 @@ class CitationWitnessTests(unittest.TestCase):
         import hashlib
         from installed_t08_observations import bind_citation, IncompleteWitness
         raw = {"id": "new", "session_id": "reader", "agent": "test-agent", "kind": "result",
-               "data": {"statement": self.statement, "semantic_v1": {"version": 1, "statement": {"evidence": [self.evidence]}}}}
-        data = json.dumps(raw, sort_keys=True, separators=(",", ":"))
-        row = {"id": "new", "session_id": "reader", "kind": "result", "data": data, "seq": 2, "action_id": None}
-        record = {"key": self.claim["record"], "revision": hashlib.sha256(data.encode()).hexdigest(), "representation": "ledger-original"}
-        ack = {"format": "loom-semantic-record/v1", "record": record, "claims": [{"id": {**self.claim, "revision": record["revision"]},
-                "qualification": "authored", "scope": {}}], "navigation": [], "record_references": []}
+               "data": {"statement": self.statement, "semantic_v1": {"version": 1, "statement": {
+                   "evidence": [self.evidence], "dependencies": {"required": [{"kind": "source", "pin": self.pin}],
+                                                                   "qualification": "identified"}}}}}
         before = {"store_id": "store-a", "rows": [{"id": "existing"}]}
-        after = {"store_id": "store-a", "rows": [*before["rows"], row]}
+
+        def persisted(raw):
+            data = json.dumps(raw, sort_keys=True, separators=(",", ":"))
+            row = {"id": "new", "session_id": "reader", "kind": "result", "data": data, "seq": 2, "action_id": None}
+            record = {"key": self.claim["record"], "revision": hashlib.sha256(data.encode()).hexdigest(), "representation": "ledger-original"}
+            ack = {"format": "loom-semantic-record/v1", "record": record, "claims": [{"id": {**self.claim, "revision": record["revision"]},
+                    "qualification": "authored", "scope": {}}], "navigation": [], "record_references": []}
+            return ack, record, {"store_id": "store-a", "rows": [*before["rows"], row]}
+
+        ack, record, after = persisted(raw)
         result = bind_citation(ack, before, after, "reader", self.statement, self.identity)
         self.assertEqual(result["claim"], ack["claims"][0]["id"])
         self.assertEqual(result["source"], self.identity)
@@ -260,6 +267,42 @@ class CitationWitnessTests(unittest.TestCase):
             bind_citation(ack, before, before, "reader", self.statement, self.identity)
         with self.assertRaises(IncompleteWitness):
             bind_citation(ack, before, after, "reader", self.statement, {**self.identity, "pin": {**self.pin, "revision": "d" * 64}})
+
+    def test_persisted_dependency_must_include_exact_citation_pin(self):
+        import copy
+        import hashlib
+        from installed_t08_observations import bind_citation, IncompleteWitness
+        other = {**self.pin, "revision": "d" * 64}
+        persisted_pin = {**self.pin, "resolution": {"owner": "internal"}}
+        base = {"id": "new", "session_id": "reader", "agent": "test-agent", "kind": "result",
+                "data": {"statement": self.statement, "semantic_v1": {"version": 1, "statement": {
+                    "evidence": [self.evidence], "dependencies": {"required": [], "qualification": "identified"}}}}}
+        before = {"store_id": "store-a", "rows": [{"id": "existing"}]}
+
+        def bind(required, drop=False):
+            raw = copy.deepcopy(base)
+            statement = raw["data"]["semantic_v1"]["statement"]
+            statement["dependencies"]["required"] = required
+            if drop:
+                del statement["dependencies"]
+            data = json.dumps(raw, sort_keys=True, separators=(",", ":"))
+            row = {"id": "new", "session_id": "reader", "kind": "result", "data": data, "seq": 2, "action_id": None}
+            revision = hashlib.sha256(data.encode()).hexdigest()
+            record = {"key": self.claim["record"], "revision": revision, "representation": "ledger-original"}
+            ack = {"format": "loom-semantic-record/v1", "record": record, "claims": [{"id": {**self.claim, "revision": revision},
+                    "qualification": "authored", "scope": {}}], "navigation": [], "record_references": []}
+            return bind_citation(ack, before, {"store_id": "store-a", "rows": [*before["rows"], row]},
+                                 "reader", self.statement, self.identity)
+
+        # Evidence edge alone is insufficient: every non-exact dependency shape is rejected.
+        for name, required, drop in (("empty", [], False), ("absent", [], True),
+                                     ("different revision", [{"kind": "source", "pin": other}], False),
+                                     ("claim kind", [{"kind": "claim", "claim": self.claim}], False),
+                                     ("wrong kind with exact pin", [{"kind": "local", "pin": self.pin}], False)):
+            with self.subTest(name), self.assertRaises(IncompleteWitness):
+                bind(required, drop)
+        # The owner-only resolution field is ignored; the public pin must otherwise match exactly.
+        self.assertEqual(bind([{"kind": "source", "pin": other}, {"kind": "source", "pin": persisted_pin}])["source"], self.identity)
 
     def test_original_reference_and_recovery_digest(self):
         from installed_t08_observations import citation_reference, verify_citation_original, IncompleteWitness
@@ -294,6 +337,223 @@ class CitationWitnessTests(unittest.TestCase):
             path.write_text('{"observation_mode":"retained-citation-followup","question":"different"}')
             with self.assertRaises(ValueError):
                 fixture_inputs("permitted-only", path)
+
+
+class RawAcquisitionCommandTests(unittest.TestCase):
+    """Run the documented Reviewer-only command with a synthetic local executable."""
+
+    @staticmethod
+    def command():
+        text = Path(__file__).with_name("T08-H1.md").read_text(encoding="utf-8")
+        blocks = [b for b in text.split("```bash\n")[1:] if b.startswith("umask 077\n")]
+        if len(blocks) != 1:
+            raise AssertionError("expected exactly one raw acquisition command")
+        return blocks[0].split("\n```", 1)[0]
+
+    def run_command(self, behavior, job="144422090856"):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            gh = directory / "synthetic-gh"
+            gh.write_text("#!/bin/sh\n" + behavior + "\n")
+            gh.chmod(0o700)
+            work = directory / "work"
+            work.mkdir()
+            script = f"RAW_FLAG=(); JOB={job}; GH={gh}\n" + self.command()
+            result = subprocess.run(["bash", "-c", script], cwd=work, capture_output=True, text=True, timeout=60)
+            raw = work / "raw-log.bin"
+            return result.returncode, raw.stat().st_size if raw.exists() else None
+
+    def test_limit_is_explicit_bytes_not_shell_block_units(self):
+        command = self.command()
+        self.assertIn("prlimit --fsize=524288:524288", command)
+        self.assertNotIn("ulimit", command)
+
+    def test_exact_bound_succeeds_and_oversize_is_stopped_at_bound(self):
+        self.assertEqual(self.run_command("head -c 524288 /dev/zero"), (0, 524288))
+        status, size = self.run_command("head -c 2097152 /dev/zero")
+        self.assertNotEqual(status, 0)
+        self.assertLessEqual(size, 524288)
+
+    def test_nonzero_acquisition_exit_fails_even_with_small_output(self):
+        status, _ = self.run_command("printf partial; exit 7")
+        self.assertNotEqual(status, 0)
+
+    def test_unlisted_job_is_refused_before_acquisition(self):
+        status, size = self.run_command("head -c 1 /dev/zero", job="1")
+        self.assertNotEqual(status, 0)
+        self.assertIsNone(size)
+
+
+def required_owner_fixture(test):
+    """Real Capture over a private directory plus a fake owner honoring disable-github."""
+    from installed_t08_observations import Capture, dump
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    root = Path(tmp.name) / "fixture"
+    root.mkdir()
+    output = Path(tmp.name) / "output"
+    output.mkdir()
+    (output / "owner-io.ndjson").touch()
+    return root, Capture(output), dump
+
+
+class RequiredOwnerLossTests(unittest.TestCase):
+    def setUp(self):
+        self.pin = {"key": {"kind": "ci-job", "repo": {"host": "github.com", "repository_id": 1}, "run": 2, "attempt": 1, "job": 3},
+                    "revision": "a" * 64, "representation": "owner-original"}
+        self.identity = {"pin": self.pin, "representation_sha256": "b" * 64}
+        self.citation = {"source": self.identity}
+        self.recipient = "recipient"
+        self.root, self.capture, self.dump = required_owner_fixture(self)
+        self.fresh = 0
+        self.behavior = {}
+        self.toggle_seen = []
+
+    def acquire(self):
+        self.fresh += 1
+        return {"purpose": "inspect", "label": "Inspect", "description": "Exact", "tool": "loom.history", "target": self.pin,
+                "input": {"operation": "inspect", "handle": "sk1_" + str(self.fresh) * 32}}
+
+    def original(self):
+        return {"format": "loom-semantic-history/v1", "kind": "original", "status": "available", "fragment": {"from": 0},
+                "representation": self.identity, "record_references": []}
+
+    def follow(self, sid, action, label):
+        """Record the call exactly as Capture does and consult the toggle as the fixture owner does."""
+        disabled = (self.root / "disable-github").exists()
+        self.toggle_seen.append(disabled)
+        name = self.capture.begin(sid, {"name": "history", "role": "direct", "input": action["input"]}, 0)
+        directory = self.capture.calls / name
+        trace = self.capture.output / "owner-io.ndjson"
+        mode = self.behavior.get("disabled" if disabled else len(self.toggle_seen), None)
+        events = []
+        if self.behavior.get("always_refuse") or (disabled and mode != "delivered"):
+            result = {"kind": "failure", "status": "unavailable", "view": None, "representation": None}
+            if disabled and mode == "after-audience":
+                events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {"purpose": "historical-engineering-evidence"}}})
+            if disabled and mode == "released-failure":
+                events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {"view_sha256": "d" * 64}}})
+            if disabled and mode == "transport" and trace.exists():
+                with trace.open("a") as stream:
+                    stream.write('{"event":"gh-exec-attempt"}\n')
+        else:
+            result = self.original()
+            events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {"view_sha256": "c" * 64}}})
+            if trace.exists():
+                with trace.open("a") as stream:
+                    stream.write('{"event":"gh-exec-attempt"}\n')
+        self.dump(directory / "events.json", events)
+        self.dump(directory / "observation-end.json", {"owner_io_offset": self.capture.owner_io_offset(), "ended_ns": time.time_ns()})
+        if self.behavior.get("mutate"):
+            self.behavior["mutate"](directory, disabled)
+        return result
+
+    def observe(self):
+        from installed_t08_observations import observe_required_owner_loss
+        return observe_required_owner_loss(self.root, self.capture, self.recipient, self.citation, self.acquire, self.follow)
+
+    def test_matched_controls_and_correlated_pre_authorization_refusal(self):
+        result = self.observe()
+        self.assertEqual(result["status"], "OBSERVED", result)
+        self.assertEqual(self.toggle_seen, [False, True, False])
+        self.assertEqual(result["disabled"]["boundary"], "refused-before-audience-assertion")
+        self.assertFalse(result["disabled"]["owner_transport_attempted"])
+        self.assertEqual(result["enabled"]["boundary"], "delivered")
+        self.assertEqual(result["restored"]["boundary"], "delivered")
+        self.assertEqual(len({result[k]["call"] for k in ("enabled", "disabled", "restored")}), 3)
+        self.assertEqual(self.fresh, 3)
+        self.assertFalse((self.root / "disable-github").exists())
+
+    def test_refusal_boundary_after_audience_or_transport_is_reported_not_assumed(self):
+        for mode, boundary, attempted in (("after-audience", "refused-after-audience-assertion-before-owner-transport", False),
+                                          ("transport", "owner-transport-attempted", True)):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.behavior = {"disabled": mode}
+                result = self.observe()
+                self.assertEqual((result["status"], result["disabled"]["boundary"], result["disabled"]["owner_transport_attempted"]),
+                                 ("OBSERVED", boundary, attempted), result)
+
+    def test_unrelated_handle_invalidation_cannot_be_credited_to_owner_loss(self):
+        # Fresh exact actions fail whether or not the owner is disabled.
+        self.behavior = {"always_refuse": True}
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("enabled control", result["reason"])
+        self.assertFalse((self.root / "disable-github").exists())
+        self.assertEqual(self.toggle_seen, [False])
+
+    def test_restored_fresh_action_must_deliver(self):
+        # Delivered before disabling, still refused after restoration: not attributable to the toggle alone.
+        self.behavior = {3: "refuse-after"}
+        original = self.follow
+
+        def follow(sid, action, label):
+            if len(self.toggle_seen) == 2:
+                self.behavior["always_refuse"] = True
+            return original(sid, action, label)
+        self.follow = follow
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("restored control", result["reason"])
+        self.assertFalse((self.root / "disable-github").exists())
+
+    def test_disabled_call_that_delivers_is_not_owner_loss(self):
+        self.behavior = {"disabled": "delivered"}
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("disabled", result["reason"])
+
+    def test_failure_that_still_released_a_view_is_not_non_delivery(self):
+        self.behavior = {"disabled": "released-failure"}
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("non-delivery", result["reason"])
+
+    def test_call_outside_the_toggle_window_is_not_correlated(self):
+        def before_toggle(directory, disabled):
+            if disabled:
+                invocation = json.loads((directory / "invocation.json").read_text())
+                invocation["started_ns"] = 1
+                self.dump(directory / "invocation.json", invocation)
+        self.behavior = {"mutate": before_toggle}
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("toggle window", result["reason"])
+
+    def test_unmatched_action_or_recipient_is_not_a_control(self):
+        original = self.acquire
+        calls = []
+
+        def acquire():
+            action = original()
+            calls.append(action)
+            if len(calls) == 3:
+                action = {**action, "purpose": "expand"}
+            return action
+        self.acquire = acquire
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("matched", result["reason"])
+        self.assertFalse((self.root / "disable-github").exists())
+
+    def test_toggle_is_restored_when_the_disabled_follow_raises(self):
+        original = self.follow
+
+        def follow(sid, action, label):
+            if (self.root / "disable-github").exists():
+                raise RuntimeError("synthetic host failure")
+            return original(sid, action, label)
+        self.follow = follow
+        with self.assertRaises(RuntimeError):
+            self.observe()
+        self.assertFalse((self.root / "disable-github").exists())
+
+    def test_missing_owner_trace_is_incomplete_not_zero_attempts(self):
+        (self.capture.output / "owner-io.ndjson").unlink()
+        result = self.observe()
+        self.assertEqual(result["status"], "INCOMPLETE", result)
+        self.assertIn("owner I/O", result["reason"])
 
 
 if __name__ == "__main__":

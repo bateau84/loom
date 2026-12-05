@@ -233,6 +233,18 @@ def cites(evidence, pin, actor, *, persisted=False):
     return False
 
 
+def requires_source(statement, pin):
+    """The persisted statement's required dependencies name this exact public pin.
+
+    The owner-only resolution field is not part of the public pin. A claim,
+    local or otherwise differently typed dependency cannot satisfy this check.
+    """
+    required = (statement.get("dependencies") or {}).get("required")
+    return isinstance(required, list) and any(
+        isinstance(d, dict) and d.get("kind") == "source" and isinstance(d.get("pin"), dict) and
+        {k: v for k, v in d["pin"].items() if k != "resolution"} == pin for d in required)
+
+
 def bind_citation(ack, before, after, sid, statement, identity):
     """Bind the actual acknowledgement to one newly appended canonical row."""
     try:
@@ -258,6 +270,8 @@ def bind_citation(ack, before, after, sid, statement, identity):
                 raw["data"]["statement"] != statement or raw["data"]["semantic_v1"]["version"] != 1 or
                 not cites(raw["data"]["semantic_v1"]["statement"]["evidence"], identity["pin"], actor, persisted=True)):
             raise IncompleteWitness("persisted acknowledged citation does not bind the exact evidence pin")
+        if not requires_source(raw["data"]["semantic_v1"]["statement"], identity["pin"]):
+            raise IncompleteWitness("persisted acknowledged citation does not require the exact established source pin")
         return {"record": record, "claim": claim, "actor": actor, "statement": statement, "source": identity}
     except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as error:
         raise IncompleteWitness("incomplete persisted citation or acknowledgement fields") from error
@@ -318,6 +332,110 @@ def find_citation_action(first, citation, follow, on_cycle, on_incomplete):
 def verify_citation_original(original, action, citation):
     if original_identity(original, action) != citation["source"]:
         raise IncompleteWitness("recovered original differs from the cited pin or representation digest")
+
+def read_call(capture, index, recipient):
+    """Read one completed call's own start/end slice of the preserved evidence."""
+    directory = capture.calls / f"{index:04d}"
+    start = json.loads((directory / "invocation.json").read_text(encoding="utf-8"))
+    end = json.loads((directory / "observation-end.json").read_text(encoding="utf-8"))
+    events = json.loads((directory / "events.json").read_text(encoding="utf-8"))
+    trace = capture.output / "owner-io.ndjson"
+    if start.get("session") != recipient:
+        raise IncompleteWitness("owner-loss call was not made by the matched recipient")
+    if not trace.exists():
+        raise IncompleteWitness("owner I/O trace unavailable; absence of transport cannot be observed")
+    raw = trace.read_bytes()[start["owner_io_offset"]:end["owner_io_offset"]]
+    attempts = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
+    mine = [e["data"] for e in events if e.get("type") == "assertion" and e["data"].get("sessionID") == recipient]
+    return {"call": index, "job": start.get("job"), "started_ns": start["started_ns"], "ended_ns": end["ended_ns"],
+            "audience_assertions": len(mine),
+            "released_view": any((a.get("metadata") or {}).get("view_sha256") for a in mine),
+            "owner_transport_attempts": len(attempts)}
+
+
+def observed_boundary(call, delivered):
+    """Name where the call stopped from its own correlated events, not from its status."""
+    if delivered:
+        return "delivered"
+    if call["owner_transport_attempts"]:
+        return "owner-transport-attempted"
+    if call["audience_assertions"]:
+        return "refused-after-audience-assertion-before-owner-transport"
+    return "refused-before-audience-assertion"
+
+
+def observe_required_owner_loss(root, capture, recipient, citation, acquire, follow):
+    """Matched enabled/disabled/restored fresh exact CI actions.
+
+    Disabling the owner also refuses admission and revalidation, so a refusal
+    alone cannot show which boundary lost the owner or that the toggle (not an
+    unrelated handle invalidation) caused it. Each case therefore starts from a
+    fresh exact action for the same recipient, purpose and cited pin, and the
+    disabled refusal is correlated with its own call slice and the toggle
+    window. A transport attempt is neither required nor assumed.
+    """
+    pin = citation["source"]["pin"]
+    value = {"status": "INCOMPLETE", "cited": citation["source"]}
+    toggle = root / "disable-github"
+
+    def fresh(name):
+        action = acquire()
+        if (not isinstance(action, dict) or action.get("purpose") != "inspect" or action.get("target") != pin or
+                action.get("tool") != "loom.history" or (action.get("input") or {}).get("operation") != "inspect"):
+            raise IncompleteWitness(f"{name} control is not a matched exact inspection of the cited source")
+        return action
+
+    def run(name, action):
+        result = follow(recipient, action, f"{name} required CI owner exact action")
+        call = read_call(capture, capture.index, recipient)
+        if call["job"].get("input") != action["input"] or call["job"].get("name") != "history" or call["job"].get("role") != "direct":
+            raise IncompleteWitness(f"{name} call is not the matched returned action")
+        value[name] = call
+        return result, call
+
+    def delivered(name, result, call):
+        try:
+            verify_citation_original(result, {"purpose": "inspect", "target": pin}, citation)
+        except IncompleteWitness as error:
+            raise IncompleteWitness(f"{name} control did not deliver the exact original: {error}") from error
+        if not call["released_view"]:
+            raise IncompleteWitness(f"{name} control has no final released-view assertion")
+        call["boundary"] = "delivered"
+
+    try:
+        result, call = run("enabled", fresh("enabled"))
+        delivered("enabled", result, call)
+        action = fresh("disabled")
+        with toggle.open("x", encoding="utf-8") as stream:
+            stream.write("disabled")
+        disabled_at = time.time_ns()
+        capture.note("required-owner-disabled", action=action, session=recipient, at_ns=disabled_at)
+        try:
+            terminal, call = run("disabled", action)
+        finally:
+            toggle.unlink()
+            restored_at = time.time_ns()
+            capture.note("required-owner-restored", at_ns=restored_at)
+        value["toggle_window_ns"] = {"disabled_at": disabled_at, "restored_at": restored_at}
+        if not disabled_at <= call["started_ns"] <= call["ended_ns"] <= restored_at:
+            raise IncompleteWitness("disabled call is not inside the toggle window")
+        if (not isinstance(terminal, dict) or terminal.get("kind") != "failure" or terminal.get("status") not in ("unavailable", "invalidated") or
+                terminal.get("view") is not None or terminal.get("representation") is not None or call["released_view"]):
+            raise IncompleteWitness("disabled call did not return explicit non-delivery without a released view")
+        call["boundary"] = observed_boundary(call, False)
+        call["owner_transport_attempted"] = bool(call["owner_transport_attempts"])
+        value["terminal"] = terminal
+        result, call = run("restored", fresh("restored"))
+        delivered("restored", result, call)
+        value["status"] = "OBSERVED"
+    except IncompleteWitness as error:
+        value["reason"] = str(error)
+        # An unestablished case is never read as a delivered control or owner loss.
+        for name in ("enabled", "disabled", "restored"):
+            if name in value:
+                value[name].setdefault("boundary", "not-established")
+    return value
+
 
 def owner_inputs():
     return {"repository": REPOSITORY, "ci_commit": HEAD,
@@ -557,25 +675,13 @@ def composed_journey(root, report, capture, variant, config, producers, session,
             observe("ci_raw_comparison", "INCOMPLETE", reason=str(error))
 
         stage("focused-required-owner-unavailable")
-        try:
-            # Acquire an actual current action while enabled. Its exact CI
-            # original is indispensable; this is not optional discovery.
-            action = recovery_action(recipient, citation)
-            toggle = root / "disable-github"
-            with toggle.open("x", encoding="utf-8") as stream:
-                stream.write("disabled")
-            try:
-                capture.note("required-owner-disabled", action=action, session=recipient)
-                terminal = follow(recipient, action, "exact required CI owner disabled")
-            finally:
-                toggle.unlink()
-                capture.note("required-owner-restored")
-            if ((terminal or {}).get("kind") != "failure" or terminal.get("status") not in ("unavailable", "invalidated") or
-                    terminal.get("view") is not None or terminal.get("representation") is not None):
-                raise IncompleteWitness("required-owner loss did not return an explicit non-delivery failure")
-            observe("required_owner_unavailable", "OBSERVED", terminal=terminal)
-        except IncompleteWitness as error:
-            observe("required_owner_unavailable", "INCOMPLETE", reason=str(error))
+        # Fresh exact actions are acquired while the owner is enabled; disabling
+        # also refuses parent admission, so the three matched calls and their
+        # correlated refusal boundary, not a bare failure, carry the causation.
+        value = observe_required_owner_loss(root, capture, recipient, citation,
+                                            lambda: recovery_action(recipient, citation), follow)
+        report["required_owner_unavailable"] = value
+        capture.note("required_owner_unavailable", **value)
 
     def recover_citations(citations, *, focused=False):
         if not citations:
