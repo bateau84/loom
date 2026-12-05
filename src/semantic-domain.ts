@@ -70,13 +70,16 @@ export function semanticGitHubAccess(authority:LedgerReadAuthority,budget:Semant
 }
 function githubCandidateAuthority(authority:LocalCandidateAuthority,github:GitHubSemanticAccess|undefined,
   context:"candidate"|"required",group?:LocalCandidateAuthority["assertExternalGroup"]):LocalCandidateAuthority{
+  // Each independent candidate plan (including retained parent replay) owns
+  // its exclusions; do not share negative qualification across those plans.
+  const candidateScan=context==="candidate"&&!group?github?.candidateScanIdentity():undefined
   return {assertBasis:(key,required)=>authority.assertBasis(key,required),
     ...(authority.assertObservation?{assertObservation:(actor,focus,id)=>authority.assertObservation!(actor,focus,id)}:{}),
     ...(authority.assertArtifactReference?{assertArtifactReference:locator=>authority.assertArtifactReference!(locator)}:{}),
     ...(authority.assertQualifiedLocator?{assertQualifiedLocator:locator=>authority.assertQualifiedLocator!(locator)}:{}),
     ...(group?{assertExternalGroup:group}:{}),
     ...(github?{assertExternal:async(pin:GitHubResolvedPin)=>{
-      const stage=await github.identity(pin,context)
+      const stage=await (candidateScan?candidateScan(pin):github.identity(pin,context))
       if(stage.coverage!=="exact"||!stage.pin||canonical(stage.pin)!==canonical(pin))return unavailable()
     }}:{})}
 }
