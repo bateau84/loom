@@ -938,11 +938,6 @@ export function stageGitHubWorkflowHead(source:unknown,options:CIStageOptions):P
  * resources in the final release. Nothing survives the invocation. */
 export function githubSemanticAccess(options:CIStageOptions){
   const admitted=new Map<string,GitHubCIStage>(),forward=new Map<string,GitHubCIStage>(),identityReads=new Map<string,Uint8Array>()
-  // A recoverably unavailable exact documentary dependency excludes every
-  // candidate requiring it in this invocation. Retain only the negative
-  // qualification, keyed by the complete validated pin, not owner bytes or
-  // authority. Independent required reads and fresh invocations still qualify.
-  const unavailableDocumentCandidates=new Set<string>()
   // A completed exact original establishes its immutable head commit in the
   // same read invocation. Retain that fact, not a reusable permission grant.
   const originalHeadProofs=new Map<string,GitHubCIStage>()
@@ -988,11 +983,12 @@ export function githubSemanticAccess(options:CIStageOptions){
     for(const [id,head] of next)heads.set(id,head)
     for(const [id,reported] of nextConclusions)conclusions.set(id,reported)
   }
-  const identity=async(value:unknown,admission:IdentityAdmission="required",freshKnownDocumentUse=false,grouped?:GroupIO):Promise<GitHubCIStage>=>{
+  const identity=async(value:unknown,admission:IdentityAdmission="required",freshKnownDocumentUse=false,grouped?:GroupIO,
+    unavailableDocumentCandidates?:Set<string>):Promise<GitHubCIStage>=>{
     const exact=validateGitHubPin(value)
     const key=canonical(exact??value)
     const candidateDocument=admission==="candidate"&&!grouped&&exact!==undefined&&isDocumentPin(exact)
-    if(candidateDocument&&unavailableDocumentCandidates.has(key)){
+    if(candidateDocument&&unavailableDocumentCandidates?.has(key)){
       options.budget.check()
       return {subject:null,pin:null,references:[],resources:[],coverage:"unavailable"}
     }
@@ -1031,7 +1027,7 @@ export function githubSemanticAccess(options:CIStageOptions){
         // a recoverably unavailable exact dependency and is not memoized.
         options.budget.check()
         const coverage=error instanceof SourceGap&&error.status==="changed"?"inconsistent":"unavailable"
-        if(candidateDocument&&coverage==="unavailable")unavailableDocumentCandidates.add(key)
+        if(candidateDocument&&coverage==="unavailable")unavailableDocumentCandidates?.add(key)
         return {subject:null,pin:null,references:[],resources:[],coverage}
       }
     }
@@ -1051,6 +1047,15 @@ export function githubSemanticAccess(options:CIStageOptions){
       admitted.set(key,stage);admitted.set(canonical(stage.pin),stage)
     }
     return stage
+  }
+  // Negative documentary qualification belongs to one candidate-selection
+  // scan, not every independently bound parent sharing this invocation.
+  // Retain only complete validated pin identities, never bytes or grants.
+  // Each new scan may independently qualify the required owner; completed
+  // positive proofs and all actual accounting still share this invocation.
+  const candidateScanIdentity=()=>{
+    const unavailableDocumentCandidates=new Set<string>()
+    return (value:unknown)=>identity(value,"candidate",false,undefined,unavailableDocumentCandidates)
   }
   const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false)=>{
     const key=canonical(pinned?[value,pinned]:completeMembership?[value,"complete-membership"]:value),prior=forward.get(key)
@@ -1483,7 +1488,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     })
     await groupedOwnerStages(options,repository,lanes)
   }
-  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),supportsPinnedGroup,planPinnedGroup,planJobChild,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false)=>findCommitEvidence(value,pinned,undefined,completeMembership),
+  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),candidateScanIdentity,supportsPinnedGroup,planPinnedGroup,planJobChild,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false)=>findCommitEvidence(value,pinned,undefined,completeMembership),
     assertCurrent,resourcesFor,original:(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>original(value,representation,expectedRevision,expectedHash),
     qualifyContinuity,revalidateContinuity}
 }
