@@ -1545,3 +1545,203 @@ test("T08 retained exact job uses its validated membership at the preflight boun
     active=undefined;proto.reserveRevalidation=reserve;proto.revalidation=revalidate;proto.futurePreflightFits=fits;proto.final=final
   }
 },30000)
+
+
+// C2: ordinary recording and restarted registered discovery, not injected
+// semantic rows or a mocked dependency qualifier. Only the owner response
+// changes. A three-tree path makes a duplicate acquisition terminal at 8/8.
+for(const mode of ["same exact pin","distinct corpus root","inconsistent tree identity"] as const)
+test("T08-C2 registered unavailable documentary dependency: "+mode,async()=>{
+  const f=fixture(true),repo="fixture/unavailable-document",prefix="/repos/"+repo
+  const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
+  const content=Buffer.from("# C2 documentary dependency\nIndependent synthetic evidence.")
+  const blob=createHash("sha1").update("blob "+content.length+"\0").update(content).digest("hex")
+  const rootTree=prefix+"/git/trees/"+trees[0],blobPath=prefix+"/git/blobs/"+blob
+  const repository={id:42,full_name:repo},attempt=prefix+"/actions/runs/100/attempts/1"
+  const jobPath=prefix+"/actions/jobs/11",membership=attempt+"/jobs?per_page=100",logPath=jobPath+"/logs"
+  const head={id:100,head_sha:commit,repository,head_repository:repository,run_attempt:1,status:"completed",conclusion:"failure"}
+  const job={id:11,run_id:100,run_attempt:1,head_sha:commit,status:"completed",conclusion:"failure"}
+  const log="C2 exact retained job log.\n"
+  const routes=new Map<string,unknown>([
+    [prefix,repository],
+    [prefix+"/git/commits/"+commit,{sha:commit,tree:{sha:"f".repeat(40)},parents:[],message:"CI",author:{},committer:{}}],
+    [prefix+"/git/commits/"+docCommit,{sha:docCommit,tree:{sha:trees[0]},parents:[],message:"Document",author:{},committer:{}}],
+    [rootTree,{sha:trees[0],truncated:false,tree:[{path:"docs",mode:"040000",type:"tree",sha:trees[1]}]}],
+    [prefix+"/git/trees/"+trees[1],{sha:trees[1],truncated:false,tree:[{path:"deep",mode:"040000",type:"tree",sha:trees[2]}]}],
+    [prefix+"/git/trees/"+trees[2],{sha:trees[2],truncated:false,tree:[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:content.length}]}],
+    [blobPath,{sha:blob,size:content.length,encoding:"base64",content:content.toString("base64")}],
+    [attempt,head],[membership,{total_count:1,jobs:[job]}],[jobPath,job],[logPath,log]
+  ])
+  const calls:string[]=[]
+  let failFirst=false,abort:AbortController|undefined
+  const transport:ExternalOriginalTransport=async path=>{
+    calls.push(path)
+    if(!routes.has(path))throw Error("Unexpected exact owner endpoint "+path)
+    if(path===rootTree){
+      if(abort)abort.abort(new Error("C2 controlled documentary cancellation"))
+      if(failFirst){
+        failFirst=false
+        if(mode==="inconsistent tree identity")return {status:200,body:Buffer.from(JSON.stringify({sha:"0".repeat(40),truncated:false,tree:[]}))}
+        return {status:503,body:Buffer.from("{}")}
+      }
+    }
+    return {status:200,body:Buffer.from(path===logPath?log:JSON.stringify(routes.get(path)))}
+  }
+  const author:SemanticRecordingOwner={
+    assertDeployment(location){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
+  }
+  const reader={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(){},assertInventory(){},assertSession(){},assertBasis(){},assertAudience(){},
+    github:{transport,assertRepository(name:string){if(name!==repo)unavailable()},
+      assertDocumentCorpus(name:string,root:string){if(name!==repo||!["","docs"].includes(root))return unavailable();return 42}}
+  } satisfies NativeLedgerReadOwner
+  const proto=SemanticReadBudget.prototype,requireStage=proto.requireExternalStage
+  const guardFailures:{source:string;ownerCalls:number;exactCalls:number}[]=[]
+  let measuring=false
+  // Observe the real terminal guard, without altering its decision or charges.
+  proto.requireExternalStage=function(source){
+    if(!measuring)return requireStage.call(this,source)
+    const work=this.futureWork([])
+    try{return requireStage.call(this,source)}
+    catch(error){guardFailures.push({source,ownerCalls:work.ownerCalls,exactCalls:work.exactCalls.get(source)??0});throw error}
+  }
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
+  try{
+    f.closeConnection()
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await start()
+    db=new Database(f.path)
+    // Session ordering makes the independently sufficient CI dependency
+    // qualify before either document candidate, regardless of record IDs.
+    const ciSession="a-c2-ci"
+    const invoke=async(name:string,input:unknown,session=actor.session_id)=>(await host!.invoke(name,input,session,actor.agent)).result
+    const record=(statement:string,ref:unknown,session=actor.session_id)=>invoke("record",{operation:"add",kind:"result",statement,
+      semantic:{version:1,evidence:[{ref,role:"citation"}]}},session)
+    const known=await invoke("history",{operation:"inspect",ref:{kind:"github",locator:"https://github.com/"+repo+"/actions/runs/100/attempts/1/jobs/11"},representation:"owner-original"},ciSession)
+    expect(known.status).toBe("available")
+    const cited=await record("C2 dependency recovery exact CI observation",known.record_references[0].reference,ciSession)
+    const path="docs/deep/anchor.md",locator="https://github.com/"+repo+"/blob/"+docCommit+"/"+path
+    const document=(root:string)=>({kind:"known",ref:{kind:"github",locator,corpus_root:root}})
+    const roots=["",mode==="distinct corpus root"?"docs":""]
+    const dependent=[]
+    for(const [i,root] of roots.entries()){
+      const ack=await record("C2 dependency recovery documentary claim "+i,document(root))
+      expect(ack.format).toBe("loom-semantic-record/v1")
+      const retained=JSON.parse(raw(db,ack.record.key.record_id))
+      expect(retained.data.semantic_v1.statement.dependencies.required).toContainEqual({kind:"source",pin:{
+        key:{kind:"git-document",repo:{host:"github.com",repository_id:42},root,commit:docCommit,path,blob},
+        revision:"commit:"+docCommit+":blob:"+blob,representation:"git-blob",resolution:{kind:"github",locator}}})
+      dependent.push(ack)
+    }
+    expect(count(db)).toBe(4)
+    const retained=[cited,...dependent].map(a=>[a.record.key.record_id,raw(db!,a.record.key.record_id)] as const)
+    expect(JSON.parse(retained[0]![1]).data.semantic_v1.statement.evidence[0].ref.pin.key).toEqual(known.representation.pin.key)
+    await host.close();host=await start()
+    const query={operation:"discover",question:"C2 dependency recovery"}
+    const observed=async(input:Record<string,unknown>)=>{
+      const start=calls.length,permissions=host!.permissionRequests.length
+      guardFailures.length=0;measuring=true
+      try{
+        const output=await host!.tools.get("history").execute(input,{sessionID:actor.session_id,agent:actor.agent,
+          messageID:"message",id:"tool-call",signal:new AbortController().signal})
+        const result=JSON.parse(output.content).result
+        const requests=host!.permissionRequests.slice(permissions)
+        return {result,bytes:output.content as string,get:calls.slice(start),requests,guards:[...guardFailures]}
+      }finally{measuring=false}
+    }
+    const assertRelease=(read:Awaited<ReturnType<typeof observed>>)=>{
+      const finals=read.requests.filter(r=>r.metadata?.view_sha256)
+      expect(finals).toHaveLength(1)
+      expect(finals[0].metadata.view_sha256).toBe(createHash("sha256").update(read.bytes,"utf8").digest("hex"))
+      return finals[0]
+    }
+    failFirst=true
+    const partial=await observed(query)
+    console.log("T08-C2 discovery",JSON.stringify({mode,status:partial.result.status,get:partial.get,
+      decisions:partial.requests.length,guards:partial.guards,finals:partial.requests.filter(r=>r.metadata?.view_sha256).length}))
+    const sourceID=prefix+"/blob/"+docCommit+"/"+path
+    if(mode!=="same exact pin"){
+      // Neither a different structured root nor changed identity is the
+      // recoverably unavailable exact pin. Its real ninth read is terminal.
+      expect(partial.result).toEqual({kind:"failure",format:"loom-semantic-history/v1",status:"unavailable",
+        limitation:{code:"scope-unavailable",detail:"The requested eligible view is unavailable. A narrower explicit request may help."}})
+      expect(partial.guards).toEqual([{source:sourceID,ownerCalls:13,exactCalls:8}])
+      expect(partial.get).toHaveLength(13)
+      expect(partial.get.filter(p=>p===rootTree)).toHaveLength(2)
+      expect(partial.get).not.toContain(blobPath)
+      expect(partial.requests.some(r=>r.metadata?.view_sha256)).toBe(false)
+      return
+    }
+    expect(partial.result.status).toBe("available")
+    expect(partial.guards).toEqual([])
+    expect(partial.get).toHaveLength(8)
+    expect(partial.get.filter(p=>p===rootTree)).toHaveLength(1)
+    expect(partial.get.filter(p=>p===prefix+"/git/commits/"+docCommit)).toHaveLength(1)
+    expect(partial.get).not.toContain(blobPath)
+    expect(partial.get).not.toContain(logPath)
+    expect(partial.get.filter(p=>p===membership)).toHaveLength(1)
+    const claimPresent=(read:any,ack:any)=>read.view.propositions.some((p:any)=>canonical(p.id)===canonical(ack.claims[0].id))
+    expect(claimPresent(partial.result,cited)).toBe(true)
+    expect(partial.result.view.propositions.some((p:any)=>p.evidence.some((e:any)=>canonical(e.ref.pin?.key)===canonical(known.representation.pin.key)))).toBe(true)
+    const final=assertRelease(partial)
+    for(const ack of dependent){
+      expect(claimPresent(partial.result,ack)).toBe(false)
+      expect(partial.bytes).not.toContain(ack.record.key.record_id)
+    }
+    expect(final.resources.some((r:string)=>decodeURIComponent(r).includes(docCommit)||decodeURIComponent(r).includes(rootTree))).toBe(false)
+    expect(final.resources.some((r:string)=>decodeURIComponent(r).includes(jobPath))).toBe(true)
+    const action=partial.result.view.navigation.find((a:any)=>a.purpose==="inspect"&&canonical(a.target)===canonical(known.representation.pin))
+    expect(action).toBeDefined()
+    // Replay the returned selection under the same recoverable condition.
+    // The subsequent invocation must not inherit the first negative result.
+    failFirst=true
+    const inspected=await observed(action.input)
+    expect(inspected.result.status).toBe("available")
+    expect(inspected.result.representation).toEqual(known.representation)
+    expect(inspected.result.fragment).toEqual(known.fragment)
+    expect(inspected.get.filter(p=>p===rootTree)).toHaveLength(1)
+    expect(inspected.get.filter(p=>p===logPath)).toHaveLength(1)
+    expect(inspected.guards).toEqual([])
+    assertRelease(inspected)
+    // Independently requested exact dependent record is indivisible.
+    failFirst=true
+    const required=await observed({operation:"inspect",ref:{kind:"pin",pin:dependent[0]!.record},representation:"ledger-original"})
+    expect(required.result.status).not.toBe("available")
+    expect(required.result.fragment).toBeUndefined()
+    expect(required.requests.some(r=>r.metadata?.view_sha256)).toBe(false)
+    expect(required.get.filter(p=>p===rootTree)).toHaveLength(1)
+    // Fresh healthy discovery must actually requalify the same pin, once.
+    const healthy=await observed(query)
+    expect(healthy.result.status).toBe("available")
+    expect(healthy.get.filter(p=>p===rootTree)).toHaveLength(1)
+    expect(healthy.get.filter(p=>p===blobPath)).toHaveLength(1)
+    for(const ack of [cited,...dependent])expect(claimPresent(healthy.result,ack)).toBe(true)
+    assertRelease(healthy)
+    // Final native refusal must withhold, not turn into candidate exclusion.
+    failFirst=true
+    host.permission.beforeReturn=async req=>{
+      if(req.metadata?.view_sha256)throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
+    }
+    try{
+      const refused=await observed(query)
+      expect(refused.result.status).not.toBe("available")
+      expect(refused.result.view).toBeUndefined()
+      expect(refused.requests.filter(r=>r.metadata?.view_sha256)).toHaveLength(1)
+    }finally{host.permission.beforeReturn=undefined}
+    abort=new AbortController()
+    try{
+      const start=host.permissionRequests.length
+      await expect(host.tools.get("history").execute(query,{sessionID:actor.session_id,agent:actor.agent,
+        messageID:"message",id:"tool-call",signal:abort.signal})).rejects.toThrow("C2 controlled documentary cancellation")
+      expect(host.permissionRequests.slice(start).some(r=>r.metadata?.view_sha256)).toBe(false)
+    }finally{abort=undefined}
+    expect(count(db)).toBe(4)
+    for(const [id,bytes] of retained)expect(raw(db,id)).toBe(bytes)
+    console.log("T08-C2 recovered",JSON.stringify({get:inspected.get,decisions:inspected.requests.length,
+      final:inspected.requests.find(r=>r.metadata?.view_sha256)?.metadata.view_sha256,
+      healthy:healthy.get,healthyDecisions:healthy.requests.length}))
+  }finally{measuring=false;proto.requireExternalStage=requireStage;await host?.close();db?.close(true);f.close()}
+},20000)
