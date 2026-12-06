@@ -401,7 +401,7 @@ def required_owner_fixture(test):
 
 class RequiredOwnerLossTests(unittest.TestCase):
     def setUp(self):
-        self.pin = {"key": {"kind": "ci-job", "repo": {"host": "github.com", "repository_id": 1}, "run": 2, "attempt": 1, "job": 3},
+        self.pin = {"key": {"kind": "ci-job", "repo": {"host": "github.com", "repository_id": 1378151150}, "run": 47153775923, "attempt": 1, "job": 144422090856},
                     "revision": "a" * 64, "representation": "owner-original"}
         self.identity = {"pin": self.pin, "representation_sha256": "b" * 64}
         self.citation = {"source": self.identity}
@@ -745,10 +745,16 @@ class ScriptedHost:
                        "revision": "a" * 64, "representation": "ledger-original"},
             "ci-job": {"key": {"kind": "ci-job", "repo": repo, "run": 47153775923, "attempt": 1, "job": 144422090856},
                        "revision": "etag", "representation": "owner-original"},
-            "git-document": {"key": {"kind": "git-document", "repo": repo, "root": "", "commit": "f" * 40,
-                                     "path": "docs/anchors/semantic-engineering.md", "blob": "e" * 40},
+            "git-document": {"key": {"kind": "git-document", "repo": repo, "root": "", "commit": "fef94a3d239d468708c2e1637c7443cd706cebc2",
+                                     "path": "docs/anchors/semantic-engineering.md", "blob": "9f8394cf215fdedf19cb999e118cae823fd113e1"},
                              "revision": "blob", "representation": "git-blob"},
         }
+        if "citation_ci_wrong_owner" in self.faults:          # a digest-consistent pin for another repository's CI job
+            self.pins["ci-job"]["key"]["repo"] = {"host": "github.com", "repository_id": 1}
+        if "citation_ci_wrong_job" in self.faults:
+            self.pins["ci-job"]["key"]["job"] = 144422090857
+        if "citation_document_wrong_blob" in self.faults:
+            self.pins["git-document"]["key"]["blob"] = "e" * 40
         self.digests = {"ledger": "a" * 64, "ci-job": "d" * 64, "git-document": "c" * 64}
         self.fragments = 3
         self.producers = ("prod-a", "prod-b", "prod-c", "prod-noise")
@@ -862,8 +868,12 @@ class ScriptedHost:
 
     def document_pin(self, commit=None):
         from installed_t08_observations import DOC, DOC_PATH
-        return {"key": {"kind": "git-document", "repo": {"host": "github.com", "repository_id": 1378151150}, "root": "",
-                        "commit": commit or DOC, "path": DOC_PATH, "blob": "e" * 40}, "revision": "blob", "representation": "git-blob"}
+        repo_id = 1 if "producer_wrong_owner" in self.faults else 1378151150
+        return {"key": {"kind": "git-document", "repo": {"host": "github.com", "repository_id": repo_id},
+                        "root": "docs" if "producer_wrong_root" in self.faults else "",
+                        "commit": commit or DOC, "path": DOC_PATH,
+                        "blob": "e" * 40 if "producer_wrong_blob" in self.faults else "9f8394cf215fdedf19cb999e118cae823fd113e1"},
+                "revision": "blob", "representation": "git-blob"}
 
     def producer(self, sid, value):
         """An ordinary registered producer write: persisted row (with its material dependencies) plus its acknowledgement."""
@@ -890,7 +900,8 @@ class ScriptedHost:
         # The persisted forms follow the product's retained grammar (src/semantic-meaning.ts): a subject or check subject is an
         # established reference; a prior-claim relation target and the claim dependency live inside the relation.
         def commit_ref(commit):
-            pin = {"key": {"kind": "git-commit", "repo": {"host": "github.com", "repository_id": 1378151150}, "commit": commit},
+            pin = {"key": {"kind": "git-commit", "repo": {"host": "github.com", "repository_id": 1 if "producer_ci_wrong_repo" in faults else 1378151150},
+                           "commit": commit},
                    "revision": "commit:" + commit, "representation": "owner-fields",
                    "resolution": {"kind": "github", "locator": "https://github.com/example/repo/commit/" + commit}}
             return {"state": "established", "pin": pin, "basis": [pin]}, pin
@@ -1276,7 +1287,9 @@ class FocusedSetupGateTests(unittest.TestCase):
     MATERIAL_FAULTS = ("producer_dependency_missing", "producer_wrong_document", "producer_relation_missing", "producer_relation_wrong_claim",
                        "producer_relation_wrong_kind", "producer_relation_wrong_target_kind", "producer_relation_claim_not_a_relation_dependency",
                        "producer_ci_subject_missing", "producer_ci_subject_wrong_commit", "producer_ci_check_missing",
-                       "producer_ci_check_wrong_result", "producer_ci_material_missing")
+                       "producer_ci_check_wrong_result", "producer_ci_material_missing",
+                       "producer_wrong_owner", "producer_wrong_blob", "producer_wrong_root", "producer_ci_wrong_repo")
+    CITATION_IDENTITY_FAULTS = ("citation_ci_wrong_owner", "citation_ci_wrong_job", "citation_document_wrong_blob")
     PRODUCER_FAULTS = ("producer_row_missing", "producer_wrong_statement", "producer_revision_mismatch")
     RESTART_FAULTS = ("restart_drops_row", "restart_mutates_row")
 
@@ -1337,6 +1350,28 @@ class FocusedSetupGateTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 host = self.host(fault)
                 self.assert_not_eligible(host, host.run(self.MODE))
+
+    def test_digest_consistent_citation_pins_of_another_owner_job_or_blob_are_not_credited(self):
+        for fault in self.CITATION_IDENTITY_FAULTS:
+            with self.subTest(fault=fault):
+                host = self.host(fault)
+                self.assert_not_eligible(host, host.run(self.MODE))
+
+    def test_the_harness_owner_identities_equal_the_fixture_hosts_own_allowlist_and_the_authorized_jobs(self):
+        """The bound owner/corpus/blob/CI identities are not a second source of truth: they are read from the host wrapper's source."""
+        import re
+        import installed_t08_observations as obs
+        source = (Path(__file__).resolve().parent / "t05-host/server.ts").read_text()
+        self.assertEqual(int(re.search(r"repoID=(\d+)", source).group(1)), obs.OWNER_REPOSITORY_ID)
+        self.assertEqual(re.search(r'docBlob="([0-9a-f]{40})"', source).group(1), obs.DOC_BLOB)
+        self.assertEqual(re.search(r'docCommit="([0-9a-f]{40})"', source).group(1), obs.DOC)
+        self.assertEqual(re.search(r'docPath="([^"]+)"', source).group(1), obs.DOC_PATH)
+        self.assertEqual(re.search(r'docRoot="([^"]*)"', source).group(1), obs.DOC_ROOT)
+        found = {}
+        for run, attempts in re.findall(r"\[(\d{8,}),new Map\(\[((?:\[\d+,\d+\],?)+)\]\)\]", source):
+            for attempt, job in re.findall(r"\[(\d+),(\d+)\]", attempts):
+                found[(int(run), int(attempt))] = int(job)
+        self.assertEqual(found, obs.AUTHORIZED_CI_JOBS)
 
     def test_duplicate_record_identity_across_citations_is_named(self):
         host = self.host("duplicate_record_id")
@@ -2001,6 +2036,53 @@ class CallAttributionTests(unittest.TestCase):
         self.assertEqual(call["audience_assertions"], 0)
         self.assertGreaterEqual(call["event_inventory"]["malformed"], 1)
 
+    def test_a_window_only_native_allow_never_proves_authorization_even_when_the_same_bytes_reach_the_provider(self):
+        call, _ = self.delivered("window_only_native")
+        delivery = call["delivery"]
+        self.assertEqual(delivery["downstream"]["state"], "OBSERVED")
+        self.assertTrue(delivery["downstream"]["matches_tool_output"], "the very same bytes reached the provider")
+        self.assertEqual(delivery["released_digest"], delivery["result_digest"])
+        self.assertEqual(delivery["state"], "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN")
+        self.assertNotEqual(delivery["state"], "DELIVERED-DOWNSTREAM-BOUND")
+        self.assertEqual(delivery["facts"], {"audience_assertion": True, "native_allow": "WINDOW-ONLY", "completed_output_digest": delivery["result_digest"],
+                                             "downstream_delivery": "OBSERVED", "authorized_delivery": "UNKNOWN"})
+
+    def test_a_source_naming_another_call_with_the_same_bytes_downstream_is_not_authorization(self):
+        call, _ = self.delivered("native_wrong_call")
+        self.assertEqual(call["delivery"]["facts"]["authorized_delivery"], "UNKNOWN")
+        self.assertEqual(call["delivery"]["facts"]["native_allow"], "ABSENT")
+        self.assertEqual(call["delivery"]["facts"]["downstream_delivery"], "OBSERVED")
+
+    def test_the_genuine_proof_represents_every_fact_independently(self):
+        call, _ = self.delivered()
+        facts = call["delivery"]["facts"]
+        self.assertEqual((facts["audience_assertion"], facts["native_allow"], facts["downstream_delivery"], facts["authorized_delivery"]),
+                         (True, "CALL-ID", "OBSERVED", "PROVEN"))
+        self.assertEqual(call["delivery"]["serialization"], "CONSISTENT")
+
+    def test_the_completed_output_digest_is_recomputed_from_the_retained_bytes_not_taken_from_the_recorded_claim(self):
+        host = self.host()
+        host.run(self.MODE)
+        victim = next(c for c in find_calls(host.output, "retained-reference-recovery-ci-job", "history", "inspect"))
+        recorded = json.loads((victim / "serialization.json").read_text())
+        # The retained text changes while the recorded digest still equals the released one: only recomputation can see it.
+        (victim / "public-output.utf8").write_bytes((victim / "public-output.utf8").read_bytes() + b" ")
+        call = self.inspected(host, self.correlate(host))
+        delivery = call["delivery"]
+        self.assertEqual(delivery["released_digest"], recorded["sha256"])
+        self.assertNotEqual(delivery["result_digest"], recorded["sha256"], "recomputed from the retained bytes")
+        self.assertEqual(delivery["serialization"], "SERIALIZATION-MISMATCH")
+        self.assertEqual(delivery["state"], "OUTPUT-SERIALIZATION-INCONSISTENT")
+        self.assertEqual(delivery["facts"]["authorized_delivery"], "UNKNOWN")
+
+    def test_a_retained_structured_result_that_does_not_serialize_to_the_retained_text_is_inconsistent(self):
+        host = self.host()
+        host.run(self.MODE)
+        victim = next(c for c in find_calls(host.output, "retained-reference-recovery-ci-job", "history", "inspect"))
+        edit_file(victim / "tool-result.json", lambda v: v.update(content="different text"))
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["delivery"]["state"], "OUTPUT-SERIALIZATION-INCONSISTENT")
+
     def test_an_apparent_release_without_a_delivered_result_is_not_delivery(self):
         host = self.host("release_without_delivery")
         host.run(self.MODE)
@@ -2057,9 +2139,12 @@ class PreflightRunnerTests(unittest.TestCase):
                                           t08_inputs=None, t08_authority_confirmed=False)
         self.booted = []
         self.hosts = []
+        self.executed = []
 
     NETWORK = {"interfaces": ["lo"], "routes": 0, "external_connect": {"refused": True, "errno": 101},
                "loopback_connect": {"refused": True, "errno": 111}}
+    TOOLS = {"node": {"exit": 0, "version": "v22.23.5", "sha256": "1" * 64}, "bun": {"exit": 0, "version": "1.4.2", "sha256": "2" * 64},
+             "opencode": {"exit": 0, "version": "2.4.2", "sha256": "3" * 64}}
     ACTIVATION = {"tool_calls": 1, "completions": 1, "core_answered": True, "status": "completed", "public_format": "loom-semantic-history/v1",
                   "public_failure": True, "result_utf8_bytes": 178}
 
@@ -2070,7 +2155,8 @@ class PreflightRunnerTests(unittest.TestCase):
                  "mounts": lambda: "36 25 0:31 / %s ro,relatime - overlay x ro\n" % self.repo.parent,
                  "candidate": lambda args, repo: {"source_head": "a" * 40, "runtime_files_checked": 3, "runtime_sha256": {"a": "b"}},
                  "environ": {"PATH": "/usr/bin", "HOME": "/x"},
-                 "network": lambda: dict(self.NETWORK), "loopback": lambda: None}
+                 "network": lambda: dict(self.NETWORK), "loopback": lambda: None,
+                 "versions": lambda args: self.executed.append("versions") or {k: dict(v) for k, v in self.TOOLS.items()}}
         value.update(override)
         return value
 
@@ -2202,6 +2288,48 @@ class PreflightRunnerTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.run_it(network=lambda seen=seen: seen)
                 self.assertEqual(self.receipt()["status"], "FAIL")
+
+    def test_no_snapshot_tool_runs_and_no_host_boots_unless_identity_mount_and_network_were_proven_first(self):
+        import errno
+        cases = {"not pid 1": {"identity": lambda: {"pid": 77, "euid": 0, "egid": 0, "groups": []}},
+                 "mount rw": {"mounts": lambda: "36 25 0:31 / %s rw,relatime - overlay x rw\n" % self.repo.parent},
+                 "write succeeded": {"write_probe": lambda path: {"refused": False, "errno": None}},
+                 "wider network": {"network": lambda: {**self.NETWORK, "interfaces": ["eth0", "lo"]}},
+                 "external reachable": {"network": lambda: {**self.NETWORK, "external_connect": {"refused": False, "errno": None}}}}
+        for name, probes in cases.items():
+            with self.subTest(name=name):
+                shutil.rmtree(self.args.report_directory, ignore_errors=True)
+                self.executed.clear()
+                with self.assertRaises(RuntimeError):
+                    self.run_it(**probes)
+                self.assertEqual(self.executed, [], "no snapshot tool was executed")
+                self.assertEqual(self.booted, [], "the host was not started")
+                self.assertIn("no snapshot tool and no host was started", " ".join(self.receipt()["reasons"]))
+
+    def test_the_tool_versions_are_executed_inside_the_namespace_and_recorded(self):
+        self.run_it()
+        self.assertEqual(self.executed, ["versions"])
+        self.assertEqual(self.receipt()["tools"], self.TOOLS)
+        shutil.rmtree(self.args.report_directory)
+        with self.assertRaises(RuntimeError):
+            self.run_it(versions=lambda args: {**self.TOOLS, "bun": {**self.TOOLS["bun"], "exit": 127}})
+        self.assertIn("could not report its version", " ".join(self.receipt()["reasons"]))
+
+    def test_the_real_version_runner_gives_each_tool_the_private_writable_state_the_host_binary_needs(self):
+        """Found by the real unprivileged run: the host binary exits 1 on `--version` without a writable HOME and state directories."""
+        from installed_t05_journey import preflight_tool_versions
+        root = Path(self.tmp.name)
+        script = ("#!/bin/sh\n[ -d \"$HOME\" ] && [ -w \"$HOME\" ] && [ -d \"$XDG_STATE_HOME\" ] && [ -w \"$XDG_STATE_HOME\" ] || exit 1\n"
+                  "echo 'tool 9.9.9'\n")
+        for name in ("node", "bun", "opencode"):
+            (root / name).write_text(script)
+            (root / name).chmod(0o755)
+        self.args.node = root / "node"
+        self.args.report_directory.mkdir(parents=True)
+        found = preflight_tool_versions(self.args)
+        self.assertEqual({k: (v["exit"], v["version"]) for k, v in found.items()}, {k: (0, "tool 9.9.9") for k in ("node", "bun", "opencode")})
+        self.assertTrue(all(len(v["sha256"]) == 64 for v in found.values()))
+        self.assertTrue((self.args.report_directory / "scratch/tools-env/home").is_dir())
 
     def test_the_real_network_probe_reads_the_kernel_tables_and_makes_one_local_refusal(self):
         from installed_t05_journey import preflight_network

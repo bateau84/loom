@@ -22,6 +22,26 @@ HEAD = "db4bb9331666edf7a9b75969a6ac04bd4160177c"
 OTHER = "31e0ad1502a33c79d8960403fd2f6e3e7cd304de"
 DOC = "fef94a3d239d468708c2e1637c7443cd706cebc2"
 DOC_PATH = "docs/anchors/semantic-engineering.md"
+# The owner identities the fixture authorizes (mirrored from the fixture host's own allowlist in tests/t05-host/server.ts and
+# checked against it by a test): the repository, the one corpus root and blob of the shared document, and the exact CI jobs.
+OWNER_REPOSITORY_ID = 1378151150
+DOC_BLOB = "9f8394cf215fdedf19cb999e118cae823fd113e1"
+DOC_ROOT = ""
+AUTHORIZED_CI_JOBS = {(47153775923, 1): 144422090856, (47153775923, 2): 144423153854, (47153775923, 3): 144426582788,
+                      (47158232794, 1): 144438102889}
+
+
+def authorized_source(pin):
+    """A complete pin must also be an authorized fixture source: right repository, and for a document the right corpus root and blob,
+    for a CI job one of the authorized jobs. Ledger pins carry no owner identity."""
+    key = pin["key"]
+    if key["kind"] == "ledger":
+        return True
+    if key["repo"] != {"host": "github.com", "repository_id": OWNER_REPOSITORY_ID}:
+        return False
+    if key["kind"] == "git-document":
+        return (key["root"], key["commit"], key["path"], key["blob"]) == (DOC_ROOT, DOC, DOC_PATH, DOC_BLOB)
+    return AUTHORIZED_CI_JOBS.get((key["run"], key["attempt"])) == key["job"]
 
 # The five ordinary producer writes of the permitted-only fixture, in call order:
 # (stage, role, kind, statement). The producer phase and the independent setup
@@ -221,7 +241,7 @@ def original_identity(original, action):
     digest = representation.get("representation_sha256")
     if (result.get("format") != "loom-semantic-history/v1" or result.get("kind") != "original" or
             result.get("status") != "available" or (result.get("fragment") or {}).get("from") != 0 or
-            not complete_pin(pin) or not action or action.get("purpose") != "inspect" or action.get("target") != pin or
+            not complete_pin(pin) or not authorized_source(pin) or not action or action.get("purpose") != "inspect" or action.get("target") != pin or
             not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest) or
             (pin["key"]["kind"] == "ledger" and digest != pin["revision"])):
         raise IncompleteWitness("opened original lacks the exact returned pin or representation digest")
@@ -424,6 +444,7 @@ def persisted_document(statement, actor):
         public = {k: v for k, v in pin.items() if k != "resolution"}
         key = public.get("key") or {}
         if (key.get("kind") == "git-document" and key.get("commit") == DOC and key.get("path") == DOC_PATH and complete_pin(public) and
+                authorized_source(public) and
                 cites([e], public, actor, persisted=True) and requires_source(statement, public)):
             return public
     raise IncompleteWitness("persisted row lacks the required source dependency on the shared document")
@@ -444,7 +465,7 @@ def persisted_commit_pin(pin, commit):
     return (isinstance(pin, dict) and isinstance(pin.get("resolution"), dict) and set(public) == {"key", "revision", "representation"} and
             isinstance(key, dict) and set(key) == {"kind", "repo", "commit"} and key["kind"] == "git-commit" and key["commit"] == commit and
             isinstance(repo, dict) and set(repo) == {"host", "repository_id"} and repo["host"] == "github.com" and
-            type(repo["repository_id"]) is int and repo["repository_id"] > 0 and
+            repo["repository_id"] == OWNER_REPOSITORY_ID and
             public["revision"] == "commit:" + commit and public["representation"] == "owner-fields")
 
 
@@ -932,18 +953,40 @@ def correlate_events(events, identity, recipient, window):
     return out
 
 
-def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
-    """Audience assertion, native allow, completed tool output and downstream delivery are four facts; only together are they delivery.
+def retained_output_digest(directory):
+    """The digest of the completed tool output, recomputed from the bytes actually retained, cross-checked against the other records.
 
-    The downstream fact is the fixture provider's own next-turn input (the consumer of the tool result) carrying this call's
-    tool result; it is never inferred from the saved result, its status or a permission.
+    `public-output.utf8` is the retained text; `tool-result.json` is the retained structured result whose text parts must serialize
+    to exactly those bytes; `serialization.json` is only a recorded claim and must agree with both. Returns (digest, state, detail)."""
+    try:
+        raw = (directory / "public-output.utf8").read_bytes()
+    except OSError:
+        return None, "NO-RETAINED-OUTPUT", {}
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        recorded = json.loads((directory / "serialization.json").read_text(encoding="utf-8"))
+        structured = json.loads((directory / "tool-result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return digest, "SERIALIZATION-UNVERIFIABLE", {"recomputed": digest}
+    text = _tool_text(structured)
+    if (text is None or text.encode("utf-8") != raw or recorded.get("sha256") != digest or recorded.get("utf8_bytes") != len(raw) or
+            recorded.get("content_is_string") != isinstance((structured or {}).get("content"), str)):
+        return digest, "SERIALIZATION-MISMATCH", {"recomputed": digest, "recorded": recorded.get("sha256")}
+    return digest, "CONSISTENT", {"recomputed": digest}
+
+
+def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
+    """Audience assertion, native allow, completed tool output and downstream delivery are separate facts.
+
+    * `completed_output`: the SHA-256 of the retained output bytes, recomputed here.
+    * `downstream`: the fixture provider's own next-turn input carrying this call's tool result (never inferred from the result,
+      its status or a permission).
+    * `authorized_delivery`: PROVEN only when the released digest equals the output digest and a native allow that NAMES this call
+      covers that digest. A window-only or source-less native allow can never prove it, even when the same bytes reached the provider.
     """
     released = [(a.get("metadata") or {}).get("view_sha256") for a in correlated["assertions"] if (a.get("metadata") or {}).get("view_sha256")]
     allowed = {((e.get("metadata") or {}).get("view_sha256")) for e in correlated["allows"] if e.get("effect") == "allow"}
-    try:
-        result_digest = json.loads((directory / "serialization.json").read_text(encoding="utf-8")).get("sha256")
-    except (OSError, ValueError):
-        result_digest = None
+    result_digest, serialization, detail = retained_output_digest(directory)
     downstream = {"state": "UNKNOWN", "reason": "no provider input carrying this call's tool result was observed"}
     done = [e for e in nested or [] if isinstance(e, dict) and (e.get("data") or {}).get("status") == "completed"]
     if identity is not None and len(done) == 1 and correlated["downstream"]:
@@ -955,21 +998,30 @@ def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
             digest = hashlib.sha256(outputs[0]["value"].encode("utf-8")).hexdigest()
             downstream = {"state": "OBSERVED", "digest": digest, "utf8_bytes": len(outputs[0]["value"].encode("utf-8")),
                           "matches_tool_output": digest == result_digest}
-    value = {"released_digest": released[0] if released else None, "result_digest": result_digest,
-             "native_allow_for_digest": bool(released and released[0] in allowed), "native_correlation": correlated["native_correlation"],
-             "downstream": downstream}
+    allow_named = correlated["native_correlation"] == "CALL-ID"
+    allow_for_digest = bool(released and released[0] in allowed)
+    authorized = bool(released and result_digest and released[0] == result_digest and allow_for_digest and allow_named and serialization == "CONSISTENT")
+    value = {"released_digest": released[0] if released else None, "result_digest": result_digest, "serialization": serialization,
+             "native_allow_for_digest": allow_for_digest, "native_correlation": correlated["native_correlation"], "downstream": downstream,
+             "facts": {"audience_assertion": bool(released), "native_allow": ("ABSENT" if not allow_for_digest else correlated["native_correlation"]),
+                       "completed_output_digest": result_digest, "downstream_delivery": downstream["state"],
+                       "authorized_delivery": "PROVEN" if authorized else "UNKNOWN"}}
     if not released:
         value["state"] = "NO-DELIVERY"
     elif not terminal_ok or not result_digest:
         value["state"] = "RELEASED-ASSERTION-WITHOUT-DELIVERY"
+    elif serialization != "CONSISTENT":
+        value["state"] = "OUTPUT-SERIALIZATION-INCONSISTENT"
     elif released[0] != result_digest:
         value["state"] = "RELEASED-DIGEST-MISMATCH"
-    elif not value["native_allow_for_digest"]:
+    elif not allow_for_digest:
         value["state"] = "RELEASED-WITHOUT-NATIVE-ALLOW"
     elif downstream["state"] == "UNKNOWN":
         value["state"] = "OUTPUT-DIGEST-BOUND-DOWNSTREAM-UNKNOWN"
     elif downstream["state"] != "OBSERVED" or not downstream["matches_tool_output"]:
         value["state"] = "DOWNSTREAM-MISMATCH"
+    elif not allow_named:
+        value["state"] = "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN"
     else:
         value["state"] = "DELIVERED-DOWNSTREAM-BOUND"
     return value

@@ -232,7 +232,24 @@ def preflight_network(connect=None, proc=Path("/proc/net")):
     return {"interfaces": interfaces, "routes": len(routes), "external_connect": external, "loopback_connect": loopback}
 
 
-def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=None, candidate=None, environ=None, network=None, loopback=None):
+def preflight_tool_versions(args, root=None):
+    """Run each snapshot tool's own `--version` HERE, inside the preflight namespaces, and record what ran (version and digest).
+
+    The host binary needs a private writable HOME and state directories (the same isolated environment the host boot uses)."""
+    found = {}
+    env = isolated_environment(Path(root) if root is not None else Path(args.report_directory) / "scratch" / "tools-env")
+    for name, path in (("node", getattr(args, "node", None)), ("bun", args.bun), ("opencode", args.opencode)):
+        if path is None:
+            continue
+        real = Path(path).resolve()
+        result = subprocess.run([str(real), "--version"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        found[name] = {"exit": result.returncode, "version": result.stdout.strip().splitlines()[-1] if result.stdout.strip() else "",
+                       "sha256": digest(real)}
+    return found
+
+
+def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=None, candidate=None, environ=None, network=None, loopback=None,
+                  versions=None):
     """Credential-free host compatibility check: no token, owner call, fixture, producer, marker or claim is involved.
 
     Run inside the intended mount and PID namespace from the protected read-only snapshot. Every check is recorded in
@@ -280,14 +297,19 @@ def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=No
             reasons.append("an external address was not refused by the kernel (ENETUNREACH)")
         if seen_network["loopback_connect"].get("refused") is not True or seen_network["loopback_connect"].get("errno") != errno.ECONNREFUSED:
             reasons.append("private loopback is not usable")
+        if reasons:       # identity, mount and network are proven BEFORE anything of the snapshot is executed or the host is started
+            raise RuntimeError("isolation, mount or identity facts failed; no snapshot tool and no host was started")
+        scratch = output / "scratch"
+        scratch.mkdir(mode=0o700)
+        receipt["tools"] = (versions or preflight_tool_versions)(args)
+        if any(t.get("exit") != 0 for t in receipt["tools"].values()):
+            reasons.append("a snapshot tool could not report its version inside the namespace")
         identity_check = candidate(args, repo)
         receipt["candidate"] = {"source_head": identity_check.get("source_head"), "runtime_files_checked": identity_check.get("runtime_files_checked"),
                                 "runtime_sha256_digest": hashlib.sha256(json.dumps(identity_check.get("runtime_sha256"), sort_keys=True).encode()).hexdigest()}
         if identity_check.get("source_head") != args.expect_head:
             reasons.append("the executed snapshot is not the expected candidate head")
-        scratch = output / "scratch"
-        scratch.mkdir(mode=0o700)
-        booted = boot(args, scratch, output)
+        booted = boot(args, scratch / "host", output)
         host = booted["host"]
         receipt["host"] = {"opencode_version": booted["opencode_version"], "plugin_active": booted["plugin_active"],
                            "plugin_version": booted["plugin_version"], "location_identity": booted["location_identity"],
@@ -1174,6 +1196,7 @@ def run_t07_continuity(root,report,sid,add,invoke,restart):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("repository","opencode","plugin","artifact","report-directory","bun"):p.add_argument("--"+name,type=Path,required=True)
+    p.add_argument("--node",type=Path,default=None)
     p.add_argument("--expect-head",required=True);p.add_argument("--expect-plugin-version",required=True)
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--t06-github",action="store_true")
