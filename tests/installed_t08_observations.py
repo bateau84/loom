@@ -1043,6 +1043,10 @@ def delivery_evidence(directory, correlated, nested, identity, terminal):
             value["state"] = "DOWNSTREAM-OBSERVED-TERMINAL-UNPROVEN"
         else:
             value["state"] = "DOWNSTREAM-OBSERVED-PROOF-INCOMPLETE"
+    elif downstream_fact == "MISMATCH" and result_digest and (not released or terminal != "SUCCESS"):
+        # Downstream bytes WERE observed and differ from the saved bytes. That observation outranks the "nothing was delivered" verdicts below,
+        # whichever other component is missing (that stays in `missing_proof`); it is never claimed as a delivery either.
+        value["state"] = "DOWNSTREAM-MISMATCH"
     elif not released:
         value["state"] = "NO-DELIVERY"
     elif terminal != "SUCCESS" or not result_digest:

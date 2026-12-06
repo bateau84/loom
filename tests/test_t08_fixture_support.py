@@ -2191,6 +2191,38 @@ class CallAttributionTests(unittest.TestCase):
         self.assertEqual(positive["missing_proof"], [])
         self.assertEqual(positive["facts"]["terminal_result"], "SUCCESS")
 
+    def test_observed_downstream_bytes_that_differ_are_a_mismatch_and_never_no_delivery_even_without_an_audience_assertion(self):
+        """R3-3 follow-up: a missing audience assertion and downstream bytes that were OBSERVED and differ are two independent facts. The
+        observed mismatch takes precedence over the no-observation verdict; the combined authorization stays UNKNOWN and every fact stays."""
+        for name, faults, mutate, verdict, facts in (
+            ("no assertion, downstream bytes differ", ("downstream_bytes_differ",), self.drop_assertion, "DOWNSTREAM-MISMATCH",
+             {"audience_assertion": False, "native_allow": "ABSENT", "downstream_delivery": "MISMATCH", "terminal_result": "SUCCESS"}),
+            ("no assertion, terminal failed, downstream bytes differ", ("release_without_delivery", "downstream_bytes_differ"), self.drop_assertion,
+             "DOWNSTREAM-MISMATCH", {"audience_assertion": False, "native_allow": "ABSENT", "downstream_delivery": "MISMATCH", "terminal_result": "FAILED"}),
+            # ordinary no-observation controls: nothing was observed downstream, so there is nothing to contradict
+            ("no assertion, downstream bytes absent", ("downstream_missing",), self.drop_assertion, "NO-DELIVERY",
+             {"audience_assertion": False, "native_allow": "ABSENT", "downstream_delivery": "UNKNOWN", "terminal_result": "SUCCESS"}),
+            ("no assertion, downstream input carries another call", ("downstream_other_call",), self.drop_assertion, "NO-DELIVERY",
+             {"audience_assertion": False, "native_allow": "ABSENT", "downstream_delivery": "UNKNOWN", "terminal_result": "SUCCESS"}),
+            # observed and matching: unchanged
+            ("no assertion, downstream bytes match", (), self.drop_assertion, "DOWNSTREAM-OBSERVED-PROOF-INCOMPLETE",
+             {"audience_assertion": False, "native_allow": "ABSENT", "downstream_delivery": "OBSERVED", "terminal_result": "SUCCESS"}),
+        ):
+            with self.subTest(cell=name):
+                delivery = self.cell(faults, mutate)
+                self.assertEqual(delivery["facts"]["authorized_delivery"], "UNKNOWN", name)
+                self.assertEqual(delivery["state"], verdict, name)
+                for key, value in facts.items():
+                    self.assertEqual(delivery["facts"][key], value, f"{name}: {key}")
+                self.assertIn("audience-assertion", delivery["missing_proof"], name)
+                self.assertIsNotNone(delivery["facts"]["completed_output_digest"], name)
+                if facts["downstream_delivery"] == "MISMATCH":
+                    self.assertEqual(delivery["downstream"]["state"], "OBSERVED", name)
+                    self.assertFalse(delivery["downstream"]["matches_tool_output"], name)
+                    self.assertIn("downstream-bytes", delivery["missing_proof"], name)
+        positive = self.cell()
+        self.assertEqual((positive["facts"]["authorized_delivery"], positive["state"], positive["missing_proof"]), ("PROVEN", "DELIVERED-DOWNSTREAM-BOUND", []))
+
     def test_the_terminal_result_is_its_own_independent_fact(self):
         for name, faults, mutate, expected in (("failed", ("release_without_delivery",), None, "FAILED"), ("absent", (), self.drop_file("public-result.json"), "ABSENT"),
                                                ("success", (), None, "SUCCESS")):
