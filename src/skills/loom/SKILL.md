@@ -22,7 +22,7 @@ A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions,
 | Compare / propose | `loom_trends` / `loom_tweak`; no causal proof or activation. |
 | Roster / review lenses | `loom_agents` / `loom_assessment` / `loom_qa`. |
 
-Search one relevant tool for syntax; no mandatory loading sequence. Except agents/context/lenses, supply `operation`. UPPERCASE IDs and zero hashes are placeholders. Get actual IDs from responses or verified user references; keep returned requests intact.
+Search the relevant tool. Except agents/context/lenses, supply `operation`. Replace uppercase IDs and zero hashes with verified values. Keep returned requests intact.
 
 ### Code Mode
 
@@ -56,13 +56,15 @@ Select before work:
 
 Retain original `work_ref`. Give delegates Action/task IDs, goal, constraints and evidence IDs. Each child selects its own work.
 
-Record result handoffs: goal/revision, decisions, evidence/limits, next step. Pin same-Action `handoff_id` if useful; read exact records.
+Pass goal/revision, decisions, evidence/limits, next step, verified producer Session IDs and any same-Action `handoff_id`.
 
-For independent first review, start a fresh Session and select `mode:"independent"` before opinions. It withholds context history, not explicit reads/messages/task text. Record your findings before continuation/reconciliation. Without Action, no saved selection. Lens loading does not establish independent acceptance.
+For independent first review, start a fresh Session with `mode:"independent"`. Only Loom context history is withheld. No Action means no saved selection.
+
+Query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per known producer Session at review start. Follow `navigation.next`. Match loads to the task in reused Sessions. Select relevant `skill_ids` and add domains the work requires. Without history, use the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer, ASSESSMENT.md) or `loom_qa` (Critic, QA.md). Role and native permission apply. Missing files return `available:false`. Record findings before comparison. Loading a lens does not establish independent acceptance.
 
 ## Read evidence before using conclusions
 
-For known Action records use the shortest exact read, without a node filter:
+Read known Action records by exact ID without a node filter:
 
 ```json
 {"operation":"query","action_id":"ACTION_ID","record_id":"RECORD_ID","response_format":"json"}
@@ -107,8 +109,6 @@ Use result for work, claim for conclusions, concern for suspected/confirmed prob
 `evidence_ids` cite same-Action or same-Session unscoped observations; artifact_refs are pointers, not proof. Observations retain digests, not raw bodies. `session_only:true` queries caller history including Actions; add forces Session scope. Neither accepts work IDs. Never record credentials/secrets: text is not redacted.
 
 `complete` needs original `work_ref` and actual outcome; result alone is not completion. Check `view:progress` for contract changes. No parent/Action cascade or acceptance. `reopen` appends reason; Action labels do not stop execution.
-
-Assessment checks conformance; QA challenges failures. Lenses need exact skill IDs, role and native permission; load ASSESSMENT.md/QA.md, never SKILL.md as fallback. Missing means `available:false`. Record actual pass/fail/inconclusive findings.
 
 ## Questions: route material unknowns
 

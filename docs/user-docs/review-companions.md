@@ -8,9 +8,7 @@ timestamp: 2026-11-27T00:00:00Z
 
 # Assessment and QA skill companions
 
-Loom restores two read-only tools alongside its five Action/context/ledger tools.
-They load different review instructions for the same installed skill. They do
-not restore the old workflow engine.
+Two read-only tools load different review instructions for the same installed skill.
 
 | Tool | Required configured role | File returned |
 | --- | --- | --- |
@@ -40,6 +38,35 @@ role to the calling agent. Missing/disabled/wrong mappings deny the tool before
 skill lookup. Configuration errors deny loading rather than trusting stale roles.
 Changes are read on each invocation and checked again after native approval.
 Instruction injection may be disabled without disabling an otherwise valid mapping.
+
+## Choose companions at handoff
+
+Pass the verified producer Session IDs with the artifact or revision under review.
+At the start of review or adjudication, call `loom_history` for each known producer
+Session using your own read permission.
+
+```json
+{"operation":"skill-loads","session_id":"PRODUCER_SESSION_ID"}
+```
+
+Each page lists distinct `skill_ids` and the individual load `observations`.
+The page limit is 1–50. Follow `navigation.next` unchanged to keep the ledger cutoff.
+A skill can recur across pages. In a reused Session, match observations to the
+assigned work. Each observation includes the producer agent, available message
+and call IDs, rendered content digest and an exact `source.query` for `loom_record`. The work reference reflects the start of
+the call and can be null for older or unbound observations.
+
+Select the recorded skills that apply to this review and add any domains the
+requirements and artifacts call for. If there is no known Session, permitted
+history or matching record, use the requirements and artifacts directly.
+Automatic capture covers eligible native skill returns. Capture can be off, and
+a direct file read can go unrecorded. A load record alone shows only that the
+tool returned guidance.
+
+Use each selected skill's exact ID directly with the companion loader. The
+Reviewer uses `loom_assessment` to check conformance and obligations. The Critic
+uses `loom_qa` to challenge plausible failures. Reading the practitioner skill
+is optional when its method would help interpret the work.
 
 ## Load a lens
 
@@ -109,16 +136,10 @@ The location and role checks apply only to these companion loaders; this is
 not a general filesystem sandbox or a claim that other allowed read tools are
 blocked from reading the same files.
 
-Assessment checks conformance and domain obligations. QA challenges plausible
-failures, regressions and shared assumptions. At the start of review, select
-relevant current skills from the task, requirements and artifacts. Choose
-independently of the producer's list. A handoff's exact skill IDs may be useful
-optional pointers; add or reject them based on current relevance, and do not
-mechanically replay every implementation skill. Load practitioner guidance
-natively when useful; no prior load receipt is required and no skill-use receipt
-is created. The two review purposes remain distinct; either or both may be useful.
-No Action or Plan is required. Loading a file is not performing a review, proving
-independence, completing a task, or producing a verdict. Record actual findings
+Under automatic capture, successful companion loads produce `companion-load-result`
+observations in the assessor's Session. No Action or Plan is required.
+Loading a file is not performing a review, proving independence, completing a
+task, or producing a verdict. Record actual findings
 separately with `loom_record` using `kind:assessment` or `kind:qa`.
 Without an Action/selection, these verdicts are stored under the calling
 Session. If the Session has another Action selected, add `"session_only":true`

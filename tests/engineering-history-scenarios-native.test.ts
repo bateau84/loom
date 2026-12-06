@@ -221,9 +221,15 @@ for (const planned of [false, true]) test(`${planned ? "planned" : "unplanned"} 
       expect(view.observation).toMatchObject({ phase: "skill-load-result", skill_id: original.data.skill_id,
         call_id: original.data.call_id, rendered_sha256: original.data.rendered_sha256,
         registry_content_sha256: original.data.registry_content_sha256, registered_content_present: true,
-        qualification: original.data.observation, work_scope: { status: "unavailable", reason: "absent" } })
+        qualification: original.data.observation, work_scope: original.data.work_scope })
       expect(view.fingerprint).toBe(original.fingerprint)
-      expect(view.work_ref).toBeNull()
+    }
+    if (planned) {
+      expect(firstSkill.work_ref).toMatchObject({ action_id: action.id, node_id: "legacy-probe", plan_revision: 1 })
+      expect(revisedSkill.work_ref).toMatchObject({ action_id: action.id, node_id: "corrected-probe", plan_revision: 3 })
+    } else {
+      expect(firstSkill.work_ref).toBeNull()
+      expect(revisedSkill.work_ref).toBeNull()
     }
     expect(firstSkill.observation.rendered_sha256).not.toBe(revisedSkill.observation.rendered_sha256)
 

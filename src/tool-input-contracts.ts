@@ -10,6 +10,8 @@ const contracts: Readonly<Record<string, Readonly<Record<string, OperationContra
     read: contract([], ["action_id", "session_id", "objective_id", "branch_ref", "record_id", "related", "match", "record_kinds", "verdict",
       "source_session_id", "node_id", "plan_revision", "has_gaps", "after", "through", "branch_offset", "limit", "owner_boundary", "owner_version", "connection_cursor", "response_format"],
     "Use exactly one action_id, session_id or objective_id. Copy returned navigation requests for continuation."),
+    "skill-loads": contract(["session_id"], ["session_id", "after", "through", "limit"],
+      "Supply the exact producer Session ID. Follow navigation.next for the remaining observed returns."),
     subject: contract(["subject_id", "subject_sha256"], ["subject_id", "subject_sha256"], "Read the exact established subject; no new capture or freeze."),
     "subject-activities": contract(["subject_id", "subject_sha256"], ["subject_id", "subject_sha256", "after", "limit"], "Read the subject's separate learning audit, including failed retrieval."),
     "preview-population": contract(["selection"], ["selection", "after", "limit", "response_format"],

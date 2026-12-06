@@ -166,12 +166,12 @@ test("shipped guidance assigns capture, routing and traceable consolidation with
   const reviewer = guidance(mergeConfig(defaults(), { agents: { reviewer: { roles: ["assessment"] } } }), "reviewer")!
   const challenger = guidance(config, "challenger")!
   for (const text of [reviewer, challenger]) {
-    expect(text).toContain("At the start of review")
-    expect(text).toContain("optional clues")
-    expect(text).toContain("do not replay every implementation skill")
+    expect(text).toContain("query loom_history skill-loads for each verified producer Session ID")
+    expect(text).toContain("including relevant recorded skills and any domains the producer missed")
+    expect(text).toContain("When history is unavailable, select from the work itself")
   }
-  expect(reviewer).toContain("conformance/obligation lenses")
-  expect(challenger).toContain("failure-challenge lenses")
+  expect(reviewer).toContain("Pass each selected skill ID directly to loom_assessment to load ASSESSMENT.md")
+  expect(challenger).toContain("Pass each selected skill ID directly to loom_qa to load QA.md")
   const f = await registeredLoom()
   try {
     const help = f.tools.get("record").description

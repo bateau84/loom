@@ -2,7 +2,7 @@ import { requireLegacyLedger, withOwnerSnapshots } from "./semantic-reader.js"
 import { createHash } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type PlanNode, type RecordKind } from "./model.js"
-import { RECORD_KINDS, type SQL, type Store } from "./store.js"
+import { RECORD_KINDS, savedObservationWorkScope, type SQL, type Store } from "./store.js"
 import { EngineeringConnections, type EngineeringHistoryOwners, type EngineeringHistoryConnections } from "./engineering-trajectories.js"
 
 export type EngineeringHistoryScope = { action_id: string } | { session_id: string } | { objective_id: string }
@@ -673,14 +673,50 @@ export class EngineeringHistory {
     return { status: "unavailable", reason: "unsupported" }
   }
 
+  private source(scope: EngineeringHistoryScope, record: ReturnType<Store["hydrateLedger"]>[number]): EngineeringHistorySource {
+    const { sequence, ...original } = record
+    return { store_id: this.store.reviews.storeID, record_id: uid(record.id), session_id: uid(record.session_id),
+      sequence, sha256: hash(canonical(original, new ProcessingBudget(PROCESSING_LIMITS.recordChars))), tool: "loom_record",
+      query: { operation: "query", ...("action_id" in scope ? { action_id: scope.action_id } : {}), source_session_id: record.session_id, record_id: record.id },
+      authority: "reference-only; retrieval requires current source permission" }
+  }
+
+  skillLoads(session_id: string, page: { through?: number; after?: number; limit?: number }) {
+    engineeringHistoryScope({ session_id, record_kinds: ["observation"], ...page })
+    return withOwnerSnapshots([this.db], () => {
+      // Apply the same legacy-reader admission to the source Session before
+      // inspecting any content. Objectives and review relationships own no input here.
+      this.store.requireLegacyScope({ session_id, through: page.through })
+      const current = this.db.prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM ledger WHERE session_id=?").get(session_id) as { seq: number }
+      const through = page.through ?? current.seq, after = page.after ?? 0, limit = page.limit ?? 20
+      if (through > current.seq) throw new Error("Skill-load cutoff exceeds the recorded source")
+      // Skewed per-session load counts can make SQLite prefer scanning all session records.
+      const rows = this.db.prepare(`SELECT seq,id,action_id,octet_length(data) AS data_bytes FROM ledger INDEXED BY ledger_session_skill_load
+        WHERE session_id=? AND seq>? AND seq<=? AND kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result'
+        ORDER BY seq LIMIT ?`).all(session_id, after, through, limit + 1) as
+        { seq: number; id: string; action_id: string | null; data_bytes: number }[]
+      const selected = rows.slice(0, limit)
+      const observations = this.store.hydrateLedger(selected).map((record, i) => {
+        const row = selected[i]!, load = record.data
+        if (record.id !== row.id || (record.action_id ?? null) !== row.action_id || record.session_id !== session_id
+          || record.kind !== "observation" || load.phase !== "skill-load-result" || !small(load.skill_id) || !digest(load.rendered_sha256) || !small(record.agent))
+          throw new Error("Invalid stored skill-load observation")
+        const scope = savedObservationWorkScope(load)
+        const work_ref = scope.status === "established" && scope.work_ref.action_id === record.action_id && scope.work_ref.node_id === record.node_id ? scope.work_ref : null
+        return { skill_id: load.skill_id as string, agent: record.agent, message_id: small(load.message_id), call_id: small(load.call_id),
+          rendered_sha256: load.rendered_sha256 as string, work_ref, source: this.source({ session_id }, record) }
+      })
+      return { session_id, through, skill_ids: [...new Set(observations.map(load => load.skill_id))], observations,
+        coverage: "Recorded native skill returns in this Session only. Other access paths and application of the guidance are unobserved.",
+        navigation: { next: rows.length > limit ? { operation: "skill-loads", session_id, through, after: selected[selected.length - 1]!.seq, limit } : null } }
+    })
+  }
+
   private project(scope: EngineeringHistoryScope, rows: Metadata[], through: number, available: Map<string, Metadata>, limit: number): EngineeringHistoryRecord[] {
     const records = this.store.hydrateLedger(rows), keyed = new Map(rows.map(row => [row.seq, row.group_key]))
     return records.map(record => {
-      const { sequence, ...original } = record
-      const source: EngineeringHistorySource = { store_id: this.store.reviews.storeID, record_id: uid(record.id), session_id: uid(record.session_id),
-        sequence, sha256: hash(canonical(original, new ProcessingBudget(PROCESSING_LIMITS.recordChars))), tool: "loom_record",
-        query: { operation: "query", ...("action_id" in scope ? { action_id: scope.action_id } : {}), source_session_id: record.session_id, record_id: record.id },
-        authority: "reference-only; retrieval requires current source permission" }
+      const { sequence } = record
+      const source = this.source(scope, record)
       if (!object(record.data)) throw new Error("Stored history record has invalid data")
       const observed = record.kind === "observation", key = keyed.get(sequence)!
       const metadata = available.get(record.id)!

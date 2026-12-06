@@ -17,7 +17,7 @@ export type ObservationWorkScope =
   | { status: "unscoped" }
   | { status: "unknown"; reason: "source-missing" | "history-unavailable" | "processing-limit" | "not-observed"; detail?: string }
   | { status: "ambiguous"; candidates: WorkRef[]; observation_ids: string[] }
-function savedObservationWorkScope(data: Record<string, unknown>): ObservationWorkScope {
+export function savedObservationWorkScope(data: Record<string, unknown>): ObservationWorkScope {
   const value = data.work_scope
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const scope = value as Record<string, unknown>
@@ -108,6 +108,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, action_id TEXT, session_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS ledger_action ON ledger(action_id, seq);
       CREATE INDEX IF NOT EXISTS ledger_session ON ledger(session_id, seq);
+      CREATE INDEX IF NOT EXISTS ledger_session_skill_load ON ledger(session_id, seq)
+        WHERE kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result';
       CREATE INDEX IF NOT EXISTS ledger_observation_boundary ON ledger(
         json_extract(data,'$.data.correlation_key'), json_extract(data,'$.data.phase'), seq
       ) WHERE kind='observation';
