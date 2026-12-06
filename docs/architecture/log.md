@@ -3,8 +3,12 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-06T00:00:00Z
 ---
+
+## 2026-12-06
+
+- Added the [T08 narrow installed retained-CI-citation recovery qualification and reconciliation](/docs/architecture/qualification/t08-narrow-installed-ci-recovery.md): the accepted redacted independent-review record for production `8cc119b` with harness `bfbca6f`, unchanged, plus its disposition of the T08 test harness. Not qualified: later `main` (`6a5499c`), E01, full E02, E03 and #227, which stay open; historical call `0020` stays PROBABLE. No raw receipts, oracle or credentials; no production, requirement or policy change.
 
 ## 2026-11-30
 
