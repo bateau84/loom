@@ -977,7 +977,7 @@ def retained_output_digest(directory):
     return digest, "CONSISTENT", {"recomputed": digest}
 
 
-def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
+def delivery_evidence(directory, correlated, nested, identity, terminal):
     """Audience assertion, native allow, completed tool output and downstream delivery are separate facts.
 
     * `completed_output`: the SHA-256 of the retained output bytes, recomputed here.
@@ -1006,14 +1006,46 @@ def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
     authorizing = [n for n in allows if n["named"] == "CALL-ID"]
     native_allow = "CALL-ID" if authorizing else ("WINDOW-ONLY" if allows else "ABSENT")
     downstream_fact = downstream["state"] if downstream["state"] != "OBSERVED" else ("OBSERVED" if downstream["matches_tool_output"] else "MISMATCH")
-    authorized = bool(authorizing and result_digest and target == result_digest and serialization == "CONSISTENT" and downstream_fact == "OBSERVED")
+    # The combined fact needs EVERY component: a valid successful terminal result, one native allow that names this call and the digest,
+    # internally consistent saved bytes, and the actual matching downstream bytes. Each missing component is named, and the independent
+    # observations stay what they are (observed downstream bytes are never denied because some other proof is missing).
+    missing = []
+    if not released:
+        missing.append("audience-assertion")
+    if terminal != "SUCCESS":
+        missing.append("terminal-result")
+    if serialization != "CONSISTENT":
+        missing.append("saved-bytes")
+    if released and result_digest and target != result_digest:
+        missing.append("released-digest")
+    if released and not allows:
+        missing.append("native-allow")
+    elif released and not authorizing:
+        missing.append("native-allow-names-call")
+    if downstream_fact != "OBSERVED":
+        missing.append("downstream-bytes")
+    authorized = not missing
     value = {"released_digest": target, "result_digest": result_digest, "serialization": serialization,
              "native_allow_for_digest": bool(allows), "native_correlation": native_allow if native_allow != "ABSENT" else None, "downstream": downstream,
+             "missing_proof": missing,
              "facts": {"audience_assertion": bool(released), "native_allow": native_allow, "completed_output_digest": result_digest,
-                       "downstream_delivery": downstream_fact, "authorized_delivery": "PROVEN" if authorized else "UNKNOWN"}}
-    if not released:
+                       "terminal_result": terminal, "downstream_delivery": downstream_fact, "authorized_delivery": "PROVEN" if authorized else "UNKNOWN"}}
+    if authorized:
+        value["state"] = "DELIVERED-DOWNSTREAM-BOUND"
+    elif downstream_fact == "OBSERVED":
+        # The downstream bytes are present and match the saved bytes: the verdict names what is still missing and never denies them.
+        single = {"native-allow-names-call": "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN", "terminal-result": "DOWNSTREAM-OBSERVED-TERMINAL-UNPROVEN",
+                  "saved-bytes": "OUTPUT-SERIALIZATION-INCONSISTENT", "released-digest": "RELEASED-DIGEST-MISMATCH",
+                  "native-allow": "RELEASED-WITHOUT-NATIVE-ALLOW", "audience-assertion": "DOWNSTREAM-OBSERVED-PROOF-INCOMPLETE"}
+        if len(missing) == 1:
+            value["state"] = single[missing[0]]
+        elif "terminal-result" in missing:
+            value["state"] = "DOWNSTREAM-OBSERVED-TERMINAL-UNPROVEN"
+        else:
+            value["state"] = "DOWNSTREAM-OBSERVED-PROOF-INCOMPLETE"
+    elif not released:
         value["state"] = "NO-DELIVERY"
-    elif not terminal_ok or not result_digest:
+    elif terminal != "SUCCESS" or not result_digest:
         value["state"] = "RELEASED-ASSERTION-WITHOUT-DELIVERY"
     elif serialization != "CONSISTENT":
         value["state"] = "OUTPUT-SERIALIZATION-INCONSISTENT"
@@ -1023,12 +1055,8 @@ def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
         value["state"] = "RELEASED-WITHOUT-NATIVE-ALLOW"
     elif downstream["state"] == "UNKNOWN":
         value["state"] = "OUTPUT-DIGEST-BOUND-DOWNSTREAM-UNKNOWN"
-    elif downstream["state"] != "OBSERVED" or not downstream["matches_tool_output"]:
-        value["state"] = "DOWNSTREAM-MISMATCH"
-    elif not authorizing:
-        value["state"] = "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN"
     else:
-        value["state"] = "DELIVERED-DOWNSTREAM-BOUND"
+        value["state"] = "DOWNSTREAM-MISMATCH"
     return value
 
 
@@ -1093,7 +1121,8 @@ def observe_call(capture, index, recipient):
         call["foreign_events"] = correlated["inventory"]["foreign"]
         call["event_inventory"] = correlated["inventory"]
         call["call_identity"] = "OBSERVED" if identity else "UNKNOWN"
-        call["delivery"] = delivery_evidence(directory, correlated, nested, identity, terminal_ok)
+        call["delivery"] = delivery_evidence(directory, correlated, nested, identity,
+                                             "SUCCESS" if terminal_ok else ("FAILED" if isinstance(result, dict) else "ABSENT"))
         if identity is None:
             reasons.append("the call's tool identity is not observable; its events are not attributed to it")
         if window is not None:

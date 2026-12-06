@@ -2059,7 +2059,7 @@ class CallAttributionTests(unittest.TestCase):
         self.assertEqual(delivery["state"], "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN")
         self.assertNotEqual(delivery["state"], "DELIVERED-DOWNSTREAM-BOUND")
         self.assertEqual(delivery["facts"], {"audience_assertion": True, "native_allow": "WINDOW-ONLY", "completed_output_digest": delivery["result_digest"],
-                                             "downstream_delivery": "OBSERVED", "authorized_delivery": "UNKNOWN"})
+                                             "terminal_result": "SUCCESS", "downstream_delivery": "OBSERVED", "authorized_delivery": "UNKNOWN"})
 
     def test_a_source_naming_another_call_with_the_same_bytes_downstream_is_not_authorization(self):
         call, _ = self.delivered("native_wrong_call")
@@ -2137,11 +2137,75 @@ class CallAttributionTests(unittest.TestCase):
         self.assertEqual(facts["native_allow"], "CALL-ID")
         self.assertEqual(facts["downstream_delivery"], "MISMATCH", "the downstream bytes no longer match the recomputed saved bytes")
 
+    # -- R3: one decision-boundary matrix over EVERY component of the combined fact, one negative per cell plus the positive control ------
+    def drop_file(self, name):
+        def go(directory):
+            (directory / name).unlink()
+        return go
+
+    def drop_assertion(self, directory):
+        edit_file(directory / "events.json", lambda rows: rows.__setitem__(slice(None), [r for r in rows if r.get("type") != "assertion"]))
+
+    def break_saved_bytes(self, directory):
+        (directory / "public-output.utf8").write_bytes((directory / "public-output.utf8").read_bytes() + b" ")
+
+    def cell(self, faults=(), mutate=None):
+        host = self.host(*faults)
+        host.run(self.MODE)
+        if mutate is not None:
+            mutate(next(c for c in find_calls(host.output, "retained-reference-recovery-ci-job", "history", "inspect")))
+        call = self.inspected(host, self.correlate(host))
+        return call["delivery"]
+
+    def test_the_combined_delivery_matrix_every_missing_component_leaves_it_unknown_and_never_denies_observed_downstream_bytes(self):
+        # (name, faults, mutate, expected verdict, expected facts subset, downstream bytes observed and matching?)
+        matrix = [
+            ("terminal result failed", ("release_without_delivery",), None, "DOWNSTREAM-OBSERVED-TERMINAL-UNPROVEN",
+             {"audience_assertion": True, "native_allow": "CALL-ID", "downstream_delivery": "OBSERVED"}),
+            ("terminal result absent", (), self.drop_file("public-result.json"), "DOWNSTREAM-OBSERVED-TERMINAL-UNPROVEN",
+             {"audience_assertion": True, "native_allow": "CALL-ID", "downstream_delivery": "OBSERVED"}),
+            ("no audience assertion", (), self.drop_assertion, "DOWNSTREAM-OBSERVED-PROOF-INCOMPLETE",
+             {"audience_assertion": False, "native_allow": "ABSENT", "downstream_delivery": "OBSERVED"}),
+            ("native allow names no call", ("window_only_native",), None, "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN",
+             {"audience_assertion": True, "native_allow": "WINDOW-ONLY", "downstream_delivery": "OBSERVED"}),
+            ("mixed events", ("mixed_named_deny_unnamed_allow",), None, "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN",
+             {"audience_assertion": True, "native_allow": "WINDOW-ONLY", "downstream_delivery": "OBSERVED"}),
+            ("saved bytes not internally consistent", (), self.break_saved_bytes, "OUTPUT-SERIALIZATION-INCONSISTENT",
+             {"audience_assertion": True, "native_allow": "CALL-ID", "downstream_delivery": "MISMATCH"}),
+            ("downstream bytes absent", ("downstream_missing",), None, "OUTPUT-DIGEST-BOUND-DOWNSTREAM-UNKNOWN",
+             {"audience_assertion": True, "native_allow": "CALL-ID", "downstream_delivery": "UNKNOWN"}),
+            ("downstream bytes differ", ("downstream_bytes_differ",), None, "DOWNSTREAM-MISMATCH",
+             {"audience_assertion": True, "native_allow": "CALL-ID", "downstream_delivery": "MISMATCH"}),
+        ]
+        for name, faults, mutate, verdict, facts in matrix:
+            with self.subTest(cell=name):
+                delivery = self.cell(faults, mutate)
+                self.assertEqual(delivery["facts"]["authorized_delivery"], "UNKNOWN", name)
+                self.assertEqual(delivery["state"], verdict, name)
+                for key, value in facts.items():
+                    self.assertEqual(delivery["facts"][key], value, f"{name}: {key}")
+                self.assertTrue(delivery["missing_proof"], name)
+        positive = self.cell()
+        self.assertEqual(positive["facts"]["authorized_delivery"], "PROVEN", "positive control")
+        self.assertEqual(positive["state"], "DELIVERED-DOWNSTREAM-BOUND")
+        self.assertEqual(positive["missing_proof"], [])
+        self.assertEqual(positive["facts"]["terminal_result"], "SUCCESS")
+
+    def test_the_terminal_result_is_its_own_independent_fact(self):
+        for name, faults, mutate, expected in (("failed", ("release_without_delivery",), None, "FAILED"), ("absent", (), self.drop_file("public-result.json"), "ABSENT"),
+                                               ("success", (), None, "SUCCESS")):
+            with self.subTest(name=name):
+                self.assertEqual(self.cell(faults, mutate)["facts"]["terminal_result"], expected)
+
     def test_an_apparent_release_without_a_delivered_result_is_not_delivery(self):
         host = self.host("release_without_delivery")
         host.run(self.MODE)
         call = self.inspected(host, self.correlate(host))
-        self.assertEqual(call["delivery"]["state"], "RELEASED-ASSERTION-WITHOUT-DELIVERY")
+        # the downstream bytes of that failure result WERE observed and match the saved bytes: the verdict must not deny them,
+        # and must not call the combined delivery proven either (the terminal result is a failure)
+        self.assertEqual(call["delivery"]["state"], "DOWNSTREAM-OBSERVED-TERMINAL-UNPROVEN")
+        self.assertEqual(call["delivery"]["facts"]["downstream_delivery"], "OBSERVED")
+        self.assertEqual(call["delivery"]["facts"]["authorized_delivery"], "UNKNOWN")
         self.assertEqual(call["terminal"]["kind"], "failure")
         self.assertEqual(call["terminal_cause"], "UNKNOWN")
 
@@ -2151,11 +2215,14 @@ class CallAttributionTests(unittest.TestCase):
         call = self.inspected(host, self.correlate(host))
         self.assertEqual(call["delivery"]["state"], "RELEASED-DIGEST-MISMATCH")
 
-    def test_no_assertion_means_no_delivery_claim(self):
+    def test_no_assertion_means_no_authorized_delivery_claim_but_the_observed_bytes_are_not_denied(self):
         host = self.host("ci_inspect_unavailable_no_attempt")
         host.run(self.MODE)
         call = self.inspected(host, self.correlate(host))
-        self.assertEqual(call["delivery"]["state"], "NO-DELIVERY")
+        self.assertEqual(call["delivery"]["facts"]["authorized_delivery"], "UNKNOWN")
+        self.assertFalse(call["delivery"]["facts"]["audience_assertion"])
+        self.assertEqual(call["delivery"]["facts"]["downstream_delivery"], "OBSERVED", "the (failure) result's bytes did reach the provider")
+        self.assertIn(call["delivery"]["state"], ("DOWNSTREAM-OBSERVED-TERMINAL-UNPROVEN", "DOWNSTREAM-OBSERVED-PROOF-INCOMPLETE"))
         self.assertEqual(call["owner_transport"]["attribution"], "CALL-WINDOW-ONLY")
         self.assertEqual(call["owner_transport"]["recipient_attribution"], "UNKNOWN")
 
