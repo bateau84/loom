@@ -31,6 +31,7 @@ evidence was captured. Use the report links below for current document locations
 - [OpenCode 2.1.4 Go subscription eligibility: blocked on supported billing proof](opencode-go-eligibility.md)
 - [OpenCode 2.2.6 Session instruction-variant qualification](session-instruction-qualification.md)
 - [Investigation: account-bound included-billing qualification for model routing](subscription-billing-qualification.md)
+- [T08 narrow installed retained-CI-citation recovery qualification and reconciliation](t08-narrow-installed-ci-recovery.md)
 - [tool-usability-evidence.json](tool-usability-evidence.json)
 - [tool-usability-responses.json.gz](tool-usability-responses.json.gz)
 - [Public tool usability qualification](tool-usability.md)
