@@ -456,7 +456,14 @@ class RequiredOwnerLossTests(unittest.TestCase):
             if trace.exists():
                 with trace.open("a") as stream:
                     stream.write('{"event":"gh-exec-attempt"}\n')
+        call_id, message_id = "call-" + name, "msg-" + name
+        for event in events:
+            if event["type"] == "assertion":          # the product's own audit names the call and has a host time inside it
+                event["at"] = time.time_ns() // 1_000_000
+                event["data"].update(callID=call_id, messageID=message_id)
         self.dump(directory / "events.json", events)
+        self.dump(directory / "nested-tool-events.json", [{"type": "tool-after", "at": time.time_ns() // 1_000_000, "data": {
+            "tool": "loom_history", "sessionID": sid, "messageID": message_id, "id": call_id, "status": "completed", "result": {"content": "x"}}}])
         self.dump(directory / "observation-end.json", {"owner_io_offset": self.capture.owner_io_offset(), "ended_ns": time.time_ns()})
         if self.behavior.get("mutate"):
             self.behavior["mutate"](directory, disabled)
@@ -867,28 +874,68 @@ class ScriptedHost:
         stored = statement + " (altered)" if ("producer_wrong_statement" in self.faults and n == 3) else statement
         actor = {"session_id": sid, "agent": "scripted"}
         semantic = value["semantic"]
-        evidence, required, relations = [], [], []
+        from installed_t08_observations import HEAD
+        faults = self.faults
+        evidence, required, relations, material = [], [], [], []
         for e in semantic.get("evidence", []):
             ref = e["ref"]
             if ref.get("kind") == "known" and ref["ref"].get("kind") == "github" and "/blob/" in ref["ref"].get("locator", ""):
-                if ("producer_dependency_missing" in self.faults and n == 2):
+                if ("producer_dependency_missing" in faults and n == 2):
                     continue
-                pin = self.document_pin("1" * 40 if ("producer_wrong_document" in self.faults and n == 3) else None)
+                pin = self.document_pin("1" * 40 if ("producer_wrong_document" in faults and n == 3) else None)
                 evidence.append({"role": "citation", "stage": "cited", "strength": "reported", "actor": actor, "scope": "authored",
                                  "basis": [], "ref": {"state": "established", "pin": pin, "basis": [pin]}})
                 required.append({"kind": "source", "pin": pin})
+                material.append({"kind": "source", "pin": pin})
+        # The persisted forms follow the product's retained grammar (src/semantic-meaning.ts): a subject or check subject is an
+        # established reference; a prior-claim relation target and the claim dependency live inside the relation.
+        def commit_ref(commit):
+            pin = {"key": {"kind": "git-commit", "repo": {"host": "github.com", "repository_id": 1378151150}, "commit": commit},
+                   "revision": "commit:" + commit, "representation": "owner-fields",
+                   "resolution": {"kind": "github", "locator": "https://github.com/example/repo/commit/" + commit}}
+            return {"state": "established", "pin": pin, "basis": [pin]}, pin
+        subjects, checks = [], []
+        if n == 2:
+            commit = "0" * 40 if "producer_ci_subject_wrong_commit" in faults else HEAD
+            ref, pin = commit_ref(commit)
+            if "producer_ci_subject_missing" not in faults:
+                subjects.append({"kind": "source", "ref": ref})
+            for c in semantic.get("checks", []):
+                if "producer_ci_check_missing" in faults:
+                    continue
+                checks.append({"proposition": c["proposition"], "subject": {"kind": "source", "ref": ref}, "method": c.get("method"),
+                               "conditions": None, "criteria": None, "result": "fail" if "producer_ci_check_wrong_result" in faults else c["result"],
+                               "coverage": c.get("coverage"), "basis": [], "strength": "reported"})
+            if "producer_ci_material_missing" not in faults:
+                required.append({"kind": "source", "pin": pin})
+                material.append({"kind": "source", "pin": pin})
         for r in semantic.get("relations", []):
             target = r["target"]
             claim = self.claim_handles.get(target.get("handle")) if target.get("kind") == "returned" else target.get("claim")
-            if claim is None or ("producer_relation_missing" in self.faults and n == 2):
+            if claim is None or ("producer_relation_missing" in faults and n == 2):
                 continue
-            if "producer_relation_wrong_claim" in self.faults and n == 3:
+            if "producer_relation_wrong_claim" in faults and n == 3:
                 claim = {**claim, "record": {**claim["record"], "record_id": "some-other-record"}}
-            relations.append({"kind": r["kind"], "target": {"kind": "claim", "claim": claim}})
-            required.append({"kind": "claim", "claim": claim})
+            kind = "challenges" if ("producer_relation_wrong_kind" in faults and n == 2) else r["kind"]
+            declared = {"kind": "claim", "claim": claim}
+            if "producer_relation_claim_not_a_relation_dependency" in faults and n == 3:
+                relations.append({"kind": r["kind"], "target": {"kind": "prior-claim", "claim": claim}, "scope": r["scope"], "basis": [],
+                                  "dependencies": {"required": list(material), "qualification": "identified"},
+                                  "qualification": "author-reported; not independently established"})
+                required.append(declared)                     # present somewhere recursive search would find it, but not where the product puts it
+                continue
+            if "producer_relation_wrong_target_kind" in faults and n == 2:
+                relations.append({"kind": r["kind"], "target": {"kind": "claim", "claim": claim}, "scope": r["scope"], "basis": [],
+                                  "dependencies": {"required": [declared, *material], "qualification": "identified"},
+                                  "qualification": "author-reported; not independently established"})
+                continue
+            relations.append({"kind": kind, "target": {"kind": "prior-claim", "claim": claim}, "scope": r["scope"], "basis": [],
+                              "dependencies": {"required": [declared, *material], "qualification": "identified"},
+                              "qualification": "author-reported; not independently established"})
         raw = {"id": rid, "session_id": sid, "agent": "scripted", "kind": value["kind"],
                "data": {"statement": stored, "semantic_v1": {"version": 1, "statement": {
-                   "evidence": evidence, "relations": relations, "dependencies": {"required": required}}}}}
+                   "scope": {"subjects": subjects, "conditions": None, "proposition": None}, "checks": checks,
+                   "evidence": evidence, "relations": relations, "dependencies": {"required": required, "qualification": "identified"}}}}}
         data = json.dumps(raw, sort_keys=True, separators=(",", ":"))
         if not ("producer_row_missing" in self.faults and n == 2):
             self.insert(rid, sid, value["kind"], data)
@@ -1003,19 +1050,39 @@ class ScriptedHost:
         index = self.capture.begin(sid, {"name": name, "role": role, "input": value}, 0)
         result, events = self.record(sid, value) if name == "record" else self.history(sid, value)
         text = "# Result\n\n## Complete machine-readable result\n\n    " + json.dumps({"result": result})
-        nested = [{"data": {"status": "completed", "result": {"content": text}}}]
+        call_id, message_id = f"call-{index}", f"msg-{index}"
+        stamp = lambda: time.time_ns() // 1_000_000
+        nested = [{"type": "tool-after", "at": stamp(), "data": {"tool": "loom_" + name, "sessionID": sid, "messageID": message_id, "id": call_id,
+                                                               "status": "completed", "result": {"content": text}}}]
         if (name == "record" and "ledger_ack_missing" in self.faults and "exact ledger citation" in value.get("statement", "")) \
                 or self.abort_call:
             nested = []
         if name == "history":
             digest = self.hashlib.sha256(text.encode("utf-8")).hexdigest()
             for event in events:
-                if event.get("type") == "assertion" and (event["data"].get("metadata") or {}).get("view_sha256") and "digest_mismatch" not in self.faults:
-                    event["data"]["metadata"]["view_sha256"] = digest
+                if event.get("type") == "assertion":
+                    event["at"], event["data"]["callID"], event["data"]["messageID"] = stamp(), call_id, message_id
+                    if (event["data"].get("metadata") or {}).get("view_sha256") and "digest_mismatch" not in self.faults:
+                        event["data"]["metadata"]["view_sha256"] = digest
             released = next((e for e in events if e.get("type") == "assertion" and (e["data"].get("metadata") or {}).get("view_sha256")), None)
             if released is not None:
-                events.append({"type": "permission-evaluate", "data": {"sessionID": sid, "effect": "allow", "resources": [], "metadata": {
-                    "purpose": "historical-engineering-evidence", "view_sha256": released["data"]["metadata"]["view_sha256"]}}})
+                allow = {"sessionID": sid, "effect": "allow", "resources": [], "metadata": {
+                    "purpose": "historical-engineering-evidence", "view_sha256": released["data"]["metadata"]["view_sha256"]}}
+                if "window_only_native" not in self.faults:
+                    allow["source"] = {"type": "tool", "messageID": message_id, "id": "call-other" if "native_wrong_call" in self.faults else call_id}
+                events.append({"type": "permission-evaluate", "at": stamp(), "data": allow})
+            if "stale_assertion" in self.faults and released is not None:      # the same recipient, an earlier call's late event, inside the slice
+                events.append({"type": "assertion", "at": time.time_ns() // 1_000_000 - 60_000, "data": {
+                    "sessionID": sid, "callID": call_id, "messageID": message_id, "resources": [], "metadata": {"view_sha256": "e" * 64}}})
+            if "wrong_call_assertion" in self.faults and released is not None:
+                events.append({"type": "assertion", "at": stamp(), "data": {
+                    "sessionID": sid, "callID": "call-earlier", "messageID": "msg-earlier", "resources": [], "metadata": {"view_sha256": "e" * 64}}})
+            if "downstream_missing" not in self.faults and nested:
+                delivered = text + (" " if "downstream_bytes_differ" in self.faults else "")
+                events.append({"type": "provider-request", "at": stamp(), "data": {
+                    "role": role, "headers": {"x-opencode-session-id": sid}, "prompt": [
+                        {"role": "tool", "content": [{"type": "tool-result", "toolCallId": "call-other" if "downstream_other_call" in self.faults else call_id,
+                                                      "toolName": "loom_history", "output": {"type": "text", "value": delivered}}]}]}})
         captured = self.capture.finish(index, events, nested)
         if self.abort_call:
             self.abort_call = False
@@ -1126,7 +1193,7 @@ class CiFocusedJourneyTests(unittest.TestCase):
         allowed = {"call", "status", "stage", "recipient", "operation", "started_ns", "ended_ns", "slice", "terminal",
                    "audience_assertions", "owner_gate_refusals", "released_view", "native_decisions",
                    "owner_transport", "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons",
-                   "delivery", "foreign_events", "terminal_cause"}
+                   "delivery", "foreign_events", "terminal_cause", "event_inventory", "call_identity"}
         for call in calls:
             self.assertLessEqual(set(call), allowed)
         serialized = json.dumps(evidence)
@@ -1206,6 +1273,10 @@ class FocusedSetupGateTests(unittest.TestCase):
     CITATION_FAULTS = ("ledger_write_missing", "document_write_missing", "ledger_ack_missing",
                        "document_dependency_missing", "ledger_wrong_pin", "document_ack_revision_mismatch",
                        "duplicate_row", "duplicate_record_id")
+    MATERIAL_FAULTS = ("producer_dependency_missing", "producer_wrong_document", "producer_relation_missing", "producer_relation_wrong_claim",
+                       "producer_relation_wrong_kind", "producer_relation_wrong_target_kind", "producer_relation_claim_not_a_relation_dependency",
+                       "producer_ci_subject_missing", "producer_ci_subject_wrong_commit", "producer_ci_check_missing",
+                       "producer_ci_check_wrong_result", "producer_ci_material_missing")
     PRODUCER_FAULTS = ("producer_row_missing", "producer_wrong_statement", "producer_revision_mismatch")
     RESTART_FAULTS = ("restart_drops_row", "restart_mutates_row")
 
@@ -1460,7 +1531,7 @@ class OwnerFailureEvidenceTests(unittest.TestCase):
     MODE = "ci-citation-recovery"
     CALL_KEYS = {"call", "status", "stage", "recipient", "operation", "started_ns", "ended_ns", "slice", "terminal",
                  "audience_assertions", "owner_gate_refusals", "released_view", "native_decisions", "owner_transport",
-                 "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons", "delivery", "foreign_events", "terminal_cause"}
+                 "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons", "delivery", "foreign_events", "terminal_cause", "event_inventory", "call_identity"}
 
     def host(self, *faults):
         return ScriptedHost(self, faults)
@@ -1692,7 +1763,7 @@ class MaterialProvenanceTests(unittest.TestCase):
         self.assertEqual([producers[1]["materials"]["relation"], producers[2]["materials"]["relation"]], ["assesses", "addresses"])
 
     def test_digest_consistent_rows_without_or_with_wrong_material_dependencies_are_not_credited(self):
-        for fault in ("producer_dependency_missing", "producer_wrong_document", "producer_relation_missing", "producer_relation_wrong_claim"):
+        for fault in FocusedSetupGateTests.MATERIAL_FAULTS:
             with self.subTest(fault=fault):
                 host = self.host(fault)
                 self.not_eligible(host, host.run(self.MODE))
@@ -1850,9 +1921,85 @@ class CallAttributionTests(unittest.TestCase):
         host = self.host()
         host.run(self.MODE)
         call = self.inspected(host, self.correlate(host))
-        self.assertEqual(call["delivery"]["state"], "DELIVERED-DIGEST-BOUND")
+        self.assertEqual(call["delivery"]["state"], "DELIVERED-DOWNSTREAM-BOUND")
         self.assertTrue(call["delivery"]["native_allow_for_digest"])
         self.assertEqual(call["delivery"]["released_digest"], call["delivery"]["result_digest"])
+
+    # -- R1-M02: current-call membership and downstream observation ---------------------------------------------------
+    def delivered(self, *faults):
+        host = self.host(*faults)
+        host.run(self.MODE)
+        return self.inspected(host, self.correlate(host)), host
+
+    def test_a_late_same_recipient_event_from_outside_the_call_window_is_counted_apart_never_attributed(self):
+        call, _ = self.delivered("stale_assertion")
+        self.assertEqual(call["audience_assertions"], 1)
+        self.assertEqual(call["event_inventory"]["outside_window"], 1)
+        self.assertEqual(call["delivery"]["state"], "DELIVERED-DOWNSTREAM-BOUND")
+
+    def test_a_same_recipient_assertion_naming_another_call_is_wrong_call_and_never_attributed(self):
+        call, _ = self.delivered("wrong_call_assertion")
+        self.assertEqual((call["audience_assertions"], call["event_inventory"]["wrong_call"]), (1, 1))
+        self.assertEqual(call["delivery"]["released_digest"], call["delivery"]["result_digest"])
+
+    def test_a_native_allow_naming_another_call_is_not_this_calls_allow(self):
+        call, _ = self.delivered("native_wrong_call")
+        self.assertFalse(call["delivery"]["native_allow_for_digest"])
+        self.assertEqual(call["delivery"]["state"], "RELEASED-WITHOUT-NATIVE-ALLOW")
+        self.assertEqual(call["event_inventory"]["wrong_call"], 1)
+
+    def test_a_native_allow_that_names_no_call_is_reported_as_window_only(self):
+        call, _ = self.delivered("window_only_native")
+        self.assertEqual(call["delivery"]["native_correlation"], "WINDOW-ONLY")
+        call, _ = self.delivered()
+        self.assertEqual(call["delivery"]["native_correlation"], "CALL-ID")
+
+    def test_assertion_allow_and_tool_output_without_downstream_observation_are_not_delivery(self):
+        call, _ = self.delivered("downstream_missing")
+        self.assertEqual(call["delivery"]["state"], "OUTPUT-DIGEST-BOUND-DOWNSTREAM-UNKNOWN")
+        self.assertEqual(call["delivery"]["downstream"]["state"], "UNKNOWN")
+        self.assertTrue(call["delivery"]["native_allow_for_digest"])
+        self.assertEqual(call["delivery"]["released_digest"], call["delivery"]["result_digest"])
+
+    def test_a_downstream_input_carrying_a_different_call_is_not_this_calls_delivery(self):
+        call, _ = self.delivered("downstream_other_call")
+        self.assertEqual(call["delivery"]["state"], "OUTPUT-DIGEST-BOUND-DOWNSTREAM-UNKNOWN")
+
+    def test_downstream_bytes_that_differ_from_the_tool_output_are_a_mismatch_not_a_delivery(self):
+        call, _ = self.delivered("downstream_bytes_differ")
+        self.assertEqual(call["delivery"]["state"], "DOWNSTREAM-MISMATCH")
+        self.assertFalse(call["delivery"]["downstream"]["matches_tool_output"])
+
+    def test_the_genuine_downstream_receipt_binds_the_exact_utf8_bytes_of_the_current_call(self):
+        call, host = self.delivered()
+        downstream = call["delivery"]["downstream"]
+        self.assertEqual(downstream["state"], "OBSERVED")
+        self.assertEqual(downstream["digest"], call["delivery"]["result_digest"])
+        self.assertTrue(downstream["matches_tool_output"])
+        self.assertEqual(call["call_identity"], "OBSERVED")
+
+    def test_without_an_observable_tool_identity_nothing_is_attributed_to_the_call(self):
+        host = self.host()
+        host.run(self.MODE)
+        victim = next(c for c in find_calls(host.output, "retained-reference-recovery-ci-job", "history", "inspect"))
+        edit_file(victim / "nested-tool-events.json", lambda v: v.clear())
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["call_identity"], "UNKNOWN")
+        self.assertEqual(call["audience_assertions"], 0)
+        self.assertEqual(call["delivery"]["state"], "NO-DELIVERY")
+        self.assertGreaterEqual(call["event_inventory"]["unattributed"], 1)
+
+    def test_events_without_a_host_time_are_malformed_and_never_attributed(self):
+        host = self.host()
+        host.run(self.MODE)
+        victim = next(c for c in find_calls(host.output, "retained-reference-recovery-ci-job", "history", "inspect"))
+        def strip(rows):
+            for row in rows:
+                row.pop("at", None)
+        edit_file(victim / "events.json", strip)
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["audience_assertions"], 0)
+        self.assertGreaterEqual(call["event_inventory"]["malformed"], 1)
 
     def test_an_apparent_release_without_a_delivered_result_is_not_delivery(self):
         host = self.host("release_without_delivery")
@@ -1911,13 +2058,19 @@ class PreflightRunnerTests(unittest.TestCase):
         self.booted = []
         self.hosts = []
 
+    NETWORK = {"interfaces": ["lo"], "routes": 0, "external_connect": {"refused": True, "errno": 101},
+               "loopback_connect": {"refused": True, "errno": 111}}
+    ACTIVATION = {"tool_calls": 1, "completions": 1, "core_answered": True, "status": "completed", "public_format": "loom-semantic-history/v1",
+                  "public_failure": True, "result_utf8_bytes": 178}
+
     def probes(self, **override):
         import errno
         value = {"identity": lambda: {"pid": 1, "euid": 0, "egid": 0, "groups": []},
                  "write_probe": lambda path: {"refused": True, "errno": errno.EROFS},
                  "mounts": lambda: "36 25 0:31 / %s ro,relatime - overlay x ro\n" % self.repo.parent,
                  "candidate": lambda args, repo: {"source_head": "a" * 40, "runtime_files_checked": 3, "runtime_sha256": {"a": "b"}},
-                 "environ": {"PATH": "/usr/bin", "HOME": "/x"}}
+                 "environ": {"PATH": "/usr/bin", "HOME": "/x"},
+                 "network": lambda: dict(self.NETWORK), "loopback": lambda: None}
         value.update(override)
         return value
 
@@ -1928,7 +2081,8 @@ class PreflightRunnerTests(unittest.TestCase):
                 raise RuntimeError(fail)
             host = FakeHost()
             self.hosts.append(host)
-            return {"host": host, "opencode_version": "2.4.2", "plugin_active": True, "location_identity": True, "plugin_version": "0.0.0"}
+            return {"host": host, "opencode_version": "2.4.2", "plugin_active": True, "location_identity": True, "plugin_version": "0.0.0",
+                    "core_activation": dict(self.ACTIVATION)}
         return boot
 
     def run_it(self, boot=None, **probes):
@@ -2007,6 +2161,58 @@ class PreflightRunnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_it(boot=weak)
         self.assertTrue(self.hosts[0].closed)
+
+    def test_a_pass_receipt_records_the_core_activation_and_the_network_evidence(self):
+        self.run_it()
+        receipt = self.receipt()
+        self.assertEqual(receipt["core_activation"], self.ACTIVATION)
+        self.assertEqual(receipt["network"], self.NETWORK)
+
+    def test_a_host_whose_wrapper_is_active_but_whose_core_never_answered_fails(self):
+        for name, change in {"no completion": {"completions": 0, "core_answered": False}, "wrong format": {"public_format": None, "core_answered": False},
+                             "two calls": {"tool_calls": 2}, "errored": {"status": "error"}}.items():
+            with self.subTest(name=name):
+                shutil.rmtree(self.args.report_directory, ignore_errors=True)
+                def inert(args, root, output, change=change):
+                    host = FakeHost()
+                    self.hosts.append(host)
+                    return {"host": host, "opencode_version": "2.4.2", "plugin_active": True, "location_identity": True, "plugin_version": "0.0.0",
+                            "core_activation": {**self.ACTIVATION, **change}}
+                with self.assertRaises(RuntimeError):
+                    self.run_it(boot=inert)
+                self.assertIn("core did not answer", " ".join(self.receipt()["reasons"]))
+
+    def test_the_old_probe_shaped_boot_without_any_core_evidence_fails(self):
+        def probe_shaped(args, root, output):
+            host = FakeHost()
+            self.hosts.append(host)
+            return {"host": host, "opencode_version": "2.4.2", "plugin_active": True, "location_identity": True, "plugin_version": "0.0.0"}
+        with self.assertRaises(RuntimeError):
+            self.run_it(boot=probe_shaped)
+        self.assertIn("core did not answer", " ".join(self.receipt()["reasons"]))
+
+    def test_a_namespace_with_more_than_private_loopback_fails_before_the_host_boots(self):
+        cases = {"extra interface": {**self.NETWORK, "interfaces": ["eth0", "lo"]}, "a route": {**self.NETWORK, "routes": 1},
+                 "external connect succeeded": {**self.NETWORK, "external_connect": {"refused": False, "errno": None}},
+                 "refused for another reason": {**self.NETWORK, "external_connect": {"refused": True, "errno": 111}},
+                 "loopback unusable": {**self.NETWORK, "loopback_connect": {"refused": True, "errno": 101}}}
+        for name, seen in cases.items():
+            with self.subTest(name=name):
+                shutil.rmtree(self.args.report_directory, ignore_errors=True)
+                with self.assertRaises(RuntimeError):
+                    self.run_it(network=lambda seen=seen: seen)
+                self.assertEqual(self.receipt()["status"], "FAIL")
+
+    def test_the_real_network_probe_reads_the_kernel_tables_and_makes_one_local_refusal(self):
+        from installed_t05_journey import preflight_network
+        tmp = Path(self.tmp.name) / "net"
+        tmp.mkdir()
+        (tmp / "dev").write_text("Inter-|   Receive\n face |bytes\n    lo: 0 0\n  eth0: 0 0\n")
+        (tmp / "route").write_text("Iface\tDestination\n")
+        attempts = []
+        value = preflight_network(connect=lambda address: attempts.append(address) or {"refused": True, "errno": 101}, proc=tmp)
+        self.assertEqual((value["interfaces"], value["routes"]), (["eth0", "lo"], 0))
+        self.assertEqual(attempts[0], ("192.0.2.1", 9))
 
     def test_mount_option_parsing_names_the_exact_mountpoint(self):
         from installed_t05_journey import mount_options

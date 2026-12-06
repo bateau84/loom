@@ -110,12 +110,23 @@ def preflight_write_probe(directory):
     return {"refused": False, "errno": None}
 
 
+ACTIVATION_PROBE_HANDLE = "sk1_preflight_activation_probe"      # never issued by any record: the real core must answer, not a store
+
+
 def preflight_boot(args, root, output):
-    """Boot the exact host with the actual plugin on the same launch path as the fixture phases; local state only."""
+    """Boot the exact host with the actual plugin and initialize the real Loom core; local state only, no fixture store.
+
+    Exactly the journey's own two-step launch: the legacy location probe, the disposable store preparation (the real paired
+    backup/promotion, nothing sealed, no producer or owner), then the normal composition that creates the real core. Initialization
+    of that core needs the prepared state (it fails at its own `state-directory` stage without it), so reaching the tool call is
+    itself evidence. The proof that the core initialized and its registration is usable is then taken from the host's own tool path: one scripted session calls the
+    registered `loom_history` tool with a handle nothing ever issued, and the core itself must answer with its public result
+    format. A host that booted a wrapper without the core produces no such result (the legacy probe branch returns before it).
+    """
     repo = args.repository.resolve()
     env = isolated_environment(root)
     env.update({"LOOM_T05_FIXTURE": str(root), "LOOM_T05_PACKAGE": str(args.plugin.resolve()), "OPENCODE_FILEWATCHER_DISABLE": "1",
-                "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_FLAGS": "sqlite_fts,-media_blob,-full_codemode", "LOOM_T05_PROBE": "1"})
+                "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_FLAGS": "sqlite_fts,-media_blob,-full_codemode"})
     evidence = root / "host-evidence"
     evidence.mkdir()
     verify_host_version(subprocess.check_output([str(args.opencode.resolve()), "--version"], env=env, text=True, timeout=15).strip())
@@ -136,19 +147,92 @@ def preflight_boot(args, root, output):
               "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
               "compaction": {"auto": False, "background": False, "keep": {"tokens": 0}}}
     (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(json.dumps(config))
-    host = PrivateHost(str(args.opencode.resolve()), project, env, evidence, "t05-preflight")
+    (root / "jobs.json").write_text("{}")
+    def boot(label, extra):
+        started = PrivateHost(str(args.opencode.resolve()), project, {**env, **extra}, evidence, label)
+        try:
+            started.wait_roster("/api/plugin", "plugins", lambda rows: any(p["id"] == "loom.t05.fixture" and p.get("state", {}).get("status") == "active" for p in rows))
+            return started
+        except Exception:
+            started.close()
+            raise
+    probe = boot("t05-preflight-location", {"LOOM_T05_PROBE": "1"})
+    probe.close()
+    require((root / "location.json").is_file(), "Actual project identity missing")
+    subprocess.run([str(args.bun.resolve()), str(repo / "tests/t05-host/prepare.ts"), str(root), env["XDG_STATE_HOME"]],
+                   cwd=repo, env=env, check=True, timeout=90, stdin=subprocess.DEVNULL)
+    (root / "jobs.json").write_text("{}")
+    host = boot("t05-preflight", {})
     try:
         version = json.loads(host.get("/api/info", "info"))["version"]
-        host.wait_roster("/api/plugin", "plugins", lambda rows: any(p["id"] == "loom.t05.fixture" and p.get("state", {}).get("status") == "active" for p in rows))
         package = json.loads((args.plugin.resolve() / "package.json").read_text())
+        sid = request(host, "POST", "/api/session", {"agent": "t05-direct", "title": "Synthetic T05 preflight",
+                                                      "model": {"providerID": "question-fixture", "id": "direct"}, "location": {"directory": str(project)}})["id"]
+        nonce = secrets.token_hex(8)
+        job = {"nonce": nonce, "name": "history", "role": "direct", "prompt": "Preflight activation probe " + nonce,
+               "input": {"operation": "inspect", "handle": ACTIVATION_PROBE_HANDLE}}
+        (root / "jobs.json").write_text(json.dumps({sid: job}))
+        start = event_count(root)
+        request(host, "POST", f"/api/session/{sid}/prompt", {"text": job["prompt"]})
+        idle(host, [sid], timeout=60)
+        activation = activation_evidence(events(root, after=start), sid)
         return {"host": host, "opencode_version": version, "plugin_active": True, "plugin_version": package["version"],
-                "location_identity": (root / "location.json").is_file()}
+                "location_identity": (root / "location.json").is_file(), "core_activation": activation}
     except Exception:
         host.close()
         raise
 
 
-def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=None, candidate=None, environ=None):
+def activation_evidence(rows, sid):
+    """Reduce the audited host events of the one probe call to bounded facts about the real core's answer; no body is kept."""
+    ours = [e for e in rows if (e.get("data") or {}).get("sessionID") == sid and e.get("type") in ("tool-before", "tool-after")]
+    called = [e for e in ours if (e["data"] or {}).get("tool") in ("loom_history", "loom.history")]
+    after = [e for e in called if e["type"] == "tool-after"]
+    result = {"tool_calls": len([e for e in called if e["type"] == "tool-before"]), "completions": len(after), "core_answered": False}
+    if len(after) != 1:
+        return result
+    data = after[0]["data"]
+    result["status"] = data.get("status")
+    content = ((data.get("result") or {}).get("content"))
+    text = content if isinstance(content, str) else "\n".join(p.get("text", "") for p in (content or []) if isinstance(p, dict) and p.get("type") == "text")
+    result["public_format"] = next((f for f in ("loom-semantic-history/v1", "loom-semantic-record/v1") if f in text), None)
+    result["public_failure"] = '"kind": "failure"' in text or '"kind":"failure"' in text
+    result["core_answered"] = result["public_format"] is not None or result["public_failure"]
+    result["result_utf8_bytes"] = len(text.encode("utf-8"))
+    return result
+
+
+def bring_up_loopback():
+    """Bring `lo` up in the current network namespace (a fresh namespace starts with it down); no external tool needed."""
+    import fcntl, socket, struct
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        flags = struct.unpack("16sH", fcntl.ioctl(sock, 0x8913, struct.pack("16sH", b"lo", 0)))[1]      # SIOCGIFFLAGS
+        fcntl.ioctl(sock, 0x8914, struct.pack("16sH", b"lo", flags | 0x1))                              # SIOCSIFFLAGS: IFF_UP
+
+
+def preflight_network(connect=None, proc=Path("/proc/net")):
+    """What the kernel says about this namespace's reachability, and one refused attempt at a reserved documentation address.
+
+    The address is TEST-NET-1 (RFC 5737), never assigned to a host; with no route the kernel refuses the connect locally (ENETUNREACH)
+    and nothing is sent. The evidence is the interface list, the routing table and that refusal, not a configuration flag.
+    """
+    import socket
+    interfaces = sorted(line.split(":", 1)[0].strip() for line in (proc / "dev").read_text().splitlines()[2:] if ":" in line)
+    routes = [line for line in (proc / "route").read_text().splitlines()[1:] if line.strip()]
+    def attempt(address):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(3)
+                sock.connect(address)
+            return {"refused": False, "errno": None}
+        except OSError as error:
+            return {"refused": True, "errno": error.errno}
+    external = (connect or attempt)(("192.0.2.1", 9))
+    loopback = (connect or attempt)(("127.0.0.1", 9))          # nothing listens there: refused locally, proves lo is usable and fast-fails
+    return {"interfaces": interfaces, "routes": len(routes), "external_connect": external, "loopback_connect": loopback}
+
+
+def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=None, candidate=None, environ=None, network=None, loopback=None):
     """Credential-free host compatibility check: no token, owner call, fixture, producer, marker or claim is involved.
 
     Run inside the intended mount and PID namespace from the protected read-only snapshot. Every check is recorded in
@@ -184,6 +268,18 @@ def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=No
             reasons.append("the approved snapshot is not a read-only mount of its own")
         if probe.get("refused") is not True or probe.get("errno") != errno.EROFS:
             reasons.append("a write into the approved payload was not refused by a read-only filesystem (EROFS)")
+        try:
+            (loopback or bring_up_loopback)()
+        except OSError as error:
+            reasons.append(f"loopback could not be brought up: {error.strerror}")
+        seen_network = (network or preflight_network)()
+        receipt["network"] = seen_network
+        if seen_network["interfaces"] != ["lo"] or seen_network["routes"] != 0:
+            reasons.append("the namespace has network interfaces or routes beyond private loopback")
+        if seen_network["external_connect"].get("refused") is not True or seen_network["external_connect"].get("errno") != errno.ENETUNREACH:
+            reasons.append("an external address was not refused by the kernel (ENETUNREACH)")
+        if seen_network["loopback_connect"].get("refused") is not True or seen_network["loopback_connect"].get("errno") != errno.ECONNREFUSED:
+            reasons.append("private loopback is not usable")
         identity_check = candidate(args, repo)
         receipt["candidate"] = {"source_head": identity_check.get("source_head"), "runtime_files_checked": identity_check.get("runtime_files_checked"),
                                 "runtime_sha256_digest": hashlib.sha256(json.dumps(identity_check.get("runtime_sha256"), sort_keys=True).encode()).hexdigest()}
@@ -196,6 +292,11 @@ def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=No
         receipt["host"] = {"opencode_version": booted["opencode_version"], "plugin_active": booted["plugin_active"],
                            "plugin_version": booted["plugin_version"], "location_identity": booted["location_identity"],
                            "opencode_sha256": digest(args.opencode.resolve()), "bun_sha256": digest(args.bun.resolve())}
+        receipt["core_activation"] = booted.get("core_activation")
+        activation = booted.get("core_activation") or {}
+        if not (activation.get("core_answered") is True and activation.get("tool_calls") == 1 and activation.get("completions") == 1 and
+                activation.get("status") == "completed" and activation.get("public_format") == "loom-semantic-history/v1"):
+            reasons.append("the real Loom core did not answer through its registered tool in the host")
         if not (booted["plugin_active"] and booted["location_identity"]):
             reasons.append("the host booted without the active plugin or its project identity")
         if booted["plugin_version"] != args.expect_plugin_version:

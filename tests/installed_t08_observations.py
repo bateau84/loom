@@ -417,16 +417,6 @@ def call_result(output, number, seen):
 MATERIAL_PRODUCERS = {2: "assesses", 3: "addresses"}
 
 
-def contains(node, needle):
-    if node == needle:
-        return True
-    if isinstance(node, dict):
-        return any(contains(v, needle) for v in node.values())
-    if isinstance(node, list):
-        return any(contains(v, needle) for v in node)
-    return False
-
-
 def persisted_document(statement, actor):
     """The persisted required source dependency on the shared document, in the form accepted for citations."""
     for e in (statement.get("evidence") or []):
@@ -437,6 +427,67 @@ def persisted_document(statement, actor):
                 cites([e], public, actor, persisted=True) and requires_source(statement, public)):
             return public
     raise IncompleteWitness("persisted row lacks the required source dependency on the shared document")
+
+
+CI_PROPOSITION = "One active publisher"
+
+
+def public_pin(pin):
+    return {k: v for k, v in pin.items() if k != "resolution"} if isinstance(pin, dict) else pin
+
+
+def persisted_commit_pin(pin, commit):
+    """A GitHub commit pin exactly as the product persists it: public identity of `commit`, plus the owner-only resolution."""
+    key = (pin or {}).get("key") if isinstance(pin, dict) else None
+    public = public_pin(pin)
+    repo = (key or {}).get("repo") if isinstance(key, dict) else None
+    return (isinstance(pin, dict) and isinstance(pin.get("resolution"), dict) and set(public) == {"key", "revision", "representation"} and
+            isinstance(key, dict) and set(key) == {"kind", "repo", "commit"} and key["kind"] == "git-commit" and key["commit"] == commit and
+            isinstance(repo, dict) and set(repo) == {"host", "repository_id"} and repo["host"] == "github.com" and
+            type(repo["repository_id"]) is int and repo["repository_id"] > 0 and
+            public["revision"] == "commit:" + commit and public["representation"] == "owner-fields")
+
+
+def persisted_ci_material(statement, relation_required):
+    """The A assessment's CI subject, check and required source binding, as recorded (not as requested).
+
+    The retained grammar puts the subject at statement.scope.subjects[], the check at statement.checks[] with its own subject,
+    and the exact commit pin among the required source dependencies of the statement. Nothing is searched for recursively.
+    """
+    scope = statement.get("scope") or {}
+    subjects, checks = scope.get("subjects"), statement.get("checks")
+    if not (isinstance(subjects, list) and len(subjects) == 1 and isinstance(checks, list) and len(checks) == 1):
+        raise IncompleteWitness("A assessment does not record exactly one CI subject and one CI check")
+    subject, check = subjects[0], checks[0]
+    ref = (subject or {}).get("ref") or {}
+    pin = ref.get("pin")
+    if (subject.get("kind") != "source" or ref.get("state") != "established" or not persisted_commit_pin(pin, HEAD) or
+            [public_pin(p) for p in ref.get("basis") or []] != [public_pin(pin)]):
+        raise IncompleteWitness("A assessment subject is not the established CI commit")
+    if (check.get("proposition") != CI_PROPOSITION or check.get("result") != "pass" or check.get("subject") != subject or
+            check.get("strength") != "reported" or check.get("basis") != []):
+        raise IncompleteWitness("A assessment check is not the expected CI check on that exact commit")
+    wanted = {"kind": "source", "pin": pin}
+    for name, required in (("statement", (statement.get("dependencies") or {}).get("required")), ("relation", relation_required)):
+        if not (isinstance(required, list) and wanted in required):
+            raise IncompleteWitness(f"A assessment {name} does not require the CI commit source it records")
+    return {"commit": HEAD, "check": CI_PROPOSITION, "result": "pass"}
+
+
+def persisted_relation(statement, kind, claim):
+    """Exactly one persisted relation of this kind to this prior claim, whose own required dependencies include that claim."""
+    relations = statement.get("relations")
+    if not (isinstance(relations, list) and len(relations) == 1 and isinstance(relations[0], dict)):
+        raise IncompleteWitness("persisted row does not hold exactly one typed relation")
+    relation = relations[0]
+    if relation.get("kind") != kind:
+        raise IncompleteWitness(f"persisted relation kind is {relation.get('kind')!r}, not {kind!r}")
+    if relation.get("target") != {"kind": "prior-claim", "claim": claim}:
+        raise IncompleteWitness("persisted relation does not target the first producer's claim as a prior claim")
+    required = (relation.get("dependencies") or {}).get("required")
+    if not (isinstance(required, list) and {"kind": "claim", "claim": claim} in required):
+        raise IncompleteWitness("persisted relation does not require the claim it relates to")
+    return relation
 
 
 def producer_materials(number, given, first_ack, raw, actor):
@@ -450,6 +501,14 @@ def producer_materials(number, given, first_ack, raw, actor):
     kind = MATERIAL_PRODUCERS[number]
     if evidence != [{"ref": document(), "role": "citation"}] or len(relations) != 1 or relations[0].get("kind") != kind:
         raise IncompleteWitness(f"producer binding {number} input is not the expected document citation and {kind} relation")
+    if number == 2:
+        ci = source(known_commit(HEAD))
+        checks = semantic.get("checks") or []
+        if (semantic.get("subjects") != [ci] or len(checks) != 1 or checks[0].get("subject") != ci or checks[0].get("proposition") != CI_PROPOSITION or
+                checks[0].get("result") != "pass"):
+            raise IncompleteWitness("producer binding 2 input is not the expected CI subject and check")
+    elif semantic.get("subjects") or semantic.get("checks"):
+        raise IncompleteWitness(f"producer binding {number} requested a subject or check outside the expected composition")
     claim = ((first_ack or {}).get("claims") or [{}])[0].get("id")
     offers = [r.get("reference") for r in (first_ack or {}).get("record_references", []) if (r.get("target") or {}).get("kind") == "claim"]
     expected = offers[0] if number == 2 and len(offers) == 1 else {"kind": "claim", "claim": claim}
@@ -457,9 +516,11 @@ def producer_materials(number, given, first_ack, raw, actor):
         raise IncompleteWitness(f"producer binding {number} relation does not target the first producer's returned claim")
     statement = raw["data"]["semantic_v1"]["statement"]
     pin = persisted_document(statement, actor)
-    if not (contains(statement.get("relations"), claim) or contains((statement.get("dependencies") or {}).get("required"), claim)):
-        raise IncompleteWitness(f"producer binding {number} persisted row lacks its {kind} dependency on the first producer's claim")
-    return {"document": {"commit": pin["key"]["commit"], "path": pin["key"]["path"]}, "claim": claim, "relation": kind}
+    relation = persisted_relation(statement, kind, claim)
+    materials = {"document": {"commit": pin["key"]["commit"], "path": pin["key"]["path"]}, "claim": claim, "relation": kind}
+    if number == 2:
+        materials["ci"] = persisted_ci_material(statement, (relation.get("dependencies") or {}).get("required"))
+    return materials
 
 
 def verify_producers(output, calls, stopped, seen, roles):
@@ -688,7 +749,8 @@ def read_call(capture, index, recipient):
         raise IncompleteWitness("owner I/O trace unavailable; absence of transport cannot be observed")
     raw = trace.read_bytes()[start["owner_io_offset"]:end["owner_io_offset"]]
     attempts = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
-    mine = [e["data"] for e in events if e.get("type") == "assertion" and e["data"].get("sessionID") == recipient]
+    nested = json.loads((directory / "nested-tool-events.json").read_text(encoding="utf-8"))
+    mine = correlate_events(events, call_identity(nested, recipient), recipient, (start["started_ns"], end["ended_ns"]))["assertions"]
     # The fixture's own gate audits each refusal caused by the disable-github
     # control. Count only those whose host timestamp lies inside this call.
     low, high = start["started_ns"] // 1_000_000, end["ended_ns"] // 1_000_000
@@ -785,19 +847,117 @@ def trace_slice(trace, start, end, window=None):
     return "OBSERVED", rows, {}
 
 
-def delivery_evidence(directory, mine, events, terminal_ok, recipient):
-    """Release assertion, native allow and the delivered result are three different facts; only together are they delivery."""
-    released = [(a.get("metadata") or {}).get("view_sha256") for a in mine if (a.get("metadata") or {}).get("view_sha256")]
-    allowed = {(e.get("data") or {}).get("metadata", {}).get("view_sha256") for e in events
-               if e.get("type") == "permission-evaluate" and (e.get("data") or {}).get("sessionID") == recipient and
-               (e.get("data") or {}).get("effect") == "allow" and
-               ((e.get("data") or {}).get("metadata") or {}).get("purpose") == "historical-engineering-evidence"}
+def call_identity(nested, recipient):
+    """The one completed tool call of this recipient (its tool call id and message id), or None when it cannot be named."""
+    done = [e for e in nested or [] if isinstance(e, dict) and e.get("type") == "tool-after" and isinstance(e.get("data"), dict) and
+            e["data"].get("status") == "completed" and e["data"].get("sessionID") == recipient]
+    if len(done) != 1:
+        return None
+    data = done[0]["data"]
+    ident = {k: data.get(k) for k in ("id", "messageID")}
+    return ident if all(isinstance(v, str) and v for v in ident.values()) else None
+
+
+def _tool_text(result):
+    content = (result or {}).get("content") if isinstance(result, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p["text"] for p in content if isinstance(p, dict) and p.get("type") == "text" and isinstance(p.get("text"), str))
+    return None
+
+
+def correlate_events(events, identity, recipient, window):
+    """Classify every audited event of the slice against THIS call before any of it is attributed.
+
+    An event is this call's only if its host time lies inside the call's own window and it names this call (the assertion's
+    callID/messageID; the native request's source id) or, for the downstream provider input, carries this call's tool result.
+    Same-recipient events outside the window, naming another call, or naming no call are counted apart and never used.
+    """
+    low, high = (window[0] // 1_000_000, window[1] // 1_000_000) if window else (None, None)
+    out = {"assertions": [], "allows": [], "downstream": [], "native_correlation": None,
+           "inventory": {"events": len(events), "foreign": 0, "outside_window": 0, "wrong_call": 0, "unattributed": 0, "malformed": 0}}
+    inventory = out["inventory"]
+    for e in events:
+        data = e.get("data") if isinstance(e, dict) else None
+        if not isinstance(data, dict):
+            inventory["malformed"] += 1
+            continue
+        kind = e.get("type")
+        if kind == "provider-request":
+            session = (data.get("headers") or {}).get("x-opencode-session-id")
+        else:
+            session = data.get("sessionID")
+        if session not in (None, recipient):
+            inventory["foreign"] += 1
+            continue
+        if kind not in ("assertion", "permission-evaluate", "provider-request"):
+            continue
+        if session is None:
+            inventory["unattributed"] += 1
+            continue
+        if low is None or type(e.get("at")) is not int:
+            inventory["malformed" if type(e.get("at")) is not int else "unattributed"] += 1
+            continue
+        if not low <= e["at"] <= high:
+            inventory["outside_window"] += 1
+            continue
+        if identity is None:
+            inventory["unattributed"] += 1
+            continue
+        if kind == "assertion":
+            if data.get("callID") is None and data.get("messageID") is None:
+                inventory["unattributed"] += 1
+            elif (data.get("callID"), data.get("messageID")) != (identity["id"], identity["messageID"]):
+                inventory["wrong_call"] += 1
+            else:
+                out["assertions"].append(data)
+        elif kind == "permission-evaluate":
+            if (data.get("metadata") or {}).get("purpose") != "historical-engineering-evidence":
+                continue
+            source = data.get("source")
+            if isinstance(source, dict) and source.get("id") is not None:
+                if (source.get("id"), source.get("messageID")) != (identity["id"], identity["messageID"]):
+                    inventory["wrong_call"] += 1
+                    continue
+                out["native_correlation"] = out["native_correlation"] or "CALL-ID"
+            else:
+                out["native_correlation"] = out["native_correlation"] or "WINDOW-ONLY"      # the host event names no call: time and recipient only
+            out["allows"].append(data)
+        else:
+            for message in data.get("prompt") or []:
+                for part in (message.get("content") if isinstance(message, dict) and isinstance(message.get("content"), list) else []):
+                    if isinstance(part, dict) and part.get("type") == "tool-result" and part.get("toolCallId") == identity["id"]:
+                        out["downstream"].append(part)
+    return out
+
+
+def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
+    """Audience assertion, native allow, completed tool output and downstream delivery are four facts; only together are they delivery.
+
+    The downstream fact is the fixture provider's own next-turn input (the consumer of the tool result) carrying this call's
+    tool result; it is never inferred from the saved result, its status or a permission.
+    """
+    released = [(a.get("metadata") or {}).get("view_sha256") for a in correlated["assertions"] if (a.get("metadata") or {}).get("view_sha256")]
+    allowed = {((e.get("metadata") or {}).get("view_sha256")) for e in correlated["allows"] if e.get("effect") == "allow"}
     try:
         result_digest = json.loads((directory / "serialization.json").read_text(encoding="utf-8")).get("sha256")
     except (OSError, ValueError):
         result_digest = None
+    downstream = {"state": "UNKNOWN", "reason": "no provider input carrying this call's tool result was observed"}
+    done = [e for e in nested or [] if isinstance(e, dict) and (e.get("data") or {}).get("status") == "completed"]
+    if identity is not None and len(done) == 1 and correlated["downstream"]:
+        parts = correlated["downstream"]
+        outputs = [p.get("output") for p in parts]
+        if len(parts) != 1 or not isinstance(outputs[0], dict) or outputs[0].get("type") != "text" or not isinstance(outputs[0].get("value"), str):
+            downstream = {"state": "UNPROVEN", "reason": "the observed provider input is not exactly one text tool result for this call"}
+        else:
+            digest = hashlib.sha256(outputs[0]["value"].encode("utf-8")).hexdigest()
+            downstream = {"state": "OBSERVED", "digest": digest, "utf8_bytes": len(outputs[0]["value"].encode("utf-8")),
+                          "matches_tool_output": digest == result_digest}
     value = {"released_digest": released[0] if released else None, "result_digest": result_digest,
-             "native_allow_for_digest": bool(released and released[0] in allowed)}
+             "native_allow_for_digest": bool(released and released[0] in allowed), "native_correlation": correlated["native_correlation"],
+             "downstream": downstream}
     if not released:
         value["state"] = "NO-DELIVERY"
     elif not terminal_ok or not result_digest:
@@ -806,8 +966,12 @@ def delivery_evidence(directory, mine, events, terminal_ok, recipient):
         value["state"] = "RELEASED-DIGEST-MISMATCH"
     elif not value["native_allow_for_digest"]:
         value["state"] = "RELEASED-WITHOUT-NATIVE-ALLOW"
+    elif downstream["state"] == "UNKNOWN":
+        value["state"] = "OUTPUT-DIGEST-BOUND-DOWNSTREAM-UNKNOWN"
+    elif downstream["state"] != "OBSERVED" or not downstream["matches_tool_output"]:
+        value["state"] = "DOWNSTREAM-MISMATCH"
     else:
-        value["state"] = "DELIVERED-DIGEST-BOUND"
+        value["state"] = "DELIVERED-DOWNSTREAM-BOUND"
     return value
 
 
@@ -860,18 +1024,21 @@ def observe_call(capture, index, recipient):
     if not matched:
         reasons.append("call was made by a different session than the matched recipient; its evidence is not attributed to the recipient")
     elif isinstance(events, list):
-        mine = [e["data"] for e in events if e.get("type") == "assertion" and (e.get("data") or {}).get("sessionID") == recipient]
+        identity = call_identity(nested, recipient)
+        correlated = correlate_events(events, identity, recipient, window)
+        mine = correlated["assertions"]
         decisions = {"allow": 0, "deny": 0, "ask": 0, "other": 0}
-        for e in events:
-            data = e.get("data") or {}
-            if (e.get("type") == "permission-evaluate" and data.get("sessionID") == recipient and
-                    (data.get("metadata") or {}).get("purpose") == "historical-engineering-evidence"):
-                decisions[data.get("effect") if data.get("effect") in decisions else "other"] += 1
+        for data in correlated["allows"]:
+            decisions[data.get("effect") if data.get("effect") in decisions else "other"] += 1
         call["audience_assertions"] = len(mine)
         call["released_view"] = any((a.get("metadata") or {}).get("view_sha256") for a in mine)
         call["native_decisions"] = decisions
-        call["foreign_events"] = sum(1 for e in events if isinstance(e.get("data"), dict) and e["data"].get("sessionID") not in (None, recipient))
-        call["delivery"] = delivery_evidence(directory, mine, events, terminal_ok, recipient)
+        call["foreign_events"] = correlated["inventory"]["foreign"]
+        call["event_inventory"] = correlated["inventory"]
+        call["call_identity"] = "OBSERVED" if identity else "UNKNOWN"
+        call["delivery"] = delivery_evidence(directory, correlated, nested, identity, terminal_ok)
+        if identity is None:
+            reasons.append("the call's tool identity is not observable; its events are not attributed to it")
         if window is not None:
             low, high = window[0] // 1_000_000, window[1] // 1_000_000
             call["owner_gate_refusals"] = len([

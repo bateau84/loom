@@ -171,7 +171,7 @@ export default Plugin.define({
           if(!enabled()||!resource.startsWith(prefix)||!resource.endsWith(suffix))return refuse()
           if(!paths.has(decodeURIComponent(resource.slice(prefix.length,-suffix.length))))return refuse()
         }
-        audit("assertion",{sessionID:actual.invocation.sessionID,resources:request.resources,metadata:request.metadata})
+        audit("assertion",{sessionID:actual.invocation.sessionID,callID:actual.invocation.callID,messageID:actual.invocation.messageID,resources:request.resources,metadata:request.metadata})
         const job=jobs()[actual.invocation.sessionID]
         if(job?.pauseFinal&&request.metadata.view_sha256){
           audit("final-ready",{sessionID:actual.invocation.sessionID})
