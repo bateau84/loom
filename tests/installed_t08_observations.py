@@ -487,7 +487,8 @@ def verify_citations(output, calls, stopped, producer_sessions, seen):
             raise IncompleteWitness(f"{kind} citation source is a different kind of original")
         before = read_snapshot(output, "before-citation-" + kind, seen)
         after = read_snapshot(output, "after-citation-" + kind, seen)
-        if before["store_id"] != previous["store_id"] or before["rows"] != previous["rows"]:
+        # Earlier rows must survive unchanged as a prefix; ordinary read calls between writes may append their own rows.
+        if before["store_id"] != previous["store_id"] or before["rows"][:len(previous["rows"])] != previous["rows"]:
             raise IncompleteWitness(f"{kind} citation did not start from the preceding Store state")
         try:
             bound = bind_citation(call_result(output, number, seen), before, after, sid, statement, identity)
@@ -571,9 +572,11 @@ def verify_focused_setup(output, *, restarted, roles=None):
                 raise IncompleteWitness("no verified post-citation Store to compare")
             stopped_again = read_snapshot(output, "retained-references-stopped", seen)
             reopened_again = read_snapshot(output, "retained-references-reopened", seen)
-            for label, snap in (("stopped", stopped_again), ("reopened", reopened_again)):
-                if snap["store_id"] != final["store_id"] or snap["rows"] != final["rows"]:
-                    raise IncompleteWitness(f"restart: the {label} Store is not the verified post-citation Store")
+            # The verified citations must be part of what was stopped, and the restart must preserve every stopped row exactly.
+            if stopped_again["store_id"] != final["store_id"] or stopped_again["rows"][:len(final["rows"])] != final["rows"]:
+                raise IncompleteWitness("restart: the stopped Store does not hold the verified citation rows")
+            if reopened_again["store_id"] != stopped_again["store_id"] or reopened_again["rows"] != stopped_again["rows"]:
+                raise IncompleteWitness("restart: the reopened Store differs from the stopped Store")
             return reopened_again["rows_sha256"]
         digest = check("restart", preserved)
         checks["restart"] = "PASS" if digest else "FAIL"

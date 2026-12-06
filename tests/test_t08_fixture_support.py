@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -912,6 +913,9 @@ class ScriptedHost:
     def history(self, sid, value):
         events = []
         operation = value["operation"]
+        if "read_appends_rows" in self.faults:   # ordinary reads that leave their own ledger rows between the writes
+            self.read_rows = getattr(self, "read_rows", 0) + 1
+            self.insert(f"read-{self.read_rows}", sid, "delivery-event", json.dumps({"id": f"read-{self.read_rows}", "kind": "delivery-event"}))
         if operation == "discover" and "scope" not in value:
             self.log.append(("discover-exploratory", sid))
             return self.foundation([self.action("inspect", self.pins[k], "inspect", ("original", k))
@@ -1332,12 +1336,60 @@ class FocusedSetupGateTests(unittest.TestCase):
         def missing_snapshot(root):
             (root / "ledger-before-citation-ci-job.json").unlink()
 
+        def rewrite(name, change):
+            def go(root):
+                path = root / name
+                value = json.loads(path.read_text())
+                change(value["rows"])
+                value["rows_sha256"] = hashlib.sha256(json.dumps(value["rows"], ensure_ascii=False, sort_keys=True,
+                                                                  separators=(",", ":")).encode("utf-8")).hexdigest()
+                path.write_text(json.dumps(value))
+            return go
+
+        # A tamperer who also recomputes the snapshot digests is still caught by the cross-snapshot evidence.
+        citation_row_removed_rehashed = rewrite("ledger-after-citation-ledger.json", lambda rows: rows.pop())
+        stopped_rows_changed_rehashed = rewrite("ledger-retained-references-stopped.json", lambda rows: rows.pop(-4))
+        reopened_row_dropped_rehashed = rewrite("ledger-retained-references-reopened.json", lambda rows: rows.pop())
+        producer_row_swapped_rehashed = rewrite("ledger-ordinary-fixture-stopped.json", lambda rows: rows.__setitem__(0, {**rows[0], "id": "forged"}))
+
+        def ack_other_store(root):
+            self.edit_json(root / "calls" / "0002" / "public-result.json", lambda v: v["record"]["key"].update(store_id="store-elsewhere"))
+
+        def both_restart_snapshots_lose_the_citations(root):
+            for name in ("ledger-retained-references-stopped.json", "ledger-retained-references-reopened.json"):
+                rewrite(name, lambda rows: rows.__delitem__(slice(-3, None)))(root)
+
+        def snapshot_field_changed_without_rehash(root):
+            for name in ("ledger-ordinary-fixture-stopped.json", "ledger-ordinary-fixture-reopened.json"):
+                self.edit_json(root / name, lambda v: v["rows"][0].update(action_id="changed"))
+
+        def second_write_for_one_kind(root):
+            calls = sorted((root / "calls").iterdir())
+            self.edit_json(calls[-1] / "invocation.json", lambda v: (v.update(stage="standalone-reference-ledger"), v["job"].update(name="record")))
+
+        def citation_start_state_differs_from_previous_end(root):
+            for name in ("ledger-before-citation-ci-job.json", "ledger-after-citation-ci-job.json"):
+                rewrite(name, lambda rows: rows[0].update(kind="result"))(root)
+
         for mutate in (drop_call, wrong_stage, swapped_session, statement_changed, duplicate_stage, ack_removed,
-                       citation_row_removed, stale_store, restart_rows_changed, missing_snapshot):
+                       citation_row_removed, stale_store, restart_rows_changed, missing_snapshot, citation_row_removed_rehashed,
+                       stopped_rows_changed_rehashed, reopened_row_dropped_rehashed, producer_row_swapped_rehashed, ack_other_store,
+                       both_restart_snapshots_lose_the_citations, snapshot_field_changed_without_rehash, second_write_for_one_kind,
+                       citation_start_state_differs_from_previous_end):
             with self.subTest(mutation=mutate.__name__):
                 result = self.tampered(mutate)
                 self.assertEqual(result["status"], "INCOMPLETE", result)
                 self.assertTrue(result["reasons"])
+
+    def test_ordinary_reads_between_the_writes_may_append_their_own_rows(self):
+        from installed_t08_observations import verify_focused_setup
+        host = self.host("read_appends_rows")
+        report = host.run(self.MODE)
+        self.assertEqual(report["focused_setup"]["status"], "COMPLETE", report["focused_setup"]["reasons"])
+        self.assertEqual(verify_focused_setup(host.output, restarted=True)["status"], "COMPLETE")
+        db = sqlite3.connect(host.store)
+        self.assertGreater(db.execute("SELECT COUNT(*) FROM ledger WHERE kind='delivery-event'").fetchone()[0], 0)
+        db.close()
 
     def test_fixture_roles_supplied_by_the_resumed_run_must_match_the_captured_producers(self):
         from installed_t08_observations import verify_focused_setup
@@ -1469,6 +1521,9 @@ class OwnerFailureEvidenceTests(unittest.TestCase):
             self.assertEqual(trace_slice(trace, len(row), len(row))[1], [])
             self.assertEqual(trace_slice(trace, 3, len(row))[0], "TRACE-MISMATCHED")
             self.assertEqual(trace_slice(trace, 0, len(row) - 1)[0], "TRACE-MISMATCHED")
+            row_a = b'{"event":"gh-exec-attempt"}\n'
+            trace.write_bytes(b"X" + row_a)   # a valid row, but the recorded start is not on a line boundary
+            self.assertEqual(trace_slice(trace, 1, 1 + len(row_a))[0], "TRACE-MISMATCHED")
             trace.write_bytes(b'{"event":"something-else"}\n')
             self.assertEqual(trace_slice(trace, 0, 27)[0], "TRACE-MISMATCHED")
 
