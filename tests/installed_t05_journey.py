@@ -4,7 +4,7 @@ Use the exact packed core and real existing loom.record/loom.history tools,
 not a fixture semantic tool or directly inserted semantic ledger rows.
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, secrets, shutil, subprocess, tempfile, time
+import argparse, errno, hashlib, json, os, secrets, shutil, subprocess, tempfile, time
 from pathlib import Path
 from contextlib import nullcontext
 from installed_host_smoke import PrivateHost, isolated_environment, require
@@ -79,7 +79,142 @@ def t08_gate_failure(output, error):
         stream.write(json.dumps({"event": "resume-rejected", "error_type": type(error).__name__,
                                  "at_ns": time.time_ns()}) + "\n")
 
+CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+
+
+def mount_options(text, mountpoint):
+    """Options of the topmost mount at exactly `mountpoint` in /proc/self/mountinfo text, or None."""
+    found = None
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) > 5:
+            point = fields[4].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+            if point == mountpoint:
+                found = fields[5].split(",")
+    return found
+
+
+def preflight_identity():
+    return {"pid": os.getpid(), "euid": os.geteuid(), "egid": os.getegid(), "groups": sorted(os.getgroups())}
+
+
+def preflight_write_probe(directory):
+    """Try to create a file in the approved payload; a kernel-enforced read-only mount must refuse with EROFS."""
+    probe = Path(directory) / ".t08-preflight-write-probe"
+    try:
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as error:
+        return {"refused": True, "errno": error.errno}
+    os.close(fd)
+    os.unlink(probe)
+    return {"refused": False, "errno": None}
+
+
+def preflight_boot(args, root, output):
+    """Boot the exact host with the actual plugin on the same launch path as the fixture phases; local state only."""
+    repo = args.repository.resolve()
+    env = isolated_environment(root)
+    env.update({"LOOM_T05_FIXTURE": str(root), "LOOM_T05_PACKAGE": str(args.plugin.resolve()), "OPENCODE_FILEWATCHER_DISABLE": "1",
+                "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_FLAGS": "sqlite_fts,-media_blob,-full_codemode", "LOOM_T05_PROBE": "1"})
+    evidence = root / "host-evidence"
+    evidence.mkdir()
+    verify_host_version(subprocess.check_output([str(args.opencode.resolve()), "--version"], env=env, text=True, timeout=15).strip())
+    project = root / "project"
+    project.mkdir()
+    subprocess.run(["git", "init", "-q", str(project)], env=env, check=True)
+    subprocess.run(["git", "-C", str(project), "-c", "user.name=T05 fixture", "-c", "user.email=t05@example.invalid",
+                    "commit", "--allow-empty", "-qm", "synthetic T05"], env=env, check=True)
+    (project / ".loom.yaml").write_text("agents: {}\ninstructions: {enabled: false}\nledger: {capture: off}\n"
+                                       "learning: {incremental: false, interpretation: {enabled: false}}\n")
+    def rule(action, resource, effect): return {"action": action, "resource": resource, "effect": effect}
+    def agent(role):
+        return {"description": "Controlled T05 only", "mode": "primary", "model": "question-fixture/" + role,
+                "system": "Use only the controlled local witness.",
+                "permissions": [rule("execute", "*", "deny" if role == "direct" else "allow"), rule("loom_record", "*", "allow"),
+                                rule("loom_history", "*", "allow"), rule("read", "*", "allow")]}
+    config = {"plugins": ["*", str(repo / "tests/t05-host")], "agents": {f"t05-{role}": agent(role) for role in ("reader", "direct")},
+              "model": "question-fixture/reader", "update": "disable", "share": "disabled", "automations": False,
+              "compaction": {"auto": False, "background": False, "keep": {"tokens": 0}}}
+    (Path(env["OPENCODE_CONFIG_DIR"]) / "opencode.json").write_text(json.dumps(config))
+    host = PrivateHost(str(args.opencode.resolve()), project, env, evidence, "t05-preflight")
+    try:
+        version = json.loads(host.get("/api/info", "info"))["version"]
+        host.wait_roster("/api/plugin", "plugins", lambda rows: any(p["id"] == "loom.t05.fixture" and p.get("state", {}).get("status") == "active" for p in rows))
+        package = json.loads((args.plugin.resolve() / "package.json").read_text())
+        return {"host": host, "opencode_version": version, "plugin_active": True, "plugin_version": package["version"],
+                "location_identity": (root / "location.json").is_file()}
+    except Exception:
+        host.close()
+        raise
+
+
+def run_preflight(args, boot=None, *, identity=None, write_probe=None, mounts=None, candidate=None, environ=None):
+    """Credential-free host compatibility check: no token, owner call, fixture, producer, marker or claim is involved.
+
+    Run inside the intended mount and PID namespace from the protected read-only snapshot. Every check is recorded in
+    preflight.json (PASS or FAIL); a failed check fails the phase. Nothing outside the disposable report directory is written.
+    """
+    environ = os.environ if environ is None else environ
+    if any(k in environ for k in CREDENTIAL_ENV):
+        raise RuntimeError("Preflight is credential-free; a token is present in the environment")
+    if getattr(args, "t08_inputs", None) is not None or getattr(args, "t08_authority_confirmed", False):
+        raise RuntimeError("Preflight takes no fixture input and carries no fixture or authority flag")
+    identity, write_probe = identity or preflight_identity, write_probe or preflight_write_probe
+    mounts = mounts or (lambda: Path("/proc/self/mountinfo").read_text())
+    candidate, boot = candidate or verify_candidate, boot or preflight_boot
+    repo, output = args.repository.resolve(), args.report_directory.resolve()
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    snapshot = repo.parent
+    reasons = []
+    receipt = {"format": "loom-t08-preflight/v1", "status": "FAIL", "time_ns": time.time_ns(), "reasons": reasons,
+                            "credentials": {"GH_TOKEN_present": False, "refused_names": list(CREDENTIAL_ENV)},
+                            "fixture_created": False, "owner_calls": 0}
+    host = None
+    try:
+        who = identity()
+        receipt["namespace"] = who
+        if who.get("pid") != 1:
+            reasons.append("not PID 1 of a private PID namespace")
+        if who.get("euid") != 0 or who.get("egid") != 0:
+            reasons.append("unexpected effective identity (the fixture phases run as root inside the namespace)")
+        options = mount_options(mounts(), str(snapshot))
+        probe = write_probe(snapshot / "repo")
+        receipt["read_only"] = {"snapshot_mount": str(snapshot), "mount_options": options, "write_probe": probe}
+        if options is None or "ro" not in options:
+            reasons.append("the approved snapshot is not a read-only mount of its own")
+        if probe.get("refused") is not True or probe.get("errno") != errno.EROFS:
+            reasons.append("a write into the approved payload was not refused by a read-only filesystem (EROFS)")
+        identity_check = candidate(args, repo)
+        receipt["candidate"] = {"source_head": identity_check.get("source_head"), "runtime_files_checked": identity_check.get("runtime_files_checked"),
+                                "runtime_sha256_digest": hashlib.sha256(json.dumps(identity_check.get("runtime_sha256"), sort_keys=True).encode()).hexdigest()}
+        if identity_check.get("source_head") != args.expect_head:
+            reasons.append("the executed snapshot is not the expected candidate head")
+        scratch = output / "scratch"
+        scratch.mkdir(mode=0o700)
+        booted = boot(args, scratch, output)
+        host = booted["host"]
+        receipt["host"] = {"opencode_version": booted["opencode_version"], "plugin_active": booted["plugin_active"],
+                           "plugin_version": booted["plugin_version"], "location_identity": booted["location_identity"],
+                           "opencode_sha256": digest(args.opencode.resolve()), "bun_sha256": digest(args.bun.resolve())}
+        if not (booted["plugin_active"] and booted["location_identity"]):
+            reasons.append("the host booted without the active plugin or its project identity")
+        if booted["plugin_version"] != args.expect_plugin_version:
+            reasons.append("the booted plugin is not the expected version")
+    except Exception as error:
+        reasons.append(f"{type(error).__name__}: {error}")
+    finally:
+        if host is not None:
+            host.close()
+    receipt["status"] = "FAIL" if reasons else "PASS"
+    dump(output / "preflight.json", receipt)
+    if reasons:
+        raise RuntimeError("Preflight failed: " + "; ".join(reasons))
+    return receipt
+
+
 def run(args):
+    if getattr(args, "t08_phase", None) == "preflight":
+        return run_preflight(args)
     repo, output = args.repository.resolve(), args.report_directory.resolve()
     t08 = getattr(args, "t08_variant", None)
     phase = getattr(args, "t08_phase", None)
@@ -945,7 +1080,7 @@ if __name__=="__main__":
     mode.add_argument("--t07-continuity",action="store_true")
     mode.add_argument("--t08-variant", choices=tuple(VARIANTS))
     p.add_argument("--t08-inputs", type=Path, help="Bounded synthetic fixture parameter JSON")
-    p.add_argument("--t08-phase", choices=("prepare","resume","abandon"))
+    p.add_argument("--t08-phase", choices=("prepare","resume","abandon","preflight"))
     p.add_argument("--t08-authority-confirmed", action="store_true",
                    help="Operator confirms current eligible private profile and existing scoped read-only token; not Reviewer approval")
     run(p.parse_args())

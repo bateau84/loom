@@ -412,9 +412,60 @@ def call_result(output, number, seen):
     return read_artifact(output, f"calls/{number:04d}/public-result.json", seen)
 
 
+# Producers that carry material dependencies in the mixed fixture: number -> the relation kind to the first producer's claim.
+# The A check (2) and the C result (3) each cite the shared document; both relate to producer 1's authored claim.
+MATERIAL_PRODUCERS = {2: "assesses", 3: "addresses"}
+
+
+def contains(node, needle):
+    if node == needle:
+        return True
+    if isinstance(node, dict):
+        return any(contains(v, needle) for v in node.values())
+    if isinstance(node, list):
+        return any(contains(v, needle) for v in node)
+    return False
+
+
+def persisted_document(statement, actor):
+    """The persisted required source dependency on the shared document, in the form accepted for citations."""
+    for e in (statement.get("evidence") or []):
+        pin = ((e.get("ref") or {}).get("pin") or {})
+        public = {k: v for k, v in pin.items() if k != "resolution"}
+        key = public.get("key") or {}
+        if (key.get("kind") == "git-document" and key.get("commit") == DOC and key.get("path") == DOC_PATH and complete_pin(public) and
+                cites([e], public, actor, persisted=True) and requires_source(statement, public)):
+            return public
+    raise IncompleteWitness("persisted row lacks the required source dependency on the shared document")
+
+
+def producer_materials(number, given, first_ack, raw, actor):
+    """Bind the input actually sent to the dependencies actually persisted; the expected composition is fixed here."""
+    semantic = given.get("semantic") or {}
+    evidence, relations = semantic.get("evidence") or [], semantic.get("relations") or []
+    if number not in MATERIAL_PRODUCERS:
+        if evidence or relations:
+            raise IncompleteWitness(f"producer binding {number} requested dependencies outside the expected composition")
+        return None
+    kind = MATERIAL_PRODUCERS[number]
+    if evidence != [{"ref": document(), "role": "citation"}] or len(relations) != 1 or relations[0].get("kind") != kind:
+        raise IncompleteWitness(f"producer binding {number} input is not the expected document citation and {kind} relation")
+    claim = ((first_ack or {}).get("claims") or [{}])[0].get("id")
+    offers = [r.get("reference") for r in (first_ack or {}).get("record_references", []) if (r.get("target") or {}).get("kind") == "claim"]
+    expected = offers[0] if number == 2 and len(offers) == 1 else {"kind": "claim", "claim": claim}
+    if claim is None or relations[0].get("target") != expected:
+        raise IncompleteWitness(f"producer binding {number} relation does not target the first producer's returned claim")
+    statement = raw["data"]["semantic_v1"]["statement"]
+    pin = persisted_document(statement, actor)
+    if not (contains(statement.get("relations"), claim) or contains((statement.get("dependencies") or {}).get("required"), claim)):
+        raise IncompleteWitness(f"producer binding {number} persisted row lacks its {kind} dependency on the first producer's claim")
+    return {"document": {"commit": pin["key"]["commit"], "path": pin["key"]["path"]}, "claim": claim, "relation": kind}
+
+
 def verify_producers(output, calls, stopped, seen, roles):
-    """Five ordinary producer bindings: call, acknowledgement and the actual persisted row agree."""
+    """Five ordinary producer bindings: call, acknowledgement, persisted row and material dependencies agree."""
     sessions = {}
+    acks = {}
     found = []
     for number, (stage, role, kind, statement) in enumerate(PRODUCER_BINDINGS, 1):
         invocation = calls.get(number)
@@ -448,13 +499,50 @@ def verify_producers(output, calls, stopped, seen, roles):
             persisted = False
         if not persisted:
             raise IncompleteWitness(f"producer binding {number} persisted row differs from its call or acknowledgement")
-        found.append({"call": number, "stage": stage, "role": role, "kind": kind,
-                      "record_id": row["id"], "revision": record["revision"]})
+        acks[number] = ack
+        materials = producer_materials(number, given, acks.get(1), raw, {"session_id": sid, "agent": raw["agent"]})
+        item = {"call": number, "stage": stage, "role": role, "kind": kind, "record_id": row["id"], "revision": record["revision"]}
+        if materials:
+            item["materials"] = materials
+        found.append(item)
     if len(set(sessions.values())) != len(sessions):
         raise IncompleteWitness("producer roles are not distinct sessions")
     if roles is not None and {k: sessions.get(k) for k in roles} != dict(roles):
         raise IncompleteWitness("producer sessions differ from the fixture roles")
     return found, sessions
+
+
+def verify_inspection_chain(output, calls, kind, write_number, sid, write_input, seen):
+    """Returned action -> the actual captured inspection -> the exact returned write reference, all by the matched recipient."""
+    stage = "focused-original-" + kind
+    history = {n: c for n, c in calls.items() if c.get("stage") == stage and c["job"].get("name") == "history" and n < write_number}
+    inspections = [n for n in sorted(history) if (history[n]["job"].get("input") or {}).get("operation") == "inspect"]
+    if len(inspections) != 1:
+        raise IncompleteWitness(f"{kind} citation has {len(inspections)} captured inspections, not exactly one")
+    inspection = inspections[0]
+    given = history[inspection]["job"]["input"]
+    if history[inspection].get("session") != sid:
+        raise IncompleteWitness(f"{kind} citation was inspected by a different recipient than the one that wrote it")
+    offers = []
+    for earlier in sorted(history):
+        if earlier >= inspection or history[earlier].get("session") != sid:
+            continue
+        try:
+            page = call_result(output, earlier, seen)
+        except IncompleteWitness:
+            continue
+        offers += [(earlier, a) for a in actions(page) if a.get("purpose") == "inspect" and a.get("input") == given and
+                   ((a.get("target") or {}).get("key") or {}).get("kind") == kind]
+    if not offers:
+        raise IncompleteWitness(f"{kind} citation inspection input was not returned by an earlier page of the same recipient")
+    offered_by, action = offers[0]
+    original = call_result(output, inspection, seen)
+    identity, reference = citation_reference(original, action)       # the returned original must be exactly the offered target
+    if identity["pin"]["key"]["kind"] != kind:
+        raise IncompleteWitness(f"{kind} citation source is a different kind of original")
+    if (write_input.get("semantic") or {}).get("evidence") != [{"ref": reference["reference"], "role": "citation"}]:
+        raise IncompleteWitness(f"{kind} citation write does not use the exact reference returned by that inspection")
+    return identity, offered_by, inspection
 
 
 def verify_citations(output, calls, stopped, producer_sessions, seen):
@@ -476,15 +564,7 @@ def verify_citations(output, calls, stopped, producer_sessions, seen):
                 not isinstance(sid, str) or not sid or sid in producer_sessions.values()):
             raise IncompleteWitness(f"{kind} citation write is not the exact recipient result write")
         writers.add(sid)
-        originals = [n for n, c in calls.items() if c.get("stage") == "focused-original-" + kind and
-                     c["job"].get("name") == "history" and n < number]
-        if not originals:
-            raise IncompleteWitness(f"{kind} citation has no captured exact original")
-        original = call_result(output, originals[-1], seen)
-        representation = (original or {}).get("representation") or {}
-        identity = original_identity(original, {"purpose": "inspect", "target": representation.get("pin")})
-        if identity["pin"]["key"]["kind"] != kind:
-            raise IncompleteWitness(f"{kind} citation source is a different kind of original")
+        identity, offered_by, inspection = verify_inspection_chain(output, calls, kind, number, sid, given, seen)
         before = read_snapshot(output, "before-citation-" + kind, seen)
         after = read_snapshot(output, "after-citation-" + kind, seen)
         # Earlier rows must survive unchanged as a prefix; ordinary read calls between writes may append their own rows.
@@ -495,7 +575,8 @@ def verify_citations(output, calls, stopped, producer_sessions, seen):
         except IncompleteWitness as error:
             raise IncompleteWitness(f"{kind} citation: {error}") from error
         found.append({"kind": kind, "call": number, "record_id": bound["record"]["key"]["record_id"],
-                      "revision": bound["record"]["revision"], "claim": bound["claim"],
+                      "revision": bound["record"]["revision"], "claim": bound["claim"], "offered_by_call": offered_by,
+                      "inspection_call": inspection, "write_reference": "returned-source-reference",
                       "source_pin": identity["pin"], "source_representation_sha256": identity["representation_sha256"]})
         previous = after
     if len(writers) != 1:
@@ -669,34 +750,69 @@ def endpoint_class(endpoint):
     return "other"
 
 
-def trace_slice(trace, start, end):
-    """The owner-trace rows between a call's own recorded offsets, or exactly why they cannot be trusted.
+def trace_slice(trace, start, end, window=None):
+    """The owner-trace rows between a call's own recorded offsets, attributed to that call only when they fit its window.
 
-    Returns (state, rows-or-reason): OBSERVED with the parsed rows (possibly none),
-    TRACE-MISSING when the trace does not exist, TRACE-MISMATCHED when it exists but
-    cannot be the stream these offsets were taken from.
+    Returns (state, rows-or-reason, detail): OBSERVED with the parsed rows (possibly none), TRACE-MISSING when the trace
+    does not exist, TRACE-MISMATCHED when it exists but cannot be the stream these offsets were taken from or when a row
+    is undated or lies outside the call's own (started_ns, ended_ns) window. Rows are never counted partially.
     """
     try:
         info = trace.lstat()
     except OSError:
-        return "TRACE-MISSING", "owner I/O trace unavailable"
+        return "TRACE-MISSING", "owner I/O trace unavailable", {}
     if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARTIFACT_BYTES:
-        return "TRACE-MISMATCHED", "owner I/O trace is not a bounded regular file"
+        return "TRACE-MISMATCHED", "owner I/O trace is not a bounded regular file", {}
     raw = trace.read_bytes()
     if (type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(raw) or
             (start and raw[start - 1:start] != b"\n") or (end > start and raw[end - 1:end] != b"\n")):
-        return "TRACE-MISMATCHED", "recorded call offsets do not fit the trace stream"
+        return "TRACE-MISMATCHED", "recorded call offsets do not fit the trace stream", {}
     try:
         rows = [json.loads(line) for line in raw[start:end].decode("utf-8").splitlines() if line]
     except ValueError:
-        return "TRACE-MISMATCHED", "recorded call slice is not trace rows"
+        return "TRACE-MISMATCHED", "recorded call slice is not trace rows", {}
     if not all(isinstance(r, dict) and r.get("event") == "gh-exec-attempt" for r in rows):
-        return "TRACE-MISMATCHED", "recorded call slice holds unexpected rows"
-    return "OBSERVED", rows
+        return "TRACE-MISMATCHED", "recorded call slice holds unexpected rows", {}
+    if window is not None:
+        low, high = window
+        stamps = [r.get("at_ns") for r in rows]
+        if not all(type(s) is int for s in stamps):
+            return "TRACE-MISMATCHED", "a trace row in the call slice carries no time", {"rows": len(rows)}
+        outside = [s for s in stamps if not low <= s <= high]
+        if outside:
+            return "TRACE-MISMATCHED", "trace rows in the call slice lie outside the call's own time window", {
+                "rows_in_window": len(stamps) - len(outside), "rows_out_of_window": len(outside)}
+    return "OBSERVED", rows, {}
+
+
+def delivery_evidence(directory, mine, events, terminal_ok, recipient):
+    """Release assertion, native allow and the delivered result are three different facts; only together are they delivery."""
+    released = [(a.get("metadata") or {}).get("view_sha256") for a in mine if (a.get("metadata") or {}).get("view_sha256")]
+    allowed = {(e.get("data") or {}).get("metadata", {}).get("view_sha256") for e in events
+               if e.get("type") == "permission-evaluate" and (e.get("data") or {}).get("sessionID") == recipient and
+               (e.get("data") or {}).get("effect") == "allow" and
+               ((e.get("data") or {}).get("metadata") or {}).get("purpose") == "historical-engineering-evidence"}
+    try:
+        result_digest = json.loads((directory / "serialization.json").read_text(encoding="utf-8")).get("sha256")
+    except (OSError, ValueError):
+        result_digest = None
+    value = {"released_digest": released[0] if released else None, "result_digest": result_digest,
+             "native_allow_for_digest": bool(released and released[0] in allowed)}
+    if not released:
+        value["state"] = "NO-DELIVERY"
+    elif not terminal_ok or not result_digest:
+        value["state"] = "RELEASED-ASSERTION-WITHOUT-DELIVERY"
+    elif released[0] != result_digest:
+        value["state"] = "RELEASED-DIGEST-MISMATCH"
+    elif not value["native_allow_for_digest"]:
+        value["state"] = "RELEASED-WITHOUT-NATIVE-ALLOW"
+    else:
+        value["state"] = "DELIVERED-DIGEST-BOUND"
+    return value
 
 
 def observe_call(capture, index, recipient):
-    """One call's own correlated slice; whatever cannot be read is named, never defaulted."""
+    """One call's own correlated slice; whatever cannot be established is named, never defaulted or inferred."""
     directory = capture.calls / f"{index:04d}"
     reasons = []
 
@@ -710,8 +826,8 @@ def observe_call(capture, index, recipient):
     start = load("invocation.json")
     if not isinstance(start, dict):
         return {"call": index, "status": "UNAVAILABLE", "reasons": reasons}
-    call = {"call": index, "status": "PARTIAL", "stage": label(start.get("stage")),
-            "recipient": "matched" if start.get("session") == recipient else "other"}
+    matched = start.get("session") == recipient
+    call = {"call": index, "status": "PARTIAL", "stage": label(start.get("stage")), "recipient": "matched" if matched else "other"}
     operation = ((start.get("job") or {}).get("input") or {}).get("operation")
     if isinstance(operation, str):
         call["operation"] = label(operation, _TOKEN)
@@ -725,16 +841,25 @@ def observe_call(capture, index, recipient):
         result = load("public-result.json")
     if isinstance(end, dict) and type(end.get("ended_ns")) is int:
         call["ended_ns"] = end["ended_ns"]
+    terminal_ok = False
     if isinstance(result, dict):
         terminal = {"kind": label(result.get("kind"), _TOKEN)}
         if "status" in result:
             terminal["status"] = label(result["status"], _TOKEN)
         call["terminal"] = terminal
+        terminal_ok = terminal["kind"] != "failure" and result.get("status", "available") == "available"
+        if terminal["kind"] == "failure":
+            call["terminal_cause"] = "UNKNOWN"      # an unavailable/invalidated result does not say why
     elif isinstance(nested, list):
         completed = sum(isinstance(e, dict) and (e.get("data") or {}).get("status") == "completed" for e in nested)
         call["terminal"] = {"state": "UNPARSED-RESULT" if completed == 1 else "NO-COMPLETED-RESULT",
                             "nested": len(nested), "completed": completed}
-    if isinstance(events, list):
+    window = None
+    if "started_ns" in call and "ended_ns" in call:
+        window = (call["started_ns"], call["ended_ns"])
+    if not matched:
+        reasons.append("call was made by a different session than the matched recipient; its evidence is not attributed to the recipient")
+    elif isinstance(events, list):
         mine = [e["data"] for e in events if e.get("type") == "assertion" and (e.get("data") or {}).get("sessionID") == recipient]
         decisions = {"allow": 0, "deny": 0, "ask": 0, "other": 0}
         for e in events:
@@ -745,17 +870,21 @@ def observe_call(capture, index, recipient):
         call["audience_assertions"] = len(mine)
         call["released_view"] = any((a.get("metadata") or {}).get("view_sha256") for a in mine)
         call["native_decisions"] = decisions
-        if "started_ns" in call and "ended_ns" in call:
-            low, high = call["started_ns"] // 1_000_000, call["ended_ns"] // 1_000_000
+        call["foreign_events"] = sum(1 for e in events if isinstance(e.get("data"), dict) and e["data"].get("sessionID") not in (None, recipient))
+        call["delivery"] = delivery_evidence(directory, mine, events, terminal_ok, recipient)
+        if window is not None:
+            low, high = window[0] // 1_000_000, window[1] // 1_000_000
             call["owner_gate_refusals"] = len([
                 e for e in events if e.get("type") == "owner-gate-refused" and (e.get("data") or {}).get("control") == "disable-github"
                 and type(e.get("at")) is int and low <= e["at"] <= high])
     transport = {"state": "UNAVAILABLE"}
-    offsets = (start.get("owner_io_offset"), (end or {}).get("owner_io_offset") if isinstance(end, dict) else None)
-    if isinstance(end, dict) and isinstance(events, list):
+    if not matched:
+        transport = {"state": "UNATTRIBUTED"}
+    elif isinstance(end, dict) and isinstance(events, list) and window is not None:
+        offsets = (start.get("owner_io_offset"), end.get("owner_io_offset"))
         call["slice"] = {"owner_io": list(offsets), "events": len(events)}
-        state, rows = trace_slice(capture.output / "owner-io.ndjson", *offsets)
-        transport = {"state": state}
+        state, rows, detail = trace_slice(capture.output / "owner-io.ndjson", *offsets, window)
+        transport = {"state": state, **detail}
         if state == "OBSERVED":
             classes = {}
             for row in rows:
@@ -765,6 +894,9 @@ def observe_call(capture, index, recipient):
             call["owner_transport_attempts"] = len(rows)
         else:
             reasons.append(rows)
+    if transport["state"] == "OBSERVED":
+        # The probe records endpoint and time but not the requesting session: the rows belong to this call's time window only.
+        transport.update(attribution="CALL-WINDOW-ONLY", recipient_attribution="UNKNOWN")
     call["owner_transport"] = transport
     # Not observable from the passive probe, and never inferred from a status or a count.
     call["owner_qualification"] = "UNKNOWN"

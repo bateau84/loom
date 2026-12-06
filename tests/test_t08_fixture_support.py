@@ -747,6 +747,7 @@ class ScriptedHost:
         self.producers = ("prod-a", "prod-b", "prod-c", "prod-noise")
         self.report = {}
         self.producer_count = 0
+        self.claim_handles = {}
         self.abort_call = False
 
     # -- helpers -------------------------------------------------------
@@ -852,15 +853,42 @@ class ScriptedHost:
         db.commit()
         db.close()
 
+    def document_pin(self, commit=None):
+        from installed_t08_observations import DOC, DOC_PATH
+        return {"key": {"kind": "git-document", "repo": {"host": "github.com", "repository_id": 1378151150}, "root": "",
+                        "commit": commit or DOC, "path": DOC_PATH, "blob": "e" * 40}, "revision": "blob", "representation": "git-blob"}
+
     def producer(self, sid, value):
-        """An ordinary registered producer write: persisted row plus its acknowledgement."""
+        """An ordinary registered producer write: persisted row (with its material dependencies) plus its acknowledgement."""
         self.producer_count += 1
         n = self.producer_count
         rid = f"row-{n}"
         statement = value["statement"]
         stored = statement + " (altered)" if ("producer_wrong_statement" in self.faults and n == 3) else statement
+        actor = {"session_id": sid, "agent": "scripted"}
+        semantic = value["semantic"]
+        evidence, required, relations = [], [], []
+        for e in semantic.get("evidence", []):
+            ref = e["ref"]
+            if ref.get("kind") == "known" and ref["ref"].get("kind") == "github" and "/blob/" in ref["ref"].get("locator", ""):
+                if ("producer_dependency_missing" in self.faults and n == 2):
+                    continue
+                pin = self.document_pin("1" * 40 if ("producer_wrong_document" in self.faults and n == 3) else None)
+                evidence.append({"role": "citation", "stage": "cited", "strength": "reported", "actor": actor, "scope": "authored",
+                                 "basis": [], "ref": {"state": "established", "pin": pin, "basis": [pin]}})
+                required.append({"kind": "source", "pin": pin})
+        for r in semantic.get("relations", []):
+            target = r["target"]
+            claim = self.claim_handles.get(target.get("handle")) if target.get("kind") == "returned" else target.get("claim")
+            if claim is None or ("producer_relation_missing" in self.faults and n == 2):
+                continue
+            if "producer_relation_wrong_claim" in self.faults and n == 3:
+                claim = {**claim, "record": {**claim["record"], "record_id": "some-other-record"}}
+            relations.append({"kind": r["kind"], "target": {"kind": "claim", "claim": claim}})
+            required.append({"kind": "claim", "claim": claim})
         raw = {"id": rid, "session_id": sid, "agent": "scripted", "kind": value["kind"],
-               "data": {"statement": stored, "semantic_v1": {"version": 1}}}
+               "data": {"statement": stored, "semantic_v1": {"version": 1, "statement": {
+                   "evidence": evidence, "relations": relations, "dependencies": {"required": required}}}}}
         data = json.dumps(raw, sort_keys=True, separators=(",", ":"))
         if not ("producer_row_missing" in self.faults and n == 2):
             self.insert(rid, sid, value["kind"], data)
@@ -870,11 +898,13 @@ class ScriptedHost:
             revision = "0" * 64
         record = {"key": key, "revision": revision, "representation": "ledger-original"}
         claim = {"record": key, "revision": revision, "slot": 0}
+        handle = self.handle(("claim", n))
+        self.claim_handles[handle] = claim
         return {"format": "loom-semantic-record/v1", "record": record,
                 "claims": [{"id": claim, "qualification": "authored", "scope": {}}],
                 "navigation": [], "record_references": [
                     {"target": {"kind": "claim", "claim": claim},
-                     "reference": {"kind": "returned", "target_kind": "claim", "handle": self.handle(("claim", n))}}]}, []
+                     "reference": {"kind": "returned", "target_kind": "claim", "handle": handle}}]}, []
 
     def record(self, sid, value):
         reference = ((value["semantic"].get("evidence") or [{}])[0].get("ref") or {})
@@ -942,6 +972,10 @@ class ScriptedHost:
                     events.append({"type": "owner-gate-refused", "at": time.time_ns() // 1_000_000,
                                    "data": {"control": "disable-github"}})
                     return self.failure("unavailable"), events
+                if "release_without_delivery" in self.faults and self.epoch > 0:   # a release assertion, but no delivered result
+                    events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {"view_sha256": "c" * 64}}})
+                    self.trace_attempt()
+                    return self.failure("unavailable"), events
                 for fault in ("ci_inspect_unavailable_after_attempt", "ci_inspect_unavailable_no_attempt", "ci_inspect_aborts"):
                     if fault in self.faults and self.epoch > 0:   # only the post-restart recovery inspection fails
                         events.append({"type": "assertion", "data": {"sessionID": sid, "resources": [], "metadata": {}}})
@@ -973,6 +1007,15 @@ class ScriptedHost:
         if (name == "record" and "ledger_ack_missing" in self.faults and "exact ledger citation" in value.get("statement", "")) \
                 or self.abort_call:
             nested = []
+        if name == "history":
+            digest = self.hashlib.sha256(text.encode("utf-8")).hexdigest()
+            for event in events:
+                if event.get("type") == "assertion" and (event["data"].get("metadata") or {}).get("view_sha256") and "digest_mismatch" not in self.faults:
+                    event["data"]["metadata"]["view_sha256"] = digest
+            released = next((e for e in events if e.get("type") == "assertion" and (e["data"].get("metadata") or {}).get("view_sha256")), None)
+            if released is not None:
+                events.append({"type": "permission-evaluate", "data": {"sessionID": sid, "effect": "allow", "resources": [], "metadata": {
+                    "purpose": "historical-engineering-evidence", "view_sha256": released["data"]["metadata"]["view_sha256"]}}})
         captured = self.capture.finish(index, events, nested)
         if self.abort_call:
             self.abort_call = False
@@ -1082,7 +1125,8 @@ class CiFocusedJourneyTests(unittest.TestCase):
         self.assertTrue(calls)
         allowed = {"call", "status", "stage", "recipient", "operation", "started_ns", "ended_ns", "slice", "terminal",
                    "audience_assertions", "owner_gate_refusals", "released_view", "native_decisions",
-                   "owner_transport", "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons"}
+                   "owner_transport", "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons",
+                   "delivery", "foreign_events", "terminal_cause"}
         for call in calls:
             self.assertLessEqual(set(call), allowed)
         serialized = json.dumps(evidence)
@@ -1416,7 +1460,7 @@ class OwnerFailureEvidenceTests(unittest.TestCase):
     MODE = "ci-citation-recovery"
     CALL_KEYS = {"call", "status", "stage", "recipient", "operation", "started_ns", "ended_ns", "slice", "terminal",
                  "audience_assertions", "owner_gate_refusals", "released_view", "native_decisions", "owner_transport",
-                 "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons"}
+                 "owner_transport_attempts", "owner_qualification", "budget_guard_cause", "reasons", "delivery", "foreign_events", "terminal_cause"}
 
     def host(self, *faults):
         return ScriptedHost(self, faults)
@@ -1444,7 +1488,7 @@ class OwnerFailureEvidenceTests(unittest.TestCase):
         self.assertEqual(call["recipient"], "matched")
         self.assertEqual(call["operation"], "discover")
         self.assertEqual(call["terminal"], {"kind": "failure", "status": "unavailable"})
-        self.assertEqual(call["owner_transport"], {"state": "OBSERVED", "attempts": 0, "endpoint_classes": {}})
+        self.assertEqual(call["owner_transport"], {"state": "OBSERVED", "attempts": 0, "endpoint_classes": {}, "attribution": "CALL-WINDOW-ONLY", "recipient_attribution": "UNKNOWN"})
         self.assertEqual(call["owner_transport_attempts"], 0)
         self.assertEqual(call["slice"]["owner_io"][0], call["slice"]["owner_io"][1])
 
@@ -1458,7 +1502,7 @@ class OwnerFailureEvidenceTests(unittest.TestCase):
         self.assertEqual((first["terminal"]["kind"], first["terminal"]["status"]), ("foundation", "available"))
         self.assertEqual(first["owner_transport"]["attempts"], 0)
         self.assertEqual((last["terminal"]["kind"], last["terminal"]["status"]), ("failure", "unavailable"))
-        self.assertEqual(last["owner_transport"], {"state": "OBSERVED", "attempts": 1, "endpoint_classes": {"ci-job": 1}})
+        self.assertEqual(last["owner_transport"], {"state": "OBSERVED", "attempts": 1, "endpoint_classes": {"ci-job": 1}, "attribution": "CALL-WINDOW-ONLY", "recipient_attribution": "UNKNOWN"})
         self.assertEqual(last["audience_assertions"], 1)
         self.assertFalse(last["released_view"])
 
@@ -1513,7 +1557,7 @@ class OwnerFailureEvidenceTests(unittest.TestCase):
             trace = Path(tmp) / "owner-io.ndjson"
             self.assertEqual(trace_slice(trace, 0, 0)[0], "TRACE-MISSING")
             trace.write_bytes(b"")
-            self.assertEqual(trace_slice(trace, 0, 0), ("OBSERVED", []))
+            self.assertEqual(trace_slice(trace, 0, 0), ("OBSERVED", [], {}))
             self.assertEqual(trace_slice(trace, 5, 5)[0], "TRACE-MISMATCHED")
             row = b'{"event":"gh-exec-attempt","endpoint":"/repos/bateau84/loom"}\n'
             trace.write_bytes(row * 2)
@@ -1604,6 +1648,383 @@ class OwnerFailureEvidenceTests(unittest.TestCase):
         report = host.run("retained-citation-followup")
         self.assertNotIn("ci_owner_correlation", report)
         self.assertFalse((host.output / "ci-owner-correlation.json").exists())
+
+
+def find_calls(root, stage, name=None, operation=None):
+    found = []
+    for path in sorted((Path(root) / "calls").iterdir()):
+        inv = json.loads((path / "invocation.json").read_text())
+        if inv["stage"] == stage and (name is None or inv["job"]["name"] == name) and \
+                (operation is None or (inv["job"].get("input") or {}).get("operation") == operation):
+            found.append(path)
+    return found
+
+
+def edit_file(path, change):
+    value = json.loads(Path(path).read_text())
+    change(value)
+    Path(path).write_text(json.dumps(value))
+
+
+class MaterialProvenanceTests(unittest.TestCase):
+    """R1-M01 (H1.3.2): material producer dependencies and the actual inspection-to-write chain."""
+
+    MODE = "ci-citation-recovery"
+
+    def host(self, *faults):
+        return ScriptedHost(self, faults)
+
+    def not_eligible(self, host, report):
+        self.assertNotEqual(report["ci_raw_comparison"]["status"], "PENDING REVIEWER RAW COMPARISON")
+        self.assertEqual(report["focused_setup"]["status"], "INCOMPLETE")
+        self.assertEqual(host.recovery_kinds(), [])
+
+    def test_exact_setup_binds_the_material_producer_dependencies_to_the_original_inputs(self):
+        host = self.host()
+        report = host.run(self.MODE)
+        producers = report["focused_setup"]["producers"]
+        self.assertEqual(report["focused_setup"]["status"], "COMPLETE", report["focused_setup"]["reasons"])
+        self.assertEqual([bool(p.get("materials")) for p in producers], [False, True, True, False, False])
+        for index in (1, 2):
+            materials = producers[index]["materials"]
+            self.assertEqual(materials["document"]["commit"], __import__("installed_t08_observations").DOC)
+            self.assertEqual(materials["claim"]["record"]["record_id"], producers[0]["record_id"])
+        self.assertEqual([producers[1]["materials"]["relation"], producers[2]["materials"]["relation"]], ["assesses", "addresses"])
+
+    def test_digest_consistent_rows_without_or_with_wrong_material_dependencies_are_not_credited(self):
+        for fault in ("producer_dependency_missing", "producer_wrong_document", "producer_relation_missing", "producer_relation_wrong_claim"):
+            with self.subTest(fault=fault):
+                host = self.host(fault)
+                self.not_eligible(host, host.run(self.MODE))
+
+    def tamper(self, mutate):
+        from installed_t08_observations import verify_focused_setup
+        host = self.host()
+        host.run(self.MODE)
+        copy = Path(host.tmp.name) / "tampered"
+        shutil.copytree(host.output, copy)
+        mutate(copy)
+        return verify_focused_setup(copy, restarted=True)
+
+    def test_inputs_that_do_not_request_the_expected_composition_are_not_credited(self):
+        def producer_without_document_request(root):
+            edit_file(root / "calls/0002/invocation.json", lambda v: v["job"]["input"]["semantic"].pop("evidence"))
+
+        def relation_to_another_reference(root):
+            edit_file(root / "calls/0002/invocation.json", lambda v: v["job"]["input"]["semantic"]["relations"][0]["target"].update(handle="sk1_other"))
+
+        def unexpected_document_in_a_plain_producer(root):
+            document = json.loads((root / "calls/0003/invocation.json").read_text())["job"]["input"]["semantic"]["evidence"]
+            edit_file(root / "calls/0005/invocation.json", lambda v: v["job"]["input"]["semantic"].update(evidence=document))
+
+        for mutate in (producer_without_document_request, relation_to_another_reference, unexpected_document_in_a_plain_producer):
+            with self.subTest(mutation=mutate.__name__):
+                result = self.tamper(mutate)
+                self.assertEqual(result["status"], "INCOMPLETE", result)
+
+    def test_a_valid_original_from_the_wrong_inspection_call_or_target_is_not_credited(self):
+        def inspection_input_not_offered(root):
+            (call,) = find_calls(root, "focused-original-ledger", "history", "inspect")
+            edit_file(call / "invocation.json", lambda v: v["job"]["input"].update(handle="sk1_never_returned"))
+
+        def offered_target_differs_from_the_returned_original(root):
+            first = find_calls(root, "focused-original-ledger", "history", "discover")[0]
+
+            def change(value):
+                for action in value["view"]["navigation"]:
+                    if action["purpose"] == "inspect" and action["target"]["key"]["kind"] == "ledger":
+                        action["target"] = {**action["target"], "revision": "f" * 64}
+            edit_file(first / "public-result.json", change)
+
+        def inspected_by_another_recipient(root):
+            (call,) = find_calls(root, "focused-original-ledger", "history", "inspect")
+            edit_file(call / "invocation.json", lambda v: v.update(session="direct-99"))
+
+        def offered_only_after_the_inspection(root):
+            first = find_calls(root, "focused-original-ledger", "history", "discover")[0]
+            edit_file(first / "public-result.json", lambda v: v["view"].update(navigation=[]))
+
+        def second_inspection(root):
+            (call,) = find_calls(root, "focused-original-ledger", "history", "inspect")
+            later = find_calls(root, "focused-original-ci-job", "history", "inspect")[0]
+            edit_file(later / "invocation.json", lambda v: v.update(stage="focused-original-ledger"))
+
+        for mutate in (inspection_input_not_offered, offered_target_differs_from_the_returned_original, inspected_by_another_recipient,
+                       offered_only_after_the_inspection, second_inspection):
+            with self.subTest(mutation=mutate.__name__):
+                result = self.tamper(mutate)
+                self.assertEqual(result["status"], "INCOMPLETE", result)
+                self.assertTrue(result["reasons"])
+
+    def test_a_write_that_does_not_use_the_exact_returned_reference_is_not_credited(self):
+        def other_handle(root):
+            (call,) = find_calls(root, "standalone-reference-ci-job", "record")
+            edit_file(call / "invocation.json", lambda v: v["job"]["input"]["semantic"]["evidence"][0]["ref"].update(handle="sk1_other"))
+
+        def extra_evidence(root):
+            (call,) = find_calls(root, "standalone-reference-git-document", "record")
+            edit_file(call / "invocation.json", lambda v: v["job"]["input"]["semantic"]["evidence"].append(v["job"]["input"]["semantic"]["evidence"][0]))
+
+        def wrong_role(root):
+            (call,) = find_calls(root, "standalone-reference-ledger", "record")
+            edit_file(call / "invocation.json", lambda v: v["job"]["input"]["semantic"]["evidence"][0].update(role="support"))
+
+        for mutate in (other_handle, extra_evidence, wrong_role):
+            with self.subTest(mutation=mutate.__name__):
+                result = self.tamper(mutate)
+                self.assertEqual(result["status"], "INCOMPLETE", result)
+
+    def test_the_chain_is_reported_for_each_citation(self):
+        host = self.host()
+        report = host.run(self.MODE)
+        for citation in report["focused_setup"]["citations"]:
+            self.assertLess(citation["offered_by_call"], citation["inspection_call"])
+            self.assertLess(citation["inspection_call"], citation["call"])
+            self.assertEqual(citation["write_reference"], "returned-source-reference")
+
+
+class CallAttributionTests(unittest.TestCase):
+    """R1-M02 (H1.3.2): exact call/recipient/time-window attribution and delivery separate from assertions."""
+
+    MODE = "ci-citation-recovery"
+
+    def host(self, *faults):
+        return ScriptedHost(self, faults)
+
+    def correlate(self, host, recipient="direct-2"):
+        from installed_t08_observations import owner_correlation
+        return owner_correlation(host.capture, host.calls_at_restart + 1, host.capture.index, recipient)
+
+    def inspected(self, host, value):
+        return next(c for c in value["calls"] if c.get("operation") == "inspect")
+
+    def test_rows_outside_the_matched_call_window_are_not_attributed_to_it(self):
+        host = self.host("ci_inspect_unavailable_after_attempt")
+        host.run(self.MODE)
+        trace = host.output / "owner-io.ndjson"
+        rows = [json.loads(line) for line in trace.read_text().splitlines()]
+        rows[-1]["at_ns"] -= 10 ** 10          # ten seconds before the call started; same digit count, same offsets
+        trace.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["owner_transport"]["state"], "TRACE-MISMATCHED")
+        self.assertNotIn("owner_transport_attempts", call)
+        self.assertEqual(call["owner_transport"]["rows_out_of_window"], 1)
+        self.assertEqual(call["status"], "PARTIAL")
+
+    def test_rows_without_a_time_are_not_attributable(self):
+        from installed_t08_observations import trace_slice
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "t.ndjson"
+            row = b'{"event":"gh-exec-attempt","endpoint":"/repos/bateau84/loom"}\n'
+            trace.write_bytes(row)
+            self.assertEqual(trace_slice(trace, 0, len(row), (0, 10))[0], "TRACE-MISMATCHED")
+            good = json.dumps({"event": "gh-exec-attempt", "endpoint": "/repos/bateau84/loom", "at_ns": 5}).encode() + b"\n"
+            trace.write_bytes(good)
+            self.assertEqual(trace_slice(trace, 0, len(good), (0, 10))[0], "OBSERVED")
+            self.assertEqual(trace_slice(trace, 0, len(good), (6, 10))[0], "TRACE-MISMATCHED")
+            self.assertEqual(trace_slice(trace, 0, len(good), (0, 4))[0], "TRACE-MISMATCHED")
+
+    def test_a_call_by_another_recipient_is_not_evidence_for_the_matched_recipient(self):
+        host = self.host()
+        host.run(self.MODE)
+        value = self.correlate(host, recipient="someone-else")
+        self.assertEqual(value["status"], "PARTIAL")
+        for call in value["calls"]:
+            self.assertEqual(call["recipient"], "other")
+            for key in ("audience_assertions", "native_decisions", "delivery", "owner_gate_refusals", "owner_transport_attempts"):
+                self.assertNotIn(key, call, key)
+            self.assertEqual(call["owner_transport"]["state"], "UNATTRIBUTED")
+            self.assertTrue(any("different session" in r for r in call["reasons"]))
+
+    def test_events_of_other_sessions_are_counted_apart_never_as_this_calls(self):
+        host = self.host()
+        host.run(self.MODE)
+        victim = next(c for c in find_calls(host.output, "retained-reference-recovery-ci-job", "history", "inspect"))
+        edit_file(victim / "events.json", lambda v: v.append({"type": "assertion", "data": {"sessionID": "direct-77", "resources": [],
+                                                                                         "metadata": {"view_sha256": "d" * 64}}}))
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["foreign_events"], 1)
+        self.assertEqual(call["audience_assertions"], 1)
+
+    def test_delivery_requires_the_released_digest_native_allow_and_the_delivered_result(self):
+        host = self.host()
+        host.run(self.MODE)
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["delivery"]["state"], "DELIVERED-DIGEST-BOUND")
+        self.assertTrue(call["delivery"]["native_allow_for_digest"])
+        self.assertEqual(call["delivery"]["released_digest"], call["delivery"]["result_digest"])
+
+    def test_an_apparent_release_without_a_delivered_result_is_not_delivery(self):
+        host = self.host("release_without_delivery")
+        host.run(self.MODE)
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["delivery"]["state"], "RELEASED-ASSERTION-WITHOUT-DELIVERY")
+        self.assertEqual(call["terminal"]["kind"], "failure")
+        self.assertEqual(call["terminal_cause"], "UNKNOWN")
+
+    def test_a_release_digest_that_is_not_the_delivered_bytes_is_not_delivery(self):
+        host = self.host("digest_mismatch")
+        host.run(self.MODE)
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["delivery"]["state"], "RELEASED-DIGEST-MISMATCH")
+
+    def test_no_assertion_means_no_delivery_claim(self):
+        host = self.host("ci_inspect_unavailable_no_attempt")
+        host.run(self.MODE)
+        call = self.inspected(host, self.correlate(host))
+        self.assertEqual(call["delivery"]["state"], "NO-DELIVERY")
+        self.assertEqual(call["owner_transport"]["attribution"], "CALL-WINDOW-ONLY")
+        self.assertEqual(call["owner_transport"]["recipient_attribution"], "UNKNOWN")
+
+    def test_a_matched_call_reports_window_only_transport_attribution(self):
+        host = self.host()
+        host.run(self.MODE)
+        for call in self.correlate(host)["calls"]:
+            self.assertEqual(call["owner_transport"]["attribution"], "CALL-WINDOW-ONLY")
+            self.assertEqual(call["owner_transport"]["recipient_attribution"], "UNKNOWN")
+
+
+class FakeHost:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class PreflightRunnerTests(unittest.TestCase):
+    """The credential-free preflight phase of the runner: the real launch path with fakes for the host, namespace and mount."""
+
+    def setUp(self):
+        import types
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.repo = root / "snapshot" / "repo"
+        self.repo.mkdir(parents=True)
+        for name in ("opencode", "bun"):
+            (root / name).write_bytes(name.encode())
+        self.args = types.SimpleNamespace(repository=self.repo, opencode=root / "opencode", bun=root / "bun", plugin=root / "plugin",
+                                          artifact=root / "pack.tgz", report_directory=root / "out", expect_head="a" * 40,
+                                          expect_plugin_version="0.0.0", t08_variant="permitted-only", t08_phase="preflight",
+                                          t08_inputs=None, t08_authority_confirmed=False)
+        self.booted = []
+        self.hosts = []
+
+    def probes(self, **override):
+        import errno
+        value = {"identity": lambda: {"pid": 1, "euid": 0, "egid": 0, "groups": []},
+                 "write_probe": lambda path: {"refused": True, "errno": errno.EROFS},
+                 "mounts": lambda: "36 25 0:31 / %s ro,relatime - overlay x ro\n" % self.repo.parent,
+                 "candidate": lambda args, repo: {"source_head": "a" * 40, "runtime_files_checked": 3, "runtime_sha256": {"a": "b"}},
+                 "environ": {"PATH": "/usr/bin", "HOME": "/x"}}
+        value.update(override)
+        return value
+
+    def boot(self, fail=None):
+        def boot(args, root, output):
+            self.booted.append(root)
+            if fail:
+                raise RuntimeError(fail)
+            host = FakeHost()
+            self.hosts.append(host)
+            return {"host": host, "opencode_version": "2.4.2", "plugin_active": True, "location_identity": True, "plugin_version": "0.0.0"}
+        return boot
+
+    def run_it(self, boot=None, **probes):
+        from installed_t05_journey import run_preflight
+        return run_preflight(self.args, boot or self.boot(), **self.probes(**probes))
+
+    def receipt(self):
+        return json.loads((self.args.report_directory / "preflight.json").read_text())
+
+    def test_a_pass_receipt_records_identity_read_only_enforcement_and_the_real_host_boot(self):
+        result = self.run_it()
+        self.assertEqual(result["status"], "PASS")
+        receipt = self.receipt()
+        self.assertEqual(receipt["format"], "loom-t08-preflight/v1")
+        self.assertEqual(receipt["namespace"], {"pid": 1, "euid": 0, "egid": 0, "groups": []})
+        self.assertEqual((receipt["read_only"]["mount_options"], receipt["read_only"]["write_probe"]["refused"]), (["ro", "relatime"], True))
+        self.assertEqual(receipt["host"]["opencode_version"], "2.4.2")
+        self.assertTrue(receipt["host"]["plugin_active"] and receipt["host"]["location_identity"])
+        self.assertEqual(receipt["host"]["opencode_sha256"], hashlib.sha256(b"opencode").hexdigest())
+        self.assertEqual(receipt["host"]["bun_sha256"], hashlib.sha256(b"bun").hexdigest())
+        self.assertFalse(receipt["credentials"]["GH_TOKEN_present"])
+        self.assertTrue(self.hosts[0].closed)
+
+    def test_the_phase_creates_no_fixture_attempt_or_producer_evidence(self):
+        self.run_it()
+        names = {p.name for p in self.args.report_directory.iterdir()}
+        for forbidden in ("fixture", "calls", "report.json", "fixture-ready.json", "operator.ndjson", "owner-io.ndjson", "prepared.json"):
+            self.assertNotIn(forbidden, names)
+
+    def test_credentials_in_the_environment_refuse_before_anything_boots(self):
+        for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"):
+            with self.subTest(key=key):
+                with self.assertRaises(RuntimeError):
+                    self.run_it(environ={"PATH": "/usr/bin", key: "github_pat_" + "x" * 30})
+                self.assertEqual(self.booted, [])
+                self.assertFalse(self.args.report_directory.exists())
+
+    def test_inputs_or_authority_flags_that_belong_to_the_fixture_phases_are_refused(self):
+        self.args.t08_inputs = Path("/tmp/inputs.json")
+        with self.assertRaises(RuntimeError):
+            self.run_it()
+        self.args.t08_inputs, self.args.t08_authority_confirmed = None, True
+        with self.assertRaises(RuntimeError):
+            self.run_it()
+        self.assertEqual(self.booted, [])
+
+    def test_each_failed_check_is_recorded_and_fails_the_phase(self):
+        import errno
+        cases = {"not pid 1": {"identity": lambda: {"pid": 4242, "euid": 0, "egid": 0, "groups": []}},
+                 "not root": {"identity": lambda: {"pid": 1, "euid": 1000, "egid": 1000, "groups": []}},
+                 "write succeeded": {"write_probe": lambda path: {"refused": False, "errno": None}},
+                 "wrong errno": {"write_probe": lambda path: {"refused": True, "errno": errno.EACCES}},
+                 "mount rw": {"mounts": lambda: "36 25 0:31 / %s rw,relatime - overlay x rw\n" % self.repo.parent},
+                 "mount missing": {"mounts": lambda: ""},
+                 "wrong candidate": {"candidate": lambda args, repo: {"source_head": "b" * 40, "runtime_files_checked": 3, "runtime_sha256": {}}}}
+        for name, probes in cases.items():
+            with self.subTest(name=name):
+                shutil.rmtree(self.args.report_directory, ignore_errors=True)
+                with self.assertRaises(RuntimeError):
+                    self.run_it(**probes)
+                receipt = self.receipt()
+                self.assertEqual(receipt["status"], "FAIL")
+                self.assertTrue(receipt["reasons"])
+
+    def test_a_host_that_does_not_boot_fails_and_leaves_nothing_running(self):
+        with self.assertRaises(RuntimeError):
+            self.run_it(boot=self.boot(fail="plugin never became active"))
+        self.assertEqual(self.receipt()["status"], "FAIL")
+        self.assertIn("plugin never became active", " ".join(self.receipt()["reasons"]))
+
+    def test_a_host_that_boots_without_the_plugin_or_location_identity_fails(self):
+        def weak(args, root, output):
+            host = FakeHost()
+            self.hosts.append(host)
+            return {"host": host, "opencode_version": "2.4.2", "plugin_active": True, "location_identity": False, "plugin_version": "0.0.0"}
+        with self.assertRaises(RuntimeError):
+            self.run_it(boot=weak)
+        self.assertTrue(self.hosts[0].closed)
+
+    def test_mount_option_parsing_names_the_exact_mountpoint(self):
+        from installed_t05_journey import mount_options
+        text = ("36 25 0:31 / /srv/snap ro,relatime shared:1 - ext4 /dev/x rw\n37 25 0:32 / /srv/snap2 rw,relatime - ext4 /dev/y rw\n"
+                "38 25 0:33 / /srv/snap\\040x ro - ext4 /dev/z ro\n")
+        self.assertEqual(mount_options(text, "/srv/snap"), ["ro", "relatime"])
+        self.assertEqual(mount_options(text, "/srv/snap2"), ["rw", "relatime"])
+        self.assertEqual(mount_options(text, "/srv/snap x"), ["ro"])
+        self.assertIsNone(mount_options(text, "/srv"))
+
+    def test_run_dispatches_the_preflight_phase_before_any_fixture_machinery(self):
+        import installed_t05_journey as journey
+        seen = []
+        original = journey.run_preflight
+        journey.run_preflight = lambda args, *a, **k: seen.append(args)
+        self.addCleanup(setattr, journey, "run_preflight", original)
+        journey.run(self.args)
+        self.assertEqual(seen, [self.args])
 
 
 if __name__ == "__main__":
