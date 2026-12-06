@@ -690,7 +690,8 @@ export class EngineeringHistory {
       const current = this.db.prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM ledger WHERE session_id=?").get(session_id) as { seq: number }
       const through = page.through ?? current.seq, after = page.after ?? 0, limit = page.limit ?? 20
       if (through > current.seq) throw new Error("Skill-load cutoff exceeds the recorded source")
-      const rows = this.db.prepare(`SELECT seq,id,action_id,octet_length(data) AS data_bytes FROM ledger
+      // Skewed per-session load counts can make SQLite prefer scanning all session records.
+      const rows = this.db.prepare(`SELECT seq,id,action_id,octet_length(data) AS data_bytes FROM ledger INDEXED BY ledger_session_skill_load
         WHERE session_id=? AND seq>? AND seq<=? AND kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result'
         ORDER BY seq LIMIT ?`).all(session_id, after, through, limit + 1) as
         { seq: number; id: string; action_id: string | null; data_bytes: number }[]

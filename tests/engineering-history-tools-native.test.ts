@@ -121,6 +121,44 @@ test("skill-loads preserves the producer task at call start and leaves older sco
   } finally { await f.close() }
 })
 
+test("skill-load pages seek directly to sparse returns in a populated producer Session", async () => {
+  const f = await registeredLoom()
+  try {
+    const { db, store } = openFixtureStore(f)
+    try {
+      // Existing installations may have captured these calls before the index existed.
+      db.exec("DROP INDEX IF EXISTS ledger_session_skill_load")
+      const actor = { session_id: "long-session", agent: "producer" }
+      const append = (skill_id: string) => store.observe(actor, undefined, {
+        phase: "skill-load-result", skill_id, rendered_sha256: "a".repeat(64),
+      })
+      const first = append("first")
+      db.transaction(() => {
+        // Most sessions are short. One load-heavy session skews the partial index's statistics.
+        for (let i = 0; i < 2000; i++) {
+          store.observe(actor, undefined, { phase: "finished", call_id: String(i) })
+          store.observe({ ...actor, session_id: "load-heavy" }, undefined,
+            { phase: "skill-load-result", skill_id: "elsewhere", rendered_sha256: "b".repeat(64) })
+          if (i % 2 === 0) store.observe({ ...actor, session_id: "brief-" + i }, undefined, { phase: "finished" })
+        }
+      })()
+      const last = append("last")
+      const upgraded = new Store(db)
+      db.exec("ANALYZE ledger")
+      const prepared = spyOn(db, "prepare")
+      const page = upgraded.engineeringHistory.skillLoads(actor.session_id, { limit: 1 })
+      const { after, through, limit } = page.navigation.next!
+      const tail = upgraded.engineeringHistory.skillLoads(actor.session_id, { after, through, limit })
+      expect([page.observations[0]?.source.record_id, tail.observations[0]?.source.record_id]).toEqual([first.id, last.id])
+      expect(tail.navigation.next).toBeNull()
+      const sql = prepared.mock.calls.map(([statement]) => statement).find(statement => statement.includes("='skill-load-result'"))!
+      const plan = db.query("EXPLAIN QUERY PLAN " + sql).all(actor.session_id, after, through, limit + 1) as { detail: string }[]
+      expect(plan.some(({ detail }) => detail.includes("ledger_session_skill_load") && detail.includes("session_id=?")
+        && detail.includes("seq>?") && detail.includes("seq<?"))).toBe(true)
+    } finally { db.close() }
+  } finally { await f.close() }
+})
+
 test("history rejects forged authority, ambiguous scope and unsupported operations", async () => {
   const { f, action } = await trajectory()
   try {
