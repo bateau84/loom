@@ -17,7 +17,7 @@ export type ObservationWorkScope =
   | { status: "unscoped" }
   | { status: "unknown"; reason: "source-missing" | "history-unavailable" | "processing-limit" | "not-observed"; detail?: string }
   | { status: "ambiguous"; candidates: WorkRef[]; observation_ids: string[] }
-function savedObservationWorkScope(data: Record<string, unknown>): ObservationWorkScope {
+export function savedObservationWorkScope(data: Record<string, unknown>): ObservationWorkScope {
   const value = data.work_scope
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const scope = value as Record<string, unknown>

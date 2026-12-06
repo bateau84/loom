@@ -8,9 +8,7 @@ timestamp: 2026-11-27T00:00:00Z
 
 # Assessment and QA skill companions
 
-Loom restores two read-only tools alongside its five Action/context/ledger tools.
-They load different review instructions for the same installed skill. They do
-not restore the old workflow engine.
+Two read-only tools load different review instructions for the same installed skill.
 
 | Tool | Required configured role | File returned |
 | --- | --- | --- |
@@ -109,14 +107,35 @@ The location and role checks apply only to these companion loaders; this is
 not a general filesystem sandbox or a claim that other allowed read tools are
 blocked from reading the same files.
 
-Assessment checks conformance and domain obligations. QA challenges plausible
-failures, regressions and shared assumptions. At the start of review, select
-relevant current skills from the task, requirements and artifacts. Choose
-independently of the producer's list. A handoff's exact skill IDs may be useful
-optional pointers; add or reject them based on current relevance, and do not
-mechanically replay every implementation skill. Load practitioner guidance
-natively when useful; no prior load receipt is required and no skill-use receipt
-is created. The two review purposes remain distinct; either or both may be useful.
+### Choose companions at handoff
+
+Pass the verified producer Session ID along with the artifact or revision under
+review. For work from several Sessions, name the contributing Sessions you can
+identify. The assessor can request optional clues under their own read permission:
+
+```json
+{"operation":"skill-loads","session_id":"PRODUCER_SESSION_ID"}
+```
+
+Call `loom_history` with that input. The JSON result lists distinct `skill_ids` on this page. Its
+`observations` preserve each native practitioner return with the skill ID,
+producer agent, available message and call IDs, rendered content digest, and
+the work reference captured when the call started, when established. Older or
+unbound observations can have a null work reference. Each observation has an exact `source.query` for `loom_record`. A skill can recur across
+pages. The page limit is 1–50. Follow `navigation.next` unchanged to keep the ledger cutoff. Each query
+covers one named Session. Match its records to the assigned work, particularly
+when the producer Session was reused. Other Sessions require their own queries
+and source permissions.
+
+Automatic capture covers eligible native skill returns. A missing record can also
+mean capture was off or the agent read a file directly. A successful return
+establishes neither application nor improved work. Select relevant companions
+from the actual requirements and artifacts, including domains the producer
+overlooked. Their current availability is established by the role-specific loader.
+Assessment checks conformance and QA challenges plausible failures. Under automatic
+capture, successful companion tool returns have their own `companion-load-result`
+observations in the assessor's Session.
+
 No Action or Plan is required. Loading a file is not performing a review, proving
 independence, completing a task, or producing a verdict. Record actual findings
 separately with `loom_record` using `kind:assessment` or `kind:qa`.

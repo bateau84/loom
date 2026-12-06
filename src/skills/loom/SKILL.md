@@ -22,7 +22,7 @@ A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions,
 | Compare / propose | `loom_trends` / `loom_tweak`; no causal proof or activation. |
 | Roster / review lenses | `loom_agents` / `loom_assessment` / `loom_qa`. |
 
-Search one relevant tool for syntax; no mandatory loading sequence. Except agents/context/lenses, supply `operation`. UPPERCASE IDs and zero hashes are placeholders. Get actual IDs from responses or verified user references; keep returned requests intact.
+Search the relevant tool. Except agents/context/lenses, supply `operation`. Replace uppercase IDs and zero hashes with verified values. Keep returned requests intact.
 
 ### Code Mode
 
@@ -56,9 +56,9 @@ Select before work:
 
 Retain original `work_ref`. Give delegates Action/task IDs, goal, constraints and evidence IDs. Each child selects its own work.
 
-Record result handoffs: goal/revision, decisions, evidence/limits, next step. Pin same-Action `handoff_id` if useful; read exact records.
+Handoff: goal/revision, decisions, evidence/limits, next step. Pin same-Action `handoff_id` as useful; read exact records.
 
-For independent first review, start a fresh Session and select `mode:"independent"` before opinions. It withholds context history, not explicit reads/messages/task text. Record your findings before continuation/reconciliation. Without Action, no saved selection. Lens loading does not establish independent acceptance.
+For independent first review, start a fresh Session with `mode:"independent"`. It withholds Loom context history only. No Action means no saved selection. Pass the verified producer Session ID. Record findings before comparison. Loading a lens does not establish independent acceptance.
 
 ## Read evidence before using conclusions
 
@@ -108,7 +108,7 @@ Use result for work, claim for conclusions, concern for suspected/confirmed prob
 
 `complete` needs original `work_ref` and actual outcome; result alone is not completion. Check `view:progress` for contract changes. No parent/Action cascade or acceptance. `reopen` appends reason; Action labels do not stop execution.
 
-Assessment checks conformance; QA challenges failures. Lenses need exact skill IDs, role and native permission; load ASSESSMENT.md/QA.md, never SKILL.md as fallback. Missing means `available:false`. Record actual pass/fail/inconclusive findings.
+Choose lenses from the work. For clues use `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}`. Follow `navigation.next`. A return does not establish use. Use the exact skill ID with `loom_assessment` (ASSESSMENT.md) or `loom_qa` (QA.md). Role and native permission apply. Missing returns `available:false`. Record actual pass/fail/inconclusive findings.
 
 ## Questions: route material unknowns
 

@@ -191,7 +191,7 @@ const specs = [
   { name: "dispatch", description: TOOL_HELP.dispatch, input: obj({ agent: str, description: str, prompt: str, session_id: str }, ["agent", "description", "prompt"]) },
   { name: "agents", description: TOOL_HELP.agents, input: obj({}) },
   { name: "history", description: TOOL_HELP.history, input: preserveInput({
-    operation: choice("read", "subject", "subject-activities", "preview-population", "preview-source", "population", "population-source"), action_id: str, session_id: str, objective_id: str, related: { type: "boolean" },
+    operation: choice("read", "skill-loads", "subject", "subject-activities", "preview-population", "preview-source", "population", "population-source"), action_id: str, session_id: str, objective_id: str, related: { type: "boolean" },
     selection: populationSelectionInput, subject_id: str, subject_sha256: str, preview_sha256: str, population_id: str, manifest_sha256: str, member_key: str,
     source_offset: { type: "integer", minimum: 0, maximum: 33554432 }, source_limit: { type: "integer", minimum: 2, maximum: 32768 },
     branch_ref: { type: "string", minLength: 1, maxLength: 4096 }, record_id: str,
@@ -1240,6 +1240,21 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 break
               }
               case "history": {
+                if (input.operation === "skill-loads") {
+                  const session_id = uid(input.session_id, "session_id")
+                  await beginEvidence("session:" + evidenceID(session_id, "source Session"), ["engineering-history"], ["engineering-history"])
+                  evidenceResources.add(filename)
+                  await assertEvidence([...evidenceResources])
+                  await evidenceSession(session_id); evidenceSessions.add(session_id)
+                  const page = { through: input.through as number | undefined, after: input.after as number | undefined, limit: input.limit as number | undefined }
+                  const loads = store.engineeringHistory.skillLoads(session_id, page)
+                  evidenceSourceCheck = async () => {
+                    const current = store.engineeringHistory.skillLoads(session_id, { ...page, through: loads.through })
+                    if (JSON.stringify(current) !== JSON.stringify(loads)) throw new Error("Skill-load source changed; restart the read")
+                  }
+                  result = loads
+                  break
+                }
                 if (input.operation === "subject" || input.operation === "subject-activities") {
                   const subject = await readSubject(input.subject_id, input.subject_sha256)
                   const selection = subjectPreviewSelection(subject)
@@ -2382,9 +2397,10 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   !!s && typeof s === "object" && (s as { id?: unknown }).id === input.id) : []
                 const current = registered.length === 1 ? registered[0] as { content?: unknown } : undefined
                 const registeredText = typeof current?.content === "string" ? current.content : undefined
-                store.observe({ session_id: event.sessionID, agent: event.agent },
+                store.observe({ session_id: record.session_id, agent: record.agent },
                   record.action_id ? { action_id: record.action_id, ...(record.node_id ? { node_id: record.node_id } : {}) } : undefined,
-                  { phase: "skill-load-result", skill_id: input.id, call_id: event.id,
+                  { phase: "skill-load-result", skill_id: input.id, call_id: event.id, message_id: event.messageID,
+                    work_scope: record.data.work_scope,
                     rendered_sha256: createHash("sha256").update(output.content, "utf8").digest("hex"),
                     ...(registeredText ? { registry_content_sha256: createHash("sha256").update(registeredText, "utf8").digest("hex"),
                       registered_content_present: output.content.includes(registeredText.trim()) } : {}),

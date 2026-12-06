@@ -252,3 +252,50 @@ test("successful companion revisions leave source-linked fingerprints, while fai
     expect(after.filter((r: any) => r.data.phase === "companion-load-result")).toHaveLength(2)
   } finally { await f.close() }
 })
+
+test("a fresh assessor can choose companions from a producer's observed skill loads without seeing prior findings", async () => {
+  const f = await fixture()
+  try {
+    await writeFile(join(f.directory, ".loom.yaml"), JSON.stringify({
+      agents: { custom: { roles: ["assessment"] } }, ledger: { capture: "automatic" },
+    }))
+    const load = async (sessionID: string, skill: string, id: string) => {
+      const start = { sessionID, agent: "maker", messageID: "input", id, tool: "skill", input: { id: skill } }
+      await f.hooks.get("execute.before")(start)
+      await f.hooks.get("execute.after")({ ...start, status: "completed", result: { content: "Practitioner" } })
+    }
+    await f.invoke("record", { operation: "add", kind: "assessment", statement: "PRIVATE_REVIEW_OPINION", verdict: "pass" }, "producer", "maker")
+    await load("producer", "domain-skill", "first")
+    await load("producer", "domain-skill", "second")
+    await load("other-producer", "unrelated-skill", "elsewhere")
+
+    const request = { operation: "skill-loads", session_id: "producer", limit: 1 }
+    const read = (input: Record<string, unknown>) => f.invoke("history", input, "fresh-assessor", "custom")
+    expect((await f.invoke("context", { mode: "independent" }, "fresh-assessor", "custom")).result.history_withheld).toBe(true)
+    const all = (await read({ ...request, limit: 20 })).result
+    expect(all.skill_ids).toEqual(["domain-skill"])
+    expect(all.observations.map((load: any) => load.call_id)).toEqual(["first", "second"])
+    const first = (await read(request)).result
+    expect(first.observations).toHaveLength(1)
+    expect(first.observations[0]).toMatchObject({ skill_id: "domain-skill", agent: "maker", call_id: "first" })
+    expect(first.navigation.next).toMatchObject(request)
+    expect((await f.invoke("assessment", { skill: first.skill_ids[0] }, "fresh-assessor", "custom")).result.available).toBe(true)
+    const source = (await f.invoke("record", first.observations[0].source.query, "fresh-assessor", "custom")).result.items[0]
+    expect(source.data).toMatchObject({ phase: "skill-load-result", rendered_sha256: first.observations[0].rendered_sha256 })
+    await load("producer", "later-skill", "later")
+    const second = (await read(first.navigation.next)).result
+    expect(second.observations).toHaveLength(1)
+    expect(second.observations[0].call_id).toBe("second")
+    expect(second.navigation.next).toBeNull()
+    const pages = JSON.stringify([first, second])
+    for (const excluded of ["PRIVATE_REVIEW_OPINION", "unrelated-skill", "later-skill", "reported_passes", "relationships", "highlights"]) expect(pages).not.toContain(excluded)
+    const empty = (await read({ ...request, session_id: "fresh-assessor" })).result
+    expect(empty.skill_ids).toEqual([])
+    expect(empty.coverage).toContain("unobserved")
+
+    f.permission.beforeReturn = async request => {
+      if (request.metadata?.view_sha256 && request.resources.includes("loom:evidence:disclose:session:producer:view:engineering-history:recipient:fresh-assessor")) throw new Error("final read denied")
+    }
+    await expect(read(request)).rejects.toThrow("final read denied")
+  } finally { await f.close() }
+})
