@@ -687,12 +687,12 @@ export class EngineeringHistory {
       // Apply the same legacy-reader admission to the source Session before
       // inspecting any content. Objectives and review relationships own no input here.
       this.store.requireLegacyScope({ session_id, through: page.through })
-      const where = "session_id=? AND kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result'"
-      const current = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS seq FROM ledger WHERE ${where}`).get(session_id) as { seq: number }
+      const current = this.db.prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM ledger WHERE session_id=?").get(session_id) as { seq: number }
       const through = page.through ?? current.seq, after = page.after ?? 0, limit = page.limit ?? 20
       if (through > current.seq) throw new Error("Skill-load cutoff exceeds the recorded source")
       const rows = this.db.prepare(`SELECT seq,id,action_id,octet_length(data) AS data_bytes FROM ledger
-        WHERE ${where} AND seq>? AND seq<=? ORDER BY seq LIMIT ?`).all(session_id, after, through, limit + 1) as
+        WHERE session_id=? AND seq>? AND seq<=? AND kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result'
+        ORDER BY seq LIMIT ?`).all(session_id, after, through, limit + 1) as
         { seq: number; id: string; action_id: string | null; data_bytes: number }[]
       const selected = rows.slice(0, limit)
       const observations = this.store.hydrateLedger(selected).map((record, i) => {

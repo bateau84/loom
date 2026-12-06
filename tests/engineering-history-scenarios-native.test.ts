@@ -223,7 +223,13 @@ for (const planned of [false, true]) test(`${planned ? "planned" : "unplanned"} 
         registry_content_sha256: original.data.registry_content_sha256, registered_content_present: true,
         qualification: original.data.observation, work_scope: original.data.work_scope })
       expect(view.fingerprint).toBe(original.fingerprint)
-      expect(view.work_ref).toEqual(original.data.work_scope.work_ref ?? null)
+    }
+    if (planned) {
+      expect(firstSkill.work_ref).toMatchObject({ action_id: action.id, node_id: "legacy-probe", plan_revision: 1 })
+      expect(revisedSkill.work_ref).toMatchObject({ action_id: action.id, node_id: "corrected-probe", plan_revision: 3 })
+    } else {
+      expect(firstSkill.work_ref).toBeNull()
+      expect(revisedSkill.work_ref).toBeNull()
     }
     expect(firstSkill.observation.rendered_sha256).not.toBe(revisedSkill.observation.rendered_sha256)
 
