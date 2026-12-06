@@ -175,9 +175,11 @@ The [restricted execution consumer](../architecture/design/ard-012-learning-rest
 
 ## Assessment and QA lenses
 
-Call either loader with `{"skill":"software-engineering"}` using an exact native
-skill ID. The existing `.loom.yaml` role mapping controls its use; agent names
-and Plan roles do not grant access. Native skill allow/ask/deny still applies.
+At review start, query `loom_history` with `operation:"skill-loads"` for each
+known producer Session. Choose the relevant recorded skills and any additional
+domains the work calls for. Pass each exact skill ID to the role’s loader,
+for example `{"skill":"software-engineering"}`. The caller needs the corresponding
+role in `.loom.yaml`. Native skill allow/ask/deny still applies.
 The loaders return full Markdown companion content, source path and hash, or an
 explicit missing-companion message. Set `response_format:"json"` to obtain the
 structured result instead. They need no Action or Plan and do not record verdicts

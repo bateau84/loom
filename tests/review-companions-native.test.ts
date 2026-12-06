@@ -32,6 +32,8 @@ for (const [lens, agent, filename] of [["assessment", "custom", "ASSESSMENT.md"]
       const tool = f.tools.get(lens)
       expect(tool.options).toEqual({ namespace: "loom", codemode: true })
       expect(tool.description).toBe(companionHelp(lens))
+      expect(tool.description).toContain('loom_history with {"operation":"skill-loads","session_id":"PRODUCER_SESSION_ID"}')
+      expect(f.tools.get("history").description).toContain(`loom_${lens}`)
       for (const section of ["Usage:", "Returns:", "Caution:", "Examples (JSON inputs"]) expect(tool.description).toContain(section)
       const path = join(f.skillDirectory, filename)
       const bytes = await readFile(path)

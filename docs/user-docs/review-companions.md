@@ -39,6 +39,35 @@ skill lookup. Configuration errors deny loading rather than trusting stale roles
 Changes are read on each invocation and checked again after native approval.
 Instruction injection may be disabled without disabling an otherwise valid mapping.
 
+## Choose companions at handoff
+
+Pass the verified producer Session IDs with the artifact or revision under review.
+At the start of review or adjudication, call `loom_history` for each known producer
+Session using your own read permission.
+
+```json
+{"operation":"skill-loads","session_id":"PRODUCER_SESSION_ID"}
+```
+
+Each page lists distinct `skill_ids` and the individual load `observations`.
+The page limit is 1–50. Follow `navigation.next` unchanged to keep the ledger cutoff.
+A skill can recur across pages. In a reused Session, match observations to the
+assigned work. Each observation includes the producer agent, available message
+and call IDs, rendered content digest and an exact `source.query` for `loom_record`. The work reference reflects the start of
+the call and can be null for older or unbound observations.
+
+Select the recorded skills that apply to this review and add any domains the
+requirements and artifacts call for. If there is no known Session, permitted
+history or matching record, use the requirements and artifacts directly.
+Automatic capture covers eligible native skill returns. Capture can be off, and
+a direct file read can go unrecorded. A load record alone shows only that the
+tool returned guidance.
+
+Use each selected skill's exact ID directly with the companion loader. The
+Reviewer uses `loom_assessment` to check conformance and obligations. The Critic
+uses `loom_qa` to challenge plausible failures. Reading the practitioner skill
+is optional when its method would help interpret the work.
+
 ## Load a lens
 
 Call `loom_assessment` with:
@@ -107,37 +136,10 @@ The location and role checks apply only to these companion loaders; this is
 not a general filesystem sandbox or a claim that other allowed read tools are
 blocked from reading the same files.
 
-### Choose companions at handoff
-
-Pass the verified producer Session ID along with the artifact or revision under
-review. For work from several Sessions, name the contributing Sessions you can
-identify. The assessor can request optional clues under their own read permission:
-
-```json
-{"operation":"skill-loads","session_id":"PRODUCER_SESSION_ID"}
-```
-
-Call `loom_history` with that input. The JSON result lists distinct `skill_ids` on this page. Its
-`observations` preserve each native practitioner return with the skill ID,
-producer agent, available message and call IDs, rendered content digest, and
-the work reference captured when the call started, when established. Older or
-unbound observations can have a null work reference. Each observation has an exact `source.query` for `loom_record`. A skill can recur across
-pages. The page limit is 1–50. Follow `navigation.next` unchanged to keep the ledger cutoff. Each query
-covers one named Session. Match its records to the assigned work, particularly
-when the producer Session was reused. Other Sessions require their own queries
-and source permissions.
-
-Automatic capture covers eligible native skill returns. A missing record can also
-mean capture was off or the agent read a file directly. A successful return
-establishes neither application nor improved work. Select relevant companions
-from the actual requirements and artifacts, including domains the producer
-overlooked. Their current availability is established by the role-specific loader.
-Assessment checks conformance and QA challenges plausible failures. Under automatic
-capture, successful companion tool returns have their own `companion-load-result`
-observations in the assessor's Session.
-
-No Action or Plan is required. Loading a file is not performing a review, proving
-independence, completing a task, or producing a verdict. Record actual findings
+Under automatic capture, successful companion loads produce `companion-load-result`
+observations in the assessor's Session. No Action or Plan is required.
+Loading a file is not performing a review, proving independence, completing a
+task, or producing a verdict. Record actual findings
 separately with `loom_record` using `kind:assessment` or `kind:qa`.
 Without an Action/selection, these verdicts are stored under the calling
 Session. If the Session has another Action selected, add `"session_only":true`
