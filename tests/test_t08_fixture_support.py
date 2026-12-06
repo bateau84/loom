@@ -1081,7 +1081,21 @@ class ScriptedHost:
                     "purpose": "historical-engineering-evidence", "view_sha256": released["data"]["metadata"]["view_sha256"]}}
                 if "window_only_native" not in self.faults:
                     allow["source"] = {"type": "tool", "messageID": message_id, "id": "call-other" if "native_wrong_call" in self.faults else call_id}
-                events.append({"type": "permission-evaluate", "at": stamp(), "data": allow})
+                named = {"type": "tool", "messageID": message_id, "id": call_id}
+                digest_ok = allow["metadata"]["view_sha256"]
+                def decision(effect, source, digest=digest_ok):
+                    value = {"sessionID": sid, "effect": effect, "resources": [], "metadata": {"purpose": "historical-engineering-evidence", "view_sha256": digest}}
+                    if source is not None:
+                        value["source"] = source
+                    return {"type": "permission-evaluate", "at": stamp(), "data": value}
+                if "mixed_named_deny_unnamed_allow" in self.faults:
+                    events += [decision("deny", named), decision("allow", None)]
+                elif "mixed_named_ask_unnamed_allow" in self.faults:
+                    events += [decision("ask", named), decision("allow", None)]
+                elif "mixed_named_wrong_digest_allow_unnamed_right" in self.faults:
+                    events += [decision("allow", named, "f" * 64), decision("allow", None)]
+                else:
+                    events.append({"type": "permission-evaluate", "at": stamp(), "data": allow})
             if "stale_assertion" in self.faults and released is not None:      # the same recipient, an earlier call's late event, inside the slice
                 events.append({"type": "assertion", "at": time.time_ns() // 1_000_000 - 60_000, "data": {
                     "sessionID": sid, "callID": call_id, "messageID": message_id, "resources": [], "metadata": {"view_sha256": "e" * 64}}})
@@ -2082,6 +2096,46 @@ class CallAttributionTests(unittest.TestCase):
         edit_file(victim / "tool-result.json", lambda v: v.update(content="different text"))
         call = self.inspected(host, self.correlate(host))
         self.assertEqual(call["delivery"]["state"], "OUTPUT-SERIALIZATION-INCONSISTENT")
+
+    # -- R2-M02: one native event must bind the call AND the digest; the combined fact needs everything -----------------------
+    def facts(self, *faults):
+        call, _ = self.delivered(*faults)
+        return call["delivery"]["facts"], call["delivery"]
+
+    def test_no_join_of_a_named_non_allow_or_wrong_digest_event_with_an_unnamed_allow(self):
+        for fault in ("mixed_named_deny_unnamed_allow", "mixed_named_ask_unnamed_allow", "mixed_named_wrong_digest_allow_unnamed_right"):
+            with self.subTest(fault=fault):
+                facts, delivery = self.facts(fault)
+                self.assertEqual(facts["authorized_delivery"], "UNKNOWN", "the facts, not just the display")
+                self.assertEqual(facts["native_allow"], "WINDOW-ONLY", "only an unnamed allow exists for this digest")
+                self.assertEqual(facts["downstream_delivery"], "OBSERVED")
+                self.assertTrue(facts["audience_assertion"])
+                self.assertEqual(facts["completed_output_digest"], delivery["released_digest"])
+                self.assertEqual(delivery["state"], "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN")
+
+    def test_the_combined_fact_needs_the_event_the_saved_bytes_and_the_matching_downstream_bytes_together(self):
+        facts, delivery = self.facts()
+        self.assertEqual((facts["native_allow"], facts["downstream_delivery"], facts["authorized_delivery"]), ("CALL-ID", "OBSERVED", "PROVEN"))
+        self.assertEqual(delivery["serialization"], "CONSISTENT")
+        for fault, expected_downstream in (("downstream_missing", "UNKNOWN"), ("downstream_other_call", "UNKNOWN"), ("downstream_bytes_differ", "MISMATCH")):
+            with self.subTest(fault=fault):
+                facts, delivery = self.facts(fault)
+                self.assertEqual(facts["authorized_delivery"], "UNKNOWN", fault)
+                self.assertEqual(facts["downstream_delivery"], expected_downstream, fault)
+                self.assertEqual(facts["native_allow"], "CALL-ID", "the independent observation is preserved")
+                self.assertTrue(facts["audience_assertion"])
+                self.assertIsNotNone(facts["completed_output_digest"])
+
+    def test_saved_bytes_that_are_not_internally_consistent_leave_the_combined_fact_unknown_in_the_facts(self):
+        host = self.host()
+        host.run(self.MODE)
+        victim = next(c for c in find_calls(host.output, "retained-reference-recovery-ci-job", "history", "inspect"))
+        (victim / "public-output.utf8").write_bytes((victim / "public-output.utf8").read_bytes() + b" ")
+        call = self.inspected(host, self.correlate(host))
+        facts = call["delivery"]["facts"]
+        self.assertEqual(facts["authorized_delivery"], "UNKNOWN")
+        self.assertEqual(facts["native_allow"], "CALL-ID")
+        self.assertEqual(facts["downstream_delivery"], "MISMATCH", "the downstream bytes no longer match the recomputed saved bytes")
 
     def test_an_apparent_release_without_a_delivered_result_is_not_delivery(self):
         host = self.host("release_without_delivery")

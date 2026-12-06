@@ -896,7 +896,7 @@ def correlate_events(events, identity, recipient, window):
     Same-recipient events outside the window, naming another call, or naming no call are counted apart and never used.
     """
     low, high = (window[0] // 1_000_000, window[1] // 1_000_000) if window else (None, None)
-    out = {"assertions": [], "allows": [], "downstream": [], "native_correlation": None,
+    out = {"assertions": [], "allows": [], "native": [], "downstream": [],
            "inventory": {"events": len(events), "foreign": 0, "outside_window": 0, "wrong_call": 0, "unattributed": 0, "malformed": 0}}
     inventory = out["inventory"]
     for e in events:
@@ -941,10 +941,12 @@ def correlate_events(events, identity, recipient, window):
                 if (source.get("id"), source.get("messageID")) != (identity["id"], identity["messageID"]):
                     inventory["wrong_call"] += 1
                     continue
-                out["native_correlation"] = out["native_correlation"] or "CALL-ID"
+                named = "CALL-ID"
             else:
-                out["native_correlation"] = out["native_correlation"] or "WINDOW-ONLY"      # the host event names no call: time and recipient only
+                named = "UNNAMED"                      # the host event names no call: time and recipient only
+            # Each event keeps its OWN correlation: what one event names is never credited to another event.
             out["allows"].append(data)
+            out["native"].append({"data": data, "named": named})
         else:
             for message in data.get("prompt") or []:
                 for part in (message.get("content") if isinstance(message, dict) and isinstance(message.get("content"), list) else []):
@@ -985,7 +987,6 @@ def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
       covers that digest. A window-only or source-less native allow can never prove it, even when the same bytes reached the provider.
     """
     released = [(a.get("metadata") or {}).get("view_sha256") for a in correlated["assertions"] if (a.get("metadata") or {}).get("view_sha256")]
-    allowed = {((e.get("metadata") or {}).get("view_sha256")) for e in correlated["allows"] if e.get("effect") == "allow"}
     result_digest, serialization, detail = retained_output_digest(directory)
     downstream = {"state": "UNKNOWN", "reason": "no provider input carrying this call's tool result was observed"}
     done = [e for e in nested or [] if isinstance(e, dict) and (e.get("data") or {}).get("status") == "completed"]
@@ -998,29 +999,33 @@ def delivery_evidence(directory, correlated, nested, identity, terminal_ok):
             digest = hashlib.sha256(outputs[0]["value"].encode("utf-8")).hexdigest()
             downstream = {"state": "OBSERVED", "digest": digest, "utf8_bytes": len(outputs[0]["value"].encode("utf-8")),
                           "matches_tool_output": digest == result_digest}
-    allow_named = correlated["native_correlation"] == "CALL-ID"
-    allow_for_digest = bool(released and released[0] in allowed)
-    authorized = bool(released and result_digest and released[0] == result_digest and allow_for_digest and allow_named and serialization == "CONSISTENT")
-    value = {"released_digest": released[0] if released else None, "result_digest": result_digest, "serialization": serialization,
-             "native_allow_for_digest": allow_for_digest, "native_correlation": correlated["native_correlation"], "downstream": downstream,
-             "facts": {"audience_assertion": bool(released), "native_allow": ("ABSENT" if not allow_for_digest else correlated["native_correlation"]),
-                       "completed_output_digest": result_digest, "downstream_delivery": downstream["state"],
-                       "authorized_delivery": "PROVEN" if authorized else "UNKNOWN"}}
+    # One native ALLOW event must jointly name this call AND carry the released digest. A named deny/ask, a named allow for another digest
+    # and an unnamed allow are three different events and are never joined into one authorization.
+    target = released[0] if released else None
+    allows = [n for n in correlated["native"] if n["data"].get("effect") == "allow" and (n["data"].get("metadata") or {}).get("view_sha256") == target and target]
+    authorizing = [n for n in allows if n["named"] == "CALL-ID"]
+    native_allow = "CALL-ID" if authorizing else ("WINDOW-ONLY" if allows else "ABSENT")
+    downstream_fact = downstream["state"] if downstream["state"] != "OBSERVED" else ("OBSERVED" if downstream["matches_tool_output"] else "MISMATCH")
+    authorized = bool(authorizing and result_digest and target == result_digest and serialization == "CONSISTENT" and downstream_fact == "OBSERVED")
+    value = {"released_digest": target, "result_digest": result_digest, "serialization": serialization,
+             "native_allow_for_digest": bool(allows), "native_correlation": native_allow if native_allow != "ABSENT" else None, "downstream": downstream,
+             "facts": {"audience_assertion": bool(released), "native_allow": native_allow, "completed_output_digest": result_digest,
+                       "downstream_delivery": downstream_fact, "authorized_delivery": "PROVEN" if authorized else "UNKNOWN"}}
     if not released:
         value["state"] = "NO-DELIVERY"
     elif not terminal_ok or not result_digest:
         value["state"] = "RELEASED-ASSERTION-WITHOUT-DELIVERY"
     elif serialization != "CONSISTENT":
         value["state"] = "OUTPUT-SERIALIZATION-INCONSISTENT"
-    elif released[0] != result_digest:
+    elif target != result_digest:
         value["state"] = "RELEASED-DIGEST-MISMATCH"
-    elif not allow_for_digest:
+    elif not allows:
         value["state"] = "RELEASED-WITHOUT-NATIVE-ALLOW"
     elif downstream["state"] == "UNKNOWN":
         value["state"] = "OUTPUT-DIGEST-BOUND-DOWNSTREAM-UNKNOWN"
     elif downstream["state"] != "OBSERVED" or not downstream["matches_tool_output"]:
         value["state"] = "DOWNSTREAM-MISMATCH"
-    elif not allow_named:
+    elif not authorizing:
         value["state"] = "DOWNSTREAM-OBSERVED-AUTHORIZATION-UNKNOWN"
     else:
         value["state"] = "DELIVERED-DOWNSTREAM-BOUND"
