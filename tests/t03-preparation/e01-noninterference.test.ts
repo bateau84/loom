@@ -10,14 +10,17 @@ import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 import { SemanticReadBudget,SEMANTIC_READ_LIMITS } from "../../src/semantic-read-budget.js"
 import { SemanticReaderUnavailable } from "../../src/semantic-reader.js"
 
-// E01 noninterference: an unrelated Session whose view is refused still costs
-// two actual native decisions. Synthetic owner responses only; no live owner.
-// Shape (matched pair): Other = common + A + five C + one Session refused at
-// discovery = 14 decisions; the denied arm adds B (discovery allowed, view
-// refused) = 16. The fixed forward window is one run list plus attempts 1 and
-// 2 with their memberships (5), a cold commit identity (2) and one final (1).
+// E01 noninterference, refusal-neutral capacity (R2). An independently admitted
+// Session that admission refuses still costs actual native decisions (1 when
+// refused at discovery, 2 when allowed at discovery and refused at view). The
+// read must return exactly the permitted-only result (the oracle: the same
+// invocation with every refused Session removed) whenever the oracle's actual
+// decisions plus the refused Session's fit the allowance, otherwise generic
+// unavailable. Synthetic owner responses only; no live owner.
+// Arms: control = D (refused at discovery, Rs=1); denied = D + B (refused at
+// view, Rs=3); oracle = neither. Each cold commit identity costs 2 decisions.
 type Arm={b:boolean}
-const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;refuseFinal?:boolean;cite?:"commit"|"job"}={})=>{
+const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;refuseFinal?:boolean;cite?:"commit"|"job"|"none";noD?:boolean;bAt?:"view"|"discovery"}={})=>{
   const f=fixture(true)
   const repo="fixture/ci",prefix="/repos/"+repo,repository={id:42,full_name:repo}
   const commits=Array.from({length:options.commits??1},(_,i)=>String.fromCharCode(97+i).repeat(40))
@@ -60,17 +63,17 @@ const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;r
     const known=(oid:string)=>({kind:"known",ref:{kind:"github",locator:locator(oid)}})
     const cited=(oid:string)=>options.cite==="job"?{kind:"known",ref:{kind:"github",locator:"https://github.com/"+repo+"/actions/runs/"+(100+commits.indexOf(oid))+"/attempts/3/jobs/"+((100+commits.indexOf(oid))*10+3)}}:known(oid)
     const authored=(oid:string,statement:string)=>({operation:"add",kind:"assessment",statement,verdict:"inconclusive",session_only:true,
-      semantic:{version:1,subjects:[{kind:"source",ref:cited(oid)}],limitations:["Reported judgment, not verified."]}})
+      semantic:{version:1,...(options.cite==="none"?{}:{subjects:[{kind:"source",ref:cited(oid)}]}),limitations:["Reported judgment, not verified."]}})
     const ids:string[]=[]
     for(const oid of commits)ids.push((await host.invoke("record",authored(oid,"Noninterference shared question A "+oid.slice(0,1)),actor.session_id,actor.agent)).result.claims[0].id)
     for(let i=0;i<(options.cCount??5)+(options.extraC??0);i++)ids.push((await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question C"+i,semantic:{version:1,limitations:["Independent"]}},"t03-c"+i,actor.agent)).result.claims[0].id)
-    await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question D",semantic:{version:1,limitations:["Refused"]}},"t03-d",actor.agent)
+    if(!options.noD)await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question D",semantic:{version:1,limitations:["Refused"]}},"t03-d",actor.agent)
     let bClaim:string|undefined
     if(b)bClaim=(await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference zebrafish B confidential",semantic:{version:1,limitations:["B only"]}},"t03-b",actor.agent)).result.claims[0].id
     const decoded=(r:any)=>r.resources.map((x:string)=>decodeURIComponent(x))
     host.permission.beforeReturn=async req=>{
       const r=decoded(req)
-      if(r.some((x:string)=>x.includes("discover:session:t03-d"))||r.some((x:string)=>x.includes("session:t03-b")&&x.includes(":view:"))||
+      if(r.some((x:string)=>x.includes("discover:session:t03-d"))||r.some((x:string)=>x.includes("session:t03-b")&&(options.bAt==="discovery"?x.includes("discover:"):x.includes(":view:")))||
         options.refuseFinal&&req.metadata?.view_sha256)throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
     }
     return {host,calls,commits,ids,bClaim,known,prefix,run:async(input:Record<string,unknown>,session="t03-fresh")=>{
@@ -85,220 +88,335 @@ const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;r
 }
 const attempts=(result:any)=>[...new Set(result.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="workflow-head").map((r:any)=>r.from.pin.key.kind+":"+r.from.pin.key.run+":"+r.from.pin.key.attempt))].sort()
 const ids=(result:any)=>result.view.propositions.map((p:any)=>canonical(p.id))
-
-test("E01 matched pair: a refused unrelated Session does not change the useful permitted CI frontier",async()=>{
-  const query={operation:"discover",question:"Noninterference shared question"}
-  const control=await arm({b:false}),denied=await arm({b:true})
-  try{
-    const c=await control.run(query),d=await denied.run(query)
-    expect(c.error).toBeUndefined();expect(d.error).toBeUndefined()
-    expect(c.result.status).toBe("available");expect(d.result.status).toBe("available")
-    // Actual assertions, including refusals, stay inside the hard allowance.
-    expect(c.requests.length).toBe(22)
-    expect(d.requests.length).toBe(24)
-    // The fixed forward window: run list, attempts 1 and 2, both memberships.
-    const shape=(calls:string[])=>calls.map(p=>p.replace(/\?.*/,"").replace(/\/git\/commits\/a+$/,"/commit").replace(/^\/actions\/runs\/100/,""))
-    expect(shape(c.calls)).toEqual(shape(d.calls))
-    expect(shape(d.calls).slice(-5)).toEqual(["/actions/runs","/attempts/1","/attempts/1/jobs","/attempts/2","/attempts/2/jobs"])
-    expect(attempts(c.result)).toEqual(attempts(d.result))
-    expect(attempts(d.result).some((a:string)=>a.endsWith(":3"))).toBe(false)
-    expect(attempts(d.result).filter((a:string)=>a.startsWith("ci-job")).length).toBe(2)
-    // A and C authored basis remain; B is not selected, named or disclosed.
-    for(const id of denied.ids)expect(ids(d.result)).toContain(canonical(id))
-    expect(ids(d.result)).not.toContain(canonical(denied.bClaim))
-    expect(JSON.stringify(d.result)).not.toContain("confidential")
-    expect(d.final).toHaveLength(1);expect(c.final).toHaveLength(1)
-    expect(d.final[0].resources.some((r:string)=>decodeURIComponent(r).includes("t03-b"))).toBe(false)
-    expect(d.final[0].metadata.view_sha256).toMatch(/^[0-9a-f]{64}$/)
-    expect(d.requests.at(-1)).toBe(d.final[0])
-  }finally{await control.close();await denied.close()}
-},60000)
-
-test("E01 insufficient result is unchanged and a final refusal returns no handle",async()=>{
-  const denied=await arm({b:true},{refuseFinal:true})
-  try{
-    const refused=await denied.run({operation:"discover",question:"Noninterference shared question"})
-    expect(refused.result?.status).not.toBe("available")
-    expect(refused.result?.view).toBeUndefined()
-    expect(JSON.stringify(refused.result??{})).not.toContain("handle")
-    expect(refused.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
-  }finally{await denied.close()}
-},60000)
-
-
-
-test("E01 insufficient result is unchanged by the refused Session",async()=>{
-  const control=await arm({b:false}),denied=await arm({b:true})
-  try{
-    // Only B's refused Session could match this question.
-    const query={operation:"discover",question:"zebrafish"}
-    const c=await control.run(query),d=await denied.run(query)
-    expect(c.result.status).toBe("insufficient")
-    expect(d.result.status).toBe("insufficient")
-    expect(d.final).toHaveLength(1)
-    expect(JSON.stringify(d.result.view?.propositions??[])).not.toContain("confidential")
-    expect(d.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
-  }finally{await control.close();await denied.close()}
-},60000)
-
-test("E01 reused identity: a required exact job citation is kept and identity is funded once",async()=>{
-  const control=await arm({b:false},{cite:"job"}),denied=await arm({b:true},{cite:"job"})
-  try{
-    const query={operation:"discover",question:"Noninterference shared question"}
-    const c=await control.run(query),d=await denied.run(query)
-    for(const r of [c,d]){
-      expect(r.result.status).toBe("available")
-      expect(attempts(r.result)).toEqual(["ci-job:100:3"])
-      expect(new Set(r.calls).size).toBe(r.calls.length)
-      expect(r.final).toHaveLength(1)
-      expect(r.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
-    }
-    // The refused Session costs exactly its own two actual decisions.
-    expect(d.requests.length-c.requests.length).toBe(2)
-    expect(d.calls).toEqual(c.calls)
-  }finally{await control.close();await denied.close()}
-},60000)
-
-const compareInput=(a:Awaited<ReturnType<typeof arm>>)=>({operation:"compare",question:"Noninterference shared question",left:a.known(a.commits[0]),right:a.known(a.commits[1])})
-for(const [name,cCount,expected] of [["fitting two-subject plan",0,["ci-attempt:100:1","ci-attempt:100:2","ci-attempt:101:1","ci-attempt:101:2","ci-job:100:1","ci-job:100:2","ci-job:101:1","ci-job:101:2"]],
-  ["smaller shape allocation, equal for both sides",3,["ci-attempt:100:1","ci-attempt:101:1","ci-job:100:1","ci-job:101:1"]]] as const)
-test("E01 compare uses one budget for two subjects: "+name,async()=>{
-  const control=await arm({b:false},{commits:2,cCount}),denied=await arm({b:true},{commits:2,cCount})
-  try{
-    const c=await control.run(compareInput(control)),d=await denied.run(compareInput(denied))
-    for(const r of [c,d]){
-      expect(r.result.status).toBe("available")
-      expect(attempts(r.result)).toEqual([...expected])
-      expect(r.final).toHaveLength(1)
-      expect(r.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
-      expect(r.calls.filter((p:string)=>p.includes("/attempts/")&&!p.includes("/jobs")).length).toBe(expected.filter(x=>x.startsWith("ci-attempt")).length)
-    }
-    expect(d.calls).toEqual(c.calls)
-    expect(JSON.stringify(d.result)).not.toContain("confidential")
-  }finally{await control.close();await denied.close()}
-},60000)
-
-test("E01 compare that cannot fit is honestly unavailable, with no partial view or final grant",async()=>{
-  const denied=await arm({b:true},{commits:2,cCount:9})
-  try{
-    const r=await denied.run(compareInput(denied))
-    expect(r.result.status).toBe("unavailable")
-    expect(r.result.view).toBeUndefined()
-    expect(r.result.comparison??null).toBeNull()
-    expect(r.final).toHaveLength(0)
-    expect(r.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
-  }finally{await denied.close()}
-},60000)
-
-test("E01 compare final refusal returns no view and no handle",async()=>{
-  const denied=await arm({b:true},{commits:2,cCount:0,refuseFinal:true})
-  try{
-    const r=await denied.run(compareInput(denied))
-    expect(r.result?.status).not.toBe("available")
-    expect(r.result?.view).toBeUndefined()
-    expect(JSON.stringify(r.result??{})).not.toContain("handle")
-    expect(r.final).toHaveLength(1)
-  }finally{await denied.close()}
-},60000)
-
-// Owner-aware spending: a planned stage spends its own held capacity through
-// the owner guard and the actual charge, including the last held slot.
-const limits={maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000}
-const spend=(b:SemanticReadBudget,tag:string,audience:()=>void=()=>{},recover=false)=>b.permission(["loom:test:"+tag],"common",0,audience,()=>{},recover)
-const budgetAt=async(used:number)=>{
-  const b=new SemanticReadBudget(new AbortController().signal,limits)
-  b.reserveFinal(["loom:test:final"],0)
-  for(let i=0;i<used;i++)await spend(b,"u"+i)
-  return b
+// Opaque values (record ids, revisions, tokens, times, fixture paths) normalized;
+// order, text, relations, actions and labels are compared as returned.
+const scrub=(text:string)=>text
+  .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,"<id>").replace(/[0-9a-f]{64}/g,"<h64>").replace(/\b[0-9a-f]{12}\b/g,"<h12>")
+  .replace(/sk1_[A-Za-z0-9_-]+/g,"<token>").replace(/"as_of":"[^"]*"/g,'"as_of":"<t>"').replace(/\/tmp\/loom-t03-local-[A-Za-z0-9]+/g,"<fixture>")
+// Opaque values (record ids, revisions, tokens, times, fixture paths) are
+// normalized. Records that tie on rank are ordered by their opaque random ids
+// in every world, so the three arrays of selected items are compared as sets of
+// their normalized content; all text, relations, actions and labels are exact.
+const normal=(value:any)=>{
+  const view=value?.view
+  if(!view)return scrub(JSON.stringify(value))
+  const sorted=(items:unknown[])=>items.map(x=>scrub(JSON.stringify(x))).sort()
+  return scrub(JSON.stringify({...value,view:{...view,propositions:sorted(view.propositions),navigation:sorted(view.navigation),record_references:sorted(view.record_references),expand:undefined}}))
 }
-test("planned owner spends its last held slot; others cannot; a pre-native refusal spends nothing",async()=>{
-  const b=await budgetAt(17)
-  expect(b.planOwnerWork(7,0)).toEqual({forward:6,reselect:0})
-  // Leftover work cannot take planned capacity (24 - 17 used - 1 final - 6 held).
-  await expect(spend(b,"outsider")).rejects.toThrow()
-  const c=await budgetAt(17)
-  c.planOwnerWork(6,0)
+const nonB=(r:any)=>{const sessions=(res:string[])=>res.map(x=>decodeURIComponent(x))
+  return sessions(r.final[0]?.resources??[]).filter((x:string)=>!x.includes("t03-d")&&!x.includes("t03-b")).map(normalFixture).sort()}
+const normalFixture=(x:string)=>scrub(x)
+const shape=(calls:string[])=>calls.map(p=>p.replace(/\?.*/,"").replace(/\/git\/commits\/(.)\1+$/,"/commit-$1"))
+type Run=Awaited<ReturnType<Awaited<ReturnType<typeof arm>>["run"]>>
+// One run of a shape in a fresh fixture, in the given world.
+const world=async(world:"oracle"|"control"|"denied",options:Parameters<typeof arm>[1],input:(a:Awaited<ReturnType<typeof arm>>)=>Record<string,unknown>)=>{
+  const a=await arm({b:world==="denied"},{...options,noD:world==="oracle"||options.noD})
+  try{return {run:await a.run(input(a)),ids:a.ids,bClaim:a.bClaim}}finally{await a.close()}
+}
+const discover={operation:"discover",question:"Noninterference shared question"}
+const subjectless=()=>discover
+const comparison=(a:Awaited<ReturnType<typeof arm>>)=>({operation:"compare",question:"Noninterference shared question",left:a.known(a.commits[0]),right:a.known(a.commits[1])})
+const explicit=(a:Awaited<ReturnType<typeof arm>>)=>({...discover,subject:a.known(a.commits[0])})
+const equalToOracle=(oracle:Run,run:Run,rs:number)=>{
+  expect(run.error).toBeUndefined()
+  expect(run.result.status).toBe(oracle.result.status)
+  // Same response (opaque values normalized), owner-call sequence, mapped final union.
+  expect(normal(run.result)).toBe(normal(oracle.result))
+  expect(shape(run.calls)).toEqual(shape(oracle.calls))
+  expect(nonB(run)).toEqual(nonB(oracle))
+  expect(run.final).toHaveLength(1)
+  expect(run.final[0].resources.some((r:string)=>decodeURIComponent(r).includes("t03-b"))).toBe(false)
+  expect(run.requests.length).toBe(oracle.requests.length+rs)
+  expect(run.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
+}
+const unavailableRun=(run:Run)=>{
+  expect(run.error).toBeUndefined()
+  expect(run.result.status).toBe("unavailable")
+  expect(run.result.view).toBeUndefined();expect(run.result.comparison??null).toBeNull()
+  expect(JSON.stringify(run.result)).not.toContain("sk1_")
+  expect(run.final).toHaveLength(0)
+  expect(run.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
+}
+type Row=readonly [name:string,options:Parameters<typeof arm>[1],input:(a:Awaited<ReturnType<typeof arm>>)=>Record<string,unknown>,oracleRequests:number,opaque:number,control:"same"|"unavailable",denied:"same"|"unavailable"]
+// Thresholds: equal to the oracle (request count O+Rs) when O+Rs fits, else
+// generic unavailable. Observed totals are recorded; no page shape is asserted.
+const rows:Row[]=[
+  ["subjectless 5C (observed fitting pair)",{cCount:5},subjectless,21,0,"same","same"],
+  ["subjectless 6C",{cCount:6},subjectless,23,0,"same","unavailable"],
+  ["subjectless 7C",{cCount:7},subjectless,24,0,"unavailable","unavailable"],
+  ["compare 0C",{commits:2,cCount:0},comparison,18,0,"same","same"],
+  ["compare 2C",{commits:2,cCount:2},comparison,22,0,"same","unavailable"],
+  ["compare 4C (one pair per side)",{commits:2,cCount:4},comparison,22,0,"same","unavailable"],
+  // The reselect qualification and its held recheck are two opaque admission slots.
+  ["explicit subject 4C",{cCount:4},explicit,19,2,"same","same"],
+  ["explicit subject 7C",{cCount:7},explicit,22,2,"unavailable","unavailable"],
+]
+for(const [name,options,input,oracleRequests,opaque,control,denied] of rows)
+test("E01 R2 threshold: "+name,async()=>{
+  const oracle=await world("oracle",options,input),c=await world("control",options,input),d=await world("denied",options,input)
+  expect(oracle.run.result.status).toBe("available")
+  expect(oracle.run.requests.length).toBe(oracleRequests)
+  console.log("E01 R2 observed",JSON.stringify({name,oracle:oracle.run.requests.length,control:[c.run.result.status,c.run.requests.length],denied:[d.run.result.status,d.run.requests.length],predicted:[oracleRequests+opaque+1,oracleRequests+opaque+3]}))
+  if(control==="same")equalToOracle(oracle.run,c.run,1);else unavailableRun(c.run)
+  if(denied==="same")equalToOracle(oracle.run,d.run,3);else unavailableRun(d.run)
+  // The oracle itself fits only if its decisions plus the refused ones do not exceed 24.
+  expect((control==="same")).toBe(oracleRequests+opaque+1<=SEMANTIC_READ_LIMITS.permissionCalls)
+  expect((denied==="same")).toBe(oracleRequests+opaque+3<=SEMANTIC_READ_LIMITS.permissionCalls)
+  for(const r of [oracle,c,d])if(r.run.result.view){
+    expect(JSON.stringify(r.run.result)).not.toContain("confidential")
+    if(r.bClaim)expect(ids(r.run.result)).not.toContain(canonical(r.bClaim))
+  }
+},120000)
+
+test("E01 R2 matched pair keeps the useful permitted basis: two attempts, A and C, exact final allow",async()=>{
+  const c=await world("control",{cCount:5},subjectless),d=await world("denied",{cCount:5},subjectless)
+  for(const r of [c,d]){
+    expect(attempts(r.run.result).filter((a:string)=>a.startsWith("ci-job"))).toEqual(["ci-job:100:1","ci-job:100:2"])
+    expect(attempts(r.run.result).some((a:string)=>a.endsWith(":3"))).toBe(false)
+    for(const id of r.ids)expect(ids(r.run.result)).toContain(canonical(id))
+    expect(r.run.requests.at(-1)).toBe(r.run.final[0])
+    expect(r.run.final[0].metadata.view_sha256).toMatch(/^[0-9a-f]{64}$/)
+  }
+  expect(c.run.requests.length).toBe(22);expect(d.run.requests.length).toBe(24)
+},60000)
+
+test("E01 R2 one-pair compare is equal to the oracle when only a Session refused at discovery is added",async()=>{
+  const options={commits:2,cCount:4,noD:true}
+  const oracle=await world("oracle",options,comparison),arm1=await world("denied",{...options,bAt:"discovery" as const},comparison)
+  expect(attempts(oracle.run.result)).toEqual(["ci-attempt:100:1","ci-attempt:101:1","ci-job:100:1","ci-job:101:1"])
+  equalToOracle(oracle.run,arm1.run,1)
+},60000)
+
+test("E01 R2 insufficient result is unchanged and a final refusal returns no view and no handle",async()=>{
+  const query={operation:"discover",question:"zebrafish"}
+  const oracle=await world("oracle",{cCount:3},()=>query),d=await world("denied",{cCount:3},()=>query)
+  expect(oracle.run.result.status).toBe("insufficient");expect(d.run.result.status).toBe("insufficient")
+  expect(d.run.final).toHaveLength(1)
+  expect(JSON.stringify(d.run.result.view?.propositions??[])).not.toContain("confidential")
+  const refused=await world("denied",{cCount:5,refuseFinal:true},subjectless)
+  expect(refused.run.result?.status).not.toBe("available")
+  expect(refused.run.result?.view).toBeUndefined()
+  expect(JSON.stringify(refused.run.result??{})).not.toContain("handle")
+  expect(refused.run.final).toHaveLength(1)
+  expect(refused.run.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
+  const compareRefused=await world("denied",{commits:2,cCount:0,refuseFinal:true},comparison)
+  expect(compareRefused.run.result?.view).toBeUndefined()
+  expect(compareRefused.run.final).toHaveLength(1)
+},120000)
+
+test("E01 R2 reused identity: a required exact job citation is kept, identity funded once, same as the oracle",async()=>{
+  const oracle=await world("oracle",{cite:"job"},subjectless),c=await world("control",{cite:"job"},subjectless),d=await world("denied",{cite:"job"},subjectless)
+  for(const r of [oracle,c,d]){
+    expect(attempts(r.run.result)).toEqual(["ci-job:100:3"])
+    expect(new Set(r.run.calls).size).toBe(r.run.calls.length)
+  }
+  equalToOracle(oracle.run,c.run,1);equalToOracle(oracle.run,d.run,3)
+},60000)
+
+test("E01 R2 explicit subject keeps the planned reselect action, callable, equal to the oracle",async()=>{
+  const oracle=await world("oracle",{cCount:4},explicit),d=await world("denied",{cCount:4},explicit)
+  for(const r of [oracle,d]){
+    const reselect=r.run.result.view.navigation.find((n:any)=>n.purpose==="reselect")
+    expect(reselect).toBeDefined()
+    expect(JSON.stringify(r.run.result.view.gaps)).not.toContain("requires an independently supplied eligible locator")
+  }
+  equalToOracle(oracle.run,d.run,3)
+  const a=await arm({b:true},{cCount:4})
+  try{
+    const first=await a.run(explicit(a)),action=first.result.view.navigation.find((n:any)=>n.purpose==="reselect")
+    const again=await a.run(action.input)
+    expect(again.result.status).toBe("available")
+    expect(JSON.stringify(again.result)).not.toContain("confidential")
+  }finally{await a.close()}
+},120000)
+
+// Grouped admission is unchanged: just over the independent threshold a refused
+// required group is generic unavailable although the permitted subset would fit
+// independently; no member credit, split, retry or fallback.
+test("E01 R2 grouped admission just over the threshold: refused group is unavailable, no member adjustment",async()=>{
+  const independent=await world("denied",{cCount:9,noD:true,cite:"none"},subjectless)   // A + 9 C + B = 11 inventory Sessions
+  const grouped=await world("denied",{cCount:10,noD:true,cite:"none"},subjectless)       // 12: grouped
+  const permitted=await world("oracle",{cCount:10,noD:true,cite:"none"},subjectless)    // the permitted subset alone fits
+  // Not unavailable: the permitted subset is answered independently (the
+  // documented insufficient/available outcome of the question itself).
+  expect(permitted.run.result.status).not.toBe("unavailable")
+  expect(independent.run.result.status).toBe(permitted.run.result.status)
+  unavailableRun(grouped.run)
+  // One group per stage: not a per-member retry or split.
+  expect(grouped.run.requests.length).toBeLessThanOrEqual(4)
+},120000)
+
+// Budget level. Synthetic callbacks only.
+const limits={maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000}
+const ok=()=>{}
+const decide=(b:SemanticReadBudget,tag:string,audience:()=>void=ok,native:()=>void=ok,recover=false)=>b.permission(["loom:test:"+tag],"common",0,audience,native,recover)
+const fresh=()=>new SemanticReadBudget(new AbortController().signal,limits)
+// Two refunded source decisions (one refused unit), then `common` more decisions
+// and the final reservation: physical room left beyond the final is `24-2-common-1-... `.
+const refusedUnit=async(b:SemanticReadBudget)=>{
+  b.inventory(1)
+  const mark=b.unitMark()
+  await b.permission(["loom:evidence:discover:session:b"],"source",1,ok,ok)
+  await b.permission(["loom:evidence:inspect:session:b:view:x"],"source",1,ok,ok)
+  b.refundRefusedUnit(mark,2)
+  return mark
+}
+const spentTo=async(b:SemanticReadBudget,used:number)=>{
+  b.reserveFinal(["loom:test:final"],0)
+  for(let i=b.accounting().permissionCalls;i<used;i++)await decide(b,"u"+i)
+}
+const unavailableCall=async(work:()=>Promise<unknown>)=>{try{await work()}catch(error){return error instanceof SemanticReaderUnavailable}return false}
+
+test("spend boundary: an optional audience refusal at a logical slot costs nothing; an eligible unaffordable decision is sticky",async()=>{
+  const b=fresh();await refusedUnit(b);await spentTo(b,23)
+  // 23 actual decisions (2 refunded) + the final: no physical slot beyond the final, one logical slot.
+  expect(b.canStage(1)).toBe(true)
+  const before=b.accounting().permissionCalls
+  expect(await b.permission(["loom:test:audience"],"common",0,()=>{throw new SemanticReaderUnavailable()},()=>{throw Error("native must not run")},true)).toBe(false)
+  expect(b.accounting().permissionCalls).toBe(before)
+  b.check()                                  // not failed: a useful read can continue
+  let native=0,finalNative=0
+  expect(await unavailableCall(()=>b.permission(["loom:test:eligible"],"common",0,ok,()=>{native++}))).toBe(true)
+  expect(native).toBe(0)
+  expect(()=>b.check()).toThrow(SemanticReaderUnavailable)                  // sticky
+  expect(await unavailableCall(()=>b.final(["loom:test:final"],"{}",0,ok,()=>{finalNative++}))).toBe(true)
+  expect(finalNative).toBe(0)                // no final grant after the shortfall
+})
+
+test("owner spends through its last entitled slot; others cannot take it; a native refusal is one charge",async()=>{
+  const b=fresh();await spentTo(b,17)
+  // Decision view: 24 - 17 - final = 6 for the plan; one commit, cold identity: 2 + 5 clipped to 6.
+  expect(b.planOwnerWork(1,2,0)).toEqual({forward:6,reselect:0,pairs:2})
+  expect(b.canStage(1)).toBe(false)           // not available to other work
+  expect(await unavailableCall(()=>decide(b,"outsider"))).toBe(true)
+  const c=fresh();await spentTo(c,17);c.planOwnerWork(1,2,0)
   await c.plannedForward(async()=>{
     const before=c.accounting().permissionCalls
-    expect(await c.permission(["loom:test:refused"],"common",0,()=>{throw new SemanticReaderUnavailable()},()=>{},true)).toBe(false)
+    expect(await c.permission(["loom:test:refused"],"common",0,()=>{throw new SemanticReaderUnavailable()},ok,true)).toBe(false)
     expect(c.accounting().permissionCalls).toBe(before)
-    expect(c.plannedHolds()).toBe(6)
-    for(let i=0;i<6;i++){expect(c.canForward("s")).toBe(true);await spend(c,"own"+i)}
-    expect(c.plannedHolds()).toBe(0)
+    expect(c.plannedWork().forward).toBe(6)
+    for(let i=0;i<6;i++){expect(c.canForward("s")).toBe(true);await decide(c,"own"+i)}
+    expect(c.plannedWork().forward).toBe(0)
     expect(c.canForward("s")).toBe(false)
-    await expect(spend(c,"seventh")).rejects.toThrow()
+    expect(await unavailableCall(()=>decide(c,"seventh"))).toBe(true)
   })
   expect(c.accounting().permissionCalls).toBe(23)
 })
-test("a native refusal by the planned owner is one actual charge",async()=>{
-  const b=await budgetAt(20)
-  b.planOwnerWork(3,0)
+
+test("a native refusal by the planned owner is one actual charge and spends one entitlement",async()=>{
+  const b=fresh();await spentTo(b,20);b.planOwnerWork(1,0,0)   // forward = 3
   await b.plannedForward(async()=>{
-    await b.permission(["loom:test:native-refusal"],"common",0,()=>{},()=>{})
+    await decide(b,"native")
     expect(b.accounting().permissionCalls).toBe(21)
-    expect(b.plannedHolds()).toBe(2)
+    expect(b.plannedWork().forward).toBe(2)
   })
 })
-test("required work outranks a planned reselect and unspent holds leave a replay's opaque count",async()=>{
-  const b=await budgetAt(19)
-  expect(b.planOwnerWork(2,2)).toEqual({forward:2,reselect:2})
-  expect(b.futureOpaqueAdmissions()).toBe(0)
-  // Forward cannot buy the reselect capacity; required work can take it.
-  await b.plannedForward(async()=>{await spend(b,"f1");await spend(b,"f2")})
-  await spend(b,"required")
-  expect(b.plannedHolds()).toBe(0)
-  expect(b.accounting().permissionCalls).toBe(22)
+
+test("required work outranks a planned reselect and never takes the forward entitlement",async()=>{
+  const b=fresh();await spentTo(b,20)
+  expect(b.planOwnerWork(1,0,2)).toEqual({forward:1,reselect:2,pairs:2})   // 24-20-final=3: reselect first
+  await decide(b,"required")                  // not coverable with both plans outstanding: the reselect plan yields
+  expect(b.plannedWork()).toEqual({forward:1,reselect:0})
+  expect(b.accounting().permissionCalls).toBe(21)
 })
 
-// Source bound for the aggregate byte/character/value allowance: the widest
-// supported shape (the 902-resource profile; 120-character identifiers whose
-// every ':' is a percent-encoded triple) stays inside it, with and without the
-// two decisions of one refused Session, so an identical permitted union is
-// never treated differently because earlier decisions consumed the allowance.
-for(const refused of [false,true])test("aggregate allowance bound at the widest supported shape"+(refused?" with one refused Session":""),async()=>{
-  const enc=encodeURIComponent
-  const sid=(i:number)=>String(i).padStart(3,"0")+":".repeat(117),recipient="r".repeat(1)+":".repeat(119)
-  const n=refused?289:290
-  const discover=Array.from({length:n},(_,i)=>"loom:evidence:discover:session:"+enc(sid(i)))
-  const views=Array.from({length:n},(_,i)=>[
-    "loom:evidence:inspect:session:"+enc(sid(i))+":view:engineering-history",
-    "loom:evidence:disclose:session:"+enc(sid(i))+":view:engineering-history:recipient:"+enc(recipient)]).flat()
-  const repo="o".repeat(39)+"/"+"n".repeat(100)
-  const external=Array.from({length:16},(_,i)=>"loom:evidence:external:github:"+repo+":GET:"+enc("/repos/"+repo+"/actions/runs/"+i+"/attempts/1/jobs?per_page=100")+":recipient:"+enc(recipient))
-  const common=["loom:test:inventory"]
-  const b=new SemanticReadBudget(new AbortController().signal,limits)
-  b.reserveFinal([...common,...discover,...views],0)
-  await b.permission(common,"common",0,()=>{},()=>{})
-  b.inventory(289+1)
-  await b.permission(discover,"source",n,()=>{},()=>{})
-  await b.permission(views,"source",n,()=>{},()=>{})
-  if(refused){await b.permission(["loom:evidence:discover:session:b"],"source",1,()=>{},()=>{});await b.permission(["loom:evidence:inspect:session:b:view:x"],"source",1,()=>{},()=>{})}
-  for(const r of external)await b.permission([r],"common",0,()=>{},()=>{})
-  const union=[...common,...discover,...views,...external]
-  expect(union.length).toBeLessThanOrEqual(limits.maxResources)
-  expect(b.tryExtendFinal(union)).toBe(true)
-  await b.final(union,"{}",0,()=>{},()=>{})
-  const a=b.accounting()
-  expect(a.permissionBytes).toBeLessThan(1048576)
-  console.log("E01 aggregate bound",JSON.stringify({refused,union:union.length,permissionBytes:a.permissionBytes,permissionChars:a.permissionChars,permissionValues:a.permissionValues}))
-},60000)
-// An explicit external subject plans its reselect action (one qualification and
-// one held recheck) from the request shape, so two refused decisions of an
-// unrelated Session cannot remove the action that leftover capacity used to decide.
-test("E01 explicit subject: the planned reselect action is kept and callable with and without the refused Session",async()=>{
-  const control=await arm({b:false},{cCount:4}),denied=await arm({b:true},{cCount:4})
-  try{
-    for(const a of [control,denied]){
-      const r=await a.run({operation:"discover",question:"Noninterference shared question",subject:a.known(a.commits[0])})
-      expect(r.result.status).toBe("available")
-      const reselect=r.result.view.navigation.find((n:any)=>n.purpose==="reselect")
-      expect(reselect).toBeDefined()
-      expect(JSON.stringify(r.result.view.gaps)).not.toContain("requires an independently supplied eligible locator")
-      expect(r.final).toHaveLength(1)
-      expect(r.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
-      const again=await a.run(reselect.input)
-      expect(again.result.status).toBe("available")
-      expect(JSON.stringify(again.result)).not.toContain("confidential")
-    }
-  }finally{await control.close();await denied.close()}
-},60000)
+test("plan sizing: the floor and compare all-or-none come from the decision view only",async()=>{
+  const a=fresh();await spentTo(a,21)
+  expect(a.planOwnerWork(1,2,0)).toEqual({forward:0,reselect:0,pairs:2})   // identity + run list unfunded
+  const c=fresh();await spentTo(c,19)
+  expect(c.planOwnerWork(2,0,0)).toEqual({forward:3*2*0+2*(1+2*0),reselect:0,pairs:0}) // 4 free: one pair per side needs 6
+  const d=fresh();await spentTo(d,22)
+  expect(d.planOwnerWork(2,0,0)).toEqual({forward:0,reselect:0,pairs:0})   // not even two run lists: none for both
+})
+
+test("refund guards: only an unpinned admission source unit, once, with the measured decisions",async()=>{
+  const b=fresh();b.inventory(2)
+  const m1=b.unitMark()
+  await b.permission(["loom:evidence:discover:session:b"],"source",1,ok,ok)
+  expect(()=>b.refundRefusedUnit(m1,2)).toThrow(SemanticReaderUnavailable)   // wrong count: fail closed
+  const c=fresh();c.inventory(2)
+  const m=c.unitMark()
+  await c.permission(["loom:evidence:discover:session:b"],"source",1,ok,ok)
+  c.refundRefusedUnit(m,1)
+  expect(await unavailableCall(async()=>c.refundRefusedUnit(m,1))).toBe(true)   // no double count
+  const d=fresh();const dm=d.unitMark()
+  await decide(d,"common-not-source")
+  expect(()=>d.refundRefusedUnit(dm,1)).toThrow(SemanticReaderUnavailable)  // a non-source decision is never refunded
+  const e=fresh();const em=e.unitMark();e.reserveFinal(["loom:test:f"],0)
+  expect(()=>e.refundRefusedUnit(em,1)).toThrow(SemanticReaderUnavailable)  // not after the final reservation
+})
+
+test("the decision view never changes the spend view or the receipts",async()=>{
+  const plain=fresh(),refused=fresh()
+  await refusedUnit(refused)
+  await spentTo(plain,10);await spentTo(refused,12)
+  const a=plain.accounting(),r=refused.accounting()
+  expect(r.permissionCalls-a.permissionCalls).toBe(2)         // every actual decision still counts once
+  expect(Object.keys(r).sort()).toEqual(Object.keys(a).sort())  // no refund counter in a receipt
+  // Choices see the permitted-only allowance: 24 - 10 decisions - final = 13 in both.
+  expect(refused.canStage(13)).toBe(true);expect(refused.canStage(14)).toBe(false)
+  expect(plain.canStage(13)).toBe(true);expect(plain.canStage(14)).toBe(false)
+})
+
+test("a replay's opaque admissions: one spent opaque plus one held recheck is two; plans and refusals add nothing",async()=>{
+  for(const withRefused of [false,true]){
+    const b=fresh();if(withRefused)await refusedUnit(b)
+    b.reserveFinal(["loom:test:final"],0)
+    expect(b.futureOpaqueAdmissions()).toBe(0)
+    b.planOwnerWork(1,2,2)                                   // logical entitlements: still zero
+    expect(b.futureOpaqueAdmissions()).toBe(0)
+    b.takeReselect()
+    await b.optionalDecision(()=>{})
+    b.reservePermit()
+    expect(b.futureOpaqueAdmissions()).toBe(2)
+  }
+})
+
+// Aggregate byte/character/value allowance. The same permitted decisions and
+// the same final union; the refusal world also has one refunded unit of
+// measured size. Decision view fits but the real totals do not: sticky failure
+// and no final call, while the oracle finishes. Neither fits: identical results.
+const bigName=(n:number)=>"loom:evidence:big:"+"x".repeat(n)
+const LIMIT=1048576
+const witness=async(refused:boolean,extension:(used:number,refundedBytes:number)=>number)=>{
+  const b=fresh();let unit=0
+  if(refused){
+    b.inventory(1);const mark=b.unitMark()
+    await b.permission([bigName(100000)],"source",1,ok,ok)
+    await b.permission([bigName(100000).replace("big","bigview")],"source",1,ok,ok)
+    b.refundRefusedUnit(mark,2);unit=b.accounting().permissionBytes
+  }
+  b.reserveFinal(["loom:test:final"],0)
+  await b.permission([bigName(500000).replace("big","permitted")],"common",0,ok,ok)
+  const used=b.accounting().permissionBytes
+  return {b,used,unit}
+}
+const sizeFor=(room:number)=>{const base=JSON.stringify(["loom:test:final",""]).length;return Math.max(1,room-base)}
+test("byte witness (a): decision view fits, real totals do not: refusal world fails with no final call, oracle finishes",async()=>{
+  const probe=await witness(true,()=>0)
+  // Union bytes M with  used-unit+M <= LIMIT < used+M.
+  const M=LIMIT-(probe.used-probe.unit)-Math.floor(probe.unit/2)
+  const union=["loom:test:final","e".repeat(sizeFor(M))]
+  const oracle=await witness(false,()=>0),refused=await witness(true,()=>0)
+  expect(oracle.used).toBe(refused.used-refused.unit)
+  expect(oracle.b.tryExtendFinal(union)).toBe(true)
+  let finalNative=0
+  await oracle.b.final(union,"{}",0,ok,()=>{finalNative++})
+  expect(finalNative).toBe(1)
+  expect(()=>refused.b.tryExtendFinal(union)).toThrow(SemanticReaderUnavailable)
+  let refusedFinal=0
+  expect(await unavailableCall(()=>refused.b.final(["loom:test:final"],"{}",0,ok,()=>{refusedFinal++}))).toBe(true)
+  expect(refusedFinal).toBe(0)
+})
+test("byte witness (b): neither world fits, the optional extension is skipped identically and the result is unchanged",async()=>{
+  const probe=await witness(true,()=>0)
+  const M=LIMIT-(probe.used-probe.unit)+1000
+  const union=["loom:test:final","e".repeat(sizeFor(M))]
+  for(const refused of [false,true]){
+    const w=await witness(refused,()=>0)
+    expect(w.b.tryExtendFinal(union)).toBe(false)
+    let finalNative=0
+    await w.b.final(["loom:test:final"],"{}",0,ok,()=>{finalNative++})
+    expect(finalNative).toBe(1)
+  }
+})

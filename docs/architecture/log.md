@@ -9,6 +9,7 @@ timestamp: 2026-11-30T00:00:00Z
 ## 2026-12-07
 
 - E01 production correction (local, unpublished): [ARS-017](/docs/architecture/spec/ars-017-semantic-engineering-access.md) §2.3/§3 record the fixed CI forward window, planned owner work and the compare/reselect rules; [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) I4 names the offline witness. Accepted scope, requirements and the 24/8/16 ceilings are unchanged; the optional third attempt is no longer part of an unpinned forward result. Independent review outstanding.
+- E01 R2 (local, unpublished): the E01 planning paragraph of ARS-017 §3 is superseded by the refusal-neutral two-view rule (decision view for choices, spend view for every actual cost, sticky generic unavailable on a physical shortfall); the unproven aggregate-bytes sentence is withdrawn. Requirements and the 24/8/16 ceilings unchanged.
 
 ## 2026-11-30
 

@@ -1342,9 +1342,10 @@ export function githubSemanticAccess(options:CIStageOptions){
     const evidence:DocumentContinuityEvidence=Object.freeze({old,next,basis,changeMessage:commit.message})
     // Optional qualification may leave an independently useful exact
     // source available. A previously bound positive proof must requalify.
-    if(!budget.admission.canUse(2))return
+    // Chosen from the decision view; paid from the spend view (sticky on shortfall).
+    if(!budget.canOptional(2))return
     let scope:string|undefined
-    await budget.admission.run(async()=>{
+    await budget.optionalDecision(async()=>{
       try{scope=await owner(evidence)}
       catch(error){if(!(error instanceof SemanticReaderUnavailable)||error instanceof SemanticReadInvalidated)throw error}
     })
@@ -1352,7 +1353,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(scope===undefined){continuities.set(key,undefined);return}
     if(typeof scope!=="string"||!scope.trim()||scope.length>1000)throw new SemanticReadInvalidated()
     const fact:DocumentContinuity=Object.freeze({old,next,basis,scope})
-    const permit=budget.admission.reserve()
+    const permit=budget.reservePermit()
     rechecks.push(async()=>{await permit(async()=>{
       if(await owner(evidence)!==fact.scope)throw new SemanticReadInvalidated()
     });budget.check()})

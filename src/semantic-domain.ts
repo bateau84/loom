@@ -139,9 +139,13 @@ export async function admitCurrentLedgerDomains(store:Store,authority:LedgerRead
   const commit=(id:string)=>admitted.push(Object.freeze({sessionID:id,resources:distinct([discovery(id),...view(id,invocation.sessionID)])}))
   if(independent){
     for(const id of ids){
-      if(!await assert([discovery(id)],"source",1)){if(pinned)return unavailable();continue}
+      // A recoverable exclusion of one independently admitted fresh Session is
+      // absent from the permitted-only invocation: only the decision view
+      // forgets its actual decisions (a replay's refusal is unavailable).
+      const mark=pinned?undefined:budget.unitMark()
+      if(!await assert([discovery(id)],"source",1)){if(!mark)return unavailable();budget.refundRefusedUnit(mark,1);continue}
       await lookup(id)
-      if(!await assert(view(id,invocation.sessionID),"source",1)){if(pinned)return unavailable();continue}
+      if(!await assert(view(id,invocation.sessionID),"source",1)){if(!mark)return unavailable();budget.refundRefusedUnit(mark,2);continue}
       commit(id)
     }
   }else if(ids.length){
@@ -412,14 +416,12 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   // that cannot hold two full windows gets the same smaller one for both.
   let ciPairs=FORWARD_ATTEMPT_PAIRS
   const planCI=(commits:readonly GitHubCommitPin[],explicitSubject:boolean)=>{
-    if(!github||!options?.projection)return {forward:0,reselect:0}
+    if(!github||!options?.projection)return {forward:0,reselect:0,skip:false}
     const distinctCommits=[...new Map(commits.map(c=>[canonical(c),c])).values()]
     const cold=distinctCommits.filter(c=>!github.identityAdmitted(c)).length*2
-    const reselect=explicitSubject&&authority.assertQualifiedLocator?2:0
-    const room=()=>budget.uncommitted()-reselect
-    ciPairs=FORWARD_ATTEMPT_PAIRS
-    if(distinctCommits.length>1)while(ciPairs>0&&distinctCommits.length*(1+2*ciPairs)+cold>room())ciPairs--
-    return budget.planOwnerWork(distinctCommits.length?distinctCommits.length*(1+2*ciPairs)+cold:0,reselect)
+    const planned=budget.planOwnerWork(distinctCommits.length,cold,explicitSubject&&authority.assertQualifiedLocator?2:0)
+    ciPairs=planned.pairs
+    return {...planned,skip:distinctCommits.length>0&&planned.forward===0}
   }
   const endCIPlan=()=>{budget.releaseForwardPlan()}
   const includeCI=async(subject:GitHubCommitPin,pinned?:GitHubCIFrontier)=>{
@@ -466,16 +468,16 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     if(!pin||isLedgerPin(pin)||!authority.assertQualifiedLocator||!externalPins.has(canonical(pin)))return undefined
     const locator=pin.resolution.locator
     if(publicLocators.has(locator))return locator
-    // The planned qualification and its one held recheck, else leftover.
-    budget.releaseReselectPlan()
-    if(!budget.admission.canUse(2))return undefined
+    // The planned qualification and its one held recheck (or the same choice
+    // from the decision view when none was planned); paid from the spend view.
+    if(!budget.takeReselect())return undefined
     let eligible=false
-    await budget.admission.run(async()=>{
+    await budget.optionalDecision(async()=>{
       try{await authority.assertQualifiedLocator!(locator);eligible=true}
       catch(error){if(!(error instanceof SemanticReaderUnavailable)||error instanceof SemanticReadInvalidated)throw error}
     })
     if(!eligible)return undefined
-    publicLocators.set(locator,{pin,permit:budget.admission.reserve()})
+    publicLocators.set(locator,{pin,permit:budget.reservePermit()})
     jobOffers=planJobOffers(resources)
     return locator
   }
