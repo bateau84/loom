@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-30T00:00:00Z
 ---
 
+## 2026-12-07
+
+- E01 production correction (local, unpublished): [ARS-017](/docs/architecture/spec/ars-017-semantic-engineering-access.md) §2.3/§3 record the fixed CI forward window, planned owner work and the compare/reselect rules; [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) I4 names the offline witness. Accepted scope, requirements and the 24/8/16 ceilings are unchanged; the optional third attempt is no longer part of an unpinned forward result. Independent review outstanding.
+
 ## 2026-11-30
 
 - A02.5: resolved specification gaps from [C02](https://github.com/bateau84/loom/issues/227#issuecomment-7291636676) in [ARS-016](/docs/architecture/spec/ars-016-semantic-engineering-knowledge.md), [ARS-017](/docs/architecture/spec/ars-017-semantic-engineering-access.md), [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) and [ARS-019](/docs/architecture/spec/ars-019-independent-permission-admission.md): retain authorized owner-resolution pins across restart independently of legacy fields/handles; distinguish current-host requested potentially interactive discovery from future H2 non-prompting admission; separate typed read actions from standalone recording-reference offers and origin bindings. Preserve accepted architecture, attention refinements, H1/H2/ARS-003/Q5 and proposed bounded staging. Targeted D02 and independent C02.1 re-review outstanding. No research, production behavior, requirement or policy expansion, upstream posting or merge.

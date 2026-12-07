@@ -5,7 +5,7 @@ import type { LocalWriteFinalizer } from "./semantic-record.js"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, localPin, isLedgerPin, type LocalCandidateAuthority, type LocalResolvedLedgerPin, type SemanticResolvedPin } from "./semantic-reader.js"
 import { inspectLocalMeaning, claimPin } from "./semantic-meaning.js"
 import type { Store } from "./store.js"
-import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIPin, type GitHubCIStage, type GitHubCIFrontier, validCIFrontier, type DocumentContinuityEvidence, type DocumentContinuity } from "./external-originals.js"
+import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIPin, type GitHubCIStage, type GitHubCIFrontier, validCIFrontier, FORWARD_ATTEMPT_PAIRS, type DocumentContinuityEvidence, type DocumentContinuity } from "./external-originals.js"
 import { isDocumentPin, type GitHubDocumentPin } from "./semantic-github-pin.js"
 import { SemanticReadBudget, SEMANTIC_READ_LIMITS, futureReadFits, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
 
@@ -407,6 +407,21 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     if(!addExternal([exact.pin,exact.subject,...exact.proof.references.flatMap(r=>r.basis)],exact.resources))return unavailable()
     return exact
   }
+  // One plan per invocation, fixed from the request shape before any commit
+  // is queried: every selected commit gets the same forward window; a shape
+  // that cannot hold two full windows gets the same smaller one for both.
+  let ciPairs=FORWARD_ATTEMPT_PAIRS
+  const planCI=(commits:readonly GitHubCommitPin[],explicitSubject:boolean)=>{
+    if(!github||!options?.projection)return {forward:0,reselect:0}
+    const distinctCommits=[...new Map(commits.map(c=>[canonical(c),c])).values()]
+    const cold=distinctCommits.filter(c=>!github.identityAdmitted(c)).length*2
+    const reselect=explicitSubject&&authority.assertQualifiedLocator?2:0
+    const room=()=>budget.uncommitted()-reselect
+    ciPairs=FORWARD_ATTEMPT_PAIRS
+    if(distinctCommits.length>1)while(ciPairs>0&&distinctCommits.length*(1+2*ciPairs)+cold>room())ciPairs--
+    return budget.planOwnerWork(distinctCommits.length?distinctCommits.length*(1+2*ciPairs)+cold:0,reselect)
+  }
+  const endCIPlan=()=>{budget.releaseForwardPlan()}
   const includeCI=async(subject:GitHubCommitPin,pinned?:GitHubCIFrontier)=>{
     if(!github)return
     const key=canonical(pinned?[subject,pinned]:subject)
@@ -418,7 +433,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     // coverage remains the independently bounded ordinary discovery mode.
     const completeMembership=!pinned&&selected.material.some(p=>!isLedgerPin(p)&&isDocumentPin(p)&&canonical(p.key.repo)===canonical(subject.key.repo))&&
       selected.material.some(p=>canonical(p)===canonical(subject))
-    try{stage=await github.findCommitEvidence(subject,pinned,completeMembership)}catch(error){budget.signal.throwIfAborted();if(!pinned&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){budget.check();return}throw error}
+    try{stage=await github.findCommitEvidence(subject,pinned,completeMembership,ciPairs)}catch(error){budget.signal.throwIfAborted();if(!pinned&&error instanceof SemanticReaderUnavailable&&!(error instanceof SemanticReadInvalidated)){budget.check();return}throw error}
     if(!stage.subject||!stage.frontier||!validCIFrontier(stage.frontier)||stage.coverage==="inconsistent"||stage.coverage==="unavailable")return
     const additions=stage.references.flatMap(ref=>[ref.pin,...ref.basis])
     const planned=planJobOffers(distinct([...resources,...stage.resources]),additions,stage)
@@ -451,6 +466,8 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     if(!pin||isLedgerPin(pin)||!authority.assertQualifiedLocator||!externalPins.has(canonical(pin)))return undefined
     const locator=pin.resolution.locator
     if(publicLocators.has(locator))return locator
+    // The planned qualification and its one held recheck, else leftover.
+    budget.releaseReselectPlan()
     if(!budget.admission.canUse(2))return undefined
     let eligible=false
     await budget.admission.run(async()=>{
@@ -559,7 +576,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciFrontiers:Object.freeze([...ciFrontiers]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{}),
       ...(options?.projection||options?.continuity?{documentContinuityDigest}:{})}},ownerReads,
-    includeCI,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,completeJobOffer,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
+    includeCI,planCI,endCIPlan,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,completeJobOffer,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
 }
 export function semanticReadFailure(error:unknown):"invalidated"|"scope-unavailable"{
   if(error instanceof SemanticReadInvalidated)return "invalidated"

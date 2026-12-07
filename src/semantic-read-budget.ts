@@ -91,6 +91,23 @@ export class SemanticAdmission {
       await this.run(run,nativeWait)
     }
   }
+  /** Owner-planned capacity. A hold is a count of the same slots the final
+   * and locator permits use: it is never a second pool and never grants more
+   * than the allowance has free. Spending a hold is one actual decision. */
+  hold(count:number){
+    this.check()
+    if(this.busy||nonnegative(count)>SEMANTIC_READ_LIMITS.permissionCalls-this.used-this.held)return unavailable()
+    this.held+=count
+  }
+  unhold(count:number){
+    if(nonnegative(count)>this.held)return unavailable()
+    this.held-=count
+  }
+  async spendHeld(run:()=>void|Promise<void>,nativeWait=false){
+    if(this.held<1)return unavailable()
+    this.held--
+    await this.run(run,nativeWait)
+  }
   async run(run:()=>void|Promise<void>,nativeWait=false){
     if(this.busy||!this.canUse(1))return unavailable()
     this.busy=true;this.used++
@@ -114,6 +131,8 @@ export class SemanticReadBudget {
   private finalPermit:AdmissionPermit|undefined
   private failed=false
   private closed=false
+  private plan={forward:0,reselect:0}
+  private forwardActive=false
   private finalReservation:Readonly<{measure:ResourceMeasure;offers:number}>|undefined
   private allocation:Record<Lane,{candidates:number;visits:number}>|undefined
   private readonly finishedLanes=new Set<Lane>()
@@ -195,6 +214,52 @@ export class SemanticReadBudget {
     this.check();nonnegative(calls)
     return this.admission.canUse(calls+(this.finalPermit?0:1))
   }
+  /** Planned owner work for one invocation: the fixed forward window of each
+   * selected commit (plus any cold identity) and the one qualification plus
+   * one held recheck of an explicit-subject reselect action. Chosen from the
+   * request shape before the work starts, never from what a refused or
+   * unselected unit left over. Reselect is planned first; the forward hold
+   * takes only what remains. Returns what was actually held. */
+  planOwnerWork(forward:number,reselect:number){
+    this.check()
+    if(this.busy||this.plan.forward||this.plan.reselect||!this.finalPermit)return this.fail()
+    nonnegative(forward);nonnegative(reselect)
+    const r=reselect>0&&this.canStage(reselect)?reselect:0
+    if(r){this.admission.hold(r);this.plan.reselect=r}
+    let f=forward
+    while(f>0&&!this.canStage(f))f--
+    if(f){this.admission.hold(f);this.plan.forward=f}
+    return Object.freeze({forward:f,reselect:r})
+  }
+  releaseForwardPlan(){this.admission.unhold(this.plan.forward);this.plan.forward=0}
+  releaseReselectPlan(){this.admission.unhold(this.plan.reselect);this.plan.reselect=0}
+  private releasePlans(){this.releaseForwardPlan();this.releaseReselectPlan()}
+  /** Run the planned forward owner. Only inside this scope may the owner's
+   * own held capacity be spent, and only through an actual charged decision. */
+  async plannedForward<T>(work:()=>Promise<T>):Promise<T>{
+    this.check()
+    if(this.forwardActive||this.busy)return this.fail()
+    this.forwardActive=true
+    try{return await work()}finally{this.forwardActive=false}
+  }
+  private ownsForward(){return this.forwardActive&&this.plan.forward>0}
+  /** Required work outranks the optional reselect plan; it never takes the
+   * forward owner's held capacity. */
+  private yieldReselect(){
+    if(!this.ownsForward()&&this.plan.reselect&&!this.canStage(1))this.releaseReselectPlan()
+  }
+  private forwardPermit():AdmissionPermit{
+    return async(run,nativeWait=false)=>{this.plan.forward--;await this.admission.spendHeld(run,nativeWait)}
+  }
+  /** Non-consuming check for the next planned forward read, including the
+   * owner's last held slot. */
+  canForward(source:string){
+    return this.canExternal(source)&&(this.ownsForward()||this.canStage(1))
+  }
+  /** Allowance neither used nor held (final, locator, plan). */
+  uncommitted(){this.check();return SEMANTIC_READ_LIMITS.permissionCalls-this.admission.committed}
+  /** Capacity not already planned for another purpose. */
+  plannedHolds(){return this.plan.forward+this.plan.reselect}
   private capacity(m:ResourceMeasure,reserved?:ResourceMeasure){
     if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes||
       this.used.permissionBytes+m.bytes+(reserved?.bytes??0)>PROCESSING_LIMITS.valueChars||
@@ -215,7 +280,8 @@ export class SemanticReadBudget {
   }
   futureOpaqueAdmissions(){
     this.check()
-    return this.admission.committed-this.used.permissionCalls-(this.finalPermit?1:0)
+    // Unspent planned holds are not a replay's opaque admissions.
+    return this.admission.committed-this.used.permissionCalls-(this.finalPermit?1:0)-this.plannedHolds()
   }
   private charge(m:ResourceMeasure,stage?:Stage){
     if(stage)this.decisionHistory.push({stage,resources:m.set})
@@ -251,13 +317,17 @@ export class SemanticReadBudget {
   async permission(resources:readonly string[],stage:Stage,units:number,
     audience:()=>void|Promise<void>,native:()=>void|Promise<void>,recoverOptionalAudience=false){
     this.check()
-    if(this.busy||!this.canStage(1))return this.fail()
+    const own=this.ownsForward()
+    if(this.busy)return this.fail()
+    if(!own){this.yieldReselect();if(!this.canStage(1))return this.fail()}
     const m=measure(resources)
     this.capacity(m,this.finalReservation?.measure)
     if(stage==="source")this.add("sourceDecisions",positive(units),2*this.used.inventoryUnits)
     else if(stage==="preflight")this.add("preflightDecisions",positive(units),2*this.used.preflightUnits)
     else if(stage!=="common"||units!==0)return this.fail()
-    return this.invoke(m,audience,native,undefined,recoverOptionalAudience,stage)
+    // The planned owner spends its own held slot through this same actual
+    // charge; an eligibility refusal before the native call spends nothing.
+    return this.invoke(m,audience,native,own?this.forwardPermit():undefined,recoverOptionalAudience,stage)
   }
   /** Reserve the complete possible material union, not a guessed count. All
    * resources used later by computation/serialization must fit this set.
@@ -331,7 +401,8 @@ export class SemanticReadBudget {
    * allowance into coherent candidate exclusion. Check before any assertion
    * or acquisition, retaining the final reservation and monotonic accounting. */
   requireExternalStage(source:string){
-    if(!this.canExternal(source)||!this.canStage(1))return this.fail()
+    if(!this.ownsForward())this.yieldReselect()
+    if(!this.canForward(source))return this.fail()
   }
   /** Check an indivisible acquisition stage before its audience/native
    * decision. A shared response spends one aggregate call and one call for
@@ -399,6 +470,7 @@ export class SemanticReadBudget {
     this.check()
     const reserved=this.finalReservation,permit=this.finalPermit
     if(this.busy||!reserved||!permit||nonnegative(offers)>reserved.offers)return this.fail()
+    this.releasePlans()
     const m=measure(resources)
     const allowed=new Set(reserved.measure.set)
     if(m.set.some(r=>!allowed.has(r))||m.bytes>reserved.measure.bytes)return this.fail()

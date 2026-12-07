@@ -124,7 +124,10 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       expect(calls.slice(start).some(path=>path.startsWith(third))).toBe(false)
       const fresh=(await host.invoke("history",{operation:"discover",question:"Quorum restore freshness assessment?"},actor.session_id,actor.agent)).result
       expect(fresh.status).toBe("available")
-      expect(fresh.view.propositions.flatMap((p:any)=>p.relations).some((r:any)=>r.kind==="workflow-head"&&r.from.pin.key.attempt===3)).toBe(true)
+      // The fresh forward window is fixed (run list, attempts 1 and 2 with
+      // memberships). A later optional attempt is not guaranteed history.
+      const freshAttempts=fresh.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="workflow-head").map((r:any)=>r.from.pin.key.attempt)
+      expect(freshAttempts).toContain(1);expect(freshAttempts).toContain(2);expect(freshAttempts).not.toContain(3)
       // The opposite control: a selected conclusion changes, so the
       // returned parent is invalid before any child lookup/log access.
       const first=prefix+"/actions/runs/100/attempts/1"
@@ -1350,7 +1353,8 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     expect(get.length).toBeLessThanOrEqual(16)
     expect(requests.length+writer.length).toBe(24)
     expect(writer).toEqual(["route","route","storage","route","metadata","material","route","final","route","storage","retention","acknowledgement"])
-    if(oldCount===5){expect(get).toHaveLength(13);expect(get).toContain(prefix+"/actions/runs/100/attempts/3")}
+    // The fixed forward window excludes the optional third attempt.
+    if(oldCount===5){expect(get).toHaveLength(12);expect(get).not.toContain(prefix+"/actions/runs/100/attempts/3")}
     if(oldCount===7){expect(get).toHaveLength(12);expect(get).not.toContain(prefix+"/actions/runs/100/attempts/3")}
     expect(grouped).toHaveLength(1)
     expect(requests.filter(r=>r.metadata?.view_sha256)).toHaveLength(1)

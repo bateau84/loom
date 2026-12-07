@@ -319,7 +319,11 @@ async function includeSelectedCI(read:Read,all:readonly Candidate[],limit:number
   const roots:readonly SemanticResolvedPin[]=page?.pair??(page?.subject?[page.subject]:[])
   const requested=roots.filter(isCommit)
   const forward=requested.length?requested.filter(p=>refs.some(r=>same(r.pin,p))):refs.slice(0,1).map(r=>r.pin)
-  for(const commit of new Map(forward.map(p=>[canonical(p.key),p])).values())await read.includeCI(commit)
+  const commits=[...new Map(forward.map(p=>[canonical(p.key),p])).values()]
+  // Plan every selected commit (and an explicit subject's reselect action)
+  // once, before the first owner query; then spend the plan serially.
+  read.planCI(commits,!!page?.subject&&!isLedgerPin(page.subject))
+  try{for(const commit of commits)await read.includeCI(commit)}finally{read.endCIPlan()}
   for(const source of new Map(selected.flatMap(ciReferences).map(p=>[canonical(p),p])).values())await read.includeHead(source)
 }
 const baseAction={tool:"loom.history" as const}

@@ -17,6 +17,11 @@ import type { RetrospectiveSourceRequest, RetrospectiveSourceResolution } from "
  * account setup, credential persistence, shell, arbitrary URL or archive reader. */
 export const EXTERNAL_ORIGINAL_LIMITS = Object.freeze({ apiBytes: 1048576, originalBytes: 524288,
   responseBytes: 1048576, calls: 8, timeoutMs: 20000 })
+/** Fixed forward window of one unpinned CI query: the run list plus this many
+ * attempts, each with its membership (1 + 2 * pairs bounded decisions). Depth
+ * is a property of the request, not of what other units left over. A pinned
+ * replay follows its own published steps and is not limited by this. */
+export const FORWARD_ATTEMPT_PAIRS = 2
 const VIEW = "github-original/v1"
 const githubResource = (repository:string,path:string,recipient:string) =>
   `loom:evidence:external:github:${repository}:GET:${encodeURIComponent(path)}:recipient:${encodeURIComponent(recipient)}`
@@ -648,7 +653,7 @@ function documentaryInput(value:unknown){
 }
 
 const identityReadKey=(repo:GitHubRepo,path:string)=>canonical({repo,path})
-async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false):Promise<GitHubCIStage>{
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false,pairs=FORWARD_ATTEMPT_PAIRS):Promise<GitHubCIStage>{
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
@@ -682,7 +687,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const recoverAudience=!pinned&&(direction==="forward"||direction==="identity"&&admission==="candidate")
     let calls=0
     const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
-      budget.canExternal(sourceID)&&budget.canStage(1)
+      budget.canForward(sourceID)
     const readMany=async(paths:readonly string[])=>{
       if(!grouped||calls+paths.length>EXTERNAL_ORIGINAL_LIMITS.calls)throw new SemanticReadInvalidated()
       budget.check()
@@ -871,6 +876,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       }
       for(const {run:id,through:ceiling} of runPage.runs){
         for(let number=1;number<=ceiling;number++){
+          if(!pinned&&steps.reduce((n,step)=>n+(step.kind==="attempt"?1:0),0)>=pairs)return result("partial")
           if(!proceed("attempt",id,number))return result("partial")
           const attempt=await exactAttempt(id,number,subject.key.commit)
           add(attempt.pin,subject,attempt.conclusion)
@@ -1057,13 +1063,18 @@ export function githubSemanticAccess(options:CIStageOptions){
     const unavailableDocumentCandidates=new Set<string>()
     return (value:unknown)=>identity(value,"candidate",false,undefined,unavailableDocumentCandidates)
   }
-  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false)=>{
+  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false,pairs=FORWARD_ATTEMPT_PAIRS)=>{
     const key=canonical(pinned?[value,pinned]:completeMembership?[value,"complete-membership"]:value),prior=forward.get(key)
     if(prior){options.budget.check();return prior}
-    const proof=await identity(value,"required",false,grouped)
+    // A fresh unpinned query is the planned owner: its identity (unless an
+    // earlier required dependency already established it) and bounded forward
+    // window spend the capacity planned for them. A replay is not planned.
+    const planned=!pinned&&!grouped
+    const spend=<T>(work:()=>Promise<T>)=>planned?options.budget.plannedForward(work):work()
+    const proof=await spend(()=>identity(value,"required",false,grouped))
     if(proof.coverage!=="exact"||!proof.subject)return proof
     const acquired=new Map<string,Uint8Array>()
-    const stage=await stageGitHubCI(value,options,"forward",proof.subject,{prior:identityReads,acquired},"required",pinned,grouped,completeMembership)
+    const stage=await spend(()=>stageGitHubCI(value,options,"forward",proof.subject!,{prior:identityReads,acquired},"required",pinned,grouped,completeMembership,pairs))
     if(pinned&&(!stage.frontier||canonical(stage.frontier)!==canonical(pinned)))throw new SemanticReadInvalidated()
     const result={...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
     if(result.subject&&(result.coverage==="partial"||result.coverage==="exact")){
@@ -1488,7 +1499,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     })
     await groupedOwnerStages(options,repository,lanes)
   }
-  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),candidateScanIdentity,supportsPinnedGroup,planPinnedGroup,planJobChild,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false)=>findCommitEvidence(value,pinned,undefined,completeMembership),
+  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),candidateScanIdentity,supportsPinnedGroup,planPinnedGroup,planJobChild,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false,pairs=FORWARD_ATTEMPT_PAIRS)=>findCommitEvidence(value,pinned,undefined,completeMembership,pairs),identityAdmitted:(value:unknown)=>{const exact=validateGitHubPin(value);return exact!==undefined&&admitted.has(canonical(exact))},
     assertCurrent,resourcesFor,original:(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>original(value,representation,expectedRevision,expectedHash),
     qualifyContinuity,revalidateContinuity}
 }
