@@ -305,12 +305,18 @@ export class SemanticReadBudget {
     if(this.busy||!this.canSpend(1))return this.fail()
     return this.admission.reserve()
   }
-  private capacity(m:ResourceMeasure,reserved?:ResourceMeasure){
-    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes||
-      this.used.permissionBytes+m.bytes+(reserved?.bytes??0)>PROCESSING_LIMITS.valueChars||
+  /** Per-assertion shape against the qualified profile; no spend involved. */
+  private shape(m:ResourceMeasure){
+    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes)return this.fail()
+  }
+  /** Real aggregate headroom (bytes, characters, values) for one more actual
+   * assertion beside the held final union. A spend-view check. */
+  private headroom(m:ResourceMeasure,reserved?:ResourceMeasure){
+    if(this.used.permissionBytes+m.bytes+(reserved?.bytes??0)>PROCESSING_LIMITS.valueChars||
       this.used.permissionChars+m.chars+(reserved?.chars??0)>PROCESSING_LIMITS.valueChars||
       this.used.permissionValues+m.values+(reserved?.values??0)>PROCESSING_LIMITS.values)return this.fail()
   }
+  private capacity(m:ResourceMeasure,reserved?:ResourceMeasure){this.shape(m);this.headroom(m,reserved)}
   /** A conservative replay bound for the same independently admitted
    * owners. Source-domain decisions are planned separately, because a
    * pinned invocation can use a different grouping from discovery. */
@@ -340,7 +346,7 @@ export class SemanticReadBudget {
   /** The audience check is separate from the native decision. Only time
    * actually awaiting the native permission boundary is excluded from the
    * non-interactive clock. No racing or abandoned assertion. */
-  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false,stage?:Stage,entitled=false){
+  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false,stage?:Stage,entitled=false,reserved?:ResourceMeasure){
     this.check()
     if(this.busy)return this.fail()
     this.busy=true
@@ -357,8 +363,10 @@ export class SemanticReadBudget {
       // and privacy guards, immediately before the actual native assertion.
       // An audience refusal above costs nothing and cannot fail the read; an
       // eligible decision that cannot physically be paid is a sticky failure.
+      // Real aggregate headroom and the physical slot first; the entitlement is
+      // consumed only once the decision is eligible and affordable.
+      if(!permit){this.headroom(m,reserved);if(!this.canSpend(1))return this.fail()}
       if(entitled){if(this.plan.forward<1)return this.fail();this.plan.forward--}
-      if(!permit&&!this.canSpend(1))return this.fail()
       const run=async()=>{this.charge(m,stage);await native()}
       if(permit)await permit(run,true)
       else await this.admission.run(run,true)
@@ -373,13 +381,16 @@ export class SemanticReadBudget {
     if(this.busy)return this.fail()
     if(!own){this.yieldReselect();if(!this.canStage(1))return this.fail()}
     const m=measure(resources)
-    this.capacity(m,this.finalReservation?.measure)
+    // Early: per-assertion shape only. Aggregate headroom is a spend check made
+    // after the optional audience decision (invoke), so a refusal that would
+    // consume nothing cannot poison the read.
+    this.shape(m)
     if(stage==="source")this.add("sourceDecisions",positive(units),2*this.used.inventoryUnits)
     else if(stage==="preflight")this.add("preflightDecisions",positive(units),2*this.used.preflightUnits)
     else if(stage!=="common"||units!==0)return this.fail()
     // The planned owner spends its own entitlement through this same actual
     // charge; an eligibility refusal before the native call spends nothing.
-    return this.invoke(m,audience,native,undefined,recoverOptionalAudience,stage,own)
+    return this.invoke(m,audience,native,undefined,recoverOptionalAudience,stage,own,this.finalReservation?.measure)
   }
   /** Reserve the complete possible material union, not a guessed count. All
    * resources used later by computation/serialization must fit this set.

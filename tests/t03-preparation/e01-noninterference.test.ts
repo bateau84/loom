@@ -420,3 +420,55 @@ test("byte witness (b): neither world fits, the optional extension is skipped id
     expect(finalNative).toBe(1)
   }
 })
+
+// Spend boundary, aggregate headroom: with adequate native call slots but too
+// little real byte headroom for the prospective request (the held final union
+// fits), an optional audience refusal spends nothing and leaves the read, the
+// forward entitlement and the eventual final allow intact; an eligible request
+// fails before any native call or entitlement decrement, stickily, with no final.
+const charged=(b:SemanticReadBudget)=>({...b.accounting(),noninteractiveMs:0})
+const headroomCase=async()=>{
+  const b=fresh()
+  b.reserveFinal(["loom:test:final"],0)
+  await b.permission([bigName(900000).replace("big","used")],"common",0,ok,ok)
+  b.planOwnerWork(1,0,0)
+  const prospective=[bigName(200000).replace("big","prospective")]
+  return {b,prospective}
+}
+test("aggregate headroom: an optional audience refusal keeps the read, the entitlement and the final",async()=>{
+  const {b,prospective}=await headroomCase()
+  const before=charged(b),entitled=b.plannedWork().forward
+  expect(entitled).toBeGreaterThan(0)
+  let native=0
+  await b.plannedForward(async()=>{
+    expect(await b.permission(prospective,"common",0,()=>{throw new SemanticReaderUnavailable()},()=>{native++},true)).toBe(false)
+  })
+  expect(native).toBe(0)
+  expect(charged(b)).toEqual(before)             // nothing charged
+  expect(b.plannedWork().forward).toBe(entitled)     // entitlement reusable
+  b.check()                                          // the read is not failed
+  let finalNative=0
+  await b.final(["loom:test:final"],"{}",0,ok,()=>{finalNative++})
+  expect(finalNative).toBe(1)                        // the eventual final allow
+})
+test("aggregate headroom: an eligible request fails before native, entitlement decrement and final",async()=>{
+  const {b,prospective}=await headroomCase()
+  const before=charged(b),entitled=b.plannedWork().forward
+  let native=0,finalNative=0
+  expect(await unavailableCall(()=>b.plannedForward(()=>b.permission(prospective,"common",0,ok,()=>{native++},true)))).toBe(true)
+  expect(native).toBe(0)
+  expect(charged(b)).toEqual(before)             // no charge
+  expect(b.plannedWork().forward).toBe(entitled)     // entitlement not decremented
+  expect(()=>b.check()).toThrow(SemanticReaderUnavailable)   // sticky
+  expect(await unavailableCall(()=>b.final(["loom:test:final"],"{}",0,ok,()=>{finalNative++}))).toBe(true)
+  expect(finalNative).toBe(0)
+})
+test("physical slot shortfall: an eligible planned decision fails before the entitlement is decremented",async()=>{
+  const b=fresh();await refusedUnit(b);await spentTo(b,23)          // logical room 2, no physical slot beyond the final
+  expect(b.planOwnerWork(1,0,0)).toEqual({forward:2,reselect:0,pairs:2})
+  let native=0
+  expect(await unavailableCall(()=>b.plannedForward(()=>b.permission(["loom:test:eligible"],"common",0,ok,()=>{native++})))).toBe(true)
+  expect(native).toBe(0)
+  expect(b.plannedWork().forward).toBe(2)
+  expect(()=>b.check()).toThrow(SemanticReaderUnavailable)
+})
