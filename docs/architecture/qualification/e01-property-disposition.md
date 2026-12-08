@@ -90,7 +90,7 @@ Independent review: **PASS** for four installed A1 witnesses, at the controlled 
 - **Controlled synthetic authority only.** The installed run used controlled synthetic authority and a local provider. It is not production foreground or retention approval.
 - **Terminal rejection is shown at the native assertion boundary only.** Owner and SQL work after the rejection was not instrumented. The terminal case ran only on the Code Mode route, and host-level no-retry/fallback (C02 M02) was not tested by this run.
 - **Network isolation rests on configuration** (loopback host, providers removed), not on a network namespace.
-- **The runner's terminal-case check is weaker than the claim.** It checks only no final assertion and no completed read; the receipts satisfy the claim. Non-blocking follow-up for the T04 runner owner: require exactly one native reject reply, no later assertion or evaluation for the call, an inner `Permission.DeclinedError`, and no `session.retry.scheduled`.
+- **The runner's terminal-case check is weaker than the claim (non-blocking maintenance follow-up).** It checks only no final assertion and no completed read; the receipts satisfy the claim. This is a maintenance item for the T04 runner owner and does not block E01 closure or the integration PRs. Suggested change: require exactly one native reject reply, no later assertion or evaluation for the call, an inner `Permission.DeclinedError`, and no `session.retry.scheduled`.
 - **Public read of the T08 assignment.** An unauthenticated public read of the T08 assignment comment was used; [P01 §5](https://github.com/bateau84/loom/issues/227#issuecomment-7294037183) was not read live.
 - **Pre-existing `subjectless 6C` flake.** Not reproduced in 51 runs; it cannot cause a false pass here.
 - **`t04-domain-native.test.ts` fails at import when run alone** (module order). It passes in CI order.
@@ -103,6 +103,12 @@ The 300-Session realistic selectively denied path, compared with an independentl
 ## Closure and remaining open items
 
 The maintainer closed bounded E01 on 2026-12-08, with the limitations above, after the installed T04 verification and independent review conditions were met. Remaining open and not discharged by this closure: the H2 300-Session selectively denied qualification; the T04 runner terminal-case check follow-up (non-blocking); the targeted E02 recheck; E03. The cited candidate and test commits are local and unpublished, and the private receipts are retained only through disposition, no later than 2026-12-14.
+
+## Integration into `main`
+
+The qualified outcomes are integrated through separate draft pull requests, reviewed and merged independently and in this order: (1) the production correction, (2) the noninterference regression tests, stacked on (1), and (3) this record. They stay distinct: the correction carries no installed-harness paths and no qualification text, the regression PR carries only the noninterference test and its CI step in the existing disposable process-domain CI job, and this record changes no code. The 11 installed-harness test paths of the candidate are qualification tooling and are not part of these PRs. H2 stays separate and open.
+
+The evidence identities above (`e1e490bb`, `3b9e8f5e` and the offline-test commits) are what was tested and are kept unchanged. Commits integrated through the pull requests may carry different hashes (for example after a rebase onto the current `main`, or after squash merge); the correction's tree and the noninterference test file content are what must correspond to the evidence. Integration CI results are ordinary change checks. They are not qualification evidence and do not extend the closure beyond the bounded scope recorded here.
 
 ## References
 
