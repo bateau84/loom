@@ -111,6 +111,8 @@ The qualified outcomes are integrated through separate draft pull requests, revi
 
 The evidence identities above (`e1e490bb`, `3b9e8f5e` and the offline-test commits) are what was tested and are kept unchanged. Commits integrated through the pull requests may carry different hashes (for example after a rebase onto the current `main`, or after squash merge); the correction's tree and the noninterference test file content are what must correspond to the evidence. Integration CI results are ordinary change checks. They are not qualification evidence and do not extend the closure beyond the bounded scope recorded here.
 
+After the bounded closure, the correction PR added a zero-permission-decision change that derives a run's latest completed attempt from the already-read run-list row, restoring the rerun required by SC-003 and DS-002. It leaves every E01 request count and the unchanged E01 test file as they were, needs no E01 requalification, and is disclosed in ARS-017, ARS-018 and the architecture log on that PR.
+
 ## References
 
 - [T08 narrow installed CI recovery reconciliation](t08-narrow-installed-ci-recovery.md)

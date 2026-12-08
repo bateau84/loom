@@ -8,6 +8,7 @@ timestamp: 2026-12-08T00:00:00Z
 
 ## 2026-12-08
 
+- Added a sentence to the integration section of the [E01 record](/docs/architecture/qualification/e01-property-disposition.md) disclosing that the correction PR later added a zero-permission-decision derivation of a run's latest completed attempt (SC-003, DS-002), which leaves every E01 request count and the unchanged E01 test file as they were and needs no E01 requalification.
 - Updated the [E01 record](/docs/architecture/qualification/e01-property-disposition.md) to state that the correction PR head is a rewrite of the verified `3b9e8f5e` with an identical tree; evidence identities are unchanged.
 - Added the strict typecheck of the E01 noninterference test file as a non-blocking test-maintenance follow-up and corrected the identity and typecheck statements in the [E01 record](/docs/architecture/qualification/e01-property-disposition.md) after pre-publication review.
 - Added an integration note to the [E01 record](/docs/architecture/qualification/e01-property-disposition.md#integration-into-main): the production correction, the noninterference regression tests and this record integrate through separate draft PRs; integrated commit identities may differ from the evidence identities; integration CI is not qualification evidence. Labelled the T04 runner terminal-case check as a non-blocking maintenance follow-up.
