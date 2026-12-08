@@ -1,14 +1,14 @@
 ---
 type: Qualification Report
 title: E01 verification by separate properties — revised method, evidence, limits and recommended disposition
-description: Maintainer-accepted revised E01 verification method (five separate properties; installed text/size, offline registered cardinality/degree/order), the evidence gathered on candidate e1e490bb, its limitations, and the recommended, not yet decided, disposition.
+description: Maintainer-accepted revised E01 verification method (five separate properties; installed text and fresh-result size; offline registered cardinality/degree/order), the evidence gathered on candidate e1e490bb, its limitations, and the recommended, not yet decided, disposition.
 tags: [t08, qualification, e01, noninterference, revocation, semantic-engineering, evidence]
 timestamp: 2026-12-08T00:00:00Z
 ---
 
 # E01 verification by separate properties — 2026-12-08
 
-**Recommended disposition: the evidence below supports treating E01 as verified under the revised method, with the stated limits. The maintainer has not closed E01 and this record does not close it.** The method itself is maintainer-accepted; the closure decision is not. This record does not qualify later `main`, authorize a run, publish anything, or change any requirement. It is documentation of evidence that already exists, written so a later session can understand the E01 disposition without the original conversation.
+**Recommended disposition: the evidence supports the four properties other than capacity handling under the revised method, with the stated limits. Capacity handling is supported offline only, and A1's installed grouped, terminal-refusal and cancellation witnesses remain open, so E01 is not presented as closable until the maintainer addresses that. The maintainer has not closed E01 and this record does not close it.** The method itself is maintainer-accepted; the closure decision is not. This record does not qualify later `main`, authorize a run, publish anything, or change any requirement. It is documentation of evidence that already exists, written so a later session can understand the E01 disposition without the original conversation.
 
 E01 is the open obligation named in the [T08 reconciliation](t08-narrow-installed-ci-recovery.md): independently admitted A/C with dependent B material excluded, authorized-subset equivalence across matched denied-B variants, and actual revocation, invalidation and fresh recovery (BR‑002, OC‑002, QS‑002, ARS‑017 A1/A2, I3/I4).
 
@@ -23,7 +23,7 @@ E01 is the open obligation named in the [T08 reconciliation](t08-narrow-installe
 
 ## Exact identities
 
-- **Candidate:** `e1e490bb7613f3527b32767ae6c0a31d8b744152`, tree `bf738d5bc7f44ad9c7305352a9af4a9719e9f4d9`. It is production correction `3b9e8f5e7355168a15cfa5e5418efa54f1d7655f` on base `6a5499c9b4212ba917600129c6a3d64258094918`, plus 11 test paths. **These commits are local and unpublished**; they are not on `main`.
+- **Candidate:** `e1e490bb7613f3527b32767ae6c0a31d8b744152`, tree `bf738d5bc7f44ad9c7305352a9af4a9719e9f4d9`. It is production correction `3b9e8f5e7355168a15cfa5e5418efa54f1d7655f` on base `6a5499c9b4212ba917600129c6a3d64258094918`, plus 11 test paths. The production correction head is `3b9e8f5e` (three commits on base `6a5499c9`). **These commits are local and unpublished**; they are not on `main`.
 - **Earlier history.** The first matched pair on the old production code failed through budget interference: charged B decisions displaced permitted A-side CI evidence. The correction separated refusal-neutral planning from real spend. The 24/8/16 limits and the exact final authorization are unchanged.
 
 ## Evidence
@@ -45,14 +45,14 @@ The control write (call 0016) was refused before any native check. This is proba
 
 Local branch `test/e01-noninterference-b-shape` (unpublished), test-only commits `18a32b2409d8da0f7024fd46ebc6c91b79ccc078` and `2403b91a2ce97280431a48b7b86c21a95ed1b090`, file `tests/t03-preparation/e01-noninterference.test.ts`.
 
-- 74/74 pass; independent review PASS across 11 runs.
+- Independent review PASS on `18a32b24` (11 full runs, 74/74; sensitivity mutations and the 51-run flake check also on `18a32b24`). `2403b91a` applies the two minor review fixes (comment and additional assertions only, diff inspected by the reviewer); the producer reports 74/74 and `tsc` clean on it; not re-run independently.
 - Sensitivity mutation: a shape-dependent charge on cardinality, degree, order and Session position fails 7/5/4/6 rows respectively.
 - Feasible rows (`subjectless 5C`, `compare 0C`) equal the oracle. Exhaustion rows (`subjectless 6C`, `compare 2C`) give generic `unavailable`, each with a paired same-budget success without the refused Session.
 - The file requires user and PID namespaces (`unshare`) on the verification host.
 
 ### A1 termination and grouped paths on the candidate
 
-Six `tests/t04-domain-native.test.ts` tests, run via the CI `test:native` list with a `-t` filter, passed 6/6 on both `e1e490bb` and `6a5499c9`: small independent, complete 25 Session, complete 300 Session, large refused group, terminal native refusal, and cancellation after actual assertion. **No installed T04 read receipt exists locally for a head matching the base, so this T04 evidence is offline on the candidate, not installed.**
+Six `tests/t04-domain-native.test.ts` tests, run via the CI `test:native` list with a `-t` filter, passed 6/6 on both `e1e490bb` and `6a5499c9`: small independent, complete 25 Session, complete 300 Session, large refused group, terminal native refusal, and cancellation after actual assertion. The producer ran the 6/6; the reviewer did not re-run it. **No installed T04 read receipt exists locally for a head matching the base, so this T04 evidence is offline on the candidate, not installed.**
 
 ## Mapping to the five properties
 
@@ -62,7 +62,7 @@ Six `tests/t04-domain-native.test.ts` tests, run via the CI `test:native` list w
 | Revocation enforcement | Installed `denied-early`: barrier blocks in the same call after revoke; stale write blocked on B's view before any ACK, append or disclosure. | Verification on `denied-early`; not repeated per variant (decision 1). |
 | Stale-reference rejection | Installed `denied-early`: stale continuation and inspect `selection-invalid`; compare/exact `scope-unavailable`. | Verification. |
 | Fresh authorized recovery | Installed `denied-early`: fresh sufficient and insufficient results identical to the control. | Verification. |
-| Capacity handling | A1 termination and grouped paths (offline, candidate); exhaustion rows in the offline noninterference test. | Verification offline; not installed. |
+| Capacity handling | A1 termination and grouped paths (offline, candidate); exhaustion rows in the offline noninterference test. | Supported offline (threshold and exhaustion rows; T04 grouped/termination paths); installed A1 grouped/termination witnesses remain open. |
 
 ## Limitations
 
@@ -71,8 +71,9 @@ Six `tests/t04-domain-native.test.ts` tests, run via the CI `test:native` list w
 - **The size refusal's cause is probable**, not confirmed (probably the 32,768-byte response limit).
 - **No positive write control.** Call 0016 was refused before any native check; the cause is probable (handle eviction) and unconfirmed.
 - **Compare/exact show an all-or-nothing refusal on the denied endpoint.** They do not show B-Session revocation as such.
-- **The offline tests detect a shape-dependent actual charge but not a shape-dependent planning-budget effect.** The planning allowance never binds at these sizes, because the production refund is a fixed amount.
+- **The offline tests detect a shape-dependent actual charge but not a shape-dependent planning-budget effect.** The planning allowance does not bind at the tested budgets: removing the refund was not detected, even by the earlier 5C pair. The residual risk is low because the production refund is a fixed amount independent of B's shape.
 - **Departure from A1's "actual installed" wording** for cardinality, relationship degree and ordering (decision 2). See the [ARS‑017 annotation](../spec/ars-017-semantic-engineering-access.md#a1-accepted-verification-departure-e01).
+- **Installed A1 grouped and termination witnesses remain open.** A1's 25/300-Session all-allow grouped path, terminal native refusal and cancellation-after-assertion witnesses are evidenced offline on the candidate only (T04, 6/6). No departure was accepted for them; their installed A1 witnesses remain open.
 - **Cancellation** has the existing host limit on settling a pending assertion.
 - **Public read of the T08 assignment.** An unauthenticated public read of the T08 assignment comment was used; [P01 §5](https://github.com/bateau84/loom/issues/227#issuecomment-7294037183) was not read live.
 - **Pre-existing `subjectless 6C` flake.** Not reproduced in 51 runs; it cannot cause a false pass here.
@@ -85,7 +86,7 @@ The 300-Session selectively denied path (H2 obligation, [ARS‑019](../spec/ars-
 
 ## Decision still owed by the maintainer
 
-Whether to close E01 on this evidence. The recommendation is that the accepted five-property method is met, with the departure and limits above stated in any closure. Note for that decision: the cited candidate and test commits are local and unpublished, and the private receipts are retained only through disposition, no later than 2026-12-14.
+Whether to close E01 on this evidence. The recommendation is that the accepted five-property method is met for noninterference, revocation enforcement, stale-reference rejection and fresh authorized recovery, with the departure and limits above stated in any closure. Capacity handling is supported offline only; the installed A1 grouped/termination witnesses are an open item that the maintainer must address (provide them, or accept a further departure explicitly) before E01 is treated as closable. Note for that decision: the cited candidate and test commits are local and unpublished, and the private receipts are retained only through disposition, no later than 2026-12-14.
 
 ## References
 
