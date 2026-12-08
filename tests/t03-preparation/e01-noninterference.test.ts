@@ -20,8 +20,11 @@ import { SemanticReaderUnavailable } from "../../src/semantic-reader.js"
 // Arms: control = D (refused at discovery, Rs=1); denied = D + B (refused at
 // view, Rs=3); oracle = neither. Each cold commit identity costs 2 decisions.
 type Arm={b:boolean}
-const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;refuseFinal?:boolean;cite?:"commit"|"job"|"none";noD?:boolean;bAt?:"view"|"discovery"}={})=>{
+const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;refuseFinal?:boolean;cite?:"commit"|"job"|"none";noD?:boolean;bAt?:"view"|"discovery"
+  // B-shape variation (denied arm only; ignored when b is false). B stays one refused-at-view Session.
+  bExtra?:number;bRelations?:boolean;cDependsOnB?:boolean;bOrder?:"first"|"afterA"|"late";bSession?:string}={})=>{
   const f=fixture(true)
+  const bs=options.bSession??"t03-b"
   const repo="fixture/ci",prefix="/repos/"+repo,repository={id:42,full_name:repo}
   const commits=Array.from({length:options.commits??1},(_,i)=>String.fromCharCode(97+i).repeat(40))
   const routes=new Map<string,unknown>([[prefix,repository]])
@@ -44,9 +47,17 @@ const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;r
     if(!routes.has(path))throw Error("Unexpected fixture endpoint "+path)
     return {status:200,body:Buffer.from(JSON.stringify(routes.get(path)))}
   }
+  const granted=new Map<string,string>()   // canonical(pin) -> canonical(required): B-shape variants only
   const author:SemanticRecordingOwner={
     assertDeployment(location){if(location.state_path!==f.path)unavailable()},
-    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
+    forInvocation(){return {...f.authority,
+      assertMetadata(pin:any){if(!granted.has(canonical(pin)))f.authority.assertMetadata(pin)},
+      assertMaterial(pin:any,required:readonly any[]){
+        if(!granted.has(canonical(pin)))return f.authority.assertMaterial(pin,required)
+        if(granted.get(canonical(pin))!==canonical(required))unavailable()
+      },
+      assertFinal(pins:readonly any[],sha:string){f.authority.assertFinal(pins.filter(p=>!granted.has(canonical(p))),sha)},
+      acknowledgementLimits:{maxBytes:32768,maxLines:1000},assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}}
   }
   const reader={
     limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
@@ -65,18 +76,57 @@ const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;r
     const authored=(oid:string,statement:string)=>({operation:"add",kind:"assessment",statement,verdict:"inconclusive",session_only:true,
       semantic:{version:1,...(options.cite==="none"?{}:{subjects:[{kind:"source",ref:cited(oid)}]}),limitations:["Reported judgment, not verified."]}})
     const ids:string[]=[]
-    for(const oid of commits)ids.push((await host.invoke("record",authored(oid,"Noninterference shared question A "+oid.slice(0,1)),actor.session_id,actor.agent)).result.claims[0].id)
-    for(let i=0;i<(options.cCount??5)+(options.extraC??0);i++)ids.push((await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question C"+i,semantic:{version:1,limitations:["Independent"]}},"t03-c"+i,actor.agent)).result.claims[0].id)
+    const aRes:any[]=[],cRes:any[]=[],bRes:any[]=[]
+    // B records: the first is the original B record; bExtra adds competitors that match the question.
+    // Relations (challenges and assesses to every authorized claim) can only
+    // target claims that already exist, so they cover whatever was recorded before B.
+    // The synthetic recording authority only admits the pins its fixture was told about. When B relates to
+    // or is cited by a record, that record's pins are read back as stored and admitted exactly (pin and its
+    // required set), as the authority would admit any pin the recording Session is entitled to read.
+    const admit=(r:any)=>{if(b&&(options.bRelations||options.cDependsOnB)){
+      const stored=JSON.parse((db!.query("SELECT data FROM ledger WHERE id=?").get(r.record.key.record_id) as {data:string}).data)
+      const required=stored.data.semantic_v1.statement.dependencies.required.map((x:any)=>x.pin)
+      granted.set(canonical({...r.record,resolution:{kind:"owner-key"}}),canonical(required))
+      for(const pin of required)if(!granted.has(canonical(pin)))granted.set(canonical(pin),canonical([]))
+    }}
+    const recordB=async()=>{
+      for(let i=0;i<=(options.bExtra??0);i++){
+        // Recording a record has its own 24-owner-call allowance; observed: relating to A and one C claim (each with
+        // challenges and assesses) fits, a third target does not. So B relates to A's claim and C0's claim.
+        const targets=[aRes[0],cRes[0]].filter(Boolean)   // C0 exists only when B is recorded after the C records
+        const relations:any[]=options.bRelations?[
+          ...targets.map(r=>({kind:"challenges",target:{kind:"claim",claim:r.claims[0].id},scope:"Synthetic B-only degree variation"})),
+          ...targets.map(r=>({kind:"assesses",target:{kind:"claim",claim:r.claims[0].id},scope:"Synthetic B-only assessment"}))]:[]
+        const r=await host!.invoke("record",{operation:"add",kind:"result",statement:i===0?"Noninterference zebrafish B confidential":"Noninterference shared question B"+i+" zebrafish confidential",
+          semantic:{version:1,limitations:["B only"],...(relations.length?{relations}:{})}},bs,actor.agent)
+        bRes.push(r.result)
+        // The varied shape really reached the ledger.
+        const storedB=JSON.parse((db!.query("SELECT data FROM ledger WHERE id=?").get(r.result.record.key.record_id) as {data:string}).data).data.semantic_v1.statement
+        expect((storedB.relations??[]).length).toBe(relations.length)
+      }
+    }
+    const order=options.bOrder??"late"
+    if(b&&order==="first")await recordB()
+    for(const oid of commits){const r=(await host.invoke("record",authored(oid,"Noninterference shared question A "+oid.slice(0,1)),actor.session_id,actor.agent)).result;aRes.push(r);admit(r);ids.push(r.claims[0].id)}
+    if(b&&order==="afterA")await recordB()
+    for(let i=0;i<(options.cCount??5)+(options.extraC??0);i++){const r=(await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question C"+i,semantic:{version:1,limitations:["Independent"]}},"t03-c"+i,actor.agent)).result;cRes.push(r);admit(r);ids.push(r.claims[0].id)}
     if(!options.noD)await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question D",semantic:{version:1,limitations:["Refused"]}},"t03-d",actor.agent)
-    let bClaim:string|undefined
-    if(b)bClaim=(await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference zebrafish B confidential",semantic:{version:1,limitations:["B only"]}},"t03-b",actor.agent)).result.claims[0].id
+    if(b&&order==="late")await recordB()
+    // A C record whose required evidence is B's pin (an authorized Session depending on a refused one).
+    if(b&&options.cDependsOnB)admit(bRes[0])
+    if(b&&options.cDependsOnB){const dep=(await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question C dependent on B",
+      semantic:{version:1,limitations:["Depends on B"],evidence:[{ref:{kind:"known",ref:{kind:"pin",pin:bRes[0].record}},role:"support"}]}},"t03-c0",actor.agent))
+      const stored=JSON.parse((db!.query("SELECT data FROM ledger WHERE id=?").get(dep.result.record.key.record_id) as {data:string}).data).data.semantic_v1.statement
+      expect(stored.dependencies.required.some((x:any)=>x.pin.key.record_id===bRes[0].record.key.record_id)).toBe(true)
+    }
+    const bClaim:string|undefined=b?bRes[0].claims[0].id:undefined
     const decoded=(r:any)=>r.resources.map((x:string)=>decodeURIComponent(x))
     host.permission.beforeReturn=async req=>{
       const r=decoded(req)
-      if(r.some((x:string)=>x.includes("discover:session:t03-d"))||r.some((x:string)=>x.includes("session:t03-b")&&(options.bAt==="discovery"?x.includes("discover:"):x.includes(":view:")))||
+      if(r.some((x:string)=>x.includes("discover:session:t03-d"))||r.some((x:string)=>x.includes("session:"+bs)&&(options.bAt==="discovery"?x.includes("discover:"):x.includes(":view:")))||
         options.refuseFinal&&req.metadata?.view_sha256)throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
     }
-    return {host,calls,commits,ids,bClaim,known,prefix,run:async(input:Record<string,unknown>,session="t03-fresh")=>{
+    return {host,calls,commits,ids,bClaim,bRes,bs,known,prefix,run:async(input:Record<string,unknown>,session="t03-fresh")=>{
       const start=host!.permissionRequests.length,callStart=calls.length
       let result:any,error:unknown
       try{result=(await host!.invoke("history",input,session,actor.agent)).result}catch(e){error=e}
@@ -103,29 +153,29 @@ const normal=(value:any)=>{
   const sorted=(items:unknown[])=>items.map(x=>scrub(JSON.stringify(x))).sort()
   return scrub(JSON.stringify({...value,view:{...view,propositions:sorted(view.propositions),navigation:sorted(view.navigation),record_references:sorted(view.record_references),expand:undefined}}))
 }
-const nonB=(r:any)=>{const sessions=(res:string[])=>res.map(x=>decodeURIComponent(x))
-  return sessions(r.final[0]?.resources??[]).filter((x:string)=>!x.includes("t03-d")&&!x.includes("t03-b")).map(normalFixture).sort()}
+const nonB=(r:any,bs="t03-b")=>{const sessions=(res:string[])=>res.map(x=>decodeURIComponent(x))
+  return sessions(r.final[0]?.resources??[]).filter((x:string)=>!x.includes("t03-d")&&!x.includes(bs)).map(normalFixture).sort()}
 const normalFixture=(x:string)=>scrub(x)
 const shape=(calls:string[])=>calls.map(p=>p.replace(/\?.*/,"").replace(/\/git\/commits\/(.)\1+$/,"/commit-$1"))
 type Run=Awaited<ReturnType<Awaited<ReturnType<typeof arm>>["run"]>>
 // One run of a shape in a fresh fixture, in the given world.
 const world=async(world:"oracle"|"control"|"denied",options:Parameters<typeof arm>[1],input:(a:Awaited<ReturnType<typeof arm>>)=>Record<string,unknown>)=>{
   const a=await arm({b:world==="denied"},{...options,noD:world==="oracle"||options.noD})
-  try{return {run:await a.run(input(a)),ids:a.ids,bClaim:a.bClaim}}finally{await a.close()}
+  try{return {run:await a.run(input(a)),ids:a.ids,bClaim:a.bClaim,bs:a.bs,bRes:a.bRes}}finally{await a.close()}
 }
 const discover={operation:"discover",question:"Noninterference shared question"}
 const subjectless=()=>discover
 const comparison=(a:Awaited<ReturnType<typeof arm>>)=>({operation:"compare",question:"Noninterference shared question",left:a.known(a.commits[0]),right:a.known(a.commits[1])})
 const explicit=(a:Awaited<ReturnType<typeof arm>>)=>({...discover,subject:a.known(a.commits[0])})
-const equalToOracle=(oracle:Run,run:Run,rs:number)=>{
+const equalToOracle=(oracle:Run,run:Run,rs:number,bs="t03-b")=>{
   expect(run.error).toBeUndefined()
   expect(run.result.status).toBe(oracle.result.status)
   // Same response (opaque values normalized), owner-call sequence, mapped final union.
   expect(normal(run.result)).toBe(normal(oracle.result))
   expect(shape(run.calls)).toEqual(shape(oracle.calls))
-  expect(nonB(run)).toEqual(nonB(oracle))
+  expect(nonB(run,bs)).toEqual(nonB(oracle))
   expect(run.final).toHaveLength(1)
-  expect(run.final[0].resources.some((r:string)=>decodeURIComponent(r).includes("t03-b"))).toBe(false)
+  expect(run.final[0].resources.some((r:string)=>decodeURIComponent(r).includes(bs))).toBe(false)
   expect(run.requests.length).toBe(oracle.requests.length+rs)
   expect(run.requests.length).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
 }
@@ -472,3 +522,111 @@ test("physical slot shortfall: an eligible planned decision fails before the ent
   expect(b.plannedWork().forward).toBe(2)
   expect(()=>b.check()).toThrow(SemanticReaderUnavailable)
 })
+
+// E01 noninterference under B cardinality, relationship degree and ordering.
+// Replaces live denied-arm variants with an offline matched pair on the same
+// production path (real SQLite Store, registered host, synthetic owner/GitHub).
+// For each workload the oracle and the control are built once; the authorized
+// material (A, C, D identities and texts) and the refused Session identities
+// (t03-d at discovery, t03-b at view) are held fixed, and only B's shape varies.
+type BShape=Pick<Parameters<typeof arm>[1] & object,"bExtra"|"bRelations"|"cDependsOnB"|"bOrder">
+const shapes:Array<[string,BShape]>=[
+  ["baseline B (one record, no relations, recorded after A/C/D)",{}],
+  ["cardinality: 13 B records",{bExtra:12}],
+  ["degree: B challenges and assesses an A claim and a C claim",{bRelations:true}],
+  ["degree: a C record depends on B's pin",{cDependsOnB:true}],
+  ["order: B recorded before A, C and D",{bOrder:"first"}],
+  ["order: B recorded after A, before C and D",{bOrder:"afterA"}],
+  ["order: B recorded after A, C and D (explicit late)",{bOrder:"late"}],
+  ["combined: 13 B records, relations to A and C0, C depends on B, B last",{bExtra:12,bRelations:true,cDependsOnB:true,bOrder:"late"}],
+  ["combined: 13 B records, relations to A, B after A",{bExtra:12,bRelations:true,bOrder:"afterA"}],
+  ["combined: 13 B records recorded first",{bExtra:12,bOrder:"first"}],
+]
+type Workload=readonly [name:string,options:Parameters<typeof arm>[1],input:(a:Awaited<ReturnType<typeof arm>>)=>Record<string,unknown>,oracleRequests:number,fits:boolean]
+// permissionCalls is the fixed allowance (24). Oracle decisions + the refused Sessions' 3 fit iff <= 24.
+const workloads:Workload[]=[
+  ["subjectless 5C (at the cap: 21 + 3 = 24)",{cCount:5},subjectless,21,true],
+  ["compare 0C (18 + 3 = 21)",{commits:2,cCount:0},comparison,18,true],
+  ["subjectless 6C (23 + 3 = 26 > 24)",{cCount:6},subjectless,23,false],
+  ["compare 2C (22 + 3 = 25 > 24)",{commits:2,cCount:2},comparison,22,false],
+]
+const memo=new Map<string,Promise<unknown>>()
+const once=<T>(key:string,make:()=>Promise<T>):Promise<T>=>{if(!memo.has(key))memo.set(key,make());return memo.get(key) as Promise<T>}
+const requestsFor=(run:Run,session:string)=>run.requests.filter((r:any)=>r.resources.some((x:string)=>decodeURIComponent(x).includes("session:"+session))).length
+// Order of the returned page, unsorted. Items that tie on rank are ordered by random opaque ids in
+// every world, so propositions are compared as the sequence of their kinds (A, then Cs); navigation
+// purposes and gaps are compared exactly in order.
+const pageOrder=(run:Run)=>JSON.stringify({props:run.result.view.propositions.map((p:any)=>scrub(p.text).replace(/(question [AC])\w*$/,"$1")),nav:run.result.view.navigation.map((n:any)=>n.purpose),gaps:scrub(JSON.stringify(run.result.view.gaps))})
+
+for(const [workName,options,input,oracleRequests,fits] of workloads){
+  const base={...options}
+  const oracleOf=()=>once("oracle:"+workName,()=>world("oracle",base,input))
+  const controlOf=()=>once("control:"+workName,()=>world("control",base,input))
+  const baselineOf=()=>once("baseline:"+workName,()=>world("denied",base,input))
+  // The C record that depends on B lives in Session t03-c0; with no C Session it would add an authorized Session, so those shapes do not apply.
+  for(const [shapeName,shape] of shapes.filter(([,x])=>!(x.cDependsOnB&&(base.cCount??5)===0)))
+  test("E01 B-shape noninterference ["+workName+"] "+shapeName,async()=>{
+    const oracle=await oracleOf(),control=await controlOf(),baseline=await baselineOf()
+    const d=await world("denied",{...base,...shape},input)
+    // The workload is what we think it is, and B was really present and refused at view.
+    expect(oracle.run.result.status).toBe("available")
+    expect(oracle.run.requests.length).toBe(oracleRequests)
+    expect(d.bClaim).toBeDefined()
+    expect(d.bRes.length).toBe(1+(shape.bExtra??0))
+    // Fixed refused-Session charge: D (discovery) 1 + B (view) 2, whatever B's shape.
+    expect(requestsFor(d.run,"t03-b")).toBe(requestsFor(baseline.run,"t03-b"))
+    expect(requestsFor(d.run,"t03-d")).toBe(requestsFor(baseline.run,"t03-d"))
+    expect(requestsFor(d.run,"t03-b")+requestsFor(d.run,"t03-d")).toBe(3)
+    expect(d.run.requests.length).toBe(baseline.run.requests.length)
+    if(fits){
+      // Feasible budget: exactly the permitted-only result, no unavailable alternative.
+      expect(oracleRequests+3).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
+      expect(d.run.result.status).toBe("available")
+      equalToOracle(oracle.run,d.run,3)
+      expect(d.run.requests.length).toBe(oracleRequests+3)
+      expect(pageOrder(d.run)).toBe(pageOrder(oracle.run))
+      expect(scrub(JSON.stringify(d.run.result.view.gaps))).toBe(scrub(JSON.stringify(oracle.run.result.view.gaps)))
+      expect(d.run.final[0].resources.map((r:string)=>decodeURIComponent(r)).filter((r:string)=>!r.includes("t03-d")&&!r.includes("t03-b")).length).toBe(oracle.run.final[0].resources.length)
+      expect(JSON.stringify(d.run.result)).not.toContain("confidential");expect(JSON.stringify(d.run.result)).not.toContain("zebrafish")
+      expect(ids(d.run.result)).not.toContain(canonical(d.bClaim!))
+      for(const r of d.bRes??[])expect(JSON.stringify(d.run.result)).not.toContain(canonical(r))
+    }else{
+      // Genuine exhaustion: the same allowance is enough without a refused B (control: D only; oracle: neither).
+      expect(oracleRequests+3).toBeGreaterThan(SEMANTIC_READ_LIMITS.permissionCalls)
+      expect(oracle.run.result.status).toBe("available")
+      expect(control.run.result.status).toBe("available")
+      expect(control.run.requests.length).toBe(oracleRequests+1)
+      expect(oracleRequests+1).toBeLessThanOrEqual(SEMANTIC_READ_LIMITS.permissionCalls)
+      unavailableRun(d.run)
+      expect(JSON.stringify(d.run.result)).not.toContain("handle")
+      expect(JSON.stringify(d.run.result)).not.toContain("confidential");expect(JSON.stringify(d.run.result)).not.toContain("zebrafish")
+      // The refusal is the generic one and is the baseline's, byte for byte once opaque values are normalized.
+      expect(normal(d.run.result)).toBe(normal(baseline.run.result))
+      expect(d.run.result.view).toBeUndefined()
+    }
+  },180000)
+}
+
+// Matched pair, clearly separate: B's position in the Session-id sort order. This needs a
+// different B Session id (everything else identical), so the denied Session identity is NOT
+// held fixed across the pair members; it is fixed within each member and the authorized
+// material, oracle and workload are identical for all of them.
+for(const [workName,options,input,oracleRequests,fits] of workloads.slice(0,3))
+for(const [position,bSession] of [["before every other Session","t03-0b"],["between t03-c0 and t03-c1","t03-c0b"],["after every other Session","t03-zb"]] as const)
+test("E01 B Session-id order pair ["+workName+"] B sorts "+position,async()=>{
+  const oracle=await once("oracle:"+workName,()=>world("oracle",options,input))
+  const baseline=await once("baseline:"+workName,()=>world("denied",options,input))
+  const d=await world("denied",{...options,bSession},input)
+  expect(d.bs).toBe(bSession);expect(d.bClaim).toBeDefined()
+  expect(requestsFor(d.run,bSession)).toBe(requestsFor(baseline.run,"t03-b"))
+  expect(requestsFor(d.run,bSession)+requestsFor(d.run,"t03-d")).toBe(3)
+  if(fits){
+    expect(d.run.result.status).toBe("available")
+    equalToOracle(oracle.run,d.run,3,bSession)
+    expect(pageOrder(d.run)).toBe(pageOrder(oracle.run))
+  }else{
+    expect(oracle.run.result.status).toBe("available")
+    unavailableRun(d.run)
+    expect(normal(d.run.result)).toBe(normal(baseline.run.result))
+  }
+},180000)
