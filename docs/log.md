@@ -6,6 +6,7 @@ type: Log
 
 ## 2026-12-08
 
+- Scoped the [E01 record](/docs/architecture/qualification/e01-property-disposition.md)'s revocation and stale-reference statements to the denied resources actually used (a view-only deny of B's history view plus the exact external deny), and recorded that record-level exact-pin access after that deny was not tested in E01 and was observed available in E03 step 0.
 - Updated the [E01 record](/docs/architecture/qualification/e01-property-disposition.md) to state that the correction PR head is a rewrite of the verified `3b9e8f5e` with an identical tree; evidence identities are unchanged.
 - Added the strict typecheck of the E01 noninterference test file as a non-blocking test-maintenance follow-up and corrected the identity and typecheck statements in the [E01 record](/docs/architecture/qualification/e01-property-disposition.md) after pre-publication review.
 - Added an integration note to the [E01 record](/docs/architecture/qualification/e01-property-disposition.md#integration-into-main): the production correction, the noninterference regression tests and this record integrate through separate draft PRs; integrated commit identities may differ from the evidence identities; integration CI is not qualification evidence. Labelled the T04 runner terminal-case check as a non-blocking maintenance follow-up.
