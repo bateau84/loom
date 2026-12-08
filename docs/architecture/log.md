@@ -3,7 +3,7 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-06T00:00:00Z
 ---
 
 ## 2026-12-08
@@ -14,6 +14,10 @@ timestamp: 2026-11-30T00:00:00Z
 
 - E01 production correction (local, unpublished): [ARS-017](/docs/architecture/spec/ars-017-semantic-engineering-access.md) §2.3/§3 record the fixed CI forward window, planned owner work and the compare/reselect rules; [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) I4 names the offline witness. Accepted scope, requirements and the 24/8/16 ceilings are unchanged; the optional third attempt is no longer part of an unpinned forward result. Independent review outstanding.
 - E01 R2 (local, unpublished): the E01 planning paragraph of ARS-017 §3 is superseded by the refusal-neutral two-view rule (decision view for choices, spend view for every actual cost, sticky generic unavailable on a physical shortfall); the unproven aggregate-bytes sentence is withdrawn. Requirements and the 24/8/16 ceilings unchanged.
+
+## 2026-12-06
+
+- Added the [T08 narrow installed retained-CI-citation recovery qualification and reconciliation](/docs/architecture/qualification/t08-narrow-installed-ci-recovery.md): the accepted redacted independent-review record for production `8cc119b` with harness `bfbca6f`, unchanged, plus its disposition of the T08 test harness. Not qualified: later `main` (`6a5499c`), E01, full E02, E03 and #227, which stay open; historical call `0020` stays PROBABLE. No raw receipts, oracle or credentials; no production, requirement or policy change.
 
 ## 2026-11-30
 
