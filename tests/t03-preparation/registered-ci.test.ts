@@ -112,7 +112,7 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       // replace the exact contributing proof of a returned action.
       const runs=prefix+"/actions/runs?head_sha="+oid+"&per_page=10&page=1"
       const third=prefix+"/actions/runs/100/attempts/3"
-      routes.set(runs,{total_count:1,workflow_runs:[{...head,run_attempt:3}]})
+      routes.set(runs,{total_count:1,workflow_runs:[{...head,run_attempt:3,status:"completed",conclusion:"success"}]})
       routes.set(third,{...head,run_attempt:3,status:"completed",conclusion:"success"})
       const thirdJob={id:13,run_id:100,run_attempt:3,head_sha:oid,status:"completed",conclusion:"success"}
       routes.set(third+"/jobs?per_page=10&page=1",{total_count:1,jobs:[thirdJob]})
@@ -122,9 +122,18 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
       expect(retained.status).toBe("available")
       expect(retained.representation.pin).toEqual(old.target)
       expect(calls.slice(start).some(path=>path.startsWith(third))).toBe(false)
+      const freshStart=calls.length
       const fresh=(await host.invoke("history",{operation:"discover",question:"Quorum restore freshness assessment?"},actor.session_id,actor.agent)).result
       expect(fresh.status).toBe("available")
-      expect(fresh.view.propositions.flatMap((p:any)=>p.relations).some((r:any)=>r.kind==="workflow-head"&&r.from.pin.key.attempt===3)).toBe(true)
+      // The fresh forward window is fixed (run list, attempts 1 and 2 with
+      // memberships). The completed run-list row establishes its own latest
+      // attempt 3 by derivation: no attempt-3 read and no attempt-3 job.
+      const freshFacts=fresh.view.propositions.flatMap((p:any)=>p.relations).filter((r:any)=>r.kind==="workflow-head")
+      const freshAttempts=freshFacts.map((r:any)=>r.from.pin.key.attempt)
+      expect(freshAttempts).toContain(1);expect(freshAttempts).toContain(2);expect(freshAttempts).toContain(3)
+      expect(freshFacts.some((r:any)=>r.from.pin.key.kind==="ci-attempt"&&r.from.pin.key.attempt===3&&r.basis.includes("success"))).toBe(true)
+      expect(freshFacts.some((r:any)=>r.from.pin.key.kind==="ci-job"&&r.from.pin.key.attempt===3)).toBe(false)
+      expect(calls.slice(freshStart).some(path=>path.startsWith(third))).toBe(false)
       // The opposite control: a selected conclusion changes, so the
       // returned parent is invalid before any child lookup/log access.
       const first=prefix+"/actions/runs/100/attempts/1"
@@ -994,7 +1003,7 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
 },20000)
 
 
-for(const scenario of ["five-row recording","original-five-row recording","six-row inspection","seven-row recording","eight-row recording","M01 job conclusion","M01 attempt conclusion","M02 resource ceiling","M02 capacity boundaries","M02 direct evidence lane"] as const)test("T08 grouped parent: "+scenario,async()=>{
+for(const scenario of ["five-row recording","five-row latest attempt 4","five-row latest conclusion changed","five-row latest status changed","original-five-row recording","six-row inspection","seven-row recording","eight-row recording","M01 job conclusion","M01 attempt conclusion","M02 resource ceiling","M02 capacity boundaries","M02 direct evidence lane"] as const)test("T08 grouped parent: "+scenario,async()=>{
   const f=fixture(true),repo="fixture/composition",prefix="/repos/"+repo
   const commit="a".repeat(40),docCommit="b".repeat(40),trees=["c","d","e"].map(x=>x.repeat(40))
   const content=Buffer.from("# Restore freshness\nReviewed documentary specification.")
@@ -1007,7 +1016,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     [prefix+"/git/trees/"+trees[1],{sha:trees[1],truncated:false,tree:[{path:"deep",mode:"040000",type:"tree",sha:trees[2]}]}],
     [prefix+"/git/trees/"+trees[2],{sha:trees[2],truncated:false,tree:[{path:"anchor.md",mode:"100644",type:"blob",sha:blob,size:content.length}]}],
     [prefix+"/git/blobs/"+blob,{sha:blob,size:content.length,encoding:"base64",content:content.toString("base64")}],
-    [prefix+"/actions/runs?head_sha="+commit+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...head,run_attempt:3}]}]])
+    [prefix+"/actions/runs?head_sha="+commit+"&per_page=10&page=1",{total_count:1,workflow_runs:[{...head,run_attempt:3,status:"completed",conclusion:"success"}]}]])
   for(const n of [1,2,3]){
     const conclusion=n===1?"failure":"success"
     const job={id:10+n,run_id:100,run_attempt:n,head_sha:commit,status:"completed",conclusion}
@@ -1060,7 +1069,7 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
     db=new Database(f.path)
     const record=async(session:string,statement:string,semantic:any,extra:Record<string,unknown>={})=>(await host!.invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic},...extra},session,actor.agent)).result
-    const a="composition-a",c="composition-c",mixed=scenario!=="five-row recording"
+    const a="composition-a",c="composition-c",fiveRow=scenario==="five-row recording"||scenario.startsWith("five-row latest"),mixed=!fiveRow
     const base=mixed?await record(a,"Manifest handoff race during rotation may cause duplicate publication.",{
       subjects:[{kind:"described",description:"Manifest handoff race during rotation"}],
       limitations:["Installed incident causation is not established."],
@@ -1335,6 +1344,37 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     expect(offer).toBeDefined()
     const input={operation:"add",kind:"result",statement:"Restore freshness composed recording",semantic:{version:1,
       relations:[{kind:"supports",target:offer.reference,scope:"Returned judgment"}],evidence:[{ref:doc,role:"citation"}]}}
+    if(scenario.startsWith("five-row latest")){
+      // The published frontier derived attempt 3 from the run-list row. A
+      // replay must fail closed when that row no longer says the same thing.
+      const runs=prefix+"/actions/runs?head_sha="+commit+"&per_page=10&page=1",published=routes.get(runs)
+      const changed=scenario==="five-row latest attempt 4"?{...head,run_attempt:4,status:"completed",conclusion:"success"}:
+        scenario==="five-row latest conclusion changed"?{...head,run_attempt:3,status:"completed",conclusion:"failure"}:
+        {...head,run_attempt:3,status:"in_progress",conclusion:null}
+      routes.set(runs,{total_count:1,workflow_runs:[changed]})
+      const changedStart=calls.length,changedRows=count(db)
+      try{
+        await expect(host.invoke("record",input,recipient,actor.agent)).rejects.toThrow()
+        expect(count(db)).toBe(changedRows)
+        // The derivation is not a read: no endpoint for attempt 3 or 4.
+        expect(calls.slice(changedStart).some(p=>/\/attempts\/[34](\/|\?|$)/.test(p))).toBe(false)
+        if(scenario==="five-row latest attempt 4"){
+          const freshStart=calls.length
+          const seen=new Set<string>()
+          let page=(await host.invoke("history",query,recipient,actor.agent)).result
+          for(let i=0;i<8;i++){
+            expect(page.status).toBe("available")
+            for(const p of page.view.propositions)for(const r of p.relations)
+              if(r.kind==="workflow-head"&&r.from.pin.key.kind==="ci-attempt")seen.add(String(r.from.pin.key.attempt))
+            const next=page.view.navigation.find((n:any)=>n.purpose==="continue")
+            if(!next)break
+            page=(await host.invoke("history",next.input,recipient,actor.agent)).result
+          }
+          expect([...seen].sort()).toEqual(["1","2","4"])
+          expect(calls.slice(freshStart).some(p=>/\/attempts\/[34](\/|\?|$)/.test(p))).toBe(false)
+        }
+      }finally{routes.set(runs,published)}
+    }
     const start=calls.length,permissions=host.permissionRequests.length,oldCount=count(db)
     const beforeRows=db.query("SELECT * FROM ledger ORDER BY seq").all()
     writer.length=0;grouped.length=0
@@ -1350,7 +1390,8 @@ for(const scenario of ["five-row recording","original-five-row recording","six-r
     expect(get.length).toBeLessThanOrEqual(16)
     expect(requests.length+writer.length).toBe(24)
     expect(writer).toEqual(["route","route","storage","route","metadata","material","route","final","route","storage","retention","acknowledgement"])
-    if(oldCount===5){expect(get).toHaveLength(13);expect(get).toContain(prefix+"/actions/runs/100/attempts/3")}
+    // The fixed forward window excludes the optional third attempt.
+    if(oldCount===5){expect(get).toHaveLength(12);expect(get).not.toContain(prefix+"/actions/runs/100/attempts/3")}
     if(oldCount===7){expect(get).toHaveLength(12);expect(get).not.toContain(prefix+"/actions/runs/100/attempts/3")}
     expect(grouped).toHaveLength(1)
     expect(requests.filter(r=>r.metadata?.view_sha256)).toHaveLength(1)
