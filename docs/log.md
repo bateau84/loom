@@ -4,6 +4,10 @@ type: Log
 
 # Update Log
 
+## 2026-12-08
+
+- Added the [E01 verification by separate properties](/docs/architecture/qualification/e01-property-disposition.md) qualification record (revised maintainer-accepted method, evidence on local candidate `e1e490bb`, limitations, recommended disposition) and an [ARS-017 §7](/docs/architecture/spec/ars-017-semantic-engineering-access.md) annotation recording the accepted departure from A1's "actual installed" wording for B cardinality, degree and ordering. Recommendation only: the maintainer has not closed E01. No requirement, production or policy change; A1 conformance is not claimed; 300-Session selective denial (H2), E02 and E03 stay open.
+
 ## 2026-12-06
 
 - Added the [T08 narrow installed retained-CI-citation recovery qualification and reconciliation](/docs/architecture/qualification/t08-narrow-installed-ci-recovery.md): the accepted redacted independent-review record for production `8cc119b` with harness `bfbca6f`, unchanged, plus its disposition of the T08 test harness. Not qualified: later `main` (`6a5499c`), E01, full E02, E03 and #227, which stay open; historical call `0020` stays PROBABLE. No raw receipts, oracle or credentials; no production, requirement or policy change.

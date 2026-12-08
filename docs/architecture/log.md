@@ -3,8 +3,12 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-06T00:00:00Z
+timestamp: 2026-12-08T00:00:00Z
 ---
+
+## 2026-12-08
+
+- Added the [E01 verification by separate properties](/docs/architecture/qualification/e01-property-disposition.md) qualification record (revised maintainer-accepted method, evidence on local candidate `e1e490bb`, limitations, recommended disposition) and an [ARS-017 §7](/docs/architecture/spec/ars-017-semantic-engineering-access.md) annotation recording the accepted departure from A1's "actual installed" wording for B cardinality, degree and ordering. Recommendation only: the maintainer has not closed E01. No requirement, production or policy change; A1 conformance is not claimed; 300-Session selective denial (H2), E02 and E03 stay open.
 
 ## 2026-12-06
 
