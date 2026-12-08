@@ -663,6 +663,32 @@ test("T06 D: rows that establish no latest attempt derive nothing and never subs
     expect(f.calls,name).toEqual(baseCalls)
   }
 })
+test("T06 D: a GitHub-side error partial exit still derives the latest attempt, with no extra read",async()=>{
+  const cases:[string,string,number,string[],("attempt"|"bounded-membership")[]][]=[
+    ["attempt 2 returns 403","/actions/runs/100/attempts/2",403,["ci-attempt:1","ci-job:1","ci-attempt:3"],["attempt","bounded-membership"]],
+    ["attempt 1 membership returns 502","/actions/runs/100/attempts/1/jobs?per_page=10&page=1",502,["ci-attempt:1","ci-attempt:3"],["attempt"]]]
+  for(const [name,path,status,expected,stepKinds] of cases){
+    const f=ciAssociationFixture();latestRow(f,completedThree)
+    f.set(path,{},status)
+    const stage=await stageGitHubCommitEvidence(f.subject,f.options())
+    expect(stage.coverage,name).toBe("partial")
+    expect(stage.references.map(ref=>ref.pin.key.kind+":"+ref.pin.key.attempt),name).toEqual(expected)
+    expect(stage.references.at(-1)!.conclusion,name).toBe("success")
+    expect(stage.frontier!.steps.map(step=>step.kind),name).toEqual(stepKinds)
+    expect(stage.frontier!.latest,name).toEqual([{run:100,attempt:3}])
+    expect(validCIFrontier(stage.frontier),name).toBe(true)
+    // The failed unit contributes no resource and attempt 3 is never read.
+    expect(f.calls.some(p=>p.includes("/attempts/3")),name).toBe(false)
+    expect(f.calls.at(-1),name).toBe(prefix+path)
+    expect(stage.resources.map(r=>decodeURIComponent(r)).some(r=>r.includes(path)),name).toBe(false)
+    expect(stage.resources.some(r=>decodeURIComponent(r).includes("/attempts/3")),name).toBe(false)
+    // An in-progress row still derives nothing on the error exit.
+    const g=ciAssociationFixture();latestRow(g,{run_attempt:3,status:"in_progress",conclusion:null});g.set(path,{},status)
+    const none=await stageGitHubCommitEvidence(g.subject,g.options())
+    expect(none.references.map(ref=>ref.pin.key.attempt).includes(3),name).toBe(false)
+    expect(none.frontier!.latest,name).toBeUndefined()
+  }
+})
 test("T06 D: an exact read of the derived attempt with a different conclusion invalidates in either order",async()=>{
   const locator=`https://github.com/${repository}/actions/runs/100/attempts/3`
   const fixtureWith=async(conclusion:string)=>{

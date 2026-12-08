@@ -3,12 +3,12 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-06T00:00:00Z
+timestamp: 2026-12-08T00:00:00Z
 ---
 
 ## 2026-12-08
 
-- Latest-attempt derivation (option D) for the CI forward result: [ARS-016](/docs/architecture/spec/ars-016-semantic-engineering-knowledge.md) §5 step 3, [ARS-017](/docs/architecture/spec/ars-017-semantic-engineering-access.md) §3 and [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) I4 state that a completed head-qualified run-list row establishes its own latest attempt with no extra read, and that replay re-derives it and fails closed on any change. This restores the rerun that the E01 production correction hid (SC-003, DS-002, ARS-016 K2). It follows the bounded E01 closure and makes zero permission decisions: every E01 request count (22 control, 24 denied) and the unchanged offline E01 test stay as they were, so no E01 requalification is needed. This is a disclosure, not a new qualification claim. The installed T06 journey is the check of the latest-attempt premise.
+- Latest-attempt derivation (option D) for the CI forward result: [ARS-016](/docs/architecture/spec/ars-016-semantic-engineering-knowledge.md) §5 step 3, [ARS-017](/docs/architecture/spec/ars-017-semantic-engineering-access.md) §3 and [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) I4 state that a completed head-qualified run-list row establishes its own latest attempt with no extra read at every partial exit after the run list (window stop, budget stop and a GitHub-side unavailable, incomplete or limit error on a later unit), and that replay re-derives it and fails closed on any change. This restores the rerun that the E01 production correction hid (SC-003, DS-002, ARS-016 K2). It follows the bounded E01 closure and makes zero permission decisions: every E01 request count (22 control, 24 denied) and the unchanged offline E01 test stay as they were, so no E01 requalification is needed. This is a disclosure, not a new qualification claim. The installed T06 journey is the check of the latest-attempt premise.
 
 ## 2026-12-07
 

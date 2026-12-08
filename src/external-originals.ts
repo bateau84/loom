@@ -678,6 +678,9 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
   let runPage:Pick<GitHubCIFrontier,"totalCount"|"runs">|undefined
   const steps:CIFrontierStep[]=[]
   let latest:readonly Readonly<{run:number;attempt:number}>[]=[]
+  // Set once the run list is validated: every partial exit after it, the
+  // error exit included, derives the latest attempt through the same closure.
+  let finishPartial:(()=>GitHubCIStage)|undefined
   const result=(coverage:GitHubCIStage["coverage"]):GitHubCIStage=>({
     subject,pin:selected,references:Object.freeze([...references]),resources:Object.freeze([...resources]),coverage,
     ...(runPage?{frontier:Object.freeze({kind:"bounded-ci-frontier" as const,...runPage,steps:Object.freeze([...steps]),
@@ -862,14 +865,20 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         const staged=new Map<number,number>()
         for(const step of steps)staged.set(step.run,Math.max(staged.get(step.run)??0,step.attempt))
         const derived:{run:number;attempt:number}[]=[]
-        for(const {run:id,through} of runs){
-          const last=staged.get(id)
-          if(last===undefined||through<=last)continue
-          const fact=facts.get(id)
-          if(!pinned){
+        if(!pinned){
+          // Validate every conclusion before any reference is added, so a
+          // failure cannot leave a partly derived result.
+          const pending:{run:number;attempt:number;reported:string}[]=[]
+          for(const {run:id,through} of runs){
+            const last=staged.get(id)
+            if(last===undefined||through<=last)continue
+            const fact=facts.get(id)
             if(fact?.status!=="completed")continue
-            add(ciPin(repository,repo,id,through),subject!,conclusion(fact.conclusion))
-            derived.push({run:id,attempt:through})
+            pending.push({run:id,attempt:through,reported:conclusion(fact.conclusion)})
+          }
+          for(const {run:id,attempt,reported} of pending){
+            add(ciPin(repository,repo,id,attempt),subject!,reported)
+            derived.push({run:id,attempt})
           }
         }
         if(pinned){
@@ -883,6 +892,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         latest=Object.freeze(derived)
         return result("partial")
       }
+      finishPartial=finish
       const proceed=(kind:CIFrontierStep["kind"],run:number,attempt:number)=>{
         if(!pinned)return available()
         const next=pinned.steps[steps.length]
@@ -975,6 +985,12 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     if(direction==="forward"&&!pinned&&subject&&references.length&&error.status==="unresolved"&&
       ["incomplete-source","source-owner-unavailable","processing-limit"].includes(error.code)){
       resources.clear();for(const resource of completedResources)resources.add(resource)
+      // The failed unit is not part of the proof, but the completed run-list
+      // row still establishes the latest attempt (no read, no resource).
+      if(runPage&&finishPartial){
+        try{return finishPartial()}
+        catch(derivation){if(!(derivation instanceof SourceGap))throw derivation}
+      }
       return result("partial")
     }
     // No established equality survives an inconsistent owner response.
