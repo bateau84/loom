@@ -529,6 +529,10 @@ test("physical slot shortfall: an eligible planned decision fails before the ent
 // For each workload the oracle and the control are built once; the authorized
 // material (A, C, D identities and texts) and the refused Session identities
 // (t03-d at discovery, t03-b at view) are held fixed, and only B's shape varies.
+// Exception: the cDependsOnB shapes add an authorized record in t03-c0 that cites B's pin, so the
+// authorized material is NOT unchanged there. Those shapes are compared with the spec-derived
+// permitted-only result (ARS-017 lines ~155 and ~173), in which the whole dependent C record is
+// excluded, which is what the oracle (built without B and without that record) represents.
 type BShape=Pick<Parameters<typeof arm>[1] & object,"bExtra"|"bRelations"|"cDependsOnB"|"bOrder">
 const shapes:Array<[string,BShape]>=[
   ["baseline B (one record, no relations, recorded after A/C/D)",{}],
@@ -603,6 +607,11 @@ for(const [workName,options,input,oracleRequests,fits] of workloads){
       // The refusal is the generic one and is the baseline's, byte for byte once opaque values are normalized.
       expect(normal(d.run.result)).toBe(normal(baseline.run.result))
       expect(d.run.result.view).toBeUndefined()
+      expect(d.bRes.length).toBeGreaterThan(0)
+      for(const r of d.bRes){
+        expect(JSON.stringify(d.run.result)).not.toContain(canonical(r.record.key.record_id))
+        for(const c of r.claims)expect(JSON.stringify(d.run.result)).not.toContain(canonical(c.id))
+      }
     }
   },180000)
 }
