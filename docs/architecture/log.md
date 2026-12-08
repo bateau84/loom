@@ -8,7 +8,7 @@ timestamp: 2026-12-08T00:00:00Z
 
 ## 2026-12-08
 
-- Added the [E01 verification by separate properties](/docs/architecture/qualification/e01-property-disposition.md) qualification record (revised maintainer-accepted method, evidence on local candidate `e1e490bb`, limitations, recommended disposition) and an [ARS-017 §7](/docs/architecture/spec/ars-017-semantic-engineering-access.md) annotation recording the accepted departure from A1's "actual installed" wording for B cardinality, degree and ordering. Recommendation only: the maintainer has not closed E01. No requirement, production or policy change; A1 conformance is not claimed; 300-Session selective denial (H2), E02 and E03 stay open.
+- Closed bounded E01 by maintainer decision: the [E01 final qualification record](/docs/architecture/qualification/e01-property-disposition.md) now records the five-property method, evidence on local candidate `e1e490bb` (installed R3 pair, offline noninterference, and the installed T04 run at pack `7320012b…` with independent review PASS for the grouped, terminal-rejection, cancellation and capacity witnesses at the controlled product/native boundary) and its limitations, and an [ARS-017 §7](/docs/architecture/spec/ars-017-semantic-engineering-access.md) annotation keeps the accepted three-axis departure from A1's "actual installed" wording. Full A1 conformance is not claimed. Still open: H2 300-Session selectively denied qualification, the T04 runner terminal-case check follow-up (non-blocking), the targeted E02 recheck, and E03. No requirement, production or policy change.
 
 ## 2026-12-06
 
