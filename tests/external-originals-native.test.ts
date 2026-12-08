@@ -6,7 +6,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EXTERNAL_ORIGINAL_LIMITS, externalOriginalDescriptor, resolveExternalOriginal,
-  type ExternalOriginalTransport, stageGitHubCommitEvidence, stageGitHubWorkflowHead, githubSemanticAccess } from "../src/external-originals.js"
+  type ExternalOriginalTransport, stageGitHubCommitEvidence, stageGitHubWorkflowHead, githubSemanticAccess, validCIFrontier } from "../src/external-originals.js"
+import { SemanticReadInvalidated } from "../src/semantic-reader.js"
+import { digest } from "../src/model.js"
 import { SemanticReadBudget, SEMANTIC_READ_LIMITS } from "../src/semantic-read-budget.js"
 import type { NativeReadRequest } from "../src/semantic-domain.js"
 import type { RetrospectiveSourceRequest } from "../src/retrospective-populations.js"
@@ -619,4 +621,117 @@ test("T07 retained exact document cannot substitute a changed blob or another co
   const calls=f.calls.length
   expect((await githubSemanticAccess(options).identity(other)).coverage).not.toBe("exact")
   expect(f.calls).toHaveLength(calls)
+})
+
+
+/** Option D: a head-qualified, completed run-list row establishes its own
+ * latest attempt without a read, a step or a pair. */
+const latestRow=(f:ReturnType<typeof ciAssociationFixture>,row:Record<string,unknown>)=>
+  f.set(`/actions/runs?head_sha=${commit}&per_page=10&page=1`,{total_count:1,workflow_runs:[{...f.runIdentity,...row}]})
+const completedThree={run_attempt:3,status:"completed",conclusion:"success"}
+const baseCalls=[prefix,prefix+`/git/commits/${commit}`,prefix+`/actions/runs?head_sha=${commit}&per_page=10&page=1`,
+  prefix+"/actions/runs/100/attempts/1",prefix+"/actions/runs/100/attempts/1/jobs?per_page=10&page=1",
+  prefix+"/actions/runs/100/attempts/2",prefix+"/actions/runs/100/attempts/2/jobs?per_page=10&page=1"]
+test("T06 D: a completed run-list row derives its latest attempt with no read, step or pair",async()=>{
+  const f=ciAssociationFixture();latestRow(f,completedThree)
+  const stage=await stageGitHubCommitEvidence(f.subject,f.options())
+  expect(stage.coverage).toBe("partial")
+  expect(stage.references.map(ref=>[ref.pin.key,ref.conclusion])).toEqual([
+    [{kind:"ci-attempt",repo:f.repo,run:100,attempt:1},"failure"],[{kind:"ci-job",repo:f.repo,run:100,attempt:1,job:11},"failure"],
+    [{kind:"ci-attempt",repo:f.repo,run:100,attempt:2},"success"],[{kind:"ci-job",repo:f.repo,run:100,attempt:2,job:12},"success"],
+    [{kind:"ci-attempt",repo:f.repo,run:100,attempt:3},"success"]])
+  expect(stage.references.at(-1)!.basis.map(pin=>pin.key.kind)).toEqual(["git-commit","ci-attempt"])
+  // The forward GETs and resources are exactly those of the two-attempt window.
+  expect(f.calls).toEqual(baseCalls)
+  expect(stage.frontier!.steps.map(step=>step.attempt)).toEqual([1,1,2,2])
+  expect(stage.frontier!.latest).toEqual([{run:100,attempt:3}])
+  expect(validCIFrontier(stage.frontier)).toBe(true)
+})
+test("T06 D: rows that establish no latest attempt derive nothing and never substitute",async()=>{
+  const cases:[string,Record<string,unknown>][]=[
+    ["in progress",{run_attempt:3,status:"in_progress",conclusion:null}],
+    ["queued",{run_attempt:3,status:"queued",conclusion:null}],
+    ["ceiling within the window",{run_attempt:2,status:"completed",conclusion:"success"}],
+    ["row without status",{run_attempt:3}]]
+  for(const [name,row] of cases){
+    const f=ciAssociationFixture();latestRow(f,row)
+    const stage=await stageGitHubCommitEvidence(f.subject,f.options())
+    expect(stage.coverage,name).toBe("partial")
+    expect(stage.references.map(ref=>ref.pin.key.kind+":"+ref.pin.key.attempt),name).toEqual(["ci-attempt:1","ci-job:1","ci-attempt:2","ci-job:2"])
+    expect(stage.frontier!.latest,name).toBeUndefined()
+    expect(Object.keys(stage.frontier!),name).toHaveLength(4)
+    expect(f.calls,name).toEqual(baseCalls)
+  }
+})
+test("T06 D: an exact read of the derived attempt with a different conclusion invalidates in either order",async()=>{
+  const locator=`https://github.com/${repository}/actions/runs/100/attempts/3`
+  const fixtureWith=async(conclusion:string)=>{
+    const f=ciAssociationFixture();latestRow(f,completedThree)
+    const frontier=(await stageGitHubCommitEvidence(f.subject,f.options())).frontier!
+    f.set("/actions/runs/100/attempts/3",{...f.runIdentity,run_attempt:3,status:"completed",conclusion})
+    f.calls.length=0
+    return {f,frontier,owner:githubSemanticAccess(f.options())}
+  }
+  const derivedFirst=await fixtureWith("failure")
+  await derivedFirst.owner.findCommitEvidence(derivedFirst.f.subject,derivedFirst.frontier)
+  await expect(derivedFirst.owner.identity({kind:"github",locator})).rejects.toThrow(SemanticReadInvalidated)
+  const exactFirst=await fixtureWith("failure")
+  await exactFirst.owner.identity({kind:"github",locator})
+  await expect(exactFirst.owner.findCommitEvidence(exactFirst.f.subject,exactFirst.frontier)).rejects.toThrow(SemanticReadInvalidated)
+  // With an agreeing conclusion the same exact read does not conflict.
+  const agree=await fixtureWith("success")
+  await agree.owner.findCommitEvidence(agree.f.subject,agree.frontier)
+  expect((await agree.owner.identity({kind:"github",locator})).coverage).toBe("exact")
+  expect(agree.f.calls.filter(p=>p===prefix+"/actions/runs/100/attempts/3")).toHaveLength(1)
+})
+test("T06 D: sequential replay re-derives from the re-read row and fails closed on any change",async()=>{
+  const f=ciAssociationFixture();latestRow(f,completedThree)
+  const first=await stageGitHubCommitEvidence(f.subject,f.options())
+  const frontier=first.frontier!
+  f.calls.length=0
+  const same=await githubSemanticAccess(f.options()).findCommitEvidence(f.subject,frontier)
+  expect(same.references).toEqual(first.references)
+  expect(digest(same.references)).toBe(digest(first.references))
+  expect(same.frontier).toEqual(frontier)
+  expect(f.calls).toEqual(baseCalls)
+  const replay=()=>githubSemanticAccess(f.options()).findCommitEvidence(f.subject,frontier)
+  latestRow(f,{run_attempt:4,status:"completed",conclusion:"success"})
+  await expect(replay()).rejects.toThrow(SemanticReadInvalidated)
+  const fresh=await stageGitHubCommitEvidence(f.subject,f.options())
+  expect(fresh.references.at(-1)!.pin.key).toEqual({kind:"ci-attempt",repo:f.repo,run:100,attempt:4})
+  expect(fresh.frontier!.latest).toEqual([{run:100,attempt:4}])
+  latestRow(f,{run_attempt:3,status:"in_progress",conclusion:null})
+  await expect(replay()).rejects.toThrow(SemanticReadInvalidated)
+  // A changed conclusion is a different reference; the published digest binds it.
+  latestRow(f,{run_attempt:3,status:"completed",conclusion:"failure"})
+  const changed=await replay()
+  expect(digest(changed.references)).not.toBe(digest(first.references))
+  // A run that published no latest entry keeps the existing tolerance.
+  const g=ciAssociationFixture();latestRow(g,{run_attempt:2,status:"completed",conclusion:"success"})
+  const older=await stageGitHubCommitEvidence(g.subject,g.options())
+  latestRow(g,{run_attempt:3,status:"completed",conclusion:"success"})
+  const tolerated=await githubSemanticAccess(g.options()).findCommitEvidence(g.subject,older.frontier)
+  expect(tolerated.references).toEqual(older.references)
+  expect(tolerated.frontier).toEqual(older.frontier)
+})
+test("T06 D: validCIFrontier accepts only well-formed private latest entries",()=>{
+  const base={kind:"bounded-ci-frontier",totalCount:2,runs:[{run:100,through:3},{run:101,through:2}],steps:[
+    {kind:"attempt",run:100,attempt:1},{kind:"bounded-membership",run:100,attempt:1,totalCount:1},
+    {kind:"attempt",run:100,attempt:2},{kind:"bounded-membership",run:100,attempt:2,totalCount:1}]}
+  expect(validCIFrontier(base)).toBe(true)
+  expect(validCIFrontier({...base,latest:[{run:100,attempt:3}]})).toBe(true)
+  expect(validCIFrontier({...base,latest:[]})).toBe(true)
+  for(const [name,latest] of [
+    ["not an array",{run:100,attempt:3}],
+    ["extra key",[{run:100,attempt:3,extra:1}]],
+    ["missing key",[{run:100}]],
+    ["not the ceiling",[{run:100,attempt:4}]],
+    ["not beyond the staged attempt",[{run:100,attempt:2}]],
+    ["run without staged steps",[{run:101,attempt:2}]],
+    ["unknown run",[{run:999,attempt:3}]],
+    ["duplicate",[{run:100,attempt:3},{run:100,attempt:3}]],
+    ["non-integer",[{run:100,attempt:3.5}]],
+    ["zero",[{run:100,attempt:0}]]] as const)
+    expect(validCIFrontier({...base,latest}),name).toBe(false)
+  expect(validCIFrontier({...base,latest:[{run:100,attempt:3}],extra:1})).toBe(false)
 })
