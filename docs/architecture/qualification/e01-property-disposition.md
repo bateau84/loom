@@ -23,7 +23,7 @@ E01 was the open obligation named in the [T08 reconciliation](t08-narrow-install
 
 ## Exact identities
 
-- **Candidate:** `e1e490bb7613f3527b32767ae6c0a31d8b744152`, tree `bf738d5bc7f44ad9c7305352a9af4a9719e9f4d9`. It is the production correction head `3b9e8f5e7355168a15cfa5e5418efa54f1d7655f` (three commits on base `6a5499c9b4212ba917600129c6a3d64258094918`), plus 11 test paths. **These commits are local and unpublished**; they are not on `main`.
+- **Candidate:** `e1e490bb7613f3527b32767ae6c0a31d8b744152`, tree `bf738d5bc7f44ad9c7305352a9af4a9719e9f4d9`. It is the production correction head `3b9e8f5e7355168a15cfa5e5418efa54f1d7655f` (three commits on base `6a5499c9b4212ba917600129c6a3d64258094918`), plus 11 test paths. **These commits were local when verified.** `3b9e8f5e` is published unchanged as the head of the correction PR; `e1e490bb` and the offline-test commits stay local, and the regression PR's test file is byte-identical to `2403b91a`'s.
 - **Earlier history.** The first matched pair on the old production code failed through budget interference: charged B decisions displaced permitted A-side CI evidence. The correction separated refusal-neutral planning from real spend. The 24/8/16 limits and the exact final authorization are unchanged.
 
 ## Evidence
@@ -45,7 +45,7 @@ The control write (call 0016) was refused before any native check. This is proba
 
 Local branch `test/e01-noninterference-b-shape` (unpublished), test-only commits `18a32b2409d8da0f7024fd46ebc6c91b79ccc078` and `2403b91a2ce97280431a48b7b86c21a95ed1b090`, file `tests/t03-preparation/e01-noninterference.test.ts`.
 
-- Independent review PASS on `18a32b24` (11 full runs, 74/74; sensitivity mutations and the 51-run flake check also on `18a32b24`). `2403b91a` applies the two minor review fixes (comment and additional assertions only, diff inspected by the reviewer); the producer reports 74/74 and `tsc` clean on it; not re-run independently.
+- Independent review PASS on `18a32b24` (11 full runs, 74/74; sensitivity mutations and the 51-run flake check also on `18a32b24`). `2403b91a` applies the two minor review fixes (comment and additional assertions only, diff inspected by the reviewer); the producer reports 74/74 on it; the file is outside the project typecheck and has three strict-mode type-annotation errors (follow-up); not re-run independently.
 - Sensitivity mutation: a shape-dependent charge on cardinality, degree, order and Session position fails 7/5/4/6 rows respectively.
 - Feasible rows (`subjectless 5C`, `compare 0C`) equal the oracle. Exhaustion rows (`subjectless 6C`, `compare 2C`) give generic `unavailable`, each with a paired same-budget success without the refused Session.
 - The file requires user and PID namespaces (`unshare`) on the verification host.
@@ -91,10 +91,11 @@ Independent review: **PASS** for four installed A1 witnesses, at the controlled 
 - **Terminal rejection is shown at the native assertion boundary only.** Owner and SQL work after the rejection was not instrumented. The terminal case ran only on the Code Mode route, and host-level no-retry/fallback (C02 M02) was not tested by this run.
 - **Network isolation rests on configuration** (loopback host, providers removed), not on a network namespace.
 - **The runner's terminal-case check is weaker than the claim (non-blocking maintenance follow-up).** It checks only no final assertion and no completed read; the receipts satisfy the claim. This is a maintenance item for the T04 runner owner and does not block E01 closure or the integration PRs. Suggested change: require exactly one native reject reply, no later assertion or evaluation for the call, an inner `Permission.DeclinedError`, and no `session.retry.scheduled`.
+- **Strict typecheck of the noninterference test file (non-blocking test-maintenance follow-up).** The file is outside the project typecheck and has three strict-mode type-annotation errors. Fix the annotations (the `world` options default and `attempts` typed `string[]`), then add the file to the "Typecheck protected T03 producer tests" list in CI. This changes the reviewed test file, so it is a separate change and does not block E01 closure or the integration PRs.
 - **Public read of the T08 assignment.** An unauthenticated public read of the T08 assignment comment was used; [P01 §5](https://github.com/bateau84/loom/issues/227#issuecomment-7294037183) was not read live.
 - **Pre-existing `subjectless 6C` flake.** Not reproduced in 51 runs; it cannot cause a false pass here.
 - **`t04-domain-native.test.ts` fails at import when run alone** (module order). It passes in CI order.
-- **Unpublished identities.** The candidate and the offline-test branch are local. Their hashes identify what was verified; they do not establish that any of it is on `main` or in CI.
+- **Local evidence identities.** The candidate and the offline-test commits are local. Their hashes identify what was verified; they do not establish that any of it is on `main` or in CI. Only `3b9e8f5e` is published, unchanged, as the correction PR head.
 
 ## Out of E01 scope
 
@@ -102,7 +103,7 @@ The 300-Session realistic selectively denied path, compared with an independentl
 
 ## Closure and remaining open items
 
-The maintainer closed bounded E01 on 2026-12-08, with the limitations above, after the installed T04 verification and independent review conditions were met. Remaining open and not discharged by this closure: the H2 300-Session selectively denied qualification; the T04 runner terminal-case check follow-up (non-blocking); the targeted E02 recheck; E03. The cited candidate and test commits are local and unpublished, and the private receipts are retained only through disposition, no later than 2026-12-14.
+The maintainer closed bounded E01 on 2026-12-08, with the limitations above, after the installed T04 verification and independent review conditions were met. Remaining open and not discharged by this closure: the H2 300-Session selectively denied qualification; the T04 runner terminal-case check follow-up (non-blocking); the strict typecheck of the noninterference test file (non-blocking); the targeted E02 recheck; E03. The cited candidate and offline-test commits were local when verified and stay local (see [Integration into `main`](#integration-into-main)), and the private receipts are retained only through disposition, no later than 2026-12-14.
 
 ## Integration into `main`
 
