@@ -23,7 +23,7 @@ E01 was the open obligation named in the [T08 reconciliation](t08-narrow-install
 
 ## Exact identities
 
-- **Candidate:** `e1e490bb7613f3527b32767ae6c0a31d8b744152`, tree `bf738d5bc7f44ad9c7305352a9af4a9719e9f4d9`. It is the production correction head `3b9e8f5e7355168a15cfa5e5418efa54f1d7655f` (three commits on base `6a5499c9b4212ba917600129c6a3d64258094918`), plus 11 test paths. **These commits were local when verified.** `3b9e8f5e` is published unchanged as the head of the correction PR; `e1e490bb` and the offline-test commits stay local, and the regression PR's test file is byte-identical to `2403b91a`'s.
+- **Candidate:** `e1e490bb7613f3527b32767ae6c0a31d8b744152`, tree `bf738d5bc7f44ad9c7305352a9af4a9719e9f4d9`. It is the production correction head `3b9e8f5e7355168a15cfa5e5418efa54f1d7655f` (three commits on base `6a5499c9b4212ba917600129c6a3d64258094918`), plus 11 test paths. **These commits were local when verified.** The evidence was verified at `3b9e8f5e`, tree `1163be0c671181c723a304ebb56ec048d1df4a05`. The correction PR publishes the same three changes with identical trees under rewritten author identities: its head is `1dee1af1f1d662b33c0ef3b34fda68816e24fa97`, with the same tree. Evidence identities are unchanged. `e1e490bb` and the offline-test commits stay local, and the regression PR's test file is byte-identical to `2403b91a`'s.
 - **Earlier history.** The first matched pair on the old production code failed through budget interference: charged B decisions displaced permitted A-side CI evidence. The correction separated refusal-neutral planning from real spend. The 24/8/16 limits and the exact final authorization are unchanged.
 
 ## Evidence
@@ -95,7 +95,7 @@ Independent review: **PASS** for four installed A1 witnesses, at the controlled 
 - **Public read of the T08 assignment.** An unauthenticated public read of the T08 assignment comment was used; [P01 §5](https://github.com/bateau84/loom/issues/227#issuecomment-7294037183) was not read live.
 - **Pre-existing `subjectless 6C` flake.** Not reproduced in 51 runs; it cannot cause a false pass here.
 - **`t04-domain-native.test.ts` fails at import when run alone** (module order). It passes in CI order.
-- **Local evidence identities.** The candidate and the offline-test commits are local. Their hashes identify what was verified; they do not establish that any of it is on `main` or in CI. Only `3b9e8f5e` is published, unchanged, as the correction PR head.
+- **Local evidence identities.** The candidate and the offline-test commits are local. Their hashes identify what was verified; they do not establish that any of it is on `main` or in CI. Only the correction is published, as the same three changes with identical trees (head `1dee1af1f1d662b33c0ef3b34fda68816e24fa97`) under rewritten author identities.
 
 ## Out of E01 scope
 
