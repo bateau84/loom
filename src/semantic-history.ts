@@ -776,11 +776,14 @@ export async function executeSemanticHistory(store:Store,registry:SemanticAcknow
     try{binding=registry.historyBinding(invocation,request.handle,request.operation)}catch(e){if(e instanceof SemanticReaderUnavailable)return invalidate();throw e}
     if(binding.kind==="local-read"){
       const purpose=binding.purpose as LocalReadIntent["purpose"]
-      const resumed=await resumeLocalReadSelection(store,registry,invocation,authority,signal,request.handle,purpose,undefined,bound,{projection:true})
+      // Exact fragments issue at most a continuation, expansion and recording
+      // reference. Reserve for that output, not a full foundation page.
+      const offers=purpose==="inspect"||purpose==="original-next"?3:bound
+      const resumed=await resumeLocalReadSelection(store,registry,invocation,authority,signal,request.handle,purpose,undefined,offers,{projection:true})
       let reservation:ReturnType<SemanticAcknowledgements["reserve"]>|undefined
       try{
         const {read,intent,selection}=resumed
-        reservation=registry.reserve(invocation,bound)
+        reservation=registry.reserve(invocation,offers)
         if(intent.purpose==="inspect"||intent.purpose==="original-next"){
           if(!isLedgerPin(intent.target)){
             if(intent.purpose!=="inspect")return invalidate()
