@@ -40,6 +40,10 @@ jobs:
         run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t03-preparation/registered-ci.test.ts
       - name: Protected T03 producer tests in disposable process domain
         run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t03-preparation/local-producer.test.ts
+      - name: E01 refused-Session noninterference regressions in disposable process domain
+        run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t03-preparation/e01-noninterference.test.ts
+      - name: E01 latest-attempt derivation matched pair in disposable process domain
+        run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t03-preparation/e01-latest-attempt.test.ts
       - name: Affected T02 exact owner admission regressions
         run: bun test tests/t02-preparation/dormant-admission.test.ts --test-name-pattern 'exact independently eligible|allowed dependent exact|unqualified route, unknown shape'
       - name: F11 controlled producer isolation and writer-disable witness
