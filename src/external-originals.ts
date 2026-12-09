@@ -17,6 +17,11 @@ import type { RetrospectiveSourceRequest, RetrospectiveSourceResolution } from "
  * account setup, credential persistence, shell, arbitrary URL or archive reader. */
 export const EXTERNAL_ORIGINAL_LIMITS = Object.freeze({ apiBytes: 1048576, originalBytes: 524288,
   responseBytes: 1048576, calls: 8, timeoutMs: 20000 })
+/** Fixed forward window of one unpinned CI query: the run list plus this many
+ * attempts, each with its membership (1 + 2 * pairs bounded decisions). Depth
+ * is a property of the request, not of what other units left over. A pinned
+ * replay follows its own published steps and is not limited by this. */
+export const FORWARD_ATTEMPT_PAIRS = 2
 const VIEW = "github-original/v1"
 const githubResource = (repository:string,path:string,recipient:string) =>
   `loom:evidence:external:github:${repository}:GET:${encodeURIComponent(path)}:recipient:${encodeURIComponent(recipient)}`
@@ -429,13 +434,16 @@ type CIFrontierStep=Readonly<{kind:"attempt";run:number;attempt:number}>|
   Readonly<{kind:"complete-membership";run:number;attempt:number;totalCount:number;membersDigest:string}>
 type CIMembershipStep=Exclude<CIFrontierStep,{kind:"attempt"}>
 export type GitHubCIFrontier=Readonly<{kind:"bounded-ci-frontier";totalCount:number;
-  runs:readonly Readonly<{run:number;through:number}>[];steps:readonly CIFrontierStep[]}>
+  runs:readonly Readonly<{run:number;through:number}>[];steps:readonly CIFrontierStep[];
+  /** Private. Runs whose head-qualified run-list row established a completed
+   * latest attempt beyond the last staged one, without an extra read. */
+  latest?:readonly Readonly<{run:number;attempt:number}>[]}>
 export function validCIFrontier(value:unknown):value is GitHubCIFrontier{
   const plain=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v)&&
     [Object.prototype,null].includes(Object.getPrototypeOf(v))
   const count=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0
   const positive=(v:unknown):v is number=>count(v)&&v>0
-  if(!plain(value)||Object.keys(value).length!==4||value.kind!=="bounded-ci-frontier"||
+  if(!plain(value)||(Object.keys(value).length!==4&&!(Object.keys(value).length===5&&"latest" in value))||value.kind!=="bounded-ci-frontier"||
     !count(value.totalCount)||!Array.isArray(value.runs)||value.runs.length>10||
     value.totalCount<value.runs.length||value.totalCount>value.runs.length&&value.runs.length<10||
     !Array.isArray(value.steps)||value.steps.length>=EXTERNAL_ORIGINAL_LIMITS.calls)return false
@@ -459,6 +467,20 @@ export function validCIFrontier(value:unknown):value is GitHubCIFrontier{
       }else return false
       membership=false
       if(attempt===run.through){index++;attempt=1}else attempt++
+    }
+  }
+  if("latest" in value){
+    if(!Array.isArray(value.latest))return false
+    // Last staged attempt per run; only runs with staged steps qualify.
+    const last=new Map<number,number>()
+    for(const step of value.steps as readonly {run:number;attempt:number}[])last.set(step.run,Math.max(last.get(step.run)??0,step.attempt))
+    let cursor=-1
+    for(const entry of value.latest){
+      if(!plain(entry)||Object.keys(entry).length!==2||!positive(entry.run)||!positive(entry.attempt))return false
+      const at=runs.findIndex(r=>r.run===entry.run)
+      const staged=last.get(entry.run)
+      if(at<=cursor||staged===undefined||entry.attempt!==runs[at]!.through||entry.attempt<=staged)return false
+      cursor=at
     }
   }
   return true
@@ -648,16 +670,21 @@ function documentaryInput(value:unknown){
 }
 
 const identityReadKey=(repo:GitHubRepo,path:string)=>canonical({repo,path})
-async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false):Promise<GitHubCIStage>{
+async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"forward"|"reverse"|"identity",verified?:GitHubCommitPin,reads?:IdentityReads,admission:IdentityAdmission="required",pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false,pairs=FORWARD_ATTEMPT_PAIRS):Promise<GitHubCIStage>{
   const {authority,budget}=options
   const resources=new Set<string>(), references:GitHubCIReference[]=[]
   let subject:GitHubCommitPin|null=null, selected:GitHubResolvedPin|null=null
   let completedResources:readonly string[]=[],validatedRepo:GitHubRepo|undefined
   let runPage:Pick<GitHubCIFrontier,"totalCount"|"runs">|undefined
   const steps:CIFrontierStep[]=[]
+  let latest:readonly Readonly<{run:number;attempt:number}>[]=[]
+  // Set once the run list is validated: every partial exit after it, the
+  // error exit included, derives the latest attempt through the same closure.
+  let finishPartial:(()=>GitHubCIStage)|undefined
   const result=(coverage:GitHubCIStage["coverage"]):GitHubCIStage=>({
     subject,pin:selected,references:Object.freeze([...references]),resources:Object.freeze([...resources]),coverage,
-    ...(runPage?{frontier:Object.freeze({kind:"bounded-ci-frontier" as const,...runPage,steps:Object.freeze([...steps])})}:{})
+    ...(runPage?{frontier:Object.freeze({kind:"bounded-ci-frontier" as const,...runPage,steps:Object.freeze([...steps]),
+      ...(latest.length?{latest:Object.freeze([...latest])}:{})})}:{})
   })
   if(pinned&&(!validCIFrontier(pinned)||direction!=="forward"||!verified))throw new SemanticReadInvalidated()
   try{
@@ -682,7 +709,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     const recoverAudience=!pinned&&(direction==="forward"||direction==="identity"&&admission==="candidate")
     let calls=0
     const available=()=>calls<EXTERNAL_ORIGINAL_LIMITS.calls&&
-      budget.canExternal(sourceID)&&budget.canStage(1)
+      budget.canForward(sourceID)
     const readMany=async(paths:readonly string[])=>{
       if(!grouped||calls+paths.length>EXTERNAL_ORIGINAL_LIMITS.calls)throw new SemanticReadInvalidated()
       budget.check()
@@ -810,12 +837,14 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         !Number.isSafeInteger(row.total_count)||row.total_count<row.workflow_runs.length||row.total_count>row.workflow_runs.length&&row.workflow_runs.length<10)
         return gap("unresolved","invalid-owner-response","The bounded run response is incomplete or invalid.")
       const seen=new Set<number>(),runs:{run:number;through:number}[]=[]
+      const facts=new Map<number,{status:unknown;conclusion:unknown}>()
       for(const raw of row.workflow_runs){
         budget.preflight(0,1)
         const run=object(raw), id=requiredNumber(run.id), ceiling=requiredNumber(run.run_attempt)
         validateRunIdentity(run,repo,subject.key.commit)
         if(seen.has(id))return gap("unresolved","invalid-owner-response","The bounded run response contains duplicate identities.")
         seen.add(id);runs.push(Object.freeze({run:id,through:ceiling}))
+        facts.set(id,{status:run.status,conclusion:run.conclusion})
       }
       // The head-qualified page is itself part of the proof (including an
       // empty page). Later attempts of an existing run are outside the
@@ -826,6 +855,44 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
         throw new SemanticReadInvalidated()
       runPage={totalCount:row.total_count,runs:pinned?.runs??Object.freeze(runs)}
       completedResources=Object.freeze([...resources])
+      // The head-qualified row is validated like the attempt endpoint and,
+      // when completed, establishes its own latest attempt: no extra read,
+      // no step, no pair. Earlier attempts outside the window stay unread.
+      // An unpinned query derives; a replay may only re-derive the published
+      // entries and requires them to be unchanged (fail closed).
+      const runsNow=new Map(runs.map(r=>[r.run,r.through]))
+      const finish=():GitHubCIStage=>{
+        const staged=new Map<number,number>()
+        for(const step of steps)staged.set(step.run,Math.max(staged.get(step.run)??0,step.attempt))
+        const derived:{run:number;attempt:number}[]=[]
+        if(!pinned){
+          // Validate every conclusion before any reference is added, so a
+          // failure cannot leave a partly derived result.
+          const pending:{run:number;attempt:number;reported:string}[]=[]
+          for(const {run:id,through} of runs){
+            const last=staged.get(id)
+            if(last===undefined||through<=last)continue
+            const fact=facts.get(id)
+            if(fact?.status!=="completed")continue
+            pending.push({run:id,attempt:through,reported:conclusion(fact.conclusion)})
+          }
+          for(const {run:id,attempt,reported} of pending){
+            add(ciPin(repository,repo,id,attempt),subject!,reported)
+            derived.push({run:id,attempt})
+          }
+        }
+        if(pinned){
+          for(const entry of pinned.latest??[]){
+            const current=runsNow.get(entry.run),fact=facts.get(entry.run)
+            if(current!==entry.attempt||fact?.status!=="completed")throw new SemanticReadInvalidated()
+            add(ciPin(repository,repo,entry.run,entry.attempt),subject!,conclusion(fact.conclusion))
+            derived.push({run:entry.run,attempt:entry.attempt})
+          }
+        }
+        latest=Object.freeze(derived)
+        return result("partial")
+      }
+      finishPartial=finish
       const proceed=(kind:CIFrontierStep["kind"],run:number,attempt:number)=>{
         if(!pinned)return available()
         const next=pinned.steps[steps.length]
@@ -867,17 +934,18 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
             complete(proof)
           }
         }
-        return result("partial")
+        return finish()
       }
       for(const {run:id,through:ceiling} of runPage.runs){
         for(let number=1;number<=ceiling;number++){
-          if(!proceed("attempt",id,number))return result("partial")
+          if(!pinned&&steps.reduce((n,step)=>n+(step.kind==="attempt"?1:0),0)>=pairs)return finish()
+          if(!proceed("attempt",id,number))return finish()
           const attempt=await exactAttempt(id,number,subject.key.commit)
           add(attempt.pin,subject,attempt.conclusion)
           complete({kind:"attempt",run:id,attempt:number})
           const next=pinned?.steps[steps.length]
           const kind:CIMembershipStep["kind"]=next&&next.kind!=="attempt"?next.kind:completeMembership?"complete-membership":"bounded-membership"
-          if(!proceed(kind,id,number))return result("partial")
+          if(!proceed(kind,id,number))return finish()
           const membership=await jobs(id,number,subject.key.commit,kind==="complete-membership")
           for(const [job,member] of [...membership.members].slice(0,10))
             add(ciPin(repository,repo,id,number,job),subject,conclusion(member.conclusion),attempt.pin)
@@ -887,7 +955,7 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
       if(pinned&&steps.length!==pinned.steps.length)throw new SemanticReadInvalidated()
       // The live GitHub collection does not establish a stable continuation
       // or complete historical coverage, even if this first page is short.
-      return result("partial")
+      return finish()
     }
     const {run}=target,attempt=requiredNumber(target.attempt)
     const selectedAttempt=await exactAttempt(run,attempt)
@@ -917,6 +985,12 @@ async function stageGitHubCI(value:unknown,options:CIStageOptions,direction:"for
     if(direction==="forward"&&!pinned&&subject&&references.length&&error.status==="unresolved"&&
       ["incomplete-source","source-owner-unavailable","processing-limit"].includes(error.code)){
       resources.clear();for(const resource of completedResources)resources.add(resource)
+      // The failed unit is not part of the proof, but the completed run-list
+      // row still establishes the latest attempt (no read, no resource).
+      if(runPage&&finishPartial){
+        try{return finishPartial()}
+        catch(derivation){if(!(derivation instanceof SourceGap))throw derivation}
+      }
       return result("partial")
     }
     // No established equality survives an inconsistent owner response.
@@ -1057,13 +1131,18 @@ export function githubSemanticAccess(options:CIStageOptions){
     const unavailableDocumentCandidates=new Set<string>()
     return (value:unknown)=>identity(value,"candidate",false,undefined,unavailableDocumentCandidates)
   }
-  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false)=>{
+  const findCommitEvidence=async(value:GitHubCommitPin,pinned?:GitHubCIFrontier,grouped?:GroupIO,completeMembership=false,pairs=FORWARD_ATTEMPT_PAIRS)=>{
     const key=canonical(pinned?[value,pinned]:completeMembership?[value,"complete-membership"]:value),prior=forward.get(key)
     if(prior){options.budget.check();return prior}
-    const proof=await identity(value,"required",false,grouped)
+    // A fresh unpinned query is the planned owner: its identity (unless an
+    // earlier required dependency already established it) and bounded forward
+    // window spend the capacity planned for them. A replay is not planned.
+    const planned=!pinned&&!grouped
+    const spend=<T>(work:()=>Promise<T>)=>planned?options.budget.plannedForward(work):work()
+    const proof=await spend(()=>identity(value,"required",false,grouped))
     if(proof.coverage!=="exact"||!proof.subject)return proof
     const acquired=new Map<string,Uint8Array>()
-    const stage=await stageGitHubCI(value,options,"forward",proof.subject,{prior:identityReads,acquired},"required",pinned,grouped,completeMembership)
+    const stage=await spend(()=>stageGitHubCI(value,options,"forward",proof.subject!,{prior:identityReads,acquired},"required",pinned,grouped,completeMembership,pairs))
     if(pinned&&(!stage.frontier||canonical(stage.frontier)!==canonical(pinned)))throw new SemanticReadInvalidated()
     const result={...stage,resources:Object.freeze([...new Set([...proof.resources,...stage.resources])])}
     if(result.subject&&(result.coverage==="partial"||result.coverage==="exact")){
@@ -1071,6 +1150,10 @@ export function githubSemanticAccess(options:CIStageOptions){
       // An exact attempt and attempt-specific job identity were established
       // by the actual owner query. This is invocation-local metadata only.
       for(const ref of result.references){
+        // A latest attempt derived from the run-list row was not read at its
+        // own endpoint, so it is not an admitted exact attempt.
+        const k=ref.pin.key
+        if(k.kind==="ci-attempt"&&result.frontier?.latest?.some(l=>l.run===k.run&&l.attempt===k.attempt))continue
         const id=canonical(ref.pin),previous=admitted.get(id)
         if(previous&&canonical(previous.subject?.key)!==canonical(result.subject.key))throw new SemanticReadInvalidated()
         if(!previous)admitted.set(id,{subject:result.subject,pin:ref.pin,references:[ref],coverage:"exact",resources:result.resources})
@@ -1331,9 +1414,10 @@ export function githubSemanticAccess(options:CIStageOptions){
     const evidence:DocumentContinuityEvidence=Object.freeze({old,next,basis,changeMessage:commit.message})
     // Optional qualification may leave an independently useful exact
     // source available. A previously bound positive proof must requalify.
-    if(!budget.admission.canUse(2))return
+    // Chosen from the decision view; paid from the spend view (sticky on shortfall).
+    if(!budget.canOptional(2))return
     let scope:string|undefined
-    await budget.admission.run(async()=>{
+    await budget.optionalDecision(async()=>{
       try{scope=await owner(evidence)}
       catch(error){if(!(error instanceof SemanticReaderUnavailable)||error instanceof SemanticReadInvalidated)throw error}
     })
@@ -1341,7 +1425,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     if(scope===undefined){continuities.set(key,undefined);return}
     if(typeof scope!=="string"||!scope.trim()||scope.length>1000)throw new SemanticReadInvalidated()
     const fact:DocumentContinuity=Object.freeze({old,next,basis,scope})
-    const permit=budget.admission.reserve()
+    const permit=budget.reservePermit()
     rechecks.push(async()=>{await permit(async()=>{
       if(await owner(evidence)!==fact.scope)throw new SemanticReadInvalidated()
     });budget.check()})
@@ -1488,7 +1572,7 @@ export function githubSemanticAccess(options:CIStageOptions){
     })
     await groupedOwnerStages(options,repository,lanes)
   }
-  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),candidateScanIdentity,supportsPinnedGroup,planPinnedGroup,planJobChild,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false)=>findCommitEvidence(value,pinned,undefined,completeMembership),
+  return {identity:(value:unknown,admission?:IdentityAdmission)=>identity(value,admission),candidateScanIdentity,supportsPinnedGroup,planPinnedGroup,planJobChild,replayPinnedGroup,recordKnownIdentity:(value:unknown)=>identity(value,"required",true),findCommitEvidence:(value:GitHubCommitPin,pinned?:GitHubCIFrontier,completeMembership=false,pairs=FORWARD_ATTEMPT_PAIRS)=>findCommitEvidence(value,pinned,undefined,completeMembership,pairs),identityAdmitted:(value:unknown)=>{const exact=validateGitHubPin(value);return exact!==undefined&&admitted.has(canonical(exact))},
     assertCurrent,resourcesFor,original:(value:unknown,representation:string,expectedRevision?:string,expectedHash?:string)=>original(value,representation,expectedRevision,expectedHash),
     qualifyContinuity,revalidateContinuity}
 }

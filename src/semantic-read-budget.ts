@@ -78,6 +78,7 @@ export class SemanticAdmission {
   constructor(readonly signal:AbortSignal){}
   get calls(){return this.used}
   get committed(){return this.used+this.held}
+  get heldPermits(){return this.held}
   elapsed(){const now=performance.now();return now-this.started-this.permissionWait-(this.waitingSince===null?0:now-this.waitingSince)}
   check(){this.signal.throwIfAborted();if(this.elapsed()>=SEMANTIC_READ_LIMITS.requestMs)return unavailable()}
   canUse(count:number){this.check();return nonnegative(count)<=SEMANTIC_READ_LIMITS.permissionCalls-this.used-this.held}
@@ -114,6 +115,15 @@ export class SemanticReadBudget {
   private finalPermit:AdmissionPermit|undefined
   private failed=false
   private closed=false
+  // Logical entitlements of planned owner work. They are not physical holds:
+  // only the final and issued permits are held in the allowance.
+  private plan={forward:0,reselect:0}
+  private forwardActive=false
+  // Decision view: actual decisions/bytes spent on independently admitted
+  // Sessions that admission then refused. Never an input to spending.
+  private refunded={calls:0,bytes:0,chars:0,values:0}
+  private readonly marks=new Set<number>()
+  private nextMark=0
   private finalReservation:Readonly<{measure:ResourceMeasure;offers:number}>|undefined
   private allocation:Record<Lane,{candidates:number;visits:number}>|undefined
   private readonly finishedLanes=new Set<Lane>()
@@ -191,16 +201,122 @@ export class SemanticReadBudget {
     this.add("preflightUnits",1,SEMANTIC_READ_LIMITS.preflightUnits)
     this.add("preflightVisits",visits,SEMANTIC_READ_LIMITS.preflightVisits)
   }
-  canStage(calls:number){
-    this.check();nonnegative(calls)
-    return this.admission.canUse(calls+(this.finalPermit?0:1))
+  /** Physical room for one more actual decision, after the final's slot. */
+  private canSpend(count=1){return this.admission.canUse(nonnegative(count)+(this.finalPermit?0:1))}
+  /** Decision view: allowance as the permitted-only invocation would see it.
+   * Every choice about optional or planned work reads this, never the spend
+   * view, so a refused Session's actual decisions cannot change a choice.
+   * Outstanding entitlements of other owners are not available to the asker. */
+  private decisionFree(own?:"forward"|"reselect",countReselect=true){
+    this.check()
+    const others=(own==="forward"?0:this.plan.forward)+(own==="reselect"||!countReselect?0:this.plan.reselect)
+    return SEMANTIC_READ_LIMITS.permissionCalls-(this.admission.calls-this.refunded.calls)-this.admission.heldPermits-(this.finalPermit?0:1)-others
   }
-  private capacity(m:ResourceMeasure,reserved?:ResourceMeasure){
-    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes||
-      this.used.permissionBytes+m.bytes+(reserved?.bytes??0)>PROCESSING_LIMITS.valueChars||
+  canStage(calls:number){
+    nonnegative(calls)
+    return calls<=this.decisionFree()
+  }
+  /** Choice for optional owner work such as a continuity qualification. */
+  canOptional(calls:number){return this.canStage(calls)}
+  /** Mark immediately before an independently admitted fresh Session unit. */
+  unitMark(){
+    this.check()
+    if(this.finalReservation||this.busy)return this.fail()
+    const id=this.nextMark++
+    return Object.freeze({id,calls:this.used.permissionCalls,bytes:this.used.permissionBytes,chars:this.used.permissionChars,
+      values:this.used.permissionValues,history:this.decisionHistory.length})
+  }
+  /** A recoverable exclusion of one independently admitted fresh unpinned
+   * Session: the permitted-only invocation never makes these decisions, so
+   * the decision view ignores them. The spend view is unchanged. Fail closed
+   * on any uncertainty; a mark is used at most once. */
+  refundRefusedUnit(mark:ReturnType<SemanticReadBudget["unitMark"]>,expectedCalls:1|2){
+    this.check()
+    const since=this.decisionHistory.slice(mark.history)
+    if(this.finalReservation||this.busy||this.marks.has(mark.id)||this.used.permissionCalls-mark.calls!==expectedCalls||
+      since.length!==expectedCalls||since.some(d=>d.stage!=="source"))return this.fail()
+    this.marks.add(mark.id)
+    this.refunded={calls:this.refunded.calls+expectedCalls,bytes:this.refunded.bytes+this.used.permissionBytes-mark.bytes,
+      chars:this.refunded.chars+this.used.permissionChars-mark.chars,values:this.refunded.values+this.used.permissionValues-mark.values}
+  }
+  /** Plan the planned owner work of one invocation from the decision view:
+   * the optional reselect action first, then the forward window. Entitlements
+   * only; nothing is held. A commit whose identity and run list cannot be
+   * funded gets none (skipped), and compare is all-or-none per allocation so
+   * neither side borrows from the other. */
+  planOwnerWork(commits:number,cold:number,reselect:number){
+    this.check()
+    if(this.busy||this.plan.forward||this.plan.reselect||!this.finalPermit)return this.fail()
+    nonnegative(commits);nonnegative(cold);nonnegative(reselect)
+    const room=this.decisionFree()
+    const r=reselect>0&&room>=reselect?reselect:0
+    const rest=room-r
+    let forward=0,pairs=0
+    if(commits===1){forward=rest<cold+1?0:Math.min(cold+5,rest);pairs=2}
+    else if(commits>1){
+      for(pairs=2;pairs>=0&&commits*(1+2*pairs)+cold>rest;pairs--);
+      forward=pairs<0?0:commits*(1+2*pairs)+cold;pairs=Math.max(pairs,0)
+    }
+    this.plan={forward,reselect:r}
+    return Object.freeze({forward,reselect:r,pairs})
+  }
+  releaseForwardPlan(){this.plan.forward=0}
+  releaseReselectPlan(){this.plan.reselect=0}
+  private releasePlans(){this.plan={forward:0,reselect:0}}
+  plannedWork(){return Object.freeze({...this.plan})}
+  /** Run the planned forward owner. Only inside this scope may the owner's
+   * entitlement be spent, and only through an actual charged decision. */
+  async plannedForward<T>(work:()=>Promise<T>):Promise<T>{
+    this.check()
+    if(this.forwardActive||this.busy)return this.fail()
+    this.forwardActive=true
+    try{return await work()}finally{this.forwardActive=false}
+  }
+  private ownsForward(){return this.forwardActive&&this.plan.forward>0}
+  /** Required work outranks the optional reselect plan; it never takes the
+   * forward owner's entitlement. */
+  private yieldReselect(){
+    if(!this.ownsForward()&&this.plan.reselect&&this.decisionFree()<1)this.releaseReselectPlan()
+  }
+  /** Non-consuming choice for the next forward read: the planned owner's
+   * entitlement, otherwise the decision view. */
+  canForward(source:string){
+    if(this.forwardActive)return this.plan.forward>0&&this.canExternal(source)
+    return this.canExternal(source)&&this.canStage(1)
+  }
+  /** Consume the planned reselect entitlement, or choose from the decision
+   * view when none was planned. */
+  takeReselect(){
+    this.check()
+    if(this.plan.reselect>=2){this.plan.reselect=0;return true}
+    this.releaseReselectPlan()
+    return this.decisionFree("reselect")>=2
+  }
+  /** An optional owner decision chosen from the decision view and paid from
+   * the spend view. A shortfall is sticky. Opaque slots are charged when run. */
+  async optionalDecision(run:()=>void|Promise<void>){
+    this.check()
+    if(this.busy||!this.canSpend(1))return this.fail()
+    try{await this.admission.run(run)}catch(error){this.failed=true;throw error}
+  }
+  /** A held recheck permit for an optional owner unit, paid from the spend view. */
+  reservePermit():AdmissionPermit{
+    this.check()
+    if(this.busy||!this.canSpend(1))return this.fail()
+    return this.admission.reserve()
+  }
+  /** Per-assertion shape against the qualified profile; no spend involved. */
+  private shape(m:ResourceMeasure){
+    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes)return this.fail()
+  }
+  /** Real aggregate headroom (bytes, characters, values) for one more actual
+   * assertion beside the held final union. A spend-view check. */
+  private headroom(m:ResourceMeasure,reserved?:ResourceMeasure){
+    if(this.used.permissionBytes+m.bytes+(reserved?.bytes??0)>PROCESSING_LIMITS.valueChars||
       this.used.permissionChars+m.chars+(reserved?.chars??0)>PROCESSING_LIMITS.valueChars||
       this.used.permissionValues+m.values+(reserved?.values??0)>PROCESSING_LIMITS.values)return this.fail()
   }
+  private capacity(m:ResourceMeasure,reserved?:ResourceMeasure){this.shape(m);this.headroom(m,reserved)}
   /** A conservative replay bound for the same independently admitted
    * owners. Source-domain decisions are planned separately, because a
    * pinned invocation can use a different grouping from discovery. */
@@ -215,6 +331,8 @@ export class SemanticReadBudget {
   }
   futureOpaqueAdmissions(){
     this.check()
+    // Used opaque slots plus issued permits; logical plans are zero, and a
+    // refused Session's decisions are not refunded again here.
     return this.admission.committed-this.used.permissionCalls-(this.finalPermit?1:0)
   }
   private charge(m:ResourceMeasure,stage?:Stage){
@@ -228,7 +346,7 @@ export class SemanticReadBudget {
   /** The audience check is separate from the native decision. Only time
    * actually awaiting the native permission boundary is excluded from the
    * non-interactive clock. No racing or abandoned assertion. */
-  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false,stage?:Stage){
+  private async invoke(m:ResourceMeasure,audience:()=>void|Promise<void>,native:()=>void|Promise<void>,permit?:AdmissionPermit,recoverOptionalAudience=false,stage?:Stage,entitled=false,reserved?:ResourceMeasure){
     this.check()
     if(this.busy)return this.fail()
     this.busy=true
@@ -241,6 +359,14 @@ export class SemanticReadBudget {
         throw error
       }
       this.check()
+      // The spend boundary: after the optional audience phase and the shape
+      // and privacy guards, immediately before the actual native assertion.
+      // An audience refusal above costs nothing and cannot fail the read; an
+      // eligible decision that cannot physically be paid is a sticky failure.
+      // Real aggregate headroom and the physical slot first; the entitlement is
+      // consumed only once the decision is eligible and affordable.
+      if(!permit){this.headroom(m,reserved);if(!this.canSpend(1))return this.fail()}
+      if(entitled){if(this.plan.forward<1)return this.fail();this.plan.forward--}
       const run=async()=>{this.charge(m,stage);await native()}
       if(permit)await permit(run,true)
       else await this.admission.run(run,true)
@@ -251,13 +377,20 @@ export class SemanticReadBudget {
   async permission(resources:readonly string[],stage:Stage,units:number,
     audience:()=>void|Promise<void>,native:()=>void|Promise<void>,recoverOptionalAudience=false){
     this.check()
-    if(this.busy||!this.canStage(1))return this.fail()
+    const own=this.ownsForward()
+    if(this.busy)return this.fail()
+    if(!own){this.yieldReselect();if(!this.canStage(1))return this.fail()}
     const m=measure(resources)
-    this.capacity(m,this.finalReservation?.measure)
+    // Early: per-assertion shape only. Aggregate headroom is a spend check made
+    // after the optional audience decision (invoke), so a refusal that would
+    // consume nothing cannot poison the read.
+    this.shape(m)
     if(stage==="source")this.add("sourceDecisions",positive(units),2*this.used.inventoryUnits)
     else if(stage==="preflight")this.add("preflightDecisions",positive(units),2*this.used.preflightUnits)
     else if(stage!=="common"||units!==0)return this.fail()
-    return this.invoke(m,audience,native,undefined,recoverOptionalAudience,stage)
+    // The planned owner spends its own entitlement through this same actual
+    // charge; an eligibility refusal before the native call spends nothing.
+    return this.invoke(m,audience,native,undefined,recoverOptionalAudience,stage,own,this.finalReservation?.measure)
   }
   /** Reserve the complete possible material union, not a guessed count. All
    * resources used later by computation/serialization must fit this set.
@@ -280,10 +413,16 @@ export class SemanticReadBudget {
     if(!old||this.busy||!this.finalPermit)return false
     const m=measure(resources),set=new Set(m.set)
     if(old.measure.set.some(r=>!set.has(r)))return this.fail()
-    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes||
-      this.used.permissionBytes+m.bytes>PROCESSING_LIMITS.valueChars||
+    if(m.set.length>this.limits.maxResources||m.bytes>this.limits.maxResourceBytes)return false
+    // Choice from the decision view (the permitted-only invocation's bytes);
+    // spend from the real totals. Fitting only the former is sticky failure.
+    const r=this.refunded
+    if(this.used.permissionBytes-r.bytes+m.bytes>PROCESSING_LIMITS.valueChars||
+      this.used.permissionChars-r.chars+m.chars>PROCESSING_LIMITS.valueChars||
+      this.used.permissionValues-r.values+m.values>PROCESSING_LIMITS.values)return false
+    if(this.used.permissionBytes+m.bytes>PROCESSING_LIMITS.valueChars||
       this.used.permissionChars+m.chars>PROCESSING_LIMITS.valueChars||
-      this.used.permissionValues+m.values>PROCESSING_LIMITS.values)return false
+      this.used.permissionValues+m.values>PROCESSING_LIMITS.values)return this.fail()
     this.finalReservation=Object.freeze({measure:m,offers:old.offers});return true
   }
   allocateLanes(plan:LaneAllocation){
@@ -331,7 +470,8 @@ export class SemanticReadBudget {
    * allowance into coherent candidate exclusion. Check before any assertion
    * or acquisition, retaining the final reservation and monotonic accounting. */
   requireExternalStage(source:string){
-    if(!this.canExternal(source)||!this.canStage(1))return this.fail()
+    if(!this.ownsForward())this.yieldReselect()
+    if(!this.canForward(source))return this.fail()
   }
   /** Check an indivisible acquisition stage before its audience/native
    * decision. A shared response spends one aggregate call and one call for
@@ -399,6 +539,7 @@ export class SemanticReadBudget {
     this.check()
     const reserved=this.finalReservation,permit=this.finalPermit
     if(this.busy||!reserved||!permit||nonnegative(offers)>reserved.offers)return this.fail()
+    this.releasePlans()
     const m=measure(resources)
     const allowed=new Set(reserved.measure.set)
     if(m.set.some(r=>!allowed.has(r))||m.bytes>reserved.measure.bytes)return this.fail()
