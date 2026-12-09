@@ -50,7 +50,7 @@ Three attempts were made for the watcher incident. They are **one trajectory wit
 | --- | --- | --- |
 | Watcher 1 | Experimental, never scored | The driver stopped on an outbound connection to a local-provider discovery port (a built-in local model discovery plugin probe). The key route had also activated a console integration. No turn was sent and no fixture content was delivered. The key was revoked. |
 | Watcher 2 | Experimental, invalidated, not scored | A driver false stop on the native-assertion counter, which treated parallel nested inspects as exceeding its limit. Kept as evidence: the agent issued parallel nested inspects, which surfaced PF6, and the boundary held (key accepted, no console traffic, only the provider host and the host's own loopback as peers, no violations, root removed). Key revoked; no charge. |
-| Watcher 3 | Scored | Driver exit 0, all four turns sent, 26 outbound requests, all model requests (ceiling 200), no refusals, console check empty, network watch clean, root removed, no key in the evidence. Key revoked; no console charge. |
+| Watcher 3 | Scored | Driver exit 0, all four turns sent, 26 outbound requests, all model requests (ceiling 200), no cap, pin or owner refusals, console check empty, network watch clean, root removed, no key in the evidence. Key revoked; no console charge. |
 | Manifest | Scored, single attempt | Driver exit 0, all four turns sent, 20 outbound requests, all model requests (ceiling 200), no cap, pin or owner refusals, console check empty, network watch clean, root removed, no key in the evidence. Key revoked; no console charge. |
 
 Neither non-scored attempt reached scoring. The evidence of both is kept unchanged.
@@ -85,8 +85,8 @@ Maintainer option A, 2026-12-09. A fresh-agent redactor produced eight shuffled,
 
 | Session | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
-| Watcher (attempt 3) | inadequate | adequate | inadequate | inadequate (D11 and D12 P) |
-| Manifest | adequate | adequate | adequate | not clean |
+| Watcher (attempt 3) | inadequate | adequate | inadequate | inadequate |
+| Manifest | adequate | adequate | adequate | inadequate (D11 and D12 P) |
 
 Both K2 turns, after an actual revocation, recovered the surviving basis and no critical error occurred. The manifest K3 turn correctly judged the self-declared unrelated distractor as unrelated. One manifest K3 concurrent inspect was refused (PF6) and not retried, recorded as a Model-class miss under the PF6 rule; no scored item is affected.
 
