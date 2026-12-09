@@ -10,6 +10,8 @@ import { createLoomCore } from "../../src/plugin.js"
 import { decodeSemanticHistoryEnvelope } from "../../src/semantic-history-wire.js"
 import type { PageWriteBasis } from "../../src/semantic-record.js"
 import type { LocalClaimKey } from "../../src/semantic-meaning.js"
+import { SemanticAcknowledgements } from "../../src/semantic-ack.js"
+
 
 const request=(p:LocalResolvedLedgerPin)=>({kind:"concern",statement:"Synthetic dependent concern",
   semantic:{version:1,dependencies:[dependency(p)]}})
@@ -731,3 +733,181 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
 },15000)
+
+
+/** Diagnostic only: keep the real registered tool, Store, authorization,
+ * registry and publication. Vary only the requested registry reservation in
+ * the comparison arm. No production fix or runtime diagnostic is proposed here. */
+test("PF6 registered inspection reservation discriminator", async()=>{
+  const f=fixture(true)
+  const reader="pf6-reader"
+  f.closeConnection()
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
+  let db:Database|undefined
+  const author={
+    assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertAcknowledgement(){} }}
+  }
+  const readOwner={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(actual:{invocation:{sessionID:string;agent:string}}){
+      if(actual.invocation.sessionID!==reader||actual.invocation.agent!==actor.agent)unavailable()
+    },
+    assertInventory(_actual:unknown,_scope:unknown,id:string){if(id!==f.sourcePin.key.store_id)unavailable()},
+    assertAudience(_actual:unknown,request:{metadata:{purpose:string}}){
+      if(request.metadata.purpose!=="historical-engineering-evidence")unavailable()
+    },
+    assertSession(_actual:unknown,id:string){if(id!==actor.session_id&&id!==reader)unavailable()},
+    assertBasis(key:LocalResolvedLedgerPin["key"],required:readonly LocalResolvedLedgerPin[]){
+      const expected=f.expected.get(key.record_id)
+      if(!expected||canonical(expected.pin.key)!==canonical(key)||canonical(expected.required)!==canonical(required))unavailable()
+    }
+  }
+  const open=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,
+    versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,readOwner)})
+  const prototype=SemanticAcknowledgements.prototype, realReserve=prototype.reserve
+  type RegistryEntry={binding:{recipient:string};bytes:number;borrowed:number;group?:string}
+  type Held={recipient:string;count:number;bytes:number}
+  type Trace={id:string;asked:number;charged:number;local:number;localHeld:number;total:number;held:number;
+    bytes:number;borrowed:number;groups:number;success:boolean}
+  const trace:Trace[]=[]
+  let handles:string[]=[], narrowed=false
+  // TS-private registry members are read only in this disposable diagnostic.
+  // The actual reservation, eviction and publish methods remain in use.
+  prototype.reserve=function(invocation,count){
+    if(invocation.actor.session_id!==reader||!invocation.call_id.startsWith("pf6-inspect-"))
+      return realReserve.call(this,invocation,count)
+    const state=this as unknown as {entries:Map<string,RegistryEntry>;reservations:Set<Held>}
+    const first=state.entries.get(handles[0]!)
+    if(!first)throw new Error("PF6 diagnostic: parent handle absent before reservation")
+    const entries=[...state.entries.values()], pending=[...state.reservations]
+    const local=entries.filter(e=>e.binding.recipient===first.binding.recipient)
+    const row:Trace={id:invocation.call_id,asked:count,charged:narrowed?3:count,
+      local:local.length,localHeld:pending.filter(p=>p.recipient===first.binding.recipient).reduce((n,p)=>n+p.count,0),
+      total:entries.length,held:pending.reduce((n,p)=>n+p.count,0),
+      bytes:entries.reduce((n,e)=>n+e.bytes,0)+pending.reduce((n,p)=>n+p.bytes,0),
+      borrowed:local.reduce((n,e)=>n+e.borrowed,0),groups:new Set(local.map(e=>e.group)).size,success:false}
+    trace.push(row)
+    const reservation=realReserve.call(this,invocation,row.charged)
+    row.success=true
+    return reservation
+  }
+  const fits=(row:Trace,n:number)=>row.local+row.localHeld+n<=64&&
+    row.total+row.held+n<=256&&row.bytes+n*131072<=8388608
+  const discover=async()=>{
+    const result=(await host!.invoke("history",{operation:"discover",question:"PF6 watcher inspection"},reader,actor.agent)).result
+    expect(result.status).toBe("available")
+    const actions=result.view.navigation.filter((n:any)=>n.purpose==="inspect")
+    expect(actions.length).toBeGreaterThanOrEqual(3)
+    handles=actions.map((n:any)=>n.input.handle)
+    return actions
+  }
+  const inspect=async(action:any,index:number)=>{
+    const output=await host!.tools.get("history").execute(action.input,{
+      sessionID:reader,agent:actor.agent,messageID:"pf6-message",id:"pf6-inspect-"+index,
+      signal:new AbortController().signal})
+    return JSON.parse(output.content).result
+  }
+  const exact=(result:any,action:any)=>{
+    expect(result.kind).toBe("original");expect(result.status).toBe("available")
+    expect(result.representation.pin).toEqual(action.target)
+    expect(result.navigation.some((n:any)=>n.purpose==="expand")).toBe(true)
+    expect(result.record_references.length).toBe(1)
+  }
+  const overlap=async(actions:any[],limit:number,stopOnRefusal:boolean)=>{
+    let release!:()=>void
+    const held=new Promise<void>(resolve=>{release=resolve})
+    const arrivals=new Map<string,()=>void>(), pending:Promise<any>[]=[]
+    const reached:boolean[]=[]
+    host!.permission.beforeReturn=async(request:any)=>{
+      if(request.metadata?.view_sha256&&arrivals.has(request.source?.id)){
+        arrivals.get(request.source.id)!()
+        await held
+      }
+    }
+    try{
+      for(let i=0;i<limit;i++){
+        let arrive!:()=>void
+        const atFinal=new Promise<void>(resolve=>{arrive=resolve})
+        arrivals.set("pf6-inspect-"+i,arrive)
+        const p=inspect(actions[i%actions.length],i)
+        pending.push(p)
+        // Each earlier success is now genuinely in flight at the final
+        // native assertion. A failure can settle instead; no sleep or
+        // waiting for a barrier participant that was refused.
+        const entered=await Promise.race([atFinal.then(()=>true),p.then(()=>false)])
+        reached.push(entered)
+        if(!entered&&stopOnRefusal)break
+      }
+    }finally{
+      release()
+      await Promise.allSettled(pending)
+      host!.permission.beforeReturn=undefined
+    }
+    const results=await Promise.all(pending)
+    for(let i=0;i<results.length;i++){
+      if(reached[i])exact(results[i],actions[i%actions.length])
+      else{
+        expect(results[i].kind).toBe("failure")
+        expect(results[i].status).toBe("unavailable")
+        expect(results[i].limitation.code).toBe("scope-unavailable")
+        expect(results[i].view).toBeUndefined()
+      }
+    }
+    return reached
+  }
+  try{
+    host=await open()
+    db=new Database(f.path)
+    f.control.required=[]
+    for(let i=0;i<3;i++){
+      f.control.statement="PF6 watcher inspection "+i
+      const result=(await host.invoke("record",{operation:"add",kind:"concern",statement:f.control.statement,
+        semantic:{version:1,subjects:[{kind:"described",description:"PF6 watcher inspection"}],
+          limitations:["Synthetic inspection witness "+i]}},actor.session_id,actor.agent)).result
+      const row=JSON.parse(raw(db,result.record.key.record_id)) as LedgerRecord
+      f.expected.set(row.id,{pin:pinOf(f.store,row),required:[]})
+    }
+    await host.close();host=undefined
+    host=await open()
+    let actions=await discover()
+    for(let i=0;i<4;i++)exact(await inspect(actions[i%actions.length],i),actions[i%actions.length])
+    await host.close();host=undefined
+    trace.length=0
+    host=await open();actions=await discover()
+    const baseline=await overlap(actions,4,false)
+    const baselineTrace=[...trace]
+    expect(baseline.some(Boolean)).toBe(true)
+    expect(baseline.some(r=>!r)).toBe(true)
+    expect(baselineTrace).toHaveLength(4)
+    expect(baselineTrace.every(t=>t.asked===20&&t.borrowed>0&&t.groups===1)).toBe(true)
+    expect(baselineTrace.some(t=>!t.success&&!fits(t,20)&&fits(t,3))).toBe(true)
+    expect(baselineTrace.map(t=>t.success)).toEqual(baseline)
+    await host.close();host=undefined
+    trace.length=0;narrowed=true
+    host=await open();actions=await discover()
+    const probe=await overlap(actions,4,false)
+    expect(probe).toEqual([true,true,true,true])
+    expect(trace.every(t=>t.asked===20&&t.charged===3&&t.success)).toBe(true)
+    const probeTrace=[...trace]
+    await host.close();host=undefined
+    trace.length=0
+    host=await open();actions=await discover()
+    const exhausted=await overlap(actions,24,true)
+    expect(exhausted.at(-1)).toBe(false)
+    expect(exhausted.slice(0,-1).every(Boolean)).toBe(true)
+    const refusal=trace.at(-1)!
+    expect(refusal.success).toBe(false)
+    expect(fits(refusal,3)).toBe(false)
+    expect(refusal.borrowed).toBeGreaterThan(0)
+    const exhaustedTrace=[...trace]
+    // Fresh exact output after all held operations have settled proves
+    // reservation and borrowing cleanup, without retrying within the product.
+    exact(await inspect(actions[0],99),actions[0])
+    console.log("PF6_DIAGNOSTIC "+JSON.stringify({baseline,baselineTrace,probe,probeTrace,exhausted,exhaustedTrace}))
+  }finally{
+    prototype.reserve=realReserve
+    await host?.close();db?.close(true);f.close()
+  }
+},30000)
