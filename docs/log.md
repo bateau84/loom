@@ -4,6 +4,10 @@ type: Log
 
 # Update Log
 
+## 2026-12-09
+
+- Added the [E03 agent-half record](/docs/architecture/qualification/e03-agent-half-record.md): a scripted-producer fixture with a real consumer on production `69ee949`, blinded two-scorer adjudication (41 items: 35 C, 6 P, 0 X), agent half UNPROVEN, not FAIL, no comparative claim, product findings PF1–PF7 for separate assessment. E03 is not accepted; human and accessibility witnesses and CI `partial` coverage remain open; the legacy arm will not be run for E03. No production, requirement or policy change.
+
 ## 2026-12-08
 
 - Scoped the [E01 record](/docs/architecture/qualification/e01-property-disposition.md)'s revocation and stale-reference statements to the denied resources actually used (a view-only deny of B's history view plus the exact external deny), and recorded that record-level exact-pin access after that deny was not tested in E01 and was observed available in E03 step 0.
