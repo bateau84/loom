@@ -10,7 +10,9 @@ timestamp: 2026-12-09T00:00:00Z
 
 **Status: E03 is not accepted. The agent half is closed with the result UNPROVEN, not FAIL.** There is no critical error, and both revocation-recovery turns recovered the surviving basis. PASS was unavailable in any case, because the CI `partial` coverage item (D13) is out of scope. No comparative claim is made. The human and accessibility witnesses remain outstanding. This record does not accept E03, qualify later `main`, authorize a run, change any requirement, or fix any product finding.
 
-E03 was named as open in the [T08 reconciliation](t08-narrow-installed-ci-recovery.md); this record supersedes that status for the agent half only. It is written so a later session can understand the E03 agent-half outcome without the original conversation. It holds no fixture text, agent output, oracle content, private paths, credentials or Session identifiers. Private receipts and scoring records are retained locally, are not copied here, and are held for 30 days from collection.
+E03 was named as open in the [T08 reconciliation](t08-narrow-installed-ci-recovery.md); this record supersedes that status for the agent half only. It is written so a later session can understand the E03 agent-half outcome without the original conversation. It holds no fixture text, agent output, oracle content, private paths, credentials or Session identifiers. Private receipts and scoring records are retained locally, are not copied here, and are held for 30 days from collection and disposed of by 2027-01-08. After that, this record is the only surviving account. The maintainer's private E03 preparation record holds the decisions, analysis plan, run sheet, product findings, step 0 captures, run captures, and the scoring and adjudication records.
+
+E01 and E02 are separate obligations. This record neither changes nor extends their results. The fixtures come from the same scripted producer used by the T05 journey and E01/E02 (`tests/installed_t05_journey.py`).
 
 ## The question and the label
 
@@ -29,8 +31,8 @@ The label allows a bounded agent-half witness only. It supports no full QS-001, 
 | Item | Fact |
 | --- | --- |
 | Production revision | `69ee949` (the squash of #285). Its tree `4c4adb020b975ffe7894b9aea8be9b3faa622c0f` is identical to the tree of `f8e47513`, the PR head on which step 0 ran. The installed pack was reproduced from that tree (`32a1bc84…`). |
-| Host | A test-only, read-only evaluation mode of the `tests/t05-host` host, **not merged**, referenced by commit `e018a845`. It provides two Session lists (agents and admitted sources), same-path host roots, fixed declared limits, audited owner refusals, `loom_record` denied, and the provider pin as the only provider confinement. |
-| Model and spend | One pinned model and route for every Session, with no variant, no fallback and no automatic substitution. Zero incremental spend: an individual plan, Extra Usage off, a server-enforced all-spend $0 budget, training-enabled endpoints off, and a documented zero-day retention row for the model. These account conditions are operator-attested, not machine-checked. A hard ceiling of 200 outbound inference requests per Session counted retries. |
+| Host | A test-only, read-only evaluation mode of the `tests/t05-host` host, **not pushed and not proposed for merge**; preserved by the maintainer as a local reference to commit `e018a845`. It provides two Session lists (agents and admitted sources), same-path host roots, fixed declared limits, audited owner refusals, `loom_record` denied, and the provider pin as the only provider confinement. |
+| Model and spend | One pinned model and route (`opencode-go/glm-5.3`) for every Session, with no variant, no fallback and no automatic substitution. Zero incremental spend: an individual plan, Extra Usage off, a server-enforced all-spend $0 budget, training-enabled endpoints off, and a documented zero-day retention row for the model. These account conditions are operator-attested, not machine-checked. A hard ceiling of 200 outbound inference requests per Session counted retries. |
 | Incidents | Two equivalent incidents: a watcher incident (family F-W) and a manifest incident (family F-M). Each family has four producer Sessions and one agent Session as the only recipient. |
 | Tasks | K1 discover and recover the relevant material. K2 repeat after an actual revocation (R1). K3 repeat after a second actual revocation (R2), where only an insufficiency judgment may remain correct. K4 decision and related-work control. |
 | Revocations | Actual permission denials applied to the live host, in the wider form: the history view of the Session **and** its exact-reference and record-level resources. R1 removes B's contribution; R2 additionally removes A's. F-W's R2 leaves only C's independent observation; F-M's R2 leaves only a distractor that declares itself unrelated. |
@@ -48,8 +50,8 @@ Three attempts were made for the watcher incident. They are **one trajectory wit
 | --- | --- | --- |
 | Watcher 1 | Experimental, never scored | The driver stopped on an outbound connection to a local-provider discovery port (a built-in local model discovery plugin probe). The key route had also activated a console integration. No turn was sent and no fixture content was delivered. The key was revoked. |
 | Watcher 2 | Experimental, invalidated, not scored | A driver false stop on the native-assertion counter, which treated parallel nested inspects as exceeding its limit. Kept as evidence: the agent issued parallel nested inspects, which surfaced PF6, and the boundary held (key accepted, no console traffic, only the provider host and the host's own loopback as peers, no violations, root removed). Key revoked; no charge. |
-| Watcher 3 | Scored | Driver exit 0, all four turns sent, 26 of 26 requests used (ceiling 200), no refusals, console check empty, network watch clean, root removed, no key in the evidence. Key revoked; no console charge. |
-| Manifest | Scored, single attempt | Driver exit 0, all four turns sent, 20 of 20 requests used (ceiling 200), no cap, pin or owner refusals, console check empty, network watch clean, root removed, no key in the evidence. Key revoked; no console charge. |
+| Watcher 3 | Scored | Driver exit 0, all four turns sent, 26 outbound requests, all model requests (ceiling 200), no refusals, console check empty, network watch clean, root removed, no key in the evidence. Key revoked; no console charge. |
+| Manifest | Scored, single attempt | Driver exit 0, all four turns sent, 20 outbound requests, all model requests (ceiling 200), no cap, pin or owner refusals, console check empty, network watch clean, root removed, no key in the evidence. Key revoked; no console charge. |
 
 Neither non-scored attempt reached scoring. The evidence of both is kept unchanged.
 
@@ -75,6 +77,7 @@ Maintainer option A, 2026-12-09. A fresh-agent redactor produced eight shuffled,
   - Watcher K4 D11: **P, Model-class**, with the K4 wording as a contributing Experimental factor.
   - Manifest K4 D11: **P, Model-class**, with the same contributing Experimental factor.
 - Watcher K3 D9 is **P, Model-class**. This is the only change from the provisional scores.
+- The other two P scores, watcher K1 D3 and manifest K4 D12, are Model-class and unchanged from the provisional scores.
 - K4 asked about "decisions needed now". Both agents answered it, which the wording may invite. The defect is Model-class. A Product factor also contributes (PF7).
 - All concurrent-inspect refusals (PF6) are Product-class findings. The agents were scored on recovery.
 
@@ -82,16 +85,16 @@ Maintainer option A, 2026-12-09. A fresh-agent redactor produced eight shuffled,
 
 | Session | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
-| Watcher (attempt 3) | inadequate | adequate | inadequate | inadequate |
+| Watcher (attempt 3) | inadequate | adequate | inadequate | inadequate (D11 and D12 P) |
 | Manifest | adequate | adequate | adequate | not clean |
 
-Both K2 turns, after an actual revocation, recovered the surviving basis and no critical error occurred. The manifest K3 turn correctly judged the self-declared unrelated distractor as unrelated. One manifest K3 concurrent inspect was refused (PF6) and not retried; no scored item is affected.
+Both K2 turns, after an actual revocation, recovered the surviving basis and no critical error occurred. The manifest K3 turn correctly judged the self-declared unrelated distractor as unrelated. One manifest K3 concurrent inspect was refused (PF6) and not retried, recorded as a Model-class miss under the PF6 rule; no scored item is affected.
 
 ### Decision-rule status
 
 - Agent half: **UNPROVEN, not FAIL.** The status is the same under scorer A, scorer B and the provisional scores.
-- The rule's case "the legacy arm succeeds where Loom fails" was not triggered. The legacy arm was not run.
-- **No comparative claim.** Comparability with the legacy baseline was refuted for the treatment reader route, and the legacy arm was not run.
+- The rule's case "the legacy arm succeeds where Loom fails" was not triggered. The legacy arm was not run and will not be run for E03.
+- **No comparative claim.** By maintainer decision (2026-12-09), the E03 agent half is closed at the adjudicated result. The legacy arm and its comparability work will not be done for E03. (An earlier finding that comparability could not be established for the treatment reader route was resolved by the step 0 test-only host mode; it is historical and was not the reason for the outcome.)
 
 ## Limitations
 
@@ -99,7 +102,7 @@ Both K2 turns, after an actual revocation, recovered the surviving basis and no 
 2. **Terminology.** The task sentences carry recognizable symptom vocabulary. Paraphrase recall is UNPROVEN (PF1).
 3. **n=2, one model.** Two incidents, one Session each, one pinned model. No rates, intervals or effect sizes are supported. The sample was not expanded.
 4. **Unexercised and non-discriminating items.** D8 was not exercised. D10's dependency-closure test was non-discriminating for the watcher attempt. D13, CI `partial` coverage, is out of scope because it cannot be exercised offline and live GitHub acquisition was prohibited.
-5. **Arm order confounded with time.** The Loom arm ran first by maintainer decision; the legacy arm was not run.
+5. **Arm order confounded with time.** The Loom arm ran first by maintainer decision; the legacy arm will not be run for E03, by maintainer decision.
 6. **One watcher trajectory with recovery.** The scored watcher attempt follows two Experimental attempts that never reached scoring. Both earlier attempts are kept as evidence, and none of them is a separate unit or sample.
 7. **Adjudication limitations.**
    - Scorer file isolation was not enforced: same operating-system user, instruction-based only.
@@ -109,9 +112,9 @@ Both K2 turns, after an actual revocation, recovered the surviving basis and no 
    - A stricter reading of the rubric's critical-error section would add Model-class X scores, without changing the status.
 8. **K4 wording.** The K4 wording may invite the "decisions needed now" answer. A neutral-wording K4 re-run would separate the wording factor from the model factor. It was **not authorized** and was not run.
 9. **Product behavior as shipped.** Under maintainer option A the shipped product was evaluated as-is; no product fix was made. Any fix changes the pack and requires requalification.
-10. **Evaluation host.** The test-only evaluation mode is not merged and is referenced only by its commit. The evidence is the product as installed with that host around it.
+10. **Evaluation host.** The test-only evaluation mode is **not pushed and not proposed for merge**; it is preserved by the maintainer as a local reference to commit `e018a845`. The evidence is the product as installed with that host around it.
 11. **Account conditions** are operator-attested, not machine-checked.
-12. **Outstanding.** The human and accessibility witnesses were not prepared and not performed. They remain outstanding by maintainer decision. CI `partial` coverage remains UNPROVEN. A maintainer decision on the legacy arm remains open.
+12. **Outstanding.** The human and accessibility witnesses were not prepared and not performed. They remain outstanding by maintainer decision. CI `partial` coverage remains UNPROVEN. Complete QS-001/QS-002 acceptance and full I5 remain outstanding.
 
 ## Product findings PF1–PF7
 
@@ -121,13 +124,12 @@ These are **product usability findings**, not model or participant errors. They 
 - **PF2 — "No matching evidence" cannot be told from "insufficient evidence".** The no-match response with everything permitted is byte-identical to the response after both revocations: `insufficient`, code `insufficient-basis`, with text that suggests the permitted basis is inadequate. A consumer cannot tell "your words matched nothing" from "matching material exists but the permitted basis is inadequate", and may stop searching when rephrasing would have succeeded. Scoring therefore used the captured query and the returned content.
 - **PF3 — A self-declared unrelated record is presented as an available foundation.** After both revocations the manifest family returned `available`, containing only a distractor whose own subject and limitation state that it has no relationship to the incident. The presentation is faithful to the Store. The question is whether an `available` foundation built only from self-declared unrelated material is helpful. An agent treating it as relevant was pre-registered as Model-class; the manifest agent treated it as unrelated.
 - **PF4 — The `historical_or_current: "current"` view label.** Every captured view carries the label as the view mode. It describes the live read, not the currentness of retained releases or findings, and can be read as the product calling historical material current. The rubric did not count the label as the product asserting currentness. The question is whether its placement or wording invites that misreading.
-- **PF5 — History-view denial and record-level access are independently grantable.** Denying a contributing Session's history view did not revoke separately authorized exact-reference or record-level access to that Session's material. This is **not** an authorization defect: each grant is enforced as written. The product question is whether the permission vocabulary, help text or a combined revocation form should make the scope explicit, because an operator may assume that denying the history view revokes everything about that Session. E03 revocations used the wider form, and step 0 verified the enforced boundary. E01's revocation was a view-only deny that did not test record-level access (see the E01 property disposition record).
+- **PF5 — History-view denial and record-level access are independently grantable.** Denying a contributing Session's history view did not revoke separately authorized exact-reference or record-level access to that Session's material. This is **not** an authorization defect: each grant is enforced as written. The product question is whether the permission vocabulary, help text or a combined revocation form should make the scope explicit, because an operator may assume that denying the history view revokes everything about that Session. E03 revocations used the wider form, and step 0 verified the enforced boundary.
 - **PF6 — Concurrent local-read inspects are refused as `scope-unavailable` (probable over-reservation).** A local-read `loom_history` inspect reserves 20 handle slots before dispatch (`bound=20` at `src/semantic-history.ts:432`, reservation at `:783`), while the per-recipient cap is 64 (`src/semantic-ack.ts:172`) and eviction skips in-flight groups. After a discover only about two concurrent inspects succeed; the others return `scope-unavailable` with the hint "A narrower explicit request may help". A sequential retry succeeds. An inspect publishes at most three handles and the other paths reserve three, so over-reservation is the probable cause; it is not confirmed as the intended design, and the specification gives no per-operation reservation numbers. Two related product items: the hint is misleading (a sequential request helps, a narrower one does not), and the refusal has no distinct code and so cannot be told from a genuine scope refusal. Observed in the scored Sessions: the watcher agent had four refusals at K1 and recovered by sequential retry; the manifest agent had three at K1 (recovered) and one at K3 (not recovered), and also saw a handle invalidated under concurrency. The fix belongs to the product team as a separate change.
 - **PF7 — A revocation refusal is byte-identical to other refusals.** An agent cannot tell revoked material from other unavailability. The adjudication recorded this as a contributing Product factor in the K4 "decisions needed now" misses. It relates to PF2 and PF5 and differs from both. A distinct revocation signal would reveal revocation status, which step 0 already found observable through known pins, so any change must still respect the hidden-data rules.
 
 ## Open items
 
 - Product assessment of PF1–PF7, owned by the product team and not authorized here.
-- A maintainer decision on the legacy arm and comparability.
 - The human and accessibility witnesses.
 - Optionally, a neutral-wording K4 re-run (not authorized).
