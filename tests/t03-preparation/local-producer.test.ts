@@ -835,8 +835,10 @@ test("PF6 registered concurrent inspections fit their exact output capacity", as
     expect(exhausted.entered).toBe(false)
     unavailableResult(await exhausted.outcome)
     // Cancel one held inspection while every other reservation is still live.
-    // Its slot/borrow cleanup must make room for a replacement, not publish
-    // the cancelled result or evict the protected parent.
+    // Its slot/borrow cleanup must make room for a replacement without
+    // evicting the protected parent. These capacity assertions do not detect
+    // whether the cancelled result was published; non-publication rests on
+    // signal.throwIfAborted() preceding staged.publish() in semantic-history.
     const reason=new Error("PF6 controlled cancellation")
     active[0]!.controller.abort(reason);active[0]!.release()
     const cancelled=await active[0]!.outcome
