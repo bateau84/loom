@@ -565,6 +565,26 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     const identifier=(await host.invoke("history",{operation:"discover",question:"Why WatcherTeardown?"},reader,"author")).result
     expect(identifier.status).toBe("available")
     expect(identifier.view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    for(const question of ["Why WatcherTeardown (watcherteardown)?","Why watcherteardown (WatcherTeardown)?"]){
+      const reordered=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+      expect(reordered.status).toBe("available")
+      expect(reordered.view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    }
+    const quorum=await add(diagnosis.session_id,"Investigate the quorum.",{
+      version:1,subjects:[{kind:"described",description:"quorum"}],limitations:["Quorum remains unverified."]
+    },[])
+    const queue=await add(diagnosis.session_id,"Inspect the queue.",{
+      version:1,subjects:[{kind:"described",description:"queue"}],limitations:["Queue remains unverified."]
+    },[])
+    for(const question of ["quorum queue","quorum queue queues"]){
+      const first=(await host.invoke("history",{operation:"discover",question,limit:1},reader,"author")).result
+      expect(first.status).toBe("available")
+      expect(first.view.propositions[0].text).toBe("Investigate the quorum.")
+    }
+    for(const record of [quorum,queue]){
+      db.query("DELETE FROM ledger WHERE id=?").run(record.pin.key.record_id)
+      f.expected.delete(record.pin.key.record_id)
+    }
     const paraphrase=(await host.invoke("history",{operation:"discover",question:"Why did the picture disappear when the listener stopped?"},reader,"author")).result
     expect(paraphrase.status).toBe("insufficient")
     expect(paraphrase.view).toBeNull()

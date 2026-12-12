@@ -85,7 +85,13 @@ function hasDecisionBasis(m:Meaning|null){
 }
 const materialKinds=new Set(["supports","challenges","contradicts","addresses","assesses","contests","supersedes","governing-basis","document-continuity"])
 function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarget){
-  const terms=[...new Map([...tokens(question+" "+(page.description??""))].map(w=>[w.toLowerCase(),w])).values()]
+  const terms=new Map<string,Set<string>>()
+  for(const token of tokens(question+" "+(page.description??""))){
+    const form=wordForm(token.toLowerCase())
+    let spellings=terms.get(form)
+    if(!spellings)terms.set(form,spellings=new Set())
+    spellings.add(token)
+  }
   const scores=new Map<string,number>(),edges=new Map<string,Set<string>>(),materialEdges=new Map<string,Set<string>>()
   const nodes=new Map<string,{candidate:Candidate;slot:number}>()
   const nodeID=(c:Candidate,slot:number)=>canonical(c.record.data.semantic_v1===undefined?pin(c.pin):id(c.pin,slot))
@@ -132,9 +138,9 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
         const content=tokens([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
         const exactWords=new Set([...content].map(w=>w.toLowerCase()))
         const forms=new Set([...content].flatMap(components).map(wordForm))
-        for(const term of terms){
-          if(exactWords.has(term.toLowerCase()))score+=2
-          else if(components(term).some(w=>forms.has(wordForm(w))))score++
+        for(const spellings of terms.values()){
+          if([...spellings].some(term=>exactWords.has(term.toLowerCase())))score+=2
+          else if([...spellings].some(term=>components(term).some(w=>forms.has(wordForm(w)))))score++
         }
       }
       for(const r of s.meaning?.relations??[]){
