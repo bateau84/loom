@@ -104,6 +104,22 @@ test("task-language discovery finds record and recovery help, including the depe
   })
 })
 
+test("operational follow-up questions find callable recording and history guidance", async () => {
+  await withSearch(async search => {
+    for (const [query, path] of [
+      ["pending verification", "tools.loom.record"],
+      ["operational follow-ups", "tools.loom.history"],
+    ]) {
+      const found = await search({ namespace: "loom", query, limit: 3 })
+      const tool = found.items.find((item: any) => item.path === path)
+      expect(tool).toBeDefined()
+      expect(tool.signature).toContain("operation")
+      expect(tool.description).toContain(path === "tools.loom.record"
+        ? "no automatic resolution" : "one action_id/session_id/objective_id")
+    }
+  })
+})
+
 test("Plan search carries the field guide and complete three-task example, not just a signature", async () => {
   await withSearch(async (search, f) => {
     const result = await search({ query: "tools.loom.plan" })

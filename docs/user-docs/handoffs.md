@@ -61,6 +61,127 @@ lens is not performing review or proving independence. See [Assessment and QA
 skill companions](review-companions.md) for role, permission and availability
 limits.
 
+## Preserve operational follow-up
+
+Permanent requirements, architecture and design documents describe the system.
+Use Loom records for useful work context: an implementation check that remains
+to be done, a review finding, a temporary blocker or a next step. Keep team-wide
+commitments in their existing issue, PR or task, and reference that authoritative
+record. Loom does not synchronize its status or provide team-wide delivery.
+
+Choose the existing record that fits the information:
+
+| Information to preserve | Existing route |
+| --- | --- |
+| Work performed, pending verification or a useful handoff | `kind:result`, with evidence, limits and the next check |
+| A suspected or confirmed problem | `kind:concern`, stating support and uncertainty |
+| A conclusion that needs supporting evidence | `kind:claim` |
+| An assessment or challenge of the work | `kind:assessment` or `kind:qa`, with a scoped verdict |
+| Material input owned by someone else | `operation:ask`, routed to the actual decision owner |
+| A team commitment | The existing shared work record; retain its reference in Loom |
+
+Record only information that could affect later engineering work. State the
+recognizable subject, its source revision or what is unknown, the needed action
+or check, and the evidence limits. Do not add a recurring metadata checklist or
+an entry for every incidental observation.
+
+### Architect, Coder and Reviewer
+
+An Architect finishes a decision about cache refresh. The implementation still
+needs verification. The following examples assume an existing relevant Action;
+no Plan is required. Replace uppercase placeholders with observed identities
+and source references. These statements illustrate attribution, not executed
+verification evidence.
+
+Record the handoff with `loom_record`, keeping the architecture document focused
+on the decision and its rationale:
+
+```json
+{"operation":"add","action_id":"ACTION_ID","kind":"result","statement":"Cache refresh: architecture at ARCHITECTURE_REVISION requires readers to retain the previous entry until replacement succeeds. Implementation verification is pending. Check replacement failure in src/cache.ts; current implementation behavior has not been established.","artifact_refs":["ARCHITECTURE_REFERENCE","SHARED_WORK_REFERENCE"]}
+```
+
+Retain the returned `result.id` as the origin. A later Coder who knows the Action
+and subject can discover the record with `loom_history` without knowing the
+Architect's Session or record ID:
+
+```json
+{"operation":"read","action_id":"ACTION_ID","match":"cache refresh"}
+```
+
+Inspect each relevant original using its returned `source.query` with
+`loom_record`. Literal matching searches authored prose and selected observed
+metadata, **not `artifact_refs`**. A concern-only or PASS-only filter can hide
+the correction, contrary evidence or assessment. Follow returned continuation
+requests when relevant results span pages. A default context or history overview
+is not an exhaustive list of obligations.
+
+After working on the behavior, the Coder appends the actual result and limits:
+
+```json
+{"operation":"add","action_id":"ACTION_ID","kind":"result","statement":"Cache refresh follow-up to Action ACTION_ID record ORIGIN_RECORD_ID: at IMPLEMENTATION_REVISION, the replacement-failure test retained the previous entry. This reports that check only; concurrent-reader behavior and independent review remain unverified.","artifact_refs":["IMPLEMENTATION_REFERENCE","TEST_EVIDENCE_REFERENCE"]}
+```
+
+Only write that claim after performing the stated check. `evidence_ids` may
+add valid host-observation IDs in the permitted scope; they cannot contain the
+origin result or concern ID. References to external test output remain pointers,
+so a later reader must inspect the actual evidence under current permission.
+
+A Reviewer starts with the accepted decision, current implementation and source
+evidence, following [independent first assessment](#keep-first-assessments-independent).
+The Reviewer records their own scoped assessment before reconciling earlier
+conclusions. Then they recover the original and follow-ups, including contrary
+evidence. In this convention, searching the original ID with `match` in the same
+Action finds follow-up statements that explicitly cite it; query the origin
+itself by exact ID. A prose ID does not create a typed history edge. When an
+Objective already serves the work, its optional `addresses`, `assesses` or
+`supersedes` links can make the connection traversable through `trajectory`.
+Do not create an Objective merely to make an ordinary record usable.
+
+Record what the assessment established, the subject and revision it covers,
+the original record ID, evidence references and remaining limitations. A
+reviewer's `verdict:pass` remains an attributed assessment; Loom does not certify
+the reviewer's independence or that the whole obligation is satisfied.
+
+### Recovery and disposition limits
+
+Without an Action, omit `action_id` to write under the calling Session. If work
+is already selected but the record concerns different work, use
+`session_only:true`. Give the next agent the originating Session identity; it
+can use history `read` with `session_id`, then the returned exact queries, under
+the normal evidence permissions. No Action or Plan needs to be created.
+
+A later Session's follow-up is stored under that later Session. Searching the
+original Session does not automatically recover it. Retain each producer Session
+ID in the handoff, or use an existing appropriate Action or Objective association
+when the work already has one. A record's textual citation alone does not make
+cross-Session follow-ups discoverable from the original.
+
+Ordinary history requires a known Action, Session or Objective scope. Existing
+Action lists and native Session inventory can help locate a scope; they do not
+provide project-wide subject search. If the scope cannot be established, report
+that recovery is incomplete. Natural-question `discover` is available only when
+the installed schema advertises the controlled capability; it is dormant in
+the default plugin. A missing match does not prove that no obligation exists.
+
+Reconcile the origin, subsequent evidence and the authoritative work record to
+decide what remains actionable. Completing a Session, task or Action, handing
+off work, or waiting does not resolve a concern. Later results and assessments
+do not remove earlier records from context or history. Loom currently has no
+automatic outstanding/resolved view; its "Authored concerns" count is not an
+open-obligation count. A dismissal or superseding decision should retain its
+actual decision source, scope and reason, without presenting it as verification.
+
+Recheck applicability after changed requirements, decisions, code or file
+locations. A familiar path or an old PASS does not establish the current subject
+or revision. Report unknown applicability and denied or unavailable evidence
+explicitly. Preserve the original reference rather than replacing it with a
+guessed successor. References grant no access or execution authority.
+
+Records persist in the local project Store. Restarting that Store is different
+from cross-machine continuity; external artifact contents and shared status are
+not copied. Use the supported [backup and recovery procedure](manual-backup-restore.md)
+when needed, and retain shared obligations in their authoritative system.
+
 ## Keep first assessments independent
 
 Fresh sessions can still receive old opinions through automatic context. To avoid
