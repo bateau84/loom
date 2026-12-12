@@ -48,6 +48,7 @@ def main(args):
     from installed_host_smoke import PrivateHost, isolated_environment, installed_plugin_inventory, require
     from installed_questions import Scenario, audit_session, final_events, request, result_value
     from installed_learning_stage3 import HOST, make_session, until, view
+    from host_versions import SDK_VERSION
     OUT.mkdir(parents=True, exist_ok=False, mode=0o700)
     ROOT.mkdir(parents=True, exist_ok=False, mode=0o700)
     project = ROOT / 'project'
@@ -99,7 +100,7 @@ def main(args):
         actual = subprocess.check_output(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], text=True).strip()
         require(actual == SHA, 'Source head changed')
         require(not subprocess.check_output(['git', '-C', str(REPO), 'status', '--porcelain'], text=True).strip(), 'Source checkout is dirty')
-        result['candidate'] = installed_plugin_inventory(ARTIFACT, PLUGIN, args.expect_plugin_version, HOST)
+        result['candidate'] = installed_plugin_inventory(ARTIFACT, PLUGIN, args.expect_plugin_version, SDK_VERSION)
         runtime = [REPO / 'server.ts', *[p for p in (REPO / 'src').rglob('*') if p.is_file()]]
         require(all(digest(p) == digest(PLUGIN / p.relative_to(REPO)) for p in runtime), 'Packed production runtime differs')
         result['runtime_files_checked'] = len(runtime)

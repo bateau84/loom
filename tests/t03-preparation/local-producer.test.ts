@@ -527,7 +527,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     }
   }
   try{
-    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,readOwner)})
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,readOwner)})
     db=new Database(f.path)
     const add=async(session:string,statement:string,semantic:unknown,required:LocalResolvedLedgerPin[],evidence_ids?:string[])=>{
       const result=(await host!.invoke("record",{operation:"add",kind:"concern",statement,semantic,...(evidence_ids?{evidence_ids}:{})},session,"author")).result
@@ -761,7 +761,7 @@ test("PF6 registered concurrent inspections fit their exact output capacity", as
     }
   }
   const open=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,
-    versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,readOwner)})
+    versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,readOwner)})
   type Outcome={ok:true;value:any}|{ok:false;error:unknown}
   const waits=new Map<string,{arrive:()=>void;gate:Promise<void>;release:()=>void}>()
   const pending:Promise<Outcome>[]=[]

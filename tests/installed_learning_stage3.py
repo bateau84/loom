@@ -36,7 +36,7 @@ from installed_host_smoke import (PrivateHost, installed_plugin_inventory, isola
 from installed_instruction_variants import verify_host_version
 from installed_questions import Scenario, audit_session, event_count, events, final_events, idle, request
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 CHECKS = {
     "S3-installed-native-source-to-automatic-report",
     "S3-owner-only-public-source-linked-readback",
@@ -316,7 +316,7 @@ def run(args):
             ["git", "-C", str(repo), "status", "--porcelain"], text=True).strip())
         require(not result["source_dirty"], "Qualification requires a clean exact source candidate")
         result["candidate"] = installed_plugin_inventory(
-            args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, HOST)
+            args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
         runtime_paths = ["server.ts", *[
             str(path.relative_to(repo)) for path in sorted((repo / "src").rglob("*"))
             if path.is_file()

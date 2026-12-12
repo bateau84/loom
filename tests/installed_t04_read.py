@@ -1,6 +1,7 @@
 """Installed T04 product-owned admission witness. Controlled synthetic
 authority and local provider only; not production foreground/retention approval."""
 from __future__ import annotations
+from host_versions import HOST_VERSION
 import argparse, hashlib, json, shutil, subprocess, tempfile, time
 from pathlib import Path
 from installed_host_smoke import PrivateHost, isolated_environment, require
@@ -9,6 +10,26 @@ from installed_historical_evidence import verify_candidate
 from installed_questions import request, idle, events, event_count, result_value
 
 QUESTION = "What retained evidence is available for the synthetic engineering question?"
+
+def check_interrupted_nested(aborted, messages, outer):
+    """Check the same outer call's event and persisted nested terminal state."""
+    def calls(metadata):
+        entries = metadata.get("toolCalls") if isinstance(metadata, dict) else None
+        require(isinstance(entries, list) and len(entries) == 1 and
+                isinstance(entries[0], dict) and entries[0].get("tool") == "qualification.read" and
+                entries[0].get("status") == "interrupted",
+                "Missing or incorrect nested interrupted tool status")
+        return entries
+
+    event_calls = calls(aborted.get("metadata"))
+    require(isinstance(messages, list) and len(messages) < 200, "Native message readback incomplete")
+    parts = [part for msg in messages if isinstance(msg, dict) and msg.get("id") == outer["messageID"]
+             for part in msg.get("content", []) if isinstance(part, dict) and part.get("type") == "tool"
+             and part.get("id") == outer["id"] and part.get("name") == "execute"]
+    require(len(parts) == 1, "Matching persisted execute call missing or repeated")
+    state = parts[0].get("state", {})
+    require(isinstance(state, dict), "Invalid persisted execute state")
+    require(calls(state.get("metadata")) == event_calls, "Event and persisted nested calls differ")
 
 def run(args):
     repo, output = args.repository.resolve(), args.report_directory.resolve()
@@ -43,7 +64,7 @@ def run(args):
                           "compaction": {"auto": False, "background": False, "keep": {"tokens": 0}}}
                 (Path(env["OPENCODE_CONFIG_DIR"])/"opencode.json").write_text(json.dumps(config))
                 host = PrivateHost(str(args.opencode.resolve()), project, env, output, "t04")
-                require(json.loads(host.get("/api/info", "info"))["version"] == "2.4.2", "Wrong running host")
+                require(json.loads(host.get("/api/info", "info"))["version"] == HOST_VERSION, "Wrong running host")
                 host.wait_roster("/api/plugin", "plugins", lambda rows: any(p["id"]=="loom.t04.fixture" and p.get("state",{}).get("status")=="active" for p in rows))
                 def session(role="reader"):
                     return request(host,"POST","/api/session",{"agent":"t04-"+role,"title":"Synthetic T04",
@@ -211,14 +232,16 @@ def run(args):
                     residual=pending()
                     receipt["pending_after_native_interrupt"]=residual
                     receipt["product_settled_before_cleanup"]=records("cancel-settled")
-                    if residual:
-                        require(mode=="pending" and len(residual)==1 and residual[0]["id"]==final["id"],
+                    if mode=="pending":
+                        require(len(residual)==1 and residual[0]["id"]==final["id"],
                                 "Unexpected pending request after native stop")
                         require(not receipt["product_settled_before_cleanup"],
                                 "Product completed while native permission still pending")
                         receipt["cleanup_reply"]={"request_id":final["id"],"decision":"reject",
                                                   "purpose":"operator cleanup after actual native user interruption"}
                         request(host,"POST",f"/api/session/{sid}/permission/{final['id']}/reply",{"decision":"reject"})
+                    else:
+                        require(not residual, "Unexpected pending request after pre-final stop")
                     until(lambda:records("cancel-settled") and not pending(),"Product or native permission did not settle")
                     context=records("actual-context")
                     outer=[e for e in records("tool-before") if e.get("tool")=="execute"]
@@ -259,6 +282,8 @@ def run(args):
                     require(len(terminal)==1 and terminal[0]["reason"]=="user","No native user interruption terminal receipt")
                     aborted=[e for e in native("session.tool.failed") if e.get("id")==outer[0]["id"] and e.get("assistantMessageID")==outer[0]["messageID"]]
                     require(len(aborted)==1 and aborted[0].get("error",{}).get("type")=="aborted","No aborted outer tool terminal receipt")
+                    messages=request(host,"GET",f"/api/session/{sid}/message?order=asc&limit=200")
+                    check_interrupted_nested(aborted[0],messages,outer[0])
                     require(signal[0]["hostAborted"] and not signal[0]["lifetimeAborted"],"Actual ToolContext signal did not carry operator stop")
                     end=settled[0]
                     require(end["hostAborted"] and not end["lifetimeAborted"] and not end["productResolved"] and end["productThrewNativeReason"],

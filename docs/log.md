@@ -4,6 +4,10 @@ type: Log
 
 # Update Log
 
+## 2026-12-11
+
+- Added the [OpenCode 2.5.1 adoption candidate](/docs/architecture/qualification/opencode-2.5.1.md): host 2.5.1 is the single qualified host, SDK 2.4.2 is kept, and installed qualification is pending. Reconciled [ARS-013](/docs/architecture/spec/ars-013-tool-discovery.md) and the [tools reference](/docs/user-docs/tools.md) to fifteen tools.
+
 ## 2026-12-09
 
 - Added the [E03 agent-half record](/docs/architecture/qualification/e03-agent-half-record.md): a scripted-producer fixture with a real consumer on production `69ee949`, blinded two-scorer adjudication (41 items: 35 C, 6 P, 0 X), agent half UNPROVEN, not FAIL, no comparative claim, product findings PF1–PF7 for separate assessment. E03 is not accepted; human and accessibility witnesses and CI `partial` coverage remain open; the legacy arm will not be run for E03. No production, requirement or policy change.

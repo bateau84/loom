@@ -190,7 +190,7 @@ class BootHarnessTest(unittest.TestCase):
             sdk.mkdir(parents=True)
             (sdk / "package.json").write_text(json.dumps({"version": "2.4.2"}))
             with patch.object(smoke, "source_inventory", return_value={}), self.assertRaises(FileNotFoundError):
-                smoke.run_probe(str(root / "missing-opencode"), root, output, "2.4.2",
+                smoke.run_probe(str(root / "missing-opencode"), root, output, "2.5.1",
                                 plugin=plugin, artifact=artifact, expected_plugin="2.0.0-alpha.1")
             report = json.loads((output / "report.json").read_text())
             self.assertEqual(report["status"], "failed")

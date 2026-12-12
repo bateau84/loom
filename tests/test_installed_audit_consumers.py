@@ -1,6 +1,7 @@
 """Consumer finalization controls; mocked host I/O never qualifies a native host."""
 from __future__ import annotations
 
+from host_versions import HOST_VERSION, SDK_VERSION
 import argparse
 import hashlib
 import json
@@ -36,7 +37,7 @@ class HostIO:
         host.label, host.closed = label, False
         host.proc.pid = 1000 + len(self.hosts)
         host.proc.poll.side_effect = lambda: 0 if host.closed else None
-        host.get.return_value = json.dumps({'version': '2.4.2'})
+        host.get.return_value = json.dumps({'version': HOST_VERSION})
         host.wait_roster.return_value = ([], 0)
         self.hosts.append(host)
         if not (self.omit_ready is True or self.omit_ready == label):
@@ -123,8 +124,8 @@ class InstalledAuditConsumerTest(unittest.TestCase):
             patches.enter_context(patch.object(module, 'request', side_effect=io.request))
             patches.enter_context(patch.object(questions, 'request', side_effect=io.request))
             patches.enter_context(patch.object(module, 'installed_plugin_inventory',
-                                               return_value={'sdk_version': '2.4.2'}))
-            patches.enter_context(patch.object(module.subprocess, 'check_output', return_value='2.4.2'))
+                                               return_value={'sdk_version': SDK_VERSION}))
+            patches.enter_context(patch.object(module.subprocess, 'check_output', return_value=HOST_VERSION))
             caught = None
             try:
                 if module is routing:

@@ -33,62 +33,118 @@ jobs:
           npm pack --json --pack-destination "$RUNNER_TEMP/loom-increment-package" > "$RUNNER_TEMP/loom-increment-package/pack.json"
           LOOM_INCREMENT_ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-increment-package/pack.json")
           npm install --prefix "$RUNNER_TEMP/loom-increment-install" --no-audit --no-fund "$RUNNER_TEMP/loom-increment-package/$LOOM_INCREMENT_ARTIFACT"
-      - name: Install unmodified pinned OpenCode 2.4.2
-        run: npm install --prefix "$RUNNER_TEMP/loom-increment-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Install unmodified pinned OpenCode 2.5.1
+        run: npm install --prefix "$RUNNER_TEMP/loom-increment-host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Qualify incremental evidence across real native idle opportunities
         shell: bash
-        run: >-
-          python3 tests/installed_incremental_learning.py
-          --opencode "$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-increment-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "$EXPECT_HEAD"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-increment-installed-report"
+        run: |
+          set +e
+          python3 tests/installed_incremental_learning.py --opencode "$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-increment-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "$EXPECT_HEAD" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-increment-installed-report" > "$RUNNER_TEMP/loom-increment-public-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-increment-public"
+          python3 - "$RUNNER_TEMP/loom-increment-installed-report/report.json" "$RUNNER_TEMP/loom-increment-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['incremental-default-ordinary-session', 'later-correction-processes-new-evidence-and-retains-context', 'native-repeated-idle-reuses-successful-cursor', 'no-recursive-model-execution-or-conversation-injection', 'supported-readback-and-native-evaluation-isolation']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3])}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["status"] = report["status"]
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - name: Qualify conservative admission for unknown native child purpose
         shell: bash
-        run: >-
-          python3 tests/installed_learning_purpose.py
-          --opencode "$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-increment-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "$EXPECT_HEAD"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-purpose-installed-report"
+        run: |
+          set +e
+          python3 tests/installed_learning_purpose.py --opencode "$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-increment-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "$EXPECT_HEAD" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-purpose-installed-report" > "$RUNNER_TEMP/loom-purpose-public-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-purpose-public"
+          python3 - "$RUNNER_TEMP/loom-purpose-installed-report/report.json" "$RUNNER_TEMP/loom-purpose-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['actual-native-child-and-grandchild-dispatch', 'failed-retrieval-retries-retained-without-subject-admission', 'native-handbacks-accounted-with-conversation-separation-unqualified', 'ordinary-root-continues-without-child-session-membership', 'unproven-child-purpose-withheld-with-original-observations']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3]), "execution_status": "UNPROVEN"}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN", "UNQUALIFIED"):
+                  summary["status"] = report["status"]
+              if report.get("execution_status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["execution_status"] = report["execution_status"]
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - name: Qualify isolated learning and participating engineering Sessions
         shell: bash
-        run: >-
-          python3 tests/installed_isolated_learning.py
-          --opencode "$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-increment-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "$EXPECT_HEAD"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-isolated-learning-installed-report"
+        run: |
+          set +e
+          python3 tests/installed_isolated_learning.py --opencode "$RUNNER_TEMP/loom-increment-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-increment-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-increment-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "$EXPECT_HEAD" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-isolated-learning-installed-report" > "$RUNNER_TEMP/loom-isolated-learning-public-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-isolated-learning-public"
+          python3 - "$RUNNER_TEMP/loom-isolated-learning-installed-report/report.json" "$RUNNER_TEMP/loom-isolated-learning-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['cancelled-helper-late-release-and-restart-preserve-isolation-and-reservation', 'complete-authorized-multisession-population-and-originals', 'concurrent-owned-engineering-children-and-grandchild', 'engineering-child-increments-positive-and-off-route-unknown', 'existing-s5-publication-and-public-reader', 'helpers-failures-late-handbacks-stay-in-learning-context', 'installed-frozen-increment-recovery-uses-saved-participation-and-current-native-grants', 'late-children-and-appends-preserve-frozen-subject', 'lost-ack-and-late-helper-completion-recover-after-restart', 'paired-restore-before-recipient-recovers-original-grant-result-and-exclusion', 'repeated-idle-preserves-participant-checkpoints', 'restart-retains-purpose-population-result-and-publication', 'restored-root-and-helper-extra-sends-remain-refused-and-excluded', 'reused-engineering-child-preserves-dispatches', 'standalone-same-agent-learning-complete-authorized-delivery']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3])}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["status"] = report["status"]
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - name: Verify production dependency graph is unchanged
         run: git diff --exit-code -- package.json bun.lock
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: installed-session-increments-${{ github.event.pull_request.head.sha }}
-          path: ${{ runner.temp }}/loom-increment-installed-report/
+          path: ${{ runner.temp }}/loom-increment-public/summary.json
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: installed-child-purpose-${{ github.event.pull_request.head.sha }}
-          path: ${{ runner.temp }}/loom-purpose-installed-report/
+          path: ${{ runner.temp }}/loom-purpose-public/summary.json
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: installed-isolated-learning-${{ github.event.pull_request.head.sha }}
-          path: ${{ runner.temp }}/loom-isolated-learning-installed-report/
+          path: ${{ runner.temp }}/loom-isolated-learning-public/summary.json
           if-no-files-found: warn
           retention-days: 7
   stage3:
@@ -116,91 +172,199 @@ jobs:
           npm pack --json --pack-destination "$RUNNER_TEMP/loom-stage3-package" > "$RUNNER_TEMP/loom-stage3-package/pack.json"
           ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-stage3-package/pack.json")
           npm install --prefix "$RUNNER_TEMP/loom-stage3-install" --no-audit --no-fund "$RUNNER_TEMP/loom-stage3-package/$ARTIFACT"
-      - name: Install unmodified pinned OpenCode 2.4.2
-        run: npm install --prefix "$RUNNER_TEMP/loom-stage3-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Install unmodified pinned OpenCode 2.5.1
+        run: npm install --prefix "$RUNNER_TEMP/loom-stage3-host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Verify installed automatic learning through real native product path
-        run: >-
-          python3 tests/installed_learning_stage3.py
-          --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "${{ github.event.pull_request.head.sha }}"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-stage3-installed-report"
+        shell: bash
+        run: |
+          set +e
+          python3 tests/installed_learning_stage3.py --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "${{ github.event.pull_request.head.sha }}" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-stage3-installed-report" > "$RUNNER_TEMP/loom-stage3-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-stage3-public"
+          python3 - "$RUNNER_TEMP/loom-stage3-installed-report/report.json" "$RUNNER_TEMP/loom-stage3-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['S3-501-objective-population-through-native-scheduler-and-pages', 'S3-authored-R1-correction-and-partial-R2-scope', 'S3-capture-off-prevents-automatic-analysis', 'S3-denied-source-caught-up-after-restart', 'S3-forced-crash-partial-checkpoint-and-late-source-recovery', 'S3-foreign-and-revoked-readers-denied', 'S3-installed-native-source-to-automatic-report', 'S3-later-source-creates-a-new-revision', 'S3-no-automatic-model-or-mutation', 'S3-owner-only-public-source-linked-readback', 'S3-stopped-backup-restore-fresh-host-readback']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3])}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["status"] = report["status"]
+              if summary["status"] == "FAIL":
+                  error, audit_error = report.get("error"), report.get("audit_error")
+                  primary, audit = isinstance(error, str), isinstance(audit_error, str)
+                  summary["audit_finalization_failed"] = audit
+                  summary["failure_kind"] = ("INCONCLUSIVE" if primary and audit and error == audit_error else
+                                             "BOTH" if primary and audit else "PRIMARY" if primary else
+                                             "AUDIT_FINALIZATION" if audit else "INCONCLUSIVE")
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-stage3-mechanics-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-stage3-installed-report/
+          path: ${{ runner.temp }}/loom-stage3-public/summary.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify installed Stage 4 preparation without Evaluator dispatch
-        run: >-
-          python3 tests/installed_learning_stage4.py
-          --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "${{ github.event.pull_request.head.sha }}"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-stage4-installed-report"
+        shell: bash
+        run: |
+          set +e
+          python3 tests/installed_learning_stage4.py --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "${{ github.event.pull_request.head.sha }}" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-stage4-installed-report" > "$RUNNER_TEMP/loom-stage4-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-stage4-public"
+          python3 - "$RUNNER_TEMP/loom-stage4-installed-report/report.json" "$RUNNER_TEMP/loom-stage4-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['S4-native-admission-identity-and-authority-denied', 'S4-native-authored-whole-objective-source-preparation', 'S4-native-bounded-complete-membership-readback', 'S4-native-capture-off-admission-remains-blocked', 'S4-native-competing-intents-remain-unadmitted', 'S4-native-foreign-and-revoked-readers-denied', 'S4-native-mutated-original-withholds-dependent-preparation', 'S4-native-no-evaluator-dispatch-or-instruction-mutation', 'S4-native-read-only-admission-and-replay', 'S4-native-restart-preserves-preparation-and-stage3', 'S4-native-stable-request-review-and-issue-replay', 'S4-native-wrong-identity-checksum-and-cursor-denied']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3])}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["status"] = report["status"]
+              if summary["status"] == "FAIL":
+                  error, audit_error = report.get("error"), report.get("audit_error")
+                  primary, audit = isinstance(error, str), isinstance(audit_error, str)
+                  summary["audit_finalization_failed"] = audit
+                  summary["failure_kind"] = ("INCONCLUSIVE" if primary and audit and error == audit_error else
+                                             "BOTH" if primary and audit else "PRIMARY" if primary else
+                                             "AUDIT_FINALIZATION" if audit else "INCONCLUSIVE")
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-stage4-preparation-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-stage4-installed-report/
+          path: ${{ runner.temp }}/loom-stage4-public/summary.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify restricted execution consumer with native local provider
-        run: >-
-          python3 tests/installed_evaluator_execution.py
-          --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "${{ github.event.pull_request.head.sha }}"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-execution-installed-report"
+        shell: bash
+        run: |
+          set +e
+          python3 tests/installed_evaluator_execution.py --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "${{ github.event.pull_request.head.sha }}" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-execution-installed-report" > "$RUNNER_TEMP/loom-execution-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-execution-public"
+          python3 - "$RUNNER_TEMP/loom-execution-installed-report/report.json" "$RUNNER_TEMP/loom-execution-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['positive-native-one-send-and-completed-result', 'original-result-recovered-after-host-restart', 'old-loom-snapshot-recovers-without-new-effect', 'additional-native-send-denied-by-durable-owner', 'lost-ack-recovered-without-new-effect', 'provider-rejection-with-native-admission-preserved', 'crashed-native-send-retains-uncertain-reservation', 'concurrent-issues-share-one-capacity-pool', 'provider-admission-oracle-rejects-duplicate', 'uncertain-reservation-never-claims-or-dispatches', 'losing-validation-failure-preserves-native-winner', 'losing-caller-abort-preserves-native-winner']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3])}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["status"] = report["status"]
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-restricted-execution-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-execution-installed-report/
+          path: ${{ runner.temp }}/loom-execution-public/summary.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify retrospective execution and native recipient retrieval
-        run: >-
-          python3 tests/installed_evaluator_execution.py
-          --preparation-source retrospective
-          --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "${{ github.event.pull_request.head.sha }}"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-retrospective-execution-installed-report"
+        shell: bash
+        run: |
+          set +e
+          python3 tests/installed_evaluator_execution.py --preparation-source retrospective --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "${{ github.event.pull_request.head.sha }}" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-retrospective-execution-installed-report" > "$RUNNER_TEMP/loom-retrospective-execution-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-retrospective-execution-public"
+          python3 - "$RUNNER_TEMP/loom-retrospective-execution-installed-report/report.json" "$RUNNER_TEMP/loom-retrospective-execution-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['original-result-recovered-after-host-restart', 'old-loom-snapshot-recovers-without-new-effect', 'additional-native-send-denied-by-durable-owner', 'lost-ack-recovered-without-new-effect', 'provider-rejection-with-native-admission-preserved', 'crashed-native-send-retains-uncertain-reservation', 'concurrent-issues-share-one-capacity-pool', 'provider-admission-oracle-rejects-duplicate', 'uncertain-reservation-never-claims-or-dispatches', 'losing-validation-failure-preserves-native-winner', 'losing-caller-abort-preserves-native-winner', 'positive-native-two-send-retrieval-and-completed-result', 'exact-frozen-v2-preparation-and-native-recipient-retrieval', 'later-history-cannot-change-evaluated-population', 'wrong-request-cannot-authorize-execution', 'wrong-population-cannot-authorize-execution', 'denied-recipient-cannot-retrieve-or-execute', 'changed-original-cannot-authorize-execution', 'invalid-reservation-cannot-authorize-execution', 'cancelled-native-execution-cannot-dispatch-again', 'truncated-native-source-cannot-authorize-second-send']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3])}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["status"] = report["status"]
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-retrospective-execution-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-retrospective-execution-installed-report/
+          path: ${{ runner.temp }}/loom-retrospective-execution-public/summary.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify durable Evaluator publication through the controlled native lifecycle
-        run: >-
-          python3 tests/installed_evaluator_interpretations.py
-          --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --repository "$GITHUB_WORKSPACE"
-          --expect-head "${{ github.event.pull_request.head.sha }}"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-interpretations-installed-report"
+        shell: bash
+        run: |
+          set +e
+          python3 tests/installed_evaluator_interpretations.py --opencode "$RUNNER_TEMP/loom-stage3-host/node_modules/.bin/opencode" --plugin "$RUNNER_TEMP/loom-stage3-install/node_modules/loom-plugin" --artifact "$(find "$RUNNER_TEMP/loom-stage3-package" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" --repository "$GITHUB_WORKSPACE" --expect-head "${{ github.event.pull_request.head.sha }}" --expect-plugin-version "$(node -p 'require("./package.json").version')" --report-directory "$RUNNER_TEMP/loom-interpretations-installed-report" > "$RUNNER_TEMP/loom-interpretations-probe.log" 2>&1
+          probe_status=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/loom-interpretations-public"
+          python3 - "$RUNNER_TEMP/loom-interpretations-installed-report/report.json" "$RUNNER_TEMP/loom-interpretations-public/summary.json" "$probe_status" <<'PYREPORT'
+          import json, sys
+          allowed = ['native-original-result-published-with-exact-bindings', 'complete-bounded-multipage-readback', 'selected-retrieved-cited-unavailable-evidence-distinguished', 'human-markdown-and-html-retain-exact-evidence-navigation', 'replay-restart-and-old-snapshot-preserve-report-without-inference', 'source-loss-withholds-dependent-content', 'current-authority-denies-initial-and-continuation-reads', 'malformed-native-result-rejected', 'unsupported-native-claim-rejected', 'unknown-native-citation-rejected', 'unavailable-native-citation-rejected', 'explicit-no-change-published', 'interrupted-ack-result-published-after-restart-without-inference', 'contradictory-later-population-adds-attributable-revision', 'pagination-oracle-rejects-incomplete-and-duplicate-pages']
+          summary = {"status": "UNPROVEN", "checks": [], "probe_exit": int(sys.argv[3])}
+          try:
+              with open(sys.argv[1], encoding="utf-8") as source:
+                  report = json.load(source)
+              if report.get("status") in ("PASS", "FAIL", "UNPROVEN"):
+                  summary["status"] = report["status"]
+              checks = report.get("checks", [])
+              if isinstance(checks, list):
+                  seen = {item.get("name") for item in checks if isinstance(item, dict) and item.get("status") == "PASS" and item.get("name") in allowed}
+                  summary["checks"] = [{"name": name, "status": "PASS"} for name in allowed if name in seen]
+          except (OSError, ValueError, TypeError, AttributeError):
+              pass
+          with open(sys.argv[2], "w", encoding="utf-8") as target:
+              json.dump(summary, target, indent=2)
+              target.write("\n")
+          print(json.dumps(summary))
+          PYREPORT
+          exit "$probe_status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-evaluator-interpretations-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-interpretations-installed-report/
+          path: ${{ runner.temp }}/loom-interpretations-public/summary.json
           if-no-files-found: warn
           retention-days: 7

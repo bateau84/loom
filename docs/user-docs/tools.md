@@ -1,12 +1,12 @@
 ---
 type: API Reference
-title: "Fourteen tools, optional structure"
+title: "Fifteen tools, optional structure"
 description: "Documents Loom tools, input contracts, scopes and failure semantics."
 tags: [loom, tools, api]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-11T00:00:00Z
 ---
 
-# Fourteen tools, optional structure
+# Fifteen tools, optional structure
 
 Loom retains goals, context and attributed history. OpenCode owns execution,
 native delegation, skills, models and permissions. A conversation needs no Action;
@@ -27,6 +27,7 @@ useful, not simply because work takes multiple steps.
 | `loom_trends` | Compare a bounded, explicitly selected objective population over source-start and reporting windows; no causal verdict |
 | `loom_tweak` | Preserve provisional fingerprinted tweak proposals and trials; never activate them |
 | `loom_plan` | Read/replace optional intended work and relationships |
+| `loom_dispatch` | Delegate engineering through a bound native subagent; native permissions and depth apply |
 | `loom_context` | Read selection, explicitly select work or clear selection |
 | `loom_record` | Concerns, results, claims, Assessment/QA, completion/reopen, questions/answers and history |
 | `loom_review` | Privately freeze, read and relate protected review mandates; unqualified recipient-specific delivery stays withheld |

@@ -66,11 +66,18 @@ jobs:
       - name: Characterize bounded YAML decoding examples
         run: bun tools/probe-config-decoding.ts
       - name: Check three review mutants and two reverse-fix controls; no inference
-        run: python3 tools/check-review-regressions.py --report-directory "$RUNNER_TEMP/loom-review-regressions"
+        run: |
+          if python3 tools/check-review-regressions.py --report-directory "$RUNNER_TEMP/loom-review-regressions" >"$RUNNER_TEMP/loom-review-regressions-output.txt" 2>&1; then
+            echo "Review regression counterchecks passed."
+          else
+            status=$?
+            echo "Review regression counterchecks failed; raw diagnostics remain on the runner."
+            exit "$status"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: review-regression-counterchecks-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-review-regressions/
+          path: ${{ runner.temp }}/loom-review-regressions/report.json
           if-no-files-found: warn
           retention-days: 7

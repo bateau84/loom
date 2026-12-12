@@ -24,7 +24,7 @@ from installed_instruction_variants import verify_host_version
 from installed_questions import Scenario, audit_session, event_count, events, final_events, idle, request
 from native_review_oracle import call_key, dispatch_receipts, source_basis
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 SOURCE_REVISION = "fc31a485317970bcf6be7b431a9830aaef875731"
 SCENARIOS = {"Q1": "parent-child identity", "Q2": "concurrent and reused children",
              "Q3": "original mandate", "Q4": "effective evidence basis",
@@ -135,7 +135,8 @@ def run(args) -> dict:
     report = {"format": "loom-native-review-qualification/v1", "status": "UNQUALIFIED", "execution_status": "UNQUALIFIED",
               "fixture": "loom.question.fixture/native-review-script-v1",
               "expected_host": HOST, "inspected_upstream_revision": SOURCE_REVISION,
-              "host_revision_provenance": "release source inspected; CLI bytes separately hashed, no embedded Git attestation",
+              "inspected_upstream_version": "2.4.2",
+              "host_revision_provenance": "Historical 2.4.2 source inspection, not an inspection of the expected host; CLI bytes separately hashed, no embedded Git attestation",
               "checks": [], "scenarios": {key: {"name": value, "status": "UNQUALIFIED"} for key, value in SCENARIOS.items()},
               "capabilities": {}, "limitations": [
                   "Scripted provider proves mechanical behavior only, never model reasoning or comprehension.",
@@ -158,7 +159,7 @@ def run(args) -> dict:
             report["unqualified_reason"] = "Installed candidate artifact or fixture SDK unavailable"
             return report
         report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(),
-                                                          args.expect_plugin_version, HOST)
+                                                          args.expect_plugin_version, SDK_VERSION)
         runtime_paths = ["server.ts", *[str(p.relative_to(repo)) for p in sorted((repo / "src").rglob("*")) if p.is_file()]]
         require(all((args.plugin / name).is_file() and sha(repo / name) == sha(args.plugin / name) for name in runtime_paths),
                 "Installed candidate runtime bytes differ from the tested checkout")
