@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-08T00:00:00Z
 ---
 
+## 2026-12-10
+
+- Added a PF6 status update to the [E03 agent-half record](/docs/architecture/qualification/e03-agent-half-record.md): over-reservation confirmed on the registered reproduction and corrected in `8409b96` (PR #289; exact inspections reserve 3 slots), not shown to explain every E03 refusal or the observed handle invalidation, with the regression's scope and limits. CI on the integrated revision and F11 remain open; the "narrower request" hint and the indistinguishable refusal code remain open product items. E03 evidence unchanged.
+
 ## 2026-12-09
 
 - Added the [E03 agent-half record](/docs/architecture/qualification/e03-agent-half-record.md): a scripted-producer fixture with a real consumer on production `69ee949`, blinded two-scorer adjudication (41 items: 35 C, 6 P, 0 X), agent half UNPROVEN, not FAIL, no comparative claim, product findings PF1–PF7 for separate assessment. E03 is not accepted; human and accessibility witnesses and CI `partial` coverage remain open; the legacy arm will not be run for E03. No production, requirement or policy change.

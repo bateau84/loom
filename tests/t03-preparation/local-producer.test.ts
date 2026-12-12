@@ -731,3 +731,140 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
 },15000)
+
+/** PF6: actual returned actions, overlapping native final assertions, and
+ * real reservation/publication. No override of product resource accounting. */
+test("PF6 registered concurrent inspections fit their exact output capacity", async()=>{
+  const f=fixture(true)
+  const reader="pf6-reader"
+  f.closeConnection()
+  let host:Awaited<ReturnType<typeof registeredLoom>>|undefined
+  let db:Database|undefined
+  const author={
+    assertDeployment(location:{state_path:string}){if(location.state_path!==f.path)unavailable()},
+    forInvocation(){return {...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+      assertAcknowledgement(){}}}
+  }
+  const readOwner={
+    limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+    assertInvocation(actual:{invocation:{sessionID:string;agent:string}}){
+      if(actual.invocation.sessionID!==reader||actual.invocation.agent!==actor.agent)unavailable()
+    },
+    assertInventory(_actual:unknown,_scope:unknown,id:string){if(id!==f.sourcePin.key.store_id)unavailable()},
+    assertAudience(_actual:unknown,request:{metadata:{purpose:string}}){
+      if(request.metadata.purpose!=="historical-engineering-evidence")unavailable()
+    },
+    assertSession(_actual:unknown,id:string){if(id!==actor.session_id&&id!==reader)unavailable()},
+    assertBasis(key:LocalResolvedLedgerPin["key"],required:readonly LocalResolvedLedgerPin[]){
+      const expected=f.expected.get(key.record_id)
+      if(!expected||canonical(expected.pin.key)!==canonical(key)||canonical(expected.required)!==canonical(required))unavailable()
+    }
+  }
+  const open=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,
+    versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,readOwner)})
+  type Outcome={ok:true;value:any}|{ok:false;error:unknown}
+  const waits=new Map<string,{arrive:()=>void;gate:Promise<void>;release:()=>void}>()
+  const pending:Promise<Outcome>[]=[]
+  const exact=(result:any,action:any)=>{
+    expect(result.kind).toBe("original");expect(result.status).toBe("available")
+    expect(result.representation.pin).toEqual(action.target)
+    expect(result.fragment.complete).toBe(true)
+    expect(JSON.parse(result.fragment.content_json)).toEqual({
+      encoding:"utf8",value:canonical(JSON.parse(raw(db!,action.target.key.record_id)))})
+    expect(result.navigation.some((n:any)=>n.purpose==="expand")).toBe(true)
+    expect(result.record_references.length).toBe(1)
+  }
+  const unavailableResult=(outcome:Outcome)=>{
+    if(!outcome.ok)throw outcome.error
+    expect(outcome.value.kind).toBe("failure")
+    expect(outcome.value.status).toBe("unavailable")
+    expect(outcome.value.limitation.code).toBe("scope-unavailable")
+    expect(outcome.value.view).toBeUndefined()
+  }
+  try{
+    host=await open();db=new Database(f.path)
+    f.control.required=[]
+    for(let i=0;i<3;i++){
+      f.control.statement="PF6 watcher inspection "+i
+      const result=(await host.invoke("record",{operation:"add",kind:"concern",statement:f.control.statement,
+        semantic:{version:1,subjects:[{kind:"described",description:"PF6 watcher inspection"}],
+          limitations:["Synthetic inspection witness "+i]}},actor.session_id,actor.agent)).result
+      const row=JSON.parse(raw(db,result.record.key.record_id)) as LedgerRecord
+      f.expected.set(row.id,{pin:pinOf(f.store,row),required:[]})
+    }
+    // Keep only the fresh consumer's actual page group in the registry.
+    await host.close();host=undefined;host=await open()
+    const before=count(db)
+    const result=(await host.invoke("history",{operation:"discover",question:"PF6 watcher inspection"},reader,actor.agent)).result
+    expect(result.status).toBe("available")
+    const view=result.view,actions=view.navigation.filter((n:any)=>n.purpose==="inspect")
+    expect(actions.length).toBeGreaterThanOrEqual(3)
+    const published=new Set([view.selection,view.next,
+      ...view.navigation.map((n:any)=>n.input.handle),
+      ...view.record_references.map((r:any)=>r.reference.handle)].filter((h:unknown)=>typeof h==="string"))
+    // Small fixture: the recipient's 64-slot ceiling is the binding limit.
+    // One borrowed action protects its entire page group from eviction.
+    const feasible=Math.floor((64-published.size)/3)
+    expect(feasible).toBeGreaterThanOrEqual(4)
+    host.permission.beforeReturn=async(request:any)=>{
+      const wait=waits.get(request.source?.id)
+      if(wait&&request.metadata?.view_sha256){wait.arrive();await wait.gate}
+    }
+    const start=async(index:number)=>{
+      const action=actions[index%actions.length],id="pf6-inspect-"+index
+      const controller=new AbortController()
+      let arrive!:()=>void,release!:()=>void
+      const atFinal=new Promise<void>(resolve=>{arrive=resolve})
+      const gate=new Promise<void>(resolve=>{release=resolve})
+      waits.set(id,{arrive,gate,release})
+      const outcome:Promise<Outcome>=host!.tools.get("history").execute(action.input,{
+        sessionID:reader,agent:actor.agent,messageID:"pf6-message",id,signal:controller.signal
+      }).then((output:any)=>({ok:true as const,value:JSON.parse(output.content).result}),
+        (error:unknown)=>({ok:false as const,error}))
+      pending.push(outcome)
+      const entered=await Promise.race([atFinal.then(()=>true),outcome.then(()=>false)])
+      return {action,controller,release,outcome,entered}
+    }
+    const active:Awaited<ReturnType<typeof start>>[]=[]
+    for(let i=0;i<feasible;i++){
+      const run=await start(i)
+      expect(run.entered).toBe(true)
+      active.push(run)
+    }
+    const exhausted=await start(feasible)
+    expect(exhausted.entered).toBe(false)
+    unavailableResult(await exhausted.outcome)
+    // Cancel one held inspection while every other reservation is still live.
+    // Its slot/borrow cleanup must make room for a replacement without
+    // evicting the protected parent. These capacity assertions do not detect
+    // whether the cancelled result was published; non-publication rests on
+    // signal.throwIfAborted() preceding staged.publish() in semantic-history.
+    const reason=new Error("PF6 controlled cancellation")
+    active[0]!.controller.abort(reason);active[0]!.release()
+    const cancelled=await active[0]!.outcome
+    expect(cancelled.ok).toBe(false)
+    if(!cancelled.ok)expect(cancelled.error).toBe(reason)
+    const replacement=await start(feasible+1)
+    expect(replacement.entered).toBe(true)
+    const stillExhausted=await start(feasible+2)
+    expect(stillExhausted.entered).toBe(false)
+    unavailableResult(await stillExhausted.outcome)
+    for(const wait of waits.values())wait.release()
+    for(const run of [...active.slice(1),replacement]){
+      const outcome=await run.outcome
+      if(!outcome.ok)throw outcome.error
+      exact(outcome.value,run.action)
+    }
+    host.permission.beforeReturn=undefined
+    const fresh=(await host.invoke("history",actions[0].input,reader,actor.agent)).result
+    exact(fresh,actions[0])
+    const related=(await host.invoke("history",fresh.navigation.find((n:any)=>n.purpose==="expand").input,reader,actor.agent)).result
+    expect(related.status).toBe("available")
+    expect(count(db)).toBe(before)
+  }finally{
+    for(const wait of waits.values())wait.release()
+    await Promise.allSettled(pending)
+    if(host)host.permission.beforeReturn=undefined
+    await host?.close();db?.close(true);f.close()
+  }
+},30000)
