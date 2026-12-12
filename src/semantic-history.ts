@@ -60,11 +60,39 @@ function relations(c:Candidate,s:ReturnType<typeof slots>[number]){
 }
 const stop=new Set("what which when where how does did has have are was were the and for from about know with this that our can should could would will you into why all any do is in on to of an as at by or it if be".split(" "))
 const tokens=(text:string)=>new Set((text.match(/[\p{L}\p{N}_-]+/gu)??[]).filter(w=>w.length>=2&&!stop.has(w.toLowerCase())))
-const components=(word:string)=>word.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu,"$1 $2")
+const splitWord=(word:string)=>word.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu,"$1 $2")
   .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu,"$1 $2").split(/[_\-\s]+/u)
-  .map(w=>w.toLowerCase()).filter(w=>w.length>=2&&!stop.has(w))
-const wordForm=(word:string)=>word.length>4&&word.endsWith("ies")?word.slice(0,-3)+"y":
-  word.length>3&&word.endsWith("s")&&!word.endsWith("ss")?word.slice(0,-1):word
+const components=(word:string)=>splitWord(word).filter(w=>w.length>=2&&!stop.has(w.toLowerCase()))
+const plainWord=(word:string)=>/^(?:[a-z]+|[A-Z][a-z]+)$/.test(word)
+const wordForm=(word:string)=>{
+  const lower=word.toLowerCase()
+  return plainWord(word)&&lower.length>5&&lower.endsWith("s")&&!lower.endsWith("ss")?lower.slice(0,-1):lower
+}
+function spellingFamilies(text:string){
+  const buckets=new Map<string,Set<string>>()
+  for(const token of tokens(text)){
+    const folded=token.toLowerCase()
+    let bucket=buckets.get(folded)
+    if(!bucket)buckets.set(folded,bucket=new Set())
+    bucket.add(token)
+  }
+  const families=new Map<string,{spellings:Set<string>;weak:Set<string>}>()
+  for(const [folded,bucket] of buckets){
+    const splits=new Set([...bucket].map(splitWord).filter(parts=>parts.length>1)
+      .map(parts=>JSON.stringify(parts.map(part=>part.toLowerCase()))))
+    const plural=splits.size===0&&[...bucket].every(plainWord)&&folded.length>=5
+    const family=splits.size===1?"compound:"+[...splits][0]:
+      plural?"word:"+wordForm([...bucket][0]!):"exact:"+folded
+    let group=families.get(family)
+    if(!group)families.set(family,group={spellings:new Set(),weak:new Set()})
+    for(const spelling of bucket){
+      group.spellings.add(spelling)
+      for(const part of components(spelling))group.weak.add(part.toLowerCase())
+      if(plural)group.weak.add(wordForm(spelling))
+    }
+  }
+  return families
+}
 function subjectMatch(c:Candidate,m:Meaning|null,p:SemanticResolvedPin){
   // Compare exact author-established subjects, including a check's own
   // tested subject. A relation to a diagnosis alone cannot establish that
@@ -85,13 +113,7 @@ function hasDecisionBasis(m:Meaning|null){
 }
 const materialKinds=new Set(["supports","challenges","contradicts","addresses","assesses","contests","supersedes","governing-basis","document-continuity"])
 function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarget){
-  const terms=new Map<string,Set<string>>()
-  for(const token of tokens(question+" "+(page.description??""))){
-    const form=wordForm(token.toLowerCase())
-    let spellings=terms.get(form)
-    if(!spellings)terms.set(form,spellings=new Set())
-    spellings.add(token)
-  }
+  const terms=spellingFamilies(question+" "+(page.description??""))
   const scores=new Map<string,number>(),edges=new Map<string,Set<string>>(),materialEdges=new Map<string,Set<string>>()
   const nodes=new Map<string,{candidate:Candidate;slot:number}>()
   const nodeID=(c:Candidate,slot:number)=>canonical(c.record.data.semantic_v1===undefined?pin(c.pin):id(c.pin,slot))
@@ -135,12 +157,12 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
         if(s.slot===0&&Array.isArray(c.record.data.evidence_ids)&&exact.some(p=>c.record.data.evidence_ids instanceof Array&&
           isLedgerPin(p)&&c.record.data.evidence_ids.includes(p.key.record_id)&&c.basis.some(b=>same(b,p))))score=1
       }else{
-        const content=tokens([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
-        const exactWords=new Set([...content].map(w=>w.toLowerCase()))
-        const forms=new Set([...content].flatMap(components).map(wordForm))
-        for(const spellings of terms.values()){
-          if([...spellings].some(term=>exactWords.has(term.toLowerCase())))score+=2
-          else if([...spellings].some(term=>components(term).some(w=>forms.has(wordForm(w)))))score++
+        const content=spellingFamilies([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
+        const exactWords=new Set([...content.values()].flatMap(group=>[...group.spellings].map(w=>w.toLowerCase())))
+        const forms=new Set([...content.values()].flatMap(group=>[...group.weak]))
+        for(const group of terms.values()){
+          if([...group.spellings].some(term=>exactWords.has(term.toLowerCase())))score+=2
+          else if([...group.weak].some(word=>forms.has(word)))score++
         }
       }
       for(const r of s.meaning?.relations??[]){

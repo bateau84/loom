@@ -581,7 +581,24 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       expect(first.status).toBe("available")
       expect(first.view.propositions[0].text).toBe("Investigate the quorum.")
     }
-    for(const record of [quorum,queue]){
+    const compound=await add(diagnosis.session_id,"Investigate CacheMiss.",{
+      version:1,subjects:[{kind:"described",description:"CacheMiss"}],limitations:["Cache behavior remains unverified."]
+    },[])
+    for(const question of ["quorum CacheMiss","quorum CacheMiss cache_miss","quorum cache-miss CacheMiss"]){
+      const first=(await host.invoke("history",{operation:"discover",question,limit:1},reader,"author")).result
+      expect(first.status).toBe("available")
+      expect(first.view.propositions[0].text).toBe("Investigate the quorum.")
+    }
+    const http=await add(diagnosis.session_id,"HTTP request parsing was checked.",{
+      version:1,subjects:[{kind:"described",description:"HTTP"}],limitations:["Parsing remains unverified."]
+    },[])
+    const https=await add(diagnosis.session_id,"HTTP and HTTPS redirect behavior was checked.",{
+      version:1,subjects:[{kind:"described",description:"HTTP HTTPS"}],limitations:["Redirects remain unverified."]
+    },[])
+    const distinct=(await host.invoke("history",{operation:"discover",question:"HTTP HTTPS",limit:1},reader,"author")).result
+    expect(distinct.status).toBe("available")
+    expect(distinct.view.propositions[0].text).toBe("HTTP and HTTPS redirect behavior was checked.")
+    for(const record of [quorum,queue,compound,http,https]){
       db.query("DELETE FROM ledger WHERE id=?").run(record.pin.key.record_id)
       f.expected.delete(record.pin.key.record_id)
     }
@@ -773,7 +790,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     readOwner.limits.maxResponseBytes=32
     await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
-},30000)
+},60000)
 
 /** PF6: actual returned actions, overlapping native final assertions, and
  * real reservation/publication. No override of product resource accounting. */
