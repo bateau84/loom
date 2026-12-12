@@ -90,8 +90,10 @@ jobs:
                       or package.get("link")):
                   raise SystemExit(f"Unapproved locked package input: {name}")
           PY
+          : > "$stage/npm-userconfig"
+          : > "$stage/npm-globalconfig"
           env -i PATH="$PATH" HOME="$stage/home" \
-            npm_config_userconfig=/dev/null npm_config_globalconfig=/dev/null \
+            npm_config_userconfig="$stage/npm-userconfig" npm_config_globalconfig="$stage/npm-globalconfig" \
             npm_config_cache="$stage/npm-cache" \
             npm ci --prefix "$tools" --registry=https://registry.npmjs.org/ \
               --ignore-scripts --no-audit --no-fund
