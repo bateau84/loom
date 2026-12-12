@@ -6,6 +6,16 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-08T00:00:00Z
 ---
 
+## 2026-12-12
+
+- Corrected hosted artifact and runner-local audit wording in the [native review qualification](/docs/architecture/qualification/native-review-qualification.md).
+
+## 2026-12-11
+
+- Corrected [ARS-013](/docs/architecture/spec/ars-013-tool-discovery.md) catalog limits and packaged registration versus authorization, and clarified historical source pins, receipt-label scope and the bounded T04 observation in the [2.5.1 candidate](/docs/architecture/qualification/opencode-2.5.1.md). No historical source was requalified.
+- Added the [OpenCode 2.5.1 adoption candidate](/docs/architecture/qualification/opencode-2.5.1.md): a local, unmerged candidate that moves the single qualified host to 2.5.1, keeps SDK `@opencode/plugin@2.4.2` and separates host and SDK identities. Installed qualification is pending. The 2.4.2 records remain history.
+- Reconciled [ARS-013](/docs/architecture/spec/ars-013-tool-discovery.md) with actual registration: fifteen tools, including `loom_dispatch`, instead of fourteen. Also recorded that on the 2.5.x Code Mode catalog the inline budget is 0, so the namespace shows `loom (15 tools, none shown)` and discovery relies on `search`.
+
 ## 2026-12-10
 
 - Added a PF6 status update to the [E03 agent-half record](/docs/architecture/qualification/e03-agent-half-record.md): over-reservation confirmed on the registered reproduction and corrected in `8409b96` (PR #289; exact inspections reserve 3 slots), not shown to explain every E03 refusal or the observed handle invalidation, with the regression's scope and limits. CI on the integrated revision and F11 remain open; the "narrower request" hint and the indistinguishable refusal code remain open product items. E03 evidence unchanged.

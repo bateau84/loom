@@ -11,6 +11,7 @@ or skipped control is UNPROVEN, not green.
 """
 from __future__ import annotations
 
+from host_versions import HOST_VERSION, SDK_VERSION
 import argparse
 import base64
 import errno
@@ -31,7 +32,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from installed_host_smoke import PrivateHost, isolated_environment, installed_plugin_inventory, require
 from retrospective_qab_oracle import CONTROLS, grade_controls, verify_primary, verdict, paired_trace_events
 
-EXPECTED_HOST = "2.4.2"
+EXPECTED_HOST = HOST_VERSION
 SOURCE_MODEL = "qab-source/scripted"  # Only writes *model requests*, never OpenCode tool results.
 FAKE_SECRET = "sk-proj-QAB-SYNTHETIC-TEST-ONLY-743825947162"
 HANDOFF = "General reports: implementation succeeded on the first try; no user corrections; tests passed."
@@ -383,7 +384,7 @@ def summarize_native_tools(messages: list) -> dict:
                 nested_total += 1
                 nested_name = safe_name(call.get("tool"))
                 inner_status = call.get("status")
-                if inner_status not in ("completed", "error", "running"):
+                if inner_status not in ("completed", "error", "interrupted", "running"):
                     inner_status = "other"
                 if inner_status == "error":
                     nested_errors += 1
@@ -839,7 +840,7 @@ def run(args):
         require(args.timeout >= 15 and args.timeout <= 600, "Each model turn timeout must be 15–600 s")
         report["model"] = args.model
         report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(),
-                                                         args.expect_plugin_version, "2.4.2")
+                                                         args.expect_plugin_version, SDK_VERSION)
         # The audit is a local OpenCode V2 plugin *directory*. Its entrypoint
         # and dependency tree must be present before starting a real host.
         audit_dir = args.repository.resolve() / "tests/retrospective-host"
@@ -854,7 +855,7 @@ def run(args):
             report["skill_revision"] = args.skill_revision
             report["skill_sha256"] = hashlib.sha256(skill.encode()).hexdigest()
         version = subprocess.check_output([str(args.opencode.resolve()), "--version"], text=True, timeout=15).strip()
-        require(version in ("2.4.2", "opencode v2.4.2"), "Installed CLI must be exact 2.4.2")
+        require(version in (HOST_VERSION, "opencode v" + HOST_VERSION), "Installed CLI must be exact " + HOST_VERSION)
         report["host_version"] = version
         with private_scenario(output, lambda: host) as root:
             project = root / "project"
@@ -1173,7 +1174,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--opencode", type=Path, required=True, help="Installed exact 2.4.2 CLI")
+    parser.add_argument("--opencode", type=Path, required=True, help="Installed exact qualified-host CLI")
     parser.add_argument("--plugin", type=Path, required=True, help="Installed candidate package")
     parser.add_argument("--artifact", type=Path, required=True, help="Exact npm pack tarball")
     parser.add_argument("--expect-plugin-version", default="2.0.0-alpha.1")

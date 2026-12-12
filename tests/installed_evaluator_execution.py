@@ -26,7 +26,7 @@ from urllib.request import Request
 from installed_host_smoke import PrivateHost, installed_plugin_inventory, isolated_environment, require
 from installed_instruction_variants import verify_host_version
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 PROVIDER = "evaluator-execution-fixture"
 CHECKS = {
     "positive-native-one-send-and-completed-result",
@@ -366,7 +366,7 @@ def run(args):
         result["source_dirty"] = bool(subprocess.check_output(["git", "-C", str(args.repository), "status", "--porcelain"], text=True).strip())
         require(args.allow_dirty_development or not result["source_dirty"], "Qualification requires a clean exact source candidate")
         result["development_only"] = args.allow_dirty_development
-        result["candidate"] = installed_plugin_inventory(args.artifact, args.plugin, args.expect_plugin_version, HOST)
+        result["candidate"] = installed_plugin_inventory(args.artifact, args.plugin, args.expect_plugin_version, SDK_VERSION)
         paths = [args.repository / "server.ts", *[path for path in (args.repository / "src").rglob("*") if path.is_file()]]
         require(all((args.plugin / path.relative_to(args.repository)).is_file()
                     and sha(path) == sha(args.plugin / path.relative_to(args.repository)) for path in paths),

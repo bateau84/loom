@@ -3,7 +3,7 @@ type: Architectural Specification
 title: "Tool help is part of discovery"
 description: "Describes how native tool discovery exposes useful Loom instructions."
 tags: [loom, discovery, tooling]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-11T00:00:00Z
 ---
 
 # Tool help is part of discovery
@@ -26,10 +26,21 @@ return await search({ namespace: "loom", query: "record" })
 An exact `query: "tools.loom.record"` retrieves that tool alone. Agents should
 use the returned callable path, not guess names from underscore labels. A query
 can return more tools than intended; use its returned path/signature and paging.
-The initial compact catalog uses only the first description line, limited by the
-host to 120 characters. Each Loom summary fits that boundary. Detailed help is
+The compact catalog uses only the first description line for summaries. Detailed help is
 therefore available at discovery without putting every tool manual into each
-role's initial instructions. Descriptions are at most 3,600 characters, except
+role's initial instructions.
+
+On the qualified OpenCode 2.5.1 host the compact catalog lists no unpinned tool
+inline by default: upstream `catalog.ts` sets the inline budget to 0 from v2.5.0,
+so the initial catalog shows only the namespace line with its description and
+count, `loom (15 tools, none shown)`. No per-tool summary line appears until a
+tool is looked up. `search` still returns every Loom tool with its callable path,
+generated signature and full description, so discovery goes through `search`.
+On 2.4.2, an inline budget of 2,000 estimated tokens (using characters divided
+by four) showed some per-tool summary lines. On 2.5.1 the host's
+`DESCRIPTION_LIMIT` is 2,000 characters for unpinned first-line lookup and
+inline summaries, not the full description returned by search.
+Descriptions are at most 3,600 characters, except
 `loom_record` (10,000) which also teaches completion, questions and full_thread;
 this is a tested metadata size convention, not a tokenizer-independent limit or
 control over the host's output budget.
@@ -47,7 +58,7 @@ authority; it does not create an automatic escalation or approval gate.
 and answer (never an `attachments` alias), manual native handling after fail-closed
 question dispatch, first-answer-only best-effort resume and explicit-scope/cursor
 `full_thread`. Retired assignment/delivery operations and views are not advertised.
-The private `loom_review` reader preserves original review mandates and historical membership. Typed `loom_record ask` accepts structured reviews, persists and prepares them, then withholds protected delivery under the current host limits. See the [Stage 2 integration contract](../../user-docs/learning-review-stage2.md). Fourteen tools are registered; Assessment/QA loaders require the configured role and native permission.
+The private `loom_review` reader preserves original review mandates and historical membership. Typed `loom_record ask` accepts structured reviews, persists and prepares them, then withholds protected delivery under the current host limits. See the [Stage 2 integration contract](../../user-docs/learning-review-stage2.md). The normal packaged entrypoint registers fifteen tools: `loom_action`, `loom_agents`, `loom_assessment`, `loom_context`, `loom_dispatch`, `loom_history`, `loom_insights`, `loom_objective`, `loom_plan`, `loom_qa`, `loom_record`, `loom_review`, `loom_trace`, `loom_trends` and `loom_tweak`. It registers both companion loaders independently of configured roles (`server.ts`, `src/review-companions.ts`). Their invocation requires the corresponding role on the enabled calling agent and native permission. Registration is not proof of visibility or authorization in every Session. The core-only test entrypoint registers the other thirteen (`tests/native.test.ts`).
 
 Use `loom_history` for selective historical investigation and its expansion/exact-source requests instead of exhaustive ledger paging. `loom_record` remains the direct reader for known records; all query views accept explicit JSON. The source-linked objective index remains optional and does not dispatch work. Live descriptions are syntax authority;
 the bundled on-demand guide teaches use without eager full-guide injection.
@@ -138,6 +149,7 @@ Pinned sources:
 - [Tool-to-Code-Mode registration](https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/codemode/tool.ts)
 - [Search results and ranking](https://github.com/anomalyco/opencode/blob/v2.0.29/packages/codemode/src/tool-runtime.ts)
 - [Compact catalog summaries](https://github.com/anomalyco/opencode/blob/v2.0.29/packages/core/src/codemode/catalog.ts)
+- [Compact catalog at the qualified 2.5.1 host (inline budget 0)](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/codemode/catalog.ts)
 
 
 ## Open Question usage

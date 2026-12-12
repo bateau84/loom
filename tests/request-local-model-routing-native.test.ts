@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { QUALIFIED_OPENCODE_HOST } from "../src/host-version.js"
 import { defaults, mergeConfig } from "../src/config.js"
 import {
   registerRequestLocalModelSelectionCandidate,
@@ -52,7 +53,7 @@ function fixture() {
   // Mocked native callbacks. Actual host/transport proof belongs to the
   // separate installed_request_local_routing.py suite, not these assertions.
   const ctx: any = {
-    app: { version: "2.4.2" },
+    app: { version: QUALIFIED_OPENCODE_HOST },
     session: {
       get: async ({ sessionID }: { sessionID: string }) => sessions.get(sessionID),
       hook: async (name: string, callback: (event: Event) => Promise<void>) => {
@@ -301,7 +302,7 @@ describe("request-local selection candidate (mocked native boundaries, not billi
   }
 
   test("unknown host versions never install selection hooks", async () => {
-    for (const version of ["2.2.6", "2.3.0", "2.3.1", "2.4.2-dev", undefined]) {
+    for (const version of ["2.2.6", "2.3.0", "2.3.1", "2.4.2", "2.5.0", "2.5.1-dev", "2.5.2", undefined]) {
       const f = fixture()
       f.ctx.app.version = version
       await expect(f.install()).rejects.toThrow("LOOM_REQUEST_LOCAL_HOST_UNQUALIFIED")

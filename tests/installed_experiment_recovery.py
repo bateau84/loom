@@ -21,14 +21,26 @@ scanner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scanner)
 
 
-def run(opencode: Path, output: Path) -> dict:
-    version = subprocess.check_output([str(opencode), "--version"], text=True, timeout=15).strip()
-    require(version in ('2.2.6', 'opencode v2.2.6'), 'Legacy scanner storage probe requires exact 2.2.6')
-    report = {"host": version, "status": "UNPROVEN", "checks": [],
-              "limits": "Native storage/recovery inspection only. No inference, human consent, trial, or exposure proof."}
-    output.mkdir(mode=0o700)
+def run(opencode: Path, output: Path, public_report: Path | None = None) -> dict:
+    public = {"host": None, "status": "UNPROVEN", "checks": {
+        "host_version": "failed",
+        "setup": "skipped",
+        "orphan_and_tombstone_before_restart": "skipped",
+        "withdrawal_and_no_clean_controls_after_restart": "skipped",
+        "no_provider_activity": "skipped"}}
     host = None
+    report = None
+    output_created = False
     try:
+        version = subprocess.check_output([str(opencode), "--version"], text=True, timeout=15).strip()
+        require(version in ('2.2.6', 'opencode v2.2.6'), 'Legacy scanner storage probe requires exact 2.2.6')
+        public["host"] = "2.2.6"
+        public["checks"]["host_version"] = "passed"
+        public["checks"]["setup"] = "failed"
+        report = {"host": version, "status": "UNPROVEN", "checks": [],
+                  "limits": "Native storage/recovery inspection only. No inference, human consent, trial, or exposure proof."}
+        output.mkdir(mode=0o700)
+        output_created = True
         with tempfile.TemporaryDirectory(prefix="loom-recovery-host-") as temporary:
             root = Path(temporary).resolve()
             env = isolated_environment(root)
@@ -45,6 +57,7 @@ def run(opencode: Path, output: Path) -> dict:
             env["LOOM_VARIANT_FIXTURE_ROOT"] = str(root)
             (root / "variant-barrier.json").write_text('{"release":true}')
             subprocess.run(["git", "init", "-q", str(project)], env=env, check=True, timeout=10)
+            public["checks"]["setup"] = "passed"
 
             def start(label):
                 value = PrivateHost(str(opencode), project, env, output, label)
@@ -59,6 +72,7 @@ def run(opencode: Path, output: Path) -> dict:
                     value.close()
                     raise
 
+            public["checks"]["orphan_and_tombstone_before_restart"] = "failed"
             host = start("initial")
             control = create_session(host, project)
             orphan = create_session(host, project)
@@ -86,7 +100,9 @@ def run(opencode: Path, output: Path) -> dict:
                     "Withdrawal erased exposure history or fabricated control qualification")
             (output / "before-restart.json").write_text(json.dumps(first, indent=2) + "\n")
             report["checks"].append("Native orphan and withdrawal tombstone detected without source writes")
+            public["checks"]["orphan_and_tombstone_before_restart"] = "passed"
 
+            public["checks"]["withdrawal_and_no_clean_controls_after_restart"] = "failed"
             host = start("reopened")
             require(request(host, "GET", entry(orphan).rsplit("/", 1)[0]) ==
                     [{"key": key, "value": "DISPOSABLE_RECOVERY_MARKER"}], "Orphan lost after restart")
@@ -99,6 +115,8 @@ def run(opencode: Path, output: Path) -> dict:
             require(len(second["sessions"]) == 2 and all(r["control_eligible"] is False for r in second["sessions"]),
                     "Removed sessions became clean controls")
             (output / "after-restart.json").write_text(json.dumps(second, indent=2) + "\n")
+            public["checks"]["withdrawal_and_no_clean_controls_after_restart"] = "passed"
+            public["checks"]["no_provider_activity"] = "failed"
             event_file = root / "variant-events.ndjson"
             observed = ([json.loads(line) for line in event_file.read_text().splitlines() if line]
                         if event_file.exists() else [])
@@ -106,10 +124,23 @@ def run(opencode: Path, output: Path) -> dict:
                     "Unexpected provider activity in storage-only qualification")
             report["checks"].append("Native restart, removal and retained exposure uncertainty")
             report["status"] = "PASS_NATIVE_STORAGE_INSPECTION"
+            public["checks"]["no_provider_activity"] = "passed"
+            public["status"] = "PASS_NATIVE_STORAGE_INSPECTION"
+    except BaseException:
+        public["status"] = "UNPROVEN"
+        raise
     finally:
-        if host is not None:
-            host.close()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        try:
+            if host is not None:
+                host.close()
+            if output_created:
+                (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        except BaseException:
+            public["status"] = "UNPROVEN"
+            raise
+        finally:
+            if public_report is not None:
+                public_report.write_text(json.dumps(public, indent=2) + "\n")
     return report
 
 
@@ -117,8 +148,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--opencode", required=True, type=Path)
     parser.add_argument("--report-directory", required=True, type=Path)
+    parser.add_argument("--public-report", type=Path)
     args = parser.parse_args()
-    result = run(args.opencode.resolve(), args.report_directory.resolve())
+    result = run(args.opencode.resolve(), args.report_directory.resolve(), args.public_report)
     print(json.dumps(result))
 
 

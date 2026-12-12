@@ -16,7 +16,7 @@ The original qualification stage delivered this executable probe and an [exact i
 
 The proposed [Stage 4 contract](../spec/ars-004-learning-stage4-contract.md) records a fresh run of this unchanged installed probe against merged Stage 3 and a source recheck of OpenCode 2.3.0 and development `d432a06`. Its [separate evidence record](../spec/evidence/learning-stage4-host-evidence.json) retains Q4 as unqualified and the reproduced Q5 transfer property as FAIL. The historical candidate receipts below remain attributable to their original runs.
 
-The [recorded evidence](native-review-qualification-evidence.json) identifies the tested checkout, actual CLI binary, installed candidate, fixture/harness/helper hashes, native receipt IDs, checks and limitations. It is an output record, never an input that makes the harness pass. CI generates a fresh report and raw synthetic receipts for each candidate in the `installed-native-review-<sha>` artifact.
+The [recorded evidence](native-review-qualification-evidence.json) identifies the tested checkout, actual CLI binary, installed candidate, fixture/harness/helper hashes, native receipt IDs, checks and limitations. It is an output record, never an input that makes the harness pass. CI generates a fresh report and raw synthetic receipts on the runner; the `installed-native-review-<sha>` artifact contains only a bounded summary, not those raw receipts.
 
 ## Executed candidate record
 
@@ -194,8 +194,8 @@ actual reopened host stops does it delete the audit or truncate it to one valid 
 Control `PASS` and exit 0 require the specific audit-integrity error, native
 `execution_status: FAIL` and native CLI exit 1. An unrelated runtime failure does not pass
 the control. The pre-fault audit is retained separately for diagnosis and cannot substitute
-for the missing or truncated final audit. CI retains both controls in the
-`installed-native-review-audit-loss-<sha>` artifact.
+for the missing or truncated final audit. CI uploads a bounded summary of both controls in the
+`installed-native-review-audit-loss-<sha>` artifact; raw reports and audits stay runner-local.
 
 Both controls reproduced the defect on reviewed head `19919bad`: all eight native checks
 passed, then the missing audit or one-row valid prefix still produced native execution

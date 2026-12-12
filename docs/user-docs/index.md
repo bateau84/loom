@@ -19,7 +19,7 @@
 - [Deep retrospective session tracing (OpenCode 2.2.0)](retrospective-trace.md)
 - [Assessment and QA skill companions](review-companions.md)
 - [Tests, scripts and CI](testing.md)
-- [Fourteen tools, optional structure](tools.md)
+- [Fifteen tools, optional structure](tools.md)
 
 ## Evidence assets
 
