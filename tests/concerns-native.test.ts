@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test"
 import { Database } from "bun:sqlite"
-import { readdir, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { registeredLoom } from "./helpers/registered-loom.js"
 import { PROCESSING_LIMITS } from "../src/model.js"
@@ -148,6 +149,106 @@ test("bounded concern excerpts disclose truncation and exact lookup retains all 
     expect(context.records.find((r: any) => r.id === concern.id)).toMatchObject({ kind: "concern", truncated: true })
     const full = (await f.invoke("record", { operation: "query", action_id: f.action.id, record_id: concern.id }, "reader")).result.items[0]
     expect(full.data.statement).toBe(statement)
+  } finally { await f.close() }
+})
+
+test("operational continuity retains concern, reported result and assessment after task completion and Store reopen", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "loom-concern-continuity-"))
+  let active: Awaited<ReturnType<typeof registeredLoom>> | undefined
+  try {
+    active = await registeredLoom([], { directory })
+    const f = active, architecturePath = join(directory, "architecture.md")
+    const architecture = Buffer.from("# Cache design\n\nA committed write invalidates the corresponding cache entry.\n")
+    await writeFile(architecturePath, architecture)
+    const action = (await f.invoke("action", { operation: "create", title: "Cache implementation", goal: "Conform to the cache decision" }, "architect", "architect")).result
+    await f.invoke("plan", { operation: "save", action_id: action.id, expected_revision: 0, nodes: [
+      { id: "decision", kind: "task", title: "Record the architecture decision" },
+      { id: "implementation", kind: "task", title: "Implement and verify", depends_on: ["decision"] },
+    ] }, "architect", "architect")
+    const work = (await f.invoke("context", { action_id: action.id, node_id: "decision" }, "architect", "architect")).result.work_ref
+    const concern = (await f.invoke("record", { operation: "add", kind: "concern",
+      statement: "Cache invalidation: verify the committed-write path against architecture.md. Implementation behavior has not been checked.",
+      artifact_refs: [architecturePath] }, "architect", "architect")).result
+    await f.invoke("record", { operation: "complete", work_ref: work,
+      statement: "Architecture decision recorded; implementation verification remains separate." }, "architect", "architect")
+    expect((await f.invoke("record", { operation: "query", view: "progress", action_id: action.id, node_id: "decision" })).result.items[0].state)
+      .toBe("reported-complete")
+
+    // The new consumer knows the work and subject, not the originating record ID.
+    const discovery = { operation: "read", action_id: action.id, match: "cache invalidation" }
+    const found = (await f.invoke("history", discovery, "coder", "coder")).result
+    expect(found.records.map((record: any) => record.source.record_id)).toEqual([concern.id])
+    const original = (await f.invoke("record", found.records[0].source.query, "coder", "coder")).result.items[0]
+    expect(original).toMatchObject(concern)
+    await writeFile(join(directory, ".loom.yaml"), "agents: {}\ninstructions: {enabled: false}\nledger: {capture: automatic}\n")
+    const observeCheck = async (sessionID: string, agent: string) => {
+      await f.invoke("context", { action_id: action.id, node_id: "implementation" }, sessionID, agent)
+      const event = { sessionID, agent, messageID: "checks", id: "fixture-check", tool: "test", input: { subject: "cache invalidation" } }
+      await f.hooks.get("execute.before")(event)
+      await f.hooks.get("execute.after")({ ...event, status: "completed", result: { content: "Controlled fixture check completed." } })
+      const records = (await f.invoke("record", { operation: "query", session_only: true }, sessionID, agent)).result.items
+      return records.find((record: any) => record.kind === "observation" && record.data.phase === "finished")
+    }
+    const implementationCheck = await observeCheck("coder", "coder")
+    expect(implementationCheck).toBeDefined()
+    const result = (await f.invoke("record", { operation: "add", kind: "result",
+      statement: `Cache invalidation: fixture implementation check reported pass for Action ${action.id} record ${concern.id}; independent assessment remains separate.`,
+      evidence_ids: [implementationCheck.id] }, "coder", "coder")).result
+
+    const reviewBasis = (await f.invoke("history", discovery, "reviewer", "reviewer")).result
+    expect(reviewBasis.records.map((record: any) => record.source.record_id).sort()).toEqual([concern.id, result.id].sort())
+    expect(reviewBasis.records.every((record: any) => record.verification === "authored claim; not independently verified")).toBe(true)
+    const inspectedCheck = (await f.invoke("record", { operation: "query", action_id: action.id, record_id: result.data.evidence_ids[0] }, "reviewer", "reviewer")).result.items[0]
+    expect(inspectedCheck).toMatchObject(implementationCheck)
+    const reviewCheck = await observeCheck("reviewer", "reviewer")
+    expect(reviewCheck).toBeDefined()
+    const assessment = (await f.invoke("record", { operation: "add", kind: "assessment", verdict: "pass",
+      statement: `Cache invalidation: scoped fixture assessment of Action ${action.id} records ${concern.id} and ${result.id}; no installed-host or broader conformance claim.`,
+      evidence_ids: [reviewCheck.id], artifact_refs: [architecturePath] }, "reviewer", "reviewer")).result
+    expect(assessment).toMatchObject({ session_id: "reviewer", agent: "reviewer",
+      data: { verdict: "pass", verification: "agent-reported; not independently validated by Loom" } })
+
+    await f.close()
+    active = undefined
+    active = await registeredLoom([], { directory })
+    const recovered = (await active.invoke("history", discovery, "after-restart", "reader")).result
+    expect(recovered.records.map((record: any) => record.source.record_id).sort()).toEqual([concern.id, result.id, assessment.id].sort())
+    for (const before of [concern, result, assessment, implementationCheck, reviewCheck]) {
+      const stored = (await active.invoke("record", { operation: "query", action_id: action.id, record_id: before.id }, "after-restart", "reader")).result.items[0]
+      const { sequence: _sequence, ...originalRecord } = stored
+      const { sequence: _originalSequence, ...expectedRecord } = before
+      expect(originalRecord).toEqual(expectedRecord)
+    }
+    expect(await readFile(architecturePath)).toEqual(architecture)
+  } finally { await active?.close(); await rm(directory, { recursive: true, force: true }) }
+})
+
+test("standalone continuity uses the known Session scope and refuses denied or unavailable recovery", async () => {
+  const f = await registeredLoom()
+  try {
+    const concern = (await f.invoke("record", { operation: "add", kind: "concern",
+      statement: "Mount namespace: the behavior needs a focused verification before relying on it." }, "origin", "architect")).result
+    await f.invoke("record", { operation: "add", kind: "concern",
+      statement: "Mount namespace: unrelated work in another Session." }, "unrelated", "architect")
+    const discovery = { operation: "read", session_id: "origin", match: "mount namespace" }
+    const recovered = (await f.invoke("history", discovery, "fresh-reader", "coder")).result
+    expect(recovered.records.map((record: any) => record.source.record_id)).toEqual([concern.id])
+    const exact = recovered.records[0].source.query
+    expect((await f.invoke("record", exact, "fresh-reader", "coder")).result.items[0]).toMatchObject(concern)
+    expect((await f.invoke("history", { operation: "read", session_id: "fresh-reader", match: "mount namespace" }, "fresh-reader")).result.records).toEqual([])
+    expect((await f.invoke("action", { operation: "list" }, "fresh-reader")).result.items).toEqual([])
+
+    f.permission.error = new Error("Native evidence access denied")
+    await expect(f.invoke("history", discovery, "denied-reader")).rejects.toThrow("Native evidence access denied")
+    await expect(f.invoke("record", exact, "denied-reader")).rejects.toThrow("Native evidence access denied")
+    f.permission.error = undefined
+    f.sessions.set("origin", new Error("PRIVATE_SOURCE_DETAILS"))
+    await expect(f.invoke("history", discovery, "fresh-reader")).rejects.toThrow("Evidence source unavailable in the authorized scope")
+    await expect(f.invoke("record", exact, "fresh-reader")).rejects.toThrow("Evidence source unavailable in the authorized scope")
+    f.sessions.delete("origin")
+    const restored = (await f.invoke("history", discovery, "restored-reader")).result
+    expect(restored.records.map((record: any) => record.source.record_id)).toEqual([concern.id])
+    expect((await f.invoke("record", restored.records[0].source.query, "restored-reader")).result.items[0]).toMatchObject(concern)
   } finally { await f.close() }
 })
 

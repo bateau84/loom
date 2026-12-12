@@ -356,7 +356,12 @@ resolved by consolidation.` Retrieve each source using the exact query above
 Concern IDs are not valid `evidence_ids`. Follow-up appends commentary; it never
 replaces the original text or origin. Context may omit or excerpt concerns under
 ordinary limits; paged Action/Session full history includes eligible concerns.
-No concern lifecycle, structured record links, automatic escalation or gates.
+Ordinary `add` has no concern lifecycle or structured follow-up field. Optional
+`loom_objective link` relationships can connect original records for history
+trajectories; they remain attributed interpretations, not verified resolution.
+There is no automatic escalation or gate. See
+[preserving operational follow-up](handoffs.md#preserve-operational-follow-up)
+for the Architect, Coder and Reviewer example and current discovery limits.
 
 ## Questions without assignment machinery
 

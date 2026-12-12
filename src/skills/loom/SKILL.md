@@ -16,7 +16,7 @@ A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions,
 | Native evidence | `loom_trace` timeline/children/parts/source. |
 | Goals / Session inventory | `loom_action`; labels do not control execution. |
 | Intended work / selection | `loom_plan` / `loom_context`; no dispatch. |
-| Findings, OQs, progress | `loom_record`; completion is not acceptance. |
+| Findings, pending work, OQs | `loom_record`; completion is not acceptance. |
 | Protected review mandate | `loom_review`; no execution grant. |
 | Evaluations / blockers | `loom_insights`; deterministic, no genuine reasoning. |
 | Compare / propose | `loom_trends` / `loom_tweak`; no causal proof or activation. |
@@ -28,7 +28,7 @@ Search the relevant tool. Except agents/context/lenses, supply `operation`. Repl
 
 Use the callable search path. JSON text wraps `result`/`config_errors`; parse once. Record queries accept `response_format:json`, never on writes. Assessment/QA and `full_thread` default to Markdown; history accepts Markdown/HTML. Parse only JSON; join Markdown lenses as text.
 
-Use `Date.now()` for coarse elapsed milliseconds; `performance.now()` is unavailable in the qualified runtime. Do not assume browser/Node APIs. `text.length` is UTF-16 code units, not bytes/tokens. Measure UTF-8 bytes in a host harness; do not claim token savings from bytes. Return needed fields, not whole repeated responses.
+Use `Date.now()` for coarse milliseconds; the qualified runtime lacks `performance.now()`. Do not assume browser/Node APIs. `text.length` counts UTF-16 units, not bytes/tokens. Measure UTF-8 bytes in a host harness; do not claim token savings from bytes.
 
 Await writes before using IDs. Use `Promise.allSettled` for independent calls and inspect every outcome; sequence dependent calls.
 
@@ -58,7 +58,7 @@ Retain original `work_ref`. Give delegates Action/task IDs, goal, constraints an
 
 Pass goal/revision, decisions, evidence/limits, next step, verified producer Session IDs and any same-Action `handoff_id`.
 
-For independent first review, start a fresh Session with `mode:"independent"`. Only Loom context history is withheld. No Action means no saved selection.
+Independent first review: fresh Session, `mode:"independent"`; only Loom context history is withheld. No Action means no saved selection.
 
 Query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per known producer Session at review start. Follow `navigation.next`. Match loads to the task in reused Sessions. Select relevant `skill_ids` and add domains the work requires. Without history, use the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer, ASSESSMENT.md) or `loom_qa` (Critic, QA.md). Role and native permission apply. Missing files return `available:false`. Record findings before comparison. Loading a lens does not establish independent acceptance.
 
@@ -104,11 +104,11 @@ Historical investigation, evidence preparation and authorized execution are dist
 
 ## Write and review honestly
 
-Use result for work, claim for conclusions, concern for suspected/confirmed problems with support and unknowns. Every agent records relevant concerns. A handed-off concern is not resolved. General routes blockers; critic compares evidence. Concern IDs are not observation `evidence_ids`; append follow-ups.
+Use result for work, claim for conclusions, concern for suspected/confirmed problems with support/unknowns. Every agent records relevant concerns. Handoff is not resolved. General routes blockers; critic compares evidence. Concern IDs are not observation `evidence_ids`; append follow-ups. Keep work status out of system docs: [continuity](../../../docs/user-docs/handoffs.md#preserve-operational-follow-up).
 
-`evidence_ids` cite same-Action or same-Session unscoped observations; artifact_refs are pointers, not proof. Observations retain digests, not raw bodies. `session_only:true` queries caller history including Actions; add forces Session scope. Neither accepts work IDs. Never record credentials/secrets: text is not redacted.
+`evidence_ids`: same-Action or same-Session unscoped observations only. Observations retain digests, not bodies; artifact_refs are unverified pointers. `session_only:true`: query caller history including Actions, or add in Session scope; no work IDs. Never record credentials/secrets; text is not redacted.
 
-`complete` needs original `work_ref` and actual outcome; result alone is not completion. Check `view:progress` for contract changes. No parent/Action cascade or acceptance. `reopen` appends reason; Action labels do not stop execution.
+`complete`: original `work_ref` + actual outcome; result alone is not completion. Check `view:progress` for changed contracts. No parent/Action cascade or acceptance. `reopen` appends reason; Action labels never stop execution.
 
 ## Questions: route material unknowns
 
