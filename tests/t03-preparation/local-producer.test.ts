@@ -547,6 +547,29 @@ test("T05 controlled registered producer and natural-question consumer preserve 
         scope:"Isolated reproduction only"}],
       limitations:["The installed cause is unresolved."]
     },[a.pin,observed])
+    const distractor=await add(diagnosis.session_id,"Lost icons in an unrelated theme preview.",{version:1},[])
+    // The fixture establishes a possible cause, not installed causation;
+    // the challenge is limited to an isolated reproduction and the original
+    // trace remains the source to inspect.
+    const lexical=(await host.invoke("history",{operation:"discover",question:"Do watchers’ teardowns explain lost icons?"},reader,"author")).result
+    expect(lexical.status).toBe("available")
+    expect(lexical.view.propositions.some((p:any)=>p.text.includes("Watcher teardown")&&
+      p.next_discriminating_check==="Check the installed subscription lifecycle."&&
+      p.positions.some((position:any)=>position.stance==="challenged"&&position.scope==="Isolated reproduction only"))).toBe(true)
+    expect(JSON.stringify(lexical.view)).toContain("The isolated trace does not establish installed causation.")
+    const lexicalInspect=lexical.view.navigation.find((action:any)=>action.purpose==="inspect"&&action.target.key.record_id===observation.id)
+    expect(lexicalInspect).toBeDefined()
+    const lexicalOriginal=(await host.invoke("history",lexicalInspect.input,reader,"author")).result
+    expect(lexicalOriginal.status).toBe("available")
+    expect(JSON.parse(lexicalOriginal.fragment.content_json)).toEqual({encoding:"utf8",value:canonical(observation)})
+    const identifier=(await host.invoke("history",{operation:"discover",question:"Why WatcherTeardown?"},reader,"author")).result
+    expect(identifier.status).toBe("available")
+    expect(identifier.view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    const paraphrase=(await host.invoke("history",{operation:"discover",question:"Why did the picture disappear when the listener stopped?"},reader,"author")).result
+    expect(paraphrase.status).toBe("insufficient")
+    expect(paraphrase.view).toBeNull()
+    db.query("DELETE FROM ledger WHERE id=?").run(distractor.pin.key.record_id)
+    f.expected.delete(distractor.pin.key.record_id)
     const question="What do we know about watcher teardown and icon loss?"
     const foundation=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
     expect(foundation.kind).toBe("foundation")
@@ -730,7 +753,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     readOwner.limits.maxResponseBytes=32
     await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
-},15000)
+},30000)
 
 /** PF6: actual returned actions, overlapping native final assertions, and
  * real reservation/publication. No override of product resource accounting. */

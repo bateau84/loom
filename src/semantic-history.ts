@@ -58,8 +58,13 @@ function relations(c:Candidate,s:ReturnType<typeof slots>[number]){
       provenance:id(c.pin,s.slot),scope:r.scope,basis:r.basis.map(evidence),qualification:r.qualification}]:[]
   })
 }
-const stop=new Set("what which when where how does did has have are was were the and for from about know with this that our can should could would will you into why all any".split(" "))
-const words=(text:string)=>new Set((text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu)??[]).filter(w=>w.length>=3&&!stop.has(w)))
+const stop=new Set("what which when where how does did has have are was were the and for from about know with this that our can should could would will you into why all any do is in on to of an as at by or it if be".split(" "))
+const tokens=(text:string)=>new Set((text.match(/[\p{L}\p{N}_-]+/gu)??[]).filter(w=>w.length>=2&&!stop.has(w.toLowerCase())))
+const components=(word:string)=>word.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu,"$1 $2")
+  .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu,"$1 $2").split(/[_\-\s]+/u)
+  .map(w=>w.toLowerCase()).filter(w=>w.length>=2&&!stop.has(w))
+const wordForm=(word:string)=>word.length>4&&word.endsWith("ies")?word.slice(0,-3)+"y":
+  word.length>3&&word.endsWith("s")&&!word.endsWith("ss")?word.slice(0,-1):word
 function subjectMatch(c:Candidate,m:Meaning|null,p:SemanticResolvedPin){
   // Compare exact author-established subjects, including a check's own
   // tested subject. A relation to a diagnosis alone cannot establish that
@@ -80,7 +85,7 @@ function hasDecisionBasis(m:Meaning|null){
 }
 const materialKinds=new Set(["supports","challenges","contradicts","addresses","assesses","contests","supersedes","governing-basis","document-continuity"])
 function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarget){
-  const terms=words(question+" "+(page.description??""))
+  const terms=[...new Map([...tokens(question+" "+(page.description??""))].map(w=>[w.toLowerCase(),w])).values()]
   const scores=new Map<string,number>(),edges=new Map<string,Set<string>>(),materialEdges=new Map<string,Set<string>>()
   const nodes=new Map<string,{candidate:Candidate;slot:number}>()
   const nodeID=(c:Candidate,slot:number)=>canonical(c.record.data.semantic_v1===undefined?pin(c.pin):id(c.pin,slot))
@@ -124,8 +129,13 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
         if(s.slot===0&&Array.isArray(c.record.data.evidence_ids)&&exact.some(p=>c.record.data.evidence_ids instanceof Array&&
           isLedgerPin(p)&&c.record.data.evidence_ids.includes(p.key.record_id)&&c.basis.some(b=>same(b,p))))score=1
       }else{
-        const content=words([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
-        for(const term of terms)if(content.has(term))score++
+        const content=tokens([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
+        const exactWords=new Set([...content].map(w=>w.toLowerCase()))
+        const forms=new Set([...content].flatMap(components).map(wordForm))
+        for(const term of terms){
+          if(exactWords.has(term.toLowerCase()))score+=2
+          else if(components(term).some(w=>forms.has(wordForm(w))))score++
+        }
       }
       for(const r of s.meaning?.relations??[]){
         read.budget.candidate("dependencies",0,0,1)
