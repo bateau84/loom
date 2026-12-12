@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-30T00:00:00Z
 ---
 
+## 2026-12-12
+
+- Clarified [QS-002](/docs/requirements/quality-scenarios/semantic-engineering/qs-002-continue-across-changes-and-interruptions.md) controls and inherited QS witness status; no new requirement or executed witness.
+
 ## 2026-11-30
 
 - Addressed the four S01.2 review findings in the [semantic engineering specification](/docs/requirements/semantic-engineering/index.md), its existing scenarios and the proposed learning amendments. R06.1 remains an unexecuted initial qualification attempt, not proof of capability failure. No new artifact, Anchor change, production behavior or acceptance claim.
