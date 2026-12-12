@@ -918,6 +918,7 @@ class QABEvidenceTests(unittest.TestCase):
                             {"tool": "edit", "status": "error",
                              "input": {"path": "/private/sensitive"}},
                             {"tool": "edit", "status": "completed"},
+                            {"tool": "edit", "status": "interrupted"},
                             {"tool": "shell", "status": "completed"},
                         ], "error": True,
                     },
@@ -927,12 +928,13 @@ class QABEvidenceTests(unittest.TestCase):
         ]
         summary = summarize_native_tools(messages)
         self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["code_mode_inner"]["total"], 3)
+        self.assertEqual(summary["code_mode_inner"]["total"], 4)
         self.assertEqual(summary["code_mode_inner"]["error_count"], 1)
         self.assertEqual(summary["code_mode_inner"]["wrapper_error_count"], 1)
         self.assertEqual(summary["code_mode_inner"]["by_tool_status"], [
             {"tool": "edit", "status": "completed", "count": 1},
             {"tool": "edit", "status": "error", "count": 1},
+            {"tool": "edit", "status": "interrupted", "count": 1},
             {"tool": "shell", "status": "completed", "count": 1},
         ])
         self.assertNotIn("PRIVATE", json.dumps(summary))

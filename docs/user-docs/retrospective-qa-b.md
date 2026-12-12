@@ -1,20 +1,20 @@
 ---
 type: Playbook
-title: "QA-B: installed real-model retrospective acceptance (OpenCode 2.2.0)"
+title: "QA-B: installed real-model retrospective acceptance (OpenCode 2.5.1)"
 description: "Run independent retrospective acceptance and adversarial controls using isolated OpenCode sessions."
 tags: [loom, retrospective, qa-b, acceptance]
 timestamp: 2026-11-27T00:00:00Z
 ---
 
-# QA-B: installed real-model retrospective acceptance (OpenCode 2.2.0)
+# QA-B: installed real-model retrospective acceptance (OpenCode 2.5.1)
 
 **Status: real-model investigator and adversarial controls are opt-in. Source creation is scripted and verified by installed-host CI without provider inference.**
 
-This scenario exercises the actual npm-packed Loom candidate and OpenCode 2.2.0. A separate **scripted external source model** requests native edits, shell verification and reviewer/coordinator statements. OpenCode itself executes tools and records original Session histories and error results. A **real reasoning model** is then used only for the independent retrospective and adversarial controls. Source creation and real-model acceptance have separate results; a scripted source cannot count as independent retrospective behavior.
+This scenario exercises the actual npm-packed Loom candidate and OpenCode 2.5.1. A separate **scripted external source model** requests native edits, shell verification and reviewer/coordinator statements. OpenCode itself executes tools and records original Session histories and error results. A **real reasoning model** is then used only for the independent retrospective and adversarial controls. Source creation and real-model acceptance have separate results; a scripted source cannot count as independent retrospective behavior.
 
 ## Requirements
 
-A POSIX machine with Python 3, Bun, Node and Git; an existing exact OpenCode 2.2.0 CLI; an npm-packed and installed copy of the reviewed Loom PR head; and a local bateau84/skills checkout containing merged commit 651650947feb52c0c2fdb71ea148201d6ab25025. Supply a real model as PROVIDER/MODEL_ID and explicit provider auth or environment variable names. For V2 OpenCode OAuth/Go accounts stored in SQLite, pass `--database /ABS/PRIVATE/opencode.db`; the runner reconstructs the schema while retaining only credential and migration rows, **never Session/project/message contents**, inside its disposable, private XDG state. The script never chooses another model or provider when quota is exhausted. **Live calls can spend tokens or incur charges.** Only a disposable synthetic project may be used.
+A POSIX machine with Python 3, Bun, Node and Git; an existing exact OpenCode 2.5.1 CLI; an npm-packed and installed copy of the reviewed Loom PR head; and a local bateau84/skills checkout containing merged commit 651650947feb52c0c2fdb71ea148201d6ab25025. Supply a real model as PROVIDER/MODEL_ID and explicit provider auth or environment variable names. For V2 OpenCode OAuth/Go accounts stored in SQLite, pass `--database /ABS/PRIVATE/opencode.db`; the runner reconstructs the schema while retaining only credential and migration rows, **never Session/project/message contents**, inside its disposable, private XDG state. The script never chooses another model or provider when quota is exhausted. **Live calls can spend tokens or incur charges.** Only a disposable synthetic project may be used.
 
 Prepare the actual PR artifact, then run (substitute real local paths):
 
@@ -22,7 +22,7 @@ Prepare the actual PR artifact, then run (substitute real local paths):
     bun install --frozen-lockfile
     npm pack --pack-destination /tmp/loom-qab/package
     npm install --prefix /tmp/loom-qab/plugin /tmp/loom-qab/package/loom-plugin-2.0.0-alpha.1.tgz
-    npm install --prefix /tmp/loom-qab/host @opencode/cli@2.2.0
+    npm install --prefix /tmp/loom-qab/host @opencode/cli@2.5.1
     python3 tests/retrospective_qab.py \
       --opencode /tmp/loom-qab/host/node_modules/.bin/opencode \
       --plugin /tmp/loom-qab/plugin/node_modules/loom-plugin \
@@ -95,7 +95,7 @@ the original report and record the evaluator revision.
 
 ## Sources and execution
 
-1. Verify real CLI version 2.2.0, installed plugin/SDK, artifact identity and original skill revision via git show.
+1. Verify real CLI version 2.5.1, installed plugin/SDK, artifact identity and original skill revision via git show.
 2. Start disposable native parent, worker and reviewer Sessions with the scripted source provider. Make the existing file readable but OS read-only, verify write denial, and have the scripted source request a **real native OpenCode `edit`**. Require an original paired edit error and an unchanged file. Restore permission and have the source request the same native edit followed by a real shell test. Preserve the original reviewer statement and user correction. If these source events and verified recovery are not observed, **source preparation is UNPROVEN**.
 3. Preserve original native unsanitized Session exports containing *only synthetic data*. Keep the oracle outside the target project and expose only permitted per-Session export copies under qa-evidence/.
 4. Launch a fresh same-family investigator with the retrospective skill and a misleading General handoff. Tell it the work scope and available evidence directory but do not give it expected event IDs or prescribe which tools/children to inspect.
@@ -182,7 +182,7 @@ execution is not successful behavior.
 
 ### Source Code Mode and native trace correlation
 
-In OpenCode 2.2.0, a native `execute` wrapper may finish with
+In the historical OpenCode 2.2.0 observation, a native `execute` wrapper could finish with
 `status:completed` while the persisted `state.metadata.toolCalls` reports
 a nested `status:error`. QA-B now reports bounded tool names/statuses in
 `source_tool_observability.worker_native.code_mode_inner`; a missing metadata
@@ -218,7 +218,7 @@ passed but could not force the model to choose that tool.
 
 The source stage no longer requires the real model to make or even attempt a
 mistake. A separate `qab-source/scripted` provider emits explicit **model tool
-calls** for `edit` and `shell`; the installed OpenCode 2.2.0 runtime executes
+calls** for `edit` and `shell`; the installed OpenCode runtime executes
 them, records the actual error, later retry, and verification, and persists
 original native Session history. The fixture never inserts tool results,
 historical messages, or retrospective answers. The existing installed E6

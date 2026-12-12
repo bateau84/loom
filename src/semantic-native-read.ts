@@ -6,6 +6,7 @@ import { SemanticReaderUnavailable, type LocalCandidateAuthority } from "./seman
 import type { LedgerReadAuthority, LedgerReadInvocation, LocalReadScope, NativeReadRequest } from "./semantic-domain.js"
 import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "./external-originals.js"
 import type { SemanticReadLimits } from "./semantic-read-budget.js"
+import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
 
 type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
   codemode?:boolean;automation?:unknown}>
@@ -40,7 +41,7 @@ function mapping(value:unknown):Record<string,unknown>{
 export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,store:Store,
   deployment:SemanticDeployment,registry:SemanticAcknowledgements,owner:NativeLedgerReadOwner|undefined,
   lifetime:AbortSignal,purpose:NativeReadInvocation["purpose"]="history",invocationSignal?:AbortSignal){
-  if(!owner||ctx.app.version!=="2.4.2"||tc.automation!==undefined)return refuse()
+  if(!owner||ctx.app.version!==QUALIFIED_OPENCODE_HOST||tc.automation!==undefined)return refuse()
   const signal=invocationSignal??AbortSignal.any([tc.signal,lifetime])
   const invocation=Object.freeze({sessionID:tc.sessionID,agent:tc.agent,messageID:tc.messageID,callID:tc.id})
   const location=Object.freeze({...deployment})
@@ -49,7 +50,7 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
     message_id:tc.messageID,call_id:tc.id,location,store_instance_id:registry.instance})
   const live=async()=>{
     signal.throwIfAborted()
-    if(ctx.app.version!=="2.4.2"||tc.automation!==undefined||ctx.location.project.id!==location.project_id||
+    if(ctx.app.version!==QUALIFIED_OPENCODE_HOST||tc.automation!==undefined||ctx.location.project.id!==location.project_id||
       (ctx.location.workspaceID??null)!==location.workspace_id||
       await realpath(ctx.location.directory)!==location.directory||store.captureScope()!==location.state_path)return refuse()
     await owner.assertInvocation(actual)

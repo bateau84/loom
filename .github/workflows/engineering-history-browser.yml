@@ -42,23 +42,40 @@ jobs:
       - name: Install Chromium on the isolated CI runner
         run: node "$LOOM_HISTORY_BROWSER_DEPS/node_modules/playwright/cli.js" install --with-deps chromium
       - name: Generate actual registered-tool HTML, JSON and Markdown from shared adversarial histories
-        run: bun tests/engineering-history-browser/generate.ts "$RUNNER_TEMP/loom-history-browser-fixtures"
+        run: bun tests/engineering-history-browser/generate.ts "$RUNNER_TEMP/loom-history-browser-fixtures" > "$RUNNER_TEMP/history-generate.log" 2>&1
       - name: Qualify native keyboard, references, layout, accessibility and inertness in Chromium
-        run: node tests/engineering-history-browser/qualify.mjs "$RUNNER_TEMP/loom-history-browser-fixtures" "$RUNNER_TEMP/loom-history-browser-report"
+        run: node tests/engineering-history-browser/qualify.mjs "$RUNNER_TEMP/loom-history-browser-fixtures" "$RUNNER_TEMP/loom-history-browser-report" > "$RUNNER_TEMP/history-qualify.log" 2>&1
       - name: Generate the ordinary Session evaluation and incremental learning journey
-        run: bun tests/session-retrospective-browser/generate.ts "$RUNNER_TEMP/loom-session-retrospective-fixtures"
+        run: bun tests/session-retrospective-browser/generate.ts "$RUNNER_TEMP/loom-session-retrospective-fixtures" > "$RUNNER_TEMP/session-generate.log" 2>&1
       - name: Exercise Session foundation, conclusions and earlier original evidence in Chromium
-        run: node tests/session-retrospective-browser/qualify.mjs "$RUNNER_TEMP/loom-session-retrospective-fixtures" "$RUNNER_TEMP/loom-session-retrospective-report"
+        run: node tests/session-retrospective-browser/qualify.mjs "$RUNNER_TEMP/loom-session-retrospective-fixtures" "$RUNNER_TEMP/loom-session-retrospective-report" > "$RUNNER_TEMP/session-qualify.log" 2>&1
       - name: Verify production dependencies remain unchanged
         run: git diff --exit-code -- package.json bun.lock
+      - name: Stage closed-field scenario results
+        if: always()
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/loom-browser-summary"
+          project() {
+            local source="$1" destination="$2" names="$3"
+            if [ -f "$source" ]; then
+              jq --argjson names "$names" '
+                .fixtures as $fixtures |
+                {passed: (if (.passed | type) == "boolean" then .passed else null end),
+                 fixtures: [$names[] as $name |
+                  {name: $name, passed: ([ $fixtures[]? | select(.name == $name) | .passed | select(type == "boolean") ] | if length == 1 then .[0] else null end)}]}
+              ' "$source" > "$destination"
+            fi
+          }
+          project "$RUNNER_TEMP/loom-history-browser-report/report.json" "$RUNNER_TEMP/loom-browser-summary/history.json" '["planned-overview","planned-discovery","planned-selected","planned-historical","planned-children","planned-children-next","planned-original","unplanned-overview","unplanned-discovery","unplanned-selected","unplanned-children","unplanned-children-next","unplanned-original","dense-hostile","trajectory-discovery","trajectory-connected","trajectory-page","trajectory-page-next","population-preview","population-preview-next","population-frozen","population-frozen-next","population-frozen-next-2","population-frozen-next-3","population-frozen-next-4","population-frozen-next-5","population-frozen-next-6","population-frozen-next-7","population-frozen-next-8","population-frozen-next-9","population-frozen-next-10","population-frozen-next-11","population-frozen-next-12","population-frozen-next-13","population-frozen-next-14","population-frozen-next-15","population-frozen-next-16","population-frozen-next-17","population-frozen-next-18","population-frozen-next-19","population-frozen-next-20","population-frozen-next-21","population-frozen-next-22","population-frozen-next-23","population-frozen-next-24","population-frozen-next-25","population-frozen-next-26","population-frozen-next-27","population-frozen-next-28","population-frozen-next-29","population-frozen-missing","connections-source","connections-groups","connections-edges","connections-review","connections-review-next"]'
+          project "$RUNNER_TEMP/loom-session-retrospective-report/qualification.json" "$RUNNER_TEMP/loom-browser-summary/session.json" '["session-preview","preview-original","established-preview","session-frozen","evaluation-report","evaluation-sources","learning-progress","learning-resumed","learning-latest","learning-earlier-original","participating-session-preview","learning-participants","participant-original"]'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: engineering-history-browser-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
-            ${{ runner.temp }}/loom-history-browser-fixtures/
-            ${{ runner.temp }}/loom-history-browser-report/
-            ${{ runner.temp }}/loom-session-retrospective-fixtures/
-            ${{ runner.temp }}/loom-session-retrospective-report/
+            ${{ runner.temp }}/loom-browser-summary/history.json
+            ${{ runner.temp }}/loom-browser-summary/session.json
           if-no-files-found: warn
           retention-days: 7

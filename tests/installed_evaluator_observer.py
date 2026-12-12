@@ -5,6 +5,7 @@ It exercises public record receipts, actual process restart, opt-out and scope.
 """
 from __future__ import annotations
 
+from host_versions import HOST_VERSION, SDK_VERSION
 import argparse
 import hashlib
 import json
@@ -29,7 +30,7 @@ def run(args):
     report = {'status': 'UNPROVEN', 'native_evaluator': 'UNPROVEN', 'checks': [],
               'qualification': 'Actual native General-to-Evaluator delegation, skill/trace/public-record/restart observer mechanics with a local scripted provider and fixture source history. No real-model reasoning or original-work audit.'}
     host = None
-    report['candidate'] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, '2.4.2')
+    report['candidate'] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
     report['observer_sha256'] = hashlib.sha256((repo / 'tools/evaluator-observer/server.ts').read_bytes()).hexdigest()
     try:
         with (tempfile.TemporaryDirectory(prefix='loom-evaluator-observer-installed-') as temporary,
@@ -47,7 +48,7 @@ def run(args):
                     report['filewatcher'] = 'Disabled only on owned disposable host; watcher behavior not qualified'
                 report['versions'] = {name: subprocess.check_output(command, text=True, env=env, timeout=15).strip()
                                       for name, command in [('host', [str(args.opencode.resolve()), '--version']), ('bun', ['bun', '--version'])]}
-                require(report['versions']['host'] in ('2.4.2', 'opencode v2.4.2'), 'Exact host 2.4.2 required')
+                require(report['versions']['host'] in (HOST_VERSION, 'opencode v' + HOST_VERSION), 'Exact host ' + HOST_VERSION + ' required')
                 subprocess.run(['git', 'init', '-q', str(project)], check=True, env=env, timeout=10)
                 config = {'plugins': ['*', str(args.plugin.resolve()), str(repo / 'tests/question-host'), str(repo / 'tools/evaluator-observer')],
                           'agents': {agent: {'description': 'observer fixture', 'mode': mode, 'model': 'question-fixture/reader',

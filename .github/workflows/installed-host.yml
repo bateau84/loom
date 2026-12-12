@@ -34,37 +34,70 @@ jobs:
       - name: Install exact external host separately from plugin dependencies
         env:
           npm_config_cache: ${{ runner.temp }}/loom-npm-cache
-        run: npm install --prefix "$RUNNER_TEMP/loom-opencode-host" --no-audit --no-fund @opencode/cli@2.4.2
+        run: npm install --prefix "$RUNNER_TEMP/loom-opencode-host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Native agent preservation, empty boot, restart and removal; no model requests
-        run: >-
-          python3 tests/installed_host_smoke.py
-          --opencode "$RUNNER_TEMP/loom-opencode-host/node_modules/.bin/opencode"
-          --expect-version 2.4.2
-          --plugin "$RUNNER_TEMP/loom-plugin-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-plugin-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --expect-sdk-version 2.4.2
-          --report-directory "$RUNNER_TEMP/loom-host-report"
+        run: |
+          mkdir -p "$RUNNER_TEMP/loom-host-public"
+          if python3 tests/installed_host_smoke.py \
+            --opencode "$RUNNER_TEMP/loom-opencode-host/node_modules/.bin/opencode" \
+            --expect-version 2.5.1 \
+            --plugin "$RUNNER_TEMP/loom-plugin-install/node_modules/loom-plugin" \
+            --artifact "$(find "$RUNNER_TEMP/loom-plugin-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" \
+            --expect-plugin-version "$(node -p 'require("./package.json").version')" \
+            --expect-sdk-version 2.4.2 \
+            --report-directory "$RUNNER_TEMP/loom-host-report" >"$RUNNER_TEMP/loom-host-output.txt" 2>&1; then
+            printf '{"check":"installed-host-boot","status":"passed"}\n' > "$RUNNER_TEMP/loom-host-public/boot.json"
+          else
+            status=$?
+            printf '{"check":"installed-host-boot","status":"failed"}\n' > "$RUNNER_TEMP/loom-host-public/boot.json"
+            echo "Installed host boot check failed; raw diagnostics remain on the runner."
+            exit "$status"
+          fi
+      - name: Stage bounded boot check details
+        if: always()
+        run: |
+          source="$RUNNER_TEMP/loom-host-report/report.json"
+          if [ -f "$source" ]; then
+            mkdir -p "$RUNNER_TEMP/loom-host-public"
+            jq '{check: "installed-host-boot",
+                 status: (if .status == "passed" then "passed" else "failed" end),
+                 checks: [.checks[]?.name | select(. == "baseline" or . == "with-loom" or . == "restart" or . == "removed")]}' \
+              "$source" > "$RUNNER_TEMP/loom-host-public/boot.json"
+          fi
       - name: Native origin and permission trust boundaries; no model requests
-        run: >-
-          python3 tests/installed_host_trust.py
-          --opencode "$RUNNER_TEMP/loom-opencode-host/node_modules/.bin/opencode"
-          --repository "$GITHUB_WORKSPACE"
-          --report-directory "$RUNNER_TEMP/loom-host-trust-report"
+        run: |
+          if python3 tests/installed_host_trust.py \
+            --opencode "$RUNNER_TEMP/loom-opencode-host/node_modules/.bin/opencode" \
+            --repository "$GITHUB_WORKSPACE" \
+            --report-directory "$RUNNER_TEMP/loom-host-trust-report" \
+            --public-report "$RUNNER_TEMP/loom-host-public/trust.json" >"$RUNNER_TEMP/loom-host-trust-output.txt" 2>&1; then
+            echo "Installed host trust check passed."
+          else
+            status=$?
+            echo "Installed host trust check failed; raw diagnostics remain on the runner."
+            exit "$status"
+          fi
       - name: Install legacy 2.2.6 host for version-bound recovery scanner
         run: npm install --prefix "$RUNNER_TEMP/loom-recovery-legacy-host" --no-audit --no-fund @opencode/cli@2.2.6
       - name: Inspect native orphan treatment and withdrawal history; no model requests
-        run: >-
-          python3 tests/installed_experiment_recovery.py
-          --opencode "$RUNNER_TEMP/loom-recovery-legacy-host/node_modules/.bin/opencode"
-          --report-directory "$RUNNER_TEMP/loom-experiment-recovery-report"
+        run: |
+          if python3 tests/installed_experiment_recovery.py \
+            --opencode "$RUNNER_TEMP/loom-recovery-legacy-host/node_modules/.bin/opencode" \
+            --report-directory "$RUNNER_TEMP/loom-experiment-recovery-report" \
+            --public-report "$RUNNER_TEMP/loom-experiment-recovery-public.json" >"$RUNNER_TEMP/loom-experiment-recovery-output.txt" 2>&1; then
+            echo "Recovery inspection passed."
+          else
+            status=$?
+            echo "Recovery inspection failed; raw diagnostics remain on the runner."
+            exit "$status"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-host-boot-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/loom-host-report/
-            ${{ runner.temp }}/loom-host-trust-report/
-            ${{ runner.temp }}/loom-experiment-recovery-report/
+            ${{ runner.temp }}/loom-host-public/boot.json
+            ${{ runner.temp }}/loom-host-public/trust.json
+            ${{ runner.temp }}/loom-experiment-recovery-public.json
           if-no-files-found: warn
           retention-days: 7

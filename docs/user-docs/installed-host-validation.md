@@ -51,14 +51,21 @@ must be escalated. Record PASS/FAIL/UNPROVEN, substitutions, logs and limitation
 repeat affected proof when content changes. No normal-host API, config, DB,
 restart, active integration or activation is authorized by this document.
 
-## OpenCode 2.2.6 compatibility candidate
+## OpenCode 2.5.1 compatibility candidate
 
-The current PR pins `@opencode/plugin@2.2.6` and separately installs
-`@opencode/cli@2.2.6` in both installed-host workflows. It also updates
+The current local candidate pins `@opencode/plugin@2.4.2` and separately installs
+`@opencode/cli@2.5.1`. Installed qualification remains pending; see the
+[2.5.1 candidate report](../architecture/qualification/opencode-2.5.1.md).
+Boot alone is not question, provider, MCP, or billing proof.
+
+## OpenCode 2.2.6 (historical candidate)
+
+That candidate pinned `@opencode/plugin@2.2.6` and separately installed
+`@opencode/cli@2.2.6` in both installed-host workflows. It also updated
 the exact-version checks and the native Session read-denial applicability
 oracle after inspection of the tagged 2.2.6 implementation.
 
-These workflows must run on the proposed commit before 2.2.6 is
+Those workflows required execution on the proposed commit before 2.2.6 could be
 qualified. Boot-only evidence must not be interpreted as question,
 compaction, provider, MCP, or billing proof. The older 2.2.0 results are
 historical and do not carry over; see
@@ -90,8 +97,8 @@ authority. Reassess this at every new host version.
 The existing Bun native suite uses a simulated host API. It proves callback
 behavior under that contract, not that the published OpenCode CLI can load Loom.
 `tests/installed_host_smoke.py` is a separate, no-inference boot probe using an
-exact npm-packed candidate artifact, exact installed `@opencode/plugin@2.2.0`,
-and a separately provisioned `@opencode/cli@2.2.0`. CI packs the checkout with
+exact npm-packed candidate artifact, exact installed `@opencode/plugin@2.4.2`,
+and a separately provisioned `@opencode/cli@2.5.1`. CI packs the checkout with
 `npm pack`, installs that tarball into its own prefix, and installs the CLI into a
 different prefix. The report records the artifact SHA-256, installed package and
 SDK versions, and installed path. The CLI has an exact top-level version, not a
@@ -186,11 +193,11 @@ they are not substitutes for the installed-host run.
 ```sh
 python3 tests/installed_host_smoke.py \
   --opencode /absolute/path/to/opencode \
-  --expect-version 2.2.0 \
+  --expect-version 2.5.1 \
   --plugin /absolute/path/to/plugin-prefix/node_modules/loom-plugin \
   --artifact /absolute/path/to/loom-plugin-candidate.tgz \
   --expect-plugin-version 2.0.0-alpha.1 \
-  --expect-sdk-version 2.2.0 \
+  --expect-sdk-version 2.4.2 \
   --report-directory /absolute/path/to/new-report-directory
 ```
 

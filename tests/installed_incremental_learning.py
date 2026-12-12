@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import time
 
+from host_versions import SDK_VERSION
 from installed_host_smoke import PrivateHost, installed_plugin_inventory, isolated_environment, require
 from installed_instruction_variants import verify_host_version
 from installed_learning_stage3 import HOST, make_session
@@ -371,7 +372,7 @@ def run(args) -> dict:
         require(result["source_head"] == args.expect_head, "Installed incremental proof differs from the reviewed head")
         require(not subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"], text=True).strip(),
                 "Installed incremental qualification requires a clean exact candidate")
-        result["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, HOST)
+        result["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
         runtime = [repo / "server.ts", *[path for path in (repo / "src").rglob("*") if path.is_file()]]
         require(all((args.plugin / path.relative_to(repo)).is_file() and sha(path) == sha(args.plugin / path.relative_to(repo)) for path in runtime),
                 "Packed production runtime differs from the candidate")

@@ -105,7 +105,7 @@ class EvaluatorQualificationTests(unittest.TestCase):
         self.assertTrue(all(report['observations'].values()))
 
     def test_exact_legacy_and_current_host_profiles_do_not_manufacture_acceptance(self):
-        for host in ('2.2.6', '2.3.0', '2.4.2'):
+        for host in ('2.2.6', '2.3.0', '2.4.2', '2.5.1'):
             with self.subTest(host=host):
                 audit, recovery = consistent_receipts()
                 audit[0]['data']['host_version'] = host
@@ -117,7 +117,8 @@ class EvaluatorQualificationTests(unittest.TestCase):
 
     def test_mixed_host_profiles_cannot_claim_one_consistent_audit(self):
         audit, recovery = consistent_receipts()
-        recovery[0]['data']['host_version'] = '2.2.6'
+        audit[0]['data']['host_version'] = '2.5.1'
+        recovery[0]['data']['host_version'] = '2.4.2'
         report = self.collect(audit, recovery)
         self.assertEqual(report['receipt_consistency'], 'INCOMPLETE')
         self.assertIn('unsupported-host-version', report['blockers'])
@@ -129,12 +130,13 @@ class EvaluatorQualificationTests(unittest.TestCase):
 
     def test_scripted_provider_may_prove_mechanics_but_not_real_evaluator(self):
         audit, recovery = consistent_receipts()
+        audit[0]['data']['host_version'] = recovery[0]['data']['host_version'] = '2.5.1'
         audit[2]['data']['provider_id'] = 'question-fixture'
         report = self.collect(audit, recovery)
         self.assertTrue(report['observations']['public_record_match'])
         self.assertEqual(report['native_evaluator'], 'UNPROVEN')
         self.assertEqual(report['receipt_consistency'], 'INCOMPLETE')
-        self.assertIn('scripted-provider-not-real-evaluator', report['blockers'])
+        self.assertEqual(report['blockers'], ['scripted-provider-not-real-evaluator'])
 
     def test_changed_record_or_author_fails_exact_readback(self):
         for field, value in (('record_sha256', 'd' * 64), ('writer_agent', 'coder'),

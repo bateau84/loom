@@ -41,7 +41,7 @@ from installed_questions import audit_session, event_count, events, idle, reques
 from native_review_oracle import call_key
 
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 UPSTREAM = "a6b15d33daf6ab7d35569f6d711fdb630b9f04e7"
 DIRECT_CHILDREN = 261
 MAX_RESPONSE_BYTES = 262144
@@ -104,7 +104,7 @@ def verify_candidate(args, repo: Path) -> dict:
     require(head == args.expect_head, "Historical evidence source differs from the exact candidate head")
     require(not subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"], text=True).strip(),
             "Installed historical qualification requires a clean exact source candidate")
-    inventory = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, HOST)
+    inventory = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
     runtime = {"server.ts", *(str(path.relative_to(repo)) for path in (repo / "src").rglob("*") if path.is_file())}
     installed = {"server.ts", *(str(path.relative_to(args.plugin.resolve()))
                                for path in (args.plugin.resolve() / "src").rglob("*") if path.is_file())}
@@ -782,6 +782,8 @@ def run(args) -> dict:
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     report = {"format": "loom-installed-historical-evidence/v1", "status": "UNPROVEN", "checks": [],
               "expected_host": HOST, "inspected_upstream_revision": UPSTREAM,
+              "inspected_upstream_version": "2.3.0",
+              "host_revision_provenance": "Historical 2.3.0 source inspection, not an inspection of the expected host; runtime identity is separately checked",
               "genuine_evaluator": "UNPROVEN", "protected_raw_release": "UNQUALIFIED-WITHHELD",
               "concurrent_revocation_fence": "UNQUALIFIED", "private_operator_originals": "NOT-ACCESSED",
               "storage_generation": {"status": "UNPROVEN", "reason": "physical oracle not completed"},

@@ -56,13 +56,13 @@ test("SDK pin and separately versioned host fixtures are explicit", async () => 
   const host = await readFile(new URL("../.github/workflows/installed-host.yml", import.meta.url), "utf8")
   const smoke = await readFile(new URL("./installed_host_smoke.py", import.meta.url), "utf8")
   expect(ci).toContain("@opencode/codemode@2.0.29")
-  expect(host).toContain("@opencode/cli@2.4.2")
-  expect(host).toContain("--expect-version 2.4.2")
+  expect(host).toContain("@opencode/cli@2.5.1")
+  expect(host).toContain("--expect-version 2.5.1")
   expect(host).toContain("npm pack --json")
   expect(host).toContain("--plugin \"$RUNNER_TEMP/loom-plugin-install/node_modules/loom-plugin\"")
   expect(host).toContain("--artifact")
   expect(host).toContain("--expect-sdk-version 2.4.2")
-  expect(smoke).toContain('--expect-version", default="2.4.2"')
+  expect(smoke).toContain('--expect-version", default=HOST_VERSION)')
   for (const workflow of [ci, host]) {
     expect(workflow).toContain("bun install --frozen-lockfile")
     expect(workflow).toContain("git diff --exit-code -- bun.lock")
@@ -70,11 +70,11 @@ test("SDK pin and separately versioned host fixtures are explicit", async () => 
   }
 })
 
-test("2.4.2 is the native installed host and SDK profile with an isolated legacy recovery control", async () => {
+test("host 2.5.1 with SDK 2.4.2 is the native installed profile with an isolated legacy recovery control", async () => {
   const hostWorkflow = await readFile(new URL("../.github/workflows/installed-host.yml", import.meta.url), "utf8")
   const compatPath = new URL("../.github/workflows/installed-host-2.0.29.yml", import.meta.url)
   const smoke = await readFile(new URL("./installed_host_smoke.py", import.meta.url), "utf8")
-  expect(hostWorkflow).toContain("@opencode/cli@2.4.2")
+  expect(hostWorkflow).toContain("@opencode/cli@2.5.1")
   expect(hostWorkflow).toContain("--expect-sdk-version 2.4.2")
   expect(hostWorkflow).toContain("@opencode/cli@2.2.6") // legacy scanner remains version-fenced
   expect(hostWorkflow).toContain("--opencode \"$RUNNER_TEMP/loom-recovery-legacy-host/node_modules/.bin/opencode\"")
@@ -84,7 +84,7 @@ test("2.4.2 is the native installed host and SDK profile with an isolated legacy
   await expect(readFile(compatPath, "utf8")).rejects.toThrow()
 })
 
-test("installed questions qualifies the exact packed 2.4.2 candidate", async () => {
+test("installed questions qualifies the exact packed candidate on host 2.5.1", async () => {
   const workflow = await readFile(new URL("../.github/workflows/installed-questions.yml", import.meta.url), "utf8")
   const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"))
   const lock = await readFile(new URL("../bun.lock", import.meta.url), "utf8")
@@ -95,7 +95,7 @@ test("installed questions qualifies the exact packed 2.4.2 candidate", async () 
   expect(lock).toContain('"@opencode/plugin": "2.4.2"')
   expect(workflow).toContain("bun install --frozen-lockfile")
   expect(workflow).toContain("npm pack --json")
-  expect(workflow).toContain("@opencode/cli@2.4.2")
+  expect(workflow).toContain("@opencode/cli@2.5.1")
   expect(workflow).toContain("$RUNNER_TEMP/loom-question-install/node_modules/loom-plugin")
   expect(workflow).toContain("--artifact")
   expect(workflow).toContain("--expect-sdk-version 2.4.2")
