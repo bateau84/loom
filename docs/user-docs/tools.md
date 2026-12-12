@@ -360,7 +360,7 @@ Ordinary `add` has no concern lifecycle or structured follow-up field. Optional
 `loom_objective link` relationships can connect original records for history
 trajectories; they remain attributed interpretations, not verified resolution.
 There is no automatic escalation or gate. See
-[preserving operational follow-up](handoffs.md#preserve-operational-follow-up)
+[preserving operational follow-up](handoffs.md)
 for the Architect, Coder and Reviewer example and current discovery limits.
 
 ## Questions without assignment machinery
