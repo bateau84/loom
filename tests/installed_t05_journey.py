@@ -4,7 +4,8 @@ Use the exact packed core and real existing loom.record/loom.history tools,
 not a fixture semantic tool or directly inserted semantic ledger rows.
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, secrets, shutil, subprocess, tempfile, time
+from host_versions import HOST_VERSION
+import argparse, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from installed_host_smoke import PrivateHost, isolated_environment, require
 from installed_instruction_variants import verify_host_version
@@ -13,8 +14,75 @@ from installed_questions import request, idle, events, event_count, result_value
 
 QUESTION = "What do we know about watcher teardown and icon loss?"
 
+def public_report(report, journey, failed):
+    statuses = {
+        "T06": "CONTROLLED INSTALLED ACTUAL GITHUB OWNER JOURNEY PASS",
+        "T07": "CONTROLLED INSTALLED ACTUAL GITHUB DOCUMENT JOURNEY PASS",
+        "T07.1": "CONTROLLED INSTALLED ACTUAL DOCUMENT CONTINUITY JOURNEY PASS",
+    }
+    passed = not failed and report.get("status") == statuses[journey]
+    public = {"journey": journey, "verdict": "PASS" if passed else ("FAIL" if failed else "UNPROVEN")}
+    if not passed:
+        return public
+    repo = {"host": "github.com", "repository_id": 1378151150}
+    if journey == "T06":
+        expected = {"kind": "ci-job", "repo": repo, "run": 47153775923,
+                    "attempt": 2, "job": 144423153854}
+        recovery = report.get("retained_citation_recovery", {})
+        if recovery.get("status") == "PASS" and recovery.get("target") == expected:
+            public["source"] = expected
+            public["coverage"] = ["retained_citation_recovery", "owner_disabled_fallback"]
+    elif journey == "T07":
+        expected = {"kind": "git-document", "repo": repo, "root": "",
+                    "commit": "fef94a3d239d468708c2e1637c7443cd706cebc2",
+                    "path": "docs/anchors/semantic-engineering.md",
+                    "blob": "9f8394cf215fdedf19cb999e118cae823fd113e1"}
+        if report.get("actual_owner", {}).get("key") == expected:
+            public["source"] = expected
+            public["coverage"] = ["retained_citation_recovery", "owner_disabled_denial"]
+    else:
+        continuity = report.get("actual_continuity", {})
+        old = {"kind": "git-document", "repo": repo, "root": "",
+               "commit": "389598a0d88645a76c6ef77b91eb060a721e7607",
+               "path": "docs/retrospective-qa-b-controls.md", "blob": "1b6de020c50b375f0051547a6c95614a01d23d87"}
+        new = {"kind": "git-document", "repo": repo, "root": "",
+               "commit": "5b22b1b99b8cabc90d8146e2997cc50e49f77d64",
+               "path": "docs/user-docs/retrospective-qa-b-controls.md", "blob": "c9bead27c2f4063e8089f4b825517fb739395f7f"}
+        if continuity.get("old") == old and continuity.get("next") == new and continuity.get("basis_commit") == new["commit"]:
+            public["sources"] = {"old": old, "next": new, "basis_commit": new["commit"]}
+            public["coverage"] = [name for name in ("forward_reverse", "revoked_parent", "optional_continuity_disabled")
+                                  if continuity.get(name) == "PASS"]
+    if journey in ("T06", "T07"):
+        source = report.get("fragment_reconstruction", {})
+        if source.get("status") == "PASS":
+            fields = ("fragments", "utf16_code_units", "utf8_bytes", "stream_sha256",
+                      "representation_sha256", "log_sha256", "blob_sha256")
+            checked = {}
+            for field in fields:
+                value = source.get(field)
+                if field.endswith("_sha256"):
+                    if isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value):
+                        checked[field] = value
+                elif type(value) is int and 0 < value <= 1048576:
+                    checked[field] = value
+            public["fragment_reconstruction"] = checked
+    else:
+        source = report.get("document_sha256", {})
+        checked = {}
+        for field in ("old", "next", "profile"):
+            value = source.get(field)
+            if isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value):
+                checked[field] = value
+        public["document_sha256"] = checked
+    return public
+
 def run(args):
     repo, output = args.repository.resolve(), args.report_directory.resolve()
+    public_path = getattr(args,"public_report",None)
+    if public_path:
+        if public_path.resolve() == output/"report.json":
+            raise ValueError("Public report must differ from private report")
+        public_path.unlink(missing_ok=True)
     output.mkdir(parents=True, exist_ok=False)
     report = {"status":"UNPROVEN", "production_authority":"UNAVAILABLE", "cases":[]}
     host = None
@@ -53,7 +121,7 @@ def run(args):
                 def boot(label, extra):
                     h=PrivateHost(str(args.opencode.resolve()),project,{**env,**extra},host_output,label)
                     try:
-                        require(json.loads(h.get("/api/info","info"))["version"]=="2.4.2","Wrong running host")
+                        require(json.loads(h.get("/api/info","info"))["version"]==HOST_VERSION,"Wrong running host")
                         h.wait_roster("/api/plugin","plugins",lambda rows:any(p["id"]=="loom.t05.fixture" and p.get("state",{}).get("status")=="active" for p in rows))
                         return h
                     except Exception:
@@ -379,6 +447,9 @@ def run(args):
                 if not (args.t06_github or args.t07_document or args.t07_continuity) and (root/"audit.ndjson").exists():shutil.copyfile(root/"audit.ndjson",output/"audit.ndjson")
     finally:
         (output/"report.json").write_text(json.dumps(report,indent=2))
+        if public_path:
+            journey = "T06" if args.t06_github else "T07" if args.t07_document else "T07.1"
+            public_path.write_text(json.dumps(public_report(report,journey,sys.exc_info()[0] is not None),indent=2))
 def reconstruct_t06_original(first,history,document=False):
     """Independent reconstruction oracle. Keep owner bytes in process only."""
     def u16(s):return len(s.encode("utf-16-le"))//2
@@ -673,6 +744,9 @@ def run_t07_continuity(root,report,sid,add,invoke,restart):
         "specific_document_bytes":"same substantive content, timestamp-only change",
         "committed_profile":profile_key,"same_relative_path_corpora":[root_a,root_b],"profile_scan":"SAFE INCOMPLETE FALLBACK; no qualified live scan",
         "forward_reverse":"PASS","revoked_parent":"PASS","optional_continuity_disabled":"PASS"}
+    report["document_sha256"]={"old":hashlib.sha256(body_a.encode("utf-8")).hexdigest(),
+        "next":hashlib.sha256(body_b.encode("utf-8")).hexdigest(),
+        "profile":hashlib.sha256(profile_body.encode("utf-8")).hexdigest()}
     report["status"]="CONTROLLED INSTALLED ACTUAL DOCUMENT CONTINUITY JOURNEY PASS"
 
 if __name__=="__main__":
@@ -683,4 +757,8 @@ if __name__=="__main__":
     mode.add_argument("--t06-github",action="store_true")
     mode.add_argument("--t07-document",action="store_true")
     mode.add_argument("--t07-continuity",action="store_true")
-    run(p.parse_args())
+    p.add_argument("--public-report",type=Path)
+    args=p.parse_args()
+    if args.public_report and not (args.t06_github or args.t07_document or args.t07_continuity):
+        p.error("--public-report requires a T06, T07, or T07.1 mode")
+    run(args)

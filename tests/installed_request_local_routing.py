@@ -22,7 +22,7 @@ from installed_host_smoke import (
 )
 from installed_questions import idle, request
 
-VERSION = "2.4.2"
+from host_versions import HOST_VERSION as VERSION, SDK_VERSION
 PROVIDER = "request-local"
 
 
@@ -426,7 +426,7 @@ def run(cli: Path, repo: Path, plugin: Path, artifact: Path, output: Path, expec
     report = {"kind": "request-local-model-selection-v242", "mechanics_status": "UNPROVEN",
               "live_routing_status": "BLOCKED", "real_account_billing_status": "UNPROVEN",
               "no_real_provider_credentials_used": True, "production_routing_activated": False,
-              "host_version_required": VERSION, "sdk_version_required": VERSION,
+              "host_version_required": VERSION, "sdk_version_required": SDK_VERSION,
               "cases": [], "limits": [
                   "The fixture supplies assessment and included inventory labels; these are not native authority or billing attestations.",
                   "model.request guards request preparation, not every physical retry; generate and compaction can reuse a Prepared request after eligibility changes.",
@@ -436,7 +436,7 @@ def run(cli: Path, repo: Path, plugin: Path, artifact: Path, output: Path, expec
                   "Installed cancellation covers a held pre-dispatch policy read; in-flight cancellation/settlement and plugin disposal are not qualified.",
               ], "not_exercised": ["in-flight cancellation settlement", "installed plugin disposal", "fresh-child dispatch"]}
     try:
-        report["candidate"] = installed_plugin_inventory(artifact, plugin, expected_version, VERSION)
+        report["candidate"] = installed_plugin_inventory(artifact, plugin, expected_version, SDK_VERSION)
         source = source_inventory(repo)
         report["source_head"] = source["head"]
         dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],

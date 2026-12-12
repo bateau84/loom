@@ -20,7 +20,7 @@ from installed_host_smoke import PrivateHost, installed_plugin_inventory, isolat
 from installed_instruction_variants import verify_host_version
 from installed_questions import Scenario, audit_session, events, final_events, idle, request, result_value
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 REQUIRED_CHECKS = {
     "S2-automatic-review-request-and-canonical-preparation",
     "S2-complete-public-membership",
@@ -74,7 +74,7 @@ def run(args):
         if args.opencode is None or not args.opencode.is_file():
             report["unqualified_reason"] = "Installed OpenCode executable unavailable"
             return report
-        report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, HOST)
+        report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
         runtime_paths = ["server.ts", *[str(p.relative_to(repo)) for p in sorted((repo / "src").rglob("*")) if p.is_file()]]
         require(all((args.plugin / path).is_file() and sha(repo / path) == sha(args.plugin / path) for path in runtime_paths),
                 "Installed packed candidate runtime differs from the source checkout")

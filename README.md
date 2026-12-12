@@ -20,7 +20,7 @@ configuration example, documentation and migration helper.
   relational `full_thread` history with explicit part/cursor continuation.
 - Usage documentation returned directly by tool search.
 - A bundled native `loom` skill, discoverable and loaded on demand.
-- Fourteen tools including `loom_history` for selective engineering history and
+- Fifteen tools including `loom_history` for selective engineering history and
   its shared JSON/Markdown/HTML dashboard, `loom_review` for protected review
   mandates, `loom_objective` for source-linked reconstruction, `loom_trends`,
   `loom_insights`, `loom_tweak`, `loom_trace`, `loom_agents`, `loom_action`,
@@ -89,25 +89,28 @@ interrupt an OpenCode session or certify successful delivery.
 
 ## Loading the plugin
 
-Upgrade candidate: **OpenCode 2.4.2**, with `@opencode/plugin@2.4.2`
-pinned in `package.json` and `bun.lock`. Isolated native installation,
-scripted-provider, question, routing guard, recovery and Stage 3/4 CI
-target the exact 2.4.2 CLI/SDK pair. **The bump is a compatibility
-candidate, not permission to enable new host capabilities.** Qualification
-requires terminal checks against the exact released candidate.
+Qualified host: **OpenCode 2.5.1** (adoption candidate), with the plugin SDK
+kept at `@opencode/plugin@2.4.2` in `package.json` and `bun.lock`. Host and
+SDK are separate identities. Host-gated native capabilities accept exactly the
+version in `src/host-version.ts` and fail closed on any other host, including
+2.4.2 and 2.5.0. Isolated native installation, scripted-provider, question,
+routing guard, recovery and Stage 3/4 CI target CLI 2.5.1 with SDK 2.4.2.
+**The candidate is not permission to enable new host capabilities.**
+Qualification requires terminal checks against the exact released candidate.
 
-Older results for OpenCode 2.3.0 and earlier remain historical; the
+Results for OpenCode 2.4.2 and earlier remain historical. The
 2.2.6-only offline experiment recovery scanner still rejects newer native
 databases until separately qualified. Its existing 2.2.6 negative controls
-run on an isolated legacy host, not as claimed 2.4.2 scanner support.
+run on an isolated legacy host, not as claimed scanner support for newer hosts.
 The Code Mode search fixture stays pinned to 2.0.29.
 This change does not upgrade a developer's installed CLI or configuration.
-See [2.4.2 compatibility candidate](docs/architecture/qualification/opencode-2.4.2.md),
+See [2.5.1 adoption candidate](docs/architecture/qualification/opencode-2.5.1.md),
+[historical 2.4.2 compatibility candidate](docs/architecture/qualification/opencode-2.4.2.md),
 [historical 2.3.0 host qualification](docs/architecture/qualification/opencode-2.3.0.md),
 [historical 2.2.6 compatibility plan](docs/architecture/history/opencode-2.2.6.md) and
 [installed-host validation](docs/user-docs/installed-host-validation.md).
 
-**Model-routing boundary:** SDK/CLI 2.4.2 remains unqualified for
+**Model-routing boundary:** SDK 2.4.2 with CLI 2.5.1 remains unqualified for
 managed-subscription initial routing. The production adapter stays
 `not-connected`, and the early `model.request` guard continues to deny
 opt-in routing with `LOOM_MODEL_ROUTING_HOST_UNQUALIFIED`.

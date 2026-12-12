@@ -73,7 +73,7 @@ for(const scenario of ["existing","M01 conflicting head","M02 optional refusal",
   } satisfies NativeLedgerReadOwner & {github:{transport:ExternalOriginalTransport;assertRepository(name:string):void}}
   try{
     f.closeConnection()
-    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     host=await start()
     db=new Database(f.path)
     const input={operation:"add",kind:"assessment",statement:"Quorum restore freshness assessment",verdict:"inconclusive",session_only:true,
@@ -553,7 +553,7 @@ test("T07 ordinary documentary reference survives restart and supports exact sta
   } satisfies NativeLedgerReadOwner
   try{
     f.closeConnection()
-    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     host=await start();db=new Database(f.path)
     const ref={kind:"known",ref:{kind:"github",locator,corpus_root:""}}
     const input={operation:"add",kind:"assessment",statement:"Documentary proposal applicability assessment",verdict:"inconclusive",session_only:true,
@@ -664,7 +664,7 @@ test("T07.1 registered explicit continuity, distinct replacement, and revocation
   } satisfies NativeLedgerReadOwner
   try{
     f.closeConnection()
-    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     host=await start();db=new Database(f.path)
     const invoke=async(name:string,input:any)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
     const record=async(statement:string,semantic:any)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})
@@ -800,7 +800,7 @@ test("T07.1 cross-corpus exact identity, denied candidate exclusion and mixed ow
   } satisfies NativeLedgerReadOwner
   try{
     f.closeConnection()
-    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     db=new Database(f.path)
     const invoke=async(name:string,input:any)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
     const record=async(statement:string,semantic:any)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})
@@ -951,7 +951,7 @@ test("T07.2 documentary acquisition at shared owner ceiling: "+mode,async()=>{
   } satisfies NativeLedgerReadOwner
   try{
     f.closeConnection()
-    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     db=new Database(f.path)
     const retained=new Map<string,string>()
     for(const [i,d] of docs.entries()){
@@ -1066,7 +1066,7 @@ for(const scenario of ["five-row recording","five-row latest attempt 4","five-ro
   } satisfies NativeLedgerReadOwner
   try{
     f.closeConnection()
-    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     db=new Database(f.path)
     const record=async(session:string,statement:string,semantic:any,extra:Record<string,unknown>={})=>(await host!.invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic},...extra},session,actor.agent)).result
     const a="composition-a",c="composition-c",fiveRow=scenario==="five-row recording"||scenario.startsWith("five-row latest"),mixed=!fiveRow
@@ -1489,7 +1489,7 @@ test("T08 retained exact job uses its validated membership at the preflight boun
     let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
     try{
       f.closeConnection()
-      host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+      host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
       db=new Database(f.path)
       const invoke=async(tool:string,input:Record<string,unknown>)=>(await host!.invoke(tool,input,actor.session_id,actor.agent)).result
       const observed=async(input:Record<string,unknown>)=>{
@@ -1652,7 +1652,7 @@ test("T08-C2 registered unavailable documentary dependency: "+mode,async()=>{
   let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
   try{
     f.closeConnection()
-    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    const start=()=>registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     host=await start()
     db=new Database(f.path)
     // Session ordering makes the independently sufficient CI dependency
@@ -1847,7 +1847,7 @@ test("T08-C2-R1 independently bound non-grouped retained parents: "+mode,async()
   let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
   try{
     f.closeConnection()
-    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     db=new Database(f.path)
     const invoke=async(name:string,input:unknown)=>(await host!.invoke(name,input,actor.session_id,actor.agent)).result
     const record=(statement:string,semantic:Record<string,unknown>)=>invoke("record",{operation:"add",kind:"result",statement,semantic:{version:1,...semantic}})

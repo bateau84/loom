@@ -6,6 +6,20 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-27T00:00:00Z
 ---
 
+## 2026-12-12
+
+- Clarified bounded QA-B verification and audit-loss categories in the [testing guide](/docs/user-docs/testing.md).
+
+- Reconciled the [testing guide](/docs/user-docs/testing.md) with bounded host, variants, routing, questions, learning and browser workflow summaries and runner-local raw evidence.
+
+- Updated the [testing guide](/docs/user-docs/testing.md) for bounded historical-evidence workflow uploads and runner-local raw outputs.
+- Corrected the [testing guide](/docs/user-docs/testing.md) to disclose actual GitHub-owner reads and derived report uploads separately from synthetic evidence.
+
+## 2026-12-11
+
+- Updated current candidate host/SDK pins and runnable examples in [testing](/docs/user-docs/testing.md), [QA-B](/docs/user-docs/retrospective-qa-b.md), and [installed-host validation](/docs/user-docs/installed-host-validation.md); prior-version observations remain historical.
+- Corrected the tools reference to fifteen registered tools and added `loom_dispatch`.
+
 ## 2026-11-28
 
 - Added the ordinary Session evaluation and incremental-learning walkthrough, with source boundaries and production qualification limits.

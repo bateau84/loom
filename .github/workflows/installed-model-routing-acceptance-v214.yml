@@ -30,8 +30,8 @@ jobs:
           npm pack --json --pack-destination "$RUNNER_TEMP/loom-acceptance-artifact" > "$RUNNER_TEMP/loom-acceptance-artifact/pack.json"
           ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-acceptance-artifact/pack.json")
           npm install --prefix "$RUNNER_TEMP/loom-acceptance-install" --no-audit --no-fund "$RUNNER_TEMP/loom-acceptance-artifact/$ARTIFACT"
-      - name: Install unmodified OpenCode CLI pinned to V2.4.2
-        run: npm install --prefix "$RUNNER_TEMP/loom-acceptance-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Install unmodified OpenCode CLI pinned to V2.5.1
+        run: npm install --prefix "$RUNNER_TEMP/loom-acceptance-host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Installed-host negative controls, continuation and restart
         run: >-
           python3 tests/installed_routing_acceptance.py
@@ -41,6 +41,7 @@ jobs:
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-acceptance-report"
           --repository "$GITHUB_WORKSPACE"
+          > "$RUNNER_TEMP/loom-routing-acceptance.log" 2>&1
       - name: Installed optional-transform replay and host group-failure control
         run: >-
           python3 tests/installed_optional_replay.py
@@ -50,6 +51,7 @@ jobs:
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-acceptance-report"
           --repository "$GITHUB_WORKSPACE"
+          > "$RUNNER_TEMP/loom-routing-replay.log" 2>&1
       - name: Installed request-local model selection mechanics (no billing qualification)
         run: >-
           python3 tests/installed_request_local_routing.py
@@ -59,10 +61,72 @@ jobs:
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-acceptance-report"
           --repository "$GITHUB_WORKSPACE"
+          > "$RUNNER_TEMP/loom-routing-request-local.log" 2>&1
+      - name: Project bounded routing outcomes
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/loom-routing-public"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          raw = root / "loom-acceptance-report"
+
+          def load(name):
+              try:
+                  value = json.loads((raw / name).read_text())
+                  return value if isinstance(value, dict) else {}
+              except (OSError, ValueError):
+                  return {}
+
+          def verdict(value, allowed):
+              return value if isinstance(value, str) and value in allowed else "UNAVAILABLE"
+
+          def count_cases(value):
+              return len(value) if isinstance(value, list) else 0
+
+          acceptance = load("report.json")
+          replay = load("replay-report.json")
+          request = load("request-local-report.json")
+          requirements = acceptance.get("requirements")
+          req12 = next((item for item in requirements
+                        if isinstance(item, dict) and item.get("id") == 12), {}) \
+              if isinstance(requirements, list) else {}
+          cases = acceptance.get("cases")
+          cases = cases if isinstance(cases, list) else []
+          qualifying = ("disabled-primary", "disabled-secondary", "disabled-tool-continuation")
+          result = {
+              "acceptance": {
+                  "status": verdict(acceptance.get("status"), {"PASS", "FAIL", "UNPROVEN"}),
+                  "protection_controls": verdict(acceptance.get("protection_controls"), {"PASS", "FAIL", "NOT RUN"}),
+                  "live_provider_status": verdict(acceptance.get("live_provider_status"), {"UNPROVEN"}),
+                  "requirement_12": verdict(req12.get("status"), {"PASS", "UNPROVEN"}),
+                  "completed_cases": count_cases(acceptance.get("cases")),
+                  "requirement_12_cases": {
+                      name: any(isinstance(case, dict) and case.get("name") == name
+                                and case.get("status") == "PASS" for case in cases)
+                      for name in qualifying
+                  },
+              },
+              "optional_replay": {
+                  "status": verdict(replay.get("status"), {"PASS", "FAIL"}),
+                  "positive_managed_routing": verdict(replay.get("positive_managed_routing"), {"UNPROVEN"}),
+                  "completed_cases": count_cases(replay.get("cases")),
+              },
+              "request_local": {
+                  "mechanics_status": verdict(request.get("mechanics_status"), {"PASS", "FAIL", "UNPROVEN"}),
+                  "live_routing_status": verdict(request.get("live_routing_status"), {"BLOCKED", "UNPROVEN"}),
+                  "completed_cases": count_cases(request.get("cases")),
+              },
+          }
+          (root / "loom-routing-public" / "outcomes.json").write_text(json.dumps(result, indent=2) + "\n")
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: installed-routing-acceptance-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-acceptance-report/
+          path: ${{ runner.temp }}/loom-routing-public/outcomes.json
           if-no-files-found: warn
           retention-days: 7

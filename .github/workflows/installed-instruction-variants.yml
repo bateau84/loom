@@ -36,23 +36,55 @@ jobs:
           ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-variant-artifacts/pack.json")
           npm install --prefix "$RUNNER_TEMP/loom-variant-plugin" --no-audit --no-fund "$RUNNER_TEMP/loom-variant-artifacts/$ARTIFACT"
       - name: Install unmodified exact external CLI
-        run: npm install --prefix "$RUNNER_TEMP/loom-variant-host" --no-audit --no-fund @opencode/cli@2.4.2
+        run: npm install --prefix "$RUNNER_TEMP/loom-variant-host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Exercise three independent native-host isolation runs
         run: |
+          mkdir -p "$RUNNER_TEMP/loom-variant-public"
           for iteration in 1 2 3; do
             echo "Running isolated instruction-variant qualification iteration $iteration"
-            python3 tests/installed_instruction_variants.py \
+            if python3 tests/installed_instruction_variants.py \
               --opencode "$RUNNER_TEMP/loom-variant-host/node_modules/.bin/opencode" \
               --repository . \
               --plugin "$RUNNER_TEMP/loom-variant-plugin/node_modules/loom-plugin" \
               --artifact "$(find "$RUNNER_TEMP/loom-variant-artifacts" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)" \
               --expect-plugin-version "$(node -p 'require("./package.json").version')" \
-              --report-directory "$RUNNER_TEMP/loom-variant-report/iteration-$iteration"
+              --report-directory "$RUNNER_TEMP/loom-variant-report/iteration-$iteration" \
+              >"$RUNNER_TEMP/loom-variant-output-$iteration.txt" 2>&1; then
+              printf '{"check":"instruction-variants","iteration":%s,"status":"qualified-bounded"}\n' "$iteration" > "$RUNNER_TEMP/loom-variant-public/iteration-$iteration.json"
+            else
+              status=$?
+              printf '{"check":"instruction-variants","iteration":%s,"status":"unproven"}\n' "$iteration" > "$RUNNER_TEMP/loom-variant-public/iteration-$iteration.json"
+              echo "Instruction-variant qualification iteration $iteration is unproven; raw diagnostics remain on the runner."
+              exit "$status"
+            fi
+          done
+      - name: Stage bounded variant check details
+        if: always()
+        run: |
+          for iteration in 1 2 3; do
+            source="$RUNNER_TEMP/loom-variant-report/iteration-$iteration/report.json"
+            if [ -f "$source" ]; then
+              mkdir -p "$RUNNER_TEMP/loom-variant-public"
+              jq --argjson iteration "$iteration" '{check: "instruction-variants", iteration: $iteration,
+                status: (if .status == "QUALIFIED_BOUNDED" then "qualified-bounded" else "unproven" end),
+                checks: [.checks[]? | select(. == "concurrent-control-treatment-provider-input" or
+                  . == "same-session-continuation" or . == "explicit-child-not-ancestry" or
+                  . == "background-notification-parent-settlement-and-exposure" or
+                  . == "native-interruption-without-exposure-revocation" or
+                  . == "native-partial-exposure-is-not-credited" or
+                  . == "native-compaction-provider-input-and-continuation" or
+                  . == "host-restart-native-readback-and-provider-input" or
+                  . == "tombstone-without-erasure-claim" or . == "no-shared-source-or-registry-mutation")]}' \
+                "$source" > "$RUNNER_TEMP/loom-variant-public/iteration-$iteration.json"
+            fi
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: session-variant-qualification
-          path: ${{ runner.temp }}/loom-variant-report/
+          path: |
+            ${{ runner.temp }}/loom-variant-public/iteration-1.json
+            ${{ runner.temp }}/loom-variant-public/iteration-2.json
+            ${{ runner.temp }}/loom-variant-public/iteration-3.json
           retention-days: 7
           if-no-files-found: warn

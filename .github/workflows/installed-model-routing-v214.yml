@@ -1,4 +1,4 @@
-name: Installed OpenCode 2.4.2 unqualified routing guard
+name: Installed OpenCode 2.5.1 unqualified routing guard
 on:
   pull_request:
 concurrency:
@@ -14,6 +14,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Require same-repository PR head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$HEAD_REPO" = "$BASE_REPO"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
@@ -26,22 +35,37 @@ jobs:
           mkdir -p "$RUNNER_TEMP/loom-routing-artifact"
           npm pack --json --pack-destination "$RUNNER_TEMP/loom-routing-artifact" > "$RUNNER_TEMP/loom-routing-artifact/pack.json"
           ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-routing-artifact/pack.json")
-          npm install --prefix "$RUNNER_TEMP/loom-routing-install" --no-audit --no-fund "$RUNNER_TEMP/loom-routing-artifact/$ARTIFACT"
-      - name: Install isolated unmodified OpenCode 2.4.2 CLI
-        run: npm install --prefix "$RUNNER_TEMP/loom-routing-host" --no-audit --no-fund @opencode/cli@2.4.2
+          [[ "$ARTIFACT" =~ ^[a-zA-Z0-9._-]+\.tgz$ ]]
+          ARTIFACT="$RUNNER_TEMP/loom-routing-artifact/$ARTIFACT"
+          echo "LOOM_ROUTING_ARCHIVE=$ARTIFACT" >> "$GITHUB_ENV"
+          echo "LOOM_ROUTING_SHA256=$(sha256sum "$ARTIFACT" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+          npm install --prefix "$RUNNER_TEMP/loom-routing-install" --no-audit --no-fund "$ARTIFACT"
+      - name: Install isolated unmodified OpenCode 2.5.1 CLI
+        run: npm install --prefix "$RUNNER_TEMP/loom-routing-host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Actual native request negative control and routing-disabled control
-        run: >-
-          python3 tests/installed_model_routing.py
-          --opencode "$RUNNER_TEMP/loom-routing-host/node_modules/.bin/opencode"
-          --plugin "$RUNNER_TEMP/loom-routing-install/node_modules/loom-plugin"
-          --artifact "$(find "$RUNNER_TEMP/loom-routing-artifact" -maxdepth 1 -name 'loom-plugin-*.tgz' -print -quit)"
-          --expect-plugin-version "$(node -p 'require("./package.json").version')"
-          --report-directory "$RUNNER_TEMP/loom-routing-report"
-          --repository "$GITHUB_WORKSPACE"
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/loom-routing-report"
+          if python3 tests/installed_model_routing.py \
+            --opencode "$RUNNER_TEMP/loom-routing-host/node_modules/.bin/opencode" \
+            --plugin "$RUNNER_TEMP/loom-routing-install/node_modules/loom-plugin" \
+            --artifact "$LOOM_ROUTING_ARCHIVE" --archive-sha256 "$LOOM_ROUTING_SHA256" \
+            --revision "$HEAD_SHA" --public-report \
+            --expect-plugin-version "$(node -p 'require("./package.json").version')" \
+            --report-directory "$RUNNER_TEMP/loom-routing-report" \
+            --repository "$GITHUB_WORKSPACE" \
+            > "$RUNNER_TEMP/loom-routing-report/stdout" 2> "$RUNNER_TEMP/loom-routing-report/stderr"; then
+            echo "Routing check passed."
+          else
+            status=$?
+            echo "Routing check failed; details remain on the runner."
+            exit "$status"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: installed-model-routing-v242-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-routing-report/
+          path: ${{ runner.temp }}/loom-routing-report/public-report.json
           if-no-files-found: warn
           retention-days: 7

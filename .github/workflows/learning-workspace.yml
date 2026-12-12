@@ -19,41 +19,266 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+        id: bun
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - name: Install exact standalone verification tools
-        run: npm install --prefix "$RUNNER_TEMP/qualification-tools" --no-audit --no-fund @opencode/cli@2.4.2 @opencode/codemode@2.0.29
       - name: Package source and pinned dependencies only
         shell: bash
+        env:
+          EVENT_MERGE: ${{ github.sha }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+          BUN_DOWNLOAD_URL: ${{ steps.bun.outputs.bun-download-url }}
+          BUN_PATH: ${{ steps.bun.outputs.bun-path }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/qualification-workspace"
           mkdir -p "$out" "$RUNNER_TEMP/tools-bundle"
-          git archive HEAD | gzip > "$out/source.tar.gz"
-          git archive origin/main | gzip > "$out/main.tar.gz"
+          test "$HEAD_REPOSITORY" = "$REPOSITORY"
+          test "$BASE_REPOSITORY" = "$REPOSITORY"
+          for revision in "$EVENT_MERGE" "$EVENT_HEAD" "$EVENT_BASE"; do
+            [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+            test "$(git rev-parse "$revision^{commit}")" = "$revision"
+          done
+          test "$(git rev-parse HEAD)" = "$EVENT_MERGE"
+          test "$(git rev-parse "$EVENT_MERGE^1")" = "$EVENT_BASE"
+          test "$(git rev-parse "$EVENT_MERGE^2")" = "$EVENT_HEAD"
+          git archive "$EVENT_MERGE" | gzip > "$out/source.tar.gz"
+          git archive "$EVENT_HEAD" | gzip > "$out/head.tar.gz"
+          git archive "$EVENT_BASE" | gzip > "$out/main.tar.gz"
           # Preserve Git objects as well as working files for exact-revision recovery.
           # A bundle contains repository objects only, not checkout credentials or home state.
-          git bundle create "$out/source.bundle" HEAD refs/remotes/origin/main
+          git update-ref refs/qualification/merge "$EVENT_MERGE"
+          git update-ref refs/qualification/head "$EVENT_HEAD"
+          git update-ref refs/qualification/base "$EVENT_BASE"
+          git bundle create "$out/source.bundle" HEAD refs/qualification/merge refs/qualification/head refs/qualification/base
           git bundle verify "$out/source.bundle"
-          git rev-parse HEAD origin/main > "$out/source-sha.txt"
-          tar -czf "$out/dependencies.tar.gz" node_modules
-          tar -C "$RUNNER_TEMP/qualification-tools" -czf "$RUNNER_TEMP/tools-bundle/tools.tar.gz" node_modules package.json package-lock.json
+          for label in merge head base; do
+            printf '%s commit=%s tree=%s\n' "$label" \
+              "$(git rev-parse "refs/qualification/$label^{commit}")" \
+              "$(git rev-parse "refs/qualification/$label^{tree}")"
+          done > "$out/source-sha.txt"
+          # Build archive inputs from the checked commit, never the tested checkout.
+          stage="$(mktemp -d "$RUNNER_TEMP/qualification-stage.XXXXXX")"
+          project="$stage/project"
+          tools="$stage/tools"
+          mkdir -p "$project" "$tools" "$stage/home"
+          git archive "$EVENT_MERGE" | tar -x -C "$project"
+          (
+            cd "$project"
+            HOME="$stage/home" bun install --frozen-lockfile --ignore-scripts
+          )
+          git show "$EVENT_MERGE:.github/qualification-tools/package.json" > "$tools/package.json"
+          git show "$EVENT_MERGE:.github/qualification-tools/package-lock.json" > "$tools/package-lock.json"
+          python3 - "$tools/package-lock.json" <<'PY'
+          import json
+          import sys
+          from urllib.parse import urlsplit
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              packages = json.load(source)["packages"]
+          for name, package in packages.items():
+              if not name:
+                  continue
+              url = urlsplit(package.get("resolved", ""))
+              if (url.scheme != "https" or url.netloc != "registry.npmjs.org"
+                      or url.query or url.fragment or not package.get("integrity")
+                      or package.get("link")):
+                  raise SystemExit(f"Unapproved locked package input: {name}")
+          PY
+          : > "$stage/npm-userconfig"
+          : > "$stage/npm-globalconfig"
+          env -i PATH="$PATH" HOME="$stage/home" \
+            npm_config_userconfig="$stage/npm-userconfig" npm_config_globalconfig="$stage/npm-globalconfig" \
+            npm_config_cache="$stage/npm-cache" \
+            npm ci --prefix "$tools" --registry=https://registry.npmjs.org/ \
+              --ignore-scripts --no-audit --no-fund
+          # npm's disabled postinstall leaves a placeholder. Replace it only with
+          # the executable from the locked official Linux x64 package.
+          python3 - "$tools" "$stage" <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import stat
+          import sys
+          import tarfile
+          import urllib.request
+
+          tools, stage = map(Path, sys.argv[1:])
+          lock = json.loads((tools / "package-lock.json").read_text())
+          entry = lock["packages"]["node_modules/@opencode/cli-linux-x64"]
+          if entry["version"] != "2.5.1":
+              raise SystemExit("Unexpected CLI platform version")
+          url = entry["resolved"]
+          if url != "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.5.1.tgz":
+              raise SystemExit("Unexpected CLI platform source")
+          archive = stage / "cli-platform.tgz"
+          with urllib.request.urlopen(url) as response, archive.open("wb") as output:
+              shutil.copyfileobj(response, output)
+          digest = hashlib.sha512()
+          with archive.open("rb") as source:
+              for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                  digest.update(chunk)
+          if "sha512-" + base64.b64encode(digest.digest()).decode() != entry["integrity"]:
+              raise SystemExit("CLI platform integrity mismatch")
+          installed = tools / "node_modules/@opencode/cli-linux-x64/bin/opencode"
+          if installed.is_symlink() or not installed.is_file() or not os.access(installed, os.X_OK):
+              raise SystemExit("Invalid installed platform executable")
+          with tarfile.open(archive, "r:gz") as source:
+              matches = [member for member in source if member.name == "package/bin/opencode"]
+              if len(matches) != 1 or not matches[0].isfile() or not matches[0].mode & 0o111:
+                  raise SystemExit("Invalid locked platform executable")
+              with source.extractfile(matches[0]) as expected, installed.open("rb") as actual:
+                  while True:
+                      left, right = expected.read(1024 * 1024), actual.read(1024 * 1024)
+                      if left != right:
+                          raise SystemExit("Installed platform executable differs from locked archive")
+                      if not left:
+                          break
+          launcher = tools / "node_modules/@opencode/cli/bin/opencode.exe"
+          if launcher.is_symlink() or not launcher.is_file():
+              raise SystemExit("Invalid CLI launcher placeholder")
+          shutil.copyfile(installed, launcher)
+          launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+          for name in ("opencode", "opencode2"):
+              alias = tools / "node_modules/.bin" / name
+              if not alias.is_symlink() or os.readlink(alias) != "../@opencode/cli/bin/opencode.exe":
+                  raise SystemExit("Invalid CLI alias")
+          PY
+          # Only regular files, directories and contained relative links may
+          # enter either dependency archive.
+          python3 - "$project/node_modules" "$tools/node_modules" <<'PY'
+          import os
+          from pathlib import Path
+          import stat
+          import sys
+
+          for argument in sys.argv[1:]:
+              root = Path(argument).resolve(strict=True)
+              for directory, dirs, files in os.walk(root, followlinks=False):
+                  for name in dirs + files:
+                      path = Path(directory) / name
+                      mode = path.lstat().st_mode
+                      if stat.S_ISLNK(mode):
+                          if os.path.isabs(os.readlink(path)):
+                              raise SystemExit(f"Absolute link: {path}")
+                          try:
+                              path.resolve(strict=True).relative_to(root)
+                          except (ValueError, OSError, RuntimeError) as error:
+                              raise SystemExit(f"Invalid dependency link: {path}") from error
+                      elif not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                          raise SystemExit(f"Invalid dependency file type: {path}")
+          PY
+          tar -C "$project" -czf "$out/dependencies.tar.gz" node_modules
+          tar -C "$tools" -czf "$RUNNER_TEMP/tools-bundle/tools.tar.gz" node_modules package.json package-lock.json
+          # Validate the actual archives before extracting them into clean roots.
+          python3 - "$out/dependencies.tar.gz" "$RUNNER_TEMP/tools-bundle/tools.tar.gz" "$stage" <<'PY'
+          import posixpath
+          from pathlib import Path, PurePosixPath
+          import sys
+          import tarfile
+
+          dependencies, tools, stage = map(Path, sys.argv[1:])
+          for archive, label, roots in (
+              (dependencies, "project-extracted", {"node_modules"}),
+              (tools, "tools-extracted", {"node_modules", "package.json", "package-lock.json"}),
+          ):
+              target = stage / label
+              target.mkdir()
+              with tarfile.open(archive, "r:gz") as source:
+                  seen = set()
+                  for member in source:
+                      name = member.name.rstrip("/")
+                      parts = PurePosixPath(name).parts
+                      if (not parts or name.startswith("/") or any(p in ("", ".", "..") for p in name.split("/"))
+                              or parts[0] not in roots or name in seen):
+                          raise SystemExit(f"Invalid archive path: {member.name}")
+                      seen.add(name)
+                      if parts[0] != "node_modules" and (len(parts) != 1 or not member.isfile()):
+                          raise SystemExit(f"Invalid archive metadata: {name}")
+                      if member.issym() or member.islnk():
+                          link = member.linkname
+                          base = posixpath.dirname(name) if member.issym() else ""
+                          resolved = posixpath.normpath(posixpath.join(base, link))
+                          if (not link or link.startswith("/") or
+                                  resolved != "node_modules" and not resolved.startswith("node_modules/")):
+                              raise SystemExit(f"Invalid archive link: {name}")
+                      elif not (member.isfile() or member.isdir()):
+                          raise SystemExit(f"Invalid archive type: {name}")
+                  source.extractall(target, filter="data")
+              root = (target / "node_modules").resolve(strict=True)
+              for path in root.rglob("*"):
+                  if path.is_symlink():
+                      try:
+                          path.resolve(strict=True).relative_to(root)
+                      except (ValueError, OSError, RuntimeError) as error:
+                          raise SystemExit(f"Extracted link escapes: {path}") from error
+          PY
           cp "$(command -v bun)" "$out/bun"
+          # Compare the copied runtime with the independently pinned release asset,
+          # including when setup-bun reused a cached or pre-existing executable.
+          test "$(readlink -f "$(command -v bun)")" = "$(readlink -f "$BUN_PATH")"
+          case "$BUN_DOWNLOAD_URL" in
+            https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip)
+              digest=36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913
+              member=bun-linux-x64/bun
+              ;;
+            https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64-baseline.zip)
+              digest=c678040f14fe0440eb839d37cbd0ce4c051a32da72806ac97de6a6aab6bf728f
+              member=bun-linux-x64-baseline/bun
+              ;;
+            *) echo "Unsupported setup-bun download URL" >&2; exit 1 ;;
+          esac
+          curl --fail --location --silent --show-error "$BUN_DOWNLOAD_URL" -o "$RUNNER_TEMP/bun-reference.zip"
+          echo "$digest  $RUNNER_TEMP/bun-reference.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/bun-reference.zip" "$member" > "$RUNNER_TEMP/bun-reference"
+          cmp "$RUNNER_TEMP/bun-reference" "$out/bun"
+          for alias in opencode opencode2; do
+            version=$("$stage/tools-extracted/node_modules/.bin/$alias" --version)
+            case "$version" in
+              "2.5.1" | "opencode v2.5.1") ;;
+              *) exit 1 ;;
+            esac
+          done
+          (
+            cd "$stage/project-extracted"
+            "$out/bun" -e 'const p = require("./node_modules/@opencode/plugin/package.json"); if (p.version !== "2.4.2") throw Error("SDK version"); if (!Bun.resolveSync("@opencode/plugin", process.cwd())) throw Error("SDK resolution")'
+          )
+          (
+            cd "$stage/tools-extracted"
+            "$out/bun" -e 'const p = require("./node_modules/@opencode/codemode/package.json"); if (p.version !== "2.0.29") throw Error("Code Mode version"); if (!Bun.resolveSync("@opencode/codemode", process.cwd())) throw Error("Code Mode resolution")'
+          )
           cd "$out"
-          sha256sum source.tar.gz source.bundle main.tar.gz dependencies.tar.gz bun source-sha.txt > SHA256SUMS
+          sha256sum source.tar.gz head.tar.gz source.bundle main.tar.gz dependencies.tar.gz bun source-sha.txt > SHA256SUMS
           cd "$RUNNER_TEMP/tools-bundle"
           sha256sum tools.tar.gz > SHA256SUMS
           du -h "$out"/* ./*
       - uses: actions/upload-artifact@v4
         with:
           name: learning-qualification-workspace
-          path: ${{ runner.temp }}/qualification-workspace/
+          path: |
+            ${{ runner.temp }}/qualification-workspace/source.tar.gz
+            ${{ runner.temp }}/qualification-workspace/head.tar.gz
+            ${{ runner.temp }}/qualification-workspace/main.tar.gz
+            ${{ runner.temp }}/qualification-workspace/source.bundle
+            ${{ runner.temp }}/qualification-workspace/source-sha.txt
+            ${{ runner.temp }}/qualification-workspace/dependencies.tar.gz
+            ${{ runner.temp }}/qualification-workspace/bun
+            ${{ runner.temp }}/qualification-workspace/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: learning-qualification-tools
-          path: ${{ runner.temp }}/tools-bundle/
+          path: |
+            ${{ runner.temp }}/tools-bundle/tools.tar.gz
+            ${{ runner.temp }}/tools-bundle/SHA256SUMS
           if-no-files-found: error
           retention-days: 7

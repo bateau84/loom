@@ -5,6 +5,7 @@ resume implementation. Final assembled-candidate acceptance is a separate run.
 """
 from __future__ import annotations
 
+from host_versions import HOST_VERSION, SDK_VERSION
 import argparse
 import base64
 import hashlib
@@ -34,13 +35,13 @@ from installed_host_smoke import (
 
 READ_DENIAL_APPLICABILITY = {
     'name': 'E2-selective-session-read-policy-denial', 'status': 'NOT APPLICABLE',
-    'qualification': 'NOT APPLICABLE ON PINNED HOST 2.4.2; reassess on host/API change',
-    'host_version': '2.4.2', 'executed': False, 'evidence_kind': 'tagged source/version analysis, not installed execution',
-    'sources': ['v2.4.2 packages/plugin/src/promise/adapter.ts: session.get adapts host.session.get',
-                'v2.4.2 packages/core/src/session.ts: get delegates to sessions.forSession(sessionID).get()',
-                'v2.4.2 packages/core/src/session/session.ts: Session.get calls store.get and returns NotFoundError when absent'],
-    'rationale': 'In tagged v2.4.2, session.get delegates to direct lookup by ID and returns an existing Session or not-found; that path has no selective session-read ACL. permission.assert is a separate API and is not evidence that session.get enforces a read policy. This says nothing about synthetic execution permission.',
-    'authority': 'Tagged v2.4.2 source inspection for this upgrade; PR #182 only qualifies the historical 2.0.32 host. This is not installed execution or permission.assert evidence.',
+    'qualification': 'NOT APPLICABLE ON PINNED HOST 2.5.1; reassess on host/API change',
+    'host_version': '2.5.1', 'executed': False, 'evidence_kind': 'tagged source/version analysis, not installed execution',
+    'sources': ['v2.5.1 (d98c6c18) packages/plugin/src/promise/adapter.ts: session.get adapts host.session.get',
+                'v2.5.1 (d98c6c18) packages/core/src/session.ts: get is sessions.operations.get',
+                'v2.5.1 (d98c6c18) packages/core/src/session/session.ts: Session.get calls store.get and returns NotFoundError when absent'],
+    'rationale': 'In tagged v2.5.1, as in v2.4.2, session.get delegates to direct lookup by ID and returns an existing Session or not-found; that path has no selective session-read ACL. The 2.5.1 closed-worker requireOpen check guards prompt/run paths, not get. permission.assert is a separate API and is not evidence that session.get enforces a read policy. This says nothing about synthetic execution permission.',
+    'authority': 'Tagged v2.5.1 source re-inspection for the 2.5.1 adoption candidate (the v2.4.2 inspection is historical); PR #182 only qualifies the historical 2.0.32 host. This is not installed execution or permission.assert evidence.',
 }
 REQUIRED_INSTALLED_CHECKS = {
     'E1-no-plan-manual-question', 'E1-storage-failure-zero-contact', 'E6-typed-role-native-dispatch',
@@ -66,7 +67,8 @@ def qualification_status(checks, version):
     if any(by_name[name]['status'] != 'PASS' for name in REQUIRED_INSTALLED_CHECKS):
         return 'UNPROVEN'
     applicability = by_name.get(READ_DENIAL_APPLICABILITY['name'])
-    if version != '2.4.2' or applicability != READ_DENIAL_APPLICABILITY:
+    if version != HOST_VERSION or version != READ_DENIAL_APPLICABILITY['host_version'] \
+            or applicability != READ_DENIAL_APPLICABILITY:
         return 'UNPROVEN'
     return 'PASS' if all(row['status'] == 'PASS' or row == applicability for row in checks) else 'UNPROVEN'
 
@@ -492,7 +494,7 @@ def unchanged_rows(path, saved):
                 require(row in current, f'Historical raw row changed: {table}: {row}')
 
 
-def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sdk='2.4.2',
+def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sdk=SDK_VERSION,
         disable_watcher=False, duplicate_control=False):
     output.mkdir(parents=True, exist_ok=False)
     report = {'status': 'UNPROVEN', 'kind': 'installed-question-production-path', 'checks': [],
@@ -511,13 +513,13 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
     report['harness_sha256'] = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
                                for name in ['server.ts', 'tests/installed_questions.py', 'tests/installed_host_smoke.py',
                                             'tests/question-host/server.ts', 'tests/question-host/provider.mjs']}
-    report['expected_versions'] = {'sdk': expected_sdk, 'host': '2.4.2'}
+    report['expected_versions'] = {'sdk': expected_sdk, 'host': HOST_VERSION}
     report['observed_versions'] = {
         'sdk': report['candidate_artifact']['sdk_version'],
         'host': subprocess.check_output([executable, '--version'], text=True, timeout=15).strip(),
     }
     report['sdk_version'] = report['observed_versions']['sdk']
-    host_ok = report['observed_versions']['host'] in ('2.4.2', 'opencode v2.4.2')
+    host_ok = report['observed_versions']['host'] in (HOST_VERSION, 'opencode v' + HOST_VERSION)
     if report['observed_versions']['sdk'] != report['expected_versions']['sdk'] or not host_ok:
         report['status'] = 'FAIL'
         report['error'] = ('Version profile mismatch: '
@@ -542,7 +544,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
         report['private_root'] = str(root)
         report['versions'] = {name: subprocess.check_output(cmd, env=env, text=True, timeout=15).strip()
                               for name, cmd in [('host', [executable, '--version']), ('bun', ['bun', '--version']), ('node', ['node', '--version'])]}
-        require(report['versions']['host'] in ('2.4.2', 'opencode v2.4.2'), 'Requires exact unmodified host 2.4.2')
+        require(report['versions']['host'] in (HOST_VERSION, 'opencode v' + HOST_VERSION), 'Requires exact unmodified host ' + HOST_VERSION)
         subprocess.run(['git', 'init', '-q', str(project)], env=env, check=True)
         roles = ['asker', 'respondent', 'reader', 'switched']
         agents = {'question-' + role: {'description': role + ' fixture', 'mode': 'primary', 'model': 'question-fixture/' + role,
@@ -570,7 +572,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
                 owned_hosts.append(owned)
                 report['owned_hosts'].append({'pid': owned.proc.pid, 'label': label, 'url': owned.url})
                 try:
-                    require(json.loads(owned.get('/api/info', 'info'))['version'] == '2.4.2', 'Wrong actual server')
+                    require(json.loads(owned.get('/api/info', 'info'))['version'] == HOST_VERSION, 'Wrong actual server')
                     owned.wait_roster('/api/plugin', 'plugins', lambda xs: all(any(p['id'] == name and p.get('state', {}).get('status') == 'active' for p in xs)
                                      for name in ['loom', 'loom.question.fixture']))
                     return owned
@@ -1456,7 +1458,7 @@ def run(executable, repo, output, artifact, plugin, expected_plugin, expected_sd
             report['component_obligation'] = {'status': 'SEPARATE COMPONENT PROOF REQUIRED',
                                              'command': 'bun test tests/question-host/get-rejection.test.ts',
                                              'boundary': 'SDK session.get rejection through production registered answer/adapter after actual commit; never installed PASS evidence'}
-            report['status'] = qualification_status(report['checks'], '2.4.2')
+            report['status'] = qualification_status(report['checks'], HOST_VERSION)
         except Exception as error:  # noqa: BLE001 -- persist any failed qualification scenario in its report.
             report['status'] = 'FAIL'
             report['error'] = f'{type(error).__name__}: {error}'
@@ -1493,7 +1495,7 @@ def main():
     parser.add_argument('--artifact', type=Path, required=True, help='Exact npm candidate tarball installed at --plugin')
     parser.add_argument('--plugin', type=Path, required=True, help='Installed candidate plugin directory')
     parser.add_argument('--expect-plugin-version', required=True)
-    parser.add_argument('--expect-sdk-version', default='2.4.2')
+    parser.add_argument('--expect-sdk-version', default=SDK_VERSION)
     parser.add_argument('--disable-filewatcher', action='store_true', help='Owned disposable host only; watcher behavior not qualified')
     parser.add_argument('--duplicate-input-control', action='store_true', help='Inject one real extra native input and require the normal oracle to reject it')
     args = parser.parse_args()

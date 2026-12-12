@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,7 +18,7 @@ from urllib.error import HTTPError
 from installed_host_smoke import PrivateHost, isolated_environment, require
 from installed_instruction_variants import request, verify_host_version
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 FIXTURE_ID = "loom.host-trust.qualification.fixture"
 
 
@@ -60,6 +61,10 @@ def run(args) -> dict:
         ],
     }
     host = None
+    stage = "setup"
+    finalization = "PASS"
+    if args.public_report is not None:
+        args.public_report.unlink(missing_ok=True)
     try:
         fixture = repository / "tests/host-trust/server.ts"
         require(fixture.is_file(), "Native trust fixture is missing")
@@ -108,6 +113,7 @@ def run(args) -> dict:
                     owned.close()
                     raise
 
+            stage = "initial-host"
             host = start("initial")
             require(request(host, "GET", "/api/session") == [],
                     "Pre-aborted native create left a Session before the probe created any")
@@ -121,6 +127,7 @@ def run(args) -> dict:
                 require(isinstance(info, dict) and isinstance(info.get("id"), str), "Missing native Session")
                 return info["id"]
 
+            stage = "origin-identity"
             parent = create()
             child = create(parent)
             continuation = create()
@@ -152,6 +159,7 @@ def run(args) -> dict:
                     "metadata": {"human": True, "candidateHash": "caller-provided"},
                 })
 
+            stage = "permission-decisions"
             allowed = ask(parent, "trust-probe-allow", "preallowed")
             denied = ask(parent, "trust-probe-deny", "denied")
             require(allowed.get("effect") == "allow" and denied.get("effect") == "deny",
@@ -183,6 +191,7 @@ def run(args) -> dict:
             require(request(host, "GET", "/api/session/" + parent + "/permission") == [],
                     "Rejected permission remained pending")
             report["checks"].append("native-programmatic-denial-clears-pending")
+            stage = "restart-and-pending-permission"
             interrupted = ask(parent, "trust-probe-ask", "pending-at-shutdown")
             require(interrupted.get("effect") == "ask", "Missing pending request before shutdown")
             before = {session: request(host, "GET", "/api/session/" + session + "/inbox")
@@ -203,6 +212,7 @@ def run(args) -> dict:
             expect_http(404, lambda: request(host, "POST", "/api/session/" + parent +
                         "/permission/" + interrupted["id"] + "/reply", {"decision": "once"}))
             report["checks"].append("shutdown-clears-pending-permission-and-old-reply-rejected")
+            stage = "no-inference-and-aborted-create"
             require(request(host, "GET", "/api/session/active") == {}, "Probe unexpectedly started model work")
             for session in (parent, child, continuation):
                 require(request(host, "GET", "/api/experimental/session/" + session +
@@ -224,9 +234,36 @@ def run(args) -> dict:
         report["error"] = str(error)
         raise
     finally:
-        if host is not None:
-            host.close()
-        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        try:
+            if host is not None:
+                host.close()
+            (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        except Exception:
+            finalization = "FAIL"
+            raise
+        finally:
+            if args.public_report is not None:
+                public = {
+                    "kind": "installed-host-trust-counterexamples",
+                    "status": report["status"],
+                    "stage": stage,
+                    "finalization": finalization,
+                    "checks": report["checks"],
+                    "origin_independence": "BLOCKED",
+                    "direct_human_consent": "UNPROVEN",
+                    "model_requests": report["model_requests"],
+                }
+                temporary_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                            mode="w", encoding="utf-8", dir=args.public_report.parent,
+                            prefix=".trust-", delete=False) as temporary:
+                        temporary_path = Path(temporary.name)
+                        temporary.write(json.dumps(public, indent=2) + "\n")
+                    os.replace(temporary_path, args.public_report)
+                finally:
+                    if temporary_path is not None:
+                        temporary_path.unlink(missing_ok=True)
     return report
 
 
@@ -235,6 +272,7 @@ def main() -> None:
     parser.add_argument("--opencode", type=Path, required=True)
     parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--report-directory", type=Path, required=True)
+    parser.add_argument("--public-report", type=Path)
     parser.add_argument("--disable-watcher", action="store_true")
     report = run(parser.parse_args())
     print(json.dumps({key: report[key] for key in ("status", "checks", "origin_independence", "direct_human_consent")}))

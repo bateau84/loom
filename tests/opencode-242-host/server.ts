@@ -1,14 +1,16 @@
-/** Test-only Promise API and native instruction probes. No production code or provider mutation. */
+/** Qualified-host compatibility witness (introduced for 2.4.2; the path is kept
+ * for evidence traceability). Test-only Promise API and native instruction probes. No production code or provider mutation. */
 import { Plugin } from "@opencode/plugin"
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { QUALIFIED_OPENCODE_HOST } from "../../src/host-version.js"
 
 export default Plugin.define({
   id: "loom.opencode242.compatibility.fixture",
   async setup(ctx) {
     const root = process.env.LOOM_OPENCODE_242_FIXTURE
-    if (!root || ctx.app.version !== "2.4.2" || resolve(ctx.location.directory) !== resolve(join(root, "project")))
-      throw new Error("Compatibility fixture requires exact private 2.4.2 host")
+    if (!root || ctx.app.version !== QUALIFIED_OPENCODE_HOST || resolve(ctx.location.directory) !== resolve(join(root, "project")))
+      throw new Error("Compatibility fixture requires the exact private qualified host " + QUALIFIED_OPENCODE_HOST)
     const audit = (type: string, data: unknown) => appendFileSync(join(root, "compatibility.ndjson"),
       JSON.stringify({ type, data }) + "\n")
     const regs: Array<{ dispose(): Promise<void> }> = []

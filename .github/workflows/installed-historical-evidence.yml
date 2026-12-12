@@ -32,8 +32,8 @@ jobs:
           npm pack --json --pack-destination "$RUNNER_TEMP/loom-historical-package" > "$RUNNER_TEMP/loom-historical-package/pack.json"
           ARTIFACT=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/loom-historical-package/pack.json")
           npm install --prefix "$RUNNER_TEMP/loom-historical-install" --no-audit --no-fund "$RUNNER_TEMP/loom-historical-package/$ARTIFACT"
-      - name: Install unmodified pinned OpenCode 2.4.2
-        run: npm install --prefix "$RUNNER_TEMP/loom-historical-host" --no-audit --no-fund @opencode/cli@2.4.2
+      - name: Install unmodified pinned OpenCode 2.5.1
+        run: npm install --prefix "$RUNNER_TEMP/loom-historical-host" --no-audit --no-fund @opencode/cli@2.5.1
       - name: Verify controlled installed T05 producer-to-consumer journey
         shell: bash
         run: |
@@ -45,12 +45,39 @@ jobs:
             --repository "$GITHUB_WORKSPACE" \
             --expect-head "${{ github.event.pull_request.head.sha }}" \
             --expect-plugin-version "$(node -p 'require("./package.json").version')" \
-            --report-directory "$RUNNER_TEMP/loom-t05-installed-report"
+            --report-directory "$RUNNER_TEMP/loom-t05-installed-report" > "$RUNNER_TEMP/loom-t05-console.log" 2>&1
+      - name: Project bounded T05 outcomes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/loom-t05-installed-report/report.json" "$RUNNER_TEMP/loom-t05-public.json" <<'PYCODE' 2> "$RUNNER_TEMP/loom-t05-projection.log"
+          import json, re, sys
+          from pathlib import Path
+
+          source, destination = map(Path, sys.argv[1:])
+          if source.exists():
+              report = json.loads(source.read_text())
+              status = report.get("status")
+              if status not in {"UNPROVEN", "CONTROLLED INSTALLED LOCAL JOURNEY PASS"}:
+                  raise ValueError("Unexpected T05 status")
+              cases = report.get("cases")
+              if not isinstance(cases, list):
+                  raise ValueError("Unexpected T05 cases")
+              result = {"status": status, "production_authority": "UNAVAILABLE", "case_count": len(cases)}
+              identity = report.get("identity")
+              if identity is not None:
+                  head = identity.get("source_head")
+                  count = identity.get("runtime_files_checked")
+                  if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head) or type(count) is not int or count < 0:
+                      raise ValueError("Unexpected candidate identity")
+                  result.update(source_head=head, runtime_files_checked=count)
+              destination.write_text(json.dumps(result, indent=2) + "\n")
+          PYCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-t05-journey-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-t05-installed-report/
+          path: ${{ runner.temp }}/loom-t05-public.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify installed T06 actual GitHub owner journey
@@ -68,12 +95,13 @@ jobs:
             --repository "$GITHUB_WORKSPACE" \
             --expect-head "${{ github.event.pull_request.head.sha }}" \
             --expect-plugin-version "$(node -p 'require("./package.json").version')" \
-            --report-directory "$RUNNER_TEMP/loom-t06-installed-report"
+            --report-directory "$RUNNER_TEMP/loom-t06-installed-report" \
+            --public-report "$RUNNER_TEMP/loom-t06-public.json" > "$RUNNER_TEMP/loom-t06-console.log" 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-t06-github-journey-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-t06-installed-report/report.json
+          path: ${{ runner.temp }}/loom-t06-public.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify installed T07 actual GitHub document journey
@@ -91,12 +119,13 @@ jobs:
             --repository "$GITHUB_WORKSPACE" \
             --expect-head "${{ github.event.pull_request.head.sha }}" \
             --expect-plugin-version "$(node -p 'require("./package.json").version')" \
-            --report-directory "$RUNNER_TEMP/loom-t07-installed-report"
+            --report-directory "$RUNNER_TEMP/loom-t07-installed-report" \
+            --public-report "$RUNNER_TEMP/loom-t07-public.json" > "$RUNNER_TEMP/loom-t07-console.log" 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-t07-document-journey-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-t07-installed-report/report.json
+          path: ${{ runner.temp }}/loom-t07-public.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify installed T07.1 actual documentary continuity journey
@@ -114,12 +143,13 @@ jobs:
             --repository "$GITHUB_WORKSPACE" \
             --expect-head "${{ github.event.pull_request.head.sha }}" \
             --expect-plugin-version "$(node -p 'require("./package.json").version')" \
-            --report-directory "$RUNNER_TEMP/loom-t071-installed-report"
+            --report-directory "$RUNNER_TEMP/loom-t071-installed-report" \
+            --public-report "$RUNNER_TEMP/loom-t071-public.json" > "$RUNNER_TEMP/loom-t071-console.log" 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-t07-continuity-journey-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-t071-installed-report/report.json
+          path: ${{ runner.temp }}/loom-t071-public.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify current-host T04 product-owned read admission
@@ -133,11 +163,41 @@ jobs:
           --expect-head "${{ github.event.pull_request.head.sha }}"
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-t04-installed-report"
+          > "$RUNNER_TEMP/loom-t04-console.log" 2>&1
+      - name: Project bounded T04 outcomes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/loom-t04-installed-report/report.json" "$RUNNER_TEMP/loom-t04-public.json" <<'PYCODE'
+          import json, sys
+          from pathlib import Path
+
+          source, destination = map(Path, sys.argv[1:])
+          if source.exists():
+              report = json.loads(source.read_text())
+              statuses = {
+                  "UNPROVEN",
+                  "CONTROLLED PRODUCT/NATIVE WITNESS PASS",
+                  "CONTROLLED PRODUCT/NATIVE WITNESS PASS; NATIVE PENDING ASSERTION SETTLEMENT UNAVAILABLE",
+              }
+              status = report.get("status")
+              if status not in statuses:
+                  raise ValueError("Unexpected T04 status")
+              result = {"status": status, "production_authority": "UNAVAILABLE"}
+              cancellation = report.get("native_cancellation")
+              if cancellation is not None:
+                  before = cancellation.get("before_final")
+                  pending = cancellation.get("pending_assertion")
+                  if before != "PASS" or pending not in {"PASS", "HOST_PENDING_SETTLEMENT_UNAVAILABLE"}:
+                      raise ValueError("Unexpected T04 cancellation result")
+                  result["native_cancellation"] = {"before_final": before, "pending_assertion": pending}
+              destination.write_text(json.dumps(result, indent=2) + "\n")
+          PYCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-t04-read-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-t04-installed-report/
+          path: ${{ runner.temp }}/loom-t04-public.json
           if-no-files-found: warn
           retention-days: 7
       - name: Verify installed historical evidence through registered native tools
@@ -151,10 +211,42 @@ jobs:
           --expect-head "${{ github.event.pull_request.head.sha }}"
           --expect-plugin-version "$(node -p 'require("./package.json").version')"
           --report-directory "$RUNNER_TEMP/loom-historical-installed-report"
+          > "$RUNNER_TEMP/loom-historical-console.log" 2>&1
+      - name: Project bounded historical outcomes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/loom-historical-installed-report/report.json" "$RUNNER_TEMP/loom-historical-public.json" <<'PYCODE' 2> "$RUNNER_TEMP/loom-historical-projection.log"
+          import json, re, sys
+          from pathlib import Path
+
+          source, destination = map(Path, sys.argv[1:])
+          if source.exists():
+              report = json.loads(source.read_text())
+              status = report.get("status")
+              if status not in {"UNPROVEN", "PASS", "FAIL"}:
+                  raise ValueError("Unexpected historical status")
+              checks = report.get("checks")
+              if not isinstance(checks, list):
+                  raise ValueError("Unexpected historical checks")
+              result = {"status": status, "check_count": len(checks)}
+              if status == "FAIL":
+                  primary = isinstance(report.get("error"), str)
+                  audit = isinstance(report.get("audit_error"), str)
+                  result["audit_finalization_failed"] = audit
+                  result["failure_kind"] = ("BOTH" if primary and audit else "PRIMARY" if primary
+                                            else "AUDIT_FINALIZATION" if audit else "INCONCLUSIVE")
+              head = report.get("source_head")
+              if head is not None:
+                  if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+                      raise ValueError("Unexpected source head")
+                  result["source_head"] = head
+              destination.write_text(json.dumps(result, indent=2) + "\n")
+          PYCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: installed-historical-evidence-${{ github.sha }}
-          path: ${{ runner.temp }}/loom-historical-installed-report/
+          path: ${{ runner.temp }}/loom-historical-public.json
           if-no-files-found: warn
           retention-days: 7

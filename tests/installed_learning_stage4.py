@@ -29,7 +29,7 @@ from installed_learning_stage3 import make_session, report_result, until
 from installed_questions import Scenario, audit_session, events, final_events, request, result_value
 
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 CHECKS = {
     "S4-native-authored-whole-objective-source-preparation",
     "S4-native-stable-request-review-and-issue-replay",
@@ -446,7 +446,7 @@ def run(args) -> dict:
         require(not subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"], text=True).strip(),
                 "Installed Stage 4 qualification requires a clean exact source candidate")
         result["candidate"] = installed_plugin_inventory(
-            args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, HOST)
+            args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
         runtime = [repo / "server.ts", *[path for path in (repo / "src").rglob("*") if path.is_file()]]
         require(all((args.plugin / path.relative_to(repo)).is_file()
                     and sha(path) == sha(args.plugin / path.relative_to(repo)) for path in runtime),

@@ -68,7 +68,7 @@ const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;r
   let host:Awaited<ReturnType<typeof registeredLoom>>|undefined,db:Database|undefined
   try{
     f.closeConnection()
-    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.4.2",core:createLoomCore(author,reader)})
+    host=await registeredLoom([], {directory:f.project,stateHome:f.stateHome,versionedHost:true,hostVersion:"2.5.1",core:createLoomCore(author,reader)})
     db=new Database(f.path)
     const locator=(oid:string)=>"https://github.com/"+repo+"/commit/"+oid
     const known=(oid:string)=>({kind:"known",ref:{kind:"github",locator:locator(oid)}})

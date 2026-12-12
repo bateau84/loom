@@ -1,6 +1,7 @@
 """No-inference installed OpenCode boot probe; NOT the two-agent acceptance test."""
 from __future__ import annotations
 
+from host_versions import HOST_VERSION, SDK_VERSION
 import argparse
 import base64
 import hashlib
@@ -221,8 +222,8 @@ def installed_plugin_inventory(artifact: Path, plugin: Path, expected_version: s
 
 def run_probe(executable: str, repo: Path, output: Path, expected: str, disable_watcher: bool = False,
               plugin: Path | None = None, artifact: Path | None = None,
-              expected_plugin: str | None = None, expected_sdk: str = "2.4.2",
-              profile: str = "canonical-2.4.2") -> dict:
+              expected_plugin: str | None = None, expected_sdk: str = SDK_VERSION,
+              profile: str = "canonical-" + HOST_VERSION) -> dict:
     require(os.name == "posix", "This isolated process-group probe currently supports POSIX only")
     output.mkdir(parents=True, exist_ok=True)
     report = {"status": "running", "kind": "installed-host-boot-only", "profile": profile, "expected_version": expected,
@@ -252,8 +253,8 @@ def run_probe(executable: str, repo: Path, output: Path, expected: str, disable_
             for label, enabled in [("baseline", False), ("with-loom", True), ("restart", True), ("removed", False)]:
                 native_config = host_config(plugin.resolve() if enabled else None)
                 # Fresh isolated state only. On the restart leg, exercise the
-                # 2.4.2 native default without creating or running an automation.
-                automation_default = label == "restart" and expected == "2.4.2"
+                # qualified host's native default without creating or running an automation.
+                automation_default = label == "restart" and expected == HOST_VERSION
                 if automation_default:
                     native_config.pop("automations")
                 config.write_text(json.dumps(native_config) + "\n")
@@ -314,12 +315,12 @@ if __name__ == "__main__":
     parser.add_argument("--opencode", required=True, type=Path, help="Already installed CLI; nothing is installed by this script")
     parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--report-directory", required=True, type=Path)
-    parser.add_argument("--expect-version", default="2.4.2")
+    parser.add_argument("--expect-version", default=HOST_VERSION)
     parser.add_argument("--plugin", required=True, type=Path, help="Installed candidate package directory")
     parser.add_argument("--artifact", required=True, type=Path, help="Exact npm package tarball installed at --plugin")
     parser.add_argument("--expect-plugin-version", required=True)
-    parser.add_argument("--expect-sdk-version", default="2.4.2")
-    parser.add_argument("--profile", default="canonical-2.4.2", help="Explicit compatibility profile identity for the report")
+    parser.add_argument("--expect-sdk-version", default=SDK_VERSION)
+    parser.add_argument("--profile", default="canonical-" + HOST_VERSION, help="Explicit compatibility profile identity for the report")
     parser.add_argument("--disable-filewatcher", action="store_true", help="Owned disposable hosts only; does not qualify watcher behavior")
     args = parser.parse_args()
     try:

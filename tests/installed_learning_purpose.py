@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import time
 
+from host_versions import SDK_VERSION
 from installed_host_smoke import PrivateHost, installed_plugin_inventory, isolated_environment, require
 from installed_incremental_learning import checkpoint_identity, member_sources, settled, snapshot
 from installed_instruction_variants import verify_host_version
@@ -151,7 +152,7 @@ def run(args) -> dict:
         require(report["source_head"] == args.expect_head, "Native purpose proof differs from the expected candidate head")
         require(not subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"], text=True).strip(),
                 "Installed purpose qualification requires a clean exact candidate")
-        report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, HOST)
+        report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
         runtime = [repo / "server.ts", *[path for path in (repo / "src").rglob("*") if path.is_file()]]
         require(all((args.plugin / path.relative_to(repo)).is_file() and sha(path) == sha(args.plugin / path.relative_to(repo)) for path in runtime),
                 "Installed production runtime differs from the candidate")

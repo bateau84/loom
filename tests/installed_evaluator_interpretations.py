@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 
+from host_versions import SDK_VERSION
 from installed_evaluator_execution import (
     Case, HOST, assert_admissions, assert_retrospective_delivery, encoded,
     inventory, native, sha, until,
@@ -233,7 +234,7 @@ def run(args):
         result["source_dirty"] = bool(subprocess.check_output(["git", "-C", str(args.repository), "status", "--porcelain"], text=True).strip())
         require(args.allow_dirty_development or not result["source_dirty"], "Qualification requires a clean exact source candidate")
         result["development_only"] = args.allow_dirty_development
-        result["candidate"] = installed_plugin_inventory(args.artifact, args.plugin, args.expect_plugin_version, HOST)
+        result["candidate"] = installed_plugin_inventory(args.artifact, args.plugin, args.expect_plugin_version, SDK_VERSION)
         runtime = [args.repository / "server.ts", *[path for path in (args.repository / "src").rglob("*") if path.is_file()]]
         require(all((args.plugin / path.relative_to(args.repository)).is_file()
                     and sha(path) == sha(args.plugin / path.relative_to(args.repository)) for path in runtime),

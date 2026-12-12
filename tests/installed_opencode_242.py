@@ -1,4 +1,5 @@
-"""Focused 2.4.2 compatibility qualification through the packed plugin and native host.
+"""Focused qualified-host compatibility witness (introduced for 2.4.2; now the
+witness for the single qualified host in host_versions.HOST_VERSION) through the packed plugin and native host.
 
 No production automation or evaluator implementation is activated. Only the
 explicit disposable compatibility agent registers two test automations, one
@@ -20,7 +21,7 @@ from installed_instruction_variants import idle, request, verify_host_version
 from installed_native_review import ReviewScenario, wait_for
 from installed_questions import audit_session, event_count, events
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 FIXTURE = "loom.opencode242.compatibility.fixture"
 
 
@@ -79,7 +80,7 @@ def run(args):
     host = None
     try:
         report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(),
-                                                          args.expect_plugin_version, HOST)
+                                                          args.expect_plugin_version, SDK_VERSION)
         report["source_head"] = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         runtime = ["server.ts", *[str(p.relative_to(repo)) for p in (repo / "src").rglob("*") if p.is_file()]]
         require(all((repo / name).read_bytes() == (args.plugin / name).read_bytes() for name in runtime),

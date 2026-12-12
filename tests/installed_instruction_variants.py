@@ -23,7 +23,7 @@ from installed_host_smoke import (
     PrivateHost, installed_plugin_inventory, isolated_environment, require,
 )
 
-HOST = "2.4.2"
+from host_versions import HOST_VERSION as HOST, SDK_VERSION
 KEY = "loom.variant.test"
 MARKER = "LOOM_VARIANT_TEST_ONLY_V1"
 CANDIDATE = MARKER + "\nThis is a transport marker, not behavior guidance."
@@ -297,7 +297,7 @@ def run(args) -> dict:
     output.mkdir(parents=True, exist_ok=False)
     report: dict = {
         "status": "UNPROVEN", "kind": "installed-session-variant-mechanics",
-        "expected_host": HOST, "expected_sdk": HOST, "checks": [],
+        "expected_host": HOST, "expected_sdk": SDK_VERSION, "checks": [],
         "limitations": [
             "This is a test-only explicit instruction entry, not automatic Loom assignment.",
             "No claim of behavior improvement, live-provider exposure or model understanding.",
@@ -311,7 +311,7 @@ def run(args) -> dict:
         require((args.repository / "tests/variant-host/server.ts").is_file(), "Fixture missing")
         require((args.repository / "node_modules/@opencode/plugin").is_dir(), "bun install is required")
         report["candidate_artifact"] = installed_plugin_inventory(
-            args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, HOST)
+            args.artifact.resolve(), args.plugin.resolve(), args.expect_plugin_version, SDK_VERSION)
         version = subprocess.check_output([str(args.opencode.resolve()), "--version"],
                                           text=True, timeout=15).strip()
         verify_host_version(version)

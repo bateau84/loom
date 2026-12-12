@@ -6,6 +6,7 @@ The installed Loom artifact owns all objective and ledger writes.
 """
 from __future__ import annotations
 
+from host_versions import HOST_VERSION, SDK_VERSION
 import argparse
 import hashlib
 import json
@@ -231,20 +232,20 @@ def run(args):
     output = args.report_directory.resolve()
     output.mkdir(parents=True, exist_ok=False)
     report = {"status": "UNPROVEN", "kind": "installed-objective-mechanics",
-              "scope": "Exact OpenCode 2.4.2 + installed Loom artifact + local scripted model",
+              "scope": "Exact OpenCode " + HOST_VERSION + " + installed Loom artifact + local scripted model",
               "limitations": ["Fixture-driven native edits, not model reasoning or a real engineering work audit.",
                               "Actual Python runtime checks, but their QA records are authored interpretations.",
                               "Sanitized native exports are not cryptographic proofs of complete Session history."]}
     try:
         report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin.resolve(),
-                                                         args.expect_plugin_version, "2.4.2")
+                                                         args.expect_plugin_version, SDK_VERSION)
         report["source_sha256"] = {str(path): hashlib.sha256((args.repository / path).read_bytes()).hexdigest()
                                    for path in (Path("tests/installed_objectives.py"),
                                                 Path("tests/question-host/server.ts"),
                                                 Path("src/objectives.ts"))}
         version = subprocess.check_output([str(args.opencode.resolve()), "--version"],
                                           text=True, timeout=15).strip()
-        require(version in ("2.4.2", "opencode v2.4.2"), "Unexpected exact OpenCode host: " + version)
+        require(version in (HOST_VERSION, "opencode v" + HOST_VERSION), "Unexpected exact OpenCode host: " + version)
         report["host_version"] = version
         with (tempfile.TemporaryDirectory(prefix="loom-objectives-") as private,
               audit_session(Path(private).resolve()) as audit):
@@ -271,7 +272,7 @@ def run(args):
                 def start(label):
                     host = PrivateHost(str(args.opencode.resolve()), project, env, output, label)
                     try:
-                        require(json.loads(host.get("/api/info", "info"))["version"] == "2.4.2",
+                        require(json.loads(host.get("/api/info", "info"))["version"] == HOST_VERSION,
                                 "Wrong installed host version")
                         host.wait_roster("/api/plugin", "plugins", lambda xs:
                             all(any(p["id"] == name and p.get("state", {}).get("status") == "active"

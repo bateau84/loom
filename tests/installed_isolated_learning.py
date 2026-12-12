@@ -23,6 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from host_versions import SDK_VERSION
 from installed_evaluator_execution import (
     Case, PROVIDER, assert_admissions, assert_retrospective_delivery, inventory, method, until,
 )
@@ -599,7 +600,7 @@ def run(args):
         if dirty:
             report["qualification"] = "DEVELOPMENT ONLY: dirty source tree; not final candidate evidence"
             report["dirty_source"] = dirty
-        report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin, args.expect_plugin_version, HOST)
+        report["candidate"] = installed_plugin_inventory(args.artifact.resolve(), args.plugin, args.expect_plugin_version, SDK_VERSION)
         runtime = [repo / "server.ts", *[path for path in (repo / "src").rglob("*") if path.is_file()]]
         require(all((args.plugin / path.relative_to(repo)).is_file() and sha(path) == sha(args.plugin / path.relative_to(repo))
                     for path in runtime), "Installed runtime differs from candidate")
