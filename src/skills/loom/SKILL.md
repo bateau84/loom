@@ -89,7 +89,7 @@ Investigation and preparation grant no source/execution authority or genuine-rea
 
 ## Write and review honestly
 
-Record results, claims and supported/qualified concerns. Every agent records relevant concerns; General routes blockers, Critic checks evidence. Handoff is not resolution. Concern IDs are not observation `evidence_ids`; append follow-ups. Put work status in [continuity](../../../docs/user-docs/handoffs.md#preserve-operational-follow-up), not system docs.
+Every agent records results, claims and concerns, distinguishing suspected from confirmed. General routes blockers; a critic checks evidence. Handoff is not resolved work. Consolidate with source Action/`record_id`; concern IDs are not observation `evidence_ids`. Append follow-ups. Keep work status in [continuity](../../../docs/user-docs/handoffs.md#preserve-operational-follow-up), not system docs.
 
 `evidence_ids`: same-Action or same-Session unscoped observations only. Observations retain digests, not bodies; artifact_refs are unverified pointers. `session_only:true`: query caller history including Actions, or add in Session scope; no work IDs. Never record credentials/secrets; text is not redacted.
 
