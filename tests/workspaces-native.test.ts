@@ -72,7 +72,7 @@ test("managed scratch creation, release, removal and exact lifecycle records sur
     expect((await f.remove(first.id) as Workspace).last_record_id).toBe(removed.last_record_id)
     const records = f.store.records({ action_id: action.id, limit: 50 }).items
     expect(records.filter(record => record.data.phase === "workspace-lifecycle").map(record => record.data.operation))
-      .toEqual(["create-intent", "allocated", "created", "released", "remove-intent", "removed"])
+      .toEqual(["create-intent", "allocated", "create-effect-completed", "created", "released", "remove-intent", "remove-effect-completed", "removed"])
     expect(records.find(record => record.id === removed.last_record_id)?.data.path).toBe(first.path)
     expect((await f.execute({ operation: "list", include_removed: true }) as { items: Workspace[] }).items).toHaveLength(1)
     expect((await f.execute({ operation: "list" }) as { items: Workspace[] }).items).toHaveLength(0)
@@ -239,6 +239,31 @@ test("a moved worktree with a detached commit keeps its Git registration and rec
   } finally { await f.close() }
 })
 
+for (const kind of ["directory", "worktree"] as const) test(`pre-existing missing ${kind} cannot be certified removed by a new removal intent`, async () => {
+  const f = await fixture()
+  try {
+    if (kind === "worktree") await f.initializeGit()
+    const workspace = await f.create("moved-resource", "work", kind)
+    await writeFile(join(workspace.path, "continuation.txt"), "unfinished engineering work\n")
+    await f.release(workspace.id)
+    const moved = join(f.directory, "unmanaged-relocation")
+    if (kind === "worktree") {
+      await f.git("worktree", "move", "--", workspace.path, moved)
+      expect((await f.git("worktree", "list", "--porcelain")).includes(workspace.path)).toBe(false)
+    } else await rename(workspace.path, moved)
+    await expect(f.remove(workspace.id)).rejects.toThrow()
+    const uncertain = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
+    expect(uncertain.state).toBe("attention")
+    expect(await readFile(join(moved, "continuation.txt"), "utf8")).toBe("unfinished engineering work\n")
+    f.reopen()
+    const reconciled = await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace
+    expect(reconciled.state).toBe("attention")
+    if (kind === "worktree") expect((await f.git("worktree", "list", "--porcelain")).includes(moved)).toBe(true)
+    const records = f.store.records({ session_id: owner.session_id, limit: 50 }).items
+    expect(records.filter(record => record.data.workspace_id === workspace.id && record.data.state === "removed")).toHaveLength(0)
+  } finally { await f.close() }
+})
+
 test("path replacement and nested repositories are preserved even under explicit discard", async () => {
   const f = await fixture()
   try {
@@ -258,27 +283,183 @@ test("path replacement and nested repositories are preserved even under explicit
   } finally { await f.close() }
 })
 
-test("reconciliation inspects persisted interruption checkpoints and never releases their holders", async () => {
+test("reconciliation does not certify an incomplete registered worktree checkout as active", async () => {
+  const f = await fixture()
+  try {
+    await f.initializeGit()
+    const workspace = await f.create("incomplete-checkout", "work", "worktree")
+    // Allocation and registration survived, but the checkout did not finish.
+    await rm(join(workspace.path, "tracked.txt"))
+    expect((await f.git("worktree", "list", "--porcelain")).includes(workspace.path)).toBe(true)
+    f.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=?").run(JSON.stringify({
+      ...workspace, state: "attention", pending_operation: "create", effect_completed: undefined, holders: [], problem: "Initial checkout was interrupted",
+    }), workspace.id)
+    f.reopen()
+    const recovered = await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace
+    expect(recovered.state).toBe("attention")
+    expect(recovered.pending_operation).toBe("create")
+    expect(recovered.problem).toBeTruthy()
+    expect(recovered.holders).toEqual([])
+    expect(await isPresent(join(workspace.path, "tracked.txt"))).toBe(false)
+    expect((await f.git("worktree", "list", "--porcelain")).includes(workspace.path)).toBe(true)
+  } finally { await f.close() }
+})
+
+test("reconciliation preserves an unresolved partial directory removal instead of reporting active", async () => {
+  const f = await fixture()
+  try {
+    const workspace = await f.create("partial-directory-removal", "work")
+    await writeFile(join(workspace.path, "already-removed.txt"), "first output\n")
+    await writeFile(join(workspace.path, "remaining.txt"), "remaining output\n")
+    await f.release(workspace.id)
+    const released = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
+    // Persisted removal intent plus a real partial effect after process loss.
+    const problem = "Removal interrupted after deleting one output"
+    f.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=?").run(JSON.stringify({
+      ...released, state: "attention", pending_operation: "remove", effect_completed: undefined, disposition: discard, problem,
+    }), workspace.id)
+    await rm(join(workspace.path, "already-removed.txt"))
+    f.reopen()
+    const recovered = await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace
+    expect(recovered.state).toBe("attention")
+    expect(recovered.pending_operation).toBe("remove")
+    expect(recovered.problem).toBeTruthy()
+    expect(recovered.holders).toEqual([])
+    expect(await readFile(join(workspace.path, "remaining.txt"), "utf8")).toBe("remaining output\n")
+    expect(await isPresent(join(workspace.path, "already-removed.txt"))).toBe(false)
+  } finally { await f.close() }
+})
+
+test("reconciliation keeps a worktree removal incomplete after deleting declared generated output", async () => {
+  const f = await fixture()
+  try {
+    await f.initializeGit()
+    const workspace = await f.create("locked-worktree-removal", "scratch", "worktree")
+    await mkdir(join(workspace.path, "generated"))
+    await writeFile(join(workspace.path, "generated", "test-output.txt"), "disposable output\n")
+    await f.git("worktree", "lock", "--reason", "Controlled interruption after generated-output cleanup", workspace.path)
+    await f.release(workspace.id)
+    await expect(f.execute({ operation: "remove", workspace_id: workspace.id, quiescent: true,
+      disposition: discard, discard_generated: ["generated"] })).rejects.toThrow("locked")
+    expect(await isPresent(join(workspace.path, "generated"))).toBe(false)
+    expect(await readFile(join(workspace.path, "tracked.txt"), "utf8")).toBe("baseline\n")
+    const interrupted = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
+    expect(interrupted.state).toBe("attention")
+    expect(interrupted.pending_operation).toBe("remove")
+    f.reopen()
+    const recovered = await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace
+    expect(recovered.state).toBe("attention")
+    expect(recovered.pending_operation).toBe("remove")
+    expect(recovered.problem).toBeTruthy()
+    expect((await f.git("worktree", "list", "--porcelain")).includes(workspace.path)).toBe(true)
+  } finally { await f.close() }
+})
+
+test("blocked cleanup preserves the prior incomplete operation and its recovery problem", async () => {
+  const f = await fixture()
+  try {
+    const workspace = await f.create("blocked-incomplete-creation", "work")
+    await f.release(workspace.id)
+    const released = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
+    const problem = "Initial population was interrupted before completion"
+    f.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=?").run(JSON.stringify({
+      ...released, state: "attention", pending_operation: "create", effect_completed: undefined, problem,
+    }), workspace.id)
+    await mkdir(join(workspace.path, ".git"))
+    await writeFile(join(workspace.path, "continuation.txt"), "preserve incomplete work\n")
+    await expect(f.remove(workspace.id)).rejects.toThrow("another Git repository")
+    const blocked = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
+    expect(blocked.state).toBe("attention")
+    expect(blocked.pending_operation).toBe("create")
+    expect(blocked.problem).toContain(problem)
+    expect(await readFile(join(workspace.path, "continuation.txt"), "utf8")).toBe("preserve incomplete work\n")
+  } finally { await f.close() }
+})
+
+test("reconciliation does not take over a recorded operation that may still be running", async () => {
   const f = await fixture()
   try {
     const workspace = await f.create("checkpoint")
-    // Deterministic crash checkpoint: allocation committed, final active transaction absent.
     const pending = { ...workspace, state: "creating", pending_operation: "create", operation_owner: { token: "fixture-operation", pid: process.pid, host: hostname() } }
     f.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=?").run(JSON.stringify(pending), workspace.id)
     await expect(f.execute({ operation: "reconcile", workspace_id: workspace.id })).rejects.toThrow("may still be running")
-    delete (pending as Partial<typeof pending>).operation_owner
-    f.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=?").run(JSON.stringify(pending), workspace.id)
+    const unchanged = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
+    expect(unchanged.operation_owner).toEqual(pending.operation_owner)
+    expect(unchanged.holders).toEqual([owner.session_id])
+    expect(unchanged.revision).toBe(workspace.revision)
+  } finally { await f.close() }
+})
+
+for (const kind of ["directory", "worktree"] as const) test(`completed ${kind} creation can recover its durable receipt after final audit failure`, async () => {
+  const f = await fixture()
+  try {
+    if (kind === "worktree") await f.initializeGit()
+    f.db.exec(`CREATE TRIGGER fail_workspace_created BEFORE INSERT ON ledger
+      WHEN json_extract(new.data,'$.data.phase')='workspace-lifecycle' AND json_extract(new.data,'$.data.operation')='created'
+      BEGIN SELECT RAISE(ABORT,'controlled final creation record failure'); END;`)
+    await expect(f.create("completed-create", "work", kind)).rejects.toThrow("controlled final creation record failure")
+    const interrupted = (await f.execute({ operation: "list" }) as { items: Workspace[] }).items[0]
+    expect(interrupted.state).toBe("attention")
+    expect(interrupted.pending_operation).toBe("create")
+    expect(interrupted.effect_completed).toBe("create")
+    expect(interrupted.holders).toEqual([])
     f.reopen()
-    const recovered = await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace
+    const recovered = await f.execute({ operation: "reconcile", workspace_id: interrupted.id }) as Workspace
     expect(recovered.state).toBe("active")
     expect(recovered.holders).toEqual([owner.session_id])
+    expect(recovered.pending_operation).toBeUndefined()
+    expect(recovered.effect_completed).toBeUndefined()
+    if (kind === "worktree") expect(await readFile(join(recovered.path, "tracked.txt"), "utf8")).toBe("baseline\n")
+    const record = f.store.records({ session_id: owner.session_id, record_id: recovered.last_record_id }).items[0]
+    expect(record.data.operation).toBe("reconciled")
+  } finally { await f.close() }
+})
+
+test("a creation completion receipt does not reactivate a subsequently incomplete checkout", async () => {
+  const f = await fixture()
+  try {
+    await f.initializeGit()
+    f.db.exec(`CREATE TRIGGER fail_workspace_created BEFORE INSERT ON ledger
+      WHEN json_extract(new.data,'$.data.phase')='workspace-lifecycle' AND json_extract(new.data,'$.data.operation')='created'
+      BEGIN SELECT RAISE(ABORT,'controlled final creation record failure'); END;`)
+    await expect(f.create("changed-completed-create", "work", "worktree")).rejects.toThrow("controlled final creation record failure")
+    const interrupted = (await f.execute({ operation: "list" }) as { items: Workspace[] }).items[0]
+    expect(interrupted.effect_completed).toBe("create")
+    await rm(join(interrupted.path, "tracked.txt"))
+    f.reopen()
+    const recovered = await f.execute({ operation: "reconcile", workspace_id: interrupted.id }) as Workspace
+    expect(recovered.state).toBe("attention")
+    expect(recovered.pending_operation).toBe("create")
+    expect(recovered.effect_completed).toBe("create")
+    expect(recovered.holders).toEqual([])
+    expect(recovered.problem).toBeTruthy()
+    await expect(f.execute({ operation: "acquire", workspace_id: interrupted.id })).rejects.toThrow("Only an active workspace")
+    expect(await isPresent(join(interrupted.path, "tracked.txt"))).toBe(false)
+    expect((await f.git("worktree", "list", "--porcelain")).includes(interrupted.path)).toBe(true)
+  } finally { await f.close() }
+})
+
+test("removal intent without a completion receipt cannot certify a disappeared directory", async () => {
+  const f = await fixture()
+  try {
+    const workspace = await f.create("unconfirmed-removal", "work")
     await f.release(workspace.id)
     const released = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
-    f.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=?").run(JSON.stringify({ ...released, state: "removing", pending_operation: "remove" }), workspace.id)
+    // The process died after recording intent. Even complete absence cannot
+    // distinguish its own removal from an external move or deletion.
+    f.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=?").run(JSON.stringify({
+      ...released, state: "removing", pending_operation: "remove", effect_completed: undefined, disposition: discard,
+    }), workspace.id)
     await rm(workspace.path, { recursive: true })
     f.reopen()
-    expect((await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace).state).toBe("removed")
-    expect(f.manager.summary(owner.session_id).items).toHaveLength(0)
+    const uncertain = await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace
+    expect(uncertain.state).toBe("attention")
+    expect(uncertain.pending_operation).toBe("remove")
+    expect(uncertain.effect_completed).toBeUndefined()
+    expect(uncertain.problem).toBeTruthy()
+    expect(f.manager.summary(owner.session_id).items.map(item => item.id)).toContain(workspace.id)
+    const records = f.store.records({ session_id: owner.session_id, limit: 50 }).items
+    expect(records.filter(record => record.data.workspace_id === workspace.id && record.data.state === "removed")).toHaveLength(0)
   } finally { await f.close() }
 })
 
@@ -329,6 +510,7 @@ test("an effect followed by failed completion recording stays recoverable withou
     const interrupted = await f.execute({ operation: "get", workspace_id: workspace.id }) as Workspace
     expect(interrupted.state).toBe("attention")
     expect(interrupted.pending_operation).toBe("remove")
+    expect(interrupted.effect_completed).toBe("remove")
     f.reopen()
     const reconciled = await f.execute({ operation: "reconcile", workspace_id: workspace.id }) as Workspace
     expect(reconciled.state).toBe("removed")

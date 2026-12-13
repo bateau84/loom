@@ -22,6 +22,7 @@ export type Workspace = {
   identity?: Identity; root_identity?: Identity; initial_commit?: string;
   operation_owner?: OperationOwner; review_after?: string; retained_reason?: string;
   pending_operation?: "create" | "remove";
+  effect_completed?: "create" | "remove";
   disposition?: WorkspaceDisposition; problem?: string; last_record_id?: string;
 }
 export type WorkspaceInput =
@@ -178,6 +179,11 @@ function decode(row: unknown): Workspace {
   }
   if (value.focus !== undefined) { const focus = object(value.focus); uid(focus.action_id); if (focus.node_id !== undefined) uid(focus.node_id) }
   if (value.disposition !== undefined) disposition(value.disposition)
+  if (value.pending_operation !== undefined && value.pending_operation !== "create" && value.pending_operation !== "remove")
+    throw new Error("Workspace pending operation is invalid")
+  if (value.effect_completed !== undefined && (value.effect_completed !== value.pending_operation
+    || value.effect_completed !== "create" && value.effect_completed !== "remove"))
+    throw new Error("Workspace completion receipt does not match its pending operation")
   // Remaining fields are descriptive data written exclusively by this module.
   return value as Workspace
 }
@@ -230,6 +236,8 @@ export class Workspaces {
       path: workspace.path, purpose: workspace.purpose, retention: workspace.retention,
       owner_session_id: workspace.owner_session_id, holders: workspace.holders,
       state: workspace.state, ...(workspace.disposition ? { disposition: workspace.disposition } : {}), ...details,
+      ...(workspace.pending_operation ? { pending_operation: workspace.pending_operation } : {}),
+      ...(workspace.effect_completed ? { effect_completed: workspace.effect_completed } : {}),
     })
     workspace.last_record_id = record.id
     this.db.prepare("UPDATE managed_workspaces SET data=? WHERE id=? AND project_scope=?")
@@ -474,11 +482,16 @@ export class Workspaces {
       })
       await this.volumeReady(path)
       if (initialCommit) await git(this.options.projectRoot, ["worktree", "add", "--detach", path, initialCommit], signal)
+      await this.verifyCreation(this.checkOperation(workspace), signal)
       signal?.throwIfAborted()
+      this.transaction(() => {
+        const current = this.checkOperation(workspace); current.effect_completed = "create"
+        this.save(actor, current, "create-effect-completed")
+      })
       return this.transaction(() => {
         const current = this.checkOperation(workspace)
         current.state = "active"; current.holders = [actor.session_id]
-        delete current.operation_owner; delete current.pending_operation
+        delete current.operation_owner; delete current.pending_operation; delete current.effect_completed
         return this.save(actor, current, "created")
       })
     } catch (error) {
@@ -512,6 +525,22 @@ export class Workspaces {
   private async registered(workspace: Workspace, signal?: AbortSignal): Promise<boolean> {
     const listing = await git(this.options.projectRoot, ["worktree", "list", "--porcelain", "-z"], signal)
     return listing.split("\0").includes(`worktree ${workspace.path}`)
+  }
+
+  private async verifyCreation(workspace: Workspace, signal?: AbortSignal) {
+    if (!await this.checkedPath(workspace)) throw new Error("Created workspace directory is missing")
+    await this.volumeReady(workspace.path)
+    if (workspace.kind === "worktree") {
+      if (!await this.registered(workspace, signal)) throw new Error("Created worktree registration is missing")
+      if ((await git(workspace.path, ["rev-parse", "HEAD"], signal)).trim() !== workspace.initial_commit)
+        throw new Error("Created worktree does not have its requested initial commit")
+      await this.worktreeOutputs(workspace, [], signal)
+    } else if ((await readdir(workspace.path)).length) throw new Error("Created directory is no longer empty; inspect its contents before recovery")
+  }
+
+  private async verifyRemoval(workspace: Workspace, signal?: AbortSignal) {
+    if (await this.checkedPath(workspace) || workspace.kind === "worktree" && await this.registered(workspace, signal))
+      throw new Error("Workspace removal has not completed; directory or Git registration remains")
   }
 
   private async scanForUnsafeContents(workspace: Workspace, signal?: AbortSignal) {
@@ -573,49 +602,69 @@ export class Workspaces {
   }
 
   private async remove(actor: Actor, input: Extract<WorkspaceInput, { operation: "remove" }>, signal?: AbortSignal) {
-    const workspace = this.transaction(() => {
+    const { workspace, previous } = this.transaction(() => {
       const current = this.read(input.workspace_id)
+      const previous = { ...current }
       this.owner(actor, current)
-      if (current.state === "removed") return current
+      if (current.state === "removed") return { workspace: current, previous }
       this.available(current)
       if (current.holders.length) throw new Error("Workspace is still acquired; each holder must explicitly release its use")
+      if (current.effect_completed === "remove") throw new Error("Removal effects are already recorded complete; reconcile the pending outcome")
       current.state = "removing"; current.disposition = input.disposition
       current.pending_operation = "remove"; current.operation_owner = { token: randomUUID(), pid: process.pid, host: hostname() }
-      return this.save(actor, current, "remove-intent", { quiescence: "caller-attested; not measured process termination" })
+      delete current.effect_completed
+      return { workspace: this.save(actor, current, "remove-intent", { quiescence: "caller-attested; not measured process termination" }), previous }
     })
     if (workspace.state === "removed") return workspace
     let effectStarted = false
     try {
-      const present = await this.checkedPath(workspace)
-      if (present) {
-        await this.scanForUnsafeContents(workspace, signal)
-        const outputs = workspace.kind === "worktree" ? await this.worktreeOutputs(workspace, input.discard_generated ?? [], signal) : []
-        signal?.throwIfAborted()
-        if (!await this.checkedPath(workspace)) throw new Error("Workspace directory disappeared during inspection; recovery evidence was preserved")
-        effectStarted = true
-        if (workspace.kind === "worktree") {
-          for (const output of outputs) await rm(join(workspace.path, output), { recursive: true, force: false })
-          if (await this.registered(workspace, signal)) {
-            if (!await this.checkedPath(workspace)) throw new Error("The registered worktree directory is missing; Git registration and recovery evidence were preserved")
-            await git(this.options.projectRoot, ["worktree", "remove", "--", workspace.path], signal)
-          } else await rmdir(workspace.path)
-        } else await rm(workspace.path, { recursive: true, force: false })
-      } else if (workspace.kind === "worktree" && await this.registered(workspace, signal)) {
-        // A missing path can be a moved checkout whose only HEAD/reflog remains
-        // in this registration. Absence does not establish safe Git cleanup.
-        throw new Error("The registered worktree directory is missing; Git registration and recovery evidence were preserved")
-      }
+      if (!await this.checkedPath(workspace)) throw new Error(`${workspace.kind === "worktree" ? "The registered worktree" : "Workspace"} directory is missing before removal; its disposition is unknown and Git registration and recovery evidence were preserved`)
+      await this.scanForUnsafeContents(workspace, signal)
+      const outputs = workspace.kind === "worktree" ? await this.worktreeOutputs(workspace, input.discard_generated ?? [], signal) : []
+      signal?.throwIfAborted()
+      if (!await this.checkedPath(workspace)) throw new Error("Workspace directory disappeared during inspection; recovery evidence was preserved")
+      effectStarted = true
+      if (workspace.kind === "worktree") {
+        for (const output of outputs) await rm(join(workspace.path, output), { recursive: true, force: false })
+        if (await this.registered(workspace, signal)) {
+          if (!await this.checkedPath(workspace)) throw new Error("The registered worktree directory is missing; Git registration and recovery evidence were preserved")
+          await git(this.options.projectRoot, ["worktree", "remove", "--", workspace.path], signal)
+        } else await rmdir(workspace.path)
+      } else await rm(workspace.path, { recursive: true, force: false })
+      await this.verifyRemoval(workspace, signal)
+      // A durable receipt distinguishes successful effects from intent plus
+      // missing data. A crash before this checkpoint leaves disposition unknown.
+      this.transaction(() => {
+        const current = this.checkOperation(workspace); current.effect_completed = "remove"
+        this.save(actor, current, "remove-effect-completed")
+      })
       return this.transaction(() => {
         const current = this.checkOperation(workspace)
-        current.state = "removed"; delete current.operation_owner; delete current.pending_operation; delete current.problem
+        current.state = "removed"; delete current.operation_owner; delete current.pending_operation; delete current.effect_completed; delete current.problem
         return this.save(actor, current, "removed", { output_preservation: "caller-attested disposition; Git preservation checks executed for existing worktrees" })
       })
     } catch (error) {
+      let stillActive = false
+      if (!effectStarted && previous.state === "active") {
+        try { stillActive = await this.checkedPath(workspace) && (workspace.kind === "directory" || await this.registered(workspace, signal)) }
+        catch { /* Failed inspection cannot establish that the prior active resource is intact. */ }
+      }
       this.transaction(() => {
         const current = this.checkOperation(workspace)
-        current.state = effectStarted ? "attention" : "active"; current.problem = failure(error); delete current.operation_owner
-        if (!effectStarted) delete current.pending_operation
-        this.save(actor, current, effectStarted ? "remove-incomplete" : "remove-blocked", { reason: current.problem })
+        current.state = "attention"; delete current.operation_owner
+        if (!effectStarted) {
+          // A refused cleanup must not erase the operation already requiring
+          // recovery. Only a previously active, verified resource stays active.
+          if (stillActive) current.state = "active"
+          for (const name of ["pending_operation", "effect_completed", "disposition"] as const) {
+            delete current[name]
+          }
+          if (previous.pending_operation) current.pending_operation = previous.pending_operation
+          if (previous.effect_completed) current.effect_completed = previous.effect_completed
+          if (previous.disposition) current.disposition = previous.disposition
+        }
+        current.problem = !effectStarted && previous.problem ? previous.problem : failure(error)
+        this.save(actor, current, effectStarted ? "remove-incomplete" : "remove-blocked", { reason: failure(error) })
       })
       throw error
     }
@@ -625,14 +674,21 @@ export class Workspaces {
     const workspace = this.read(id)
     if (workspace.state === "removed") return workspace
     if (operationMayBeRunning(workspace.operation_owner)) throw new Error("Recorded operation process may still be running; reconciliation will not take over its effects")
-    let state: WorkspaceState = workspace.state, problem: string | undefined
+    let state: WorkspaceState = "attention", problem: string | undefined = workspace.problem
     try {
       const present = await this.checkedPath(workspace)
       const registered = workspace.kind === "worktree" ? await this.registered(workspace, signal) : false
-      if (!present && !registered && workspace.pending_operation === "remove") state = "removed"
-      else if (present && (workspace.kind === "directory" || registered)) state = "active"
-      else { state = "attention"; problem = "Workspace directory or Git registration is incomplete; inspect before an explicit cleanup or repair" }
-    } catch (error) { state = "attention"; problem = failure(error) }
+      if (workspace.pending_operation === "create") {
+        if (workspace.effect_completed !== "create") throw new Error("Creation has no completion receipt; inspect the unfinished allocation before explicit cleanup")
+        await this.verifyCreation(workspace, signal)
+        state = "active"; problem = undefined
+      } else if (workspace.pending_operation === "remove") {
+        if (workspace.effect_completed !== "remove") throw new Error("Removal has no completion receipt; missing or remaining data requires inspection, not a successful cleanup record")
+        if (present || registered) throw new Error("Recorded removal does not match the remaining directory or Git registration")
+        state = "removed"; problem = undefined
+      } else if (present && (workspace.kind === "directory" || registered)) { state = "active"; problem = undefined }
+      else throw new Error("Workspace directory or Git registration is incomplete; inspect before an explicit cleanup or repair")
+    } catch (error) { problem ??= failure(error) }
     signal?.throwIfAborted()
     return this.transaction(() => {
       const current = this.read(id)
@@ -640,7 +696,7 @@ export class Workspaces {
       if (state === "active" && current.pending_operation === "create" && current.holders.length === 0) current.holders = [current.created_by]
       current.state = state
       delete current.operation_owner
-      if (state !== "attention") delete current.pending_operation
+      if (state !== "attention") { delete current.pending_operation; delete current.effect_completed }
       if (problem) current.problem = problem; else delete current.problem
       return this.save(actor, current, "reconciled", { effect: "observation and registry reconciliation only; no filesystem removal or inferred release" })
     })

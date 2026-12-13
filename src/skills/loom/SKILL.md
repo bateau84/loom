@@ -55,7 +55,7 @@ Use `get` for state/bounded usage, then `acquire` before use. `retain` promotes 
 
 Stop consumers, preserve outputs, then `release` with `quiescent:true`. Foreign release requires the current owner, holder ID and reason. Owner `remove` requires no holders, quiescence and disposition: `discard` with reason, or `preserved` with reason and actual refs. Quiescence/refs are caller attestations. Git guards still protect changes/commits; `discard_generated` permits named relative scratch outputs, not force removal. Local refs do not prove publication.
 
-Read/create/manage/remove permissions are separate; denial/failure permits no manual bypass. Root: `AGENT_WORKSPACE_ROOT`, else `${XDG_DATA_HOME:-$HOME/.local/share}/agent-workspaces`; no silent `/tmp` fallback. `reconcile` inspects interruption without deleting. Completion/primary-context reminders request inspection, not a gate; selected independent context omits details. Age, Session end, labels or clean Git status never prove safe deletion. No background cleaner. Local tests do not qualify installed-host behavior.
+Read/create/manage/remove permissions are separate; denial/failure permits no manual bypass. Root: `AGENT_WORKSPACE_ROOT`, else `${XDG_DATA_HOME:-$HOME/.local/share}/agent-workspaces`; no silent `/tmp` fallback. `reconcile` keeps uncertain effects in `attention`. Completion/primary-context reminders request inspection, not a gate; selected independent context omits details. Age, Session end, labels or clean Git status never prove safe deletion. No background cleaner. Local tests do not qualify installed-host behavior.
 
 ## Read evidence before using conclusions
 

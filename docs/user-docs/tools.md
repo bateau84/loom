@@ -195,7 +195,13 @@ Read refusal preserves normal work context without workspace details. Loom does 
 delete on idle, Session end, Action labels or a review date, and it runs no timed
 cleanup daemon or cleanup while the host is closed. Use `get` and `reconcile` after
 interruption; reconcile does not delete files, infer holder release or resurrect a
-removed resource. Retained data remains visible with its owner, reason and next
+removed resource. Interrupted creation/removal needs a durable completion receipt
+and matching current postconditions. A directory or Git registration existing is
+not proof that checkout finished; a missing directory is not proof that Loom
+removed it. Partial effects and absence without a receipt stay in `attention`
+with their unresolved operation, including a crash before receipt recording.
+Investigate that uncertainty; a fresh removal request cannot certify a moved or
+otherwise missing resource as cleaned up. Retained data remains visible with its owner, reason and next
 review information. Lifecycle observations have `phase:"workspace-lifecycle"` and
 an exact `last_record_id`; they remain in the ledger after the directory is removed.
 

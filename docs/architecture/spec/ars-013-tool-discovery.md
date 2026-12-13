@@ -45,8 +45,8 @@ Descriptions are at most 3,600 characters, except
 this is a tested metadata size convention, not a tokenizer-independent limit or
 control over the host's output budget.
 
-The current sixteen-tool Code Mode search fixture measures 91,062 UTF-8 bytes for
-the full namespace and 7,124 for `loom_workspace`; the same registration without
+The current sixteen-tool Code Mode search fixture measures 91,178 UTF-8 bytes for
+the full namespace and 7,240 for `loom_workspace`; the same registration without
 workspace measures 83,975. Current ceilings are 92,000 aggregate and 7,500 for the
 new workspace reply; existing individual tool ceilings remain unchanged. Core
 help totals 47,340 characters, including workspace's 3,389; its aggregate ceiling

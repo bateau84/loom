@@ -134,16 +134,31 @@ remain explicit caller responsibilities.
 Each registry transition and its normal `workspace-lifecycle` observation commit
 together in the project ledger. The record retains the actual native actor,
 frozen work association and exact `last_record_id`. Filesystem/Git effects cannot
-share that SQLite transaction: create/remove first persist an intent, then record
-the outcome. An interrupted effect remains inspectable instead of being reported
-as success or silently retried as deletion.
+share that SQLite transaction: create/remove first persist an intent, execute the
+effect and verify its postconditions, then persist a completion receipt before
+the final lifecycle outcome. The receipt and its `create-effect-completed` or
+`remove-effect-completed` observation commit together. An interrupted effect
+remains inspectable instead of being reported as success or silently retried as
+deletion. A failed cleanup preflight preserves any earlier unresolved operation
+and its problem; it cannot turn an incomplete allocation into an active one.
 
 `reconcile` checks the recorded resource and Git registration, refuses takeover
 while the recorded operation process may still run, and reconciles registry state
-without deleting files or inferring holder release. Inconsistent creation or
-changed identity requires attention; a missing resource after recorded removal
-intent can be recorded removed. A removed resource is not resurrected. The ledger preserves
-lifecycle observations after removal for direct record/history inspection.
+without deleting files or inferring holder release. Pending creation becomes
+active only with its completion receipt and valid current postconditions:
+recorded identity, suitable volume, an empty ordinary directory, or the intended
+initial worktree commit with an intact clean checkout and matching registration.
+Pending removal becomes removed only with its completion receipt and absence of
+both the directory and any original-path Git registration. Mere directory or
+registration existence is not creation proof, and absence is not removal proof.
+
+A crash before the receipt commits, partial effects, pre-existing absence or a
+changed identity retain `attention` and any unresolved operation. This includes
+older incomplete registry entries that have no receipt. Even if the physical
+effect happened to finish, uncertainty is preserved until it can be investigated;
+reconciliation does not search for moved directories or adopt them. A removed
+resource is not resurrected. The ledger preserves lifecycle observations after
+removal for direct record/history inspection.
 
 ## Reminders and validation boundaries
 

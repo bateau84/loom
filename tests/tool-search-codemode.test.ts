@@ -62,7 +62,7 @@ test("namespace search carries the complete current tool inventory without file 
     const result = await search({ namespace: "loom", limit: f.tools.size })
     expect(result.items).toHaveLength(f.tools.size)
     expect(result.remaining).toBe(0)
-    // Sixteen tools measure 91,062 UTF-8 bytes; the same registration without
+    // Sixteen tools measure 91,178 UTF-8 bytes; the same registration without
     // workspace measures 83,975. Keep bounded room for the added capability,
     // retaining every existing individual ceiling. This is not a token budget.
     expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(92000)
