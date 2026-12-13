@@ -32,7 +32,7 @@ class ToolSchemaContractTest(unittest.TestCase):
         self.assertEqual(self.report["format"], "loom-tool-schema-contracts/v1")
         self.assertEqual(set(self.report["schemas"]), {
             "agents", "action", "assessment", "context", "dispatch", "history", "insights", "objective",
-            "plan", "qa", "record", "review", "trace", "trends", "tweak",
+            "plan", "qa", "record", "review", "trace", "trends", "tweak", "workspace",
         })
         for name, schema in self.report["schemas"].items():
             with self.subTest(tool=name):

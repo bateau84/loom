@@ -6,6 +6,21 @@ const contract = (required: readonly string[], fields: readonly string[], hint: 
   ({ required, fields: ["operation", ...fields], hint })
 const sourceFields = ["source_type", "source_id", "source_session_id", "source_message_id"]
 const contracts: Readonly<Record<string, Readonly<Record<string, OperationContract>>>> = {
+  workspace: {
+    create: contract(["request_id", "retention", "purpose"], ["request_id", "retention", "kind", "purpose", "ref"],
+      "Choose scratch for one operation or work for resumable state. Reuse request_id only for the same request in this Session. The selected Action/Task is recorded when present."),
+    list: contract([], ["action_id", "owner_session_id", "include_removed", "after", "limit"], "List this project's managed workspaces; follow next_after with the same filters."),
+    get: contract(["workspace_id"], ["workspace_id"], "Read a registered workspace ID; paths are not accepted as deletion targets."),
+    acquire: contract(["workspace_id"], ["workspace_id"], "Register this Session's use before accessing another managed workspace."),
+    release: contract(["workspace_id", "quiescent"], ["workspace_id", "quiescent", "holder_session_id", "reason", "note"],
+      "Attest that the named use and its processes have ended. The owner may release another holder only with a reason. Release does not remove files."),
+    retain: contract(["workspace_id", "reason"], ["workspace_id", "reason", "review_after"], "Retain work with a reason, promoting scratch without moving its stable path."),
+    handoff: contract(["workspace_id", "owner_session_id", "reason"], ["workspace_id", "owner_session_id", "reason"],
+      "Transfer accountability to a verified native Session in this project. Existing holders remain registered."),
+    remove: contract(["workspace_id", "quiescent", "disposition"], ["workspace_id", "quiescent", "disposition", "discard_generated"],
+      "Remove an owned workspace after all holders release. Describe preserved outputs or explicit discard; Git preservation guards still apply."),
+    reconcile: contract(["workspace_id"], ["workspace_id"], "Inspect an interrupted filesystem operation without deleting files or expiring holders."),
+  },
   history: {
     read: contract([], ["action_id", "session_id", "objective_id", "branch_ref", "record_id", "related", "match", "record_kinds", "verdict",
       "source_session_id", "node_id", "plan_revision", "has_gaps", "after", "through", "branch_offset", "limit", "owner_boundary", "owner_version", "connection_cursor", "response_format"],
@@ -69,6 +84,13 @@ function combinations(name: string, operation: string): Record<string, unknown>[
   // Keep conditional checks on the operation envelope, not the nested
   // property shape imported by Effect. Full JSON Schema and the source
   // owners still enforce both dependencies.
+  if (name === "workspace" && operation === "create") return [
+    { if: { required: ["ref"] }, then: { required: ["kind"], properties: { kind: { const: "worktree" } } } },
+  ]
+  if (name === "workspace" && operation === "remove") return [
+    { if: { properties: { disposition: selected("kind", "preserved") } },
+      then: { properties: { disposition: { required: ["refs"], properties: { refs: { minItems: 1 } } } } } },
+  ]
   if (name === "history" && ["preview-population", "preview-source"].includes(operation)) return [
     { properties: { selection: { oneOf: [{ required: ["objective_id"] }, { required: ["target"] }] } } },
     ...[["owner_boundary", "through"], ["owner_version", "owner_boundary"]].map(([field, prerequisite]) => ({
@@ -148,7 +170,7 @@ export function operationInputSchema(name: string, input: Record<string, unknown
       // Code Mode can render the discriminated alternatives without duplicating
       // every selector and boundary in the public callable signature.
       type: "object", properties: Object.fromEntries(["operation", ...rule.required].map(field => [field,
-        field === "operation" ? { const: operation } : field === "selection" ? {} : properties[field]])),
+        field === "operation" ? { const: operation } : field === "selection" || name === "workspace" ? {} : properties[field]])),
       required: ["operation", ...rule.required], additionalProperties: true,
       propertyNames: { enum: rule.fields },
       ...(combinations(name, operation).length ? { allOf: combinations(name, operation) } : {}),

@@ -25,3 +25,5 @@
 - [Session evaluation and incremental learning](ard-018-session-evaluation-and-incremental-learning.md) — Explicit boundaries and bounded background processing.
 
 - [Semantic engineering knowledge (ARD-019)](ard-019-semantic-engineering-knowledge.md) — A01 architecture candidate for review.
+
+- [Managed scratch and work (ARD-020)](ard-020-managed-workspaces.md) — Explicit directory lifetimes, ownership, native permission and recoverable cleanup.

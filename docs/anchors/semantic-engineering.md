@@ -3,7 +3,7 @@ type: Anchor
 title: "Trustworthy semantic engineering knowledge"
 description: "Accepted product direction for meaningful engineering history, transparent evidence capture and deterministic semantic guardrails."
 tags: [loom, semantic-engineering, evidence, knowledge, guardrails]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-13T00:00:00Z
 ---
 
 # Trustworthy semantic engineering knowledge
@@ -115,6 +115,13 @@ acceptance are separate from acceptance of this Anchor's direction.
   organization. Deterministic checks enforce established constraints, not
   preferred engineering rituals or unapproved decisions. Loom is not a
   mandatory workflow engine.
+- **Managed working data:** Loom may track ownership and lifetime for directories
+  and linked Git worktrees it creates under native permission. Scratch serves one
+  operation; work preserves resumable state until its owning work is resolved and
+  needed outputs are retained, or explicitly discarded with a reason. Session end,
+  age or a completion label alone does not permit deletion. This is a narrow
+  resource-lifecycle capability, not general Git authority, a filesystem sandbox
+  or a new orchestration engine.
 - **Disclosure:** More connected knowledge can expose sensitive relationships,
   counts or conclusions even without original text. Discovery, derived views,
   transfer and retention remain subject to existing source and recipient
@@ -176,6 +183,9 @@ or that historical designs have all been qualified.
   [reported progress and contextual questions](/docs/architecture/design/ard-003-collaboration.md)
   and [useful context](/docs/architecture/design/ard-004-context-relevance.md):
   optional coordination, historical WorkRefs and bounded context.
+- [Managed scratch and work](/docs/architecture/design/ard-020-managed-workspaces.md):
+  the maintainer's 2026-12-13 extension for owned working data, distinct from the
+  earlier R01 provenance and from general Git or execution authority.
 - [Evidence pairing and capture recovery](/docs/architecture/design/ard-005-evidence-reliability.md),
   [native execution and review evidence contracts](/docs/architecture/spec/ars-001-learning-native-evidence-spec.md)
   and [concern interpretation](/docs/requirements/obligation-contracts/concern-records/oc-001-concern-interpretation-and-agent-duties.md):

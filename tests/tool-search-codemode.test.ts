@@ -42,7 +42,7 @@ async function withSearch(run: (search: (input: unknown) => Promise<any>, f: Awa
 test("actual Code Mode search returns each full registered description and callable signature within response budgets", async () => {
   // UTF-8 bytes of the complete serialized search reply, including generated
   // signatures. Description-only ceilings cannot catch schema expansion.
-  const maximumBytes: Record<string, number> = { history: 8000, objective: 7200, review: 18000, record: 16500 }
+  const maximumBytes: Record<string, number> = { history: 8000, objective: 7200, review: 18000, record: 16500, workspace: 7500 }
   await withSearch(async (search, f) => {
     for (const [name, registration] of f.tools) {
       const result = await search({ query: `tools.loom.${name}` })
@@ -62,14 +62,37 @@ test("namespace search carries the complete current tool inventory without file 
     const result = await search({ namespace: "loom", limit: f.tools.size })
     expect(result.items).toHaveLength(f.tools.size)
     expect(result.remaining).toBe(0)
-    // The measured fourteen-tool candidate reply is 82,262 UTF-8 bytes.
-    // Keep bounded room for wording; this is not a model-token budget.
-    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(84000)
+    // Sixteen tools measure 91,062 UTF-8 bytes; the same registration without
+    // workspace measures 83,975. Keep bounded room for the added capability,
+    // retaining every existing individual ceiling. This is not a token budget.
+    expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(92000)
     for (const item of result.items) {
       const name = item.path.split(".").at(-1)
       expect(item.description).toBe(f.tools.get(name).description)
       expect(item.description).toContain("Examples (JSON inputs")
     }
+  })
+})
+
+test("scratch and work discovery exposes lifecycle, preservation and native permission boundaries", async () => {
+  await withSearch(async (search, f) => {
+    const found = await search({ namespace: "loom", query: "scratch worktree cleanup", limit: 3 })
+    const workspace = found.items.find((item: any) => item.path === "tools.loom.workspace")
+    expect(workspace).toBeDefined()
+    expect(workspace.description).toBe(f.tools.get("workspace").description)
+    for (const operation of ["create", "list", "get", "acquire", "release", "retain", "handoff", "remove", "reconcile"])
+      expect(workspace.signature).toContain(operation)
+    for (const text of ["Scratch is disposable after its operation and evidence capture", "Work survives sessions/restarts",
+      "Release and remove are distinct", "loom.workspace.read/create/manage/remove permissions are independent",
+      "caller attestations", "configured Git filters; hooks are disabled", "Denied cleanup must not be bypassed manually"])
+      expect(workspace.description).toContain(text)
+    const examples = workspace.description.split("\n").filter((line: string) => line.startsWith("{")).map((line: string) => JSON.parse(line))
+    expect(examples.find((input: any) => input.operation === "create" && input.retention === "scratch").kind).toBe("worktree")
+    expect(examples.some((input: any) => input.operation === "create" && input.retention === "work")).toBe(true)
+    expect(examples.find((input: any) => input.operation === "release").quiescent).toBe(true)
+    expect(examples.find((input: any) => input.operation === "remove").disposition.refs).toEqual(["OUTPUT_REFERENCE"])
+    expect(f.sessionCreates).toHaveLength(0)
+    expect(f.sessionPrompts).toHaveLength(0)
   })
 })
 

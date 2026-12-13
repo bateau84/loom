@@ -133,7 +133,7 @@ test("consolidation cites two immutable originals from a different selected task
     expect((await progress()).result).toEqual(before)
     expect((await f.invoke("action", { operation: "list" })).result.items[0].state).toBe("active")
     expect(f.nativeInputs).toEqual([])
-    expect(f.tools.size).toBe(15)
+    expect(f.tools.size).toBe(16)
   } finally { await f.close() }
 })
 

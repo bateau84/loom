@@ -19,7 +19,7 @@ a Session can contribute to several Actions. Ordinary conversation creates none.
 | --- | --- |
 | User / external configuration | Agent definitions, professional skills, models, native permissions |
 | Agent | Professional judgment, native delegation, useful findings and honest completion reports |
-| Loom | Action/Plan/context, observations and attributed history, questions/answers, bundled usage guide |
+| Loom | Action/Plan/context, observations and attributed history, questions/answers, registered scratch/work lifetimes, bundled usage guide |
 | OpenCode | Sessions, execution, native delegation/return, skills and authority |
 
 The [public tools](../../user-docs/tools.md) include a shared history projection with a read-only
@@ -29,6 +29,12 @@ optional coordination descriptions; transient guidance does not rewrite agents
 or grant permissions. General skills remain external; do not restore removed
 workflow-specific skills. The bundled native `loom` guide is loaded on demand;
 registered live help is syntax authority.
+
+Loom may create and remove its own registered working directories and linked Git
+worktrees through [the managed workspace boundary](ard-020-managed-workspaces.md),
+under native permission. That narrow capability does not grant general Git or
+filesystem administration, adopt arbitrary directories, or remove unresolved work
+because a Session ended. Owner responsibility and active use are separate.
 
 ## Collaboration and history
 
@@ -111,8 +117,9 @@ Capture errors warn rather than blocking native work; explicit storage failures
 remain errors. Same-user evaluated code is not an adversarial security boundary.
 Preserve bounded [processing](../spec/ars-008-processing-limits.md), [retrieval](../spec/ars-009-retrieval-limits.md)
 and configuration admission. None guarantees whole-process resources, startup
-cost, disk/WAL quota or unlimited readable history. No automatic retention,
-destructive repair or storage automation is introduced. Use the tested
+cost, disk/WAL quota or unlimited readable history. The managed workspace registry
+does not introduce automatic ledger retention, destructive database repair or
+general storage automation. Use the tested
 [manual stopped-writers procedure](../../user-docs/manual-backup-restore.md), preserving originals.
 
 ## Evidence and release boundary
@@ -128,7 +135,7 @@ See [installed validation](../../user-docs/installed-host-validation.md) and
 host and SDK target. Historical 2.0.29 work is not a compatibility profile.
 Installed-host boot and installed-question qualification are separate evidence.
 
-Scheduling, continuously connected dashboards, automatic parent completion, legacy import, retention and
+Scheduling, continuously connected dashboards, automatic parent completion, legacy import, ledger retention and
 elaborate maintenance are deferred, not prerequisites. E remains partial. Draft
 status and separate integration/activation authority remain; docs/tests do not
 authorize watched-checkout/config changes, restart, paid inference or publication.

@@ -95,16 +95,18 @@ test("progressive guidance keeps operation intent and placeholder provenance wit
   expect(content.length).toBeLessThanOrEqual(12000)
   // Existing per-tool ceilings still apply. This aggregate ceiling prevents
   // moving prose between descriptions from silently growing the whole surface.
-  expect(Object.values(TOOL_HELP).reduce((total, value) => total + value.length, 0)).toBeLessThanOrEqual(44000)
+  // Adding workspace extends the 43,951-character prior surface by its bounded
+  // description; existing individual 3,600/10,000 ceilings remain unchanged.
+  expect(Object.values(TOOL_HELP).reduce((total, value) => total + value.length, 0)).toBeLessThanOrEqual(48000)
   for (const help of Object.values(TOOL_HELP)) expect(help).toContain("placeholders")
   expect(TOOL_HELP.objective).toContain("find is not a text search")
   expect(TOOL_HELP.objective).toContain("create: result.id")
   expect(TOOL_HELP.history).toContain("Always supply operation")
   expect(TOOL_HELP.history).toContain("Omit boundaries initially")
   expect(TOOL_HELP.history).toContain("History boundary versions are not preview versions")
-  expect(content).toContain("Do not copy history pins")
+  expect(content).toContain("never history pins or guessed partial boundaries")
   expect(TOOL_HELP.review).toContain("No approval Boolean or execution operation")
   expect(content).toContain("performance.now()")
   expect(content).toContain("Date.now()")
-  expect(content).toContain("do not claim token savings from bytes")
+  expect(content).toContain("bytes do not establish token savings")
 })
