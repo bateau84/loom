@@ -4,6 +4,7 @@ import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import plugin from "../server.js"
 import { LOOM_SKILL_ID, loomSkill } from "../src/skill.js"
+import { TOOL_EXAMPLES } from "../src/tool-help.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 test("packaged Loom guide has a real path, bounded body and discoverable native metadata", async () => {
@@ -29,7 +30,7 @@ test("public plugin advertises the skill without a role, Action or eager guide i
   try {
     expect([...f.skills.keys()]).toEqual([LOOM_SKILL_ID])
     expect(f.skills.get(LOOM_SKILL_ID)).toEqual(await loomSkill())
-    expect([...f.tools.keys()].sort()).toEqual(["action", "agents", "assessment", "context", "dispatch", "history", "insights", "objective", "plan", "qa", "record", "review", "trace", "trends", "tweak"])
+    expect([...f.tools.keys()].sort()).toEqual(["action", "agents", "assessment", "context", "dispatch", "history", "insights", "objective", "plan", "qa", "record", "review", "trace", "trends", "tweak", "workspace"])
     expect((await f.invoke("action", { operation: "list" })).result.items).toEqual([])
     expect((await f.invoke("context", {})).result.selected).toBeNull()
     const event = { sessionID: "s", agent: "author", system: [] as any[], messages: [], tools: {}, options: {} }
@@ -92,25 +93,27 @@ test("skill guidance retains current evidence, coordination and recovery boundar
   for (const text of [
     "loom_agents", "loom_action", "loom_plan", "loom_context", "loom_record", "loom_assessment", "loom_qa",
     "loom_history", "source.query", "Historical WorkRefs", "not a frozen population", "response_format:json",
-    "source_session_id", "Raw fields and input/output matching are caller-context only",
+    "source_session_id", "Raw fields/matching are caller-only",
     "A conversation needs no Action", "An Action needs no Plan", "not a scheduler",
-    "complete node list", "Action's separate current revision", "original",
+    "Save all nodes", "Action revisions are separate", "original",
     "work_ref", "contract_match:null", "next_after", "session_only:true",
-    "ASSESSMENT.md", "QA.md", "does not establish", "independent acceptance",
+    "loom_assessment` (Reviewer)", "loom_qa` (Critic)", "does not establish acceptance",
     "FIRST committed", "policy-capability-unavailable", "Do not repeat an",
-    "answer to try delivery", "credentials", "not redacted", "selection changed after an error",
+    "answer to try delivery", "credentials", "not redacted", "Never assume an error changed selection",
     "Await writes", "Promise.allSettled",
     "context_attachments", "full_thread", "next_cursor", "No retries", "not an atomic lease",
     "recipient is NOT contacted", "5000ms", "Historical records",
-    "Investigate facts within your responsibility", "do not treat a recorded assumption as authorization",
-    "changes the goal, scope", "An answer is not necessarily approval or resolution",
-    "meaningful", "resumption needs",
+    "Investigate facts within your role", "Recorded assumptions do not authorize changed goals",
+    "consequential scope choices", "An answer is not necessarily approval or resolution", "dependencies/resumption",
+    "**Scratch** serves one operation", "**Work** survives Sessions/restarts", "quiescent:true",
+    "registry retention, not the category path", "denial/failure permits no manual bypass", "No background cleaner",
   ]) expect(content).toContain(text)
   const normalized = content.replace(/\s+/g, " ")
   expect(normalized).toContain("For dispatcher targets, answer directly even")
   expect(normalized).toContain("agent/role OQs, natively delegate and bind the verified child")
   expect(normalized).toContain("For user targets, ask the user and cite their actual decision.")
-  for (const removed of ["loom_start", "loom_route", "loom_work", "loom_intent", "loom_task_plan"]) expect(content).not.toContain(removed)
+  for (const removed of ["loom_start", "loom_route", "loom_work", "loom_intent", "loom_task_plan"])
+    expect(content).not.toMatch(new RegExp(`\\b${removed}\\b`))
 })
 
 test("published question-routing guidance distinguishes dispatcher, user and forwarded specialist paths", async () => {
@@ -130,20 +133,26 @@ test("published question-routing guidance distinguishes dispatcher, user and for
   expect(collaboration).not.toContain("the parent must delegate natively")
 })
 
-test("bundled JSON examples execute with real returned identities against registered callbacks", async () => {
+test("bundled and discovered examples execute with real identities against registered callbacks", async () => {
   const f = await registeredLoom([], { beforeSetup: async directory => {
     await writeFile(join(directory, ".loom.yaml"), "agents: {investigator: {roles: [research]}}\ninstructions: {enabled: false}\nledger: {capture: off}\n")
   } })
   try {
     const skill = f.skills.get(LOOM_SKILL_ID)
-    const inputs = [...skill.content.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]))
-    expect(inputs).toHaveLength(8)
+    const guideInputs = [...skill.content.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]))
+    expect(guideInputs).toHaveLength(1)
+    expect(guideInputs[0].view).toBe("full_thread")
+    // The bounded guide delegates routine syntax to discovered help. Keep the
+    // original execution coverage, with an explicit unscoped variant of its ask.
+    const { reference: _reference, ...unscopedAsk } = TOOL_EXAMPLES.record[4]
+    const inputs = [TOOL_EXAMPLES.action[0], TOOL_EXAMPLES.plan[0], TOOL_EXAMPLES.context[0],
+      TOOL_EXAMPLES.record[1], TOOL_EXAMPLES.history[3], unscopedAsk, TOOL_EXAMPLES.record[5], guideInputs[0]]
     const action = (await f.invoke("action", inputs[0])).result
-    const replace = (input: unknown) => JSON.parse(JSON.stringify(input).replaceAll("ACTION_ID", action.id).replaceAll("TASK_ID", "task"))
+    const replace = (input: unknown) => JSON.parse(JSON.stringify(input).replaceAll("ACTION_ID", action.id).replaceAll("TASK_ID", "explain"))
     expect((await f.invoke("plan", replace(inputs[1]))).result.revision).toBe(0)
-    await f.invoke("plan", { operation: "save", action_id: action.id, expected_revision: 0, nodes: [{ id: "task", kind: "task", title: "Fixture task" }] })
-    expect((await f.invoke("context", replace(inputs[2]))).result.task.id).toBe("task")
-    const result = (await f.invoke("record", { operation: "add", action_id: action.id, kind: "result", statement: "Fixture only; a timeout was observed; no external work was performed." })).result
+    await f.invoke("plan", { operation: "save", action_id: action.id, expected_revision: 0, nodes: [{ id: "explain", kind: "task", title: "Fixture task" }] })
+    expect((await f.invoke("context", replace(inputs[2]))).result.task.id).toBe("explain")
+    const result = (await f.invoke("record", { operation: "add", action_id: action.id, kind: "concern", statement: "Fixture only; a timeout was observed; no external work was performed." })).result
     const query = { ...replace(inputs[3]), record_id: result.id }
     expect((await f.invoke("record", query)).result.items[0].id).toBe(result.id)
     const discovered = (await f.invoke("history", replace(inputs[4]))).result
@@ -151,7 +160,7 @@ test("bundled JSON examples execute with real returned identities against regist
     expect(discovered.records.map((item: any) => item.source.record_id)).toContain(result.id)
     const source = discovered.records.find((item: any) => item.source.record_id === result.id).source.query
     expect((await f.invoke("record", { ...source, response_format: "json" })).result.items[0].data.statement).toBe(result.data.statement)
-    const question = (await f.invoke("record", inputs[5], "unselected-asker")).result
+    const question = (await f.invoke("record", { ...inputs[5], context_attachments: [result.id] }, "unselected-asker")).result
     expect(question.action_id).toBeUndefined()
     expect(question.dispatch.status).toBe("admission-observed")
     expect(question.dispatch.target_agent).toBe("investigator")
@@ -169,7 +178,10 @@ test("human core-tool walkthrough examples use canonical collaboration and real 
   const f = await registeredLoom()
   try {
     const doc = await readFile(new URL("../docs/user-docs/tools.md", import.meta.url), "utf8")
-    const examples = [...doc.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]))
+    // Workspace walkthrough examples execute in tool-schema-cases.ts using its
+    // real disk-root Git fixture. Preserve this core-history walkthrough intact.
+    const core = doc.slice(doc.indexOf("## Progressive engineering history\n"))
+    const examples = [...core.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]))
     expect(examples).toHaveLength(13)
     const [actionOverview, sessionOverview, objectiveOverview, historyDiscovery, connectedHistory, ...inputs] = examples
     expect(inputs).toHaveLength(8)

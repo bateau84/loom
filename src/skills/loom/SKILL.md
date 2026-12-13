@@ -2,73 +2,64 @@
 
 ## Keep Loom optional
 
-A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions, execution, delegation, skills, models and permissions. Loom retains intent/history, not a scheduler. Roles restrict companion loaders.
+A conversation needs no Action. An Action needs no Plan. OpenCode owns Sessions, execution, delegation, skills, models and permissions. Loom retains intent/history and manages registered working directories; it is not a scheduler or general Git interface. Roles restrict companion loaders.
 
 ## Choose the shortest route
 
 | Need | Tool and operation |
 | --- | --- |
-| Known record ID | `loom_record query`; explicit scope + record_id. |
-| Unfamiliar history | `loom_history read`; one scope, literal match before paging. |
-| Connected attempts/fixes | History record's `trajectory`; originals via `source.query`. |
-| Objective identity | `loom_objective find` by exact source; `list` to browse. |
+| Known record ID | `loom_record query`. |
+| Unfamiliar history | `loom_history read`. |
+| Connected attempts/fixes | History `trajectory` / `source.query`. |
+| Objective identity | `loom_objective find` / `list`. |
 | Retrospective membership | History `preview-population`, review `freeze-population`. |
 | Native evidence | `loom_trace` timeline/children/parts/source. |
-| Goals / Session inventory | `loom_action`; labels do not control execution. |
-| Intended work / selection | `loom_plan` / `loom_context`; no dispatch. |
-| Findings, pending work, OQs | `loom_record`; completion is not acceptance. |
+| Goals / Session inventory | `loom_action`. |
+| Intended work / selection | `loom_plan` / `loom_context`. |
+| Findings, pending work, OQs | `loom_record`. |
+| Scratch / resumable work | `loom_workspace`. |
 | Protected review mandate | `loom_review`; no execution grant. |
 | Evaluations / blockers | `loom_insights`; deterministic, no genuine reasoning. |
 | Compare / propose | `loom_trends` / `loom_tweak`; no causal proof or activation. |
 | Roster / review lenses | `loom_agents` / `loom_assessment` / `loom_qa`. |
 
-Search the relevant tool. Except agents/context/lenses, supply `operation`. Replace uppercase IDs and zero hashes with verified values. Keep returned requests intact.
+Discover syntax; use verified IDs/hashes and unchanged returned requests. Except agents/context/lenses, supply `operation`.
 
 ### Code Mode
 
-Use the callable search path. JSON text wraps `result`/`config_errors`; parse once. Record queries accept `response_format:json`, never on writes. Assessment/QA and `full_thread` default to Markdown; history accepts Markdown/HTML. Parse only JSON; join Markdown lenses as text.
+Use the discovered callable path. Parse JSON `result`/`config_errors` once. Record `response_format:json` is query-only. Assessment/QA and `full_thread` default to Markdown; history supports Markdown/HTML. Join Markdown lenses as text.
 
-Use `Date.now()` for coarse milliseconds; the qualified runtime lacks `performance.now()`. Do not assume browser/Node APIs. `text.length` counts UTF-16 units, not bytes/tokens. Measure UTF-8 bytes in a host harness; do not claim token savings from bytes.
+Use `Date.now()`, not `performance.now()` or Node globals. `text.length` counts UTF-16 units; host-measured UTF-8 bytes do not establish token savings.
 
 Await writes before using IDs. Use `Promise.allSettled` for independent calls and inspect every outcome; sequence dependent calls.
 
 ## Start or resume work
 
-Actions support continuity; Plans support meaningful dependencies or resumption needs. Native delegation uses `loom_agents {}`: match `agents[].roles` to `role_descriptions`, check `available`/`enabled`. Reuse or list Actions before creating:
+Actions support continuity; Plans support dependencies/resumption. For native delegation, `loom_agents {}` exposes roles and availability. Reuse/list Actions before `create` with title/goal; `result.id` is the ID. Read the Plan before editing.
 
-```json
-{"operation":"create","title":"Explain a setting","goal":"Produce a source-backed explanation with its limitations."}
-```
+Save all nodes with `expected_revision` (initially 0); preserve IDs and resolve conflicts. Action revisions are separate. Plans record intent, not scheduling; chat/docs do not save them. Report failed saves.
 
-`result.id` is the Action ID. Read before Plan edits:
-
-```json
-{"operation":"read","action_id":"ACTION_ID"}
-```
-
-Save the complete node list with `expected_revision` (0 initially); preserve IDs and reconcile conflicts. Action updates use the Action's separate current revision. Plans express intent, not scheduling. Chat/docs do not save a Plan; report failed saves.
-
-Select before work:
-
-```json
-{"action_id":"ACTION_ID","node_id":"TASK_ID"}
-```
-
-Retain original `work_ref`. Give delegates Action/task IDs, goal, constraints and evidence IDs. Each child selects its own work.
-
-Pass goal/revision, decisions, evidence/limits, next step, verified producer Session IDs and any same-Action `handoff_id`.
+Select Action/node through `loom_context`; retain original `work_ref`. Each child selects its own work. Hand off goal/revision, IDs, constraints, decisions, evidence/limits, next step, verified producer Sessions and any same-Action `handoff_id`.
 
 Independent first review: fresh Session, `mode:"independent"`; only Loom context history is withheld. No Action means no saved selection.
 
-Query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per known producer Session at review start. Follow `navigation.next`. Match loads to the task in reused Sessions. Select relevant `skill_ids` and add domains the work requires. Without history, use the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer, ASSESSMENT.md) or `loom_qa` (Critic, QA.md). Role and native permission apply. Missing files return `available:false`. Record findings before comparison. Loading a lens does not establish independent acceptance.
+At review start query `loom_history {"operation":"skill-loads","session_id":"PRODUCER_ID"}` per producer; follow `navigation.next` and match reused Sessions to the task. Choose relevant `skill_ids` plus required domains. Without history, use the work. Pass `{"skill":"ID"}` to `loom_assessment` (Reviewer) or `loom_qa` (Critic). Role/native permission apply; missing companions return `available:false`. Record findings before comparison; loading a lens does not establish acceptance.
+
+## Own scratch and work directories
+
+**Scratch** serves one operation: remove it after required evidence capture and stopped use. **Work** survives Sessions/restarts until its owning work is resolved and outputs preserved, or explicitly discarded with a reason.
+
+Search `loom_workspace`. Create with stable `request_id`, retention and purpose; keep `result.id` and owner in the handoff. Worktrees are detached; native permission also admits configured Git filters. No Action is required; creation-time selection stays frozen.
+
+Use `get` for state/bounded usage, then `acquire` before use. `retain` promotes scratch with a reason without moving it; registry retention, not the category path, governs cleanup. `handoff` transfers ownership to a verified local Session without releasing holders.
+
+Stop consumers, preserve outputs, then `release` with `quiescent:true`. Foreign release requires the current owner, holder ID and reason. Owner `remove` requires no holders, quiescence and disposition: `discard` with reason, or `preserved` with reason and actual refs. Quiescence/refs are caller attestations. Git guards still protect changes/commits; `discard_generated` permits named relative scratch outputs, not force removal. Local refs do not prove publication.
+
+Read/create/manage/remove permissions are separate; denial/failure permits no manual bypass. Root: `AGENT_WORKSPACE_ROOT`, else `${XDG_DATA_HOME:-$HOME/.local/share}/agent-workspaces`; no silent `/tmp` fallback. `reconcile` keeps uncertain effects in `attention`. Completion/primary-context reminders request inspection, not a gate; selected independent context omits details. Age, Session end, labels or clean Git status never prove safe deletion. No background cleaner. Local tests do not qualify installed-host behavior.
 
 ## Read evidence before using conclusions
 
-Read known Action records by exact ID without a node filter:
-
-```json
-{"operation":"query","action_id":"ACTION_ID","record_id":"RECORD_ID","response_format":"json"}
-```
+Read known records with `loom_record query`, action_id and record_id, without a node filter.
 
 For known Session records use `source_session_id`+`record_id` with native read permission. Use `projection:"fields"`+`fields` for selected content, `projection:"metadata"` for inventory. Only exact reads give full statements. Empty results prove no absence. `contract_match:null` is unknown; a match is not correctness.
 
@@ -76,35 +67,29 @@ For known Session records use `source_session_id`+`record_id` with native read p
 
 If advertised, `discover` takes a natural `question`; copy `navigation[].input`. Dormant by default.
 
-For an unfamiliar question, start with one known Action or Session:
-
-```json
-{"operation":"read","action_id":"ACTION_ID","match":"timeout"}
-```
-
-For Session scope use `session_id`. Selectors combine with AND. Follow `trajectory` for connections without the text filter. Submit `expand`, group `details` and `navigation` requests unchanged: they include `operation`, selectors, `through`, owner boundaries/versions and cursors. Changed versions require a fresh read. Use `source.query` via `loom_record` for exact originals.
+Start with one action_id/session_id and optional literal match. Selectors combine with AND. Follow `trajectory` for connections without the text filter. Submit `expand`, group `details` and `navigation` requests unchanged: they include `operation`, selectors, `through`, owner boundaries/versions and cursors. Changed versions require a fresh read. Use `source.query` via `loom_record` for exact originals.
 
 Historical WorkRefs differ from current Plan; unplanned history uses observed groups or labelled chronology. Highlights are not exhaustive; claims/reviews are not verification. Preserve failures, contradictions and gaps. References grant no access; source/contributor permissions apply. `through` is an append bound, not a frozen population.
 
 ### Identify or author the retrospective objective
 
-An Action can contain many objectives or none. `loom_objective find` is exact-source lookup, not label/text search. Use `{"operation":"find","source_type":"ledger-record","source_id":"RECORD_ID"}`. Choose the relevant `result.items[].id`; inspect `read` if ambiguous. Several goals may share a source. Native sources also need Session/message identity. `list` browses labels; follow `navigation.next` as needed.
+Actions can have many objectives or none. `loom_objective find` is exact-source lookup: `{"operation":"find","source_type":"ledger-record","source_id":"RECORD_ID"}`. Use `result.items[].id`; inspect ambiguity. Native sources need Session/message identity. `list` browses labels; follow navigation.
 
-Empty `find` does not block investigation; preview needs an authored objective. If authorized, `create` with actual source IDs, truthful label and distinct unit_key for goals sharing an anchor. Use `result.id`. Link originals with honest phase/assessment, uncertainty and authorship; not invented dispatch, causation or review membership. Never create merely to enable a read.
+Empty lookup does not block reading. For authorized authored objectives, `create` uses actual source IDs, label and distinct `unit_key`; keep `result.id`. Link truthful phase/assessment, uncertainty and authorship. Do not invent dispatch, causation or review membership, or create merely to enable a read.
 
 ### Preview, approve, freeze, inspect
 
-1. Call history with `{"operation":"preview-population","selection":{"objective_id":"OBJECTIVE_ID","question":"What corrected this failure and what remains unverified?"},"limit":20}`. Omit boundary parameters initially. History and preview use different boundary versions. Do not copy history pins into selection or guess partial boundaries; reuse only the preview's returned requests. Objective/question belong inside selection.
-2. Review all membership/exclusions/gaps via `navigation.next` unchanged. Ordinary discovery need not exhaust branches. Read-only preview has no population ID.
-3. Obtain approval for that exact selection, or apply existing authorization. Changed scope needs a new preview. Approval is not a Boolean/tool operation.
-4. Send the approved preview's `freeze` request unchanged to `loom_review`. Save returned `population_id` and `manifest_sha256`. Freeze persists membership/versions, not evidence bodies or an execution permit.
-5. Follow member `inspect`, then `navigation.next` for any `content_json` fragments (also preparation sources: population hash, not preparation hash). Verify SHA-256 before parsing. Check available/missing/changed/unsupported; unresolved originals need fresh preview/freeze. Pointers grant no access.
+1. Preview through history: `{"operation":"preview-population","selection":{"objective_id":"OBJECTIVE_ID","question":"What corrected this failure and what remains unverified?"},"limit":20}`. Omit boundaries initially; reuse returned requests, never history pins or guessed partial boundaries.
+2. Inspect membership/exclusions/gaps via `navigation.next`. Ordinary discovery need not exhaust branches. Preview creates no population ID.
+3. Apply existing authorization or obtain approval for this exact selection. Changed scope needs a new preview; approval is not a Boolean/tool operation.
+4. Send approved `freeze` unchanged to `loom_review`; retain `population_id`/`manifest_sha256`. Freeze saves membership/versions, not bodies or execution authority.
+5. Follow `inspect`/`navigation.next` for `content_json` fragments. Preparation sources also use population hash, not preparation hash. Verify SHA-256 before parsing. Missing/changed/unsupported originals need fresh preview/freeze.
 
-Historical investigation, evidence preparation and authorized execution are distinct. These steps grant no execution/source access or genuine-reasoning proof.
+Investigation and preparation grant no source/execution authority or genuine-reasoning proof.
 
 ## Write and review honestly
 
-Use result for work, claim for conclusions, concern for suspected/confirmed problems with support/unknowns. Every agent records relevant concerns. Handoff is not resolved. General routes blockers; critic compares evidence. Concern IDs are not observation `evidence_ids`; append follow-ups. Keep work status out of system docs: [continuity](../../../docs/user-docs/handoffs.md#preserve-operational-follow-up).
+Every agent records results, claims and concerns, distinguishing suspected from confirmed. General routes blockers; a critic checks evidence. Handoff is not resolved work. Consolidate with source Action/`record_id`; concern IDs are not observation `evidence_ids`. Append follow-ups. Keep work status in [continuity](../../../docs/user-docs/handoffs.md#preserve-operational-follow-up), not system docs.
 
 `evidence_ids`: same-Action or same-Session unscoped observations only. Observations retain digests, not bodies; artifact_refs are unverified pointers. `session_only:true`: query caller history including Actions, or add in Session scope; no work IDs. Never record credentials/secrets; text is not redacted.
 
@@ -112,37 +97,31 @@ Use result for work, claim for conclusions, concern for suspected/confirmed prob
 
 ## Questions: route material unknowns
 
-Investigate facts within your responsibility. Ask for input owned elsewhere when a choice changes the goal, scope, promised behavior or accepted risk; do not treat a recorded assumption as authorization. Route scope to dispatcher, judgment to role/agent, approval to user.
+Investigate facts within your role. Route consequential scope choices to dispatcher, judgment to role/agent, approval to user. Recorded assumptions do not authorize changed goals, behavior or risk.
 
 Ask needs question, blocking, exactly one typed recipient, verified session_id or legacy to_agent. Agent/role needs id; dispatcher/user does not. action_id and reference conflict; caller stays author. Native peer delivery requires permission; denial stores nothing.
 
-```json
-{"operation":"ask","question":"Which limit applies?","recipient":{"kind":"role","id":"research"},"blocking":false}
-```
-
 Legacy recipient is NOT contacted (`policy-capability-unavailable`). For dispatcher targets, answer directly even after consultation. For agent/role OQs, natively delegate and bind the verified child. For user targets, ask the user and cite their actual decision.
 
-```json
-{"operation":"answer","question_id":"QUESTION_ID","answer":"Source-backed response.","context_attachments":["SOURCE_REFERENCE"]}
-```
+Answer with question_id, source-backed answer and relevant context_attachments.
 
 Multi-choice uses one choice_id or cannot-select with reason; no text answer. Read thread/inbox for stored questions and replies. An answer is not necessarily approval or resolution. Only FIRST committed blocking legacy/forwarded/explicit-Session answers attempt exact-asker resume. No retries/replay. 5000ms bounds waiting, not I/O; not an atomic lease. Do not repeat an
 answer to try delivery. Historical records remain readable.
 
 ## Native and complete stored history
 
-`loom_trace`: timeline is caller context/authorized export; children is direct inventory; parts is metadata; source reads exact fields. Raw fields and input/output matching are caller-context only; export/cross-Session reads permit structural/status/dispatch data. Follow `next_cursor`; pin source/part hashes. Native history may be incomplete; exports are unverified. Inner Code Mode calls may be hidden; masking is best effort. Never store transcripts/secrets.
+`loom_trace`: timeline reads caller context/authorized export; children inventories direct children; parts gives metadata; source reads exact fields. Raw fields/matching are caller-only; export/cross-Session reads allow structural/status/dispatch data. Page `next_cursor`, pin hashes. History may be incomplete, exports unverified and inner calls hidden. Masking is best effort; never store transcripts/secrets.
 
-Exhaust ledger/thread only for a complete-history requirement, not ordinary source discovery:
+Exhaust ledger/thread only when complete history is required:
 
 ```json
 {"operation":"query","view":"full_thread","action_id":"ACTION_ID","node_id":"TASK_ID","limit":20}
 ```
 
-Or session_id, never Action/node; no selection fallback. Local Store, not native bodies. Membership is authorship/direct replies, not notices/names. Markdown default; JSON result wraps scope/markdown/next_cursor. Follow same scope until null; oversized records advance on final part. Cursors bind scope/location/version, not snapshot; invalid data never advances. Ledger uses `next_after` as `after` with filters.
+Or use session_id, never Action/node; no selection fallback. Local Store, not native bodies; membership means authorship/direct replies, not notices/names. Markdown default; JSON wraps scope/markdown/next_cursor. Page unchanged scope until null; oversized records advance on their final part. Cursors bind scope/location/version, not snapshot; invalid data cannot advance. Ledger uses `next_after` as `after` with filters.
 
 ## Recover without guessing
 
 For removed tasks, read recovery/Plan/history. Select current task, Action-only or `{"clear":true}`; never infer replacement by title. `loom_context {}` reads saved selection.
 
-After save failure, inspect `selection.status:"save-failed"` and `persisted` (reference/null/"unknown"); injection follows persisted state. Failed clear throws. Unreadable context is not task removal. Plan/ledger reads do not select. Do not assume the selection changed after an error.
+After `selection.status:"save-failed"`, inspect `persisted` (reference/null/"unknown"); injection follows it. Failed clear throws. Unreadable context does not mean task removal; Plan/ledger reads do not select. Never assume an error changed selection.

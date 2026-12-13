@@ -1,4 +1,6 @@
-import { writeFile } from "node:fs/promises"
+import { execFileSync } from "node:child_process"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { join, resolve } from "node:path"
 import { registeredLoom } from "./registered-loom.js"
 import { TOOL_EXAMPLES } from "../../src/tool-help.js"
 
@@ -8,8 +10,24 @@ import { TOOL_EXAMPLES } from "../../src/tool-help.js"
  * synthetic and disposable. No native dispatch or real provider is involved. */
 const output = process.argv[2]
 if (!output) throw new Error("Provide a JSON report path")
-const f = await registeredLoom()
+const fixtureParent = resolve(".test-build")
+await mkdir(fixtureParent, { recursive: true })
+const fixture = await mkdtemp(join(fixtureParent, "tool-schema-"))
+const previousWorkspaceRoot = process.env.AGENT_WORKSPACE_ROOT
+let fixtureRuntime: Awaited<ReturnType<typeof registeredLoom>> | undefined
+let workspacesRemoved = false
 try {
+  // Use a real repository and a disk-root allocation for public worktree calls.
+  // The synthetic state is scoped to this fixture, never the user's root or /tmp.
+  const directory = join(fixture, "repository")
+  await mkdir(directory)
+  const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: directory, stdio: "pipe" })
+  git("init", "--initial-branch=schema-fixture")
+  await writeFile(join(directory, "fixture.txt"), "Synthetic schema fixture; no user work.\n")
+  git("add", "fixture.txt")
+  git("-c", "user.name=Schema Fixture", "-c", "user.email=schema@example.invalid", "commit", "-m", "Create disposable schema fixture")
+  process.env.AGENT_WORKSPACE_ROOT = join(fixture, "managed")
+  const f = fixtureRuntime = await registeredLoom([], { directory, stateHome: join(fixture, "state") })
   const action = (await f.invoke("action", { operation: "create", title: "Schema fixture", goal: "Check public syntax" })).result
   const record = (await f.invoke("record", { operation: "add", action_id: action.id, kind: "result", statement: "Original fixture result" })).result
   const create = { operation: "create", source_type: "ledger-record", source_id: record.id, label: "Schema fixture objective" }
@@ -22,6 +40,78 @@ try {
   const link = { operation: "link", objective_id: objective.id, source_type: "ledger-record", source_id: record.id }
   const cases: Array<{ tool: string; input: unknown; expected: boolean }> = []
   const add = (tool: string, expected: boolean, ...inputs: unknown[]) => inputs.forEach(input => cases.push({ tool, input, expected }))
+  const workspaceGuide = (await readFile(new URL("../../docs/user-docs/tools.md", import.meta.url), "utf8"))
+    .split("## Managed scratch and work\n")[1]!.split("## Progressive engineering history\n")[0]!
+  const guideInputs = [...workspaceGuide.matchAll(/```json\n([\s\S]*?)\n```/g)].map(match => JSON.parse(match[1]!))
+  if (guideInputs.length !== 3) throw new Error("Expected create/release/remove workspace walkthrough examples")
+  const guideCreate = { ...guideInputs[0], ref: "HEAD" }
+  const guideWorkspace = (await f.invoke("workspace", guideCreate)).result
+  add("workspace", true, guideCreate, ...guideInputs.slice(1).map(input => ({ ...input, workspace_id: guideWorkspace.id })))
+  const workspace = (await f.invoke("workspace", { operation: "create", request_id: "schema-owned",
+    retention: "scratch", purpose: "Exercise the registered workspace input contract" })).result
+  const disposable = (await f.invoke("workspace", { operation: "create", request_id: "schema-remove",
+    retention: "work", purpose: "Exercise intentional disposition of disposable fixture data" })).result
+  await f.invoke("workspace", { operation: "release", workspace_id: disposable.id, quiescent: true })
+  const allocate = { operation: "create", request_id: "schema-directory", retention: "scratch", purpose: "Disposable schema allocation" }
+  const release = { operation: "release", workspace_id: workspace.id, quiescent: true }
+  const remove = { operation: "remove", workspace_id: disposable.id, quiescent: true,
+    disposition: { kind: "discard", reason: "Synthetic fixture has no required outputs" } }
+  add("workspace", true,
+    allocate, { ...allocate, request_id: "schema-work", retention: "work", kind: "directory" },
+    { ...allocate, request_id: "schema-purpose-limit", purpose: "x".repeat(2000) },
+    { ...allocate, request_id: "schema-purpose-unicode", purpose: "😀".repeat(2000) },
+    { ...allocate, request_id: "schema-worktree-default", kind: "worktree" },
+    { ...allocate, request_id: "schema-worktree-ref", kind: "worktree", ref: "HEAD" },
+    // A real valid revision expression of 500 characters checks the ref boundary.
+    { ...allocate, request_id: "schema-worktree-long-ref", kind: "worktree", ref: "HEAD" + "~0".repeat(248) },
+    { operation: "list" },
+    { operation: "list", action_id: action.id, owner_session_id: "s", include_removed: true, after: 0, limit: 50 },
+    { operation: "list", after: Number.MAX_SAFE_INTEGER, limit: 1 },
+    { operation: "get", workspace_id: workspace.id }, { operation: "acquire", workspace_id: workspace.id },
+    release, { ...release, holder_session_id: "s", reason: "This Session has stopped using the fixture", note: "No commands remain" },
+    { operation: "retain", workspace_id: workspace.id, reason: "Continue fixture inspection", review_after: "2026-12-14T10:00:00.000Z" },
+    { operation: "retain", workspace_id: workspace.id, reason: "UTC timestamp length boundary", review_after: "2026-12-14T10:00:00." + "0".repeat(19) + "Z" },
+    { operation: "handoff", workspace_id: workspace.id, owner_session_id: "s", reason: "Keep explicit fixture accountability" },
+    { operation: "reconcile", workspace_id: workspace.id }, remove,
+    // Removed resources accept idempotent valid syntax without new filesystem effects.
+    { ...remove, disposition: { kind: "preserved", reason: "The fixture source remains in its repository", refs: ["fixture.txt"] } },
+    { ...remove, disposition: { kind: "preserved", reason: "Explicit reference-list boundary", refs: Array(50).fill("fixture.txt") },
+      discard_generated: Array.from({ length: 50 }, (_, index) => `generated-${index}`) },
+  )
+  add("workspace", false,
+    {}, { operation: "unknown" },
+    { ...allocate, request_id: undefined }, { ...allocate, retention: undefined }, { ...allocate, purpose: undefined },
+    { ...allocate, request_id: "invalid/id" }, { ...allocate, request_id: "a".repeat(121) },
+    { ...allocate, retention: "temporary" }, { ...allocate, kind: "checkout" },
+    { ...allocate, purpose: " " }, { ...allocate, purpose: "\ufeff" },
+    { ...allocate, purpose: "x".repeat(2001) }, { ...allocate, purpose: "😀".repeat(2001) },
+    { ...allocate, ref: "HEAD" }, { ...allocate, kind: "directory", ref: "HEAD" },
+    { ...allocate, kind: "worktree", ref: " " }, { ...allocate, kind: "worktree", ref: "x".repeat(501) },
+    { ...allocate, path: "/unowned" }, { ...allocate, actor: "forged-session" },
+    { operation: "list", after: -1 }, { operation: "list", after: 1.5 }, { operation: "list", after: Number.MAX_SAFE_INTEGER + 1 },
+    { operation: "list", limit: 0 }, { operation: "list", limit: 51 }, { operation: "list", include_removed: "true" },
+    { operation: "list", action_id: "invalid/id" }, { operation: "list", owner_session_id: "" },
+    { operation: "list", retention: "scratch" },
+    { operation: "get" }, { operation: "get", workspace_id: "invalid/id" }, { operation: "get", workspace_id: workspace.id, reason: "not a read field" },
+    { ...release, quiescent: undefined }, { ...release, quiescent: false }, { ...release, quiescent: "true" },
+    { ...release, holder_session_id: "invalid/id" }, { ...release, note: " " },
+    { operation: "retain", workspace_id: workspace.id },
+    { operation: "retain", workspace_id: workspace.id, reason: "Continue", review_after: "tomorrow" },
+    { operation: "retain", workspace_id: workspace.id, reason: "Continue", review_after: "2026-12-14T10:00:00+01:00" },
+    { operation: "retain", workspace_id: workspace.id, reason: "Continue", review_after: "2026-12-14T10:00:00." + "0".repeat(20) + "Z" },
+    { operation: "handoff", workspace_id: workspace.id, owner_session_id: "s" },
+    { ...remove, quiescent: undefined }, { ...remove, quiescent: false }, { ...remove, disposition: undefined },
+    { ...remove, disposition: { kind: "discard" } }, { ...remove, disposition: { kind: "unknown", reason: "No such disposition" } },
+    { ...remove, disposition: { kind: "preserved", reason: "Missing references" } },
+    { ...remove, disposition: { kind: "preserved", reason: "Empty references", refs: [] } },
+    { ...remove, disposition: { kind: "discard", reason: " ", refs: ["fixture.txt"] } },
+    { ...remove, disposition: { kind: "discard", reason: "No invented verification", verified: true } },
+    { ...remove, disposition: { kind: "preserved", reason: "Overlong list", refs: Array(51).fill("fixture.txt") } },
+    { ...remove, disposition: { kind: "preserved", reason: "Empty reference", refs: [""] } },
+    { ...remove, discard_generated: Array(51).fill("generated") },
+    ...["/absolute", "../outside", "a/../outside", "a//b", "a/./b", ".git", "a/.git/config", "a\\b", "", "x".repeat(2001)]
+      .map(path => ({ ...remove, discard_generated: [path] })),
+  )
   add("history", true, read, preview, { ...preview, selection: page.freeze.selection }, { ...read, related: true, record_id: record.id })
   add("history", false,
     {}, { operation: "bad" }, { ...read, session_id: "s" }, { ...read, related: true },
@@ -134,4 +224,29 @@ try {
       tool.description.split("\n").filter((line: string) => line.startsWith("{")).map((line: string) => JSON.parse(line))])),
     native_effects: { creates: f.sessionCreates.length, prompts: f.sessionPrompts.length, notices: f.nativeInputs.length },
   }))
-} finally { await f.close() }
+} finally {
+  try {
+    if (fixtureRuntime) {
+      const f = fixtureRuntime
+      try {
+        let after: number | undefined
+        do {
+          const page = (await f.invoke("workspace", { operation: "list", limit: 50, ...(after === undefined ? {} : { after }) })).result
+          for (const workspace of page.items) {
+            for (const holder of workspace.holders) await f.invoke("workspace", { operation: "release", workspace_id: workspace.id,
+              holder_session_id: holder, quiescent: true, reason: "All synthetic fixture commands have completed" }, workspace.owner_session_id)
+            await f.invoke("workspace", { operation: "remove", workspace_id: workspace.id, quiescent: true,
+              disposition: { kind: "discard", reason: "Disposable schema fixture; assertions and report are retained separately" } }, workspace.owner_session_id)
+          }
+          after = page.next_after ?? undefined
+        } while (after !== undefined)
+        workspacesRemoved = true
+      } finally { await f.close() }
+    }
+  } finally {
+    if (previousWorkspaceRoot === undefined) delete process.env.AGENT_WORKSPACE_ROOT
+    else process.env.AGENT_WORKSPACE_ROOT = previousWorkspaceRoot
+    // A manager refusal preserves the fixture for inspection rather than bypassing it.
+    if (!fixtureRuntime || workspacesRemoved) await rm(fixture, { recursive: true, force: true })
+  }
+}

@@ -19,7 +19,8 @@
 - [Deep retrospective session tracing (OpenCode 2.2.0)](retrospective-trace.md)
 - [Assessment and QA skill companions](review-companions.md)
 - [Tests, scripts and CI](testing.md)
-- [Fifteen tools, optional structure](tools.md)
+- [Sixteen tools, optional structure](tools.md)
+- [Manage scratch and resumable work](tools.md#managed-scratch-and-work) — Storage, ownership, continuation and explicit cleanup.
 
 ## Evidence assets
 

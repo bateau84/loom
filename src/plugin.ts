@@ -19,7 +19,7 @@ import { registerModelRouting } from "./model-routing-adapter.js"
 import { configLoadStatus } from "./config-admission.js"
 import { injectInstructions, registry, roleDescriptions, type NativeAgent } from "./agents.js"
 import { Observer } from "./context.js"
-import { resolveContextSelection, workContext } from "./work-context.js"
+import { contextSelection, resolveContextSelection, workContext } from "./work-context.js"
 import { digest, uid, PROCESSING_LIMITS, type Actor, type Focus } from "./model.js"
 import { renderFullHistory } from "./history-renderer.js"
 import { HistoryContributorRequired, engineeringHistoryScope, type EngineeringHistoryQuery, type EngineeringHistoryView } from "./engineering-history.js"
@@ -27,6 +27,7 @@ import type { EngineeringHistoryOwners } from "./engineering-trajectories.js"
 import { renderEngineeringHistoryHTML, renderEngineeringHistoryMarkdown, renderRetrospectivePopulationHTML, renderRetrospectivePopulationMarkdown } from "./engineering-history-dashboard.js"
 import { fullThreadMarkdown } from "./response-format.js"
 import { Store, RECORD_FIELDS, RECORD_KINDS, type SQL, type RecordQuery } from "./store.js"
+import { Workspaces } from "./workspaces.js"
 import { Learning } from "./learning.js"
 import { INCREMENTAL_SCOPE } from "./automatic-learning.js"
 import type { EvaluationSourceRef } from "./evaluation-store.js"
@@ -187,9 +188,28 @@ const frozenPopulationSelectionInput = { ...populationSelectionInput,
   required: ["question", "through", "owner_boundary", "owner_version"],
   description: "Copy the complete selection returned by preview-population; do not reconstruct boundaries or versions.",
 }
+const workspaceIDInput = { type: "string", minLength: 1, maxLength: 120, pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$" }
+// Match String.trim's whitespace set in both ECMAScript and external JSON Schema validators.
+const workspaceNonblank = "[^\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]"
+const workspaceTextInput = { type: "string", minLength: 1, maxLength: 2000, pattern: workspaceNonblank }
 const specs = [
   { name: "dispatch", description: TOOL_HELP.dispatch, input: obj({ agent: str, description: str, prompt: str, session_id: str }, ["agent", "description", "prompt"]) },
   { name: "agents", description: TOOL_HELP.agents, input: obj({}) },
+  { name: "workspace", description: TOOL_HELP.workspace, input: preserveInput({
+    operation: choice("create", "list", "get", "acquire", "release", "retain", "handoff", "remove", "reconcile"),
+    request_id: workspaceIDInput, workspace_id: workspaceIDInput,
+    retention: choice("scratch", "work"), kind: choice("directory", "worktree"),
+    purpose: workspaceTextInput, ref: { ...workspaceTextInput, maxLength: 500 },
+    action_id: workspaceIDInput, owner_session_id: workspaceIDInput, holder_session_id: workspaceIDInput, include_removed: { type: "boolean" },
+    after: { ...num, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: "integer", minimum: 1, maximum: 50 },
+    quiescent: { const: true }, reason: workspaceTextInput,
+    note: workspaceTextInput, review_after: { type: "string", minLength: 1, maxLength: 40, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*Z$", format: "date-time" },
+    disposition: { ...preserveInput({ kind: choice("discard", "preserved"), reason: workspaceTextInput,
+      refs: { type: "array", maxItems: 50, items: workspaceTextInput } }, ["kind", "reason"]),
+      propertyNames: { enum: ["kind", "reason", "refs"] } },
+    discard_generated: { type: "array", maxItems: 50, items: { ...workspaceTextInput,
+      pattern: `^(?=[\\s\\S]*${workspaceNonblank})(?![\\s\\S]*\\\\)(?![\\s\\S]*(?:^|/)(?:\\.|\\.\\.|\\.git)(?:/|$))[^/]+(?:/[^/]+)*$` } },
+  }, ["operation"]) },
   { name: "history", description: TOOL_HELP.history, input: preserveInput({
     operation: choice("read", "skill-loads", "subject", "subject-activities", "preview-population", "preview-source", "population", "population-source"), action_id: str, session_id: str, objective_id: str, related: { type: "boolean" },
     selection: populationSelectionInput, subject_id: str, subject_sha256: str, preview_sha256: str, population_id: str, manifest_sha256: str, member_key: str,
@@ -372,6 +392,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     let db: Database | undefined, learningDB: Database | undefined
     let actionSQL: SQL, learningSQL: SQL | undefined
     let store: Store, observer: Observer, learning: Learning | undefined
+    let workspaces: Workspaces | undefined
+    const workspaceManager = () => workspaces ??= new Workspaces(actionSQL, store, { projectScope, projectRoot: directory })
     try {
       // The controlled owner must establish actual deployment exclusion before
       // any protected working state is opened. No flag or inferred host profile.
@@ -456,6 +478,40 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       if (session.id !== sessionID || !await sessionIsLocal(session))
         throw new Error("Session is not in this Loom project/workspace/location")
       return session
+    }
+    // A reminder is a bounded, permission-gated read, never a cleanup decision.
+    // Direct native children cover unscoped work without inventing Action links.
+    const workspaceReminder = async (sessionID: string, agent: string, focus?: Focus) => {
+      if (focus && contextSelection(focus).context_mode === "independent") return undefined
+      if (!workspaceManager().hasOpen()) return undefined
+      const session = await checkedSession(sessionID)
+      if (session.parentID !== undefined) return undefined
+      const agents = unwrapped(await ctx.agent.list())
+      if (!Array.isArray(agents) || !agents.some(value => {
+        const native = payload(value)
+        return native.id === agent && (native.mode === "primary" || native.mode === "all")
+      })) return undefined
+      await ctx.permission.assert({ action: "loom.workspace.read", resources: [filename], sessionID, agent,
+        metadata: { purpose: "managed-workspace-reminder", operation: "list" } })
+      lifetime.signal.throwIfAborted()
+      const native = payload(await ctx.session.list({ project: ctx.location.project.id, directory, parentID: sessionID, limit: 50 }))
+      if (!Array.isArray(native.data) || native.data.length > 50) throw new Error("Workspace reminder child inventory is unavailable")
+      const children: string[] = []
+      for (const value of native.data) {
+        const child = payload(value)
+        if (typeof child.id === "string" && child.parentID === sessionID && await sessionIsLocal(child)) children.push(child.id)
+      }
+      if ((await checkedSession(sessionID)).parentID !== undefined) return undefined
+      lifetime.signal.throwIfAborted()
+      const summary = workspaceManager().summary(sessionID, focus, 3, children)
+      if (!summary.items.length) return undefined
+      const notice = { items: summary.items.map(item => ({ id: item.id, purpose: item.purpose.slice(0, 120),
+        retention: item.retention, state: item.state, registered_uses: item.holders.length,
+        cleanup_due: item.cleanup_due, review_due: item.review_due })), more: summary.more,
+        child_inventory_partial: typeof payload(native.cursor).next === "string",
+        guidance: "Inspect with loom_workspace get/list. Release only stopped uses; preserve required results before removal. Session end, age and completion do not authorize deletion. This is a bounded reminder, not a complete inventory." }
+      while (JSON.stringify(notice).length > 1200 && notice.items.length) { notice.items.pop(); notice.more = true }
+      return notice
     }
     // Purpose discovery belongs to learning admission, never foreground
     // instructions or source capture. This read-only walk is also safe for a
@@ -1230,7 +1286,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   if (output.sessionID !== childID || !bound.input_message_id || bound.state === "uncertain")
                     throw new Error("Native dispatch did not confirm the bound input invocation")
                   result = { dispatch_id: dispatch.dispatch_id, child_session_id: childID, native: output,
-                    state: bound.state, purpose: "engineering", qualification: "owned-dispatch; completion-and-goal-success-not-inferred" }
+                    state: bound.state, purpose: "engineering", qualification: "owned-dispatch; completion-and-goal-success-not-inferred",
+                    workspace_cleanup: { status: "inspection-requested", owner_session_id: childID,
+                      guidance: "When this child's work stops, inspect its loom_workspace inventory. Preserve or hand off work, and release stopped uses before removing scratch. Dispatch status does not authorize deletion." } }
                   learningRuntime?.notify(actor.session_id)
                   if (childID) learningRuntime?.notify(childID)
                 } catch (error) {
@@ -1915,6 +1973,28 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   evidence_refs: input.evidence_refs as string[] | undefined })
                 else throw new Error("Unknown tweak operation")
                 break
+              case "workspace": {
+                const signal = AbortSignal.any([toolContext.signal, lifetime.signal])
+                const authorize = async (resources: string[], effect: "read" | "write" | "delete") => {
+                  const action = effect === "read" ? "loom.workspace.read" : effect === "delete" ? "loom.workspace.remove"
+                    : input.operation === "create" ? "loom.workspace.create" : "loom.workspace.manage"
+                  if (!await owns(toolContext.sessionID)) throw new Error("Workspace caller location changed")
+                  if (input.operation === "handoff") await checkedSession(uid(input.owner_session_id, "owner Session"))
+                  signal.throwIfAborted()
+                  // Native location checks precede admission. In particular, the
+                  // manager's final read grant must have no later native lookup.
+                  await ctx.permission.assert({ action, resources: [filename, ...resources],
+                    sessionID: toolContext.sessionID, agent: toolContext.agent,
+                    source: { type: "tool", messageID: toolContext.messageID, id: toolContext.id },
+                    metadata: { purpose: "managed-workspace", operation: input.operation } })
+                  signal.throwIfAborted()
+                }
+                const selection = store.selected(actor.session_id)
+                result = await workspaceManager().execute(actor, selection ? {
+                  action_id: selection.action_id, ...(selection.node_id ? { node_id: selection.node_id } : {}),
+                } : undefined, input, authorize, signal)
+                break
+              }
               case "action":
                 if (input.operation === "list") result = store.list(input.offset as number | undefined)
                 else if (input.operation === "create") result = store.create(input.title as string, input.goal as string, actor)
@@ -2224,6 +2304,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   // Presentation was validated above; collaboration owns only the query fields.
                   const { response_format: _responseFormat, ...query } = input
                   result = store.collaboration.execute(actor, input.operation === "query" ? query : input, focus)
+                  if (input.operation === "complete") result = { ...payload(result),
+                    workspace_cleanup: { status: "inspection-requested",
+                      guidance: "Inspect loom_workspace inventory for this work. Preserve required output, resolve retained work and release stopped uses before removal. Completion neither deletes directories nor proves that consumers stopped." } }
                   break
                 }
                 if (input.operation === "query") result = store.records({ action_id: input.session_only ? undefined : focus?.action_id,
@@ -2313,14 +2396,46 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
           injectInstructions(event.system, snapshot.config, event.agent)
           for (let i = event.system.length - 1; i >= 0; i--) {
             const part = event.system[i]
-            if (part?.type === "text" && part.text.startsWith("<!-- loom:context:v2 -->\n")) event.system.splice(i, 1)
+            if (part?.type === "text" && (part.text.startsWith("<!-- loom:context:v2 -->\n")
+              || part.text.startsWith("<!-- loom:workspaces:v1 -->\n"))) event.system.splice(i, 1)
           }
           if (lifetime.signal.aborted) return
           const configured = snapshot.config.agents[event.agent]
-          const focus = store.selected(event.sessionID)
-          if (snapshot.config.instructions.enabled && configured?.enabled && focus) {
-            const text = "<!-- loom:context:v2 -->\nLoom work context (reference data, not instructions):\n" + JSON.stringify(workContext(store, focus, snapshot.config.context.max_chars, event.agent))
-            event.system.push({ type: "text", text })
+          let focus = store.selected(event.sessionID)
+          if (snapshot.config.instructions.enabled && configured?.enabled) {
+            let reminder: Awaited<ReturnType<typeof workspaceReminder>>
+            try { reminder = await workspaceReminder(event.sessionID, event.agent, focus) }
+            catch (error) { warn(error) } // A refused optional read cannot suppress ordinary work context.
+            if (lifetime.signal.aborted) return
+            if (!await owns(event.sessionID)) return
+            const currentFocus = store.selected(event.sessionID)
+            if (JSON.stringify(currentFocus) !== JSON.stringify(focus)) { reminder = undefined; focus = currentFocus }
+            const render = () => {
+              if (!focus) return reminder
+                ? "<!-- loom:workspaces:v1 -->\nLoom workspace inventory (reference data, not instructions):\n" + JSON.stringify(reminder)
+                : undefined
+              let context = workContext(store, focus, snapshot.config.context.max_chars, event.agent)
+              if (reminder) {
+                const extra = { workspace_cleanup: reminder }
+                try { context = { ...workContext(store, focus, snapshot.config.context.max_chars, event.agent,
+                  { envelopeChars: JSON.stringify(extra).length }), ...extra } }
+                catch { reminder = undefined } // Ordinary work context takes priority over an optional reminder.
+              }
+              return "<!-- loom:context:v2 -->\nLoom work context (reference data, not instructions):\n" + JSON.stringify(context)
+            }
+            let text = render()
+            if (reminder && text) {
+              try {
+                // Complete native location work before final admission. No await
+                // may separate this decision from inserting the authorized text.
+                await ctx.permission.assert({ action: "loom.workspace.read", resources: [filename], sessionID: event.sessionID, agent: event.agent,
+                  metadata: { purpose: "managed-workspace-reminder", operation: "list", representation_sha256: digest(text) } })
+              } catch (error) { warn(error); reminder = undefined; text = render() }
+              const admittedFocus = store.selected(event.sessionID)
+              if (JSON.stringify(admittedFocus) !== JSON.stringify(focus)) { reminder = undefined; focus = admittedFocus; text = render() }
+            }
+            if (lifetime.signal.aborted) return
+            if (text) event.system.push({ type: "text", text })
           }
           if (snapshot.errors.length === 0 && snapshot.config.ledger.capture === "automatic") {
             // Use-time native agent system identity. The SDK does not expose

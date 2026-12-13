@@ -2,9 +2,10 @@
 
 **Breaking redesign draft. Not a drop-in replacement for the old Loom bundle.**
 
-Loom helps agents organize work and recover its context later. It does not own
-agent definitions, general engineering skills, models, permissions, Git commands
-or a mandatory workflow state machine. This repository contains the plugin and its own tests,
+Loom helps agents organize work, recover its context and manage owned scratch and
+work directories. OpenCode retains native permission and execution authority.
+Loom does not own agent definitions, general engineering skills, models, general
+Git operations or a mandatory workflow state machine. This repository contains the plugin and its own tests,
 configuration example, documentation and migration helper.
 
 ## What is implemented
@@ -20,11 +21,14 @@ configuration example, documentation and migration helper.
   relational `full_thread` history with explicit part/cursor continuation.
 - Usage documentation returned directly by tool search.
 - A bundled native `loom` skill, discoverable and loaded on demand.
-- Fifteen tools including `loom_history` for selective engineering history and
+- Sixteen tools including `loom_history` for selective engineering history and
   its shared JSON/Markdown/HTML dashboard, `loom_review` for protected review
   mandates, `loom_objective` for source-linked reconstruction, `loom_trends`,
   `loom_insights`, `loom_tweak`, `loom_trace`, `loom_agents`, `loom_action`,
-  `loom_plan`, `loom_context`, `loom_record`, `loom_assessment`, and `loom_qa`.
+  `loom_plan`, `loom_context`, `loom_record`, `loom_dispatch`, `loom_workspace`,
+  `loom_assessment`, and `loom_qa`.
+- Managed scratch/work directory and linked-worktree lifetimes, with durable
+  ownership, active users, explicit cleanup disposition and native permissions.
 - Read-only, paginated OpenCode 2.2.0 native Session discovery via `loom_action sessions`,
   optionally filtered by Action; includes native archive status, without changing Sessions.
 
@@ -86,6 +90,32 @@ remain unchanged. Native full history and cross-Session raw release require the
 No history-size or whole-process resource guarantee is advertised. The Action
 `paused`, `cancelled` and `completed` labels record intent/progress; they do not
 interrupt an OpenCode session or certify successful delivery.
+
+## Managed scratch and work
+
+Use `loom_workspace` for working directories that Loom should track:
+
+- **Scratch** serves one operation, such as a targeted test checkout. Remove it
+  promptly after the operation and required evidence capture, once it is unused.
+- **Work** holds resumable state, such as an implementation worktree. Keep it
+  across sessions and restarts until the owning work is resolved and needed
+  outputs are safely retained, or explicitly discard it with a reason.
+
+Storage uses `AGENT_WORKSPACE_ROOT`, otherwise
+`${XDG_DATA_HOME:-$HOME/.local/share}/agent-workspaces`. Creation checks the actual
+location and rejects known tmpfs/ramfs roots and reported exhausted volumes; choose
+a disk with suitable capacity. `get` reports bounded usage and available volume
+space. Loom does not silently use `/tmp` or reserve space. Directory age,
+session end, Action completion and an empty list of active users do not authorize
+deletion. A clean Git status is not proof that a worktree contains no unique work.
+
+The read, create, manage and remove permissions are independently grantable.
+Loom can surface retained-workspace reminders; it runs no background cleanup
+daemon and cannot contain unrelated shell writes. Its Git operations are limited
+to registered linked worktrees. See the [workspace tool contract](docs/user-docs/tools.md#managed-scratch-and-work)
+and [ownership and cleanup design](docs/architecture/design/ard-020-managed-workspaces.md).
+Core and registered-callback checks do not qualify installed-host permissions or
+agent cleanup behavior; those remain separate acceptance evidence.
 
 ## Loading the plugin
 

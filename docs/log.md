@@ -4,6 +4,10 @@ type: Log
 
 # Update Log
 
+## 2026-12-13
+
+- Documented [managed scratch and work](/docs/architecture/design/ard-020-managed-workspaces.md), the explicit native-permission boundary for Loom-created directories/worktrees, and the [workspace operations](/docs/user-docs/tools.md#managed-scratch-and-work). Updated current discovery to sixteen packaged tools while preserving historical counts and qualification limits. No automatic deletion or installed-host qualification is claimed.
+
 ## 2026-12-11
 
 - Added the [OpenCode 2.5.1 adoption candidate](/docs/architecture/qualification/opencode-2.5.1.md): host 2.5.1 is the single qualified host, SDK 2.4.2 is kept, and installed qualification is pending. Reconciled [ARS-013](/docs/architecture/spec/ars-013-tool-discovery.md) and the [tools reference](/docs/user-docs/tools.md) to fifteen tools.

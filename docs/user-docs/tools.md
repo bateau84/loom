@@ -1,12 +1,12 @@
 ---
 type: API Reference
-title: "Fifteen tools, optional structure"
+title: "Sixteen tools, optional structure"
 description: "Documents Loom tools, input contracts, scopes and failure semantics."
 tags: [loom, tools, api]
-timestamp: 2026-12-11T00:00:00Z
+timestamp: 2026-12-13T00:00:00Z
 ---
 
-# Fifteen tools, optional structure
+# Sixteen tools, optional structure
 
 Loom retains goals, context and attributed history. OpenCode owns execution,
 native delegation, skills, models and permissions. A conversation needs no Action;
@@ -30,6 +30,7 @@ useful, not simply because work takes multiple steps.
 | `loom_dispatch` | Delegate engineering through a bound native subagent; native permissions and depth apply |
 | `loom_context` | Read selection, explicitly select work or clear selection |
 | `loom_record` | Concerns, results, claims, Assessment/QA, completion/reopen, questions/answers and history |
+| `loom_workspace` | Own scratch/work directories and linked worktrees, preserve continuation and explicitly clean up unused data |
 | `loom_review` | Privately freeze, read and relate protected review mandates; unqualified recipient-specific delivery stays withheld |
 | `loom_assessment` | Load an installed skill’s ASSESSMENT.md; requires the enabled caller’s assessment role |
 | `loom_qa` | Load an installed skill’s QA.md; requires the enabled caller’s qa role |
@@ -51,6 +52,163 @@ returning an array (which Code Mode JSON-escapes), and surface each failed call.
 Direct tool calls already return Markdown. Await writes before using IDs or ending the script. Sequence dependent
 calls. Use `Promise.allSettled` for independent calls and inspect every outcome;
 this is not an atomic multi-write transaction. Use the exact callable search path.
+
+## Managed scratch and work
+
+`loom_workspace` tracks agent-created working directories in the current project.
+It does not require an Action or Plan. **Scratch** is disposable data for one
+operation; finish the operation and retain its required evidence before cleanup.
+**Work** is resumable state, such as an implementation worktree; retain it across
+sessions and restarts until the owning work is resolved and needed outputs are
+preserved, or explicitly discard it with a reason. The same file type can have
+either lifetime.
+
+Use the returned workspace ID for later operations. The creating Session becomes
+the initial owner and active holder. A holder records a Session using the directory;
+ownership records responsibility for its eventual disposition. Releasing use does
+not delete the directory. Handoff changes ownership without releasing active holders.
+Caller identity comes from the actual native Session, not a supplied actor field.
+The optional Action/node association is frozen from the creator's valid selection;
+changing selection later does not reassign the workspace.
+
+| Operation | Inputs beyond `operation` | Effect and permission |
+| --- | --- | --- |
+| `create` | `request_id`, `retention:"scratch"` or `"work"`, `purpose`; optional `kind:"directory"` or `"worktree"`, `ref` for a worktree | Create one owned resource; `kind` defaults to `directory`. `loom.workspace.create`. |
+| `list` | Optional `action_id`, `owner_session_id`, `include_removed`, `after`, `limit` | Read the project registry with bounded pagination. `loom.workspace.read`. |
+| `get` | `workspace_id` | Read one registered resource with bounded usage and volume information. `loom.workspace.read`. |
+| `acquire` | `workspace_id` | Register the caller as an active holder. `loom.workspace.manage`. |
+| `release` | `workspace_id`, `quiescent:true`; optional `note`, `holder_session_id`, `reason` | Release use after it has stopped. Releasing another holder requires the current owner and an explicit reason. `loom.workspace.manage`. |
+| `retain` | `workspace_id`, `reason`; optional UTC `review_after` | Owner promotes scratch to work or renews its retention reason, keeping the same path. `loom.workspace.manage`. |
+| `handoff` | `workspace_id`, `owner_session_id`, `reason` | Transfer ownership to a verified Session in the same project. Active holders remain. `loom.workspace.manage`. |
+| `remove` | `workspace_id`, `quiescent:true`, `disposition`; optional `discard_generated` | Owner removes only an unused resource after identity and preservation checks. `loom.workspace.remove`. |
+| `reconcile` | `workspace_id` | Inspect an interrupted filesystem transition and record recoverable state without destructive cleanup. `loom.workspace.manage`. |
+
+The four permissions are independent. Read or manage permission does not grant
+removal, and a tool's presence in discovery grants none of them. Native checks
+apply to the actual caller and affected resources. Never replace a rejected or
+failed managed operation with raw filesystem deletion.
+
+For `create`, `get` and single-resource mutations, the response's `result` is the
+workspace itself: `id`, `path`, `kind`, `retention`, `storage_class`, `state`,
+`purpose`, `owner_session_id`, `created_by`, `holders`, optional `focus`, timestamps,
+`revision` and `last_record_id`, with recovery details when applicable. Keep `id`
+for later `workspace_id` inputs. `list` returns `result.items` and `next_after`;
+pass a non-null `next_after` as `after`. Its default limit is 20, maximum 50;
+removed entries are omitted unless `include_removed:true`. Pages read the live
+registry, not a frozen historical population.
+
+`get` also returns `usage.status` (`measured`, `partial`, `unavailable` or `removed`),
+with `apparent_bytes`, `allocated_bytes`, `entries` and a reason when applicable.
+Inspection is capped at `max_entries:10000`. When readable, `volume` reports
+`free_bytes` (or `null` if not safely representable), `filesystem_type`,
+`is_memory_filesystem` and `exhausted`. This is live bounded measurement, not an
+atomic snapshot or quota: symlink targets and nested mounts are excluded, shared
+or hard-linked blocks can be counted more than once, and free space can change
+immediately. `list` deliberately does not measure usage; use `get` for a selected
+resource.
+
+### Create, continue and release
+
+For an isolated test checkout, supply a stable request identifier for that one
+allocation and a verified revision:
+
+```json
+{"operation":"create","request_id":"targeted-check-1","retention":"scratch","kind":"worktree","purpose":"Run the targeted regression and retain its result.","ref":"VERIFIED_COMMIT"}
+```
+
+Reuse the same request identifier only for the same allocation request; a
+conflicting request or creation-time work association is rejected. Retrying a
+removed allocation returns its record instead of recreating it. Worktrees are
+detached at the verified `ref`, defaulting to `HEAD`; branch creation remains a
+separate authorized Git operation. Native workspace-create permission admits the
+local checkout, including configured Git filters; repository hooks are disabled.
+For resumable implementation, choose `work` at
+creation. Keep its workspace ID and continuing owner in the existing handoff.
+The next authorized Session acquires use before working. If a disposable probe
+turns into continuing work, call `retain` before releasing it; the path remains
+stable even when its retention changes.
+
+An authorized Session can explicitly take or transfer accountability through
+`handoff` to a verified same-project Session; historical owner identity alone does
+not grant that permission. `review_after` on `retain` is an ISO UTC timestamp for
+review, never an expiry or deletion deadline.
+
+Stop commands and other users that depend on the directory, preserve the needed
+result, then release your use:
+
+```json
+{"operation":"release","workspace_id":"WORKSPACE_ID","quiescent":true,"note":"The test exited and its evidence is retained in the existing result record."}
+```
+
+`quiescent:true` is the caller's attestation that the named use has stopped, not
+proof that Loom enumerated every process. A holder may remain after a crash.
+The current owner may release that holder only after establishing quiescence and
+supplying its Session ID and a reason. A closed or idle Session alone is not such
+evidence.
+
+### Remove with an explicit disposition
+
+Removal requires no remaining holders and an explicit account of the contents:
+
+```json
+{"operation":"remove","workspace_id":"WORKSPACE_ID","quiescent":true,"disposition":{"kind":"discard","reason":"Disposable test inputs and generated output; the required result is retained."}}
+```
+
+Use `disposition:{"kind":"preserved","reason":"...","refs":["ACTUAL_REFERENCE"]}`
+when needed outputs were saved elsewhere. References are caller-reported pointers
+unless a particular check verifies them; they do not establish durable publication
+by themselves. Use `discard` with a truthful reason when the owner intentionally
+abandons the contents. Do not invent artifact references to make abandoned work
+look preserved. Git preservation checks still apply; neither disposition is a
+blanket force-removal flag.
+
+For scratch worktrees, `discard_generated` names explicit relative untracked or
+ignored generated paths accepted by the tool's cleanup checks. It is not a
+recursive wildcard, an arbitrary absolute path, or permission to erase source
+changes. Worktree cleanup checks tracked changes and preserving references for
+HEAD/reflog commits, then uses Git-aware removal without force. A local preserving
+reference is not evidence of publication elsewhere. Changed identity, active use,
+an unsafe path or unpreserved Git state blocks removal and remains inspectable.
+
+### Storage, reminders and recovery
+
+The configured root is `AGENT_WORKSPACE_ROOT`, otherwise
+`${XDG_DATA_HOME:-$HOME/.local/share}/agent-workspaces`. It must be absolute and
+canonical without symlink components. Creation rejects known tmpfs/ramfs roots;
+it also rejects reported exhaustion of available blocks or inodes. Choose a disk
+with capacity appropriate for the workload. There is no silent
+`/tmp` fallback, global `TMPDIR` change, capacity reservation or disk quota guarantee.
+Paths use `<root>/<initial scratch|work>/<project scope>/<UUID>`. Promotion changes
+`retention` while `storage_class` and the path stay fixed; never clean up by deleting
+an entire category directory. The registry's current retention governs lifecycle.
+The registry and its lifecycle observations share the current project's SQLite
+ledger. Directories created outside this capability are not automatically adopted.
+
+Plan completion responses request cleanup inspection without adding a completion
+gate. The next configured primary context includes a small current registry summary
+when native workspace read permission allows; a selected independent Action context
+suppresses it. A Session-only independent read does not save a navigation mode.
+The summary considers at most 50 verified direct children and returns up to three
+entries; use explicit `list` pagination for continuation. Completion and dispatch
+responses carry only a generic inspection request.
+Read refusal preserves normal work context without workspace details. Loom does not
+delete on idle, Session end, Action labels or a review date, and it runs no timed
+cleanup daemon or cleanup while the host is closed. Use `get` and `reconcile` after
+interruption; reconcile does not delete files, infer holder release or resurrect a
+removed resource. Interrupted creation/removal needs a durable completion receipt
+and matching current postconditions. A directory or Git registration existing is
+not proof that checkout finished; a missing directory is not proof that Loom
+removed it. Partial effects and absence without a receipt stay in `attention`
+with their unresolved operation, including a crash before receipt recording.
+Investigate that uncertainty; a fresh removal request cannot certify a moved or
+otherwise missing resource as cleaned up. Retained data remains visible with its owner, reason and next
+review information. Lifecycle observations have `phase:"workspace-lifecycle"` and
+an exact `last_record_id`; they remain in the ledger after the directory is removed.
+
+The [workspace architecture](../architecture/design/ard-020-managed-workspaces.md)
+explains identity, ownership and recovery boundaries. Installed-host permission
+behavior and agent lifecycle compliance need their own qualification; local core
+and registered-callback checks do not establish either.
 
 ## Progressive engineering history
 

@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-27T00:00:00Z
 ---
 
+## 2026-12-13
+
+- Added [scratch/work lifecycle guidance and workspace operations](/docs/user-docs/tools.md#managed-scratch-and-work), including explicit cleanup, preservation limits, native permissions, configured storage and recovery. Updated the current tool inventory to sixteen; completion/context reminders request inspection without automatic deletion or an extra completion gate.
+
 ## 2026-12-12
 
 - Clarified bounded QA-B verification and audit-loss categories in the [testing guide](/docs/user-docs/testing.md).

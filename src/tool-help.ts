@@ -1,5 +1,18 @@
 /** Registered discovery help. No guide-file read or extra tool call is required. */
 export const TOOL_EXAMPLES = {
+  workspace: [
+    { operation: "create", request_id: "regression-check-1", retention: "scratch", kind: "worktree", purpose: "Run the targeted regression and preserve its result", ref: "HEAD" },
+    { operation: "create", request_id: "implementation-1", retention: "work", purpose: "Continue implementation across sessions" },
+    { operation: "list", include_removed: false, limit: 20 },
+    { operation: "get", workspace_id: "WORKSPACE_ID" },
+    { operation: "acquire", workspace_id: "WORKSPACE_ID" },
+    { operation: "release", workspace_id: "WORKSPACE_ID", quiescent: true },
+    { operation: "retain", workspace_id: "WORKSPACE_ID", reason: "Review corrections remain" },
+    { operation: "handoff", workspace_id: "WORKSPACE_ID", owner_session_id: "SESSION_ID", reason: "Continue the recorded work" },
+    { operation: "remove", workspace_id: "WORKSPACE_ID", quiescent: true,
+      disposition: { kind: "preserved", reason: "Required outputs are retained", refs: ["OUTPUT_REFERENCE"] } },
+    { operation: "reconcile", workspace_id: "WORKSPACE_ID" },
+  ],
   dispatch: [{ agent: "reviewer", description: "Review the implementation", prompt: "Inspect the current change and report evidence-backed findings." }],
   agents: [{}],
   history: [
@@ -115,6 +128,12 @@ export const TOOL_EXAMPLES = {
 export type LoomToolName = keyof typeof TOOL_EXAMPLES
 
 const entries: Record<LoomToolName, { summary: string; usage: string; returns: string; caution: string }> = {
+  workspace: {
+    summary: "Manage scratch and work directories, ownership, cleanup and ledger history.",
+    usage: "create: request_id, retention:scratch|work, purpose; kind:directory(default)|worktree, ref for a worktree. Scratch is disposable after its operation and evidence capture. Work survives sessions/restarts until its owning work is resolved. No Action required; selected work is recorded. list supports action_id/owner_session_id/include_removed/after/limit(1-50); get uses workspace_id. acquire registers this Session; release requires quiescent:true. retain requires reason and optionally review_after. handoff requires a verified local owner_session_id and reason. remove requires all uses released, quiescent:true and disposition:{kind:discard|preserved,reason,refs?}. reconcile inspects interruption without deleting.",
+    returns: "Workspace IDs, paths, ownership, holders, disposition, state and last_record_id for loom_record query. Registry and lifecycle observations persist in the project ledger after directory removal. List uses next_after. Retention changes preserve the stable path. Release and remove are distinct operations. Interrupted effects need completion receipts and valid postconditions; existence or absence alone leaves attention.",
+    caution: "Native loom.workspace.read/create/manage/remove permissions are independent. Paths are manager-selected under AGENT_WORKSPACE_ROOT or XDG_DATA_HOME/agent-workspaces; bulk allocation rejects memory filesystems. Registration does not contain native shell writes. Quiescence and output references are caller attestations, not measured process exit or artifact verification. Session end, idle, age and Action completion never authorize deletion. Stop consumers, preserve required outputs, release, then remove. Git worktrees use Git removal; dirty changes and unpreserved commits block cleanup. Creation admits local checkout and configured Git filters; hooks are disabled. Only explicit generated relative paths may be discarded. A fresh authorized Session can take accountability by handoff; foreign-holder release needs the current owner and a reason. Denied cleanup must not be bypassed manually.",
+  },
   dispatch: {
     summary: "Delegate engineering through a bound native subagent.",
     usage: "Require agent, description, prompt. session_id reuses your settled owned child. Native permissions/depth apply. No Action/Plan/objective needed.",
@@ -218,4 +237,4 @@ export const TOOL_HELP = Object.fromEntries(Object.entries(entries).map(([name, 
   'Await writes before using IDs or ending Code Mode. For independent calls use Promise.allSettled and inspect every outcome; sequence dependent calls.',
 ].join('\n')])) as Record<LoomToolName, string>
 
-export const LOOM_NAMESPACE_HELP = "Loom remembers optional Actions, Plans and evidence. Known record ID: record query; unfamiliar work: history read+match; exact-source objectives: objective find; evaluate ordinary work: review establish-subject, inspect returned history preview, review freeze-population; accumulated learning: insights learning-progress. Search one relevant tool for syntax. operation is required except agents/context/lenses. Execution and permissions stay native."
+export const LOOM_NAMESPACE_HELP = "Loom remembers optional Actions, Plans and evidence. Managed scratch/work directories: workspace. Known record ID: record query; unfamiliar work: history read+match; exact-source objectives: objective find; evaluate ordinary work: review establish-subject, inspect returned history preview, review freeze-population; accumulated learning: insights learning-progress. Search one relevant tool for syntax. operation is required except agents/context/lenses. Execution and permissions stay native."
