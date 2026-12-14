@@ -258,7 +258,9 @@ function incomingPositions(read:Read){
       const checks=r.kind==="assesses"?[...new Set((s.meaning?.checks??[]).map(check=>check.result))]:[]
       const qualifier=checks.length?"Authored assessment; reported check results: "+checks.join(", ")+". Not a verdict on the target. ":
         "Authored relation, not independent confirmation. "
-      positions.push({stance,basis:id(c.pin,s.slot),scope:r.scope,qualification:qualifier+r.qualification})
+      const retirement=r.kind==="addresses"||r.kind==="assesses"||r.kind==="supersedes"?
+        "Reported disposition only; owner retirement is not confirmed. ":""
+      positions.push({stance,basis:id(c.pin,s.slot),scope:r.scope,qualification:qualifier+retirement+r.qualification})
       result.set(k,positions)
     }
   }
@@ -284,6 +286,8 @@ function proposition(c:Candidate,s:ReturnType<typeof slots>[number],read:Read,po
     applicability:m?.applicability.map(a=>({subject:subject(a.subject),conditions:a.conditions,standing:a.standing,basis:a.basis.map(evidence),qualification:a.qualification}))??[],
     positions:m?positions.get(canonical(id(c.pin,s.slot)))??[]:[],open_questions:m?.open_questions??[],next_discriminating_check:m?.next_discriminating_check??null,
     gaps:[...(!m?[gaps("judgment-not-established","No authored semantic interpretation of this retained statement.")]:[]),
+      ...(m?.next_discriminating_check?[gaps("historical-applicability-unknown",
+        "The next discriminating check is a historical proposal from this attributed basis, not a verified current obligation.")]:[]),
       ...(m?.applicability.some(a=>a.standing==="does-not-apply")?[gaps("historical-applicability-unknown",
         "Whether the attributed exclusion applies to the question is not established here.")]:[]),
       ...(m&&(m.checks.length>0||m.relations.some(r=>r.kind==="challenges"||r.kind==="contradicts"||r.kind==="contests")||
