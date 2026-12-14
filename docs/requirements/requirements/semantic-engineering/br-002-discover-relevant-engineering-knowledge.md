@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: "BR-002 — Discover relevant engineering knowledge"
 description: "Recover an actionable decision basis and inspect its permitted evidence without exhaustive history reconstruction."
 tags: [loom, semantic-engineering, evidence, requirements]
-timestamp: 2026-12-14T00:00:00Z
+timestamp: 2026-12-14T22:54:00Z
 ---
 
 # BR-002 — Discover relevant engineering knowledge
@@ -30,7 +30,13 @@ timestamp: 2026-12-14T00:00:00Z
 
 Where the admitted evidence suffices, let the reader inspect the original request, criterion, exact design basis, attributed reports, checks and contrary evidence, and distinguish what was checked from what still needs investigation under OC-002. A later author can relate a check to the discovered claim and a separate reader can recover that relationship independently. A historical next check is an author's proposal, not live work state. Give neither execution authority nor a competing account of shared issue, PR or task commitments. Verify discovery and recovery separately under QS-001 and QS-002.
 
+**What must be shown before merging the report-only increment?** Demonstrate the controlled installed discovery and recovery checks in QS-001 and QS-002, including the matched comparison of available results and costs. A fresh question-led selection must recover the admitted obligation and its scoped reported disposition, preserve historical standing and uncertainty, and allow inspection of permitted originals. A report cannot retire an obligation. Check restart, live access changes and recovery separately; denial alone is not recovery when enough authorized evidence remains.
+
+For this increment only, merge does not require observing genuine consumer choices or showing that consumers avoided needless repeat work. Neither outcome follows from scripted actions or tool results. Both remain unproven without the required consumer evidence. The full QS-001 and QS-002 criteria still apply to their respective scenarios; the bounded demonstration establishes neither scenario nor complete operational continuity.
+
 ## Derived from
+
+- Maintainer decision of 2026-12-14 on the report-only merge boundary.
 
 - [Accepted operational continuity direction](https://github.com/bateau84/loom/issues/227#issuecomment-7661159054); the maintainer's bounded implementation instruction limits this increment to reports where decision authority cannot be established.
 
