@@ -137,7 +137,7 @@ def run(args):
                 def session(role):
                     return request(host,"POST","/api/session",{"agent":"t05-"+role,"title":"Synthetic T05",
                         "model":{"providerID":"question-fixture","id":role},"location":{"directory":str(project)}})["id"]
-                def invoke(sid,role,name,value,prompt=None,final_action=None,cancelled=False):
+                def invoke(sid,role,name,value,prompt=None,final_action=None,cancelled=False,readable_contains=None,capture=None):
                     nonce=secrets.token_hex(8)
                     jobs[sid]={"nonce":nonce,"name":name,"role":role,"input":value,"prompt":prompt or "Controlled T05 action "+nonce,"pauseFinal":bool(final_action)}
                     (root/"jobs.json").write_text(json.dumps(jobs))
@@ -166,6 +166,9 @@ def run(args):
                         require(outer[0]["data"].get("result",{}).get("metadata",{}).get("error") is not True,"Code Mode error")
                     content=nested[0]["data"]["result"]["content"]
                     if not isinstance(content,str):content="\n".join(p["text"] for p in content if p["type"]=="text")
+                    if capture is not None:capture.append(content)
+                    if readable_contains is not None:
+                        require(readable_contains in content.split("\n\n## Complete machine-readable result\n\n    ")[0],"Missing readable qualification")
                     if value.get("response_format")=="markdown":
                         marker="\n\n## Complete machine-readable result\n\n    "
                         require(marker in content,"Missing complete Markdown appendix")
@@ -226,11 +229,11 @@ def run(args):
                         report["cases"].append({"name":name,"role":role,"operation":value["operation"],
                             "result":result,"assertions":len(assertions)})
                     return result
-                a,b,c,noise=[session("reader") for _ in range(4)]
                 def add(sid,statement,semantic,kind="concern",**extra):
                     r=invoke(sid,"reader","record",{"operation":"add","kind":kind,"statement":statement,"semantic":{"version":1,**semantic},**extra})
                     require(r["format"]=="loom-semantic-record/v1","Missing actual ordinary producer acknowledgement")
                     return r
+                a,b,c,noise=[session("reader") for _ in range(4)]
                 if args.t06_github or args.t07_document or args.t07_continuity:
                     def restart():
                         nonlocal host
@@ -240,6 +243,199 @@ def run(args):
                     elif args.t07_continuity:run_t07_continuity(root,report,a,add,invoke,restart)
                     else:run_t06_github(root,report,a,add,invoke,restart)
                     return
+                # Standalone obligation and subsequent attributed report, both
+                # produced through ordinary registered tools in the local store.
+                subject={"kind":"described","description":"Orchard release gate"}
+                evidence=add(a,"Orchard release gate synthetic check evidence.",{},kind="result")
+                obligation=add(a,"Orchard release gate needs a rollback drill.",{
+                    "subjects":[subject],
+                    "evidence":[{"ref":{"kind":"known","ref":{"kind":"pin","pin":evidence["record"]}},"role":"support","scope":"Synthetic drill only"}],
+                    "limitations":["Owner acceptance has not been established."],
+                    "next_discriminating_check":"Repeat the rollback drill on the release gate.",
+                    "additional":[{"statement":"Orchard release gate also needs an independent restore inventory.",
+                                   "subjects":[subject]}]})
+                reader=session("direct")
+                question="What remains known about the orchard release gate rollback drill?"
+                query={"operation":"discover","question":question,"subject":subject}
+                found=invoke(reader,"direct","history",query,question)
+                require(found["status"]=="available","Standalone obligation discovery unavailable")
+                claim_id=obligation["claims"][0]["id"]
+                sibling_id=obligation["claims"][1]["id"]
+                require(claim_id["record"]==sibling_id["record"]==obligation["record"]["key"] and
+                        claim_id["revision"]==sibling_id["revision"]==obligation["record"]["revision"] and
+                        claim_id["slot"]!=sibling_id["slot"],"Criteria do not identify distinct slots at the exact source revision")
+                require(any(p["id"]==claim_id for p in found["view"]["propositions"]),"Standalone obligation missing")
+                require(any(r["target"]["kind"]=="claim" and r["target"]["claim"]==claim_id
+                            for r in found["view"]["record_references"]),"Missing consumer claim offer")
+                # Compare the same bounded question under the same report-author
+                # denial before and after the report exists.
+                deny="loom:evidence:inspect:session:"+b+":view:engineering-history"
+                request(host,"PATCH",f"/api/session/{reader}",{
+                    "permissions":agent("direct")["permissions"]+[rule("read",deny,"deny")]})
+                def matched_pages(consumer,fmt):
+                    value={**query,"limit":1}
+                    if fmt=="markdown":value["response_format"]="markdown"
+                    pages=[];contents=[]
+                    while True:
+                        page=invoke(consumer,"direct","history",value,question,capture=contents)
+                        require(page["status"]=="available","Matched page unavailable")
+                        pages.append(page)
+                        if not page["view"]["next"]:break
+                        value=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
+                        if fmt=="markdown":value={**value,"response_format":"markdown"}
+                    require(len(pages)>1,"Matched control did not paginate")
+                    return pages,contents
+                absent_json,unused=matched_pages(reader,"json")
+                absent_md,absent_text=matched_pages(reader,"markdown")
+                baseline_action=next(n["input"] for p in absent_json for n in p["view"]["navigation"]
+                                     if n["purpose"]=="inspect" and n["target"]==obligation["record"])
+                baseline_original=invoke(reader,"direct","history",baseline_action)
+                require(baseline_original["status"]=="available" and baseline_original["fragment"]["complete"],
+                        "Absent arm follow-up unavailable")
+                request(host,"PATCH",f"/api/session/{reader}",{"permissions":agent("direct")["permissions"]})
+                # The reporting author uses its own discovery-returned offer.
+                author_found=invoke(b,"reader","history",query,question)
+                author_ref=next(r["reference"] for r in author_found["view"]["record_references"]
+                                if r["target"]["kind"]=="claim" and r["target"]["claim"]==claim_id)
+                reported=add(b,"A scoped report says the orchard rollback drill was resolved.",{
+                    "relations":[{"kind":"addresses","target":author_ref,"scope":"Synthetic drill only",
+                                  "qualification":"Reported resolution on this scope."}],
+                    "checks":[{"proposition":"Orchard rollback drill","subject":subject,"result":"pass",
+                               "coverage":"Synthetic drill only"}]},kind="result")
+                contrary=add(b,"A later scoped orchard rollback drill check failed.",{
+                    "relations":[{"kind":"assesses","target":{"kind":"claim","claim":claim_id},
+                                  "scope":"Later synthetic drill only","qualification":"Contrary scoped check."}],
+                    "checks":[{"proposition":"Orchard rollback drill","subject":subject,"result":"fail",
+                               "coverage":"Later synthetic drill only"}]},kind="assessment",verdict="fail")
+                report_dependent=add(c,"Orchard rollback drill report-dependent interpretation.",{
+                    "subjects":[subject],
+                    "evidence":[{"ref":{"kind":"known","ref":{"kind":"pin","pin":reported["record"]}},"role":"support"}]})
+                fresh=invoke(reader,"direct","history",query,question)
+                def assert_scoped_positions(first,consumer):
+                    pages=[];current=first
+                    while True:
+                        require(current["status"]=="available","Scoped continuity page unavailable")
+                        pages.append(current)
+                        if not current["view"]["next"]:break
+                        current=invoke(consumer,"direct","history",next(n["input"] for n in current["view"]["navigation"] if n["purpose"]=="continue"))
+                    props=[p for page in pages for p in page["view"]["propositions"]]
+                    target=next(p for p in props if p["id"]==claim_id)
+                    sibling=next(p for p in props if p["id"]==sibling_id)
+                    for source,scope in ((reported,"Synthetic drill only"),(contrary,"Later synthetic drill only")):
+                        require(any(pos["basis"]==source["claims"][0]["id"] and pos["scope"]==scope and
+                                    pos["stance"]=="unresolved" and "owner retirement is not confirmed" in pos["qualification"]
+                                    for pos in target["positions"]),"Exact target lost scoped attributed report")
+                        require(not any(pos["basis"]==source["claims"][0]["id"] for pos in sibling["positions"]),
+                                "Same-source sibling inherited another claim's report")
+                    require("Contrary scoped check." not in json.dumps(sibling) and
+                            "Reported resolution on this scope." not in json.dumps(sibling),
+                            "Same-source sibling inherited another claim's qualification")
+                    late=next(p for p in props if p["id"]==contrary["claims"][0]["id"])
+                    require(any(r["to"].get("claim")==claim_id for r in late["relations"]) and
+                            any(c["result"]=="fail" and c["coverage"]=="Later synthetic drill only" for c in late["checks"]),
+                            "Late contrary check lost exact target or scope")
+                assert_scoped_positions(fresh,reader)
+                proposition=next(p for p in fresh["view"]["propositions"] if p["id"]==claim_id)
+                require(any(p["basis"]==reported["claims"][0]["id"] and p["stance"]=="unresolved" and
+                            "owner retirement is not confirmed" in p["qualification"] for p in proposition["positions"]),
+                        "Attributed report was promoted to owner confirmation")
+                readable=invoke(reader,"direct","history",{**query,"response_format":"markdown"},question,
+                                readable_contains="owner retirement is not confirmed")
+                require(any(p["id"]==claim_id and any(pos["basis"]==reported["claims"][0]["id"] and
+                            "owner retirement is not confirmed" in pos["qualification"] for pos in p["positions"])
+                            for p in readable["view"]["propositions"]),"Markdown appendix lost report qualification")
+                for source,author,text in (
+                    (obligation,a,"Orchard release gate needs a rollback drill."),
+                    (evidence,a,"Orchard release gate synthetic check evidence."),
+                    (reported,b,"A scoped report says the orchard rollback drill was resolved.")):
+                    action=next(n["input"] for n in fresh["view"]["navigation"]
+                                if n["purpose"]=="inspect" and n["target"]==source["record"])
+                    original=invoke(reader,"direct","history",action)
+                    require(original["status"]=="available" and original["fragment"]["complete"],"Exact local original unavailable")
+                    value=json.loads(original["fragment"]["content_json"])["value"]
+                    decoded=json.loads(value)
+                    require(hashlib.sha256(value.encode()).hexdigest()==source["record"]["revision"] and
+                            decoded["id"]==source["record"]["key"]["record_id"] and decoded["session_id"]==author and
+                            decoded["data"]["statement"]==text,"Wrong exact local original or attribution")
+                report["reported_continuity_slice"]="PASS"
+                # Interrupt a fresh consumer before delivery, then restart the
+                # host and ask again without carrying a selection or origin ID.
+                interrupted=session("direct")
+                def interrupt_reported_consumer():
+                    require(request(host,"POST",f"/api/session/{interrupted}/interrupt?resume=false")=={"interrupted":True},
+                            "Native stop did not interrupt reported-continuity consumer")
+                invoke(interrupted,"direct","history",query,question,final_action=interrupt_reported_consumer,cancelled=True)
+                host.close();host=None
+                host=boot("t05-reported-restart",{})
+                restarted=session("direct")
+                recovered=invoke(restarted,"direct","history",query,question)
+                require(recovered["status"]=="available","Reported continuity unavailable after restart")
+                assert_scoped_positions(recovered,restarted)
+                recovered_obligation=next(p for p in recovered["view"]["propositions"] if p["id"]==claim_id)
+                require(any(p["basis"]==reported["claims"][0]["id"] and p["stance"]=="unresolved" and
+                            "owner retirement is not confirmed" in p["qualification"] for p in recovered_obligation["positions"]),
+                        "Fresh recovery lost attributed report or its owner qualification")
+                report["reported_continuity_restart"]="PASS"
+                require(any(p["id"]==report_dependent["claims"][0]["id"] for p in recovered["view"]["propositions"]),
+                        "Report-dependent interpretation not visible before revocation")
+                selection=recovered["view"]["selection"]
+                require(selection is not None,"Missing report-bearing bound selection")
+                report_action=next(n["input"] for n in recovered["view"]["navigation"]
+                                   if n["purpose"]=="inspect" and n["target"]==reported["record"])
+                def revoke_report_author():
+                    deny="loom:evidence:inspect:session:"+b+":view:engineering-history"
+                    request(host,"PATCH",f"/api/session/{restarted}",{
+                        "permissions":agent("direct")["permissions"]+[rule("read",deny,"deny")]})
+                revoked=invoke(restarted,"direct","history",{"operation":"open-report","handle":selection},
+                               final_action=revoke_report_author)
+                require(revoked["kind"]=="failure" and revoked["status"]=="invalidated" and "view" not in revoked,
+                        "Report revocation released the old bound view")
+                denied_report=invoke(restarted,"direct","history",report_action)
+                require(denied_report["kind"]=="failure" and denied_report["status"]=="invalidated",
+                        "Report original remained accessible after author denial")
+                after=invoke(restarted,"direct","history",query,question)
+                require(after["status"]=="available","Independent obligation unavailable after report revocation")
+                pages=[]
+                while True:
+                    pages.append(after)
+                    if not after["view"]["next"]:break
+                    after=invoke(restarted,"direct","history",next(n["input"] for n in after["view"]["navigation"] if n["purpose"]=="continue"))
+                    require(after["status"]=="available","Post-revocation continuation unavailable")
+                content=json.dumps(pages,ensure_ascii=False)
+                require(any(p["id"]==claim_id for page in pages for p in page["view"]["propositions"]),
+                        "Independent obligation missing after report revocation")
+                require("A scoped report says the orchard rollback drill was resolved." not in content and
+                        "Orchard rollback drill report-dependent interpretation." not in content and
+                        "Reported resolution on this scope." not in content and
+                        json.dumps(reported["claims"][0]["id"],sort_keys=True) not in json.dumps(pages,sort_keys=True),
+                        "Report or report-dependent material survived revocation")
+                report["reported_continuity_revocation"]="PASS"
+                hidden_json,unused=matched_pages(restarted,"json")
+                hidden_md,hidden_text=matched_pages(restarted,"markdown")
+                hidden_action=next(n["input"] for p in hidden_json for n in p["view"]["navigation"]
+                                   if n["purpose"]=="inspect" and n["target"]==obligation["record"])
+                hidden_original=invoke(restarted,"direct","history",hidden_action)
+                require(hidden_original["status"]=="available" and hidden_original["fragment"]["complete"],
+                        "Hidden arm follow-up unavailable")
+                import re
+                as_of={p["view"]["as_of"] for p in absent_json+hidden_json+absent_md+hidden_md}
+                def normalized(value):
+                    text=json.dumps(value,sort_keys=True,ensure_ascii=False)
+                    text=re.sub(r"sk1_[A-Za-z0-9_-]+","<binding>",text)
+                    for timestamp in as_of:
+                        text=text.replace(timestamp,"<as_of>")
+                        markdown_timestamp=timestamp.replace("-","\\-").replace(".","\\.")
+                        text=text.replace(json.dumps(markdown_timestamp)[1:-1],"<as_of>")
+                    return text
+                require(normalized(absent_json)==normalized(hidden_json),"Hidden versus absent structured pages differ")
+                require(normalized(absent_md)==normalized(hidden_md) and normalized(absent_text)==normalized(hidden_text),
+                        "Hidden versus absent readable pages differ")
+                require(normalized(baseline_original)==normalized(hidden_original),"Permitted follow-ups differ")
+                report["reported_hidden_absent"]="PASS"
+                # Reset only the process registry; retained store data remains.
+                host.close();host=None
+                host=boot("t05-existing",{})
+                a,b,c,noise=[session("reader") for _ in range(4)]
                 # Capture a real native tool observation before semantic
                 # production. Read it through the existing ordinary query.
                 (project/".loom.yaml").write_text("agents: {}\ninstructions: {enabled: false}\nledger: {capture: automatic}\n")
