@@ -12,6 +12,8 @@ timestamp: 2026-11-27T00:00:00Z
 
 ## 2026-12-12
 
+- Updated the [tools guide](/docs/user-docs/tools.md) for the controlled candidate's no-selection and attributed exclusion behavior, retaining its qualification limits.
+
 - Identified the observed insufficient result in the [tools guide](/docs/user-docs/tools.md) as E03 evidence, not a new host witness.
 
 - Distinguished current controlled-profile ambiguity from proposed result semantics in the [tools guide](/docs/user-docs/tools.md); no implementation claim.

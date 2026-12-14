@@ -547,6 +547,187 @@ test("T05 controlled registered producer and natural-question consumer preserve 
         scope:"Isolated reproduction only"}],
       limitations:["The installed cause is unresolved."]
     },[a.pin,observed])
+    const distractor=await add(diagnosis.session_id,"Lost icons in an unrelated theme preview.",{version:1},[])
+    // The fixture establishes a possible cause, not installed causation;
+    // the challenge is limited to an isolated reproduction and the original
+    // trace remains the source to inspect.
+    const lexical=(await host.invoke("history",{operation:"discover",question:"Do watchers’ teardowns explain lost icons?"},reader,"author")).result
+    expect(lexical.status).toBe("available")
+    expect(lexical.view.propositions.some((p:any)=>p.text.includes("Watcher teardown")&&
+      p.next_discriminating_check==="Check the installed subscription lifecycle."&&
+      p.positions.some((position:any)=>position.stance==="challenged"&&position.scope==="Isolated reproduction only"))).toBe(true)
+    expect(lexical.view.propositions.find((p:any)=>p.text.includes("challenges")).gaps.some((g:any)=>g.kind==="historical-applicability-unknown")).toBe(true)
+    const lexicalText=(await host.tools.get("history").execute({operation:"discover",
+      question:"Do watchers’ teardowns explain lost icons?",response_format:"markdown"},
+      {sessionID:reader,agent:"author",messageID:"message",id:"tool-call",signal:new AbortController().signal})).content
+    expect(lexicalText.split("## 1.")[0]).toContain("Evidence standing: available")
+    expect((decodeSemanticHistoryEnvelope(lexicalText,true) as any).view.propositions.find((p:any)=>p.text.includes("challenges")).gaps)
+      .toEqual(lexical.view.propositions.find((p:any)=>p.text.includes("challenges")).gaps)
+    expect(JSON.stringify(lexical.view)).toContain("The isolated trace does not establish installed causation.")
+    const lexicalInspect=lexical.view.navigation.find((action:any)=>action.purpose==="inspect"&&action.target.key.record_id===observation.id)
+    expect(lexicalInspect).toBeDefined()
+    const lexicalOriginal=(await host.invoke("history",lexicalInspect.input,reader,"author")).result
+    expect(lexicalOriginal.status).toBe("available")
+    expect(JSON.parse(lexicalOriginal.fragment.content_json)).toEqual({encoding:"utf8",value:canonical(observation)})
+    const identifier=(await host.invoke("history",{operation:"discover",question:"Why WatcherTeardown?"},reader,"author")).result
+    expect(identifier.status).toBe("available")
+    expect(identifier.view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    for(const question of ["Why WatcherTeardown (watcherteardown)?","Why watcherteardown (WatcherTeardown)?"]){
+      const reordered=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
+      expect(reordered.status).toBe("available")
+      expect(reordered.view.propositions.some((p:any)=>p.next_discriminating_check==="Check the installed subscription lifecycle.")).toBe(true)
+    }
+    const quorum=await add(diagnosis.session_id,"Investigate the quorum.",{
+      version:1,subjects:[{kind:"described",description:"quorum"}],limitations:["Quorum remains unverified."]
+    },[])
+    const queue=await add(diagnosis.session_id,"Inspect the queue.",{
+      version:1,subjects:[{kind:"described",description:"queue"}],limitations:["Queue remains unverified."]
+    },[])
+    for(const question of ["quorum queue","quorum queue queues"]){
+      const first=(await host.invoke("history",{operation:"discover",question,limit:1},reader,"author")).result
+      expect(first.status).toBe("available")
+      expect(first.view.propositions[0].text).toBe("Investigate the quorum.")
+    }
+    const compound=await add(diagnosis.session_id,"Investigate CacheMiss.",{
+      version:1,subjects:[{kind:"described",description:"CacheMiss"}],limitations:["Cache behavior remains unverified."]
+    },[])
+    for(const question of ["quorum CacheMiss","quorum CacheMiss cache_miss","quorum cache-miss CacheMiss"]){
+      const first=(await host.invoke("history",{operation:"discover",question,limit:1},reader,"author")).result
+      expect(first.status).toBe("available")
+      expect(first.view.propositions[0].text).toBe("Investigate the quorum.")
+    }
+    const http=await add(diagnosis.session_id,"HTTP request parsing was checked.",{
+      version:1,subjects:[{kind:"described",description:"HTTP"}],limitations:["Parsing remains unverified."]
+    },[])
+    const https=await add(diagnosis.session_id,"HTTP and HTTPS redirect behavior was checked.",{
+      version:1,subjects:[{kind:"described",description:"HTTP HTTPS"}],limitations:["Redirects remain unverified."]
+    },[])
+    const distinct=(await host.invoke("history",{operation:"discover",question:"HTTP HTTPS",limit:1},reader,"author")).result
+    expect(distinct.status).toBe("available")
+    expect(distinct.view.propositions[0].text).toBe("HTTP and HTTPS redirect behavior was checked.")
+    for(const record of [quorum,queue,compound,http,https]){
+      db.query("DELETE FROM ledger WHERE id=?").run(record.pin.key.record_id)
+      f.expected.delete(record.pin.key.record_id)
+    }
+    const paraphrase=(await host.invoke("history",{operation:"discover",question:"Why did the picture disappear when the listener stopped?"},reader,"author")).result
+    expect(paraphrase.status).toBe("insufficient")
+    expect(paraphrase.view).toBeNull()
+    expect(paraphrase.limitation.detail).toContain("No permitted material was selected")
+    const emptyText=(await host.tools.get("history").execute({operation:"discover",
+      question:"Why did the picture disappear when the listener stopped?",response_format:"markdown"},
+      {sessionID:reader,agent:"author",messageID:"message",id:"tool-call",signal:new AbortController().signal})).content
+    expect((decodeSemanticHistoryEnvelope(emptyText,true) as any).limitation).toEqual(paraphrase.limitation)
+    expect(emptyText).toContain("No permitted material was selected")
+    const exclusion=await add(diagnosis.session_id,"Zephyrlatch was excluded in a retained assessment.",{
+      version:1,applicability:[{subject:{kind:"described",description:"Zephyrlatch"},
+        conditions:"only under the recorded conditions",standing:"does-not-apply"}]
+    },[])
+    const negative=(await host.invoke("history",{operation:"discover",question:"Zephyrlatch"},reader,"author")).result
+    expect(negative.status).toBe("insufficient")
+    expect(negative.view.propositions[0].applicability[0]).toMatchObject({
+      subject:{kind:"described",description:"Zephyrlatch"},conditions:"only under the recorded conditions",standing:"does-not-apply"
+    })
+    expect(negative.view.propositions[0].gaps.some((gap:any)=>gap.kind==="historical-applicability-unknown")).toBe(true)
+    const text=(await host.tools.get("history").execute({operation:"discover",question:"Zephyrlatch",response_format:"markdown"},
+      {sessionID:reader,agent:"author",messageID:"message",id:"tool-call",signal:new AbortController().signal})).content
+    const textResult=decodeSemanticHistoryEnvelope(text,true) as any
+    expect(textResult.status).toBe("insufficient")
+    expect(textResult.view.propositions[0].applicability).toEqual(negative.view.propositions[0].applicability)
+    expect(text).toContain("does\\-not\\-apply")
+    expect(text.split("## 1.")[0]).toContain("Evidence standing: insufficient")
+    expect(text.split("## 1.")[0]).toContain("Question orientation:")
+    // Unlike the lexical case above, the owner resolves this exact original.
+    const exactRef=dependency(f.sourcePin).ref
+    const exactExclusion=await add(diagnosis.session_id,"Rhodium exact exclusion",{
+      version:1,applicability:[{subject:{kind:"source",ref:exactRef},standing:"does-not-apply"}]
+    },[f.sourcePin])
+    const exactQuery={operation:"discover",question:"Rhodium exact exclusion",subject:exactRef}
+    const exact=(await host.invoke("history",exactQuery,reader,"author")).result
+    expect(exact.status).toBe("insufficient")
+    const exactProp=exact.view.propositions.find((p:any)=>p.text==="Rhodium exact exclusion")
+    expect(exactProp.applicability[0]).toMatchObject({standing:"does-not-apply",conditions:null,
+      subject:{kind:"source",ref:{state:"established",pin:{key:f.sourcePin.key,revision:f.sourcePin.revision}}}})
+    const exactMarkdown=(await host.tools.get("history").execute({...exactQuery,response_format:"markdown"},
+      {sessionID:reader,agent:"author",messageID:"message",id:"tool-call",signal:new AbortController().signal})).content
+    expect((decodeSemanticHistoryEnvelope(exactMarkdown,true) as any).status).toBe("insufficient")
+    expect(exactMarkdown).toContain("does\\-not\\-apply")
+    const conditional=await add(diagnosis.session_id,"Palladium conditional exclusion",{
+      version:1,applicability:[{subject:{kind:"source",ref:exactRef},conditions:"only in cold configuration",standing:"does-not-apply"}]
+    },[f.sourcePin])
+    const conditionalResult=(await host.invoke("history",{operation:"discover",question:"Palladium conditional exclusion",subject:exactRef},reader,"author")).result
+    const conditionalProp=conditionalResult.view.propositions.find((p:any)=>p.text==="Palladium conditional exclusion")
+    expect(conditionalProp.applicability[0].conditions).toBe("only in cold configuration")
+    expect(conditionalProp.gaps.some((gap:any)=>gap.kind==="historical-applicability-unknown")).toBe(true)
+    const check=await add(correction.session_id,"Rhodium independent check",{
+      version:1,checks:[{proposition:"Independent bounded check",subject:{kind:"source",ref:exactRef},result:"pass",coverage:"Recorded observation only"}]
+    },[f.sourcePin])
+    const withCheck=(await host.invoke("history",exactQuery,reader,"author")).result
+    expect(withCheck.status).toBe("available")
+    expect(withCheck.view.propositions.find((p:any)=>p.text==="Rhodium independent check").checks[0]).toMatchObject({result:"pass",coverage:"Recorded observation only"})
+    expect(withCheck.view.propositions.find((p:any)=>p.text==="Rhodium independent check").gaps.some((gap:any)=>gap.kind==="historical-applicability-unknown")).toBe(true)
+    expect(withCheck.view.propositions.find((p:any)=>p.text==="Rhodium exact exclusion").applicability[0].standing).toBe("does-not-apply")
+    const otherRef=dependency(observed).ref
+    const otherCheck=await add(correction.session_id,"Iridium separate scoped check",{
+      version:1,checks:[{proposition:"Other check",subject:{kind:"source",ref:otherRef},result:"pass",coverage:"Other only"}]
+    },[observed])
+    // Remove the positive basis on the left: its exact authored exclusion alone
+    // remains an adequate comparison side, unlike a question-led basis.
+    db.query("DELETE FROM ledger WHERE id=?").run(check.pin.key.record_id)
+    f.expected.delete(check.pin.key.record_id)
+    const comparison={operation:"compare",question:"Compare Rhodium Iridium",left:exactRef,right:otherRef}
+    let compared=(await host.invoke("history",comparison,reader,"author")).result
+    expect(compared.status).toBe("available")
+    const left=[],right=[]
+    while(true){
+      left.push(...compared.comparison.left_propositions)
+      right.push(...compared.comparison.right_propositions)
+      const next=compared.view.navigation.find((n:any)=>n.purpose==="continue")
+      if(!next)break
+      compared=(await host.invoke("history",next.input,reader,"author")).result
+      expect(compared.status).toBe("available")
+    }
+    expect(left).toContainEqual(exactExclusion.result.claims[0].id)
+    expect(right).toContainEqual(otherCheck.result.claims[0].id)
+    const missing=(await host.invoke("history",{...comparison,right:dependency(distractor.pin).ref},reader,"author")).result
+    expect(missing.status).toBe("insufficient")
+    expect(missing.view).toBeNull()
+    for(const record of [exactExclusion,conditional,otherCheck]){
+      db.query("DELETE FROM ledger WHERE id=?").run(record.pin.key.record_id)
+      f.expected.delete(record.pin.key.record_id)
+    }
+    const contextual=await add(diagnosis.session_id,"Hafnium exclusion for the historical incident.",{
+      version:1,subjects:[{kind:"described",description:"historical incident"}],
+      proposition:"Historical configuration",conditions:"old configuration",
+      limitations:["The exclusion is limited."],open_questions:["Is the configuration current?"],
+      next_discriminating_check:"Check the configuration.",
+      applicability:[{subject:{kind:"described",description:"historical incident"},
+        conditions:"only under the old configuration",standing:"does-not-apply"}]
+    },[])
+    const contextualResult=(await host.invoke("history",{operation:"discover",question:"Hafnium exclusion"},reader,"author")).result
+    expect(contextualResult.status).toBe("insufficient")
+    expect(contextualResult.view.propositions[0].applicability[0]).toMatchObject({
+      standing:"does-not-apply",conditions:"only under the old configuration",
+      subject:{kind:"described",description:"historical incident"}
+    })
+    const contextualText=(await host.tools.get("history").execute({operation:"discover",question:"Hafnium exclusion",response_format:"markdown"},
+      {sessionID:reader,agent:"author",messageID:"message",id:"tool-call",signal:new AbortController().signal})).content
+    expect((decodeSemanticHistoryEnvelope(contextualText,true) as any).status).toBe("insufficient")
+    expect(contextualText).toContain("does\\-not\\-apply")
+    const counter=await add(diagnosis.session_id,"Zephyrlatch has retained counterevidence.",{
+      version:1,subjects:[{kind:"described",description:"Zephyrlatch"}],
+      limitations:["Current applicability is unknown."]
+    },[])
+    const mixed=(await host.invoke("history",{operation:"discover",question:"Zephyrlatch"},reader,"author")).result
+    expect(mixed.status).toBe("available")
+    expect(JSON.stringify(mixed.view)).toContain("Current applicability is unknown.")
+    db.query("DELETE FROM ledger WHERE id=?").run(contextual.pin.key.record_id)
+    f.expected.delete(contextual.pin.key.record_id)
+    db.query("DELETE FROM ledger WHERE id=?").run(counter.pin.key.record_id)
+    f.expected.delete(counter.pin.key.record_id)
+    db.query("DELETE FROM ledger WHERE id=?").run(exclusion.pin.key.record_id)
+    f.expected.delete(exclusion.pin.key.record_id)
+    db.query("DELETE FROM ledger WHERE id=?").run(distractor.pin.key.record_id)
+    f.expected.delete(distractor.pin.key.record_id)
     const question="What do we know about watcher teardown and icon loss?"
     const foundation=(await host.invoke("history",{operation:"discover",question},reader,"author")).result
     expect(foundation.kind).toBe("foundation")
@@ -730,7 +911,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
     readOwner.limits.maxResponseBytes=32
     await expect(host.invoke("history",{operation:"discover",question},reader,"author")).rejects.toThrow()
   }finally{await host?.close();db?.close(true);f.close()}
-},15000)
+},60000)
 
 /** PF6: actual returned actions, overlapping native final assertions, and
  * real reservation/publication. No override of product resource accounting. */

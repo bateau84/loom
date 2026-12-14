@@ -22,7 +22,7 @@ import { SemanticReaderUnavailable } from "../../src/semantic-reader.js"
 type Arm={b:boolean}
 const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;refuseFinal?:boolean;cite?:"commit"|"job"|"none";noD?:boolean;bAt?:"view"|"discovery"
   // B-shape variation (denied arm only; ignored when b is false). B stays one refused-at-view Session.
-  bExtra?:number;bRelations?:boolean;cDependsOnB?:boolean;bOrder?:"first"|"afterA"|"late";bSession?:string}={})=>{
+  recoveryExclusion?:boolean;bExtra?:number;bRelations?:boolean;cDependsOnB?:boolean;bOrder?:"first"|"afterA"|"late";bSession?:string}={})=>{
   const f=fixture(true)
   const bs=options.bSession??"t03-b"
   const repo="fixture/ci",prefix="/repos/"+repo,repository={id:42,full_name:repo}
@@ -110,6 +110,8 @@ const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;r
     for(const oid of commits){const r=(await host.invoke("record",authored(oid,"Noninterference shared question A "+oid.slice(0,1)),actor.session_id,actor.agent)).result;aRes.push(r);admit(r);ids.push(r.claims[0].id)}
     if(b&&order==="afterA")await recordB()
     for(let i=0;i<(options.cCount??5)+(options.extraC??0);i++){const r=(await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question C"+i,semantic:{version:1,limitations:["Independent"]}},"t03-c"+i,actor.agent)).result;cRes.push(r);admit(r);ids.push(r.claims[0].id)}
+    if(options.recoveryExclusion)await host.invoke("record",{operation:"add",kind:"result",statement:"zebrafish independently scoped exclusion",
+      semantic:{version:1,applicability:[{subject:{kind:"described",description:"zebrafish"},standing:"does-not-apply"}]}},"t03-c0",actor.agent)
     if(!options.noD)await host.invoke("record",{operation:"add",kind:"result",statement:"Noninterference shared question D",semantic:{version:1,limitations:["Refused"]}},"t03-d",actor.agent)
     if(b&&order==="late")await recordB()
     // A C record whose required evidence is B's pin (an authorized Session depending on a refused one).
@@ -121,12 +123,13 @@ const arm=async({b}:Arm,options:{commits?:number;extraC?:number;cCount?:number;r
     }
     const bClaim:string|undefined=b?bRes[0].claims[0].id:undefined
     const decoded=(r:any)=>r.resources.map((x:string)=>decodeURIComponent(x))
+    let refuseB=true
     host.permission.beforeReturn=async req=>{
       const r=decoded(req)
-      if(r.some((x:string)=>x.includes("discover:session:t03-d"))||r.some((x:string)=>x.includes("session:"+bs)&&(options.bAt==="discovery"?x.includes("discover:"):x.includes(":view:")))||
+      if(r.some((x:string)=>x.includes("discover:session:t03-d"))||refuseB&&r.some((x:string)=>x.includes("session:"+bs)&&(options.bAt==="discovery"?x.includes("discover:"):x.includes(":view:")))||
         options.refuseFinal&&req.metadata?.view_sha256)throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
     }
-    return {host,calls,commits,ids,bClaim,bRes,bs,known,prefix,run:async(input:Record<string,unknown>,session="t03-fresh")=>{
+    return {host,calls,commits,ids,bClaim,bRes,bs,known,prefix,setRefuseB(value:boolean){refuseB=value},run:async(input:Record<string,unknown>,session="t03-fresh")=>{
       const start=host!.permissionRequests.length,callStart=calls.length
       let result:any,error:unknown
       try{result=(await host!.invoke("history",input,session,actor.agent)).result}catch(e){error=e}
@@ -236,6 +239,63 @@ test("E01 R2 one-pair compare is equal to the oracle when only a Session refused
   expect(attempts(oracle.run.result)).toEqual(["ci-attempt:100:1","ci-attempt:101:1","ci-job:100:1","ci-job:101:1"])
   equalToOracle(oracle.run,arm1.run,1)
 },60000)
+
+test("E01 explicit fresh recovery after B loses access",async()=>{
+  const a=await arm({b:true},{cCount:1,noD:true,bRelations:true,cDependsOnB:true,recoveryExclusion:true})
+  try{
+    a.setRefuseB(false)
+    const initial=await a.run(discover)
+    expect(initial.error).toBeUndefined()
+    expect(initial.result.status).toBe("available")
+    const pages=async(first:any)=>{
+      const views=[first.view]
+      while(views.at(-1).next){
+        const next=views.at(-1).navigation.find((n:any)=>n.purpose==="continue")
+        expect(next).toBeDefined()
+        const continued=await a.run(next.input)
+        expect(continued.error).toBeUndefined()
+        expect(continued.result.status).toBe("available")
+        views.push(continued.result.view)
+      }
+      return views
+    }
+    const initialText=JSON.stringify(await pages(initial.result))
+    expect(initialText).toContain("B confidential")
+    expect(initialText).toContain("shared question A")
+    expect(initialText).toContain("shared question C0")
+    expect(initialText).toContain("Depends on B")
+    expect(initialText).toContain("Synthetic B-only")
+    const action=initial.result.view.navigation.find((n:any)=>n.purpose==="inspect")
+    expect(action).toBeDefined()
+    expect((await a.run(action.input)).result.status).toBe("available")
+    a.setRefuseB(true)
+    expect((await a.run(action.input)).result.status).toBe("invalidated")
+    const recovered=await a.run(discover)
+    expect(recovered.error).toBeUndefined()
+    expect(recovered.result.status).toBe("available")
+    const text=JSON.stringify(await pages(recovered.result))
+    expect(text).toContain("shared question A")
+    expect(text).toContain("shared question C0")
+    expect(text).not.toContain("B confidential")
+    expect(text).not.toContain(a.bs)
+    expect(text).not.toContain(a.bRes[0].record.key.record_id)
+    expect(text).not.toContain("Depends on B")
+    expect(text).not.toContain("Synthetic B-only")
+    const insufficient=await a.run({operation:"discover",question:"zebrafish"})
+    expect(insufficient.error).toBeUndefined()
+    expect(insufficient.result.status).toBe("insufficient")
+    expect(insufficient.result.view).not.toBeNull()
+    expect(JSON.stringify(insufficient.result.view)).toContain("zebrafish independently scoped exclusion")
+    expect(JSON.stringify(insufficient.result.view)).toContain("does-not-apply")
+    expect(JSON.stringify(insufficient.result)).not.toContain("confidential")
+    expect(JSON.stringify(insufficient.result)).not.toContain(a.bs)
+    expect(JSON.stringify(insufficient.result)).not.toContain(a.bRes[0].record.key.record_id)
+    const none=await a.run({operation:"discover",question:"unmatched cobalt xylophone"})
+    expect(none.error).toBeUndefined()
+    expect(none.result.status).toBe("insufficient")
+    expect(none.result.view).toBeNull()
+  }finally{await a.close()}
+},120000)
 
 test("E01 R2 insufficient result is unchanged and a final refusal returns no view and no handle",async()=>{
   const query={operation:"discover",question:"zebrafish"}
