@@ -547,6 +547,24 @@ test("T05 controlled registered producer and natural-question consumer preserve 
         scope:"Isolated reproduction only"}],
       limitations:["The installed cause is unresolved."]
     },[a.pin,observed])
+    const report=await add(correction.session_id,"A scoped report says the watcher issue was resolved.",{
+      version:1,relations:[{kind:"addresses",target:{kind:"claim",claim:a.result.claims[0].id},
+        scope:"Isolated reproduction only",qualification:"Reported resolution on this scope."}],
+      checks:[{proposition:"Watcher reproduction",subject:{kind:"described",description:"watcher teardown"},result:"pass",coverage:"Isolated reproduction only"}]
+    },[a.pin])
+    const reported=(await host.invoke("history",{operation:"discover",question:"watcher teardown icon loss"},reader,"author")).result
+    const reportedOriginal=reported.view.propositions.find((p:any)=>p.text.includes("Watcher teardown"))
+    expect(reportedOriginal.positions).toContainEqual(expect.objectContaining({
+      stance:"unresolved",basis:report.result.claims[0].id,scope:"Isolated reproduction only",
+      qualification:expect.stringContaining("owner retirement is not confirmed")
+    }))
+    expect(reportedOriginal.gaps.some((g:any)=>g.detail.includes("historical proposal"))).toBe(true)
+    const reportedText=(await host.tools.get("history").execute({operation:"discover",question:"watcher teardown icon loss",response_format:"markdown"},
+      {sessionID:reader,agent:"author",messageID:"message",id:"tool-call",signal:new AbortController().signal})).content
+    expect(reportedText).toContain("owner retirement is not confirmed")
+    expect(reportedText).toContain("historical proposal")
+    db.query("DELETE FROM ledger WHERE id=?").run(report.pin.key.record_id)
+    f.expected.delete(report.pin.key.record_id)
     const distractor=await add(diagnosis.session_id,"Lost icons in an unrelated theme preview.",{version:1},[])
     // The fixture establishes a possible cause, not installed causation;
     // the challenge is limited to an isolated reproduction and the original
