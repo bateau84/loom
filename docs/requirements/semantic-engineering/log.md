@@ -3,10 +3,14 @@ type: Log
 title: "Semantic engineering requirements change log"
 description: "History of S01 requirements, obligations and quality scenarios."
 tags: [loom, semantic-engineering, requirements, history]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-14T00:00:00Z
 ---
 
 # Change log
+
+## 2026-12-14
+
+- Distinguished reported continuity from authoritative disposition in BR-002 and OC-002. Added controlled discovery and restart checks to QS-001/002 without replacing their consumer witnesses. Updated the topic index.
 
 ## 2026-12-12
 

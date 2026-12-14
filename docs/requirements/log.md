@@ -3,8 +3,12 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-14T00:00:00Z
 ---
+
+## 2026-12-14
+
+- Updated the [semantic engineering index and topic history](/docs/requirements/semantic-engineering/index.md) for reported continuity in BR-002, OC-002 and QS-001/002.
 
 ## 2026-12-12
 

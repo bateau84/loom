@@ -3,12 +3,12 @@ type: Quality Scenario
 title: "QS-001 — Recover context amid unrelated work"
 description: "Measure useful ordinary-work discovery and comprehension without losing qualifications."
 tags: [loom, semantic-engineering, evidence, requirements]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-14T00:00:00Z
 ---
 
 # QS-001 — Recover context amid unrelated work
 
-**Priority:** Must if accepted. **Status:** S01 wording remains proposed; the maintainer has retained the existing QS-001/002 consumer and recovery witness obligations. The next-iteration clarification is pending acceptance and no runtime capability is demonstrated.
+**Priority:** Must for reported continuity and retained witnesses; otherwise Must if accepted. **Status:** S01 wording remains proposed; the maintainer has retained the existing QS-001/002 consumer and recovery witness obligations. The next-iteration clarification is pending acceptance and no runtime capability is demonstrated.
 
 **Source and stimulus:** An authorized human and a fresh agent receive a realistic continuation question (e.g. why tray icons disappear after resume and what to investigate next), without a preassembled narrative or a list of child/record IDs.
 
@@ -17,6 +17,8 @@ timestamp: 2026-11-30T00:00:00Z
 **Response:** Return bounded, meaningful context that exposes material related findings, changed standing, original references and coverage. Permit targeted expansion and source inspection. A fresh agent can decide the next discriminating question and a human can explain what was established, without exhaustive enumeration. Knowledge access does not schedule or repeat engineering work automatically.
 
 **Measures and verification:**
+
+- **Reported continuity:** On the controlled installed path, record an Architect's verification request with a pinned design example. After standalone work completes, start a Coder with only the question and subject among similar unrelated work. Require discovery, inspection and an attributed scoped check. From a separate fresh selection require a Reviewer to recover the exact request, design example, check, limits and remaining question for independent assessment. Compare with independently known originals; fail on a missed material link, false attribution or implied retirement. Score finding the capability, finding the evidence and default known-scope recovery separately. Compare equivalent baseline and candidate for lost requests, stale reminders, needless repeats, recording effort, discovery calls and context cost. Report automated, controlled-provider and installed-host observations separately. A synthetic design original does not prove access to the actual architecture; scripted roles do not satisfy the consumer witness.
 
 - Predefine an evidence inventory and answer key from independent fixture sources: original intent or its gap, rejected/qualified diagnosis, reproduced mechanism versus incident causation, exact correction revision, review scope, contrary evidence, unresolved question and missing original. Record critical evidence retrieval, relevant evidence recall/precision, correctness of authority/attribution/uncertainty and human answers; record whether the consumer needed exhaustive enumeration or prior child IDs.
 - Check each predefined material distinction is preserved in the returned context/expansion, including the unresolved incident cause and A-versus-B verification. A single established false attribution, silently upgraded verification, or unauthorized disclosure fails the applicable contract. Failure to discover a predefined available material finding or its critical qualification through supported discovery is a failure of this scenario, not excused by a concise overview.

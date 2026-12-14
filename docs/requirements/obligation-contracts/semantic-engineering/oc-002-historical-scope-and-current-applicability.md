@@ -3,12 +3,12 @@ type: Obligation Contract
 title: "OC-002 — Historical scope and current applicability"
 description: "Shared interpretation of original assertions, later corrections and relevance to a current subject."
 tags: [loom, semantic-engineering, evidence, requirements]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-14T00:00:00Z
 ---
 
 # OC-002 — Historical scope and current applicability
 
-**Priority:** Must if accepted. **Status:** Proposed S01 requirement, derived from maintainer-accepted direction; not yet an accepted obligation or demonstrated runtime capability.
+**Priority:** Must for reported continuity; otherwise Must if accepted. **Status:** The accepted continuity direction does not establish general acceptance of the S01 proposal or demonstrate runtime capability.
 
 **Participants:** Authors of findings, decisions and assessments; documentary authority and source owners; owners of historical work/artifact versions and supporting evidence; later correcting or assessing authors; independent readers using the knowledge for current work.
 
@@ -34,7 +34,17 @@ timestamp: 2026-11-30T00:00:00Z
 
 **Verification semantics:** Preserve a diagnosis applicable to a laboratory mechanism but unproven for the incident, a correction to only one of two issues, and a passing test on A followed by changed B. Add contrary evidence and an authorized superseding decision limited to one scope. Compare historical and current questions before and after interruption. Also exercise two corpora with identical relative BR paths, an evidenced relocation with changed bytes but unchanged obligation (as in #260), an unrelated replacement at the old path, an uncommitted document with unknown governing revision and a structurally valid design-alignment link with no acceptance or verification. Confirm the old reference remains distinct, only established continuity is shown, and relevance/structural validity is not promoted to authority or satisfaction. Fail if the original is lost/reassigned, the earlier test is treated as B verification, all findings are marked resolved, or the later claim silently replaces the earlier position.
 
+**Reported continuity (required bounded increment).** The original author identifies the subject, revision, independently checkable criterion and evidence. Later authors identify the exact original assertion within its source and revision, their own scope, evidence or rationale and what they claim. Readers must be able to tell a check or challenge from reported resolution, acceptance, dismissal or replacement. Preserve the author's words and attribution separately from Loom's qualification that decision authority is unconfirmed. Do not infer an act from prose, a link, PASS, role, handoff, completion or elapsed time.
+
+For each selected assertion, account for material admitted reports across the selection before dividing it into pages. A report on a later page must not leave an unqualified earlier assertion. Keep the permitted basis reachable, with the same limits in text and structured results. Never transfer a report to a sibling assertion, hide the target or contrary evidence, or suppress a permitted investigation because of reported disposition. A missing report proves neither closure nor outstanding work. Findings and suspicions may be reassessed on evidence without a formal owner; reassessment cannot cancel a commitment.
+
+**Separate full outcome.** For an accepted obligation, cease presenting only the affected portion as actionable when an explicit applicable decision from its independently established decision owner identifies that obligation, scope and disposition with supporting evidence or rationale. Preserve its history and distinguish acceptance, dismissal and supersession from verified conformance. Without that basis, leave disposition unconfirmed. The report-only increment cannot retire any portion.
+
+**Discriminating check:** Compare two criteria in one source. A reported replacement of the first with a passing check must remain attributed, with no verified retirement of either. For the full outcome, contrast an established owner's applicable replacement of only the first: recover its history without recommending it as outstanding and keep the second distinct.
+
 ## Derived from
+
+- [Accepted operational continuity and scoped disposition](https://github.com/bateau84/loom/issues/227#issuecomment-7661159054).
 
 - Maintainer-accepted S01 direction: historical evidence, contradiction, current applicability and continuity.
 - [Learning BR-002 — historical work scopes](/docs/requirements/requirements/learning-retrospectives/br-002-preserve-historical-work-scopes.md), [Learning BR-004 — qualified review verdict](/docs/requirements/requirements/learning-retrospectives/br-004-preserve-review-basis-and-verdict.md), [Learning BR-008 — revisable evaluation history](/docs/requirements/requirements/learning-retrospectives/br-008-persist-revisable-evaluation-history.md), [Concern OC-001 — concern interpretation](/docs/requirements/obligation-contracts/concern-records/oc-001-concern-interpretation-and-agent-duties.md): preserve their specialized scope and semantics; this adds the general reader/author meaning of applicability.

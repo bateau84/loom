@@ -3,12 +3,12 @@ type: Behavioral Requirement
 title: "BR-002 — Discover relevant engineering knowledge"
 description: "Recover an actionable decision basis and inspect its permitted evidence without exhaustive history reconstruction."
 tags: [loom, semantic-engineering, evidence, requirements]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-14T00:00:00Z
 ---
 
 # BR-002 — Discover relevant engineering knowledge
 
-**Priority:** Must if accepted. **Status:** S01 wording remains proposed; the maintainer has retained the existing QS-001/002 consumer and recovery witness obligations. The next-iteration clarification is pending acceptance and no runtime capability is demonstrated.
+**Priority:** Must for reported continuity; otherwise Must if accepted. **Status:** S01 wording remains proposed; the maintainer has retained the existing QS-001/002 consumer and recovery witness obligations. The next-iteration clarification is pending acceptance and no runtime capability is demonstrated.
 
 **Statement:** When an authorized human or fresh agent seeks context for a recognizable engineering question or known work/source, Loom shall enable discovery of relevant retained engineering knowledge and selective inspection of its supporting and challenging evidence, without requiring prior knowledge of every contributing Session, record identity or formal work scope.
 
@@ -26,7 +26,13 @@ timestamp: 2026-11-30T00:00:00Z
 
 **Verification semantics:** Give a human and a fresh agent the same continuation question and authorized, representative knowledge containing a prior hypothesis, its contrary finding, a correction and partial verification. Require recovery of those predefined material items and their basis through supported discovery/expansion, without providing child IDs or a preassembled narrative. Include unrelated work, a misleading similar title, a missing original and differently authorized readers. Compare semantic results on the equivalent scope; compare full restricted outputs for leakage. Also use a known exact reference without prior search or retrospective preparation, a discovered summary whose original is not accessible, and an incomplete/changed documentary scan. Verify positive direct reads where supported, explicit representation and gap semantics, and no false conclusion that no obligations apply. QS-001 defines the useful-work test. D2/D3 delimit technical feasibility of broader native and documentary discovery; automatic applicability is not required.
 
+**Reported continuity (required bounded increment).** On the eligible controlled installed discovery path, a later authorized reader starting with just the engineering question and subject must be able to find a relevant retained verification request from a standalone Session among unrelated work. Require neither producer wording nor originating Session, Action, Objective or record IDs, a Plan, nor a reminder in permanent documentation. Leave default known-scope access unchanged.
+
+Where the admitted evidence suffices, let the reader inspect the original request, criterion, exact design basis, attributed reports, checks and contrary evidence, and distinguish what was checked from what still needs investigation under OC-002. A later author can relate a check to the discovered claim and a separate reader can recover that relationship independently. A historical next check is an author's proposal, not live work state. Give neither execution authority nor a competing account of shared issue, PR or task commitments. Verify discovery and recovery separately under QS-001 and QS-002.
+
 ## Derived from
+
+- [Accepted operational continuity direction](https://github.com/bateau84/loom/issues/227#issuecomment-7661159054); the maintainer's bounded implementation instruction limits this increment to reports where decision authority cannot be established.
 
 - [Trustworthy semantic engineering knowledge](/docs/anchors/semantic-engineering.md) — merged R01 Anchor (#265), maintainer-accepted direction; implementation and qualification remain separate.
 
