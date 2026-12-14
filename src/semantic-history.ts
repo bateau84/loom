@@ -58,8 +58,41 @@ function relations(c:Candidate,s:ReturnType<typeof slots>[number]){
       provenance:id(c.pin,s.slot),scope:r.scope,basis:r.basis.map(evidence),qualification:r.qualification}]:[]
   })
 }
-const stop=new Set("what which when where how does did has have are was were the and for from about know with this that our can should could would will you into why all any".split(" "))
-const words=(text:string)=>new Set((text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu)??[]).filter(w=>w.length>=3&&!stop.has(w)))
+const stop=new Set("what which when where how does did has have are was were the and for from about know with this that our can should could would will you into why all any do is in on to of an as at by or it if be".split(" "))
+const tokens=(text:string)=>new Set((text.match(/[\p{L}\p{N}_-]+/gu)??[]).filter(w=>w.length>=2&&!stop.has(w.toLowerCase())))
+const splitWord=(word:string)=>word.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu,"$1 $2")
+  .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu,"$1 $2").split(/[_\-\s]+/u)
+const components=(word:string)=>splitWord(word).filter(w=>w.length>=2&&!stop.has(w.toLowerCase()))
+const plainWord=(word:string)=>/^(?:[a-z]+|[A-Z][a-z]+)$/.test(word)
+const wordForm=(word:string)=>{
+  const lower=word.toLowerCase()
+  return plainWord(word)&&lower.length>5&&lower.endsWith("s")&&!lower.endsWith("ss")?lower.slice(0,-1):lower
+}
+function spellingFamilies(text:string){
+  const buckets=new Map<string,Set<string>>()
+  for(const token of tokens(text)){
+    const folded=token.toLowerCase()
+    let bucket=buckets.get(folded)
+    if(!bucket)buckets.set(folded,bucket=new Set())
+    bucket.add(token)
+  }
+  const families=new Map<string,{spellings:Set<string>;weak:Set<string>}>()
+  for(const [folded,bucket] of buckets){
+    const splits=new Set([...bucket].map(splitWord).filter(parts=>parts.length>1)
+      .map(parts=>JSON.stringify(parts.map(part=>part.toLowerCase()))))
+    const plural=splits.size===0&&[...bucket].every(plainWord)&&folded.length>=5
+    const family=splits.size===1?"compound:"+[...splits][0]:
+      plural?"word:"+wordForm([...bucket][0]!):"exact:"+folded
+    let group=families.get(family)
+    if(!group)families.set(family,group={spellings:new Set(),weak:new Set()})
+    for(const spelling of bucket){
+      group.spellings.add(spelling)
+      for(const part of components(spelling))group.weak.add(part.toLowerCase())
+      if(plural)group.weak.add(wordForm(spelling))
+    }
+  }
+  return families
+}
 function subjectMatch(c:Candidate,m:Meaning|null,p:SemanticResolvedPin){
   // Compare exact author-established subjects, including a check's own
   // tested subject. A relation to a diagnosis alone cannot establish that
@@ -70,17 +103,19 @@ function subjectMatch(c:Candidate,m:Meaning|null,p:SemanticResolvedPin){
     p.key.kind==="git-document"&&(m.evidence.some(e=>e.ref.state==="established"&&same(e.ref.pin,p))||
       m.relations.some(r=>r.target.kind==="source"&&r.target.ref.state==="established"&&same(r.target.ref.pin,p))))
 }
-function hasDecisionBasis(m:Meaning|null){
+function hasDecisionBasis(m:Meaning|null,comparison=false){
   // An authored statement with an empty enrichment is retained knowledge,
   // not by itself a scoped decision basis. Keep it as a candidate, without
   // fabricating a verdict or treating matching vocabulary as evidence.
-  return !!m&&(m.evidence.length>0||m.relations.length>0||m.checks.length>0||m.authority!==null||m.applicability.length>0||
+  return !!m&&(m.evidence.length>0||m.relations.length>0||m.checks.length>0||m.authority!==null||
+    m.applicability.some(a=>comparison||a.standing!=="does-not-apply")||
+    (comparison||!m.applicability.some(a=>a.standing==="does-not-apply"))&&
     (m.scope.subjects.length>0||m.scope.proposition!==null||m.scope.conditions!==null)&&
       (m.limitations.length>0||m.open_questions.length>0||m.next_discriminating_check!==null))
 }
 const materialKinds=new Set(["supports","challenges","contradicts","addresses","assesses","contests","supersedes","governing-basis","document-continuity"])
 function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarget){
-  const terms=words(question+" "+(page.description??""))
+  const terms=spellingFamilies(question+" "+(page.description??""))
   const scores=new Map<string,number>(),edges=new Map<string,Set<string>>(),materialEdges=new Map<string,Set<string>>()
   const nodes=new Map<string,{candidate:Candidate;slot:number}>()
   const nodeID=(c:Candidate,slot:number)=>canonical(c.record.data.semantic_v1===undefined?pin(c.pin):id(c.pin,slot))
@@ -124,8 +159,13 @@ function ordered(read:Read,question:string,page:HistoryNeed,seed?:LocalReadTarge
         if(s.slot===0&&Array.isArray(c.record.data.evidence_ids)&&exact.some(p=>c.record.data.evidence_ids instanceof Array&&
           isLedgerPin(p)&&c.record.data.evidence_ids.includes(p.key.record_id)&&c.basis.some(b=>same(b,p))))score=1
       }else{
-        const content=words([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
-        for(const term of terms)if(content.has(term))score++
+        const content=spellingFamilies([s.text,scope?.conditions,scope?.proposition,...(scope?.subjects.flatMap(v=>v.kind==="described"?[v.description]:[])??[])].filter(Boolean).join(" "))
+        const exactWords=new Set([...content.values()].flatMap(group=>[...group.spellings].map(w=>w.toLowerCase())))
+        const forms=new Set([...content.values()].flatMap(group=>[...group.weak]))
+        for(const group of terms.values()){
+          if([...group.spellings].some(term=>exactWords.has(term.toLowerCase())))score+=2
+          else if([...group.weak].some(word=>forms.has(word)))score++
+        }
       }
       for(const r of s.meaning?.relations??[]){
         read.budget.candidate("dependencies",0,0,1)
@@ -244,6 +284,11 @@ function proposition(c:Candidate,s:ReturnType<typeof slots>[number],read:Read,po
     applicability:m?.applicability.map(a=>({subject:subject(a.subject),conditions:a.conditions,standing:a.standing,basis:a.basis.map(evidence),qualification:a.qualification}))??[],
     positions:m?positions.get(canonical(id(c.pin,s.slot)))??[]:[],open_questions:m?.open_questions??[],next_discriminating_check:m?.next_discriminating_check??null,
     gaps:[...(!m?[gaps("judgment-not-established","No authored semantic interpretation of this retained statement.")]:[]),
+      ...(m?.applicability.some(a=>a.standing==="does-not-apply")?[gaps("historical-applicability-unknown",
+        "Whether the attributed exclusion applies to the question is not established here.")]:[]),
+      ...(m&&(m.checks.length>0||m.relations.some(r=>r.kind==="challenges"||r.kind==="contradicts"||r.kind==="contests")||
+        (positions.get(canonical(id(c.pin,s.slot)))??[]).some(p=>p.stance==="challenged"||p.stance==="contradicted"))?
+        [gaps("historical-applicability-unknown","Whether the scoped check or challenge applies to the question is not established here.")]:[]),
       ...(m?.relations.some(r=>r.target.kind==="source"&&r.target.ref.state==="qualified")?[gaps("possible-relation","An authored relation has no established exact endpoint.")]:[])],
     expand:[] as ReturnType<typeof expansionTarget>[]}
 }
@@ -358,8 +403,9 @@ function envelope(result:Record<string,unknown>,mode:HistoryFormat){
     const view=result.kind==="foundation"||result.kind==="report"?(result as FoundationResult).view:null
     const lines:string[]=[]
     if(view){
-      lines.push("# Decision foundation",detail(view.question),"Scope: "+detail(view.scope_label)+"; "+view.historical_or_current+".",
-        "As of: "+detail(view.as_of))
+      lines.push("# Decision foundation",detail(view.question),"Question orientation: "+detail(view.historical_or_current)+".",
+        "Scope: "+detail(view.scope_label)+".","As of: "+detail(view.as_of),
+        "Evidence standing: "+detail(result.kind==="report"?result.basis_status:result.status))
       if(view.subject)lines.push("Subject: "+detail(view.subject))
       if(result.comparison)lines.push("Comparison: "+detail(result.comparison))
       for(const [i,p] of view.propositions.entries()){
@@ -380,7 +426,9 @@ function envelope(result:Record<string,unknown>,mode:HistoryFormat){
     }else if(result.kind==="original"){
       lines.push("# Exact retained original","Representation: "+detail(result.representation),
         "The canonical fragment, offsets and complete stream digest appear in the technical appendix.")
-    }else lines.push("# Semantic history","The requested view is not available.")
+    }else if(result.kind==="foundation"&&result.status==="insufficient")
+      lines.push("# Decision foundation","No adequate decision foundation was established.")
+    else lines.push("# Semantic history","The requested view is not available.")
     if(result.limitation)lines.push("Limitation: "+detail(result.limitation))
     const navigation=view?.navigation??(Array.isArray(result.navigation)?result.navigation:[])
     const refs=view?.record_references??(Array.isArray(result.record_references)?result.record_references:[])
@@ -438,7 +486,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
   const originals=new Map(read.originals.map(o=>[canonical(pin(o.pin)),o]))
   const external=new Map(read.externalPins.map(p=>[canonical(pin(p)),p]))
   const byClaim=new Map(read.originals.map(o=>[canonical({record:o.pin.key,revision:o.pin.revision}),o]))
-  const adequate=(c:Candidate,s:ReturnType<typeof slots>[number])=>{read.budget.candidate("significant",1,0,0);return hasDecisionBasis(s.meaning)}
+  const adequate=(c:Candidate,s:ReturnType<typeof slots>[number])=>{read.budget.candidate("significant",1,0,0);return hasDecisionBasis(s.meaning,!!page.pair)}
   const available=all.some(c=>selectedSlots(c).some(s=>adequate(c,s)))
   const pair=page.pair
   const membership=(p:SemanticResolvedPin,items:readonly Candidate[])=>items.flatMap(c=>selectedSlots(c).flatMap(s=>{
@@ -446,10 +494,11 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
     return subjectMatch(c,s.meaning,p)?[s.meaning?id(c.pin,s.slot):pin(c.pin)]:[]
   }))
   const paired=pair?pair.every(p=>all.some(c=>selectedSlots(c).some(s=>adequate(c,s)&&subjectMatch(c,s.meaning,p)))):true
-  const insufficient=()=>({intents:[] as LocalReadIntent[],returnedTargets:[] as LocalReturnedTarget[],
+  const insufficient=(detail:string)=>({intents:[] as LocalReadIntent[],returnedTargets:[] as LocalReturnedTarget[],
     serialize:(_tokens:readonly string[])=>ensure(read,envelope({kind:"foundation",format,status:"insufficient",view:null,comparison:null,
-      limitation:{code:"insufficient-basis",detail:"The permitted selection does not establish an adequate scoped authored decision basis."}},mode))})
-  if(!selected.length||!paired)return insufficient()
+      limitation:{code:"insufficient-basis",detail}},mode))})
+  if(!selected.length)return insufficient("No permitted material was selected by this bounded search; this does not establish global absence.")
+  if(!paired)return insufficient("The permitted selection does not establish an adequate scoped authored decision basis for both comparison sides.")
   for(let count=selected.length;count>=1;count--){
     read.budget.check()
     if(currentCount!==undefined&&count!==currentCount)return refuse()

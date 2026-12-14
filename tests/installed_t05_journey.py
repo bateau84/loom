@@ -12,7 +12,7 @@ from installed_instruction_variants import verify_host_version
 from installed_historical_evidence import verify_candidate
 from installed_questions import request, idle, events, event_count, result_value
 
-QUESTION = "What do we know about watcher teardown and icon loss?"
+QUESTION = "Do watchers’ teardowns explain lost icons?"
 
 def public_report(report, journey, failed):
     statuses = {
@@ -314,6 +314,58 @@ def run(args):
                 require(related["status"]=="available" and any("Contrary reproduction" in p["text"] for p in related["view"]["propositions"]),"Exact-origin association unavailable")
                 ref=next(r["reference"] for r in known["record_references"] if r["target"]["kind"]=="source")
                 add(a,"Follow-up citing the retained diagnosis.",{"evidence":[{"ref":ref,"role":"citation"}]},kind="claim")
+                independent=add(c,"Watcher teardown: separate C observation remains unresolved.",{})
+                dependent=add(c,"Watcher teardown: B-dependent interpretation must not leak.",{"evidence":[{"ref":{"kind":"known","ref":{"kind":"pin","pin":contrary["record"]}},"role":"support"}]})
+                add(c,"zebrafish independently scoped exclusion",{"applicability":[{"subject":{"kind":"described","description":"zebrafish"},"standing":"does-not-apply"}]})
+                hidden=add(b,"quokka inaccessible-only confidential marker",{"limitations":["B only"]})
+                revoke_sid=session("direct")
+                visible=invoke(revoke_sid,"direct","history",{"operation":"discover","question":"quokka","limit":1})
+                require(visible["view"] is not None and "quokka inaccessible-only confidential marker" in json.dumps(visible),
+                        "Inaccessible-only control was not visible before revocation")
+                before=invoke(revoke_sid,"direct","history",{"operation":"discover","question":QUESTION,"limit":8})
+                require(before["status"]=="available" and before["view"]["selection"],"Missing original selection for revocation")
+                before_page=before
+                before_props=[]
+                while True:
+                    before_props.extend(before_page["view"]["propositions"])
+                    if not before_page["view"]["next"]:break
+                    before_page=invoke(revoke_sid,"direct","history",next(n["input"] for n in before_page["view"]["navigation"] if n["purpose"]=="continue"))
+                    require(before_page["status"]=="available","Pre-revocation continuation unavailable")
+                require(any(p["id"]==dependent["claims"][0]["id"] and "B-dependent interpretation" in p["text"] for p in before_props),
+                        "B-dependent interpretation was not visible before revocation")
+                deny="loom:evidence:inspect:session:"+b+":view:engineering-history"
+                def revoke_b():
+                    rules=agent("direct")["permissions"]+[rule("read",deny,"deny")]
+                    request(host,"PATCH",f"/api/session/{revoke_sid}",{"permissions":rules})
+                revoked=invoke(revoke_sid,"direct","history",{"operation":"open-report","handle":before_page["view"]["selection"]},final_action=revoke_b)
+                require(revoked["kind"]=="failure" and revoked["status"]=="invalidated" and "view" not in revoked,"Final revocation released previous page")
+                fresh=invoke(revoke_sid,"direct","history",{"operation":"discover","question":QUESTION,"limit":8})
+                require(fresh["status"]=="available","Fresh independent A/C recovery unavailable")
+                words=json.dumps(fresh,ensure_ascii=False)
+                fresh_page=fresh
+                while fresh_page["view"]["next"]:
+                    fresh_page=invoke(revoke_sid,"direct","history",next(n["input"] for n in fresh_page["view"]["navigation"] if n["purpose"]=="continue"))
+                    require(fresh_page["status"]=="available","Fresh recovery continuation unavailable")
+                    words+=json.dumps(fresh_page,ensure_ascii=False)
+                require("Watcher teardown could" in words and "separate C observation" in words and "B-dependent interpretation" not in words and "Contrary reproduction" not in words,"Fresh query leaked B-dependent material or lost independent A/C")
+                survivor=invoke(revoke_sid,"direct","history",{"operation":"discover","question":"zebrafish"})
+                require(survivor["status"]=="insufficient" and survivor["view"] is not None and
+                        "zebrafish independently scoped exclusion" in json.dumps(survivor) and
+                        "does-not-apply" in json.dumps(survivor),"Independent exclusion did not survive as insufficient")
+                require(b not in json.dumps(survivor) and contrary["record"]["key"]["record_id"] not in json.dumps(survivor),"Insufficient recovery disclosed denied source")
+                empty=invoke(revoke_sid,"direct","history",{"operation":"discover","question":"cobalt xylophone unmatched","limit":1})
+                inaccessible=invoke(revoke_sid,"direct","history",{"operation":"discover","question":"quokka","limit":1})
+                require(empty["status"]=="insufficient" and empty["view"] is None and
+                        inaccessible["status"]=="insufficient" and inaccessible["view"] is None,
+                        "Empty and inaccessible-only queries differed under equal limits")
+                require(b not in json.dumps(inaccessible) and hidden["record"]["key"]["record_id"] not in json.dumps(inaccessible) and
+                        "confidential" not in json.dumps(inaccessible),"Inaccessible-only query disclosed denied source")
+                # The journey above must remain in one process: its selected
+                # view is revoked and recovered before any restart. Independent
+                # comparison and interruption controls use a fresh host so their
+                # retained offers do not consume the journey's binding capacity.
+                host.close();host=None
+                host=boot("t05-independent",{})
                 # Same retained knowledge through an independently authorized
                 # comparison and immutable pagination; compare side membership
                 # is explicit, not inferred from a record title.
@@ -346,21 +398,6 @@ def run(args):
                 require(insufficient["kind"]=="foundation" and insufficient["status"]=="insufficient","Missing judgment was conflated with denied scope")
                 foreign=invoke(sid,"direct","history",{"operation":"expand","handle":first["view"]["selection"]})
                 require(foreign["kind"]=="failure" and foreign["status"]=="invalidated","Wrong-purpose page token resolved")
-                independent=add(c,"Watcher teardown: separate C observation remains unresolved.",{})
-                dependent=add(c,"Watcher teardown: B-dependent interpretation must not leak.",{"evidence":[{"ref":{"kind":"known","ref":{"kind":"pin","pin":contrary["record"]}},"role":"support"}]})
-                revoke_sid=session("direct")
-                before=invoke(revoke_sid,"direct","history",{"operation":"discover","question":QUESTION})
-                require(before["status"]=="available" and before["view"]["selection"],"Missing original selection for revocation")
-                deny="loom:evidence:inspect:session:"+b+":view:engineering-history"
-                def revoke_b():
-                    rules=agent("direct")["permissions"]+[rule("read",deny,"deny")]
-                    request(host,"PATCH",f"/api/session/{revoke_sid}",{"permissions":rules})
-                revoked=invoke(revoke_sid,"direct","history",{"operation":"open-report","handle":before["view"]["selection"]},final_action=revoke_b)
-                require(revoked["kind"]=="failure" and revoked["status"]=="invalidated" and "view" not in revoked,"Final revocation released previous page")
-                fresh=invoke(revoke_sid,"direct","history",{"operation":"discover","question":QUESTION})
-                require(fresh["status"]=="available","Fresh independent A/C recovery unavailable")
-                words=json.dumps(fresh,ensure_ascii=False)
-                require("Watcher teardown could" in words and "separate C observation" in words and "B-dependent interpretation" not in words and "Contrary reproduction" not in words,"Fresh query leaked B-dependent material or lost independent A/C")
                 cancel_sid=session("direct")
                 def interrupt_consumer():
                     require(request(host,"POST",f"/api/session/{cancel_sid}/interrupt?resume=false")=={"interrupted":True},"Native stop did not interrupt the active consumer")
