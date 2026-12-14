@@ -551,7 +551,7 @@ test("T05 controlled registered producer and natural-question consumer preserve 
       version:1,relations:[{kind:"addresses",target:{kind:"claim",claim:a.result.claims[0].id},
         scope:"Isolated reproduction only",qualification:"Reported resolution on this scope."}],
       checks:[{proposition:"Watcher reproduction",subject:{kind:"described",description:"watcher teardown"},result:"pass",coverage:"Isolated reproduction only"}]
-    },[a.pin])
+    },[a.pin,observed])
     const reported=(await host.invoke("history",{operation:"discover",question:"watcher teardown icon loss"},reader,"author")).result
     const reportedOriginal=reported.view.propositions.find((p:any)=>p.text.includes("Watcher teardown"))
     expect(reportedOriginal.positions).toContainEqual(expect.objectContaining({
