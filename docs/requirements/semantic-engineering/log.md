@@ -8,6 +8,10 @@ timestamp: 2026-11-30T00:00:00Z
 
 # Change log
 
+## 2026-12-12
+
+- Clarified the proposed QS-002 contrast and the retained QS-001/002 witness obligations; no witness execution or new requirement.
+
 ## 2026-11-30
 
 - S01.2 review remediation (reviewed `68cf4b12`): MAJOR-01 broadens automatic factual association to trustworthy already-authorized non-native evidence, MAJOR-02 requires representative consumer success and fresh-selection recovery witnesses, MINOR-01 separates admission/delivery/participation in the proposed learning amendments and vocabulary, and MINOR-02 records the initial R06.1 environment-blocked, unexecuted attempt. No new BR, OC or QS; no Anchor or policy change. Targeted independent re-review pending.

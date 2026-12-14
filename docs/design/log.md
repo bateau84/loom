@@ -6,6 +6,12 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-30T00:00:00Z
 ---
 
+## 2026-12-12
+
+- Qualified the 2.4.2 historical host statements in DS-003 against the integrated 2.5.1 host gate and separate 2.4.2 SDK; no new experience qualification.
+
+- Aligned [DS-003](/docs/design/design-spec/ds-003-semantic-knowledge-interfaces.md) proposed states with the scoped exclusion and unknown-applicability controls; design acceptance remains open.
+
 ## 2026-11-30
 
 - D02.3: targeted [C02 M01–M03](https://github.com/bateau84/loom/issues/227#issuecomment-7291636676) reconciliation of [DS-003](/docs/design/design-spec/ds-003-semantic-knowledge-interfaces.md) against [A02.5 ARS-018](https://github.com/bateau84/loom/blob/2acad13752f4df3a09e5d7add831f51ea1c652d9/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) and [architectural handoff](https://github.com/bateau84/loom/pull/270#issuecomment-7292087743) at 2acad13 (#271). Durable authorized owner resolution in ordinary sparse recording; current-host foreground potentially interactive discovery including default scope and final check versus future non-prompting H2; separate typed read actions and recording references with standalone acknowledgement/original origins, fresh related-work selection and safe invalidation. Update representative conformance controls; preserve H1 unavailable, accepted experience, attention refinements, delivery eligibility, staging proposal and all full acceptance obligations. Targeted C02.1 review pending; no research, implementation, scope/authority expansion or merge.

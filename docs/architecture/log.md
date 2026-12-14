@@ -12,6 +12,12 @@ timestamp: 2026-12-08T00:00:00Z
 
 ## 2026-12-12
 
+- Corrected the next-iteration host instruction in [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) to the integrated 2.5.1 host and separate 2.4.2 SDK, retaining historical evidence limits and outstanding qualification.
+
+- Qualified the 2.4.2 historical host statements in ARS-017/018 against the integrated 2.5.1 host gate and separate 2.4.2 SDK; no new semantic-path qualification.
+
+- Clarified [ARS-018](/docs/architecture/spec/ars-018-semantic-engineering-interfaces.md) proposed selected-insufficient and unknown-applicability boundaries; no runtime or host qualification. Targeted re-review pending.
+
 - Corrected hosted artifact and runner-local audit wording in the [native review qualification](/docs/architecture/qualification/native-review-qualification.md).
 
 ## 2026-12-11
