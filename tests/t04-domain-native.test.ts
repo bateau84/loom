@@ -457,23 +457,21 @@ test("page recording keeps controlled support scoped to each published parent pl
   const s=f.store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"Synthetic S"})
   const xp=pinOf(f.store,x),sp=pinOf(f.store,s),tp=f.sourcePin
   const claim=(pin:LocalResolvedLedgerPin)=>({record:pin.key,revision:pin.revision,slot:0})
-  let changedX=false
+  const ownerInvocation:NativeReadInvocation={invocation:inv,location:actual.location,codemode:false,purpose:"history",signal:signal()}
+  const xSource=new ControlledTaskFixture(claim(xp),claim(xp),claim(sp))
+  const sSource=new ControlledTaskFixture(claim(sp),claim(sp),scenario==="wrong-slot"?{...claim(tp),slot:1}:claim(tp))
+  xSource.designate("rollback",ownerInvocation,f.store.reviews.storeID)
+  sSource.designate("rollback",ownerInvocation,f.store.reviews.storeID)
   const authority={invocation:inv,limits,inventoryResources:[f.path],assertRoute(){},assertAudience(){},assertSession(){},
     assertBasis(){},assertNative(){},
     controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
       return keys.flatMap(key=>{
         const id=key.record.record_id
         if(id!==x.id&&id!==s.id)return []
-        const scope={namespace:"n",task:"t",criterion:key,portion:"p",subjectRevision:"s",conditions:"c"}
-        const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
-        const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,
-          predecessors:[],support:{kind:"pin" as const,pin:id===s.id&&scenario==="wrong-slot"?{...claim(tp),slot:1}:claim(id===x.id?sp:tp)}}
-        const changed=id===x.id&&changedX
-        return [{history:{namespace:"n",task:"t",scope,request:key,currentVersion:changed?4:3,versions:[
-          {version:1,event:{kind:"commitment" as const,scope}},
-          {version:2,event:{kind:"mandate" as const,mandate}},
-          {version:3,event:{kind:"act" as const,act}},
-          ...(changed?[{version:4,event:{kind:"withdraw-mandate" as const,id:"g",version:"1"}}]:[])]},current:()=>true}]
+        const expected=id===x.id?claim(xp):claim(sp)
+        if(canonical(key)!==canonical(expected))return []
+        const portion=(id===x.id?xSource:sSource).readDesignated("rollback",ownerInvocation,f.store.reviews.storeID)
+        return portion?[portion]:[]
       })
     }}}
   const writer={...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
@@ -505,7 +503,8 @@ test("page recording keeps controlled support scoped to each published parent pl
     expect(snapshots[0]![0]).not.toBe(snapshots[1]![0])
     const before=count(f.db),abort=signal()
     if(scenario==="changed-x"){
-      changedX=true
+      xSource.withdraw("rollback")
+      xSource.designate("rollback",ownerInvocation,f.store.reviews.storeID)
       await select("current-session","claim",[xp])
     }
     const record=executeSemanticRecord(f.store,registry,actual,()=>undefined,{kind:"concern",statement:"Recorded",
