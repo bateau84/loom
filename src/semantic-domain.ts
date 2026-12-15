@@ -507,7 +507,9 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       const contribution=await authority.controlledTask.read(keys,budget)
       if(!contribution)continue
       const admittedKeys=new Set(keys.map(key=>canonical(key)))
-      const results=evaluateControlledTask(contribution.snapshot,keys).filter(result=>admittedKeys.has(canonical(result.scope.criterion)))
+      const supportKeys:LocalClaimKey[]=ownerRead.originals.flatMap(original=>
+        Array.from({length:original.claimSlots},(_,slot)=>({record:original.pin.key,revision:original.pin.revision,slot})))
+      const results=evaluateControlledTask(contribution.snapshot,supportKeys).filter(result=>admittedKeys.has(canonical(result.scope.criterion)))
       if(!results.length)continue
       const next=distinct([...resources,authority.controlledTask.resource])
       if(!budget.tryExtendFinal(next))continue

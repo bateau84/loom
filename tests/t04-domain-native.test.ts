@@ -300,6 +300,53 @@ test("unmatched controlled criterion contributes no final resource",async()=>{
   }finally{f.db.close()}
 })
 
+test("controlled support uses only exact claim slots admitted in the same plan",async()=>{
+  const db=new Database(":memory:"),store=new Store(db)
+  try{
+    const actor={session_id:"a",agent:"author"}
+    const support=store.record(actor,undefined,{kind:"result",statement:"Support"})
+    const observation=store.observe(actor,undefined,{statement:"Observation"})
+    const pin=(row:LedgerRecord):LocalResolvedLedgerPin=>({key:{kind:"ledger",store_id:store.reviews.storeID,session_id:row.session_id,record_id:row.id},
+      revision:digest(row),representation:"ledger-original",resolution:{kind:"owner-key"}})
+    const root:LedgerRecord={id:"root",session_id:"a",agent:"author",kind:"result",created_at:"2026-12-02T12:00:00.000Z",
+      data:{statement:"Root",evidence_ids:[],artifact_refs:[],verification:"agent-reported; not independently validated by Loom",semantic_v1:syntheticMeaning([pin(support),pin(observation)])}}
+    db.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(root.id,null,"a","result",canonical(root))
+    const claim=(row:LedgerRecord,slot=0)=>({record:pin(row).key,revision:pin(row).revision,slot})
+    const good=claim(support),o=owner()
+    for(const [basis,expected] of [[good,"resolved"],[{...good,revision:"wrong"},"unknown"],[claim(support,1),"unknown"],[claim(observation),"unknown"]] as const){
+      const authority={...o.authority,assertBasis(){},assertObservation(){},controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
+        expect(keys).toEqual([claim(root)])
+        const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
+        const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
+        const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:basis}}
+        return {snapshot:{namespace:"n",task:"t",currentVersion:3,versions:[
+          {version:1,event:{kind:"commitment" as const,scope}},
+          {version:2,event:{kind:"mandate" as const,mandate}},
+          {version:3,event:{kind:"act" as const,act}}]},current:()=>true}
+      }}}
+      const read=await prepareExactLedgerRead(store,authority,signal(),pin(root),0)
+      expect([...read.controlledByPlan.values()].flat().map(result=>result.state)).toEqual([expected])
+      await read.release("{}",0)
+    }
+    const other=store.record(actor,undefined,{kind:"result",statement:"Other parent"})
+    const authority={...o.authority,assertBasis(){},assertObservation(){},controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
+      if(keys.length!==1)return undefined
+      const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
+      const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
+      const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:good}}
+      return {snapshot:{namespace:"n",task:"t",currentVersion:3,versions:[
+        {version:1,event:{kind:"commitment" as const,scope}},
+        {version:2,event:{kind:"mandate" as const,mandate}},
+        {version:3,event:{kind:"act" as const,act}}]},current:()=>true}
+    }}}
+    const combined=await prepareCurrentLedgerRead(store,authority,signal(),"current-location",0,undefined,{exactRoots:[pin(root),pin(other)]})
+    const states=[...combined.controlledByPlan.values()].flat().map(result=>[result.scope.criterion.record.record_id,result.state])
+    expect(states).toContainEqual([root.id,"resolved"])
+    expect(states).toContainEqual([other.id,"unknown"])
+    await combined.release("{}",0)
+  }finally{db.close()}
+})
+
 
 test("evidence-bearing ordinary assessment retains its exact observation and eligible locator basis",async()=>{
   const db=new Database(":memory:"),store=new Store(db)
