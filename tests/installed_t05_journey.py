@@ -28,10 +28,11 @@ def assert_inert_originals(markdown, expected):
         value = html.escape(value, quote=False)
         return re.sub(r"[\\`*_{}\[\]()#+.!|~-]", lambda m: "\\" + m.group(), value)
     encoded = [literal(json.dumps(event, separators=(",", ":"), sort_keys=True)) for event in expected]
-    for index, count, start, portion in ((positions[0], 3, 0, "rollback"), (positions[1], 2, 3, "inventory")):
+    for index, portion in zip(positions, ("rollback", "inventory")):
+        group = [encoded[i] for i, event in enumerate(expected) if event["portion"] == portion]
         require(index > 0 and f'portion "{portion}"' in blocks[index - 1],
                 "Markdown quotation group has wrong portion label")
-        require(blocks[index + 1:index + 1 + count] == encoded[start:start + count],
+        require(blocks[index + 1:index + 1 + len(group)] == group,
                 "Markdown originals omitted, altered, reordered or active")
     quoted = [block for block in blocks if block.startswith("\\{")]
     require(quoted == encoded, "Markdown originals duplicated or outside their labelled groups")
