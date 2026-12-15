@@ -276,9 +276,11 @@ def run(args):
                 inventory=add(b,"Orchard controlled release restore inventory is required.",{
                     "subjects":[controlled_subject],"evidence":[{"ref":request_ref,"role":"support"}]})
                 controlled_reader=session("direct")
-                (root/"controlled-task.json").write_text(json.dumps({
+                controlled_config={
                     "recipient":controlled_reader,"request":original_request["claims"][0]["id"],
-                    "rollback":rollback["claims"][0]["id"],"inventory":inventory["claims"][0]["id"]}))
+                    "rollback":rollback["claims"][0]["id"],"inventory":inventory["claims"][0]["id"],
+                    "grantScope":"rollback"}
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
                 controlled_question="What remains to be done for the Orchard controlled release?"
                 controlled_query={"operation":"discover","question":controlled_question,"subject":controlled_subject}
                 controlled_json=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
@@ -295,23 +297,118 @@ def run(args):
                     criterion=source["claims"][0]["id"]
                     scope={"namespace":"t05","task":"orchard","criterion":criterion,"portion":portion,
                            "subjectRevision":"subject-1","conditions":"controlled"}
-                    mandate={**scope,"id":"grant-"+portion,"version":"1","delegate":"orchard-owner","acts":["accept","dismiss"]}
                     base={"namespace":"t05","task":"orchard","criterion":criterion,"portion":portion}
-                    expected.extend([{**base,"version":1,"event":{"kind":"commitment","scope":scope}},
-                                     {**base,"version":2,"event":{"kind":"mandate","mandate":mandate}}])
+                    expected.append({**base,"version":1,"event":{"kind":"commitment","scope":scope}})
                     if portion=="rollback":
+                        mandate={**scope,"id":"grant-rollback","version":"1","delegate":"orchard-owner","acts":["accept","dismiss"]}
+                        expected.append({**base,"version":2,"event":{"kind":"mandate","mandate":mandate}})
                         expected.append({**base,"version":3,"event":{"kind":"act","act":{
                             **scope,"id":"accept-rollback","issuer":"orchard-owner",
                             "mandate":{"id":"grant-rollback","version":"1"},"kind":"accept","predecessors":[],
                             "support":{"kind":"rationale","text":"Controlled rollback evidence checked."}}}})
                 quoted=[json.loads(line) for line in intent["qualification"].splitlines() if line.startswith("{")]
                 require(quoted==expected,"Inline controlled originals differ from independently constructed events")
+                positive_lines=intent["qualification"].splitlines()
+                positive_rollback=next((line for line in positive_lines if line.startswith("Criterion ") and 'portion "rollback"' in line),None)
+                positive_inventory=next((line for line in positive_lines if line.startswith("Criterion ") and 'portion "inventory"' in line),None)
+                require(positive_rollback is not None and "Resolved by orchard-owner" in positive_rollback and
+                        positive_inventory is not None and "Admitted uncovered work remains actionable" in positive_inventory,
+                        "Positive grant did not resolve only rollback")
                 readable=[]
                 md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
                           controlled_question,capture=readable)
                 require(md["view"]["intent"]==intent,"Markdown controlled guidance differs from structured output")
                 assert_inert_originals(readable[0], expected)
+                host.close();host=None
+                host=boot("t05-controlled-restart",{})
+                restarted_controlled=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(restarted_controlled["status"]=="available" and restarted_controlled["view"]["intent"]==intent,
+                        "Controlled guidance or original history changed after restart")
+                report["controlled_orchard_restart"]="PASS"
+                live_selection=restarted_controlled["view"]["selection"]
+                live=invoke(controlled_reader,"direct","history",{"operation":"open-report","handle":live_selection})
+                require(live["status"]=="available","Controlled selection was not live before withdrawal")
                 report["controlled_orchard_positive"]="PASS"
+                def withdraw_at_final():
+                    nonce=jobs[controlled_reader]["nonce"]
+                    (root/("withdraw-rollback-"+nonce)).write_text("withdraw")
+                    deadline=time.monotonic()+30
+                    receipt=None
+                    while time.monotonic()<deadline:
+                        receipt=next((e for e in events(root) if e["type"]=="controlled-withdrawn" and
+                                      e["data"].get("nonce")==nonce),None)
+                        if receipt:break
+                        time.sleep(.05)
+                    require(receipt is not None and receipt["data"]=={"sessionID":controlled_reader,"nonce":nonce,
+                            "portion":"rollback","version":4},"Host did not commit controlled withdrawal")
+                stale=invoke(controlled_reader,"direct","history",controlled_query,controlled_question,
+                             final_action=withdraw_at_final)
+                require(stale["kind"]=="failure" and stale["status"]=="invalidated" and "view" not in stale,
+                        "Changed controlled authority released the stale view")
+                stale_selection=invoke(controlled_reader,"direct","history",
+                    {"operation":"open-report","handle":live_selection})
+                require(stale_selection["kind"]=="failure" and stale_selection["status"]=="invalidated",
+                        "Old controlled selection survived withdrawal")
+                fresh=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(fresh["status"]=="available" and fresh["view"]["intent"] is not None,
+                        "Fresh controlled selection unavailable after withdrawal")
+                fresh_intent=fresh["view"]["intent"]
+                require(fresh_intent["basis"]==original_request["claims"][0]["id"] and fresh_intent["text"]==request_text,
+                        "Fresh selection lost the original request")
+                lines=fresh_intent["qualification"].splitlines()
+                rollback_line=next((line for line in lines if line.startswith("Criterion ") and 'portion "rollback"' in line),None)
+                inventory_line=next((line for line in lines if line.startswith("Criterion ") and 'portion "inventory"' in line),None)
+                require(rollback_line is not None and "Current disposition is unconfirmed" in rollback_line and
+                        "Resolved by" not in rollback_line,"Fresh selection retained withdrawn rollback acceptance")
+                require(inventory_line is not None and "Admitted uncovered work remains actionable" in inventory_line,
+                        "Withdrawal changed independent inventory guidance")
+                withdrawn={"namespace":"t05","task":"orchard","criterion":rollback["claims"][0]["id"],
+                           "portion":"rollback","version":4,
+                           "event":{"kind":"withdraw-mandate","id":"grant-rollback","version":"1"}}
+                fresh_expected=expected[:3]+[withdrawn]+expected[3:]
+                require([json.loads(line) for line in lines if line.startswith("{")]==fresh_expected,
+                        "Fresh selection lost or changed permitted controlled history")
+                fresh_readable=[]
+                fresh_md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
+                                controlled_question,capture=fresh_readable)
+                require(fresh_md["view"]["intent"]==fresh_intent,"Fresh withdrawal differs between Markdown and JSON")
+                assert_inert_originals(fresh_readable[0],fresh_expected)
+                report["controlled_final_withdrawal"]="PASS"
+                # A separate source instance has the same original locations,
+                # commitments and act. Only the cited grant's scope differs.
+                host.close();host=None
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"grantScope":"inventory"}))
+                host=boot("t05-inventory-grant",{})
+                contrast_expected=json.loads(json.dumps(expected))
+                contrast_mandate=contrast_expected[1]["event"]["mandate"]
+                contrast_mandate["criterion"]=inventory["claims"][0]["id"]
+                contrast_mandate["portion"]="inventory"
+                contrast=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(contrast["status"]=="available" and contrast["view"]["intent"] is not None,
+                        "Inventory-scoped grant did not produce controlled guidance")
+                contrast_intent=contrast["view"]["intent"]
+                require(contrast_intent["basis"]==intent["basis"] and contrast_intent["text"]==intent["text"],
+                        "Grant contrast changed the original request")
+                contrast_lines=contrast_intent["qualification"].splitlines()
+                for portion in ("rollback","inventory"):
+                    line=next((line for line in contrast_lines if line.startswith("Criterion ") and
+                               ('portion "'+portion+'"') in line),None)
+                    require(line is not None and "Admitted uncovered work remains actionable" in line and
+                            "Resolved by" not in line and "unconfirmed" not in line,
+                            "Wrong-scope grant did not leave "+portion+" actionable")
+                require([json.loads(line) for line in contrast_lines if line.startswith("{")]==contrast_expected,
+                        "Grant contrast changed the act, event locations, or other originals")
+                contrast_readable=[]
+                contrast_md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
+                                   controlled_question,capture=contrast_readable)
+                require(contrast_md["view"]["intent"]==contrast_intent,"Grant contrast differs between Markdown and JSON")
+                assert_inert_originals(contrast_readable[0],contrast_expected)
+                host.close();host=None
+                host=boot("t05-inventory-grant-restart",{})
+                contrast_restart=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(contrast_restart["status"]=="available" and contrast_restart["view"]["intent"]==contrast_intent,
+                        "Grant contrast changed after restart")
+                report["controlled_mandate_scope_contrast"]="PASS"
                 (root/"controlled-task.json").unlink()
                 # Standalone obligation and subsequent attributed report, both
                 # produced through ordinary registered tools in the local store.

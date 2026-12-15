@@ -134,9 +134,18 @@ export default Plugin.define({
       }
     }
     const controlledPath=join(root,"controlled-task.json")
-    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey}
+    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory"}
     let controlled:ControlledTaskFixture|undefined, controlledConfig:ControlledConfig|undefined
-    const config=():ControlledConfig|undefined=>existsSync(controlledPath)?JSON.parse(readFileSync(controlledPath,"utf8")):undefined
+    let configurationGeneration=0
+    const config=():ControlledConfig|undefined=>{
+      const next:ControlledConfig|undefined=existsSync(controlledPath)?JSON.parse(readFileSync(controlledPath,"utf8")):undefined
+      if(canonical(next)!==canonical(controlledConfig)){
+        controlledConfig=next
+        controlled=next?new ControlledTaskFixture(next.rollback,next.request,undefined,next.inventory,next.grantScope):undefined
+        configurationGeneration++
+      }
+      return controlledConfig
+    }
     const reader:NativeLedgerReadOwner={
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
       controlledTask:{
@@ -148,16 +157,16 @@ export default Plugin.define({
         async readDesignated(actual,id,keys){
           const c=config()
           if(!c)return {value:undefined,bytes:0}
-          if(!controlled){controlledConfig=c;controlled=new ControlledTaskFixture(c.rollback,c.request,undefined,c.inventory)}
-          if(canonical(c)!==canonical(controlledConfig))return {value:undefined,bytes:0}
+          const source=controlled!
+          const generation=configurationGeneration
           const selected=(["rollback","inventory"] as const).filter(portion=>
             keys.some(key=>canonical(key)===canonical(c[portion])))
           const value=selected.flatMap(portion=>{
-            let item=controlled!.readDesignated(portion,actual,id)
-            if(!item){controlled!.designate(portion,actual,id);item=controlled!.readDesignated(portion,actual,id)}
+            let item=source.readDesignated(portion,actual,id)
+            if(!item){source.designate(portion,actual,id);item=source.readDesignated(portion,actual,id)}
             if(!item)return []
             const snapshot=item
-            return [{...snapshot,current:()=>{const now=config();return !!now&&canonical(now)===canonical(c)&&snapshot.current()}}]
+            return [{...snapshot,current:()=>configurationGeneration===generation&&controlled===source&&snapshot.current()}]
           })
           return {value,bytes:Buffer.byteLength(JSON.stringify(value))}
         }
@@ -194,8 +203,16 @@ export default Plugin.define({
         const job=jobs()[actual.invocation.sessionID]
         if(job?.pauseFinal&&request.metadata.view_sha256){
           audit("final-ready",{sessionID:actual.invocation.sessionID})
+          let changed=false
           for(let i=0;!existsSync(join(root,"release-"+job.nonce));i++){
             actual.signal.throwIfAborted();if(i>=1200)throw Error("Synthetic final barrier timed out")
+            const change=join(root,"withdraw-rollback-"+job.nonce)
+            if(!changed&&existsSync(change)){
+              if(!controlled||actual.invocation.sessionID!==controlledConfig?.recipient)throw Error("Controlled source unavailable at barrier")
+              controlled.withdraw("rollback")
+              audit("controlled-withdrawn",{sessionID:actual.invocation.sessionID,nonce:job.nonce,portion:"rollback",version:controlled.read("rollback").history.currentVersion})
+              changed=true
+            }
             await new Promise(r=>setTimeout(r,25))
           }
         }
