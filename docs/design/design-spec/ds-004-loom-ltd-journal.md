@@ -252,8 +252,11 @@ behavior are otherwise unchanged.
   no longer asks the catalog to re-select it, so a Session that moved, was
   archived, renamed or deleted in OpenCode still shows what this instance
   recorded for it, as the user's occurrence rule requires.
-- **The journal** lists entries oldest first under one heading per local date,
-  each with the time Loom recorded it (never presented as when the work ran), the
+- **The journal** lists entries by recorded time, oldest first, under one heading
+  per local date (a clock set-back shows by time and never splits a date).
+  Entries that share one recorded time are kept together and marked **Relative
+  order unknown**, also across a page. Each entry has
+  the time Loom recorded it (never presented as when the work ran), the
   fixed kind (for example Tool started, Review lens loaded, Assessment) and the
   configured agent that did it, as plain text. Tool, skill and lens entries say
   "Observed by Loom"; claims, results, concerns, assessments, QA, completion
@@ -267,7 +270,9 @@ behavior are otherwise unchanged.
   named return ("Back to Session 2"); Back, Forward and the return put focus back
   on the link that opened it. A link states family only, never which assignment,
   prompt or result produced the child. Links appear only between Sessions this
-  instance recorded, on the first page, and only on the qualified OpenCode host.
+  instance recorded, on the first page, only on the qualified OpenCode host, and
+  only while the linked Session's own journal verifies (a link to a Session whose
+  recorded rows changed is left out without a trace).
   A link may open a Session the list does not show; Back to Sessions still lands
   on the list.
 - **Later activity.** Fifty entries load at a time. **Show later activity**

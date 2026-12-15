@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-15T00:00:00Z
 ---
 
+## 2026-12-16
+
+- Updated the "Second slice: Session journal" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the first independent review: entries are ordered by recorded time oldest first, equal recorded times are marked "Relative order unknown" and kept together (also across a page), a clock set-back never splits a date, and a Parent or Child link appears only while the linked Session's own journal verifies.
+
 ## 2026-12-15
 
 - Added a "Second slice: Session journal" section to the [DS-004 engineering journal](design-spec/ds-004-loom-ltd-journal.md) and marked the first slice's Session panel as superseded for opening a Session: the page now shows a dated journal of the activity the serving instance recorded and verified (fixed kind, recorded time, configured agent, observed or reported), Parent and Child Session links with a named return, later-activity paging and honest empty and unavailable states. Implemented locally; independent and installed review pending. Plan, evidence, team, overlap strip and portraits remain unbuilt.

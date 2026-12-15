@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-15T00:00:00Z
 ---
 
+## 2026-12-16
+
+- Recorded in the "Implementation status (§B)" of [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) the correction (commit `873b188`) after the first independent review (E2E-001 FAIL `ed145212`): a link now needs the linked Session's own journal to verify, over every admitted row, in the synchronous release block, and the projection orders and pages by recorded time with ties flagged and kept together. Aligned the projection description, the "not yet implemented" sentence in the Decision, and the wire notes (unchanged). No accepted decision changed; whether the tie qualification should become an explicit wire field is left to the architect and General.
+
 ## 2026-12-15
 
 - Added an "Implementation status (§B)" section to [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) and updated its status, "Standing", "Host version" (family links read and released only on the exact qualified host, `ctx.app.version === QUALIFIED_OPENCODE_HOST`), BR-010 line and milestone-table row: §B is implemented locally in runtime commit `596dbcf` (gated `POST /catalog/session/timeline`, journal page, shared handle table), with independent review and installed confirmation pending. Updated the matching rows in [ADR-004](/docs/architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md) and [ARD-021](/docs/architecture/design/ard-021-paired-local-session-discovery.md) and the ADR-005 entry in the [decisions index](/docs/architecture/decisions/index.md). No accepted decision changed.

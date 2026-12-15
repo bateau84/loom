@@ -209,8 +209,9 @@ Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
 There is no pairing step. The site lists the Sessions of the OpenCode instance
 that started it as opaque names (“Session 1”, “Session 2”, …), including
 archived, child and unplanned Sessions. Selecting one opens its **journal**: a
-dated list of the activity that same OpenCode instance recorded and could verify
-for that Session, each entry showing only a fixed kind (for example “Tool
+dated list, oldest recorded time first (entries sharing a time are marked as
+relative order unknown), of the activity that same OpenCode instance recorded and
+could verify for that Session, each entry showing only a fixed kind (for example “Tool
 started”, “Claim”), when Loom recorded it and the configured agent that did it.
 Parent and Child Sessions appear as links (only between Sessions this instance
 recorded, and only on the exact OpenCode version Loom is qualified for), with a

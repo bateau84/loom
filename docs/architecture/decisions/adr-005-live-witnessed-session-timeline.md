@@ -42,7 +42,9 @@ neutral Parent/Child Session links taken from OpenCode's creation-time parent
 field, between journals that are each independently eligible. Every
 dependency is either immutable or checked synchronously in the block that hands
 the bytes to the response. The exact contract is "Release contract (§B)"; it is
-accepted but not yet implemented. Pairing stays withdrawn (`a47d738d`) and
+accepted and implemented locally (corrected after the first independent
+review; see "Implementation status (§B)"), and not yet installed-confirmed.
+Pairing stays withdrawn (`a47d738d`) and
 source scope is not relaxed.
 
 A fact this instance has already witnessed and verified stays eligible at the
@@ -168,12 +170,16 @@ Owner: the core setup closure in `src/plugin.ts`.
 
 `EngineeringHistory.sessionTimeline` in `src/engineering-history.ts`: called by
 the owner only, synchronous and read-only. Inputs: Session ID, that Session's
-admitted `{ id, seq, sha256 }` in `seq` order, the incarnation, `after_seq?`
-and `limit?` (≤ 50). In one owner snapshot it checks the incarnation (same
+admitted `{ id, seq, sha256 }` in `seq` order, the incarnation, `after?` (a
+`{ recorded_at, seq }` position in recorded order; the first revision took
+`after_seq`, see "Implementation status (§B)") and `limit?` (≤ 50). In one owner
+snapshot it checks the incarnation (same
 `store_id`, same device and inode for both files, read synchronously), then
-that **every** admitted row of the Session up to the page end still exists with
+that **every** admitted row of the Session, for whatever page is asked (the
+first revision stopped at the page end), still exists with
 the same `seq`, `id` and SHA-256 and is not semantically classified; any failure
-gives `unavailable` for the whole Session. It returns closed owner facts: record
+gives `unavailable` for the whole Session. It returns closed owner facts in
+recorded-time order, oldest first: record
 ID, `seq`, a fixed kind (`tool-started`, `tool-finished`, `skill-loaded`,
 `review-lens-loaded`, `claim`, `result`, `concern`, `assessment`, `qa`,
 `completion-reported`, `reopened`, `question`, `answer`), the recorded time
@@ -534,7 +540,40 @@ timeline milestone.
   projection field for field; no tool, skill or lens name, outcome, text, record
   ID, ledger position or native ID is in any response byte; the listener applies the
   same same-origin gate and limits and answers malformed bodies with 400.
-- **Evidence (local, at the exact runtime `596dbcf`):** the repository gate ran in
+- **Correction after the first independent review** (E2E-001 FAIL `ed145212`,
+  concerns `668d55d3` and `a17514ac`; commit `873b188`, over `d42bced`). The
+  review confirmed the installed healthy and recovery paths and refuted two
+  source-level points; both are corrected without changing the wire or any
+  accepted authority:
+  1. *Link eligibility.* A link used only cached admission for its target. The
+     synchronous release block now runs, for each linked Session, the same
+     verification `sessionTimeline` applies to every admitted row and to the
+     incarnation (`SessionWitness.eligible`), before a handle is issued. A target
+     whose rows were changed, removed or newly classified, on any of its pages, is
+     left out without a placeholder or count, in both directions; the requested
+     Session's own facts are kept. Choice A (`8ae14312`) still covers native
+     lifecycle only, not a changed, removed or classified Loom row.
+  2. *Order.* The projection paged by `seq`. It now verifies the whole Session for
+     every page, orders facts by recorded time oldest first (then `seq`, a stable
+     place inside a tie and not a claim about order), marks facts whose recorded
+     time equals another fact's as tied over the whole Session, and pages by a
+     `{ recorded_at, seq }` position (the opaque continuation is unchanged on the
+     wire). A page never ends inside a tie group unless that group alone is longer
+     than a page, so every tied entry has an equal neighbour on its own side. A
+     later wall-clock set-back therefore shows by time and never splits a date. The
+     wire still carries only `kind`, `recorded_at` and `agent`; the page derives
+     "Relative order unknown" from equal recorded times of neighbouring entries,
+     rejects an answer that is not oldest first, and no longer describes entries as
+     "in the order recorded". If the architect wants the tie qualification as an
+     explicit wire field instead, that is a contract change for the architect and
+     General; none was made.
+  3. *Cost.* Every page now verifies the whole Session, bounded by the existing
+     50,000 admitted rows and the stored-byte limit; a Session over the byte limit
+     is unavailable on every page (before, only its later pages were).
+  4. *Left as advisory.* The family lookups still have no deadline of their own;
+     no stall was observed on 2.5.1 and none was added without such evidence.
+- **Evidence (local, at the exact runtime `596dbcf`; superseded for the corrected
+  surfaces by the focused evidence of `873b188` recorded in the Timeline Action):** the repository gate ran in
   a genuine detached checkout with the locked dependencies (identical `bun.lock`,
   `@opencode/plugin` 2.4.2, TypeScript 7.0.2), real Node 24.15.0 and Bun 1.4.5,
   private PID and network namespaces, a read-only root, an isolated HOME and XDG
