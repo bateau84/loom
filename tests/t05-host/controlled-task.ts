@@ -14,7 +14,7 @@ export class ControlledTaskFixture {
   readonly #unrelated: ControlledPortionHistory
   readonly #designations = new Map<Portion, { context: string; snapshot: string }>()
 
-  constructor(claim: Claim, request: Claim, support?: Claim) {
+  constructor(claim: Claim, request: Claim, support?: Claim, inventoryClaim: Claim = claim) {
     const hiddenScope = { namespace: "t05", task: "other-task", criterion: structuredClone(claim),
       portion: "hidden", subjectRevision: "subject-1", conditions: "controlled" }
     const hiddenMandate = { ...hiddenScope, id: "hidden-grant", version: "1", delegate: "other-owner",
@@ -25,7 +25,7 @@ export class ControlledTaskFixture {
         { version: 2, event: { kind: "mandate", mandate: hiddenMandate } },
       ] }
     for (const portion of ["rollback", "inventory"] as const) {
-      const scope = { namespace: "t05", task: "orchard", criterion: structuredClone(claim),
+      const scope = { namespace: "t05", task: "orchard", criterion: structuredClone(portion === "inventory" ? inventoryClaim : claim),
         portion, subjectRevision: "subject-1", conditions: "controlled" }
       const mandate = { ...scope, id: `grant-${portion}`, version: "1", delegate: "orchard-owner",
         acts: ["accept", "dismiss"] as const }

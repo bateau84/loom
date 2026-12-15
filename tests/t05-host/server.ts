@@ -11,6 +11,9 @@ import type { SemanticRecordingOwner, SemanticInvocation } from "../../src/seman
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 import type { SemanticResolvedPin } from "../../src/semantic-reader.js"
 import type { DocumentContinuityEvidence } from "../../src/external-originals.js"
+import { ControlledTaskFixture } from "./controlled-task.js"
+import type { LocalClaimKey } from "../../src/semantic-meaning.js"
+import { canonical } from "../../src/model.js"
 const provider="question-fixture"
 const providerPackage="aisdk:"+new URL("../question-host/provider.mjs",import.meta.url).href
 const usage={inputTokens:{total:1,noCache:1,cacheRead:0,cacheWrite:0},outputTokens:{total:1,text:1,reasoning:0}}
@@ -130,8 +133,35 @@ export default Plugin.define({
         }
       }
     }
+    const controlledPath=join(root,"controlled-task.json")
+    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey}
+    let controlled:ControlledTaskFixture|undefined, controlledConfig:ControlledConfig|undefined
+    const config=():ControlledConfig|undefined=>existsSync(controlledPath)?JSON.parse(readFileSync(controlledPath,"utf8")):undefined
     const reader:NativeLedgerReadOwner={
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+      controlledTask:{
+        eligible(actual,id){
+          const c=config()
+          return !!c&&id===prepared.storeID&&actual.invocation.sessionID===c.recipient&&
+            actual.invocation.agent==="t05-direct"&&actual.purpose==="history"&&!actual.codemode
+        },
+        async readDesignated(actual,id,keys){
+          const c=config()
+          if(!c)return {value:undefined,bytes:0}
+          if(!controlled){controlledConfig=c;controlled=new ControlledTaskFixture(c.rollback,c.request,undefined,c.inventory)}
+          if(canonical(c)!==canonical(controlledConfig))return {value:undefined,bytes:0}
+          const selected=(["rollback","inventory"] as const).filter(portion=>
+            keys.some(key=>canonical(key)===canonical(c[portion])))
+          const value=selected.flatMap(portion=>{
+            let item=controlled!.readDesignated(portion,actual,id)
+            if(!item){controlled!.designate(portion,actual,id);item=controlled!.readDesignated(portion,actual,id)}
+            if(!item)return []
+            const snapshot=item
+            return [{...snapshot,current:()=>{const now=config();return !!now&&canonical(now)===canonical(c)&&snapshot.current()}}]
+          })
+          return {value,bytes:Buffer.byteLength(JSON.stringify(value))}
+        }
+      },
       ...((t06||t07||t071)?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()},
         ...((t07||t071)?{assertDocumentCorpus(name:string,root:string){
           if(!enabled()||name!==githubRepo||!docs.some(d=>d.roots.includes(root)))return refuse();return repoID
@@ -154,6 +184,8 @@ export default Plugin.define({
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
         for(const resource of request.resources){
           if(!resource.startsWith("loom:evidence:external:"))continue
+          if(resource==="loom:evidence:external:controlled-task:read:recipient:"+encodeURIComponent(actual.invocation.sessionID)&&
+            config()?.recipient===actual.invocation.sessionID)continue
           const prefix="loom:evidence:external:github:"+githubRepo+":GET:",suffix=":recipient:"+encodeURIComponent(actual.invocation.sessionID)
           if(!enabled()||!resource.startsWith(prefix)||!resource.endsWith(suffix))return refuse()
           if(!paths.has(decodeURIComponent(resource.slice(prefix.length,-suffix.length))))return refuse()

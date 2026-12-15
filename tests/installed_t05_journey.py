@@ -243,6 +243,55 @@ def run(args):
                     elif args.t07_continuity:run_t07_continuity(root,report,a,add,invoke,restart)
                     else:run_t06_github(root,report,a,add,invoke,restart)
                     return
+                # The controlled owner binds independently authored ordinary
+                # records, not generated claim slots or a precomputed verdict.
+                controlled_subject={"kind":"described","description":"Orchard controlled release"}
+                request_text="For Orchard controlled release, complete the rollback drill and restore inventory."
+                original_request=add(a,request_text,{"subjects":[controlled_subject]})
+                request_ref={"kind":"known","ref":{"kind":"pin","pin":original_request["record"]}}
+                rollback=add(a,"Orchard controlled release rollback drill is required.",{
+                    "subjects":[controlled_subject],"evidence":[{"ref":request_ref,"role":"support"}]})
+                inventory=add(b,"Orchard controlled release restore inventory is required.",{
+                    "subjects":[controlled_subject],"evidence":[{"ref":request_ref,"role":"support"}]})
+                controlled_reader=session("direct")
+                (root/"controlled-task.json").write_text(json.dumps({
+                    "recipient":controlled_reader,"request":original_request["claims"][0]["id"],
+                    "rollback":rollback["claims"][0]["id"],"inventory":inventory["claims"][0]["id"]}))
+                controlled_question="What remains to be done for the Orchard controlled release?"
+                controlled_query={"operation":"discover","question":controlled_question,"subject":controlled_subject}
+                controlled_json=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(controlled_json["status"]=="available" and controlled_json["view"]["intent"] is not None,
+                        "Controlled request and independently recorded criteria were not admitted")
+                intent=controlled_json["view"]["intent"]
+                require(intent["basis"]==original_request["claims"][0]["id"] and intent["text"]==request_text,
+                        "Controlled guidance lost the exact original request")
+                require("Resolved by orchard-owner" in intent["qualification"] and
+                        "Admitted uncovered work remains actionable" in intent["qualification"],
+                        "Controlled rollback acceptance and outstanding inventory not distinguished")
+                expected=[]
+                for portion,source in (("rollback",rollback),("inventory",inventory)):
+                    criterion=source["claims"][0]["id"]
+                    scope={"namespace":"t05","task":"orchard","criterion":criterion,"portion":portion,
+                           "subjectRevision":"subject-1","conditions":"controlled"}
+                    mandate={**scope,"id":"grant-"+portion,"version":"1","delegate":"orchard-owner","acts":["accept","dismiss"]}
+                    base={"namespace":"t05","task":"orchard","criterion":criterion,"portion":portion}
+                    expected.extend([{**base,"version":1,"event":{"kind":"commitment","scope":scope}},
+                                     {**base,"version":2,"event":{"kind":"mandate","mandate":mandate}}])
+                    if portion=="rollback":
+                        expected.append({**base,"version":3,"event":{"kind":"act","act":{
+                            **scope,"id":"accept-rollback","issuer":"orchard-owner",
+                            "mandate":{"id":"grant-rollback","version":"1"},"kind":"accept","predecessors":[],
+                            "support":{"kind":"rationale","text":"Controlled rollback evidence checked."}}}})
+                quoted=[json.loads(line) for line in intent["qualification"].splitlines() if line.startswith("{")]
+                require(quoted==expected,"Inline controlled originals differ from independently constructed events")
+                readable=[]
+                md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
+                          controlled_question,capture=readable)
+                require(md["view"]["intent"]==intent,"Markdown controlled guidance differs from structured output")
+                require(all(json.dumps(event,separators=(",",":"),sort_keys=True) in readable[0] for event in expected),
+                        "Markdown omitted exact inline originals")
+                report["controlled_orchard_positive"]="PASS"
+                (root/"controlled-task.json").unlink()
                 # Standalone obligation and subsequent attributed report, both
                 # produced through ordinary registered tools in the local store.
                 subject={"kind":"described","description":"Orchard release gate"}
