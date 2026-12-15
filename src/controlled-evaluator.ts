@@ -48,7 +48,7 @@ function validScope(s: Scope, snapshot: ControlledSnapshot): boolean {
 // admittedPins is independently admitted by the caller's boundary, not by the
 // source snapshot. Neither that input nor this result authorizes release.
 export function evaluateControlledTask(snapshot: ControlledSnapshot, admittedPins: readonly Pin[] = []): {
-  portion: string; state: "unknown" | "outstanding" | "resolved"; act?: Act
+  scope: Scope; portion: string; state: "unknown" | "outstanding" | "resolved"; act?: Act
 }[] {
   const commitments = new Map<string, Scope>()
   const currentScopes = new Map<string, Scope>()
@@ -94,7 +94,7 @@ export function evaluateControlledTask(snapshot: ControlledSnapshot, admittedPin
   }
 
   return [...commitments.entries()].map(([key, scope]) => {
-    const unknown = () => ({ portion: scope.portion, state: "unknown" as const })
+    const unknown = () => ({ scope, portion: scope.portion, state: "unknown" as const })
     if (invalid) return unknown()
     const currentScope = currentScopes.get(portionKey(scope))
     if (!currentScope || scopeKey(currentScope) !== key) return unknown()
@@ -115,7 +115,7 @@ export function evaluateControlledTask(snapshot: ControlledSnapshot, admittedPin
     }
     const result = resolveControlledFrontier(eligible)
     if (result.state === "unknown") return unknown()
-    if (result.state === "uncovered") return { portion: scope.portion, state: "outstanding" as const }
-    return { portion: scope.portion, state: "resolved" as const, act: result.act }
+    if (result.state === "uncovered") return { scope, portion: scope.portion, state: "outstanding" as const }
+    return { scope, portion: scope.portion, state: "resolved" as const, act: result.act }
   })
 }

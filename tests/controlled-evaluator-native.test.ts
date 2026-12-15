@@ -19,6 +19,25 @@ test("derives scoped decisions from the source inventory and mandate history", (
   expect(evaluateControlledTask(wrong).map(x => x.state)).toEqual(["outstanding", "outstanding"])
 })
 
+test("each state retains its exact commitment scope when portion labels collide", () => {
+  const outstanding = { ...scope, criterion: { ...claim, slot: 1 }, subjectRevision: "s2", conditions: "windows" }
+  const unknown = { ...scope, criterion: { ...claim, record: { ...claim.record, record_id: "other" } }, subjectRevision: "s3", conditions: "mac" }
+  const versions: ControlledSnapshot["versions"] = [
+    { version: 1, event: { kind: "commitment", scope: unknown } },
+    { version: 2, event: { kind: "commitment", scope: outstanding } },
+    { version: 3, event: { kind: "commitment", scope } },
+    { version: 4, event: { kind: "mandate", mandate: grant } },
+    { version: 5, event: { kind: "act", act } },
+    { version: 6, event: { kind: "applicability", scope: { ...unknown, conditions: "changed" } } },
+  ]
+  const results = evaluateControlledTask({ ...snapshot, currentVersion: 6, versions })
+  expect(results.map(({ scope: resultScope, state }) => ({ scope: resultScope, state }))).toEqual([
+    { scope: unknown, state: "unknown" },
+    { scope: outstanding, state: "outstanding" },
+    { scope, state: "resolved" },
+  ])
+})
+
 test("an act cannot resolve a commitment introduced later", () => {
   const versions = [
     { version: 1, event: { kind: "mandate" as const, mandate: grant } },
