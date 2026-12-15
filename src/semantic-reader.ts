@@ -118,6 +118,11 @@ export function assertClassification(db:SQL):void {
   verifyEquality(db)
   validated.set(db,gen)
 }
+/** Whether the classification this connection already validated still matches the
+ * current schema generation. Unlike assertClassification it never revalidates, so
+ * it cannot start the whole-ledger equality scan; a caller with a bounded budget
+ * must fail closed when this is false. */
+export function classificationAdmitted(db:SQL):boolean {return validated.get(db)===generation(db)}
 export function classifiedLedgerSQL(alias="ledger"):string {
   return `EXISTS(SELECT 1 FROM ${classificationTable} WHERE seq=${alias}.seq)`
 }

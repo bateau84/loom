@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { copyFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Store, type LedgerInsertObserver } from "../src/store.js"
+import { Store, type LedgerInsertObserver, type SQL } from "../src/store.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Observer } from "../src/context.js"
 import { SessionWitness, WITNESS_LIMITS, type WitnessIncarnation } from "../src/session-witness.js"
@@ -14,11 +14,15 @@ import type { SessionTimeline, SessionTimelineUnavailable } from "../src/enginee
 
 const actor = (session_id: string) => ({ session_id, agent: "fixture-engineer" })
 
-function open() {
+function open(statements?: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "loom-witness-"))
   const file = join(dir, "ledger.sqlite")
   const db = new Database(file)
-  const store = new Store(sqliteConnection(db))
+  const base = sqliteConnection(db)
+  // With `statements`, every statement the Store prepares is recorded; behavior is unchanged.
+  const connection: SQL = statements ? { get inTransaction() { return base.inTransaction }, exec: sql => base.exec(sql),
+    prepare: sql => { statements.push(sql); return base.prepare(sql) } } : base
+  const store = new Store(connection)
   const witness = SessionWitness.start(store)
   const seqOf = (id: string) => (db.query("SELECT seq FROM ledger WHERE id=?").get(id) as { seq: number }).seq
   return { dir, file, db, store, witness, seqOf, close() { witness.dispose(); db.close(true); rmSync(dir, { recursive: true, force: true }) } }
@@ -137,17 +141,38 @@ test("a write whose transaction is still open when the call returns invalidates 
   } finally { f.close() }
 })
 
-test("a row committed despite a thrown error invalidates; a rolled-back one does not; the error is unchanged", () => {
+test("any throw after a reported INSERT invalidates the witness, committed or rolled back, and the error is unchanged", () => {
+  const throwing: Array<[string, (f: Fixture) => void]> = [
+    ["rolled back before the throw", f => { f.db.exec("BEGIN IMMEDIATE"); quiet(f, "A"); f.db.exec("ROLLBACK") }],
+    ["committed before the throw", f => { quiet(f, "A") }],
+    ["still open at the throw", f => { f.db.exec("BEGIN IMMEDIATE"); quiet(f, "A") }],
+  ]
+  for (const [name, write] of throwing) {
+    const f = open()
+    try {
+      const earlier = claim(f, "A") // Admitted before the failing call.
+      expect(available(f.witness.timeline("A")).events.map(event => event.record_id), name).toEqual([earlier.id])
+      const failure = new Error("thrown " + name)
+      expect(() => f.witness.bound("A", () => { write(f); throw failure }), name).toThrow(failure)
+      if (f.db.inTransaction) f.db.exec("ROLLBACK")
+      expect(f.witness.state, name).toBe("invalidated")
+      expect(f.witness.invalidation, name).toBe("failure-after-insert")
+      expect(f.witness.timeline("A"), name).toEqual({ status: "unavailable", reason: "invalidated" })
+    } finally { f.close() }
+  }
+})
+
+test("a throw before any INSERT changes nothing, and a normal return after rollback keeps earlier admissions", () => {
   const f = open()
   try {
-    const rolledBack = new Error("after rollback")
-    expect(() => f.witness.bound("A", () => { f.db.exec("BEGIN IMMEDIATE"); quiet(f, "A"); f.db.exec("ROLLBACK"); throw rolledBack })).toThrow(rolledBack)
+    const earlier = claim(f, "A")
+    const failure = new Error("before any write")
+    expect(() => f.witness.bound("A", () => { throw failure })).toThrow(failure)
+    expect(() => f.witness.bound("A", () => f.store.record(actor("A"), { action_id: "missing" }, { kind: "claim", statement: "x" }))).toThrow("Unknown Action")
     expect(f.witness.state).toBe("active")
-    const late = new Error("failed after the commit")
-    expect(() => f.witness.bound("A", () => { quiet(f, "A"); throw late })).toThrow(late)
-    expect(f.witness.state).toBe("invalidated")
-    expect(f.witness.invalidation).toBe("committed-despite-failure")
-    expect(f.witness.timeline("A")).toEqual({ status: "unavailable", reason: "invalidated" })
+    f.witness.bound("A", () => { f.db.exec("BEGIN IMMEDIATE"); quiet(f, "A"); f.db.exec("ROLLBACK") }) // Returns normally.
+    expect(f.witness.state).toBe("active")
+    expect(available(f.witness.timeline("A")).events.map(event => event.record_id)).toEqual([earlier.id])
   } finally { f.close() }
 })
 
@@ -224,6 +249,44 @@ test("verification covers every admitted row up to the page end, including rows 
     f.db.query("UPDATE ledger SET data=replace(data,'original 0','original X') WHERE id=?").run(rows[0]!.id)
     expect(f.witness.timeline("A", { after_seq: second.next_after_seq!, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
     expect(() => f.witness.timeline("A", { limit: 51 })).toThrow("Timeline limit")
+  } finally { f.close() }
+})
+
+test("a changed stored kind on an earlier page makes every later page unavailable too", () => {
+  const f = open()
+  try {
+    const rows = Array.from({ length: 7 }, (_, i) => claim(f, "A", `row ${i}`))
+    const first = available(f.witness.timeline("A", { limit: 3 }))
+    const second = available(f.witness.timeline("A", { after_seq: first.next_after_seq!, limit: 3 }))
+    // Only the kind column moves: id, rowid, Session and the encoded bytes (and so the hash) are untouched.
+    f.db.query("UPDATE ledger SET kind='concern' WHERE id=?").run(rows[0]!.id)
+    expect(f.witness.timeline("A", { limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
+    expect(f.witness.timeline("A", { after_seq: first.next_after_seq!, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
+    expect(f.witness.timeline("A", { after_seq: second.next_after_seq!, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
+    // Positive control: restoring the original kind restores every page.
+    f.db.query("UPDATE ledger SET kind='claim' WHERE id=?").run(rows[0]!.id)
+    expect(available(f.witness.timeline("A", { after_seq: second.next_after_seq!, limit: 3 })).events.map(event => event.record_id)).toEqual([rows[6]!.id])
+  } finally { f.close() }
+})
+
+test("a schema-generation change fails closed without the whole-ledger classification comparison", () => {
+  const statements: string[] = []
+  const f = open(statements)
+  try {
+    const row = claim(f, "A")
+    for (let i = 0; i < 20; i++) quiet(f, "other") // Unrelated rows a full comparison would have to scan.
+    statements.length = 0
+    expect(available(f.witness.timeline("A")).events.map(event => event.record_id)).toEqual([row.id])
+    expect(statements.some(sql => /LEFT JOIN/.test(sql))).toBe(false)
+    f.db.exec("CREATE TABLE schema_generation_probe(x)") // Any schema change moves PRAGMA schema_version.
+    statements.length = 0
+    expect(f.witness.timeline("A")).toEqual({ status: "unavailable", reason: "classified" })
+    expect(f.witness.state).toBe("active")
+    // Nothing ran that reads ledger rows or compares classification with the ledger.
+    expect(statements.filter(sql => /FROM ledger|LEFT JOIN|ledger_semantic/.test(sql))).toEqual([])
+    // Another reader's own revalidation (outside this bounded read) re-admits it.
+    f.store.records({ session_id: "A", limit: 1 })
+    expect(available(f.witness.timeline("A")).events.map(event => event.record_id)).toEqual([row.id])
   } finally { f.close() }
 })
 

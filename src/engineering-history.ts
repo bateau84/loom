@@ -1,4 +1,4 @@
-import { assertClassification, classifiedLedgerSQL, requireLegacyLedger, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
+import { classificationAdmitted, classifiedLedgerSQL, requireLegacyLedger, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { sameIncarnationFiles, type AdmittedRow, type WitnessIncarnation } from "./session-witness.js"
 import { createHash } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
@@ -388,13 +388,16 @@ export class EngineeringHistory {
       || !sameIncarnationFiles(incarnation)) throw new SessionTimelineGap("incarnation")
     let previous = incarnation.startSeq
     for (const row of admitted) {
-      if (!Number.isSafeInteger(row.seq) || row.seq <= previous || !digest(row.sha256) || typeof row.id !== "string") throw new SessionTimelineGap("row")
+      if (!Number.isSafeInteger(row.seq) || row.seq <= previous || !digest(row.sha256) || typeof row.id !== "string"
+        || !(RECORD_KINDS as readonly unknown[]).includes(row.kind)) throw new SessionTimelineGap("row")
       previous = row.seq
     }
     const page = admitted.filter(row => row.seq > after).slice(0, limit)
     const end = page.at(-1)?.seq ?? Infinity, inPage = new Set(page.map(row => row.seq))
     const checked = admitted.filter(row => row.seq <= end)
-    assertClassification(this.db)
+    // Revalidating after a schema change would compare the whole shared ledger before any
+    // budget applies. This read fails closed instead; another reader's revalidation re-admits it.
+    if (!classificationAdmitted(this.db)) throw new SessionTimelineGap("classified")
     const events: SessionTimelineEvent[] = []
     let storedBytes = 0
     for (let offset = 0; offset < checked.length; offset += SESSION_TIMELINE_LIMITS.verifyChunk) {
@@ -407,7 +410,8 @@ export class EngineeringHistory {
       const bySeq = new Map(rows.map(row => [row.seq, row]))
       for (const expected of chunk) {
         const row = bySeq.get(expected.seq)
-        if (!row || row.id !== expected.id || row.session_id !== session) throw new SessionTimelineGap("row")
+        // The kind the INSERT reported must still be the stored column for every verified row, not only this page.
+        if (!row || row.id !== expected.id || row.session_id !== session || row.kind !== expected.kind) throw new SessionTimelineGap("row")
         if (row.classified) throw new SessionTimelineGap("classified")
         if (typeof row.data !== "string" || !integer(row.bytes)) throw new SessionTimelineGap("row")
         storedBytes += row.bytes

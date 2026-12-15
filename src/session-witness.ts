@@ -1,6 +1,7 @@
 import { statSync } from "node:fs"
 import type { LedgerInsertObserver, LedgerInsertReport, LedgerWitnessPort, Store } from "./store.js"
 import type { SessionTimeline } from "./engineering-history.js"
+import type { RecordKind } from "./model.js"
 
 /**
  * Private committed-writer witness (ADR-005, section A).
@@ -18,7 +19,8 @@ import type { SessionTimeline } from "./engineering-history.js"
  */
 export const WITNESS_LIMITS = Object.freeze({ admittedRows: 50000 })
 
-export type AdmittedRow = Readonly<{ id: string; seq: number; sha256: string }>
+/** `kind` is the kind its INSERT reported, kept so the whole verified prefix can be compared against the stored column. */
+export type AdmittedRow = Readonly<{ id: string; seq: number; kind: RecordKind; sha256: string }>
 type FileIdentity = Readonly<{ device: bigint; inode: bigint }>
 /** The physical database this witness began on. The `location` path is a name
  * used only to re-read the file identities; it is never trusted as one. */
@@ -133,27 +135,27 @@ export class SessionWitness implements LedgerInsertObserver {
     if (this.current !== "active") return
     try {
       if (asynchronous) return this.invalidate("asynchronous-write")
-      const open = this.port!.inTransaction()
-      if (returned) {
-        // A caller the owner does not control holds a transaction: nothing here is committed yet.
-        if (open) return this.invalidate("open-transaction")
-      } else {
-        if (binding.candidates.length === 0) return
-        if (open) return this.invalidate("open-transaction-after-failure")
+      if (!returned) {
+        // The write threw after reporting an INSERT. Whether that row is committed, rolled back
+        // or still pending cannot be told from outside, whatever a later read-back shows, so
+        // nothing admitted so far is trusted. A throw before any INSERT changes nothing.
+        if (binding.candidates.length > 0) this.invalidate("failure-after-insert")
+        return
       }
-      for (const report of binding.candidates) if (!this.confirm(report, !returned)) return
+      // A caller the owner does not control holds a transaction: nothing here is committed yet.
+      if (this.port!.inTransaction()) return this.invalidate("open-transaction")
+      // Returned normally: a row absent after the outermost transaction ended was rolled back.
+      for (const report of binding.candidates) if (!this.confirm(report)) return
     } catch {
       this.invalidate("settle-failed")
     }
   }
 
   /** Confirm one candidate after the outermost transaction ended; false once invalidated. */
-  private confirm(report: LedgerInsertReport, afterFailure: boolean): boolean {
+  private confirm(report: LedgerInsertReport): boolean {
     const stored = this.port!.readBack(report.seq, report.id)
     if (stored.state === "absent") return true // Rolled back: discard.
     if (stored.state === "elsewhere") { this.invalidate("rowid-mismatch"); return false }
-    // The write failed yet its row is committed: history changed in a way its caller never saw.
-    if (afterFailure) { this.invalidate("committed-despite-failure"); return false }
     if (stored.session_id !== report.session_id || stored.kind !== report.kind || stored.sha256 !== report.sha256) {
       this.invalidate("stored-row-mismatch"); return false
     }
@@ -164,7 +166,7 @@ export class SessionWitness implements LedgerInsertObserver {
     if (this.admittedCount >= WITNESS_LIMITS.admittedRows) return true
     let rows = this.admitted.get(report.session_id)
     if (!rows) this.admitted.set(report.session_id, rows = [])
-    rows.push({ id: report.id, seq: report.seq, sha256: report.sha256 })
+    rows.push({ id: report.id, seq: report.seq, kind: report.kind, sha256: report.sha256 })
     this.admittedCount++
     return true
   }
