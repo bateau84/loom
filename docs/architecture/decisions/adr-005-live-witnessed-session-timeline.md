@@ -601,8 +601,39 @@ timeline milestone.
      including inside the range after a clock set-back, appears in place with its
      ties marked; every continuation of that read is checked as above, so nothing
      is skipped or spliced. A journal that no longer verifies, or that ends before
-     the time reached, is "This view changed". Cost: one request per page read
-     before leaving, bounded by what the reader loaded (at most 1,000 pages).
+     the time reached, is "This view changed". Cost: at least one request per page
+     read before leaving, more if work was added meanwhile, never more than 1,000
+     pages (a cap that is not derived from the row bound, because pages shorten at
+     tie groups); past it the view is "This view changed", not a shorter journal.
+     The reading boundary was refined by the third correction below.
+- **Third correction after the second installed review** (assessment `5d937354`,
+  concerns `4c557092` and `197c611e`), which confirmed the stale-continuation
+  detection and the changed-view cases and found two gaps in the return and Back
+  contract. Both are page-only; the owner's wire, projection and eligibility are
+  unchanged and nothing new is disclosed:
+  1. *Reading boundary.* A recorded time alone cannot say how much of an
+     equal-time group was read: a group can be split across pages, so a return
+     that stopped at the time could return 50 of 51. The history entry now also
+     records how many shown entries carry that last time (a count, never an
+     identifier), and a return re-reads until the time is passed, or reached with
+     at least that many entries of it. Entries committed later sort after the
+     ones already read in the same group, so the first entries of the group are
+     the ones restored.
+  2. *Reading position.* DS-004 requires the scroll position, separately from the
+     initiating control, to come back. The page now saves, when a history entry is
+     left (its own navigation or a browser Back or Forward, which still shows the
+     departing entry), the journal entry at the top of the viewport (its place, its
+     recorded time and its offset) in memory for the page's life, keyed by an id
+     each history entry gets. After the data is back and verified it scrolls that
+     entry to the same offset, so a changed layout or width still lands on the same
+     entry; if that entry is gone, the nearest later one. The page sets
+     `history.scrollRestoration = "manual"` so the browser's own guess is not
+     applied. Focus is separate: on an ordinary arrival it goes to the heading
+     without moving the restored position; on a named return it goes to the
+     invoking link, which is brought into view, so the link is never hidden. Not
+     restored: the list's own scroll (focus on the link reveals it, as in the first
+     slice) and anything after a reload (a restored entry from an earlier page life
+     is the changed view).
 - **Evidence (local, at the exact runtime `596dbcf`; superseded for the corrected
   surfaces by the focused evidence of `873b188` recorded in the Timeline Action):** the repository gate ran in
   a genuine detached checkout with the locked dependencies (identical `bun.lock`,

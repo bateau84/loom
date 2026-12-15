@@ -282,8 +282,13 @@ behavior are otherwise unchanged.
   page is not a shorter page: the view is "This view changed" and a fresh read
   shows the new work with its ties marked. Back, Forward and a named return bring
   back the whole range that was read, re-read and rechecked, with the invoking
-  link focused; if the journal no longer verifies or no longer reaches that far,
-  the view is "This view changed".
+  link focused; if the journal no longer verifies or no longer reaches that far
+  (including all of an equal-time group that was split across pages), the view is
+  "This view changed". The reading position comes back too, separately from focus:
+  the entry that was at the top of the viewport returns to the same place, also at
+  another width, and on an ordinary Back or Forward focus goes to the heading
+  without moving it. On a named return focus goes to the invoking link, which is
+  brought into view.
 - **States.** A Session with nothing verified says so and does not claim that
   nothing happened. When the journal cannot be shown the panel says "History isn't
   available for this Session right now" with the way back and no reason. A
@@ -297,8 +302,9 @@ behavior are otherwise unchanged.
   prompt and Subagent return, assignments, the team panel and portraits, the
   overlap strip, working-directory grouping, child contributions shown inside the
   parent's journal, a return to an originating assignment, and several projects.
-  Scroll position is not restored by the page. This slice has had no
-  assistive-technology review or WCAG certification.
+  The Session list's own scroll position is not restored (focus on its link
+  reveals it). This slice has had no assistive-technology review or WCAG
+  certification.
 
 ## First installed slice (implemented; installed browser review passed for this slice)
 

@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Updated the "Second slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the second installed review: a return restores all of an equal-time group that was split across pages, and the reading position (the entry at the top of the viewport) is restored on Back, Forward and named return separately from focus; the "scroll position is not restored" limit now applies only to the Session list.
+
 - Updated the "Second slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the installed follow-up review: later activity over a range that changed while reading is the changed view (never a shorter page), and Back, Forward and a named return bring back the whole range read, re-read and rechecked, with the invoking link focused.
 
 - Updated the "Second slice: Session journal" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the first independent review: entries are ordered by recorded time oldest first, equal recorded times are marked "Relative order unknown" and kept together (also across a page), a clock set-back never splits a date, and a Parent or Child link appears only while the linked Session's own journal verifies.
