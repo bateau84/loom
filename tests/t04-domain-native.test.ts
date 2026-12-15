@@ -300,13 +300,20 @@ test("domain admits only complete designated controlled originals",async()=>{
 
 test("controlled contribution is bound to final release and append",async()=>{
   for(const append of [false,true]) for(const changed of [false,true]){
-    const f=fixture(["a"])
+    const f=fixture([])
     try{
       const o=owner(),resource="fixture:controlled",generation={value:1}
+      const row=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Synthetic a"})
+      const pin=pinOf(f.store,row),claim={record:pin.key,revision:pin.revision,slot:0}
+      const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
+        codemode:false,purpose:"history",signal:signal()}
+      const source=new ControlledTaskFixture(claim,claim)
+      source.designate("rollback",actual,f.store.reviews.storeID)
       const authority={...o.authority,assertBasis(){},
         controlledTask:{resource,async read(keys:any[]){
-          const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-          return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>generation.value===1}]
+          if(!keys.some(key=>canonical(key)===canonical(claim)))return []
+          const portion=source.readDesignated("rollback",actual,f.store.reviews.storeID)
+          return portion?[{...portion,current:()=>generation.value===1&&portion.current()}]:[]
         }},
         async assertNative(request:any){o.authority.assertNative(request);if(changed&&request.metadata.view_sha256)generation.value++}}
       const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
@@ -322,19 +329,25 @@ test("controlled contribution is bound to final release and append",async()=>{
 })
 
 test("controlled continuation replays the admitted basis, not just its verdict",async()=>{
-  const f=fixture(["a"]),registry=new SemanticAcknowledgements(),o=owner()
+  const f=fixture([]),registry=new SemanticAcknowledgements(),o=owner()
+  const row=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Synthetic a"})
+  const pin=pinOf(f.store,row),claim={record:pin.key,revision:pin.revision,slot:0}
   const actual={actor:{session_id:invocation.sessionID,agent:invocation.agent},message_id:invocation.messageID,call_id:invocation.callID,
     store_instance_id:registry.instance,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"}}
+  const ownerInvocation:NativeReadInvocation={invocation,location:actual.location,codemode:false,purpose:"history",signal:signal()}
+  const source=new ControlledTaskFixture(claim,claim),changedSource=new ControlledTaskFixture(claim,claim)
+  source.designate("inventory",ownerInvocation,f.store.reviews.storeID)
+  changedSource.withdraw("inventory")
+  changedSource.designate("inventory",ownerInvocation,f.store.reviews.storeID)
   let version=1,available=true,hidden=false,changedRequest=false
   const authority={...o.authority,assertBasis(){},controlledTask:{resource:"fixture:controlled",async read(keys:any[]){
     if(!available)return []
-    const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-    const visible={history:{namespace:"n",task:"t",scope,request:changedRequest?{...keys[0],revision:"changed"}:keys[0],currentVersion:version,versions:[
-      {version:1,event:{kind:"commitment" as const,scope}},
-      ...(version===2?[{version:2,event:{kind:"mandate" as const,mandate:{...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}}}]:[])
-    ]},current:()=>true}
-    const other={...scope,criterion:{...keys[0],revision:"hidden"}}
-    return hidden?[visible,{history:{namespace:"n",task:"t",scope:other,request:keys[0],currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope:other}}]},current:()=>false}]:[visible]
+    if(!keys.some(key=>canonical(key)===canonical(claim)))return []
+    const portion=(version===1?source:changedSource).readDesignated("inventory",ownerInvocation,f.store.reviews.storeID)
+    if(!portion)return []
+    const visible=changedRequest?{...portion,history:{...portion.history,request:{...claim,revision:"changed"}}}:portion
+    const other={...visible,history:{...visible.history,scope:{...visible.history.scope,criterion:{...claim,revision:"hidden"}}},current:()=>false}
+    return hidden?[visible,other]:[visible]
   }}}
   try{
     const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),"current-location","Question",1,read=>({
@@ -518,16 +531,24 @@ test("page recording keeps controlled support scoped to each published parent pl
 },15000)
 
 test("controlled request requires a consistent admitted exact original",async()=>{
-  const f=fixture(["a"]),o=owner(),resource="fixture:controlled"
+  const f=fixture([]),o=owner(),resource="fixture:controlled"
   try{
+    const row=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Synthetic a"})
+    const pin=pinOf(f.store,row),claim={record:pin.key,revision:pin.revision,slot:0}
+    const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
+      codemode:false,purpose:"history",signal:signal()}
     for(const mode of ["valid","missing","revision","slot","inconsistent"] as const){
+      const request=mode==="revision"?{...claim,revision:"wrong"}:mode==="slot"?{...claim,slot:99}:claim
+      const source=new ControlledTaskFixture(claim,request)
+      const second=new ControlledTaskFixture(claim,{...claim,slot:99})
+      source.designate("rollback",actual,f.store.reviews.storeID)
+      second.designate("inventory",actual,f.store.reviews.storeID)
       const authority={...o.authority,assertBasis(){},controlledTask:{resource,async read(keys:any[]){
-        const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-        const request=mode==="missing"?undefined:mode==="revision"?{...keys[0],revision:"wrong"}:
-          mode==="slot"?{...keys[0],slot:99}:keys[0]
-        const make=(portion:string,binding:any)=>({history:{namespace:"n",task:"t",scope:{...scope,portion},request:binding,
-          currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope:{...scope,portion}}}]},current:()=>true})
-        return mode==="inconsistent"?[make("p",request),make("q",{...keys[0],slot:99})]:[make("p",request)]
+        if(!keys.some(key=>canonical(key)===canonical(claim)))return []
+        const portion=source.readDesignated("rollback",actual,f.store.reviews.storeID)!
+        // Exercise a malformed external source despite its declared interface.
+        const first=mode==="missing"?{...portion,history:{...portion.history,request:undefined} as unknown as typeof portion.history}:portion
+        return mode==="inconsistent"?[first,second.readDesignated("inventory",actual,f.store.reviews.storeID)!]:[first]
       }}}
       const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
       if(mode==="valid"){
@@ -549,13 +570,19 @@ test("controlled request requires a consistent admitted exact original",async()=
 })
 
 test("unmatched controlled criterion contributes no final resource",async()=>{
-  const f=fixture(["a"])
+  const f=fixture([])
   try{
     const o=owner(),resource="fixture:controlled"
+    const row=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Synthetic a"})
+    const pin=pinOf(f.store,row),claim={record:pin.key,revision:pin.revision,slot:0}
+    const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
+      codemode:false,purpose:"history",signal:signal()}
+    const source=new ControlledTaskFixture({...claim,revision:"different"},claim)
+    source.designate("rollback",actual,f.store.reviews.storeID)
     const authority={...o.authority,assertBasis(){},controlledTask:{resource,async read(keys:any[]){
-      const criterion={...keys[0],revision:"different"}
-      const scope={namespace:"n",task:"t",criterion,portion:"p",subjectRevision:"s",conditions:"c"}
-      return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>false}]
+      expect(keys).toEqual([claim])
+      const portion=source.readDesignated("rollback",actual,f.store.reviews.storeID)
+      return portion?[{...portion,current:()=>false}]:[]
     }}}
     const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
     expect(read.resources).not.toContain(resource)
@@ -577,31 +604,31 @@ test("controlled support uses only exact claim slots admitted in the same plan",
     db.query("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)").run(root.id,null,"a","result",canonical(root))
     const claim=(row:LedgerRecord,slot=0)=>({record:pin(row).key,revision:pin(row).revision,slot})
     const good=claim(support),o=owner()
+    const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
+      codemode:false,purpose:"history",signal:signal()}
     for(const [basis,expected] of [[good,"resolved"],[{...good,revision:"wrong"},"unknown"],[claim(support,1),"unknown"],[claim(observation),"unknown"]] as const){
+      const source=new ControlledTaskFixture(claim(root),claim(root),basis)
+      source.designate("rollback",actual,store.reviews.storeID)
       const authority={...o.authority,assertBasis(){},assertObservation(){},controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
         expect(keys).toEqual([claim(root)])
-        const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-        const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
-        const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:basis}}
-        return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:3,versions:[
-          {version:1,event:{kind:"commitment" as const,scope}},
-          {version:2,event:{kind:"mandate" as const,mandate}},
-          {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]
+        const portion=source.readDesignated("rollback",actual,store.reviews.storeID)
+        return portion?[portion]:[]
       }}}
       const read=await prepareExactLedgerRead(store,authority,signal(),pin(root),0)
       expect([...read.controlledByPlan.values()].flat().map(result=>result.state)).toEqual([expected])
       await read.release("{}",0)
     }
     const other=store.record(actor,undefined,{kind:"result",statement:"Other parent"})
+    const rootSource=new ControlledTaskFixture(claim(root),claim(root),good)
+    const otherSource=new ControlledTaskFixture(claim(other),claim(other),good)
+    rootSource.designate("rollback",actual,store.reviews.storeID)
+    otherSource.designate("rollback",actual,store.reviews.storeID)
     const authority={...o.authority,assertBasis(){},assertObservation(){},controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
       if(keys.length!==1)return undefined
-      const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-      const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
-      const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:good}}
-      return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:3,versions:[
-        {version:1,event:{kind:"commitment" as const,scope}},
-        {version:2,event:{kind:"mandate" as const,mandate}},
-        {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]
+      const source=canonical(keys[0])===canonical(claim(root))?rootSource:
+        canonical(keys[0])===canonical(claim(other))?otherSource:undefined
+      const portion=source?.readDesignated("rollback",actual,store.reviews.storeID)
+      return portion?[portion]:[]
     }}}
     const combined=await prepareCurrentLedgerRead(store,authority,signal(),"current-location",0,undefined,{exactRoots:[pin(root),pin(other)]})
     const states=[...combined.controlledByPlan.values()].flat().map(result=>[result.scope.criterion.record.record_id,result.state])
