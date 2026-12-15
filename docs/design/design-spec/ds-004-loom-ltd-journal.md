@@ -253,8 +253,13 @@ in this reference's masthead, rail and reading-pane structure:
 - **More Sessions** and **Previous Sessions** page through the list with a
   partial-coverage note. A page can follow sparse native pages to a fixed
   bound and then says it stopped, rather than calling the project empty.
-- Back restores the list with focus on the Session that was opened, by reading
-  the page again. Scroll position is not restored by the page.
+- Back, **Back to Sessions** and browser Back or Forward restore the list with
+  focus on the Session that was opened, by reading the page again. At narrow
+  widths the list is reopened first, so that link is visible. **Back to
+  Sessions** always lands on the list: if the reader moved between Sessions
+  through the rail, it adds the list as a new destination and the browser's
+  Back and Forward keep their ordinary order. Scroll position is not restored
+  by the page.
 - Not built: project choice among several instances, directory grouping,
   Timeline, Plan, evidence, team, the overlap strip and every portrait.
 

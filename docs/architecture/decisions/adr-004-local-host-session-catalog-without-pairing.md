@@ -12,6 +12,17 @@ Focused tests and a headless-Chrome and real-browser smoke pass; **installed
 proof is pending** (see Confirmation, item 3). Grants neutral Session
 identities only. Grants no history content.
 
+**Correction after installed review.** The independent installed run of
+`8d33a69` found two page defects (concern `5d03caba`): at 320 px, returning to
+the list left the opened Session's link hidden and focus on the page body; and
+**Back to Sessions** after moving between Sessions through the rail went to the
+previous Session. The page now reopens the rail before focusing a list link,
+and Back to Sessions uses the browser's Back only when the previous entry is
+the list, otherwise it adds the list as a new destination. The earlier page
+test removed the stylesheet and so could not see either defect; its simulated
+browser now applies the page's own `display` rules at a given viewport width.
+Neither change touches authority, handles or the listener.
+
 **Implementation record.** Code: `src/session-catalog.ts` (owner),
 `src/plugin.ts` (attaches `dashboardCatalog`), `server.ts` (caller),
 `src/dashboard-listener.ts`, `src/dashboard-page.ts`. Where the text below
