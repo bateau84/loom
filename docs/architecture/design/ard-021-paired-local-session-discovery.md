@@ -122,11 +122,10 @@ Session identity, not by label or directory. Incomplete owner coverage is
 not a complete project inventory.
 
 **Ordinary history decision, not a catalog operation.** [ADR-005](../decisions/adr-005-live-witnessed-session-timeline.md)
-makes the first release under the rule below. Origin comes from the host
-delivering the event through this instance's Location, plus an exact
-committed-writer witness; it adds host-supplied agent, tool, outcome and
-registered skill names and in-scope child links, each with its own source
-basis, and still releases no stored prose. The smallest positive
+supplies the origin mechanism for the rule below (the host delivering the
+event through this instance's Location, plus an exact committed-writer
+witness) and a private projection. It releases nothing: names, child links
+and a release fence still lack a positive basis. The smallest positive
 rule for a competent Loom owner is a closed representation of its own
 Session-local recording facts: ordered opaque event identities, validated
 record-kind enum and owner-generated recording time, with explicit coverage.
