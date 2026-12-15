@@ -134,14 +134,14 @@ export default Plugin.define({
       }
     }
     const controlledPath=join(root,"controlled-task.json")
-    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory";unavailable?: "rollback"}
+    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory";unavailable?: "rollback";variant?: import("./controlled-task.js").OrchardVariant}
     let controlled:ControlledTaskFixture|undefined, controlledConfig:ControlledConfig|undefined
     let configurationGeneration=0
     const config=():ControlledConfig|undefined=>{
       const next:ControlledConfig|undefined=existsSync(controlledPath)?JSON.parse(readFileSync(controlledPath,"utf8")):undefined
       if(canonical(next)!==canonical(controlledConfig)){
         controlledConfig=next
-        controlled=next?new ControlledTaskFixture(next.rollback,next.request,undefined,next.inventory,next.grantScope):undefined
+        controlled=next?new ControlledTaskFixture(next.rollback,next.request,undefined,next.inventory,next.grantScope,next.variant):undefined
         configurationGeneration++
       }
       return controlledConfig

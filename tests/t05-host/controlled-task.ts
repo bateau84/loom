@@ -6,6 +6,7 @@ import { canonical } from "../../src/model.js"
 type Claim = ControlledPortionHistory["scope"]["criterion"]
 type Portion = "rollback" | "inventory"
 type Event = ControlledPortionHistory["versions"][number]["event"]
+export type OrchardVariant = "wrong-revision" | "missing-support" | "unsupported-challenger" | "conflict" | "succession"
 
 // This in-process source is trusted only for the controlled test task. It owns
 // separate original streams, not a view filtered from a task-wide history.
@@ -15,7 +16,7 @@ export class ControlledTaskFixture {
   readonly #designations = new Map<Portion, { context: string; snapshot: string }>()
 
   constructor(claim: Claim, request: Claim, support?: Claim, inventoryClaim: Claim = claim,
-    grantScope?: Portion) {
+    grantScope?: Portion, variant?: OrchardVariant) {
     const hiddenScope = { namespace: "t05", task: "other-task", criterion: structuredClone(claim),
       portion: "hidden", subjectRevision: "subject-1", conditions: "controlled" }
     const hiddenMandate = { ...hiddenScope, id: "hidden-grant", version: "1", delegate: "other-owner",
@@ -34,10 +35,24 @@ export class ControlledTaskFixture {
         acts: ["accept", "dismiss"] as const }
       const events: Event[] = [{ kind: "commitment", scope }]
       if (portion === "rollback" || grantScope === undefined) events.push({ kind: "mandate", mandate })
-      if (portion === "rollback") events.push({ kind: "act", act: { ...scope, id: "accept-rollback",
+      if (portion === "rollback") {
+        const act: Extract<Event, {kind: "act"}>["act"] = { ...scope, id: "accept-rollback",
         issuer: "orchard-owner", mandate: { id: mandate.id, version: mandate.version }, kind: "accept",
         predecessors: [], support: support ? { kind: "pin", pin: structuredClone(support) } :
-          { kind: "rationale", text: "Controlled rollback evidence checked." } } })
+          { kind: "rationale", text: "Controlled rollback evidence checked." } }
+        events.push({ kind: "act", act: {
+          ...act,
+          ...(variant === "wrong-revision" ? { subjectRevision: "wrong-revision" } : {}),
+          ...(variant === "missing-support" ? { support: { kind: "missing" as const } } : {}),
+        } })
+        if (variant === "unsupported-challenger" || variant === "conflict" || variant === "succession") {
+          events.push({ kind: "act", act: { ...act, id: "dismiss-rollback", kind: "dismiss",
+            predecessors: [],
+            ...(variant === "unsupported-challenger" ? { support: { kind: "unsupported" as const } } : {}) } })
+          if (variant === "succession") events.push({ kind: "act", act: { ...act, id: "settle-rollback",
+            predecessors: ["accept-rollback", "dismiss-rollback"] } })
+        }
+      }
       this.#streams.set(portion, { namespace: scope.namespace, task: scope.task, scope, request: structuredClone(request),
         currentVersion: events.length, versions: events.map((event, i) => ({ version: i + 1, event })) })
     }

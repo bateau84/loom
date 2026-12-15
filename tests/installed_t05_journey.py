@@ -532,6 +532,49 @@ def run(args):
                 require(contrast_restart["status"]=="available" and contrast_restart["view"]["intent"]==contrast_intent,
                         "Grant contrast changed after restart")
                 report["controlled_mandate_scope_contrast"]="PASS"
+                # Each independent source retains the same request, inventory,
+                # permissions and actual rollback mandate; only its act history changes.
+                for variant in ("wrong-revision","missing-support","unsupported-challenger","conflict","succession"):
+                    (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"variant":variant}))
+                    result=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                    require(result["status"]=="available" and result["view"]["intent"] is not None,
+                            variant+" did not release controlled guidance")
+                    actual=result["view"]["intent"]
+                    require(actual["basis"]==intent["basis"] and actual["text"]==request_text,
+                            variant+" changed the request")
+                    lines=actual["qualification"].splitlines()
+                    rollback_line=next((line for line in lines if line.startswith("Criterion ") and
+                                        'portion "rollback"' in line),None)
+                    require(positive_inventory in lines and rollback_line is not None,
+                            variant+" displaced independent inventory")
+                    if variant in ("wrong-revision","missing-support","conflict"):
+                        require("Resolved by" not in rollback_line,variant+" incorrectly retired rollback")
+                    elif variant=="unsupported-challenger":
+                        require(rollback_line==positive_rollback,"Unsupported challenger vetoed eligible acceptance")
+                    else:
+                        require("Resolved by orchard-owner, accept" in rollback_line and
+                                'Predecessors ["accept-rollback","dismiss-rollback"]' in rollback_line,
+                                "Scoped successor did not replace the original disposition")
+                    originals=json.loads(json.dumps(expected))
+                    act=originals[2]["event"]["act"]
+                    if variant=="wrong-revision":act["subjectRevision"]="wrong-revision"
+                    if variant=="missing-support":act["support"]={"kind":"missing"}
+                    if variant in ("unsupported-challenger","conflict","succession"):
+                        challenger=json.loads(json.dumps(originals[2]))
+                        challenger["version"]=4
+                        challenger_act=challenger["event"]["act"]
+                        challenger_act.update({"id":"dismiss-rollback","kind":"dismiss","predecessors":[]})
+                        if variant=="unsupported-challenger":challenger_act["support"]={"kind":"unsupported"}
+                        originals.insert(3,challenger)
+                        if variant=="succession":
+                            successor=json.loads(json.dumps(originals[2]))
+                            successor["version"]=5
+                            successor["event"]["act"].update({"id":"settle-rollback",
+                                "predecessors":["accept-rollback","dismiss-rollback"]})
+                            originals.insert(4,successor)
+                    require([json.loads(line) for line in lines if line.startswith("{")]==originals,
+                            variant+" changed or omitted authorized original history")
+                report["controlled_act_variants"]="PASS"
                 (root/"controlled-task.json").unlink()
                 # Standalone obligation and subsequent attributed report, both
                 # produced through ordinary registered tools in the local store.
