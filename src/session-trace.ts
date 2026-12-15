@@ -11,7 +11,7 @@ const MAX_TRACE_RESULT_BYTES = 256 * 1024
 type Obj = Record<string, unknown>
 const obj = (value: unknown): Obj => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Obj : {}
 const string = (value: unknown): string | undefined => typeof value === "string" ? value : undefined
-const num = (value: unknown): number => typeof value === "number" && Number.isFinite(value) ? value : 0
+const reported = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
 /** Model-visible metadata is untrusted too; never echo arbitrary host/JSON fields. */
 const small = (value: unknown, max = 120): string | undefined =>
   typeof value === "string" ? value.slice(0, max) : undefined
@@ -211,13 +211,15 @@ function projectEvent(message: Obj, partIndex: number, includeText: boolean): Ev
     const agent = string(message.agent)
     if (partIndex === 0) {
       const model = obj(message.model)
+      const tokens = obj(message.tokens)
       return { ...base, kind: "assistant_step", agent: small(agent),
         provider: small(model.providerID), model: small(model.id, 160),
-        ...(typeof message.cost === "number" && Number.isFinite(message.cost) ? { cost_usd: message.cost } : {}),
+        ...(reported(message.cost) ? { cost_usd: message.cost } : {}),
+        ...(reported(tokens.input) ? { tokens_input: tokens.input } : {}),
+        ...(reported(tokens.output) ? { tokens_output: tokens.output } : {}),
         ...(message.error ? { reported_error: true } : {}),
         ...(message.retry && Number.isSafeInteger(obj(message.retry).attempt) ? { retry_attempt: obj(message.retry).attempt } : {}),
-        ...(message.finish ? { finish_reason: small(message.finish, 40) } : {}),
-        ...(message.tokens ? { tokens_input: num(obj(message.tokens).input), tokens_output: num(obj(message.tokens).output) } : {}) }
+        ...(message.finish ? { finish_reason: small(message.finish, 40) } : {}) }
     }
     const content = Array.isArray(message.content) ? message.content : []
     const part = obj(content[partIndex - 1])
@@ -305,6 +307,7 @@ export function traceTimeline(input: unknown, options: TimelineOptions) {
     throw new Error("Trace cursor is outside the source messages")
 
   const events: Event[] = []
+  const reportedSteps = { tokens_input: 0, tokens_output: 0, cost_usd: 0 }
   const metrics = { user_prompts: 0, assistant_steps: 0, tool_calls: 0, tool_errors: 0,
     dispatches: 0, opaque_tools: 0, skills_loaded: 0, compactions: 0,
     cost_usd: 0, tokens_input: 0, tokens_output: 0 }
@@ -327,9 +330,14 @@ export function traceTimeline(input: unknown, options: TimelineOptions) {
       if (event.kind === "user_prompt") metrics.user_prompts++
       if (event.kind === "assistant_step") {
         metrics.assistant_steps++
-        metrics.cost_usd += num(event.cost_usd)
-        metrics.tokens_input += num(event.tokens_input)
-        metrics.tokens_output += num(event.tokens_output)
+        // A reported zero contributes to coverage. A missing field contributes to neither count nor sum.
+        for (const field of ["tokens_input", "tokens_output", "cost_usd"] as const) {
+          const value = event[field]
+          if (!reported(value)) continue
+          metrics[field] += value
+          if (!Number.isFinite(metrics[field])) throw new Error("Trace usage subtotal exceeds numeric range")
+          reportedSteps[field]++
+        }
       }
       if (["agent_dispatch", "opaque_tool", "tool_call"].includes(event.kind)) {
         metrics.tool_calls++
@@ -348,7 +356,6 @@ export function traceTimeline(input: unknown, options: TimelineOptions) {
       if (event.kind === "compaction") metrics.compactions++
     }
   }
-  metrics.cost_usd = Math.round(metrics.cost_usd * 1e6) / 1e6
   const locationVerified = options.source === "native-context" || options.locationVerified === true
   const result = {
     session_id: options.sessionID, source: options.source,
@@ -359,7 +366,7 @@ export function traceTimeline(input: unknown, options: TimelineOptions) {
           detail: locationVerified
             ? "Export declares matching Session/project, and its directory resolves to this project. Its completeness and authenticity are unverified."
             : "Export declares matching Session/project but OpenCode redacted the original directory. Source location, completeness and authenticity are unverified." },
-    source_messages: input.length, metrics_scope: "page", metrics, tool_statuses: toolStatuses,
+    source_messages: input.length, metrics_scope: "page", metrics, reported_steps: reportedSteps, tool_statuses: toolStatuses,
     events, next_cursor: next ? encodePosition(next) : null,
     total_events: next ? null : seen, text_included: options.includeText === true,
     note: "Bounded per-page projection with best-effort credential masking, not guaranteed secret removal. Tool output, raw inputs, skill contents, attachments and private reasoning are withheld. Unknown wrappers may hide delegation; follow child Sessions and Loom observations. Export JSON is reparsed on each page and cursors are not a consistent snapshot.",

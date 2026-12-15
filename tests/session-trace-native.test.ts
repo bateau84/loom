@@ -5,6 +5,42 @@ import { join } from "node:path"
 import { traceTimeline } from "../src/session-trace.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
+test("timeline reports how many assistant steps supplied each subtotal, including explicit zero", async () => {
+  const f = await registeredLoom()
+  try {
+    f.nativeContexts.set("s", { data: [
+      { type: "assistant", id: "missing", tokens: { input: 20 } },
+      { type: "assistant", id: "zero", tokens: { input: 20, output: 0 }, cost: 0 },
+      { type: "assistant", id: "full", tokens: { input: 40, output: 10 }, cost: 0.04 },
+    ] })
+    const timeline = { operation: "timeline" }
+    const page = (await f.invoke("trace", timeline)).result
+    expect(page.metrics).toMatchObject({ assistant_steps: 3, tokens_input: 80, tokens_output: 10, cost_usd: 0.04 })
+    expect(page.reported_steps).toEqual({ tokens_input: 3, tokens_output: 2, cost_usd: 2 })
+    expect(page.events[0]).not.toHaveProperty("tokens_output")
+    expect(page.events[0]).not.toHaveProperty("cost_usd")
+    expect(page.events[1]).toMatchObject({ tokens_output: 0, cost_usd: 0 })
+
+    const first = (await f.invoke("trace", { ...timeline, limit: 2 })).result
+    expect(first.reported_steps).toEqual({ tokens_input: 2, tokens_output: 1, cost_usd: 1 })
+    expect(first.metrics).toMatchObject({ tokens_input: 40, tokens_output: 0, cost_usd: 0 })
+    const last = (await f.invoke("trace", { ...timeline, cursor: first.next_cursor, response_format: "json" })).result
+    expect(last.reported_steps).toEqual({ tokens_input: 1, tokens_output: 1, cost_usd: 1 })
+    expect(last.metrics).toMatchObject({ tokens_input: 40, tokens_output: 10, cost_usd: 0.04 })
+
+    f.nativeContexts.set("s", { data: [
+      { type: "assistant", id: "none" },
+      { type: "assistant", id: "invalid", tokens: { input: Infinity, output: null }, cost: "0" },
+    ] })
+    const absent = (await f.invoke("trace", timeline)).result
+    expect(absent.metrics.assistant_steps).toBe(2)
+    expect(absent.reported_steps).toEqual({ tokens_input: 0, tokens_output: 0, cost_usd: 0 })
+    for (const field of Object.keys(absent.reported_steps)) expect(absent.events[1]).not.toHaveProperty(field)
+    f.nativeContexts.set("s", { data: ["a", "b"].map(id => ({ type: "assistant", id, cost: 1e308 })) })
+    await expect(f.invoke("trace", timeline)).rejects.toThrow("subtotal exceeds numeric range")
+  } finally { await f.close() }
+})
+
 test("registered timeline pages original evidence without releasing tool outputs or reasoning", async () => {
   const f = await registeredLoom()
   try {
@@ -43,6 +79,8 @@ test("registered timeline pages original evidence without releasing tool outputs
     expect(second.next_cursor).toBeNull()
     expect(second.total_events).toBe(8)
     expect(second.metrics).toMatchObject({ tool_calls: 2, tool_errors: 1, dispatches: 1 })
+    expect(second.metrics.assistant_steps).toBe(0)
+    expect(second.reported_steps).toEqual({ tokens_input: 0, tokens_output: 0, cost_usd: 0 })
     expect(second.tool_statuses.grep.error).toBe(1)
     expect(second.events.find((e: any) => e.kind === "agent_dispatch")).toMatchObject({
       source_message_id: "msg_assistant", call_id: "call_1", recipient: "researcher",
@@ -51,6 +89,53 @@ test("registered timeline pages original evidence without releasing tool outputs
     const output = JSON.stringify(second)
     for (const hidden of ["secret tool output", "secret runtime failure", "internal-only-reasoning-sentinel-9472"]) expect(output).not.toContain(hidden)
     expect(f.nativeListRequests).toHaveLength(0)
+  } finally { await f.close() }
+})
+
+test("registered timeline HTML renders only the same page and escapes projected metadata", async () => {
+  const f = await registeredLoom()
+  try {
+    const tool = f.tools.get("trace")
+    const html = async (input: Record<string, unknown> = {}): Promise<string> =>
+      (await tool.execute({ operation: "timeline", response_format: "html", ...input }, {
+        sessionID: "s", agent: "author", messageID: "message", id: "tool-call", signal: new AbortController().signal,
+      })).content
+    const attack = "</summary><script>alert(1)</script>"
+    f.nativeContexts.set("s", { data: [
+      { type: "assistant", id: "msg_a", agent: attack, model: { id: "test-model" }, tokens: { input: 0 },
+        cost: 0.0000001, content: [
+          { type: "tool", id: "call_a", name: "task", state: { status: "completed",
+            input: { subagent_type: "researcher", prompt: "private prompt" },
+            content: [{ type: "text", text: "private result" }] } },
+          { type: "reasoning", text: "undisclosed-reasoning-sentinel-7" },
+        ] },
+      { type: "assistant", id: "msg_b" },
+    ] })
+    const page = await html()
+    for (const visible of ["<details", "Projected source", "test-model", "msg_a", "call_a", "researcher",
+      "&lt;script&gt;", "1 of 2 steps reported", "0 of 2 steps reported", "0.0000001", "Unknown", ">0</dd>"])
+      expect(page).toContain(visible)
+    for (const hidden of ["<script", "private prompt", "private result", "undisclosed-reasoning-sentinel-7"]) expect(page).not.toContain(hidden)
+
+    const first = (await f.invoke("trace", { operation: "timeline", limit: 1 })).result
+    const start = await html({ limit: 1 })
+    expect(start).toContain(first.next_cursor)
+    expect(start).not.toContain("call_a")
+    const rest = await html({ cursor: first.next_cursor, limit: 2 })
+    expect(rest).toContain("Continued step")
+    expect(rest).toContain("call_a")
+    expect(rest).toContain("No assistant steps")
+    expect(rest).not.toContain("0.0000001")
+    await expect(html({ session_id: "peer" })).rejects.toThrow("native context is not authorized")
+    await expect(html({ operation: "children" })).rejects.toThrow("response_format")
+    await expect(html({ response_format: "markdown" })).rejects.toThrow("response_format")
+
+    // A page that fits as JSON can exceed the final byte limit after HTML escaping.
+    f.nativeContexts.set("s", { data: Array.from({ length: 50 }, (_, i) =>
+      ({ type: "user", id: `msg_${i}`, text: "&".repeat(1099) })) })
+    const options = { limit: 50, include_text: true }
+    expect((await f.invoke("trace", { operation: "timeline", ...options })).result.events).toHaveLength(50)
+    await expect(html(options)).rejects.toThrow("262144")
   } finally { await f.close() }
 })
 
@@ -131,6 +216,8 @@ test("export requires native permission and never claims verified completeness",
       source: { type: "tool", messageID: "message", id: "tool-call" },
     }])
     f.permission.error = new Error("denied")
+    await expect(f.invoke("trace", { operation: "timeline", session_id: "session-a",
+      response_format: "html", export_path: "exports/original.json" })).rejects.toThrow("denied")
     await expect(f.invoke("trace", { operation: "timeline", session_id: "session-a",
       export_path: "exports/original.json" })).rejects.toThrow("denied")
     f.permission.error = undefined

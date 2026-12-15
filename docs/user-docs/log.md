@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-11-27T00:00:00Z
 ---
 
+## 2026-12-15
+
+- Added an [expandable Session timeline](/docs/user-docs/retrospective-trace.md#read-usage-on-one-page) and examples of how to distinguish reported zero usage from missing measurements.
+
 ## 2026-12-13
 
 - Added [scratch/work lifecycle guidance and workspace operations](/docs/user-docs/tools.md#managed-scratch-and-work), including explicit cleanup, preservation limits, native permissions, configured storage and recovery. Updated the current tool inventory to sixteen; completion/context reminders request inspection without automatic deletion or an extra completion gate.

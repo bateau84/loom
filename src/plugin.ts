@@ -41,6 +41,7 @@ import { TOOL_HELP, LOOM_NAMESPACE_HELP } from "./tool-help.js"
 import { operationInputSchema, validateOperationInput } from "./tool-input-contracts.js"
 import { withToolNavigation } from "./tool-navigation.js"
 import { findTraceSource, readSessionExport, traceTimeline } from "./session-trace.js"
+import { renderTraceTimelineHTML } from "./trace-timeline-html.js"
 import { nativeEvidenceDigest, nativeEvidenceParts, nativeEvidenceSource, type NativeEvidenceField, type NativeEvidenceMatchField } from "./native-evidence.js"
 import { retrospectiveProposal, subjectPreviewSelection, type RetrospectiveSourceResolver, type RetrospectivePopulationView } from "./retrospective-populations.js"
 import type { SubjectSourceAdmission } from "./learning-sources.js"
@@ -252,6 +253,7 @@ const specs = [
     allOf: [reviewPolicyRule("request")],
   } },
   { name: "trace", description: TOOL_HELP.trace, input: obj({ operation: choice("timeline", "children", "parts", "source"),
+      response_format: choice("json", "html"),
       session_id: str, export_path: { type: "string", minLength: 1, maxLength: 4096 },
       include_text: { type: "boolean" }, limit: { type: "integer", minimum: 1, maximum: 50 },
       access: choice("historical"), message_id: str, part_id: str, tool: { type: "string", minLength: 1, maxLength: 120 },
@@ -1486,6 +1488,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 }; break
               }
               case "trace": {
+                if (input.response_format !== undefined && (input.operation !== "timeline" ||
+                    (input.response_format !== "json" && input.response_format !== "html")))
+                  throw new Error("Trace response_format accepts json or html for timeline only")
                 if ("offset" in input) throw new Error("Trace offset is not supported; follow next_cursor instead")
                 const targetID = input.session_id === undefined ? actor.session_id : uid(input.session_id, "source Session")
                 const nativeEvidence = input.operation === "parts" || input.operation === "source"
@@ -2338,7 +2343,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
               || spec.name === "insights" && ["learning-source", "evaluation-prior-source"].includes(String(input.operation))
             const incrementView = spec.name === "insights" && ["learning-progress", "learning-report"].includes(String(input.operation))
             const interpretationView = spec.name === "insights" && input.operation === "evaluation-interpretation"
-            const content = serializeEvidence(() => incrementView && input.response_format === "html" ? renderIncrementalLearningHTML(result)
+            const content = serializeEvidence(() => spec.name === "trace" && input.operation === "timeline" && input.response_format === "html"
+              ? renderTraceTimelineHTML(result as ReturnType<typeof traceTimeline>)
+              : incrementView && input.response_format === "html" ? renderIncrementalLearningHTML(result)
               : incrementView && input.response_format === "markdown" ? renderIncrementalLearningMarkdown(result)
               : interpretationView && input.response_format === "html" ? renderEvaluatorInterpretationHTML(result as EvaluatorInterpretationPage)
               : interpretationView && input.response_format === "markdown" ? renderEvaluatorInterpretationMarkdown(result as EvaluatorInterpretationPage)

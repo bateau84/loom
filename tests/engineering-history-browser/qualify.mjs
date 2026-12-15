@@ -68,6 +68,29 @@ let browser
 try {
   browser = await chromium.launch({ headless: true })
   report.browser = browser.version()
+  // Only the history fixtures below have all three formats and ledger disclosure receipts.
+  const timeline = await readFile(join(input, "timeline.html"), "utf8")
+  assert.equal(sha256(timeline), manifest.boundaries.find(b => b.name === "session-timeline")?.sha256)
+  const reader = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" })
+  try {
+    const requests = []
+    reader.on("request", request => requests.push(request.url()))
+    await reader.route("**/*", route => route.abort("blockedbyclient"))
+    const page = await reader.newPage()
+    await page.setContent(timeline)
+    assert.deepEqual(await page.locator("dt + dd").allTextContents(), ["80", "10", "0.04"])
+    assert.match(await page.locator("dl").innerText(), /2 of 3 steps reported/)
+    assert.equal(await page.locator("script,img,iframe,form").count(), 0)
+    const first = page.locator("main > .stream > details").first()
+    assert.match(await first.innerText(), /<script>/)
+    await first.locator("summary").first().press("Enter")
+    assert.match(await first.innerText(), /reviewer/)
+    await first.locator("summary").last().press("Space")
+    assert.match(await first.innerText(), /source_message_id/)
+    await page.setViewportSize({ width: 390, height: 844 })
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    assert.deepEqual(requests, [])
+  } finally { await reader.close() }
   for (const fixture of manifest.fixtures) {
     assert.match(fixture.name, /^[a-z0-9-]+$/)
     const result = { name: fixture.name, query: fixture.request, checks: [], artifacts: [], requests: [], errors: [], passed: false }
