@@ -124,8 +124,10 @@ not a complete project inventory.
 **Ordinary history decision, not a catalog operation.** [ADR-005](../decisions/adr-005-live-witnessed-session-timeline.md)
 supplies the origin mechanism for the rule below (the host delivering the
 event through this instance's Location, plus an exact committed-writer
-witness) and a private projection. It releases nothing: names, child links
-and a release fence still lack a positive basis. The smallest positive
+witness) and a private projection. It releases nothing: names and child
+links still lack a positive basis. The release fence is settled by the user's
+occurrence-bound rule: witnessed facts stay eligible where they were recorded
+for the serving instance's life, whatever later happens to the Session. The smallest positive
 rule for a competent Loom owner is a closed representation of its own
 Session-local recording facts: ordered opaque event identities, validated
 record-kind enum and owner-generated recording time, with explicit coverage.

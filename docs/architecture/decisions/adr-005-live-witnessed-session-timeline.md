@@ -1,7 +1,7 @@
 ---
 type: Architectural Decision
 title: ADR-005 — Witness host-bound Session events privately; keep timeline release closed
-description: Occurrence binding and an exact committed-writer witness for a private Session timeline projection; the conditions and missing capabilities for any positive release on the local site.
+description: Occurrence binding and an exact committed-writer witness for a private Session timeline projection; occurrence-bound eligibility after a Session moves or changes; the conditions and missing capabilities for any positive release on the local site.
 tags: [architecture, history, dashboard, sessions, disclosure]
 timestamp: 2026-12-15T00:00:00Z
 ---
@@ -10,7 +10,10 @@ timestamp: 2026-12-15T00:00:00Z
 **Private witness and projection: accepted; implemented, reviewed and passed
 installed review of the default selector, not released** (see "Implementation status"; no HTTP route, no
 browser output). **Positive release on the local site: proposed only, not
-authorized**, and blocked on the capabilities named below. The installed Session
+authorized**, and blocked on the vocabulary and child-relation decisions named
+below. **Eligibility after a Session moves or changes: decided by the user**
+(answer `8ae14312`, see "Eligibility after the Session moves or changes"); this
+settles the release-fence blocker and authorizes nothing else. The installed Session
 timeline milestone of Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`
 stays **open**. Base: `ea5818b125b09c05024ae79683f3d2b17fcd2c1b`. Loom source
 cited at `bf51efcd368b532de45c929ec9d9b7f6d39d4687` (runtime code unchanged in
@@ -36,6 +39,13 @@ attributed milestone. The milestone stays open until the capabilities in
 "What blocks the milestone" exist. Pairing stays withdrawn (`a47d738d`) and
 source scope is not relaxed.
 
+A fact this instance has already witnessed and verified stays eligible at the
+Location where it was recorded for the rest of the serving instance's life, even
+after the Session moves, is archived, renamed or deleted in OpenCode (user
+decision `8ae14312`). Eligibility is fixed when the fact is witnessed, so a
+future release no longer depends on the Session's current location. This does
+not approve any field, child relation, source grant or HTTP release.
+
 ## Satisfies
 
 - [BR-010: installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
@@ -47,7 +57,10 @@ source scope is not relaxed.
   no new capture, retention, export or disclosure; in-memory owner facts only.
 
 Authority on the Timeline Action: `a47d738d`, `cbbab647`, `26d7a2da`,
-`5317309e`, `b806a8ba`, `5368e0c1`, `3b0c250e`. Required by critique
+`5317309e`, `b806a8ba`, `5368e0c1`, `3b0c250e`, and the user's answer
+`8ae14312-8009-490c-b9b4-543ee6491cf3` (choice A) to question
+`b756d54f-d7e1-4d2d-a04b-d3d1e57c9078`, prepared from finding
+`b81d0274-42e0-43d3-a99d-26d58db27df9`. Required by critique
 `f6afbe28`, concern `ba9715ff`, targeted QA `e4ada719` and concern `67ed1bbb`.
 
 ## Occurrence binding
@@ -221,10 +234,75 @@ Nothing is pushed or activated beyond a local integration line.
   selector, other providers or content shapes beyond one text part, and it is not
   a fence for any release. It does not show that an unexercised internal write
   site is excluded.
-- **Still open:** every item under "What blocks the milestone", the
-  release-time validity of a Session's admission, and the positive release,
-  which stays blocked and private to the owner. This implementation is not the
+- **Still open:** every remaining item under "What blocks the milestone" and
+  the positive release, which stays blocked and private to the owner. The
+  release-time validity of a Session's admission is now settled by the rule in
+  the next section, not by a host capability. This implementation is not the
   Session timeline milestone and not a pass for it.
+
+## Eligibility after the Session moves or changes
+
+**Rule (user decision `8ae14312`, choice A of `b756d54f`).** A recording fact
+that this serving instance has witnessed and verified for a Session stays
+eligible at the Location where it was recorded for the rest of that instance's
+life. A later move, archive, rename or deletion of the Session in OpenCode does
+not withdraw it. Nothing recorded after the move is added to the old Location,
+nothing is backfilled, and nothing survives a restart. The rule replaces a
+current-location check for this view only; it grants no field, child relation,
+source or HTTP release.
+
+**Why a rule and not a host check.** OpenCode v2.5.1 commits a move as
+`SessionEvent.Moved` inside its database transaction
+(`packages/core/src/session/move.ts`) and delivers it to live subscribers only
+after the commit (`packages/core/src/bus.ts:148–153,512–516`). Plugins receive
+events through an `AsyncIterable` (`packages/plugin/src/promise/event.ts`) and
+read Sessions only through the asynchronous `ctx.session.get`. A plugin can
+therefore never know, at the moment it hands bytes to a response, that a
+Session has not moved in the meantime (finding `b81d0274`). The alternative was
+to withhold until OpenCode offers such a guarantee; none exists or is known to
+be planned, so the user chose the occurrence-bound rule.
+
+**What the rule means in practice.**
+
+- "Recorded at a Location" is the occurrence binding above: the host ran the
+  event in this instance's Location. While a Session is busy, OpenCode applies a
+  move at the runner's next step boundary (`move.ts`), so rows the old instance
+  witnesses before that handoff ran there and count as recorded there. Installed
+  evidence covers idle moves only (`4d954227`).
+- "The serving instance's life" ends at its `lifetime` abort, which disposes the
+  witness (`src/plugin.ts:445`). OpenCode can dispose a Location's instance
+  before the process exits (Location invalidation or reload,
+  `packages/core/src/location-services.ts`); the facts end with it. The rule
+  never extends retention beyond the in-memory witness.
+- The witness already behaves this way: it keeps admitted rows per Session ID
+  until disposal or invalidation, reads no host data, and removes nothing when a
+  Session changes (`src/session-witness.ts:47–132`; the only call sites are
+  `witness.bound` and `witness.dispose` in `src/plugin.ts`). No runtime change
+  is needed to follow the rule.
+- The catalog is unchanged (ADR-004). A fresh catalog page lists only Sessions
+  currently in this instance's scope, and `select` still rechecks the current
+  location for the label (`src/session-catalog.ts:116–131`). So after a move or
+  deletion the Session is reachable only through a handle the browser already
+  holds from this owner generation. Whether a moved or deleted Session should
+  stay discoverable in a fresh catalog is a separate, open product question; the
+  rule does not answer it.
+
+**Release checks that become synchronous.** Checked at local integration
+`19268df` (runtime `91224f7`). Each item a future release step needs is now
+owner state that can be read with no yield:
+
+| Check | Before the rule | Now | Source |
+| --- | --- | --- | --- |
+| Owner lifetime | Synchronous | Unchanged: catalog `live()` and witness state | `src/session-catalog.ts:31,117`; `src/session-witness.ts:104,113` |
+| Store incarnation (Store object, `store_id`, main and `-wal` device and inode) | Synchronous | Unchanged | `src/session-witness.ts:38–40` (`statSync`); `src/engineering-history.ts` `sessionTimeline` |
+| Every admitted row unchanged and not classified | Synchronous | Unchanged | `src/engineering-history.ts` `sessionTimeline` (no `async` or `await`) |
+| Browser handle to native Session ID | Synchronous | Unchanged: in-memory map kept until disposal | `src/session-catalog.ts:45–61,118` |
+| The Session is still in this instance's scope | **Asynchronous** `ctx.session.get` plus `sessionIsLocal`; no fence | **No longer a release dependency.** Replaced by "this witness admitted the rows for this Session ID", a synchronous map lookup | `src/session-catalog.ts:121–123` (old); `src/session-witness.ts:105` (new) |
+| Session not archived, renamed or deleted | Would also have needed an asynchronous host read | **Not a dependency** under the rule | — |
+| Serialize and hand the bytes to the response | Not built | Still required, in the same synchronous block | Future release step; no route exists |
+
+The catalog's own asynchronous checks stay as they are for identity browsing;
+a timeline release must not use them as its authority.
 
 ## Positive release (proposed, not authorized)
 
@@ -246,9 +324,13 @@ If release is later authorized, it must meet all of these:
   incarnation, run the projection, serialize, and hand the bytes to the
   response. Every external dependency must remain valid through that handoff.
   The Store rows do, because they are read and handed over in the same block.
-  The Session's current admission does not: it comes from an asynchronous host
-  call (`ctx.session.get`), and nothing fences a later move. A liveness check
-  or locality recheck is not that guarantee. Without one, withhold.
+  Under the rule in "Eligibility after the Session moves or changes", the
+  Session's current location, archive state, name and existence are not
+  dependencies, so the release must not read them from the host. Resolve the
+  handle through the owner's in-memory map and use the witness's admitted rows
+  for that Session ID. The catalog's asynchronous `select` recheck is neither
+  required nor a substitute for these checks. Any other dependency added later
+  must be readable in the same block or the release withholds.
 
 ## What blocks the milestone
 
@@ -259,7 +341,7 @@ links child Sessions. The confirmed representation provides neither. Missing:
 | --- | --- | --- |
 | Approved vocabulary for actor identity (and, if wanted, tool and skill names), with the source that makes each name authoritative | Authority decision | User through General |
 | Positive basis for releasing the native parent-to-child relation, or a host-verified binding from a dispatch call to its child | Authority decision, or host capability (none found: `5368e0c1`, `3b0c250e`) | User through General; OpenCode for the host capability |
-| Validity of the Session's admission through the synchronous release handoff, such as a host-maintained Session location version readable without yielding, or an approved rule that bound history does not depend on current location | Host capability, or authority decision | OpenCode; user through General |
+| Validity of the Session's admission through the synchronous release handoff | Authority decision | **Settled** by the user's occurrence-bound rule (`8ae14312`); see "Eligibility after the Session moves or changes". No host capability is needed |
 | Installed per-route A → B → A proof of the occurrence binding | Evidence | Reviewer: **passed** for the default selector and idle moves (`4d954227`); a custom selector and a move in flight remain unshown |
 
 ## Options considered
@@ -267,7 +349,9 @@ links child Sessions. The confirmed representation provides neither. Missing:
 1. **Private witness and projection now, release closed (chosen).** Implements
    what the host supports and every later release needs, with nothing visible.
 2. **Release fixed kinds and times as the milestone.** No actor, no children:
-   not the accepted readable, attributed chronology, and still no release fence.
+   not the accepted readable, attributed chronology. The occurrence-bound rule
+   (`8ae14312`) removes the fence objection but not this one, and does not
+   authorize this release.
 3. **Release host strings and child links (`d502758`).** No approved basis for
    names or the relation, and liveness and locality checks were treated as a
    fence. Rejected.
@@ -277,19 +361,33 @@ links child Sessions. The confirmed representation provides neither. Missing:
 ## Consequences
 
 - **Positive:** the origin question is answered in code with an exact,
-  testable witness; later release becomes a vocabulary and fence decision, not
-  new mechanism.
+  testable witness; with the occurrence-bound rule, every release check is
+  synchronous owner state, so later release is a vocabulary and child-relation
+  decision, not new mechanism.
 - **Negative:** no reader-visible progress; one read-back per bound write; the
-  milestone stays open.
+  milestone stays open. Under the rule the old Location can keep showing facts
+  for a Session that has moved, been archived, renamed or deleted, until the
+  serving instance ends; that is the accepted price of not depending on an
+  unfenced host read.
 - **Neutral:** ADR-004's catalog and gate are unchanged.
 
 **Reconsider if** installed proof shows Sessions are not bound to Locations
 (then remove the witness), the host adds location to hook events, a
-vocabulary or relation basis is approved, or a release fence becomes available.
+vocabulary or relation basis is approved, OpenCode offers a synchronous
+current-location guarantee (the user could then revisit the rule), or the user
+withdraws the occurrence-bound rule (then the fence blocker returns).
 
 ## Changes to other documents
 
 Applied: ADR-004 "Ordinary history" row and "Reconsider if" point here;
 ARD-021 "Ordinary history decision" notes that this decision supplies the
-origin mechanism and private projection but no release. No change to BR-010,
-BR-011, OC-003 or DS-004.
+origin mechanism and private projection but no release, and that the release
+fence is settled by the occurrence-bound rule. No change to BR-010, BR-011 or
+DS-004. OC-003 is not edited here, but its owner should confirm one point: OC-003
+asks that deletion stay visible as limited coverage and that older derived
+views not be served after source restrictions change without renewed
+authorization. The rule is the user's explicit authorization for this view to
+keep witnessed facts after a native move, archive, rename or deletion. Deleting
+or changing the Loom ledger rows themselves still makes the whole Session
+unavailable (`sessionTimeline`), and no source restriction other than the
+Session's native state is relaxed.
