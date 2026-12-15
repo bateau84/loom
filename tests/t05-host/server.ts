@@ -256,7 +256,24 @@ export default Plugin.define({
       regs.push(await ctx.tool.hook("execute.after",event=>{audit("tool-after",event)}))
       regs.push(await ctx.permission.hook("evaluate",event=>{audit("permission-evaluate",event)}))
       const core=createLoomCore(author,reader)
-      const close=await core.setup(ctx)
+      // Observe the actual native rejection, including configured denials
+      // which can short-circuit the evaluate hook. Do not issue another check.
+      const permission={...ctx.permission,assert:async(request:Parameters<typeof ctx.permission.assert>[0])=>{
+        try{return await ctx.permission.assert(request)}catch(error){
+          const resource="loom:evidence:external:controlled-task:read:recipient:"+encodeURIComponent(request.sessionID)
+          if(request.resources.includes(resource)&&error&&typeof error==="object"&&
+            "_tag" in error&&error._tag==="Tool.Error"&&"error" in error&&error.error&&
+            typeof error.error==="object"&&"_tag" in error.error&&
+            (error.error._tag==="Permission.BlockedError"||error.error._tag==="Permission.CorrectedError")){
+            try{
+              audit("controlled-native-refusal",{sessionID:request.sessionID,nonce:jobs()[request.sessionID]?.nonce,
+                resource,tag:error.error._tag,source:request.source})
+            }finally{throw error}
+          }
+          throw error
+        }
+      }}
+      const close=await core.setup({...ctx,permission})
       return async()=>{await close?.();await Promise.allSettled(regs.map(r=>r.dispose()))}
     }catch(error){await Promise.allSettled(regs.map(r=>r.dispose()));throw error}
   }

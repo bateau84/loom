@@ -281,9 +281,12 @@ def run(args):
                     "recipient":controlled_reader,"request":original_request["claims"][0]["id"],
                     "rollback":rollback["claims"][0]["id"],"inventory":inventory["claims"][0]["id"],
                     "grantScope":"rollback"}
-                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
                 controlled_question="What remains to be done for the Orchard controlled release?"
                 controlled_query={"operation":"discover","question":controlled_question,"subject":controlled_subject}
+                absent_controlled=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(absent_controlled["status"]=="available" and absent_controlled["view"]["intent"] is None,
+                        "Independent Orchard baseline unavailable without controlled source")
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
                 controlled_json=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
                 require(controlled_json["status"]=="available" and controlled_json["view"]["intent"] is not None,
                         "Controlled request and independently recorded criteria were not admitted")
@@ -384,6 +387,47 @@ def run(args):
                         live["view"]["as_of"]==restarted_controlled["view"]["as_of"],
                         "Controlled selection did not retain its live qualified text foundation")
                 report["controlled_orchard_positive"]="PASS"
+                # Change only the native read rule for this same Session and
+                # exact recipient resource. The synthetic owner remains intact.
+                resource="loom:evidence:external:controlled-task:read:recipient:"+controlled_reader
+                original_rules=agent("direct")["permissions"]
+                denied_rules=original_rules+[rule("read",resource,"deny")]
+                def set_controlled_rules(rules):
+                    request(host,"PATCH",f"/api/session/{controlled_reader}",{"permissions":rules})
+                    require(request(host,"GET",f"/api/session/{controlled_reader}").get("permissions")==rules,
+                            "Controlled reader Session rules were not applied")
+                def require_native_refusal(start):
+                    nonce=jobs[controlled_reader]["nonce"]
+                    refusals=[e["data"] for e in events(root,after=start) if e["type"]=="controlled-native-refusal"
+                              and e["data"].get("sessionID")==controlled_reader and e["data"].get("nonce")==nonce
+                              and e["data"].get("resource")==resource]
+                    require(bool(refusals) and all(r["tag"] in ("Permission.BlockedError","Permission.CorrectedError")
+                            and r["source"]["type"]=="tool" for r in refusals),
+                            "No actual native controlled-resource assertion refusal for invocation")
+                set_controlled_rules(denied_rules)
+                start=event_count(root)
+                denied_old=invoke(controlled_reader,"direct","history",
+                                  {"operation":"open-report","handle":live_selection})
+                require_native_refusal(start)
+                require(denied_old["kind"]=="failure" and denied_old["status"]=="invalidated" and "view" not in denied_old,
+                        "Native permission loss did not invalidate old controlled selection")
+                start=event_count(root)
+                denied_fresh=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require_native_refusal(start)
+                require(denied_fresh["status"]=="available" and denied_fresh["view"]["intent"] is None,
+                        "Native refusal displaced independent history or exposed controlled guidance")
+                def comparable_foundation(result):
+                    view=result["view"]
+                    return {key:value for key,value in view.items()
+                            if key not in ("as_of","selection","next","navigation","record_references")}
+                require(comparable_foundation(denied_fresh)==comparable_foundation(absent_controlled),
+                        "Native refusal differs from absent controlled source for independent history")
+                set_controlled_rules(original_rules)
+                restored=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(restored["status"]=="available" and restored["view"]["intent"]==intent,
+                        "Restoring native rules alone did not recover original guidance")
+                live_selection=restored["view"]["selection"]
+                report["controlled_native_permission_recovery"]="PASS"
                 # Remove only the rollback source from the synthetic owner's
                 # designated reads; inventory remains independently available.
                 (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"unavailable":"rollback"}))
