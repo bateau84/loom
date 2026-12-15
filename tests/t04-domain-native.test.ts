@@ -300,6 +300,52 @@ test("domain admits only complete designated controlled originals",async()=>{
   }finally{f.db.close()}
 })
 
+test("domain admits a cited cross-portion mandate only with its designated current target",async()=>{
+  const f=fixture([]),o=owner()
+  try{
+    const row=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Request"})
+    const pin=pinOf(f.store,row),claim={record:pin.key,revision:pin.revision,slot:0}
+    const other=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Inventory"})
+    const otherPin=pinOf(f.store,other),inventoryClaim={record:otherPin.key,revision:otherPin.revision,slot:0}
+    const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
+      codemode:false,purpose:"history",signal:signal()}
+    const source=new ControlledTaskFixture(claim,claim,undefined,inventoryClaim)
+    source.designate("rollback",actual,f.store.reviews.storeID)
+    source.designate("inventory",actual,f.store.reviews.storeID)
+    let target:"rollback"|"inventory"="rollback",include=true,current=true
+    const authority={...o.authority,assertBasis(){},controlledTask:{resource:"fixture:controlled",async read(){
+      const rollback=source.readDesignated("rollback",actual,f.store.reviews.storeID)!
+      const inventory=source.readDesignated("inventory",actual,f.store.reviews.storeID)!
+      inventory.history.versions=inventory.history.versions.slice(0,1);inventory.history.currentVersion=1
+      inventory.publicEvents=inventory.publicEvents.slice(0,1)
+      const grant=rollback.history.versions[1]!.event
+      if(grant.kind!=="mandate")throw new Error("missing grant")
+      if(target==="inventory")grant.mandate={...grant.mandate,...inventory.history.scope}
+      rollback.publicEvents=rollback.history.versions.map(({version,event})=>({namespace:rollback.history.namespace,
+        task:rollback.history.task,criterion:rollback.history.scope.criterion,portion:rollback.history.scope.portion,version,event:structuredClone(event)}))
+      return [{...rollback,current:()=>true},...(include?[{...inventory,current:()=>current}]:[])]
+    }}}
+    for(const expected of ["rollback","inventory"] as const){
+      target=expected
+      const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+      expect([...read.controlledByPlan.values()].flat().map(x=>x.state)).toEqual(expected==="rollback"?["resolved","outstanding"]:["outstanding","outstanding"])
+      const events=[...read.controlledOriginalsByPlan.values()].flat(2)
+      expect(events.find(x=>x.event.kind==="mandate")?.event).toEqual((await authority.controlledTask.read())[0]!.publicEvents[1]!.event)
+      await read.release("{}",0)
+    }
+    include=false
+    const absent=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+    expect(absent.controlledByPlan.size).toBe(0)
+    include=true;current=false
+    const hidden=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+    expect(hidden.controlledByPlan.size).toBe(0)
+    current=true
+    const staged=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+    current=false
+    await expect(staged.release("{}",0)).rejects.toBeInstanceOf(SemanticReadInvalidated)
+  }finally{f.db.close()}
+})
+
 test("history renders designated portion guidance and exact original request",async()=>{
   const f=fixture([]),o=owner(),abort=signal(),registry=new SemanticAcknowledgements()
   try{

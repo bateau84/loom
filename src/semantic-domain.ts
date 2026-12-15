@@ -518,10 +518,32 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       const candidates=contribution.filter(portion=>admittedKeys.has(canonical(portion.history.scope.criterion))&&
         portion.history.versions.every(({event})=>event.kind!=="act"||event.act.support.kind!=="pin"||
           admittedSupport.has(canonical(event.act.support.pin))))
-      const validPortions=candidates.flatMap(portion=>{
+      // A cross-portion grant is evidence in the local stream, not a new
+      // commitment. Its actual target must be independently designated,
+      // admitted, current and structurally valid in this very plan.
+      const independent=candidates.flatMap(portion=>{
         const events=portion.current()?validatePublicEvents(portion.history,portion.publicEvents):undefined
-        return events?[{portion,events}]:[]
+        return events&&evaluateControlledPortion(portion.history,supportKeys).state!=="unknown"?[{portion,events}]:[]
       })
+      const validatedPortions=candidates.flatMap(portion=>{
+        if(!portion.current())return []
+        const targets=portion.history.versions.flatMap(({event})=>{
+          if(event.kind!=="mandate")return []
+          const m=event.mandate
+          if(m.namespace===portion.history.scope.namespace&&m.task===portion.history.scope.task&&
+            m.portion===portion.history.scope.portion&&canonical(m.criterion)===canonical(portion.history.scope.criterion))return []
+          const matches=independent.filter(({portion:target})=>
+            target!==portion&&canonical(target.history.request)===canonical(portion.history.request)&&
+            canonical(target.history.scope)===canonical({namespace:m.namespace,task:m.task,criterion:m.criterion,
+              portion:m.portion,subjectRevision:m.subjectRevision,conditions:m.conditions})&&
+            target.history.versions.some(({event})=>event.kind==="commitment"&&canonical(event.scope)===canonical(target.history.scope)))
+          return matches.length===1?[{mandate:m,target:matches[0]!.portion.history.scope,dependency:matches[0]!.portion}]:[]
+        })
+        const events=validatePublicEvents(portion.history,portion.publicEvents,targets)
+        return events?[{portion,events,targets}]:[]
+      })
+      const validPortions=validatedPortions.filter(({targets})=>targets.every(({dependency})=>
+        validatedPortions.some(item=>item.portion===dependency)))
       const admittedPortions=validPortions.map(item=>item.portion)
       if(!admittedPortions.length)continue
       const request=admittedPortions[0]!.history.request
@@ -532,7 +554,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       const text=request.slot===0?original.record.data.statement:
         inspectLocalMeaning(original.record.data.semantic_v1,admitted.storeID,{session_id:original.record.session_id,agent:original.record.agent}).semantic.additional[request.slot-1]?.statement
       if(typeof text!=="string")continue
-      const results=admittedPortions.map(portion=>evaluateControlledPortion(portion.history,supportKeys))
+      const results=validPortions.map(({portion,targets})=>evaluateControlledPortion(portion.history,supportKeys,targets))
       if(!results.length)continue
       const next=distinct([...resources,authority.controlledTask.resource])
       if(!budget.tryExtendFinal(next))continue
