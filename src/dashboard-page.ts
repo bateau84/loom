@@ -140,8 +140,9 @@ function say(text) {
   el.announce.textContent = text
 }
 
+let ids = 0          // every history entry this page makes gets its own id, never reused
 function listState(n, cont, trail, focus) {
-  return { app: "loom-catalog", epoch, n, view: "list", cont, trail, focus: focus || "" }
+  return { app: "loom-catalog", epoch, id: ++ids, n, view: "list", cont, trail, focus: focus || "" }
 }
 function validState(state) {
   if (!state || state.app !== "loom-catalog" || state.epoch !== epoch || typeof state.n !== "number") return false
@@ -151,10 +152,38 @@ function validState(state) {
 }
 function position(state) { return state.view === "session" ? state.list : state }
 // How far into a Session's journal the reader had read when this history entry was left: the recorded time of the
-// last entry shown (a plain time, never an identifier). Returning re-reads until that time is covered again.
+// last entry shown and how many entries shown carry exactly that time (a plain time and a count, never an
+// identifier). The count matters: a group of entries with one recorded time can be split across pages, so the time
+// alone cannot say whether the reader had read all of it. Returning re-reads until the time is passed, or reached
+// with at least that many entries of it.
 const horizonOf = state => typeof state.through === "string" && WHEN.test(state.through) ? state.through : ""
+const tiesOf = state => Number.isInteger(state.ties) && state.ties >= 1 && state.ties <= 50000 ? state.ties : 1
 const lastTime = facts => facts.length ? facts[facts.length - 1].at : ""
+const countAt = (facts, at) => facts.reduce((count, fact) => count + (fact.at === at ? 1 : 0), 0)
+const markOf = facts => ({ through: lastTime(facts), ties: Math.max(1, countAt(facts, lastTime(facts))) })
+const covered = (facts, horizon, ties) => { const last = lastTime(facts); return last > horizon || (last === horizon && countAt(facts, horizon) >= ties) }
 const MAX_PAGES = 1000
+
+// Where the reader was in a journal when a history entry was left: the entry at the top of the viewport (its place in
+// the list, its recorded time and its offset), kept in memory for this page's life and keyed by the entry's own id.
+// An entry, not a pixel count, so it still means something if the layout changed; separate from where focus goes.
+const positions = new Map()
+function savePosition() {
+  if (!current || current.view !== "session" || !current.id || !reading || views.session[0].hidden || el.journalView.hidden) return
+  const items = reading.items || []
+  const index = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
+  positions.set(current.id, index < 0 ? { y: window.scrollY } : { y: window.scrollY, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top })
+}
+// After the journal is on screen again: bring the same entry back to the same place; if it is gone, the nearest later one.
+function restoreReading(saved) {
+  if (!saved || !reading) return
+  const items = reading.items || []
+  if (!items.length || saved.index === undefined) { window.scrollTo(0, saved.y || 0); return }
+  let index = reading.facts[saved.index] && reading.facts[saved.index].at === saved.time ? saved.index : reading.facts.findIndex(fact => fact.at === saved.time)
+  if (index < 0) index = reading.facts.findIndex(fact => fact.at > saved.time)
+  if (index < 0) index = items.length - 1
+  window.scrollTo(0, Math.max(0, items[index].getBoundingClientRect().top + window.scrollY - saved.offset))
+}
 
 function show(name, focus) {
   for (const key of Object.keys(views)) views[key][0].hidden = key !== name
@@ -360,12 +389,13 @@ async function openJournal(target, via, key) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
     return
   }
-  // Remember which control opened the Session so Back can return focus to it.
+  // Remember which control opened the Session so Back can return focus to it, and where the reader was in this one.
+  savePosition()
   history.replaceState({ ...current, focus: current.view === "list" ? target.handle : key }, "")
   // "from" says what the previous history entry is, so Back to Sessions knows
   // whether the browser's own Back already reaches the list.
   current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: target.handle, label: target.label,
-    from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", through: page.unavailable ? "" : lastTime(page.facts) }
+    from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, ...(page.unavailable ? {} : markOf(page.facts)) }
   history.pushState(current, "")
   enterSession(target, via, page, "")
 }
@@ -381,6 +411,7 @@ function familyLink(link, key, via) {
 
 function renderFacts(from) {
   el.journal.replaceChildren()
+  reading.items = []
   let list = null, last = ""
   let focus = null
   reading.facts.forEach((fact, index) => {
@@ -424,6 +455,7 @@ function renderFacts(from) {
     }
     item.appendChild(time); item.appendChild(body)
     list.appendChild(item)
+    reading.items.push(item)
     if (index === from) focus = item
   })
   el.empty.hidden = reading.facts.length > 0
@@ -432,7 +464,7 @@ function renderFacts(from) {
   return focus
 }
 
-function enterSession(target, via, page, focusKey) {
+function enterSession(target, via, page, focusKey, saved) {
   selected = target.handle
   for (const [handle, link] of links) {
     link.className = handle === selected ? "sel" : ""
@@ -474,7 +506,13 @@ function enterSession(target, via, page, focusKey) {
   el.ret.hidden = !via
   if (via) el.ret.textContent = "Back to " + via.label
   setRail(false)
-  show("session", (focusKey && familyLinks.get(focusKey)) || el.sessionHeading)
+  // Reading position and focus are separate. The view is shown, the position is restored, then focus goes to the
+  // invoking link (brought into view, so it is never hidden) or to the heading without moving the restored position.
+  const invoker = focusKey && familyLinks.get(focusKey)
+  show("session", null)
+  restoreReading(saved)
+  if (invoker) invoker.focus()
+  else el.sessionHeading.focus(saved ? { preventScroll: true } : undefined)
   say(target.label + ". " + (page.unavailable ? "History isn't available for this Session right now."
     : page.facts.length === 0 ? "No verified activity to show."
     : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
@@ -508,7 +546,7 @@ async function more() {
   reading.facts = reading.facts.concat(page.facts)
   reading.continuation = page.continuation
   // Remember how far this destination has been read, so Back or a named return can bring the same range back.
-  current = { ...current, through: lastTime(reading.facts) }
+  current = { ...current, ...markOf(reading.facts) }
   history.replaceState(current, "")
   const first = renderFacts(start)
   // The new entries are appended after the old ones; focus goes to the first of them, not the top.
@@ -562,8 +600,8 @@ async function restore(state) {
   // again. It is a fresh read, so work committed into that range meanwhile appears in place with its ties marked;
   // every continuation is also checked by the owner against what this read has consumed, so nothing is skipped or
   // spliced. A range that cannot be reached again (the journal ends before it) is the changed view.
-  const horizon = horizonOf(state)
-  for (let read = 1; horizon && lastTime(page.facts) < horizon; read++) {
+  const horizon = horizonOf(state), ties = tiesOf(state)
+  for (let read = 1; horizon && !covered(page.facts, horizon, ties); read++) {
     if (page.continuation === null || read >= MAX_PAGES) { changed(); return }
     const next = readJournal(await post("/catalog/session/timeline", { handle, continuation: page.continuation }))
     if (mine !== nav) return
@@ -571,7 +609,7 @@ async function restore(state) {
     if (!sameSession(next) || (last && next.facts.length && next.facts[0].at < last.at)) { changed(); return }
     page = { ...page, facts: page.facts.concat(next.facts), continuation: next.continuation }
   }
-  enterSession({ handle, label: state.label }, state.via || null, page, state.focus)
+  enterSession({ handle, label: state.label }, state.via || null, page, state.focus, positions.get(state.id))
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history
@@ -581,6 +619,7 @@ async function restore(state) {
 // the browser's Back and Forward keep their ordinary order.
 async function goBack() {
   if (busy || !validState(current) || current.view !== "session") return
+  savePosition()
   if (current.from === "list") { history.back(); return }
   const base = position(current)
   const state = listState(current.n + 1, base.cont, base.trail, current.handle)
@@ -601,9 +640,12 @@ el.ret.addEventListener("click", event => { event.preventDefault(); if (validSta
 el.more.addEventListener("click", () => { void more() })
 el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
-window.addEventListener("popstate", event => { void restore(event.state) })
+// The departing entry is still on screen when the browser reports a Back or Forward, so its reading position is saved first.
+window.addEventListener("popstate", event => { savePosition(); void restore(event.state) })
 window.addEventListener("pageshow", event => { if (event.persisted) void restore(history.state) })
 
+// The page restores the reading position itself, from the entry it saved; the browser's own guess is not applied.
+try { history.scrollRestoration = "manual" } catch (error) { /* Older browsers keep their own restoration. */ }
 current = listState(0, null, [], "")
 history.replaceState(current, "")
 void loadList(current, "", false)

@@ -53,7 +53,13 @@ class FakeNode extends Events {
   removeAttribute(name: string) { this.attributes.delete(name) }
   appendChild(child: FakeNode) { child.parent = this; this.children.push(child); return child }
   replaceChildren(...nodes: FakeNode[]) { this.children = []; this.text = ""; for (const node of nodes) this.appendChild(node) }
-  focus() { if (this.dom.rendered(this)) this.dom.active = this }
+  // Like a browser, focusing brings the element into view unless told not to; geometry is the fake's simple model.
+  focus(options?: { preventScroll?: boolean }) {
+    if (!this.dom.rendered(this)) return
+    this.dom.active = this
+    if (!options?.preventScroll) this.dom.reveal(this)
+  }
+  getBoundingClientRect() { return this.dom.rect(this) }
   contains(other: FakeNode | undefined): boolean { return !!other && (other === this || this.contains(other.parent)) }
   click() { if (this.dom.rendered(this)) this.dispatch("click", { preventDefault() {} }) }
   descendants(): FakeNode[] { return this.children.flatMap(child => [child, ...child.descendants()]) }
@@ -105,7 +111,23 @@ class FakeDom {
   active: FakeNode | undefined
   title = ""
   readonly document: Events & { getElementById(id: string): FakeNode | null; createElement(tag: string): FakeNode; title: string; visibilityState: string; activeElement: FakeNode | null }
-  readonly window = new Events()
+  readonly window: Events & { scrollY: number; scrollTo(x: number, y: number): void }
+  // A minimal layout so viewport continuity can be tested apart from focus: journal entries stack below a 400 px
+  // header at `rowHeight` each; the later-activity and way-back controls sit below them; everything else is at the top.
+  scrollY = 0
+  rowHeight = 80
+  readonly viewportHeight = 700
+  private docTop(node: FakeNode): number {
+    const entries = this.get("journal").descendants().filter(candidate => candidate.tag === "li")
+    const index = entries.indexOf(node)
+    if (index >= 0) return 400 + index * this.rowHeight
+    return ["more", "back", "return"].includes(node.id) ? 400 + entries.length * this.rowHeight + 200 : 0
+  }
+  private contentHeight() { return 400 + this.get("journal").descendants().filter(node => node.tag === "li").length * this.rowHeight + 400 }
+  rect(node: FakeNode) { const top = this.docTop(node) - this.scrollY; return { top, bottom: top + (node.tag === "li" ? this.rowHeight : 40) } }
+  /** What a browser does for focus(): scroll only when the element is out of view. */
+  reveal(node: FakeNode) { const top = this.docTop(node) - this.scrollY; if (top < 0 || top > this.viewportHeight - 40) this.scrollY = this.docTop(node) }
+  scrollTo(y: number) { this.scrollY = Math.max(0, Math.min(y, Math.max(0, this.contentHeight() - this.viewportHeight))) }
   constructor(html: string, viewport = 1280) {
     this.root = new FakeNode("#root", this)
     this.rules = displayRules(/<style>([\s\S]*?)<\/style>/.exec(html)![1]!.replace(/\n/g, ""), viewport)
@@ -139,6 +161,10 @@ class FakeDom {
       visibilityState: { get: () => "visible" },
       activeElement: { get: () => dom.active ?? null },
     }) as FakeDom["document"]
+    this.window = Object.defineProperties(new Events(), {
+      scrollY: { get: () => dom.scrollY },
+      scrollTo: { value: (_x: number, y: number) => dom.scrollTo(y) },
+    }) as FakeDom["window"]
   }
   get(id: string) {
     const node = this.byId.get(id)
@@ -177,6 +203,7 @@ class FakeDom {
 class FakeHistory {
   entries: unknown[] = [null]
   index = 0
+  scrollRestoration = "auto"
   constructor(private window: Events) {}
   get state() { return this.entries[this.index] }
   pushState(state: unknown, _title: string, url?: unknown) {
@@ -278,7 +305,7 @@ test("the served page is inert, self-contained and allowed only by exact content
     expect(markup).not.toMatch(/\son[a-z]+=|\ssrc=|\sstyle=|javascript:|https?:\/\/(?!www\.w3\.org)/i)
     // Server text can only become text; nothing is stored beyond history.state, and the address never changes.
     expect(script).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|caches\b|location\.(hash|search|href|assign|replace)|innerHTML|insertAdjacentHTML|outerHTML|eval\(|new Function|WebSocket|EventSource|sendBeacon|postMessage|console\.|Authorization|Bearer/)
-    expect([...new Set([...script.matchAll(/history\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(["back", "pushState", "replaceState", "state"])
+    expect([...new Set([...script.matchAll(/history\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(["back", "pushState", "replaceState", "scrollRestoration", "state"])
     for (const call of script.matchAll(/history\.(?:push|replace)State\(([^)]*)\)/g)) expect(call[1]!.split(",").pop()!.trim()).toBe('""')
     expect(html.toLowerCase()).not.toContain("pair")
     const tab = await openTab(origin)
@@ -942,6 +969,146 @@ test("a continuation over a range that changed while reading is the changed view
     await until("changed", () => tab.dom.views()[0] === "changed")
     expect(entriesOf(tab)).toEqual([])
     expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
+  })
+})
+
+test("a tie group that spans a page boundary is restored whole on a named return, also with work committed meanwhile", async () => {
+  await withSite(nativeInventory(familyRows), async (origin, site) => {
+    // 51 legitimate commits sharing one recorded time: the owner can only page them 50 then 1.
+    for (let i = 0; i < 51; i++) site.record("ses_0", "coder", "claim", secs(7))
+    site.record("ses_1", "worker", "claim", secs(1))
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 50)
+    tab.click("more")
+    await until("the whole group", () => entriesOf(tab).length === 51)
+    expect(tab.dom.visible("more")).toBe(false)
+    expect(tieMarks(tab).every(Boolean)).toBe(true)
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    tab.click("return")
+    await until("all 51 restored", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 51)
+    await until("focus on the invoking link", () => tab.dom.active === linksIn(tab, "children")[0])
+    expect(tab.dom.visible("more")).toBe(false) // Nothing left to load: the read was not cut short.
+    expect(tieMarks(tab).every(Boolean)).toBe(true)
+    // Work committed meanwhile, equal to the group's time and earlier than it, is added without losing any of the 51.
+    linksIn(tab, "children")[0]!.click()
+    await until("child again", () => tab.dom.text("h-session") === "Session 2")
+    site.record("ses_0", "late", "claim", secs(7)); site.record("ses_0", "early", "claim", secs(2))
+    tab.click("return")
+    await until("everything again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 53)
+    expect(entriesOf(tab).filter(item => item.textContent.includes("coder"))).toHaveLength(51)
+    expect(tieMarks(tab).filter(Boolean)).toHaveLength(52)
+    expect(tab.dom.visible("more")).toBe(false)
+  })
+})
+
+// DS-004: "restore the prior ... scroll position and initiating control". The reading position is its own thing: a
+// usable anchor (the entry at the top of the viewport), restored after the data is back, not tied to where focus goes.
+for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320, rowHeight: 200 }]) {
+  test(`ordinary Back and Forward return a long journal to the entry the reader was at, apart from focus (${width} px)`, async () => {
+    await withSite(nativeInventory(rowsOf(2)), async (origin, site) => {
+      for (let i = 0; i < 109; i++) site.record("ses_0", "reviewer")
+      const tab = await openTab(origin, undefined, width)
+      tab.dom.rowHeight = rowHeight
+      await until("list", () => tab.dom.labels().length === 2)
+      tab.open("Session 1")
+      await until("first page", () => entriesOf(tab).length === 50)
+      tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
+      tab.click("more"); await until("third page", () => entriesOf(tab).length === 109)
+      const topEntry = () => entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0)
+      // The reader is deep in the journal, with focus on the heading far above.
+      tab.dom.window.scrollTo(0, 400 + 80 * rowHeight - 120)
+      const anchor = topEntry()
+      const anchorTime = within(entriesOf(tab)[anchor]!, "time")!.getAttribute("datetime")
+      expect(anchor).toBeGreaterThan(70)
+      tab.history.back()
+      await until("list", () => tab.dom.views()[0] === "list")
+      tab.history.forward()
+      await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 109)
+      // The same entry is back at the top of the viewport, deep in the journal: not the top of the page.
+      expect(topEntry()).toBe(anchor)
+      expect(within(entriesOf(tab)[topEntry()]!, "time")!.getAttribute("datetime")).toBe(anchorTime)
+      expect(tab.dom.scrollY).toBeGreaterThan(400 + 60 * rowHeight)
+      // Restoring the position did not move focus: it is the heading, as on any arrival.
+      expect(tab.active()).toBe("h-session")
+    })
+  })
+}
+
+test("the reading anchor is an entry, so it survives a different layout, and falls back to the nearest later entry when that entry is gone", async () => {
+  await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
+    for (let i = 0; i < 40; i++) site.record("ses_0", "reviewer")
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("journal", () => entriesOf(tab).length === 40)
+    const topEntry = () => entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0)
+    tab.dom.window.scrollTo(0, 400 + 20 * 80)
+    const anchor = topEntry()
+    tab.history.back()
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.dom.rowHeight = 130 // The window was resized meanwhile: the same pixel offset would be a different entry.
+    tab.history.forward()
+    await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 40)
+    expect(topEntry()).toBe(anchor)
+  })
+  // The entry the reader was at is no longer there (a crafted answer with different times): the nearest later entry.
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    const fact = (n: number) => ({ kind: "claim", recorded_at: secs(n), agent: "reviewer" })
+    let later = false
+    const tab = await openTab(origin, crafted("Session 1", () => ({ facts: Array.from({ length: 30 }, (_, i) => fact((later ? 1000 : 0) + i)) })))
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("journal", () => entriesOf(tab).length === 30)
+    tab.dom.window.scrollTo(0, 400 + 15 * 80)
+    tab.history.back()
+    await until("list", () => tab.dom.views()[0] === "list")
+    later = true
+    tab.history.forward()
+    await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 30)
+    // Everything is later than the anchor, so the nearest later entry is the first one: near the top of the journal.
+    expect(tab.dom.scrollY).toBeLessThanOrEqual(400)
+  })
+})
+
+test("a named return keeps the invoking link visible and focused; a link already in view leaves the reading position where it was", async () => {
+  await withSite(nativeInventory(familyRows), async (origin, site) => {
+    for (let i = 0; i < 109; i++) site.record("ses_0", "reviewer")
+    site.record("ses_1", "worker")
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 50)
+    tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
+    tab.click("more"); await until("third page", () => entriesOf(tab).length === 109)
+    const link = () => linksIn(tab, "children")[0]!
+    // At the top, with the link in view: leave and return, and the viewport is unchanged.
+    tab.dom.window.scrollTo(0, 0)
+    link().click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    tab.click("return")
+    await until("restored", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+    expect(tab.dom.active).toBe(link())
+    expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
+    expect(tab.dom.scrollY).toBe(0)
+    // Deep in the journal: the invoking link is still the focused control and is brought into view.
+    tab.dom.window.scrollTo(0, 400 + 90 * 80)
+    link().click()
+    await until("child again", () => tab.dom.text("h-session") === "Session 2")
+    tab.click("return")
+    await until("restored again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+    expect(tab.dom.active).toBe(link())
+    expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
+  })
+})
+
+test("the page takes over scroll restoration so the saved reading position is the only one applied", async () => {
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    expect(tab.history.scrollRestoration).toBe("manual")
   })
 })
 
