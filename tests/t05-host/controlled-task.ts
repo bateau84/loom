@@ -1,4 +1,5 @@
 import type { ControlledPortionHistory } from "../../src/controlled-evaluator.js"
+import type { ControlledPublicEvent } from "../../src/controlled-public-events.js"
 
 type Claim = ControlledPortionHistory["scope"]["criterion"]
 type Portion = "rollback" | "inventory"
@@ -34,12 +35,16 @@ export class ControlledTaskFixture {
     }
   }
 
-  read(portion: Portion): { history: ControlledPortionHistory; current: () => boolean } {
+  read(portion: Portion): { history: ControlledPortionHistory; publicEvents: ControlledPublicEvent[]; current: () => boolean } {
     const stream = this.#streams.get(portion)
     if (!stream) throw new Error("Unknown controlled portion")
     const history = structuredClone(stream)
     const version = stream.currentVersion
-    return { history, current: () => this.#streams.get(portion)?.currentVersion === version &&
+    const publicEvents = history.versions.map(({ version, event }) => ({
+      namespace: history.namespace, task: history.task, criterion: structuredClone(history.scope.criterion),
+      portion: history.scope.portion, version, event: structuredClone(event),
+    }))
+    return { history, publicEvents, current: () => this.#streams.get(portion)?.currentVersion === version &&
       JSON.stringify(this.#streams.get(portion)) === JSON.stringify(history) }
   }
 
