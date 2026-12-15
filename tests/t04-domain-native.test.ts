@@ -7,7 +7,7 @@ import { createHash } from "node:crypto"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
 import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, preparePageRecording, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, executeExactReadSelection, resumeExactContinuation, resumeExactOrigin, stageExactOrigin, stageCurrentLedgerRead, finishLocalLedgerRead, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
-import { fixture as producerFixture, count } from "./t03-preparation/fixture.js"
+import { fixture as producerFixture, count, pinOf } from "./t03-preparation/fixture.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -399,6 +399,67 @@ test("returned page recording replays controlled basis before the real Store app
     expect(count(f.db)).toBe(before)
     pauseFinal=undefined
     await record(ref,second)
+    expect(count(f.db)).toBe(before+1)
+  }finally{registry.clear();f.close()}
+},15000)
+
+test("page recording keeps controlled support scoped to each published parent plan",async()=>{
+  const f=producerFixture(),registry=new SemanticAcknowledgements()
+  const actor={session_id:"t03-author",agent:"author"}
+  const inv={sessionID:actor.session_id,agent:actor.agent,messageID:"message",callID:"call"}
+  const actual={actor,message_id:inv.messageID,call_id:inv.callID,store_instance_id:registry.instance,
+    location:{directory:f.project,project_id:"t03-local",workspace_id:null,state_path:f.path}}
+  const x=f.store.record({session_id:"x",agent:"author"},undefined,{kind:"result",statement:"Synthetic X"})
+  const s=f.store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"Synthetic S"})
+  const xp=pinOf(f.store,x),sp=pinOf(f.store,s),tp=f.sourcePin
+  const claim=(pin:LocalResolvedLedgerPin)=>({record:pin.key,revision:pin.revision,slot:0})
+  const authority={invocation:inv,limits,inventoryResources:[f.path],assertRoute(){},assertAudience(){},assertSession(){},
+    assertBasis(){},assertNative(){},
+    controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
+      return keys.flatMap(key=>{
+        const id=key.record.record_id
+        if(id!==x.id&&id!==s.id)return []
+        const scope={namespace:"n",task:"t",criterion:key,portion:"p",subjectRevision:"s",conditions:"c"}
+        const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
+        const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,
+          predecessors:[],support:{kind:"pin" as const,pin:claim(id===x.id?sp:tp)}}
+        return [{history:{namespace:"n",task:"t",scope,currentVersion:3,versions:[
+          {version:1,event:{kind:"commitment" as const,scope}},
+          {version:2,event:{kind:"mandate" as const,mandate}},
+          {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]
+      })
+    }}}
+  const writer={...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+    assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}
+  try{
+    const snapshots:(readonly (string|null)[])[]=[]
+    const select=async(scope:ReturnType<typeof localReadScope>,kind:"claim"|"source",exactRoots?:readonly LocalResolvedLedgerPin[])=>{
+      const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),scope,"Question",1,read=>{
+        expect([...read.controlledByPlan.values()].map(results=>results.map(result=>[result.scope.criterion.record.record_id,result.state])))
+          .toEqual(kind==="claim"?[[[x.id,"unknown"]]]:[[[s.id,"resolved"]]])
+        const basis=read.selectionBasis.controlledBasisByPlan
+        expect(basis).toBeDefined()
+        snapshots.push([...basis!])
+        expect(basis!.map(value=>value!==null)).toEqual(kind==="claim"?[true,false]:[true])
+        const [controlled]=read.controlledBasisByPlan.values()
+        expect(basis).toEqual(kind==="claim"?[controlled,null]:[controlled])
+        const candidate=read.candidates.find(c=>c.pin.key.record_id===tp.key.record_id)
+        expect(candidate).toBeDefined()
+        const pin=candidate!.pin
+        const target=kind==="claim"?{kind:"claim" as const,claim:claim(pin)}:{kind:"source" as const,pin}
+        return {ordered:[{pin,role:"significant"}],returnedTargets:[{purpose:"record-reference",target}],
+          intents:[{purpose:"record-reference",target}],serialize:tokens=>JSON.stringify(tokens)}
+      },exactRoots?{exactRoots}:undefined)
+      return {kind:"returned",target_kind:kind,handle:JSON.parse(content)[0]}
+    }
+    const a=await select("current-session","claim",[xp])
+    const b=await select(localReadScope({kind:"domains",domains:[
+      {kind:"session",session_id:actor.session_id},{kind:"session",session_id:"s"}]}),"source")
+    expect(snapshots[0]![0]).not.toBe(snapshots[1]![0])
+    const before=count(f.db),abort=signal()
+    await executeSemanticRecord(f.store,registry,actual,()=>undefined,{kind:"concern",statement:"Recorded",
+      semantic:{version:1,relations:[{kind:"addresses",target:a,scope:"fixture"}],evidence:[{ref:b,role:"citation"}]}},writer,abort,
+      (refs,admission)=>preparePageRecording(f.store,authority,abort,refs,admission),authority)
     expect(count(f.db)).toBe(before+1)
   }finally{registry.clear();f.close()}
 },15000)
