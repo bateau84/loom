@@ -7,8 +7,8 @@ timestamp: 2026-12-15T00:00:00Z
 ---
 
 **Status:** Two parts with different standing.
-**Private witness and projection: accepted; implemented locally and reviewed,
-not integrated or installed** (see "Implementation status"; no HTTP route, no
+**Private witness and projection: accepted; implemented, reviewed and passed
+installed review of the default selector, not released** (see "Implementation status"; no HTTP route, no
 browser output). **Positive release on the local site: proposed only, not
 authorized**, and blocked on the capabilities named below. The installed Session
 timeline milestone of Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`
@@ -86,6 +86,11 @@ possible; `location-services.ts:34–38,260–266`), shown by moving one Session
 A → B → A and observing each route's hooks only at the Location where the call
 ran. Until then the binding is source-derived.
 
+*Update:* the installed review shows this for the default selector on OpenCode
+2.5.1 with idle moves: each route's hooks, and the rows and private facts they
+produce, appear only at the executing Location's owner (see "Implementation
+status"). A custom selector and a move in flight are not shown.
+
 ## Private committed-writer witness (implement)
 
 Owner: the core setup closure in `src/plugin.ts`.
@@ -159,14 +164,27 @@ timeline release or milestone completion.
 
 ## Implementation status (private witness and projection)
 
-Implemented in two local, unpushed commits over this ADR's revision
-`a131e48`: `8409a1f` (witness, Store observer, projection, route wiring) and
-`9bb4c4b` (three review corrections); branch
-`t1-2-session-witness-secA-e3d57090`, tree `b94e22d5a43e8212bfcce06c5dbe76cac049e99e`.
-Independent targeted review passed that revision
-(`96440568-26a3-47e2-8587-136fe79bd276`, superseding the failed
-`e66be130-016d-4216-af59-1b845c3c6330` and its concern `499f22f7-36cd-4f2d-918a-09daa50fa3e5`).
-Not integrated, not installed, nothing pushed.
+Implemented in three local runtime commits over this ADR's revision `a131e48`:
+`8409a1f` (witness, Store observer, projection, route wiring), `9bb4c4b` (three
+review corrections) and `91224f7` (native skill content shape); branch
+`t1-2-session-witness-secA-e3d57090`. The exact runtime is `91224f7`, tree
+`a871d43c66b6436ac02d94d0a864227895ae9ff1`; the commits after it only change
+documents. Independent reviews:
+
+- `96440568-26a3-47e2-8587-136fe79bd276` passed `9bb4c4b` (superseding the failed
+  `e66be130-016d-4216-af59-1b845c3c6330` and its concern
+  `499f22f7-36cd-4f2d-918a-09daa50fa3e5`).
+- The installed review failed `4ce4ffc` on one route
+  (`6bd0ecc8-8093-447f-9743-73d32f8c9f87`, concern
+  `550d7d9c-e09f-4f11-b447-5d3c3c4dc600`): OpenCode 2.5.1 completes the native
+  skill tool with an array-valued `result.content`, and no skill receipt was
+  committed. `91224f7` fixes that route and the installed review passed it
+  (`4d954227-8047-4efa-ba6f-df0bd7586a31`). That review also carried the earlier
+  installed passes for the other routes (Loom writes, companion receipts, and the
+  context, dispatch, binding and other-Session exclusions), whose call sites,
+  binding, observer, Store and projection did not change.
+
+Nothing is pushed or activated beyond a local integration line.
 
 - **Where:** `src/session-witness.ts` (witness, incarnation), the owner-attached
   ledger observer in `src/store.ts`, `EngineeringHistory.sessionTimeline` in
@@ -186,13 +204,27 @@ Not integrated, not installed, nothing pushed.
   the whole verified prefix, not only the returned page. The projection does its
   own bounded reads (50 rows per chunk, at most 64 MiB stored bytes) because it
   must hash the exact stored bytes; it does not use the Store's `hydrateLedger`.
-- **Evidence:** typecheck and the focused suites pass (25 tests, including
-  regressions that fail on `8409a1f`); the repository gate at `9bb4c4b` under real
-  Node 24.15.0 passed: typecheck, 438 core tests, bundle build and all 144
-  `test:native` files in four isolated shards (1,544 tests, 0 failures).
-- **Still open:** the installed per-route A → B → A proof of the occurrence
-  binding, every item under "What blocks the milestone", and the positive release.
-  This implementation is not the Session timeline milestone and not a pass for it.
+  The native skill receipt accepts the pinned host's `Tool.Result.content`: a
+  string, or a non-empty array of at most 32 text parts within 128 KiB, joined
+  without a separator; a file part or any other shape records no receipt. The
+  receipt stays hash-only.
+- **Evidence:** typecheck and the witness suites pass (27 tests, including
+  regressions that fail on the previous commits); the repository gate at the
+  exact runtime `91224f7` under real Node 24.15.0 passed: typecheck, 438 core
+  tests, bundle build and all 144 `test:native` files in four isolated shards
+  (1,546 tests, 0 failures). The installed review (`4d954227`) exercised the
+  default selector with idle Session moves A → B → A on OpenCode 2.5.1: the
+  skill receipt and its private fact were attributed only to the executing
+  Location's owner, and the rows of the earlier passed routes held.
+- **Scope and limits:** installed evidence covers the default selector and idle
+  moves with fixture content only. It does not cover a move in flight, a custom
+  selector, other providers or content shapes beyond one text part, and it is not
+  a fence for any release. It does not show that an unexercised internal write
+  site is excluded.
+- **Still open:** every item under "What blocks the milestone", the
+  release-time validity of a Session's admission, and the positive release,
+  which stays blocked and private to the owner. This implementation is not the
+  Session timeline milestone and not a pass for it.
 
 ## Positive release (proposed, not authorized)
 
@@ -228,7 +260,7 @@ links child Sessions. The confirmed representation provides neither. Missing:
 | Approved vocabulary for actor identity (and, if wanted, tool and skill names), with the source that makes each name authoritative | Authority decision | User through General |
 | Positive basis for releasing the native parent-to-child relation, or a host-verified binding from a dispatch call to its child | Authority decision, or host capability (none found: `5368e0c1`, `3b0c250e`) | User through General; OpenCode for the host capability |
 | Validity of the Session's admission through the synchronous release handoff, such as a host-maintained Session location version readable without yielding, or an approved rule that bound history does not depend on current location | Host capability, or authority decision | OpenCode; user through General |
-| Installed per-route A → B → A proof of the occurrence binding | Evidence | Reviewer |
+| Installed per-route A → B → A proof of the occurrence binding | Evidence | Reviewer: **passed** for the default selector and idle moves (`4d954227`); a custom selector and a move in flight remain unshown |
 
 ## Options considered
 
