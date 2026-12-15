@@ -3,4 +3,4 @@
 - [Understand a Session and its accumulated learning](ds-001-session-learning.md)
 - [DS-002 — Discover and reuse engineering knowledge (D01)](ds-002-semantic-knowledge-experience.md)
 - [DS-003 — Semantic knowledge interfaces (D02.3 candidate — C02 reconciliation with A02.5)](ds-003-semantic-knowledge-interfaces.md)
-- [DS-004 — Loom Ltd. engineering journal](ds-004-loom-ltd-journal.md) — Intended read-only journal; the first installed slice is the neutral Session list.
+- [DS-004 — Loom Ltd. engineering journal](ds-004-loom-ltd-journal.md) — Intended read-only journal; the first installed slice is the neutral Session list, and the Session journal with family links is implemented locally, pending review.

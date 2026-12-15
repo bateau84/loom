@@ -238,17 +238,70 @@ that limited scope honestly. For genuine installed checks, compare the visible
 account with the corresponding permitted structured history and originals.
 Neither a fictional example nor an entirely withheld history proves success.
 
+## Second slice: Session journal (implemented locally; independent and installed review pending)
+
+[ADR-005](../../architecture/decisions/adr-005-live-witnessed-session-timeline.md)
+§B releases a closed journal per Session and the page now shows it. This is
+implemented in a local commit and **not yet reviewed independently or installed**;
+nothing here is installed-browser evidence. It replaces the first slice's
+"History isn't available for this Session yet" panel for a Session that has a
+journal. The first slice's list, paging, Back and Forward and narrow-width
+behavior are otherwise unchanged.
+
+- **Opening a Session** takes one request for that Session's journal. The page
+  no longer asks the catalog to re-select it, so a Session that moved, was
+  archived, renamed or deleted in OpenCode still shows what this instance
+  recorded for it, as the user's occurrence rule requires.
+- **The journal** lists entries oldest first under one heading per local date,
+  each with the time Loom recorded it (never presented as when the work ran), the
+  fixed kind (for example Tool started, Review lens loaded, Assessment) and the
+  configured agent that did it, as plain text. Tool, skill and lens entries say
+  "Observed by Loom"; claims, results, concerns, assessments, QA, completion
+  reports, reopenings, questions and answers say "Reported by the agent, not
+  independently checked", so a reported completion is never read as verified. The
+  reader's time zone is named. A fixed note says the journal shows only activity
+  this OpenCode instance recorded and could verify, and that earlier work, other
+  instances and some later activity may be missing.
+- **Family.** A Session shows its Parent Session and its Child Sessions as links
+  named "Session N". Opening one is a new destination with its own journal and a
+  named return ("Back to Session 2"); Back, Forward and the return put focus back
+  on the link that opened it. A link states family only, never which assignment,
+  prompt or result produced the child. Links appear only between Sessions this
+  instance recorded, on the first page, and only on the qualified OpenCode host.
+  A link may open a Session the list does not show; Back to Sessions still lands
+  on the list.
+- **Later activity.** Fifty entries load at a time. **Show later activity**
+  appends the next entries and moves focus to the first new one; a failure leaves
+  what was read in place with a named notice and the button focused.
+- **States.** A Session with nothing verified says so and does not claim that
+  nothing happened. When the journal cannot be shown the panel says "History isn't
+  available for this Session right now" with the way back and no reason. A
+  destination that cannot be read again on Back or Forward is "This view changed".
+- **Keyboard and narrow widths.** Every control is a native link or button in
+  reading order, with no positive tab stops; entries take programmatic focus only.
+  Family links are at least 44 px tall. At 760 px and below entries stack in one
+  column, long configured IDs wrap rather than truncate, and the Session rail
+  stays behind Browse Sessions.
+- **Still not built:** Plan, Related Actions, evidence disclosures, Dispatch
+  prompt and Subagent return, assignments, the team panel and portraits, the
+  overlap strip, working-directory grouping, child contributions shown inside the
+  parent's journal, a return to an originating assignment, and several projects.
+  Appended later pages are not replayed after Back (the first page is read
+  again). This slice has had no assistive-technology review or WCAG
+  certification.
+
 ## First installed slice (implemented; installed browser review passed for this slice)
 
-The local site currently delivers only the neutral Session list of the
+The local site as that review saw it delivered only the neutral Session list of the
 OpenCode instance that serves it ([ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md)),
 in this reference's masthead, rail and reading-pane structure. An independent
 installed-browser review passed this slice at `bf51efc`: keyboard list and
 Session navigation, Back and Forward with focus return, 1280 px and 320 px with
 200% text, and catalog outage and restart recovery. That is not assistive-technology
 or WCAG certification, and it does not cover the Timeline, Plan or evidence
-views, other instances or directory grouping, none of which is built. The slice
-delivers:
+views, other instances or directory grouping, none of which is built. That
+review is carried by the list, paging and navigation behavior only: the second
+slice above changes what opening a Session shows. The first slice delivered:
 
 - One **Current project** entry and one **Unknown working directory** group.
   Sessions are “Session N”, numbered in the order the page first saw them.
@@ -288,4 +341,5 @@ delivers:
 - [Compare Plans (US-010)](../user-stories/us-010-compare-action-plans.md) · [Switch Actions (SC-010)](../scenarios/sc-010-switch-action-plans.md)
 - [Access changes and restart (SC-011)](../scenarios/sc-011-recover-journal-access.md)
 - [Local Session discovery boundaries (ARD-021)](../../architecture/design/ard-021-paired-local-session-discovery.md) and [ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md) — proposed boundaries and the neutral catalog slice, not a permission grant.
+- [Witnessed Session timeline and its §B release contract (ADR-005)](../../architecture/decisions/adr-005-live-witnessed-session-timeline.md) — what the journal may show and why.
 - [Progressive navigation (QS-006)](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) — separate qualification, not established by the design.

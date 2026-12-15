@@ -11,11 +11,13 @@ timestamp: 2026-12-15T00:00:00Z
 installed review of the default selector, not released** (see "Implementation status"; no HTTP route, no
 browser output). **Eligibility after a Session moves or changes: decided by the
 user** (answer `8ae14312`, see "Eligibility after the Session moves or
-changes"). **Release contract on the local site (§B): accepted, not
-implemented.** The user approved the actor label (answer `d5148b03`, choice A1)
-and Parent/Child Session links (answer `6f9cb905`, choice B1); see "Release
-contract (§B)". Nothing is served until that contract is implemented, passes
-its confirmation and is integrated by General. The installed Session
+changes"). **Release contract on the local site (§B): accepted; implemented
+locally (not pushed, not installed); independent review and installed
+confirmation pending.** The user approved the actor label (answer `d5148b03`,
+choice A1) and Parent/Child Session links (answer `6f9cb905`, choice B1); see
+"Release contract (§B)" and "Implementation status (§B)". No installed Loom
+serves the route until that implementation passes its independent review and
+installed confirmation and is integrated by General. The installed Session
 timeline milestone of Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`
 stays **open** until then. Base: `ea5818b125b09c05024ae79683f3d2b17fcd2c1b`. Loom source
 cited at `bf51efcd368b532de45c929ec9d9b7f6d39d4687` (runtime code unchanged in
@@ -53,9 +55,10 @@ not approve any field, child relation, source grant or HTTP release.
 ## Satisfies
 
 - [BR-010: installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
-  **not yet satisfied.** The private projection exists; "Release contract
-  (§B)" defines the attributed chronology with child navigation that satisfies
-  the installed increment once implemented and confirmed.
+  **not yet satisfied.** "Release contract (§B)" defines the attributed
+  chronology with child navigation; it is implemented locally and awaits
+  independent review and installed confirmation, which are what satisfy the
+  installed increment.
 - [BR-011: local startup](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md):
   the ADR-004 listener is unchanged; §B adds one route behind the same gate.
 - [OC-003: disclosure](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
@@ -248,11 +251,12 @@ Nothing is pushed or activated beyond a local integration line.
   selector, other providers or content shapes beyond one text part, and it is not
   a fence for any release. It does not show that an unexercised internal write
   site is excluded.
-- **Still open:** the implementation and confirmation of "Release contract
-  (§B)". Until then everything stays private to the owner. The release-time
-  validity of a Session's admission is settled by the rule in the next section,
-  not by a host capability. This implementation is not the Session timeline
-  milestone and not a pass for it.
+- **Still open:** the independent review and installed confirmation of
+  "Release contract (§B)", which is implemented locally (see "Implementation
+  status (§B)"). Everything in this section's commits stays private to the owner.
+  The release-time validity of a Session's admission is settled by the rule in the
+  next section, not by a host capability. This implementation is not the Session
+  timeline milestone and not a pass for it.
 
 ## Eligibility after the Session moves or changes
 
@@ -321,10 +325,12 @@ a timeline release must not use them as its authority.
 ## Release contract (§B)
 
 **Standing.** Accepted (user answers `d5148b03`, A1, and `6f9cb905`, B1, over
-proposal `6925ce65`); not implemented. It adds disclosure classes for this view
-only. It adds no capture, no persistence, no Store schema change and no change to
-witness admission. Nothing is served until an implementation passes
-"Confirmation of §B" and General integrates it.
+proposal `6925ce65`); implemented locally, see "Implementation status (§B)". It
+adds disclosure classes for this view only. It adds no capture, no persistence,
+no Store schema change and no change to witness admission. No installed Loom
+serves it until the implementation passes "Confirmation of §B" (local proof
+recorded below; independent review and installed confirmation pending) and
+General integrates it.
 
 **What a reader sees.** For one Session reached by a catalog handle: its
 neutral label, an ordered list of facts (fixed kind, recorded time and agent),
@@ -398,10 +404,15 @@ which dispatch, prompt, completion or result produced or used the child
 (`5368e0c1`, `3b0c250e`).
 
 **Host version.** The immutability is source-qualified for OpenCode 2.5.1 only.
-Loom has no runtime host-version check, so the host qualification for any
-OpenCode upgrade must re-check the three source points above; if any fails,
-withhold family links (B1) until corrected. The agent label and the timeline do
-not depend on this.
+The implementation does not rely on the qualification alone: the owner reads and
+releases family links only when the host reports exactly
+`QUALIFIED_OPENCODE_HOST` (`2.5.1`, `src/host-version.ts`) as `ctx.app.version`.
+Any other reported version, or none, reads nothing and releases no link, without
+a placeholder. (The accepted text said Loom had no runtime check; the existing
+gate supplies one, and withholding on an unqualified identity is the stricter
+reading of "withhold family links (B1)".) Adopting a new host still needs the
+requalification of the three source points above and a change of that one value.
+The agent label and the timeline do not depend on this.
 
 ### Hold through send
 
@@ -460,6 +471,98 @@ the old site keeps the facts and links; deleting the child omits its link while
 its journal stays reachable by handle; the new route obeys the same-origin gate;
 the full response bytes contain no tool or skill names, text, IDs or verdicts.
 
+## Implementation status (§B)
+
+Implemented in one local runtime commit, `596dbcf3bd010519b1a519857b9efb5e2a58c806`
+(tree `2c75ac7a06a6c1d23971365438b127d0608c86b9`), on branch
+`t1-3-session-journal-secB-e3d57090` over this ADR's docs-only revision
+`78f6b36`. Not pushed, installed or activated. The independent review and the
+installed confirmation are **pending and not claimed**; this is not the Session
+timeline milestone.
+
+- **Where:** `EngineeringHistory.sessionTimeline` (`src/engineering-history.ts`)
+  returns each event's agent label read from the bytes it just verified, and
+  `releasedFact` is the one projection the owner and the browser share;
+  `src/session-journal.ts` owns the ordering rule (native family reads, then one
+  synchronous block); `src/session-catalog.ts` (`createSessionHandles`) is the
+  one handle table the catalog and journal share; `src/dashboard-listener.ts`
+  serves `POST /catalog/session/timeline` behind the ADR-004 gate and limits;
+  `src/dashboard-page.ts` shows the journal; `src/plugin.ts` and `server.ts` wire
+  it. The witness gains two read accessors only (`sessions()`, `hasRows()`).
+  Capture, Store schema, witness admission, catalog pages and `select` are
+  unchanged.
+- **How the text was read where it left a choice:**
+  1. *Wire.* The success body has exactly the five keys of "Route" and no
+     `status`; every unavailability is the catalog's `{"status":"unavailable"}`,
+     so a client tells them apart by that one key. Fact keys are `kind`,
+     `recorded_at`, `agent`, in that order.
+  2. *Family on the first page.* Parent and Child links are read and sent on the
+     first page only; later pages carry `parent: null` and `children: []`. The
+     request's budget of 50 native reads includes the requested Session's own
+     read, so at most 49 other witnessed Sessions, in first-admission order, are
+     examined as possible children. No completeness is claimed.
+  3. *Host gate.* See "Host version": the association is withheld unless
+     `ctx.app.version` is exactly the qualified host; nothing is read otherwise.
+  4. *Continuation.* An opaque 64-hex token bound to this owner, the Session and
+     the last returned position; the 64 newest are kept and a token works only
+     with its own Session's handle.
+  5. *Handles for links* are issued from the shared table inside the synchronous
+     block, after both endpoints are rechecked; a full table omits the link.
+  6. *The page opens a Session with the timeline request alone*, never the
+     catalog's `select`, so a Session that moved, was archived, renamed or deleted
+     in OpenCode keeps its facts (`8ae14312`). The answer cannot tell a stale
+     handle from a failed verification, so both show "History isn't available for
+     this Session right now" with the way back; a destination that fails when
+     re-read on Back or Forward is the "This view changed" state.
+  7. *Observed and reported.* The page labels tool, skill and lens entries
+     "Observed by Loom" and all authored kinds "Reported by the agent, not
+     independently checked", derived from the fixed kind alone.
+- **Local confirmation of §B** (all with real Store instances, the real witness,
+  projection, handle table, listener and page script): the agent equals the stored
+  `agent`, and empty, space-containing, 65-character, non-ASCII, leading-dot,
+  trailing-newline and non-string values give `Agent`; rewritten, deleted or
+  classified rows, an invalidated or disposed witness and unknown, forged or stale
+  handles and continuations give the one unavailable answer, byte for byte; the
+  success key set is exactly the contract's; a fork, a failed read, an unsupported
+  native shape, an unwitnessed Session and a full handle table each omit only their
+  own link; at most 50 native reads serve a request and later pages read none; the
+  facts, rows changed, an owner ended or a witness invalidated while a lookup is in
+  flight decide the answer after it; a probe shows nothing yields between the
+  projection and the hand-over; a moved, archived, renamed or deleted Session keeps
+  its facts and links while the catalog's own `select` refuses it; an unqualified
+  host reads nothing and links nothing; the browser's facts equal the owner's own
+  projection field for field; no tool, skill or lens name, outcome, text, record
+  ID, ledger position or native ID is in any response byte; the listener applies the
+  same same-origin gate and limits and answers malformed bodies with 400.
+- **Evidence (local, at the exact runtime `596dbcf`):** the repository gate ran in
+  a genuine detached checkout with the locked dependencies (identical `bun.lock`,
+  `@opencode/plugin` 2.4.2, TypeScript 7.0.2), real Node 24.15.0 and Bun 1.4.5,
+  private PID and network namespaces, a read-only root, an isolated HOME and XDG
+  and a private 512 MiB tmpfs `TMPDIR`: `bun run typecheck` exit 0; `bun run
+  test:core` 438 pass, 0 fail; `bun build server.ts --target=bun --external
+  @opencode/plugin` bundled 84 modules; and `bun run test:native --timeout 60000
+  --shard=N/4` for N = 1 to 4, each exit 0 with 521, 346, 386 and 329 passing and
+  0 failing tests over 37, 37, 36 and 36 files (146 files, the number the
+  `test:native` globs expand to; 1,582 tests). Lanes ran two at a time and none was
+  retried. Commit `466d994` then added one test-only case (the synchronous block's
+  exception path); it was checked by `tsc --noEmit` and its own file (17 pass), not
+  by a second full gate. Deliberate defects in the host gate, the synchronous
+  hand-over, the agent fallback, the both-ends admission check and the page's wire
+  checks each failed a named test and were restored. A smoke check of the page
+  against a throwaway server in a real Chrome (not independent, not the installed
+  host) showed entries and links, the keyboard order Tab and Enter follow, focus
+  returning to the originating link, and no horizontal scroll at 320 px. The pinned
+  CI toolchain (Bun 1.4.2, Node 22) was not run.
+- **Limits.** Nothing here is installed evidence: the automated page tests run the
+  page's own script in a simulated DOM that applies the stylesheet's display rules
+  only (the real-browser smoke check above is the implementer's own, against a
+  fixture server), and there is no assistive-technology or WCAG certification.
+  The default selector and idle moves remain the only installed binding evidence
+  (`4d954227`); a custom selector and a move in flight are still not shown. Native
+  family reads have no timeout of their own. A family link is source-qualified for
+  OpenCode 2.5.1 only. Appended later pages are not replayed after Back; the first
+  page is read again.
+
 ## What blocks the milestone
 
 The accepted milestone needs a readable chronology that says who acted and
@@ -470,7 +573,7 @@ implementation and proof:
 | --- | --- | --- |
 | Approved vocabulary for actor identity, with its authoritative source | Authority decision | **Settled**: configured agent ID from the witnessed row (A1, `d5148b03`). Tool and skill names stay unapproved and excluded |
 | Positive basis for releasing the native parent-to-child relation | Authority decision | **Settled** for family links only (B1, `6f9cb905`). A host-verified binding from a dispatch call to its child still does not exist (`5368e0c1`, `3b0c250e`) and is not claimed |
-| Implementation of §B and its local confirmation | Implementation | Coder; independent review |
+| Implementation of §B and its local confirmation | Implementation | Coder (**done locally**, see "Implementation status (§B)"); independent review pending |
 | Installed confirmation of §B | Evidence | Reviewer, on OpenCode 2.5.1 |
 | Validity of the Session's admission through the synchronous release handoff | Authority decision | **Settled** by the user's occurrence-bound rule (`8ae14312`); see "Eligibility after the Session moves or changes". No host capability is needed |
 | Installed per-route A → B → A proof of the occurrence binding | Evidence | Reviewer: **passed** for the default selector and idle moves (`4d954227`); a custom selector and a move in flight remain unshown |

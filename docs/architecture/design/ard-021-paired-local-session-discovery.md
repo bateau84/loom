@@ -128,8 +128,9 @@ witness), a private projection and the accepted release contract (§B):
 fixed kinds, recorded times, the configured agent ID from each witnessed row,
 and native Parent/Child Session links between independently eligible journals.
 Witnessed facts stay eligible where they were recorded for the serving
-instance's life, whatever later happens to the Session. §B is not yet
-implemented; nothing is served until it is. The smallest positive
+instance's life, whatever later happens to the Session. §B is implemented
+locally (a gated `POST /catalog/session/timeline`); no installed Loom serves it
+until its independent review and installed confirmation pass. The smallest positive
 rule for a competent Loom owner is a closed representation of its own
 Session-local recording facts: ordered opaque event identities, validated
 record-kind enum and owner-generated recording time, with explicit coverage.

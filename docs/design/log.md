@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-15
 
+- Added a "Second slice: Session journal" section to the [DS-004 engineering journal](design-spec/ds-004-loom-ltd-journal.md) and marked the first slice's Session panel as superseded for opening a Session: the page now shows a dated journal of the activity the serving instance recorded and verified (fixed kind, recorded time, configured agent, observed or reported), Parent and Child Session links with a named return, later-activity paging and honest empty and unavailable states. Implemented locally; independent and installed review pending. Plan, evidence, team, overlap strip and portraits remain unbuilt.
+
 - Added the [Loom Ltd. visual language](../../DESIGN.md), the approved fictional HTML study (`prototypes/loom-ltd.html`), the [engineering journal experience (DS-004)](design-spec/ds-004-loom-ltd-journal.md), [stories US-008–010](user-stories/index.md) and [scenarios SC-008–011](scenarios/index.md), and indexed them. Pairing is withdrawn: DS-004 and SC-008/011 start at the Session list, and DS-004 states what the first installed slice (the neutral Session list) delivers and does not.
 
 - Updated the [DS-004 first installed slice](design-spec/ds-004-loom-ltd-journal.md) to record the passed independent installed-browser review of the neutral Session list at `bf51efc`, with its limits (no assistive-technology or WCAG certification, no Timeline, Plan, evidence, other instances or grouping). No design change.
