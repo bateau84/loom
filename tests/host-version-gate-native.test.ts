@@ -45,20 +45,29 @@ test("controlled source is bound to actual invocation and admitted before acquis
     const ctx={app:{version:QUALIFIED_OPENCODE_HOST},location:{project:{id:"p"},directory,workspaceID:null},
       permission:{assert:async()=>{calls.push("native")}}} as any
     const tc={sessionID:"s",agent:"a",messageID:"m",id:"c",signal:controller.signal}
+    const deployment={project_id:"p",workspace_id:null,directory,state_path:state}
+    const fixture=new ControlledTaskFixture(keys[0]!,{...keys[0]!,slot:0})
+    fixture.designate("rollback",{invocation:{sessionID:tc.sessionID,agent:tc.agent,messageID:tc.messageID,callID:tc.id},
+      location:deployment,codemode:false,purpose:"record-reference",signal:controller.signal},store.reviews.storeID)
     const owner={limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
       assertInvocation(){},assertAudience(){calls.push("audience")},assertBasis(){},
       controlledTask:{eligible(actual:any,id:string){expect(actual.invocation.callID).toBe("c");expect(id).toBe(store.reviews.storeID);return true},
-        async read(actual:any,id:string,keys:any,bound:any){calls.push("read");expect(actual.purpose).toBe("record-reference")
-          expect(id).toBe(store.reviews.storeID);expect(keys).toHaveLength(1);expect(keys[0].record.record_id).toBe("r");expect(bound.maxBytes).toBeGreaterThan(0)
-          const fixture=new ControlledTaskFixture(keys[0],{...keys[0],slot:0})
-          return {value:fixture.readClaim(keys[0]).map(portion=>({...portion,current:()=>generation===1&&portion.current()})),bytes:1}}}} as unknown as NativeLedgerReadOwner
-    const native=nativeLedgerReadAuthority(ctx,tc,store,{project_id:"p",workspace_id:null,directory,state_path:state},
-      {instance:"i"} as any,owner,controller.signal,"record-reference")
+        async read(actual:any,id:string,actualKeys:any,bound:any){calls.push("read");expect(actual.purpose).toBe("record-reference")
+          expect(id).toBe(store.reviews.storeID);expect(actualKeys).toEqual(keys);expect(bound.maxBytes).toBeGreaterThan(0)
+          const portion=fixture.readDesignated("rollback",actual,id)
+          return {value:portion?[{...portion,current:()=>generation===1&&portion.current()}]:[],bytes:1}}}} as unknown as NativeLedgerReadOwner
+    const native=nativeLedgerReadAuthority(ctx,tc,store,deployment,
+      {instance:"i"} as any,owner,controller.signal,"record-reference",controller.signal)
     const result=await native.authority.controlledTask!.read(keys,new SemanticReadBudget(native.signal,owner.limits))
     expect(result?.[0]?.current()).toBe(true)
     generation++
     expect(result?.[0]?.current()).toBe(false)
     expect(calls).toEqual(["audience","native","read"])
+    const other=nativeLedgerReadAuthority(ctx,{...tc,sessionID:"other"},store,deployment,
+      {instance:"i"} as any,owner,controller.signal,"record-reference",controller.signal)
+    expect(await other.authority.controlledTask!.read(keys,new SemanticReadBudget(other.signal,owner.limits))).toEqual([])
+    fixture.withdraw("rollback")
+    expect(await native.authority.controlledTask!.read(keys,new SemanticReadBudget(native.signal,owner.limits))).toEqual([])
     owner.assertAudience=()=>{throw new SemanticReaderUnavailable()}
     const optionalBudget=new SemanticReadBudget(native.signal,owner.limits)
     expect(await native.authority.controlledTask!.read(keys,optionalBudget)).toBeUndefined()
