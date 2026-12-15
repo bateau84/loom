@@ -1,0 +1,71 @@
+import type { ControlledPortionHistory } from "../../src/controlled-evaluator.js"
+
+type Claim = ControlledPortionHistory["scope"]["criterion"]
+type Portion = "rollback" | "inventory"
+type Event = ControlledPortionHistory["versions"][number]["event"]
+
+// This in-process source is trusted only for the controlled test task. It owns
+// separate original streams, not a view filtered from a task-wide history.
+export class ControlledTaskFixture {
+  readonly #streams = new Map<Portion, ControlledPortionHistory>()
+  readonly #unrelated: ControlledPortionHistory
+
+  constructor(claim: Claim) {
+    const hiddenScope = { namespace: "t05", task: "other-task", criterion: structuredClone(claim),
+      portion: "hidden", subjectRevision: "subject-1", conditions: "controlled" }
+    const hiddenMandate = { ...hiddenScope, id: "hidden-grant", version: "1", delegate: "other-owner",
+      acts: ["accept"] as const }
+    this.#unrelated = { namespace: hiddenScope.namespace, task: hiddenScope.task, scope: hiddenScope,
+      currentVersion: 2, versions: [
+        { version: 1, event: { kind: "commitment", scope: hiddenScope } },
+        { version: 2, event: { kind: "mandate", mandate: hiddenMandate } },
+      ] }
+    for (const portion of ["rollback", "inventory"] as const) {
+      const scope = { namespace: "t05", task: "orchard", criterion: structuredClone(claim),
+        portion, subjectRevision: "subject-1", conditions: "controlled" }
+      const mandate = { ...scope, id: `grant-${portion}`, version: "1", delegate: "orchard-owner",
+        acts: ["accept", "dismiss"] as const }
+      const events: Event[] = [{ kind: "commitment", scope }, { kind: "mandate", mandate }]
+      if (portion === "rollback") events.push({ kind: "act", act: { ...scope, id: "accept-rollback",
+        issuer: "orchard-owner", mandate: { id: mandate.id, version: mandate.version }, kind: "accept",
+        predecessors: [], support: { kind: "rationale", text: "Controlled rollback evidence checked." } } })
+      this.#streams.set(portion, { namespace: scope.namespace, task: scope.task, scope,
+        currentVersion: events.length, versions: events.map((event, i) => ({ version: i + 1, event })) })
+    }
+  }
+
+  read(portion: Portion): { history: ControlledPortionHistory; current: () => boolean } {
+    const stream = this.#streams.get(portion)
+    if (!stream) throw new Error("Unknown controlled portion")
+    const history = structuredClone(stream)
+    const version = stream.currentVersion
+    return { history, current: () => this.#streams.get(portion)?.currentVersion === version &&
+      JSON.stringify(this.#streams.get(portion)) === JSON.stringify(history) }
+  }
+
+  readClaim(claim: Claim): ReturnType<ControlledTaskFixture["read"]>[] {
+    return [...this.#streams.entries()].flatMap(([portion, stream]) => {
+      const key = stream.scope.criterion
+      return key.record.kind === claim.record.kind && key.record.store_id === claim.record.store_id &&
+        key.record.session_id === claim.record.session_id && key.record.record_id === claim.record.record_id &&
+        key.revision === claim.revision && key.slot === claim.slot ? [this.read(portion)] : []
+    })
+  }
+
+  withdraw(portion: Portion): void {
+    const stream = this.#streams.get(portion)
+    if (!stream) throw new Error("Unknown controlled portion")
+    if (stream.versions.some(({ event }) => event.kind === "withdraw-mandate")) throw new Error("Already withdrawn")
+    const version = stream.currentVersion + 1
+    stream.versions.push({ version, event: { kind: "withdraw-mandate", id: `grant-${portion}`, version: "1" } })
+    stream.currentVersion = version
+  }
+
+  changeUnrelated(): number {
+    if (this.#unrelated.currentVersion !== 2) throw new Error("Already withdrawn")
+    const version = this.#unrelated.currentVersion + 1
+    this.#unrelated.versions.push({ version, event: { kind: "withdraw-mandate", id: "hidden-grant", version: "1" } })
+    this.#unrelated.currentVersion = version
+    return version
+  }
+}
