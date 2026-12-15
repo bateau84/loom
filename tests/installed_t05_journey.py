@@ -479,6 +479,16 @@ def run(args):
                     require(len(pages)>1,"Controlled matched result did not paginate")
                     if fmt=="json":require(original is not None,"Controlled exact request offer missing")
                     return pages,contents,original
+                def check_mandate_pages(expected_intent, expected_events):
+                    structured,_,_=control_pages("json")
+                    readable_pages,readable_text,_=control_pages("markdown")
+                    require(len(structured)==len(readable_pages),"Mandate contrast page counts differ by format")
+                    for page,readable_page,text in zip(structured,readable_pages,readable_text):
+                        require(page["view"]["intent"]==expected_intent and
+                                readable_page["view"]["intent"]==expected_intent,
+                                "Mandate contrast lost exact qualification across continuation or format")
+                        assert_inert_originals(text,expected_events)
+                check_mandate_pages(intent,expected)
                 (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"rollbackControl":"absent"}))
                 absent_pages,_,absent_original=control_pages("json")
                 absent_md,absent_text,_=control_pages("markdown")
@@ -592,6 +602,8 @@ def run(args):
                                    controlled_question,capture=contrast_readable)
                 require(contrast_md["view"]["intent"]==contrast_intent,"Grant contrast differs between Markdown and JSON")
                 assert_inert_originals(contrast_readable[0],contrast_expected)
+                check_mandate_pages(contrast_intent,contrast_expected)
+                report["controlled_mandate_pagination_contrast"]="PASS"
                 host.close();host=None
                 host=boot("t05-inventory-grant-restart",{})
                 contrast_restart=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
