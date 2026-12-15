@@ -24,6 +24,7 @@ const manifest = { format: "loom-engineering-history-browser-fixtures/v1", head,
   source_sha256: {} as Record<string, string>, fixtures: [] as Array<Record<string, unknown>>,
   boundaries: [] as Array<Record<string, unknown>> }
 for (const path of ["src/engineering-history.ts", "src/engineering-history-dashboard.ts", "src/plugin.ts",
+  "src/session-trace.ts", "src/trace-timeline-html.ts",
   "tests/helpers/registered-loom.ts", "tests/helpers/engineering-history-scenarios.ts", "tests/engineering-history-browser/generate.ts",
   "tests/helpers/engineering-trajectory-fixture.ts", "src/engineering-trajectories.ts", "src/objectives.ts", "src/review-requests.ts",
   "src/retrospective-contract.ts", "src/retrospective-populations.ts", "src/evaluation-store.ts", "src/evaluator-preparation.ts", "src/learning-sources.ts",
@@ -334,6 +335,21 @@ try {
     }
     const dense = await save(f, "dense-hostile", focus, { dense: true, hostile_text: [hostile] })
     assert.ok(dense.relationships.length >= 100)
+
+    // The Session timeline uses the caller's native context, independently of the ledger above.
+    const sessionID = "timeline-reader"
+    f.nativeContexts.set(sessionID, { data: [
+      { type: "assistant", id: "partial", agent: hostile, tokens: { input: 20 }, content: [
+        { type: "tool", id: "call-review", name: "task", state: { status: "completed", input: { subagent_type: "reviewer" } } },
+      ] },
+      { type: "assistant", id: "zero", tokens: { input: 20, output: 0 }, cost: 0 },
+      { type: "assistant", id: "full", tokens: { input: 40, output: 10 }, cost: 0.04 },
+    ] })
+    const { content } = await f.tools.get("trace").execute({ operation: "timeline", response_format: "html" }, {
+      sessionID, agent: "author", messageID: "browser-timeline", id: "browser-trace", signal: new AbortController().signal,
+    })
+    await writeFile(join(output, "timeline.html"), content)
+    manifest.boundaries.push({ name: "session-timeline", sha256: sha256(content) })
   } finally { db?.close(true); await f.close() }
   await writeFile(join(output, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
   console.log(`Generated ${manifest.fixtures.length} registered-tool browser fixtures at ${output}`)
