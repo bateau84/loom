@@ -340,6 +340,8 @@ test("history renders designated portion guidance and exact original request",as
     expect(events).toEqual([...expected("rollback"),...expected("inventory")])
     const markdown=await executeSemanticHistory(f.store,registry,context,authority,abort,{...query,response_format:"markdown"})
     expect(markdown).toContain("Admitted request and current guidance")
+    expect(markdown).toContain("\n\nInert canonical JSON source event quotations:\n\n\\{")
+    expect(markdown).not.toContain("\\u000aInert canonical JSON source event quotations")
     expect((decodeSemanticHistoryEnvelope(markdown,true).view as any).intent).toEqual(result.view.intent)
     source.withdraw("rollback")
     source.designate("rollback",actual,storeID)
