@@ -8,6 +8,8 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { prepareCurrentLedgerRead } from "../src/semantic-domain.js"
+import { SemanticReadInvalidated } from "../src/semantic-reader.js"
 
 // Exactly one qualified host; earlier and neighbouring versions fail closed.
 test("the qualified OpenCode host is exactly 2.5.1 and separate from the plugin SDK", async () => {
@@ -54,5 +56,55 @@ test("controlled source is bound to actual invocation and admitted before acquis
     generation++
     expect(result?.current()).toBe(false)
     expect(calls).toEqual(["audience","native","read"])
+    owner.assertAudience=()=>{throw new SemanticReaderUnavailable()}
+    const optionalBudget=new SemanticReadBudget(native.signal,owner.limits)
+    expect(await native.authority.controlledTask!.read(keys,optionalBudget)).toBeUndefined()
+    optionalBudget.check()
+    owner.assertAudience=()=>{}
+    const refusal={_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
+    ctx.permission.assert=async()=>{throw refusal}
+    const refusedBudget=new SemanticReadBudget(native.signal,owner.limits)
+    await expect(native.authority.controlledTask!.read(keys,refusedBudget)).rejects.toBe(refusal)
+    expect(()=>refusedBudget.check()).toThrow(SemanticReaderUnavailable)
   } finally {db.close();rmSync(dir,{recursive:true,force:true})}
+})
+
+test("native controlled source is checked after paused final for release and append",async()=>{
+  for(const append of [false,true])for(const changed of [false,true]){
+    const dir=mkdtempSync(join(tmpdir(),"loom-controlled-domain-"))
+    const db=new Database(join(dir,"state.sqlite")),store=new Store(db),controller=new AbortController()
+    try{
+      store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"request"})
+      const directory=process.cwd(),state=store.captureScope()
+      if(typeof state!=="string")throw new Error("expected file-backed store")
+      let generation=1,entered!:()=>void,resume!:()=>void
+      const paused=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>resume=r)
+      const calls:string[][]=[]
+      const ctx={app:{version:QUALIFIED_OPENCODE_HOST},location:{project:{id:"p"},directory,workspaceID:null},
+        session:{get:async({sessionID}:any)=>({id:sessionID,projectID:"p",location:{directory,workspaceID:null}})},
+        permission:{assert:async(req:any)=>{calls.push(req.resources);if(req.metadata.view_sha256){entered();await gate}}}} as any
+      const owner={limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+        assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
+        controlledTask:{eligible(){return true},async read(_actual:any,_id:string,keys:any[]){
+          const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
+          return {value:{snapshot:{namespace:"n",task:"t",currentVersion:1,versions:[{version:1,event:{kind:"commitment",scope}}]},current:()=>generation===1},bytes:128}
+        }}} as unknown as NativeLedgerReadOwner
+      const tc={sessionID:"s",agent:"a",messageID:"m",id:"c",signal:controller.signal}
+      const native=nativeLedgerReadAuthority(ctx,tc,store,{project_id:"p",workspace_id:null,directory,state_path:state},
+        {instance:"i"} as any,owner,controller.signal)
+      const read=await prepareCurrentLedgerRead(store,native.authority,native.signal,"current-location",0)
+      const controlled="loom:evidence:external:controlled-task:read:recipient:s"
+      let wrote=false
+      const run=read.release("{}",0,append?{authorize:async()=>{},append:verify=>{
+        verify();store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"appended"});wrote=true
+      }}:undefined)
+      await paused
+      if(changed)generation++
+      resume()
+      if(changed)await expect(run).rejects.toBeInstanceOf(SemanticReadInvalidated)
+      else expect(await run).toBe("{}")
+      expect(wrote).toBe(append&&!changed)
+      expect(calls.at(-1)).toContain(controlled)
+    }finally{db.close();rmSync(dir,{recursive:true,force:true})}
+  }
 })

@@ -119,7 +119,7 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
       signal.throwIfAborted()
       if(keys.some(key=>key.record.store_id!==storeID))return refuse()
       const req=semanticNativeReadRequest(invocation,[resource])
-      await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
+      if(!await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req),true))return undefined
       const result=await budget.external(resource,"original",bound=>source.read(actual,storeID,keys,bound))
       if(!result)return undefined
       return Object.freeze({snapshot:result.snapshot,current:()=>!signal.aborted&&store.captureScope()===location.state_path&&result.current()})

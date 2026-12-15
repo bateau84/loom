@@ -261,6 +261,45 @@ test("changed pinned material before final assertion invalidates without release
   }finally{f.db.close()}
 })
 
+test("controlled contribution is bound to final release and append",async()=>{
+  for(const append of [false,true]) for(const changed of [false,true]){
+    const f=fixture(["a"])
+    try{
+      const o=owner(),resource="fixture:controlled",generation={value:1}
+      const authority={...o.authority,assertBasis(){},
+        controlledTask:{resource,async read(keys:any[]){
+          const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
+          return {snapshot:{namespace:"n",task:"t",currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>generation.value===1}
+        }},
+        async assertNative(request:any){o.authority.assertNative(request);if(changed&&request.metadata.view_sha256)generation.value++}}
+      const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+      expect(read.resources).toContain(resource)
+      let wrote=false
+      const run=read.release("{}",0,append?{authorize:async()=>{},append:verify=>{verify();wrote=true}}:undefined)
+      if(changed)await expect(run).rejects.toBeInstanceOf(SemanticReadInvalidated)
+      else expect(await run).toBe("{}")
+      expect(wrote).toBe(append&&!changed)
+      expect(o.calls.at(-1)).toContain(resource)
+    }finally{f.db.close()}
+  }
+})
+
+test("unmatched controlled criterion contributes no final resource",async()=>{
+  const f=fixture(["a"])
+  try{
+    const o=owner(),resource="fixture:controlled"
+    const authority={...o.authority,assertBasis(){},controlledTask:{resource,async read(keys:any[]){
+      const criterion={...keys[0],revision:"different"}
+      const scope={namespace:"n",task:"t",criterion,portion:"p",subjectRevision:"s",conditions:"c"}
+      return {snapshot:{namespace:"n",task:"t",currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>false}
+    }}}
+    const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+    expect(read.resources).not.toContain(resource)
+    expect(await read.release("{}",0)).toBe("{}")
+    expect(o.calls.at(-1)).not.toContain(resource)
+  }finally{f.db.close()}
+})
+
 
 test("evidence-bearing ordinary assessment retains its exact observation and eligible locator basis",async()=>{
   const db=new Database(":memory:"),store=new Store(db)

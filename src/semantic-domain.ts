@@ -8,7 +8,7 @@ import type { Store } from "./store.js"
 import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIPin, type GitHubCIStage, type GitHubCIFrontier, validCIFrontier, FORWARD_ATTEMPT_PAIRS, type DocumentContinuityEvidence, type DocumentContinuity } from "./external-originals.js"
 import { isDocumentPin, type GitHubDocumentPin } from "./semantic-github-pin.js"
 import { SemanticReadBudget, SEMANTIC_READ_LIMITS, futureReadFits, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
-import type { ControlledSnapshot } from "./controlled-evaluator.js"
+import { evaluateControlledTask, type ControlledSnapshot } from "./controlled-evaluator.js"
 import type { LocalClaimKey } from "./semantic-meaning.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
@@ -494,6 +494,28 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   // or scanning of unadmitted records.
   type ContinuityFact=Readonly<{record:LocalResolvedLedgerPin;slot:number;fact:DocumentContinuity}>
   const ownerReads=new Map(stages.map((stage,i)=>[stage.plan,i===origins.length?selected:originReads[i]!.read]))
+  const controlledByPlan=new Map<typeof plan,ReturnType<typeof evaluateControlledTask>>()
+  const controlledCurrent:(()=>boolean)[]=[]
+  if(authority.controlledTask){
+    for(const [ownerPlan,ownerRead] of ownerReads){
+      const keys:LocalClaimKey[]=ownerRead.candidates.flatMap(c=>{
+        const count=c.record.data.semantic_v1===undefined?1:
+          1+inspectLocalMeaning(c.record.data.semantic_v1,admitted.storeID,{session_id:c.record.session_id,agent:c.record.agent}).semantic.additional.length
+        return Array.from({length:count},(_,slot)=>({record:c.pin.key,revision:c.pin.revision,slot}))
+      })
+      if(!keys.length)continue
+      const contribution=await authority.controlledTask.read(keys,budget)
+      if(!contribution)continue
+      const admittedKeys=new Set(keys.map(key=>canonical(key)))
+      const results=evaluateControlledTask(contribution.snapshot,keys).filter(result=>admittedKeys.has(canonical(result.scope.criterion)))
+      if(!results.length)continue
+      const next=distinct([...resources,authority.controlledTask.resource])
+      if(!budget.tryExtendFinal(next))continue
+      resources=next
+      controlledByPlan.set(ownerPlan,results)
+      controlledCurrent.push(contribution.current)
+    }
+  }
   const continuityByPlan=new Map<typeof plan,readonly ContinuityFact[]>()
   const continuityCandidates=new Set<string>()
   if(github&&authority.github?.qualifyDocumentContinuity&&(options?.projection||options?.continuity)){
@@ -560,6 +582,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
         if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
         checkOrigins();checkLimits()
         for(const stage of stages)stage.plan.verifyCurrent()
+        if(controlledCurrent.some(current=>!current()))throw new SemanticReadInvalidated()
         budget.check()
       }
       if(commit){
@@ -579,7 +602,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     targetBasis:{material:selected.material,resources:staged.resources},
     exactOrigins:originReads.map(o=>({root:o.root??unavailable(),material:o.read.material}))
   }:{}
-  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,
+  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,controlledByPlan,
     continuityDigestFor:(p:typeof plan)=>digest(continuityByPlan.get(p)??[]),get material(){return material},get resources(){return resources},release,status,
     get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciFrontiers:Object.freeze([...ciFrontiers]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{}),
