@@ -271,7 +271,7 @@ in this reference's masthead, rail and reading-pane structure:
 
 ## References
 
-- [Approved visual language](../../../DESIGN.md)
+- Approved visual language: `DESIGN.md` at the repository root (outside the indexed documentation)
 - [Find a Session (US-008)](../user-stories/us-008-find-session.md) · [Unplanned work and sparse pages (SC-008)](../scenarios/sc-008-find-unplanned-session.md)
 - [Follow an assignment (US-009)](../user-stories/us-009-follow-assignment.md) · [Concurrent work and evidence (SC-009)](../scenarios/sc-009-inspect-parallel-assignments.md)
 - [Compare Plans (US-010)](../user-stories/us-010-compare-action-plans.md) · [Switch Actions (SC-010)](../scenarios/sc-010-switch-action-plans.md)
