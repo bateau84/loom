@@ -51,6 +51,31 @@ function validScope(s: Scope, snapshot: ControlledSnapshot): boolean {
 // filtering a task-wide stream cannot establish that property.
 export type ControlledPortionHistory = ControlledSnapshot & { scope: Scope; request: Pin }
 
+// Private caller assertion: each target has already been independently admitted
+// and checked current for this request. This is neither admission nor a release grant.
+export type ControlledMandateTarget = { mandate: ControlledMandate; target: Scope }
+
+export function isAdmittedCitedMandate(
+  history: ControlledPortionHistory, index: number, targets: readonly ControlledMandateTarget[],
+): boolean {
+  const event = history.versions[index]?.event
+  if (event?.kind !== "mandate") return false
+  const m = event.mandate
+  if (!validScope(m, history)) return false
+  const matching = targets.filter(entry => canonical(entry.mandate) === canonical(m) &&
+    validScope(entry.target, history) && scopeKey(entry.target) === scopeKey(m))
+  if (matching.length !== 1) return false
+  let cited = false
+  for (const next of history.versions.slice(index + 1)) {
+    const e = next.event
+    if ((e.kind === "withdraw-mandate" && e.id === m.id) ||
+        (e.kind === "mandate" && e.mandate.id === m.id)) return false
+    if (e.kind === "act" && e.act.mandate.id === m.id && e.act.mandate.version === m.version &&
+        scopeKey(e.act) === scopeKey(history.scope)) cited = true
+  }
+  return cited
+}
+
 // The caller must supply only independently admitted, complete source-owned
 // histories. This is a binding, not an admission or currentness check.
 export function controlledBasisDigest(histories: readonly ControlledPortionHistory[], admittedPins: readonly Pin[]): string | undefined {
@@ -65,14 +90,16 @@ export function controlledBasisDigest(histories: readonly ControlledPortionHisto
   return digest(portions)
 }
 
-export function evaluateControlledPortion(history: ControlledPortionHistory, admittedPins: readonly Pin[] = []) {
+export function evaluateControlledPortion(history: ControlledPortionHistory, admittedPins: readonly Pin[] = [],
+  mandateTargets: readonly ControlledMandateTarget[] = []) {
   const unknown = () => ({ scope: history.scope, portion: history.scope.portion, state: "unknown" as const })
   if (!validScope(history.scope, history)) return unknown()
   const key = portionKey(history.scope)
-  for (const { event } of history.versions) {
+  for (const [index, { event }] of history.versions.entries()) {
     const scoped = event.kind === "commitment" || event.kind === "applicability" ? event.scope :
       event.kind === "mandate" ? event.mandate : event.kind === "act" ? event.act : undefined
-    if (scoped && portionKey(scoped) !== key) return unknown()
+    if (scoped && portionKey(scoped) !== key &&
+        !(event.kind === "mandate" && isAdmittedCitedMandate(history, index, mandateTargets))) return unknown()
   }
   const results = evaluateControlledTask(history, admittedPins)
   if (results.length !== 1 || scopeKey(results[0]!.scope) !== scopeKey(history.scope)) return unknown()

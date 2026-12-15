@@ -1,4 +1,4 @@
-import type { ControlledPortionHistory } from "./controlled-evaluator.js"
+import { isAdmittedCitedMandate, type ControlledMandateTarget, type ControlledPortionHistory } from "./controlled-evaluator.js"
 import { canonical } from "./model.js"
 
 type Event = ControlledPortionHistory["versions"][number]["event"]
@@ -43,7 +43,8 @@ function eventShape(event: Event): Shape | undefined {
 
 // Checks closed structure and positional correspondence to the very history
 // evaluated by the caller. It neither establishes provenance nor authorizes release.
-export function validatePublicEvents(history: ControlledPortionHistory, candidates: unknown): ControlledPublicEvent[] | undefined {
+export function validatePublicEvents(history: ControlledPortionHistory, candidates: unknown,
+  mandateTargets: readonly ControlledMandateTarget[] = []): ControlledPublicEvent[] | undefined {
   if (!Array.isArray(candidates) || history.currentVersion !== history.versions.length ||
       history.currentVersion < 1 || history.versions.length > 256 || candidates.length !== history.versions.length) return undefined
   const s = history.scope
@@ -58,7 +59,8 @@ export function validatePublicEvents(history: ControlledPortionHistory, candidat
     const scoped = event.kind === "commitment" || event.kind === "applicability" ? event.scope :
       event.kind === "mandate" ? event.mandate : event.kind === "act" ? event.act : undefined
     if (scoped && (scoped.namespace !== s.namespace || scoped.task !== s.task ||
-        scoped.portion !== s.portion || canonical(scoped.criterion) !== canonical(s.criterion))) return undefined
+        scoped.portion !== s.portion || canonical(scoped.criterion) !== canonical(s.criterion)) &&
+        !(event.kind === "mandate" && isAdmittedCitedMandate(history, i, mandateTargets))) return undefined
     if (s.criterion.record.kind !== "ledger" || !Number.isSafeInteger(s.criterion.slot) || s.criterion.slot < 0) return undefined
     const expected: ControlledPublicEvent = { namespace: s.namespace, task: s.task, criterion: s.criterion,
       portion: s.portion, version: original.version, event }

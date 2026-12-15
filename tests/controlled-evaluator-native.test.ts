@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { evaluateControlledTask, evaluateControlledPortion, type ControlledSnapshot } from "../src/controlled-evaluator.js"
+import { evaluateControlledTask, evaluateControlledPortion, type ControlledPortionHistory, type ControlledSnapshot } from "../src/controlled-evaluator.js"
+import { validatePublicEvents } from "../src/controlled-public-events.js"
 
 const claim = { record: { kind: "ledger" as const, store_id: "store", session_id: "session", record_id: "request" }, revision: "r1", slot: 0 }
 const scope = { namespace: "space", task: "task", criterion: claim, portion: "rollback", subjectRevision: "s1", conditions: "linux" }
@@ -123,4 +124,36 @@ test("independently sourced portion histories retain scoped versions and isolate
   expect(evaluateControlledPortion({ ...history, currentVersion: 4, versions: [...history.versions,
     { version: 4, event: { kind: "applicability", scope: { ...scope, conditions: "changed" } } },
   ] }).state).toBe("unknown")
+})
+
+test("a cited cross-portion original needs an independently admitted exact target", () => {
+  const target = { ...scope, criterion: { ...claim, slot: 1 }, portion: "inventory" }
+  const crossGrant = { ...grant, ...target }
+  const makeHistory = (mandate: typeof grant) => ({ namespace: "space", task: "task", scope, request: claim, currentVersion: 3, versions: [
+    { version: 1, event: { kind: "commitment" as const, scope } },
+    { version: 2, event: { kind: "mandate" as const, mandate } },
+    { version: 3, event: { kind: "act" as const, act } },
+  ] })
+  const local = makeHistory(grant), cross = makeHistory(crossGrant)
+  const originals = (history: ControlledPortionHistory) => history.versions.map(({ version, event }) =>
+    ({ namespace: history.namespace, task: history.task, criterion: scope.criterion, portion: scope.portion, version, event }))
+  const context = [{ mandate: crossGrant, target }]
+  expect(evaluateControlledPortion(local).state).toBe("resolved")
+  expect(evaluateControlledPortion(cross).state).toBe("unknown")
+  expect(validatePublicEvents(cross, originals(cross))).toBeUndefined()
+  expect(evaluateControlledPortion(cross, [], context).state).toBe("outstanding")
+  expect(validatePublicEvents(cross, originals(cross), context)).toEqual(originals(cross))
+  expect(evaluateControlledPortion(cross, [], [{ mandate: crossGrant, target: { ...target, subjectRevision: "stale" } }]).state).toBe("unknown")
+  expect(evaluateControlledPortion(cross, [], [{ mandate: { ...crossGrant, version: "2" }, target }]).state).toBe("unknown")
+  expect(validatePublicEvents(cross, originals(cross), [{ mandate: crossGrant, target: { ...target, task: "other" } }])).toBeUndefined()
+  const changedOriginals = originals(cross).map((entry, index) => index === 1 ? { ...entry, portion: "inventory" } : entry)
+  expect(validatePublicEvents(cross, changedOriginals, context)).toBeUndefined()
+  const withdrawn = { ...cross, currentVersion: 4, versions: [...cross.versions,
+    { version: 4, event: { kind: "withdraw-mandate" as const, id: "g", version: "1" } }] }
+  expect(evaluateControlledPortion(withdrawn, [], context).state).toBe("unknown")
+  expect(validatePublicEvents(withdrawn, originals(withdrawn), context)).toBeUndefined()
+  const uncited = { ...cross, versions: [cross.versions[0]!, cross.versions[1]!,
+    { version: 3, event: { kind: "act" as const, act: { ...act, mandate: { id: "other", version: "1" } } } }] }
+  expect(evaluateControlledPortion(uncited, [], context).state).toBe("unknown")
+  expect(validatePublicEvents(uncited, originals(uncited), context)).toBeUndefined()
 })
