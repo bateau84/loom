@@ -7,8 +7,9 @@ timestamp: 2026-12-15T00:00:00Z
 ---
 
 **Status:** Two parts with different standing.
-**Private witness and projection: accepted, ready to implement** (no HTTP route,
-no browser output). **Positive release on the local site: proposed only, not
+**Private witness and projection: accepted; implemented locally and reviewed,
+not integrated or installed** (see "Implementation status"; no HTTP route, no
+browser output). **Positive release on the local site: proposed only, not
 authorized**, and blocked on the capabilities named below. The installed Session
 timeline milestone of Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`
 stays **open**. Base: `ea5818b125b09c05024ae79683f3d2b17fcd2c1b`. Loom source
@@ -155,6 +156,43 @@ file makes reads unavailable; the original `seq` is the one returned; disposal
 clears; a throwing observer leaves the write unchanged; ledger bytes are the
 same with the witness off; no output path exists. That boundary is not a
 timeline release or milestone completion.
+
+## Implementation status (private witness and projection)
+
+Implemented in two local, unpushed commits over this ADR's revision
+`a131e48`: `8409a1f` (witness, Store observer, projection, route wiring) and
+`9bb4c4b` (three review corrections); branch
+`t1-2-session-witness-secA-e3d57090`, tree `b94e22d5a43e8212bfcce06c5dbe76cac049e99e`.
+Independent targeted review passed that revision
+(`96440568-26a3-47e2-8587-136fe79bd276`, superseding the failed
+`e66be130-016d-4216-af59-1b845c3c6330` and its concern `499f22f7-36cd-4f2d-918a-09daa50fa3e5`).
+Not integrated, not installed, nothing pushed.
+
+- **Where:** `src/session-witness.ts` (witness, incarnation), the owner-attached
+  ledger observer in `src/store.ts`, `EngineeringHistory.sessionTimeline` in
+  `src/engineering-history.ts`, `classificationAdmitted` in
+  `src/semantic-reader.ts`, and `witness.bound` at the routes in the table above
+  (tool hooks, skill load, companion receipt, Loom `record` add, ask, answer,
+  complete, reopen). The core setup result carries a `sessionWitness` handle that
+  `server.ts` does not read; no tool, route or log can reach it.
+- **How the ADR was read:** a throw after a bound write reported an INSERT
+  invalidates the witness whatever a later read-back shows, and the original
+  exception is rethrown; a throw before any INSERT, and a normal return whose row
+  is absent (rolled back), change nothing. The projection never revalidates
+  classification: unless the connection's classification is already admitted for
+  the current schema generation it returns unavailable, because revalidation
+  compares the whole shared ledger before any budget applies. Each admitted row
+  keeps the kind its INSERT reported, and the stored kind column is compared across
+  the whole verified prefix, not only the returned page. The projection does its
+  own bounded reads (50 rows per chunk, at most 64 MiB stored bytes) because it
+  must hash the exact stored bytes; it does not use the Store's `hydrateLedger`.
+- **Evidence:** typecheck and the focused suites pass (25 tests, including
+  regressions that fail on `8409a1f`); the repository gate at `9bb4c4b` under real
+  Node 24.15.0 passed: typecheck, 438 core tests, bundle build and all 144
+  `test:native` files in four isolated shards (1,544 tests, 0 failures).
+- **Still open:** the installed per-route A → B → A proof of the occurrence
+  binding, every item under "What blocks the milestone", and the positive release.
+  This implementation is not the Session timeline milestone and not a pass for it.
 
 ## Positive release (proposed, not authorized)
 

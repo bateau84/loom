@@ -4,4 +4,4 @@
 - [Compose qualified engineering relationships (ADR-002)](adr-002-compose-qualified-engineering-relationships.md) — A01 decision candidate for review.
 - [Separate Session discovery from history disclosure (ADR-003)](adr-003-session-catalog-and-content-authority.md) — Inventory versus content authority; neutral discovery first.
 - [Serve the neutral Session catalog to the local host without pairing (ADR-004)](adr-004-local-host-session-catalog-without-pairing.md) — Implemented first slice; independent installed review passed for the neutral catalog only.
-- [Witness host-bound Session events privately; keep timeline release closed (ADR-005)](adr-005-live-witnessed-session-timeline.md) — Private witness and projection accepted, not implemented; positive release proposed only.
+- [Witness host-bound Session events privately; keep timeline release closed (ADR-005)](adr-005-live-witnessed-session-timeline.md) — Private witness and projection accepted and implemented locally (reviewed, not integrated or installed); positive release proposed only.
