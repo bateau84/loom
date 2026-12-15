@@ -339,3 +339,44 @@ test("native Session discovery is scoped, paged, read-only, and includes archive
     await expect(f.invoke("action", { operation: "sessions", cursor: "broken" })).rejects.toThrow("data array")
   } finally { await f.close() }
 })
+
+test("unfiltered native inventory follows sparse pages without requiring an Action", async () => {
+  const f = await registeredLoom()
+  try {
+    const action = (await f.invoke("action", { operation: "create", title: "Selection", goal: "Preserve selection" }, "owner")).result
+    const local = (id: string, extra: any = {}) => ({
+      id, projectID: "tool-help", location: { directory: f.directory },
+      time: { created: 1 }, title: id, ...extra,
+    })
+    f.nativePages.set("", { data: [
+      local("foreign-project", { projectID: "foreign" }),
+      local("foreign-workspace", { location: { directory: f.directory, workspaceID: "foreign" } }),
+      local("foreign-location", { location: { directory: f.directory + "/elsewhere" } }),
+      { id: 42 },
+    ], cursor: { next: "later" } })
+    f.nativePages.set("later", { data: [
+      local("owner"), local("unlinked"), local("child", { parentID: "unlinked" }),
+      local("archived", { time: { archived: 12 } }),
+    ], cursor: { next: null } })
+    const first = (await f.invoke("action", { operation: "sessions", limit: 4 })).result
+    expect(first).toMatchObject({ sessions: [], scanned: 4, matched: 0, next_cursor: "later" })
+    const second = (await f.invoke("action", { operation: "sessions", cursor: first.next_cursor, limit: 4 })).result
+    expect(second.sessions).toEqual([
+      expect.objectContaining({ id: "owner", selection: expect.objectContaining({ action_id: action.id }), archived: false }),
+      { id: "unlinked", title: "unlinked", archived: false },
+      { id: "child", title: "child", parent_id: "unlinked", archived: false },
+      { id: "archived", title: "archived", archived: true },
+    ])
+    expect(second).toMatchObject({ scanned: 4, matched: 4, next_cursor: null })
+    expect(f.nativeListRequests).toEqual([
+      { project: "tool-help", directory: f.directory, limit: 4 },
+      { project: "tool-help", directory: f.directory, limit: 4, cursor: "later" },
+    ])
+    expect((await f.invoke("context", {}, "owner")).result.action.id).toBe(action.id)
+    expect((await f.invoke("context", {}, "unlinked")).result.selected).toBeNull()
+    f.nativePages.set("bad-cursor", { data: [], cursor: null })
+    await expect(f.invoke("action", { operation: "sessions", cursor: "bad-cursor" })).rejects.toThrow("Expected an object")
+    f.nativePages.set("bad-row", { data: [null], cursor: { next: null } })
+    await expect(f.invoke("action", { operation: "sessions", cursor: "bad-row" })).rejects.toThrow("Expected an object")
+  } finally { await f.close() }
+})

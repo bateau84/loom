@@ -1,4 +1,5 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
+import { nativeInventoryPage } from "./native-inventory.js"
 import { preparePageRecording } from "./semantic-domain.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
 import { executeSemanticHistory, isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history.js"
@@ -2013,27 +2014,29 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   }))
                   if (!Array.isArray(native.data)) throw new Error("Native Session list did not return a data array")
                   const cursors = payload(native.cursor)
+                  const nativeRows: Array<Record<string, unknown>> = []
+                  // Preserve native-only fields in admission order, including duplicate IDs.
+                  const page = await nativeInventoryPage(native.data,
+                    typeof cursors.next === "string" ? cursors.next : null, sessionIsLocal,
+                    session => nativeRows.push(session))
                   const sessions: Array<Record<string, unknown>> = []
-                  for (const raw of native.data) {
-                    const session = payload(raw)
-                    if (typeof session.id !== "string" || !await sessionIsLocal(session)) continue
+                  for (const [index, session] of page.rows.entries()) {
                     const selected = store.selected(session.id)
                     const hasRecordedActivity = actionID === undefined ? false : store.hasActionActivity(actionID, session.id)
                     if (actionID !== undefined && selected?.action_id !== actionID && !hasRecordedActivity) continue
-                    const time = session.time && typeof session.time === "object" && !Array.isArray(session.time)
-                      ? session.time as Record<string, unknown> : {}
+                    const nativeRow = nativeRows[index]
                     sessions.push({
                       id: session.id,
-                      ...(typeof session.title === "string" ? { title: session.title } : {}),
-                      ...(typeof session.parentID === "string" ? { parent_id: session.parentID } : {}),
-                      archived: time.archived !== undefined && time.archived !== null,
+                      ...(typeof nativeRow.title === "string" ? { title: nativeRow.title } : {}),
+                      ...(typeof nativeRow.parentID === "string" ? { parent_id: nativeRow.parentID } : {}),
+                      archived: session.archived,
                       ...(selected ? { selection: selected } : {}),
                       ...(actionID !== undefined ? { has_recorded_activity: hasRecordedActivity } : {}),
                     })
                   }
                   result = {
                     sessions, scanned: native.data.length, matched: sessions.length,
-                    next_cursor: typeof cursors.next === "string" ? cursors.next : null,
+                    next_cursor: page.next,
                     note: "Read-only native Session inventory page. A selection, Plan revision or ledger record does not prove execution, task completion, or recipient contact. Follow next_cursor; filtered/empty pages do not prove absence.",
                   }
                 }
