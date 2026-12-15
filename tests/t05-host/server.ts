@@ -134,7 +134,7 @@ export default Plugin.define({
       }
     }
     const controlledPath=join(root,"controlled-task.json")
-    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory"}
+    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory";unavailable?: "rollback"}
     let controlled:ControlledTaskFixture|undefined, controlledConfig:ControlledConfig|undefined
     let configurationGeneration=0
     const config=():ControlledConfig|undefined=>{
@@ -160,7 +160,7 @@ export default Plugin.define({
           const source=controlled!
           const generation=configurationGeneration
           const selected=(["rollback","inventory"] as const).filter(portion=>
-            keys.some(key=>canonical(key)===canonical(c[portion])))
+            portion!==c.unavailable&&keys.some(key=>canonical(key)===canonical(c[portion])))
           const value=selected.flatMap(portion=>{
             let item=source.readDesignated(portion,actual,id)
             if(!item){source.designate(portion,actual,id);item=source.readDesignated(portion,actual,id)}

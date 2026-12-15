@@ -384,6 +384,30 @@ def run(args):
                         live["view"]["as_of"]==restarted_controlled["view"]["as_of"],
                         "Controlled selection did not retain its live qualified text foundation")
                 report["controlled_orchard_positive"]="PASS"
+                # Remove only the rollback source from the synthetic owner's
+                # designated reads; inventory remains independently available.
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"unavailable":"rollback"}))
+                unavailable=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(unavailable["status"]=="available" and unavailable["view"]["intent"] is not None,
+                        "Independent guidance unavailable with rollback source unavailable")
+                unavailable_intent=unavailable["view"]["intent"]
+                require(unavailable_intent["basis"]==intent["basis"] and unavailable_intent["text"]==request_text,
+                        "Source unavailability lost admitted request")
+                unavailable_lines=unavailable_intent["qualification"].splitlines()
+                require(positive_inventory in unavailable_lines and positive_rollback not in unavailable_lines and
+                        [json.loads(line) for line in unavailable_lines if line.startswith("{")]==
+                        [event for event in expected if event["portion"]=="inventory"],
+                        "Unavailable rollback source leaked authority or displaced inventory")
+                old=invoke(controlled_reader,"direct","history",
+                           {"operation":"open-report","handle":live_selection})
+                require(old["kind"]=="failure" and old["status"]=="invalidated",
+                        "Old controlled selection survived source unavailability")
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
+                recovered=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(recovered["status"]=="available" and recovered["view"]["intent"]==intent,
+                        "Fresh selection did not recover the newly designated source")
+                live_selection=recovered["view"]["selection"]
+                report["controlled_source_recovery"]="PASS"
                 def withdraw_at_final():
                     nonce=jobs[controlled_reader]["nonce"]
                     (root/("withdraw-rollback-"+nonce)).write_text("withdraw")
