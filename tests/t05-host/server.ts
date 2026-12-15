@@ -11,6 +11,9 @@ import type { SemanticRecordingOwner, SemanticInvocation } from "../../src/seman
 import type { NativeLedgerReadOwner } from "../../src/semantic-native-read.js"
 import type { SemanticResolvedPin } from "../../src/semantic-reader.js"
 import type { DocumentContinuityEvidence } from "../../src/external-originals.js"
+import { ControlledTaskFixture } from "./controlled-task.js"
+import type { LocalClaimKey } from "../../src/semantic-meaning.js"
+import { canonical } from "../../src/model.js"
 const provider="question-fixture"
 const providerPackage="aisdk:"+new URL("../question-host/provider.mjs",import.meta.url).href
 const usage={inputTokens:{total:1,noCache:1,cacheRead:0,cacheWrite:0},outputTokens:{total:1,text:1,reasoning:0}}
@@ -130,8 +133,46 @@ export default Plugin.define({
         }
       }
     }
+    const controlledPath=join(root,"controlled-task.json")
+    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory";unavailable?: "rollback";variant?: import("./controlled-task.js").OrchardVariant;rollbackControl?:"absent"|"hidden-withdrawal"}
+    let controlled:ControlledTaskFixture|undefined, controlledConfig:ControlledConfig|undefined
+    let configurationGeneration=0
+    const config=():ControlledConfig|undefined=>{
+      const next:ControlledConfig|undefined=existsSync(controlledPath)?JSON.parse(readFileSync(controlledPath,"utf8")):undefined
+      if(canonical(next)!==canonical(controlledConfig)){
+        controlledConfig=next
+        controlled=next?new ControlledTaskFixture(next.rollback,next.request,undefined,next.inventory,next.grantScope,next.variant):undefined
+        if (next?.rollbackControl === "absent") { controlled!.remove("rollback"); audit("controlled-rollback-control",{state:"absent"}) }
+        if (next?.rollbackControl === "hidden-withdrawal") { controlled!.withdraw("rollback"); audit("controlled-rollback-control",{state:"withdrawn-and-withheld",version:4}) }
+        configurationGeneration++
+      }
+      return controlledConfig
+    }
     const reader:NativeLedgerReadOwner={
       limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
+      controlledTask:{
+        eligible(actual,id){
+          const c=config()
+          return !!c&&id===prepared.storeID&&actual.invocation.sessionID===c.recipient&&
+            actual.invocation.agent==="t05-direct"&&actual.purpose==="history"&&!actual.codemode
+        },
+        async readDesignated(actual,id,keys){
+          const c=config()
+          if(!c)return {value:undefined,bytes:0}
+          const source=controlled!
+          const generation=configurationGeneration
+          const selected=(["rollback","inventory"] as const).filter(portion=>
+            portion!==c.unavailable&&!(portion==="rollback"&&c.rollbackControl)&&keys.some(key=>canonical(key)===canonical(c[portion])))
+          const value=selected.flatMap(portion=>{
+            let item=source.readDesignated(portion,actual,id)
+            if(!item){source.designate(portion,actual,id);item=source.readDesignated(portion,actual,id)}
+            if(!item)return []
+            const snapshot=item
+            return [{...snapshot,current:()=>configurationGeneration===generation&&controlled===source&&snapshot.current()}]
+          })
+          return {value,bytes:Buffer.byteLength(JSON.stringify(value))}
+        }
+      },
       ...((t06||t07||t071)?{github:{assertRepository(name:string){if(!enabled()||name!==githubRepo)return refuse()},
         ...((t07||t071)?{assertDocumentCorpus(name:string,root:string){
           if(!enabled()||name!==githubRepo||!docs.some(d=>d.roots.includes(root)))return refuse();return repoID
@@ -154,6 +195,8 @@ export default Plugin.define({
         if(request.metadata.purpose!=="historical-engineering-evidence"||request.sessionID!==actual.invocation.sessionID)refuse()
         for(const resource of request.resources){
           if(!resource.startsWith("loom:evidence:external:"))continue
+          if(resource==="loom:evidence:external:controlled-task:read:recipient:"+encodeURIComponent(actual.invocation.sessionID)&&
+            config()?.recipient===actual.invocation.sessionID)continue
           const prefix="loom:evidence:external:github:"+githubRepo+":GET:",suffix=":recipient:"+encodeURIComponent(actual.invocation.sessionID)
           if(!enabled()||!resource.startsWith(prefix)||!resource.endsWith(suffix))return refuse()
           if(!paths.has(decodeURIComponent(resource.slice(prefix.length,-suffix.length))))return refuse()
@@ -162,8 +205,16 @@ export default Plugin.define({
         const job=jobs()[actual.invocation.sessionID]
         if(job?.pauseFinal&&request.metadata.view_sha256){
           audit("final-ready",{sessionID:actual.invocation.sessionID})
+          let changed=false
           for(let i=0;!existsSync(join(root,"release-"+job.nonce));i++){
             actual.signal.throwIfAborted();if(i>=1200)throw Error("Synthetic final barrier timed out")
+            const change=join(root,"withdraw-rollback-"+job.nonce)
+            if(!changed&&existsSync(change)){
+              if(!controlled||actual.invocation.sessionID!==controlledConfig?.recipient)throw Error("Controlled source unavailable at barrier")
+              controlled.withdraw("rollback")
+              audit("controlled-withdrawn",{sessionID:actual.invocation.sessionID,nonce:job.nonce,portion:"rollback",version:controlled.read("rollback").history.currentVersion})
+              changed=true
+            }
             await new Promise(r=>setTimeout(r,25))
           }
         }
@@ -207,7 +258,24 @@ export default Plugin.define({
       regs.push(await ctx.tool.hook("execute.after",event=>{audit("tool-after",event)}))
       regs.push(await ctx.permission.hook("evaluate",event=>{audit("permission-evaluate",event)}))
       const core=createLoomCore(author,reader)
-      const close=await core.setup(ctx)
+      // Observe the actual native rejection, including configured denials
+      // which can short-circuit the evaluate hook. Do not issue another check.
+      const permission={...ctx.permission,assert:async(request:Parameters<typeof ctx.permission.assert>[0])=>{
+        try{return await ctx.permission.assert(request)}catch(error){
+          const resource="loom:evidence:external:controlled-task:read:recipient:"+encodeURIComponent(request.sessionID)
+          if(request.resources.includes(resource)&&error&&typeof error==="object"&&
+            "_tag" in error&&error._tag==="Tool.Error"&&"error" in error&&error.error&&
+            typeof error.error==="object"&&"_tag" in error.error&&
+            (error.error._tag==="Permission.BlockedError"||error.error._tag==="Permission.CorrectedError")){
+            try{
+              audit("controlled-native-refusal",{sessionID:request.sessionID,nonce:jobs()[request.sessionID]?.nonce,
+                resource,tag:error.error._tag,source:request.source})
+            }finally{throw error}
+          }
+          throw error
+        }
+      }}
+      const close=await core.setup({...ctx,permission})
       return async()=>{await close?.();await Promise.allSettled(regs.map(r=>r.dispose()))}
     }catch(error){await Promise.allSettled(regs.map(r=>r.dispose()));throw error}
   }

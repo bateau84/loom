@@ -40,6 +40,8 @@ jobs:
         run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t03-preparation/registered-ci.test.ts
       - name: Protected T03 producer tests in disposable process domain
         run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t03-preparation/local-producer.test.ts
+      - name: T04 promoted Store recording tests in disposable process domain
+        run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t04-page-recording.test.ts
       - name: E01 refused-Session noninterference regressions in disposable process domain
         run: sudo -n -- unshare --mount --pid --fork --mount-proc "$(command -v bun)" test tests/t03-preparation/e01-noninterference.test.ts
       - name: E01 latest-attempt derivation matched pair in disposable process domain

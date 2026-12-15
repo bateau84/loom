@@ -5,7 +5,7 @@ not a fixture semantic tool or directly inserted semantic ledger rows.
 """
 from __future__ import annotations
 from host_versions import HOST_VERSION
-import argparse, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, html, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from installed_host_smoke import PrivateHost, isolated_environment, require
 from installed_instruction_variants import verify_host_version
@@ -13,6 +13,29 @@ from installed_historical_evidence import verify_candidate
 from installed_questions import request, idle, events, event_count, result_value
 
 QUESTION = "Do watchers’ teardowns explain lost icons?"
+
+def assert_inert_originals(markdown, expected):
+    # Check only the human guidance, never the machine appendix. Match the
+    # renderer's deliberately narrow literal form, not raw JSON substrings.
+    section = markdown.split("## Admitted request and current guidance\n\n", 1)
+    require(len(section) == 2, "Markdown guidance section missing")
+    section = section[1].split("\n\n## ", 1)[0]
+    blocks = section.split("\n\n")
+    marker = "Inert canonical JSON source event quotations:"
+    positions = [i for i, block in enumerate(blocks) if block == marker]
+    require(len(positions) == 2, "Markdown quotation groups missing or duplicated")
+    def literal(value):
+        value = html.escape(value, quote=False)
+        return re.sub(r"[\\`*_{}\[\]()#+.!|~-]", lambda m: "\\" + m.group(), value)
+    encoded = [literal(json.dumps(event, separators=(",", ":"), sort_keys=True)) for event in expected]
+    for index, portion in zip(positions, ("rollback", "inventory")):
+        group = [encoded[i] for i, event in enumerate(expected) if event["portion"] == portion]
+        require(index > 0 and f'portion "{portion}"' in blocks[index - 1],
+                "Markdown quotation group has wrong portion label")
+        require(blocks[index + 1:index + 1 + len(group)] == group,
+                "Markdown originals omitted, altered, reordered or active")
+    quoted = [block for block in blocks if block.startswith("\\{")]
+    require(quoted == encoded, "Markdown originals duplicated or outside their labelled groups")
 
 def public_report(report, journey, failed):
     statuses = {
@@ -243,6 +266,394 @@ def run(args):
                     elif args.t07_continuity:run_t07_continuity(root,report,a,add,invoke,restart)
                     else:run_t06_github(root,report,a,add,invoke,restart)
                     return
+                # The controlled owner binds independently authored ordinary
+                # records, not generated claim slots or a precomputed verdict.
+                controlled_subject={"kind":"described","description":"Orchard controlled release"}
+                request_text="For Orchard controlled release, complete the rollback drill and restore inventory."
+                original_request=add(a,request_text,{"subjects":[controlled_subject]})
+                request_ref={"kind":"known","ref":{"kind":"pin","pin":original_request["record"]}}
+                rollback=add(a,"Orchard controlled release rollback drill is required.",{
+                    "subjects":[controlled_subject],"evidence":[{"ref":request_ref,"role":"support"}]})
+                inventory=add(b,"Orchard controlled release restore inventory is required.",{
+                    "subjects":[controlled_subject],"evidence":[{"ref":request_ref,"role":"support"}]})
+                controlled_reader=session("direct")
+                controlled_config={
+                    "recipient":controlled_reader,"request":original_request["claims"][0]["id"],
+                    "rollback":rollback["claims"][0]["id"],"inventory":inventory["claims"][0]["id"],
+                    "grantScope":"rollback"}
+                controlled_question="What remains to be done for the Orchard controlled release?"
+                controlled_query={"operation":"discover","question":controlled_question,"subject":controlled_subject}
+                absent_controlled=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(absent_controlled["status"]=="available" and absent_controlled["view"]["intent"] is None,
+                        "Independent Orchard baseline unavailable without controlled source")
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
+                controlled_json=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(controlled_json["status"]=="available" and controlled_json["view"]["intent"] is not None,
+                        "Controlled request and independently recorded criteria were not admitted")
+                intent=controlled_json["view"]["intent"]
+                require(intent["basis"]==original_request["claims"][0]["id"] and intent["text"]==request_text,
+                        "Controlled guidance lost the exact original request")
+                require("Resolved by orchard-owner" in intent["qualification"] and
+                        "Admitted uncovered work remains actionable" in intent["qualification"],
+                        "Controlled rollback acceptance and outstanding inventory not distinguished")
+                expected=[]
+                for portion,source in (("rollback",rollback),("inventory",inventory)):
+                    criterion=source["claims"][0]["id"]
+                    scope={"namespace":"t05","task":"orchard","criterion":criterion,"portion":portion,
+                           "subjectRevision":"subject-1","conditions":"controlled"}
+                    base={"namespace":"t05","task":"orchard","criterion":criterion,"portion":portion}
+                    expected.append({**base,"version":1,"event":{"kind":"commitment","scope":scope}})
+                    if portion=="rollback":
+                        mandate={**scope,"id":"grant-rollback","version":"1","delegate":"orchard-owner","acts":["accept","dismiss"]}
+                        expected.append({**base,"version":2,"event":{"kind":"mandate","mandate":mandate}})
+                        expected.append({**base,"version":3,"event":{"kind":"act","act":{
+                            **scope,"id":"accept-rollback","issuer":"orchard-owner",
+                            "mandate":{"id":"grant-rollback","version":"1"},"kind":"accept","predecessors":[],
+                            "support":{"kind":"rationale","text":"Controlled rollback evidence checked."}}}})
+                quoted=[json.loads(line) for line in intent["qualification"].splitlines() if line.startswith("{")]
+                require(quoted==expected,"Inline controlled originals differ from independently constructed events")
+                positive_lines=intent["qualification"].splitlines()
+                positive_rollback=next((line for line in positive_lines if line.startswith("Criterion ") and 'portion "rollback"' in line),None)
+                positive_inventory=next((line for line in positive_lines if line.startswith("Criterion ") and 'portion "inventory"' in line),None)
+                require(positive_rollback is not None and "Resolved by orchard-owner" in positive_rollback and
+                        positive_inventory is not None and "Admitted uncovered work remains actionable" in positive_inventory,
+                        "Positive grant did not resolve only rollback")
+                # Follow the offered original while its page binding is live:
+                # later discoveries can evict old handles from the registry.
+                paged_input={**controlled_query,"limit":1}
+                paged=[]; inspected=set(); qualified=set()
+                originals=((original_request,a,request_text),
+                           (rollback,a,"Orchard controlled release rollback drill is required."),
+                           (inventory,b,"Orchard controlled release restore inventory is required."))
+                while True:
+                    page=invoke(controlled_reader,"direct","history",paged_input,controlled_question)
+                    require(page["status"]=="available" and page["view"] is not None,
+                            "Authoritative Orchard page unavailable")
+                    paged.append(page)
+                    page_intent=page["view"]["intent"]
+                    if page_intent is not None:
+                        require(page_intent["basis"]==intent["basis"] and page_intent["text"]==request_text,
+                                "Paged Orchard guidance lost its exact request")
+                        page_lines=page_intent["qualification"].splitlines()
+                        page_events=[json.loads(line) for line in page_lines if line.startswith("{")]
+                        portions={event["portion"] for event in page_events}
+                        require(portions and page_events==[event for event in expected if event["portion"] in portions],
+                                "Paged Orchard guidance lost or altered inline originals")
+                        for portion,positive in (("rollback",positive_rollback),("inventory",positive_inventory)):
+                            if portion in portions:
+                                require(positive in page_lines,"Paged Orchard guidance changed scoped disposition")
+                        qualified.update(portions)
+                    for source,author,text in originals:
+                        if source["record"]["key"]["record_id"] in inspected:continue
+                        action=next((n["input"] for n in page["view"]["navigation"]
+                                     if n["purpose"]=="inspect" and n["target"]==source["record"]),None)
+                        if action is None:continue
+                        original=invoke(controlled_reader,"direct","history",action)
+                        require(original["status"]=="available" and original["fragment"]["complete"],
+                                "Paged Orchard exact original unavailable")
+                        value=json.loads(original["fragment"]["content_json"])["value"]
+                        decoded=json.loads(value)
+                        require(hashlib.sha256(value.encode()).hexdigest()==source["record"]["revision"] and
+                                decoded["id"]==source["record"]["key"]["record_id"] and
+                                decoded["session_id"]==author and decoded["data"]["statement"]==text,
+                                "Paged Orchard original bytes, revision or attribution differ")
+                        inspected.add(source["record"]["key"]["record_id"])
+                    if not page["view"]["next"]:break
+                    paged_input=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
+                require(len(paged)>1,"Authoritative Orchard did not paginate")
+                require(qualified=={"rollback","inventory"},"Paged Orchard omitted scoped guidance")
+                require(inspected,"Paged Orchard offered no permitted exact original")
+                report["controlled_orchard_pagination"]="PASS"
+                readable=[]
+                md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
+                          controlled_question,capture=readable)
+                require(md["view"]["intent"]==intent,"Markdown controlled guidance differs from structured output")
+                assert_inert_originals(readable[0], expected)
+                host.close();host=None
+                host=boot("t05-controlled-restart",{})
+                restarted_controlled=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(restarted_controlled["status"]=="available" and restarted_controlled["view"]["intent"]==intent,
+                        "Controlled guidance or original history changed after restart")
+                report["controlled_orchard_restart"]="PASS"
+                live_selection=restarted_controlled["view"]["selection"]
+                live=invoke(controlled_reader,"direct","history",{"operation":"open-report","handle":live_selection})
+                require(live["kind"]=="report" and live["format"]=="loom-semantic-history/v1" and
+                        live["status"]=="unavailable" and live["basis_status"]=="available" and
+                        live["delivery"] is None and live["limitation"]["code"]=="delivery-unavailable" and
+                        live["view"] is not None and
+                        live["view"]["format"]=="loom-decision-foundation/v1" and
+                        live["view"]["intent"]==restarted_controlled["view"]["intent"] and
+                        live["view"]["propositions"]==restarted_controlled["view"]["propositions"] and
+                        live["view"]["as_of"]==restarted_controlled["view"]["as_of"],
+                        "Controlled selection did not retain its live qualified text foundation")
+                report["controlled_orchard_positive"]="PASS"
+                # Change only the native read rule for this same Session and
+                # exact recipient resource. The synthetic owner remains intact.
+                resource="loom:evidence:external:controlled-task:read:recipient:"+controlled_reader
+                original_rules=agent("direct")["permissions"]
+                denied_rules=original_rules+[rule("read",resource,"deny")]
+                def set_controlled_rules(rules):
+                    request(host,"PATCH",f"/api/session/{controlled_reader}",{"permissions":rules})
+                    require(request(host,"GET",f"/api/session/{controlled_reader}").get("permissions")==rules,
+                            "Controlled reader Session rules were not applied")
+                def require_native_refusal(start):
+                    nonce=jobs[controlled_reader]["nonce"]
+                    refusals=[e["data"] for e in events(root,after=start) if e["type"]=="controlled-native-refusal"
+                              and e["data"].get("sessionID")==controlled_reader and e["data"].get("nonce")==nonce
+                              and e["data"].get("resource")==resource]
+                    require(bool(refusals) and all(r["tag"] in ("Permission.BlockedError","Permission.CorrectedError")
+                            and r["source"]["type"]=="tool" for r in refusals),
+                            "No actual native controlled-resource assertion refusal for invocation")
+                set_controlled_rules(denied_rules)
+                start=event_count(root)
+                denied_old=invoke(controlled_reader,"direct","history",
+                                  {"operation":"open-report","handle":live_selection})
+                require_native_refusal(start)
+                require(denied_old["kind"]=="failure" and denied_old["status"]=="invalidated" and "view" not in denied_old,
+                        "Native permission loss did not invalidate old controlled selection")
+                start=event_count(root)
+                denied_fresh=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require_native_refusal(start)
+                require(denied_fresh["status"]=="available" and denied_fresh["view"]["intent"] is None,
+                        "Native refusal displaced independent history or exposed controlled guidance")
+                def comparable_foundation(result):
+                    view=result["view"]
+                    return {key:value for key,value in view.items()
+                            if key not in ("as_of","selection","next","navigation","record_references")}
+                require(comparable_foundation(denied_fresh)==comparable_foundation(absent_controlled),
+                        "Native refusal differs from absent controlled source for independent history")
+                set_controlled_rules(original_rules)
+                restored=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(restored["status"]=="available" and restored["view"]["intent"]==intent,
+                        "Restoring native rules alone did not recover original guidance")
+                live_selection=restored["view"]["selection"]
+                report["controlled_native_permission_recovery"]="PASS"
+                # Remove only the rollback source from the synthetic owner's
+                # designated reads; inventory remains independently available.
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"unavailable":"rollback"}))
+                unavailable=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(unavailable["status"]=="available" and unavailable["view"]["intent"] is not None,
+                        "Independent guidance unavailable with rollback source unavailable")
+                unavailable_intent=unavailable["view"]["intent"]
+                require(unavailable_intent["basis"]==intent["basis"] and unavailable_intent["text"]==request_text,
+                        "Source unavailability lost admitted request")
+                unavailable_lines=unavailable_intent["qualification"].splitlines()
+                require(positive_inventory in unavailable_lines and positive_rollback not in unavailable_lines and
+                        [json.loads(line) for line in unavailable_lines if line.startswith("{")]==
+                        [event for event in expected if event["portion"]=="inventory"],
+                        "Unavailable rollback source leaked authority or displaced inventory")
+                old=invoke(controlled_reader,"direct","history",
+                           {"operation":"open-report","handle":live_selection})
+                require(old["kind"]=="failure" and old["status"]=="invalidated",
+                        "Old controlled selection survived source unavailability")
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
+                recovered=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(recovered["status"]=="available" and recovered["view"]["intent"]==intent,
+                        "Fresh selection did not recover the newly designated source")
+                live_selection=recovered["view"]["selection"]
+                report["controlled_source_recovery"]="PASS"
+                # Compare an actually absent rollback stream with a stream the
+                # owner has withdrawn and withholds as one whole unit.
+                def control_pages(fmt):
+                    value={**controlled_query,"limit":1}
+                    if fmt=="markdown":value["response_format"]="markdown"
+                    pages=[];contents=[];original=None
+                    while True:
+                        page=invoke(controlled_reader,"direct","history",value,controlled_question,capture=contents)
+                        require(page["status"]=="available","Controlled matched page unavailable")
+                        pages.append(page)
+                        if fmt=="json" and original is None:
+                            action=next((n["input"] for n in page["view"]["navigation"]
+                                         if n["purpose"]=="inspect" and n["target"]==original_request["record"]),None)
+                            if action is not None:
+                                original=invoke(controlled_reader,"direct","history",action)
+                                require(original["status"]=="available" and original["fragment"]["complete"],
+                                        "Controlled permitted original unavailable")
+                                data=json.loads(original["fragment"]["content_json"])["value"]
+                                require(hashlib.sha256(data.encode()).hexdigest()==original_request["record"]["revision"] and
+                                        json.loads(data)["data"]["statement"]==request_text,
+                                        "Controlled follow-up differs from exact request")
+                        if not page["view"]["next"]:break
+                        value=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
+                        if fmt=="markdown":value={**value,"response_format":"markdown"}
+                    require(len(pages)>1,"Controlled matched result did not paginate")
+                    if fmt=="json":require(original is not None,"Controlled exact request offer missing")
+                    return pages,contents,original
+                def check_mandate_pages(expected_intent, expected_events):
+                    structured,_,_=control_pages("json")
+                    readable_pages,readable_text,_=control_pages("markdown")
+                    require(len(structured)==len(readable_pages),"Mandate contrast page counts differ by format")
+                    for page,readable_page,text in zip(structured,readable_pages,readable_text):
+                        require(page["view"]["intent"]==expected_intent and
+                                readable_page["view"]["intent"]==expected_intent,
+                                "Mandate contrast lost exact qualification across continuation or format")
+                        assert_inert_originals(text,expected_events)
+                check_mandate_pages(intent,expected)
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"rollbackControl":"absent"}))
+                absent_pages,_,absent_original=control_pages("json")
+                absent_md,absent_text,_=control_pages("markdown")
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
+                valid_page=invoke(controlled_reader,"direct","history",{**controlled_query,"limit":1},controlled_question)
+                require(valid_page["status"]=="available" and valid_page["view"]["next"],
+                        "Controlled pre-withdrawal continuation unavailable")
+                stale_continue=next(n["input"] for n in valid_page["view"]["navigation"] if n["purpose"]=="continue")
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"rollbackControl":"hidden-withdrawal"}))
+                control_start=event_count(root)
+                invalid=invoke(controlled_reader,"direct","history",stale_continue)
+                require(any(e["type"]=="controlled-rollback-control" and
+                            e["data"]=={"state":"withdrawn-and-withheld","version":4}
+                            for e in events(root,after=control_start)),
+                        "Owner did not hold the withdrawn rollback stream")
+                require(invalid["kind"]=="failure" and invalid["status"]=="invalidated" and "view" not in invalid,
+                        "Old continuation disclosed a view after hidden withdrawal")
+                hidden_pages,_,hidden_original=control_pages("json")
+                hidden_md,hidden_text,_=control_pages("markdown")
+                import re
+                times={p["view"]["as_of"] for p in absent_pages+absent_md+hidden_pages+hidden_md}
+                def matched(value):
+                    text=json.dumps(value,sort_keys=True,ensure_ascii=False)
+                    text=re.sub(r"sk1_[A-Za-z0-9_-]+","<binding>",text)
+                    for timestamp in times:
+                        text=text.replace(timestamp,"<as_of>")
+                        text=text.replace(json.dumps(timestamp.replace("-","\\-").replace(".","\\."))[1:-1],"<as_of>")
+                    return text
+                require(matched(absent_pages)==matched(hidden_pages),"Hidden withdrawal differs from absent structured pages")
+                require(matched(absent_md)==matched(hidden_md) and matched(absent_text)==matched(hidden_text),
+                        "Hidden withdrawal differs from absent readable pages")
+                require(matched(absent_original)==matched(hidden_original),"Hidden withdrawal changed permitted follow-up")
+                require(any(p["view"]["intent"] and positive_inventory in p["view"]["intent"]["qualification"]
+                            for p in hidden_pages) and "withdraw-mandate" not in json.dumps(hidden_pages),
+                        "Hidden withdrawal displaced sibling or disclosed withdrawal")
+                report["controlled_hidden_withdrawal_absent"]="PASS"
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
+                recovered=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                live_selection=recovered["view"]["selection"]
+                def withdraw_at_final():
+                    nonce=jobs[controlled_reader]["nonce"]
+                    (root/("withdraw-rollback-"+nonce)).write_text("withdraw")
+                    deadline=time.monotonic()+30
+                    receipt=None
+                    while time.monotonic()<deadline:
+                        receipt=next((e for e in events(root) if e["type"]=="controlled-withdrawn" and
+                                      e["data"].get("nonce")==nonce),None)
+                        if receipt:break
+                        time.sleep(.05)
+                    require(receipt is not None and receipt["data"]=={"sessionID":controlled_reader,"nonce":nonce,
+                            "portion":"rollback","version":4},"Host did not commit controlled withdrawal")
+                stale=invoke(controlled_reader,"direct","history",controlled_query,controlled_question,
+                             final_action=withdraw_at_final)
+                require(stale["kind"]=="failure" and stale["status"]=="invalidated" and "view" not in stale,
+                        "Changed controlled authority released the stale view")
+                stale_selection=invoke(controlled_reader,"direct","history",
+                    {"operation":"open-report","handle":live_selection})
+                require(stale_selection["kind"]=="failure" and stale_selection["status"]=="invalidated",
+                        "Old controlled selection survived withdrawal")
+                fresh=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(fresh["status"]=="available" and fresh["view"]["intent"] is not None,
+                        "Fresh controlled selection unavailable after withdrawal")
+                fresh_intent=fresh["view"]["intent"]
+                require(fresh_intent["basis"]==original_request["claims"][0]["id"] and fresh_intent["text"]==request_text,
+                        "Fresh selection lost the original request")
+                lines=fresh_intent["qualification"].splitlines()
+                rollback_line=next((line for line in lines if line.startswith("Criterion ") and 'portion "rollback"' in line),None)
+                inventory_line=next((line for line in lines if line.startswith("Criterion ") and 'portion "inventory"' in line),None)
+                require(rollback_line is not None and "Current disposition is unconfirmed" in rollback_line and
+                        "Resolved by" not in rollback_line,"Fresh selection retained withdrawn rollback acceptance")
+                require(inventory_line is not None and "Admitted uncovered work remains actionable" in inventory_line,
+                        "Withdrawal changed independent inventory guidance")
+                withdrawn={"namespace":"t05","task":"orchard","criterion":rollback["claims"][0]["id"],
+                           "portion":"rollback","version":4,
+                           "event":{"kind":"withdraw-mandate","id":"grant-rollback","version":"1"}}
+                fresh_expected=expected[:3]+[withdrawn]+expected[3:]
+                require([json.loads(line) for line in lines if line.startswith("{")]==fresh_expected,
+                        "Fresh selection lost or changed permitted controlled history")
+                fresh_readable=[]
+                fresh_md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
+                                controlled_question,capture=fresh_readable)
+                require(fresh_md["view"]["intent"]==fresh_intent,"Fresh withdrawal differs between Markdown and JSON")
+                assert_inert_originals(fresh_readable[0],fresh_expected)
+                report["controlled_final_withdrawal"]="PASS"
+                # A separate source instance has the same original locations,
+                # commitments and act. Only the cited grant's scope differs.
+                host.close();host=None
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"grantScope":"inventory"}))
+                host=boot("t05-inventory-grant",{})
+                contrast_expected=json.loads(json.dumps(expected))
+                contrast_mandate=contrast_expected[1]["event"]["mandate"]
+                contrast_mandate["criterion"]=inventory["claims"][0]["id"]
+                contrast_mandate["portion"]="inventory"
+                contrast=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(contrast["status"]=="available" and contrast["view"]["intent"] is not None,
+                        "Inventory-scoped grant did not produce controlled guidance")
+                contrast_intent=contrast["view"]["intent"]
+                require(contrast_intent["basis"]==intent["basis"] and contrast_intent["text"]==intent["text"],
+                        "Grant contrast changed the original request")
+                contrast_lines=contrast_intent["qualification"].splitlines()
+                for portion in ("rollback","inventory"):
+                    line=next((line for line in contrast_lines if line.startswith("Criterion ") and
+                               ('portion "'+portion+'"') in line),None)
+                    require(line is not None and "Admitted uncovered work remains actionable" in line and
+                            "Resolved by" not in line and "unconfirmed" not in line,
+                            "Wrong-scope grant did not leave "+portion+" actionable")
+                require([json.loads(line) for line in contrast_lines if line.startswith("{")]==contrast_expected,
+                        "Grant contrast changed the act, event locations, or other originals")
+                contrast_readable=[]
+                contrast_md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
+                                   controlled_question,capture=contrast_readable)
+                require(contrast_md["view"]["intent"]==contrast_intent,"Grant contrast differs between Markdown and JSON")
+                assert_inert_originals(contrast_readable[0],contrast_expected)
+                check_mandate_pages(contrast_intent,contrast_expected)
+                report["controlled_mandate_pagination_contrast"]="PASS"
+                host.close();host=None
+                host=boot("t05-inventory-grant-restart",{})
+                contrast_restart=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                require(contrast_restart["status"]=="available" and contrast_restart["view"]["intent"]==contrast_intent,
+                        "Grant contrast changed after restart")
+                report["controlled_mandate_scope_contrast"]="PASS"
+                # Each independent source retains the same request, inventory,
+                # permissions and actual rollback mandate; only its act history changes.
+                for variant in ("wrong-revision","missing-support","unsupported-challenger","conflict","succession"):
+                    (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"variant":variant}))
+                    result=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                    require(result["status"]=="available" and result["view"]["intent"] is not None,
+                            variant+" did not release controlled guidance")
+                    actual=result["view"]["intent"]
+                    require(actual["basis"]==intent["basis"] and actual["text"]==request_text,
+                            variant+" changed the request")
+                    lines=actual["qualification"].splitlines()
+                    rollback_line=next((line for line in lines if line.startswith("Criterion ") and
+                                        'portion "rollback"' in line),None)
+                    require(positive_inventory in lines and rollback_line is not None,
+                            variant+" displaced independent inventory")
+                    if variant in ("wrong-revision","missing-support","conflict"):
+                        require("Resolved by" not in rollback_line,variant+" incorrectly retired rollback")
+                    elif variant=="unsupported-challenger":
+                        require(rollback_line==positive_rollback,"Unsupported challenger vetoed eligible acceptance")
+                    else:
+                        require("Resolved by orchard-owner, accept" in rollback_line and
+                                'Predecessors ["accept-rollback","dismiss-rollback"]' in rollback_line,
+                                "Scoped successor did not replace the original disposition")
+                    originals=json.loads(json.dumps(expected))
+                    act=originals[2]["event"]["act"]
+                    if variant=="wrong-revision":act["subjectRevision"]="wrong-revision"
+                    if variant=="missing-support":act["support"]={"kind":"missing"}
+                    if variant in ("unsupported-challenger","conflict","succession"):
+                        challenger=json.loads(json.dumps(originals[2]))
+                        challenger["version"]=4
+                        challenger_act=challenger["event"]["act"]
+                        challenger_act.update({"id":"dismiss-rollback","kind":"dismiss","predecessors":[]})
+                        if variant=="unsupported-challenger":challenger_act["support"]={"kind":"unsupported"}
+                        originals.insert(3,challenger)
+                        if variant=="succession":
+                            successor=json.loads(json.dumps(originals[2]))
+                            successor["version"]=5
+                            successor["event"]["act"].update({"id":"settle-rollback",
+                                "predecessors":["accept-rollback","dismiss-rollback"]})
+                            originals.insert(4,successor)
+                    require([json.loads(line) for line in lines if line.startswith("{")]==originals,
+                            variant+" changed or omitted authorized original history")
+                report["controlled_act_variants"]="PASS"
+                (root/"controlled-task.json").unlink()
                 # Standalone obligation and subsequent attributed report, both
                 # produced through ordinary registered tools in the local store.
                 subject={"kind":"described","description":"Orchard release gate"}
@@ -275,23 +686,26 @@ def run(args):
                 def matched_pages(consumer,fmt):
                     value={**query,"limit":1}
                     if fmt=="markdown":value["response_format"]="markdown"
-                    pages=[];contents=[]
+                    pages=[];contents=[];original=None
                     while True:
                         page=invoke(consumer,"direct","history",value,question,capture=contents)
                         require(page["status"]=="available","Matched page unavailable")
                         pages.append(page)
+                        if fmt=="json" and original is None:
+                            action=next((n["input"] for n in page["view"]["navigation"]
+                                         if n["purpose"]=="inspect" and n["target"]==obligation["record"]),None)
+                            if action is not None:
+                                original=invoke(consumer,"direct","history",action)
+                                require(original["status"]=="available" and original["fragment"]["complete"],
+                                        "Matched arm follow-up unavailable")
                         if not page["view"]["next"]:break
                         value=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
                         if fmt=="markdown":value={**value,"response_format":"markdown"}
                     require(len(pages)>1,"Matched control did not paginate")
-                    return pages,contents
-                absent_json,unused=matched_pages(reader,"json")
-                absent_md,absent_text=matched_pages(reader,"markdown")
-                baseline_action=next(n["input"] for p in absent_json for n in p["view"]["navigation"]
-                                     if n["purpose"]=="inspect" and n["target"]==obligation["record"])
-                baseline_original=invoke(reader,"direct","history",baseline_action)
-                require(baseline_original["status"]=="available" and baseline_original["fragment"]["complete"],
-                        "Absent arm follow-up unavailable")
+                    if fmt=="json":require(original is not None,"Matched arm obligation inspect offer missing")
+                    return pages,contents,original
+                absent_json,unused,baseline_original=matched_pages(reader,"json")
+                absent_md,absent_text,unused_original=matched_pages(reader,"markdown")
                 request(host,"PATCH",f"/api/session/{reader}",{"permissions":agent("direct")["permissions"]})
                 # The reporting author uses its own discovery-returned offer.
                 author_found=invoke(b,"reader","history",query,question)
@@ -410,13 +824,8 @@ def run(args):
                         json.dumps(reported["claims"][0]["id"],sort_keys=True) not in json.dumps(pages,sort_keys=True),
                         "Report or report-dependent material survived revocation")
                 report["reported_continuity_revocation"]="PASS"
-                hidden_json,unused=matched_pages(restarted,"json")
-                hidden_md,hidden_text=matched_pages(restarted,"markdown")
-                hidden_action=next(n["input"] for p in hidden_json for n in p["view"]["navigation"]
-                                   if n["purpose"]=="inspect" and n["target"]==obligation["record"])
-                hidden_original=invoke(restarted,"direct","history",hidden_action)
-                require(hidden_original["status"]=="available" and hidden_original["fragment"]["complete"],
-                        "Hidden arm follow-up unavailable")
+                hidden_json,unused,hidden_original=matched_pages(restarted,"json")
+                hidden_md,hidden_text,unused_original=matched_pages(restarted,"markdown")
                 import re
                 as_of={p["view"]["as_of"] for p in absent_json+hidden_json+absent_md+hidden_md}
                 def normalized(value):

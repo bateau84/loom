@@ -8,6 +8,9 @@ import type { Store } from "./store.js"
 import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIPin, type GitHubCIStage, type GitHubCIFrontier, validCIFrontier, FORWARD_ATTEMPT_PAIRS, type DocumentContinuityEvidence, type DocumentContinuity } from "./external-originals.js"
 import { isDocumentPin, type GitHubDocumentPin } from "./semantic-github-pin.js"
 import { SemanticReadBudget, SEMANTIC_READ_LIMITS, futureReadFits, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
+import { controlledBasisDigest, evaluateControlledPortion, type ControlledPortionHistory } from "./controlled-evaluator.js"
+import { validatePublicEvents, type ControlledPublicEvent } from "./controlled-public-events.js"
+import type { LocalClaimKey } from "./semantic-meaning.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
 type Invocation=LedgerReadInvocation
@@ -45,6 +48,10 @@ export type LedgerReadAuthority={
   readonly invocation:Invocation
   readonly limits:SemanticReadLimits
   readonly inventoryResources:readonly string[]
+  controlledTask?:Readonly<{
+    resource:string
+    read(keys:readonly LocalClaimKey[],budget:SemanticReadBudget):Promise<readonly Readonly<{history:ControlledPortionHistory;publicEvents?:unknown;current():boolean}>[]|undefined>
+  }>
   readonly github?:Readonly<{directory:string;assertRepository(name:string):void|Promise<void>;
     assertDocumentCorpus?(name:string,root:string):number|Promise<number>;
     qualifyDocumentContinuity?(proof:DocumentContinuityEvidence):string|undefined|Promise<string|undefined>;
@@ -289,6 +296,7 @@ export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadA
   const subjects=await stageExternalSubjects(authority,budget,pinned?.externalSubjects??options?.externalSubjects??[],pinned?.externalSubjectDigests)
   const staged=await stageCurrentLedgerRead(store,authority,budget,scope,target)
   const read=await finishLocalLedgerRead(store,authority,signal,staged,offers,target?.material,options,origins,external,subjects)
+  if(pinned&&canonical(pinned.controlledBasisByPlan??null)!==canonical(read.selectionBasis.controlledBasisByPlan??null))throw new SemanticReadInvalidated()
   if(pinned?.documentContinuityDigest!==undefined&&pinned.documentContinuityDigest!==read.documentContinuityDigest)throw new SemanticReadInvalidated()
   for(const {subject,frontier,digest:expected} of pinned?pinnedForward(pinned):[]){
     const proof=await read.includeCI(subject,frontier)
@@ -488,6 +496,77 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   // or scanning of unadmitted records.
   type ContinuityFact=Readonly<{record:LocalResolvedLedgerPin;slot:number;fact:DocumentContinuity}>
   const ownerReads=new Map(stages.map((stage,i)=>[stage.plan,i===origins.length?selected:originReads[i]!.read]))
+  const controlledByPlan=new Map<typeof plan,ReturnType<typeof evaluateControlledPortion>[]>()
+  const controlledBasisByPlan=new Map<typeof plan,string>()
+  const controlledRequestByPlan=new Map<typeof plan,Readonly<{key:LocalClaimKey;text:string}>>()
+  const controlledOriginalsByPlan=new Map<typeof plan,readonly (readonly ControlledPublicEvent[])[]>()
+  const controlledCurrent:(()=>boolean)[]=[]
+  if(authority.controlledTask){
+    for(const [ownerPlan,ownerRead] of ownerReads){
+      const keys:LocalClaimKey[]=ownerRead.candidates.flatMap(c=>{
+        const count=c.record.data.semantic_v1===undefined?1:
+          1+inspectLocalMeaning(c.record.data.semantic_v1,admitted.storeID,{session_id:c.record.session_id,agent:c.record.agent}).semantic.additional.length
+        return Array.from({length:count},(_,slot)=>({record:c.pin.key,revision:c.pin.revision,slot}))
+      })
+      if(!keys.length)continue
+      const contribution=await authority.controlledTask.read(keys,budget)
+      if(!contribution)continue
+      const admittedKeys=new Set(keys.map(key=>canonical(key)))
+      const supportKeys:LocalClaimKey[]=ownerRead.originals.flatMap(original=>
+        Array.from({length:original.claimSlots},(_,slot)=>({record:original.pin.key,revision:original.pin.revision,slot})))
+      const admittedSupport=new Set(supportKeys.map(key=>canonical(key)))
+      const candidates=contribution.filter(portion=>admittedKeys.has(canonical(portion.history.scope.criterion))&&
+        portion.history.versions.every(({event})=>event.kind!=="act"||event.act.support.kind!=="pin"||
+          admittedSupport.has(canonical(event.act.support.pin))))
+      // A cross-portion grant is evidence in the local stream, not a new
+      // commitment. Its actual target must be independently designated,
+      // admitted, current and structurally valid in this very plan.
+      const independent=candidates.flatMap(portion=>{
+        const events=portion.current()?validatePublicEvents(portion.history,portion.publicEvents):undefined
+        return events&&evaluateControlledPortion(portion.history,supportKeys).state!=="unknown"?[{portion,events}]:[]
+      })
+      const validatedPortions=candidates.flatMap(portion=>{
+        if(!portion.current())return []
+        const targets=portion.history.versions.flatMap(({event})=>{
+          if(event.kind!=="mandate")return []
+          const m=event.mandate
+          if(m.namespace===portion.history.scope.namespace&&m.task===portion.history.scope.task&&
+            m.portion===portion.history.scope.portion&&canonical(m.criterion)===canonical(portion.history.scope.criterion))return []
+          const matches=independent.filter(({portion:target})=>
+            target!==portion&&canonical(target.history.request)===canonical(portion.history.request)&&
+            canonical(target.history.scope)===canonical({namespace:m.namespace,task:m.task,criterion:m.criterion,
+              portion:m.portion,subjectRevision:m.subjectRevision,conditions:m.conditions})&&
+            target.history.versions.some(({event})=>event.kind==="commitment"&&canonical(event.scope)===canonical(target.history.scope)))
+          return matches.length===1?[{mandate:m,target:matches[0]!.portion.history.scope,dependency:matches[0]!.portion}]:[]
+        })
+        const events=validatePublicEvents(portion.history,portion.publicEvents,targets)
+        return events?[{portion,events,targets}]:[]
+      })
+      const validPortions=validatedPortions.filter(({targets})=>targets.every(({dependency})=>
+        validatedPortions.some(item=>item.portion===dependency)))
+      const admittedPortions=validPortions.map(item=>item.portion)
+      if(!admittedPortions.length)continue
+      const request=admittedPortions[0]!.history.request
+      if(!request||admittedPortions.some(portion=>!portion.history.request||canonical(portion.history.request)!==canonical(request)))continue
+      const original=ownerRead.originals.find(item=>canonical(item.pin.key)===canonical(request.record)&&
+        item.pin.revision===request.revision&&Number.isSafeInteger(request.slot)&&request.slot>=0&&request.slot<item.claimSlots)
+      if(!original)continue
+      const text=request.slot===0?original.record.data.statement:
+        inspectLocalMeaning(original.record.data.semantic_v1,admitted.storeID,{session_id:original.record.session_id,agent:original.record.agent}).semantic.additional[request.slot-1]?.statement
+      if(typeof text!=="string")continue
+      const results=validPortions.map(({portion,targets})=>evaluateControlledPortion(portion.history,supportKeys,targets))
+      if(!results.length)continue
+      const next=distinct([...resources,authority.controlledTask.resource])
+      if(!budget.tryExtendFinal(next))continue
+      resources=next
+      controlledByPlan.set(ownerPlan,results)
+      controlledOriginalsByPlan.set(ownerPlan,validPortions.map(item=>item.events))
+      controlledRequestByPlan.set(ownerPlan,{key:request,text})
+      const basis=controlledBasisDigest(admittedPortions.map(portion=>portion.history),supportKeys)
+      if(basis)controlledBasisByPlan.set(ownerPlan,basis)
+      controlledCurrent.push(...admittedPortions.map(portion=>portion.current))
+    }
+  }
   const continuityByPlan=new Map<typeof plan,readonly ContinuityFact[]>()
   const continuityCandidates=new Set<string>()
   if(github&&authority.github?.qualifyDocumentContinuity&&(options?.projection||options?.continuity)){
@@ -554,6 +633,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
         if(store.captureScope()!==admitted.location)throw new SemanticReadInvalidated()
         checkOrigins();checkLimits()
         for(const stage of stages)stage.plan.verifyCurrent()
+        if(controlledCurrent.some(current=>!current()))throw new SemanticReadInvalidated()
         budget.check()
       }
       if(commit){
@@ -573,9 +653,11 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     targetBasis:{material:selected.material,resources:staged.resources},
     exactOrigins:originReads.map(o=>({root:o.root??unavailable(),material:o.read.material}))
   }:{}
-  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,
+  const controlledBasis=stages.map(stage=>controlledBasisByPlan.get(stage.plan)??null)
+  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,controlledByPlan,controlledBasisByPlan,controlledRequestByPlan,controlledOriginalsByPlan,
     continuityDigestFor:(p:typeof plan)=>digest(continuityByPlan.get(p)??[]),get material(){return material},get resources(){return resources},release,status,
     get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciFrontiers:Object.freeze([...ciFrontiers]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
+      ...(controlledBasis.some(Boolean)?{targetBasis:{material:selected.material,resources:staged.resources},controlledBasisByPlan:Object.freeze(controlledBasis)}:{}),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{}),
       ...(options?.projection||options?.continuity?{documentContinuityDigest}:{})}},ownerReads,
     includeCI,planCI,endCIPlan,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,completeJobOffer,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}
@@ -624,6 +706,8 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
   const read=await finishLocalLedgerRead(store,authority,signal,primary,0,undefined,{continuity:true},all,parents.flatMap(p=>p.external),parents.flatMap(p=>p.subjects))
   for(const {selection,stages,external,subjects} of parents){
     const reads=stages.map(stage=>read.ownerReads.get(stage.plan)??unavailable())
+    const controlledBasis=stages.map(stage=>read.controlledBasisByPlan.get(stage.plan)??null)
+    if(canonical(selection.controlledBasisByPlan??null)!==canonical(controlledBasis.some(Boolean)?controlledBasis:null))throw new SemanticReadInvalidated()
     if(selection.documentContinuityDigest!==undefined&&selection.documentContinuityDigest!==read.continuityDigestFor(stages.at(-1)!.plan))throw new SemanticReadInvalidated()
     const ci:GitHubCIStage[]=[]
     for(const {subject,frontier,digest:expected} of pinnedForward(selection)){
@@ -636,7 +720,7 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
     for(const source of selection.ciHeads??[]){const stage=await read.includeHead(source);if(!stage)throw new SemanticReadInvalidated();heads.push(stage)}
     if(selection.ciHeadDigests&&canonical(selection.ciHeadDigests)!==canonical(heads.map(s=>digest(s.references))))throw new SemanticReadInvalidated()
     const pins=[...new Map([...reads.flatMap(r=>r.material),...external.flatMap(e=>[e.pin,e.subject,...e.proof.references.flatMap(ref=>ref.basis)]),...subjects.flatMap(subjectMaterial),...ci.flatMap(s=>s.references.flatMap(ref=>[ref.pin,...ref.basis])),...heads.flatMap(s=>[s.pin??unavailable(),s.subject??unavailable(),...s.references.flatMap(ref=>ref.basis)])].map(p=>[canonical(p.key),p])).values()]
-    const resources=distinct([...stages.flatMap(s=>s.resources),...external.flatMap(e=>e.resources),...subjects.flatMap(s=>s.resources),...ci.flatMap(s=>s.resources),...heads.flatMap(s=>s.resources)])
+    const resources=distinct([...stages.flatMap(s=>s.resources),...external.flatMap(e=>e.resources),...subjects.flatMap(s=>s.resources),...(controlledBasis.some(Boolean)?[authority.controlledTask?.resource??unavailable()]:[]),...ci.flatMap(s=>s.resources),...heads.flatMap(s=>s.resources)])
     if(canonical(pins)!==canonical(selection.material)||canonical(resources)!==canonical(selection.resources))
       throw new SemanticReadInvalidated()
     assertLocalReturnedTargets(selection,reads.flatMap(r=>r.originals),pins.filter(p=>!isLedgerPin(p)))

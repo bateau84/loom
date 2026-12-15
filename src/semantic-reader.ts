@@ -331,12 +331,13 @@ const profileSQL = "CASE WHEN json_valid(data) THEN CASE WHEN " + legacyShape + 
   + " WHEN " + rootShape + " AND " + normalizedShape + " THEN 'v1-base'"
   + " WHEN " + richShape + " THEN 'v1-rich'"
   + " WHEN " + rootIdentity + " AND kind='observation' AND "+jt("$.data","object")+" AND NOT ("+requiredSemanticSQL("data")+") THEN 'observation' END END"
-const metadataSQL = "WITH selected AS MATERIALIZED (SELECT data," + profileSQL
+// Defer the cyclic semantic-meaning import until a descriptor is queried.
+const metadataSQL = () => "WITH selected AS MATERIALIZED (SELECT data," + profileSQL
   + " AS profile,session_id,action_id FROM ledger WHERE id=? AND session_id=? AND typeof(data)='text' AND octet_length(data)<=393216 AND length(data)<=131072), "
   + "descriptor AS MATERIALIZED (SELECT data,profile,CASE WHEN profile='v1-base' THEN json_extract(data,'" + basis + ".required') WHEN profile='legacy' THEN json_object('session_id',session_id,'action_id',action_id,'agent',json_extract(data,'$.agent'),'node_id',json_extract(data,'$.node_id'),'evidence_ids',json_extract(data,'$.data.evidence_ids')) WHEN profile='v1-rich' THEN json_object('nodes',json("+richDescriptorSQL+"),'session_id',session_id,'action_id',action_id,'evidence_ids',json_extract(data,'$.data.evidence_ids')) WHEN profile='observation' THEN json_object('session_id',session_id,'action_id',action_id) END AS dependencies FROM selected) "
 type Descriptor = { profile: "legacy" | "v1-base" | "v1-rich" | "observation"; dependencies: string }
 function descriptor(db: SQL, key:LedgerKey): Descriptor {
-  const row = db.prepare(metadataSQL + "SELECT profile,dependencies FROM descriptor").get(key.record_id, key.session_id) as Descriptor | undefined
+  const row = db.prepare(metadataSQL() + "SELECT profile,dependencies FROM descriptor").get(key.record_id, key.session_id) as Descriptor | undefined
   if (!row || (row.profile !== "legacy" && row.profile !== "v1-base" && row.profile !== "v1-rich" && row.profile !== "observation") || typeof row.dependencies !== "string"
     || row.dependencies.length > (row.profile==="v1-rich"?4194304:PROCESSING_LIMITS.recordChars)) return unavailable()
   if(row.profile==="legacy"||row.profile==="observation")requireLegacyLedger(db,"id=?",[key.record_id])
@@ -409,7 +410,7 @@ function originalBytes(db:SQL,key:LedgerKey,meta:Descriptor):string{
   // Revalidate the structural descriptor in the SAME SQLite statement as body
   // retrieval. A new dependency introduced after admission must not be hydrated.
   if(meta.profile==="legacy"||meta.profile==="observation")requireLegacyLedger(db,"id=?",[key.record_id])
-  const row = db.prepare(metadataSQL + "SELECT CASE WHEN profile=? AND dependencies=? THEN data END AS data FROM descriptor")
+  const row = db.prepare(metadataSQL() + "SELECT CASE WHEN profile=? AND dependencies=? THEN data END AS data FROM descriptor")
     .get(key.record_id, key.session_id, meta.profile, meta.dependencies) as { data: string | null } | undefined
   if (!row || typeof row.data !== "string") return unavailable()
   return row.data

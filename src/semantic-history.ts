@@ -382,12 +382,31 @@ const expansionTarget=(target:LocalReadTarget)=>target.kind==="source"?{kind:"so
 const expandAction=(target:LocalReadTarget,token:string,label="Explore related work")=>({...baseAction,purpose:"expand",label,description:"Follow the permitted authored connections of this exact target.",target:expansionTarget(target),direction:"both",role:null,input:{operation:"expand",handle:token}})
 const compareAction=(left:Pin,right:Pin,token:string)=>({...baseAction,purpose:"compare",label:"Compare the two exact retained records",description:"Keep their attributed scopes and verification distinct.",left:exactSubject(left),right:exactSubject(right),input:{operation:"compare",handle:token}})
 type FoundationView=ReturnType<typeof makeFoundation>
+const qualificationLines=Symbol("qualificationLines")
 function makeFoundation(read:Read,question:string,page:HistoryNeed,propositions:ReturnType<typeof proposition>[],more:boolean,omitted:boolean,
-  navigation:unknown[],next:string|null,record_references:unknown[]=[],selection:string|null=null,adequate=true){
+  navigation:unknown[],next:string|null,record_references:unknown[]=[],selection:string|null=null,adequate=true,all:readonly Candidate[]=[]){
   const documentary=page.subject?.key.kind==="git-document"||page.pair?.some(p=>p.key.kind==="git-document")||
     propositions.some(p=>p.relations.some(r=>r.kind==="references-document"||r.kind==="document-continuity"))
+  const selectedPlan=[...read.ownerReads.keys()].at(-1)
+  const request=selectedPlan&&read.controlledRequestByPlan.get(selectedPlan)
+  const decisions=selectedPlan&&read.controlledByPlan.get(selectedPlan)
+  const originals=selectedPlan&&read.controlledOriginalsByPlan.get(selectedPlan)
+  const selectedClaims=new Set(all.flatMap(c=>selectedSlots(c).map(s=>canonical(id(c.pin,s.slot)))))
+  const relevant=decisions?.flatMap((decision,i)=>selectedClaims.has(canonical(decision.scope.criterion))?[{decision,events:originals?.[i]}]:[])??[]
+  const lines=request&&relevant.length&&relevant.every(item=>item.events)?[
+      "Source-qualified current guidance for the exact criteria and portions below. Authored checks, reports and proposals remain historical, not independent confirmation.",
+      ...relevant.flatMap(({decision,events})=>{
+        const act="act" in decision?decision.act:undefined
+        const guidance=decision.state==="resolved"&&act?
+          `Resolved by ${act.issuer}, ${act.kind}, mandate ${act.mandate.id}@${act.mandate.version}; no longer outstanding within this exact portion. Predecessors ${canonical(act.predecessors)}; support ${canonical(act.support)}.`:
+          decision.state==="outstanding"?"Admitted uncovered work remains actionable.":"Current disposition is unconfirmed; investigation may be needed."
+        return [`Criterion ${canonical(decision.scope.criterion)}; portion ${canonical(decision.portion)}; subject revision ${canonical(decision.scope.subjectRevision)}; conditions ${canonical(decision.scope.conditions)}: ${guidance}`,
+          "Inert canonical JSON source event quotations:",...events!.map(event=>canonical(event))]
+      }),
+    ]:null
+  const intent=request&&lines?{text:request.text,basis:request.key,qualification:lines.join("\n"),[qualificationLines]:lines}:null
   return {format:"loom-decision-foundation/v1",question,subject:page.subject?exactSubject(page.subject):page.description?{kind:"described",description:page.description}:null,
-    historical_or_current:page.temporal,intent:null,propositions,gaps:[read.ciStages.length?gaps("coverage-limited","Admitted ledger and bounded GitHub CI metadata; no completeness or verification claim."):qualified(),...(more||omitted?[gapDetail()]:[]),
+    historical_or_current:page.temporal,intent,propositions,gaps:[read.ciStages.length?gaps("coverage-limited","Admitted ledger and bounded GitHub CI metadata; no completeness or verification claim."):qualified(),...(more||omitted?[gapDetail()]:[]),
       ...(adequate?[]:[gaps("judgment-not-established","No adequate scoped authored decision basis was selected.")])],
     coverage:[{state:"partial",scope:"admitted local ledger",limitation:"No completeness or cross-owner claim."},
       ...(documentary?[{state:"partial",scope:"documentary discovery",limitation:"No qualified OKF scan/profile generation; only independently admitted committed sources and retained references. No absence or currentness inference."}]:[]),...read.ciStages.map(()=>({state:"partial",scope:"admitted GitHub CI metadata",limitation:"Bounded current owner selection; workflow head only, not tested checkout."}))],
@@ -411,6 +430,8 @@ function envelope(result:Record<string,unknown>,mode:HistoryFormat){
         "Scope: "+detail(view.scope_label)+".","As of: "+detail(view.as_of),
         "Evidence standing: "+detail(result.kind==="report"?result.basis_status:result.status))
       if(view.subject)lines.push("Subject: "+detail(view.subject))
+      if(view.intent)lines.push("## Admitted request and current guidance",detail(view.intent.text),
+        "Request basis: "+detail(view.intent.basis),view.intent[qualificationLines].map(detail).join("\n\n"))
       if(result.comparison)lines.push("Comparison: "+detail(result.comparison))
       for(const [i,p] of view.propositions.entries()){
         lines.push("## "+(i+1)+". "+detail(p.text),"Attribution: "+detail(p.attribution)+"; "+p.meaning)
@@ -644,7 +665,7 @@ function pageView(read:Read,all:readonly Candidate[],offset:number,question:stri
       const returnedTargets=plan.flatMap(o=>o.targets),omitted=plan.length<required.length+tail.length
       const view=makeFoundation(read,question,page,props,more,omitted,
         [...plan.flatMap((o,i)=>{const v=o.reference?null:o.render(tokens[i]!);return v?[v]:[]}),...(reselect?[reselect]:[])],
-        more?tokens[1]!:null,plan.flatMap((o,i)=>o.reference?[o.render(tokens[i]!)]:[]),tokens[0]!,available)
+        more?tokens[1]!:null,plan.flatMap((o,i)=>o.reference?[o.render(tokens[i]!)]:[]),tokens[0]!,available,all)
       if(jobInspectionLimited)view.gaps.push(gaps("coverage-limited","Exact CI job inspection is not offered for this bounded selection. Admitted CI metadata remains independently useful; an explicit exact-source request requires fresh authority."))
       if(cannotReselect)view.gaps.push(gaps("coverage-limited","Fresh exact-subject selection requires an independently supplied eligible locator; this subject has not been broadened."))
       view.propositions=view.propositions.map(p=>({...p,expand:returnedTargets.filter(t=>t.purpose==="expand"&&

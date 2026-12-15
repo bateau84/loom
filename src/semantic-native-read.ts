@@ -7,6 +7,9 @@ import type { LedgerReadAuthority, LedgerReadInvocation, LocalReadScope, NativeR
 import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "./external-originals.js"
 import type { SemanticReadLimits } from "./semantic-read-budget.js"
 import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
+import { isRecoverableSemanticReadRefusal, semanticNativeReadRequest } from "./semantic-native-request.js"
+import type { LocalClaimKey } from "./semantic-meaning.js"
+import type { ControlledPortionHistory } from "./controlled-evaluator.js"
 
 type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
   codemode?:boolean;automation?:unknown}>
@@ -20,6 +23,14 @@ export type NativeReadInvocation=Readonly<{invocation:LedgerReadInvocation;locat
  * ordinary recipient/provider/account/retention eligibility. */
 export type NativeLedgerReadOwner=LocalCandidateAuthority&{
   readonly limits:SemanticReadLimits
+  readonly controlledTask?:Readonly<{
+    eligible(actual:NativeReadInvocation,storeID:string):boolean|Promise<boolean>
+    /** The trusted source owner checks designation against this actual invocation and Store. */
+    readDesignated(actual:NativeReadInvocation,storeID:string,keys:readonly LocalClaimKey[],
+      bound:Readonly<{maxBytes:number;signal:AbortSignal}>):Promise<{
+        value:readonly Readonly<{history:ControlledPortionHistory;publicEvents?:unknown;current():boolean}>[]|undefined;bytes:number
+      }>
+  }>
   readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;
     assertDocumentCorpus?(name:string,root:string,actual:NativeReadInvocation):number|Promise<number>;
     qualifyDocumentContinuity?(proof:DocumentContinuityEvidence,actual:NativeReadInvocation):string|undefined|Promise<string|undefined>;
@@ -97,6 +108,33 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
     ...(owner.assertObservation?{assertObservation:(actor,focus,id)=>owner.assertObservation!(actor,focus,id)}:{}),
     ...(owner.assertArtifactReference?{assertArtifactReference:locator=>owner.assertArtifactReference!(locator)}:{}),
     ...(owner.assertQualifiedLocator?{assertQualifiedLocator:locator=>owner.assertQualifiedLocator!(locator)}:{}),
+  }
+  const source=owner.controlledTask
+  if(source&&typeof source.readDesignated==="function"){
+    const resource="loom:evidence:external:controlled-task:read:recipient:"+encodeURIComponent(tc.sessionID)
+    authority.controlledTask={resource,async read(keys,budget){
+      if(budget.signal!==signal)return refuse()
+      await live()
+      const storeID=store.reviews.storeID
+      if(!await source.eligible(actual,storeID)){signal.throwIfAborted();return undefined}
+      signal.throwIfAborted()
+      if(keys.some(key=>key.record.store_id!==storeID))return refuse()
+      const req=semanticNativeReadRequest(invocation,[resource])
+      let denied=false
+      const eligible=await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
+        try{await authority.assertNative(req)}
+        catch(error){
+          signal.throwIfAborted()
+          if(!isRecoverableSemanticReadRefusal(error))throw error
+          denied=true
+        }
+      },true)
+      if(!eligible||denied)return undefined
+      const result=await budget.external(resource,"original",bound=>source.readDesignated(actual,storeID,keys,bound))
+      if(!result)return undefined
+      return result.map(portion=>Object.freeze({history:portion.history,publicEvents:portion.publicEvents,
+        current:()=>!signal.aborted&&store.captureScope()===location.state_path&&portion.current()}))
+    }}
   }
   return {authority,invocation:semanticInvocation,signal}
 }

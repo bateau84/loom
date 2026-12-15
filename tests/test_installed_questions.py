@@ -3,6 +3,7 @@ from host_versions import HOST_VERSION, SDK_VERSION
 import glob
 import hashlib
 import json
+import re
 import shlex
 import sqlite3
 import tempfile
@@ -536,7 +537,21 @@ class QuestionHarnessTest(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         command = shlex.split(json.loads((repo / 'package.json').read_text())['scripts']['test:native'])
         collected = {Path(p).resolve() for pattern in command[2:] for p in glob.glob(str(repo / pattern))}
-        expected = set((repo / 'tests').glob('*.test.ts')) - {repo / 'tests/tool-search-codemode.test.ts'}
+        isolated = repo / 'tests/t04-page-recording.test.ts'
+        self.assertTrue(isolated.is_file())
+        self.assertNotIn(isolated, collected)
+        ci = (repo / '.github/workflows/ci.yml').read_text()
+        self.assertEqual(ci.count('tests/t04-page-recording.test.ts'), 1)
+        test_job = re.search(r'(?ms)^  test:\n(.*?)(?=^  [\w-]+:|\Z)', ci)
+        self.assertIsNotNone(test_job)
+        self.assertIn(
+            '        run: sudo -n -- unshare --mount --pid --fork --mount-proc '
+            '"$(command -v bun)" test tests/t04-page-recording.test.ts',
+            test_job.group(1).splitlines(),
+        )
+        expected = set((repo / 'tests').glob('*.test.ts')) - {
+            repo / 'tests/tool-search-codemode.test.ts', isolated,
+        }
         expected.update((repo / 'tests/fixtures/baseline-c9ffcfa').glob('*.test.ts'))
         expected.update((repo / 'tests/question-host').glob('*.test.ts'))
         expected.update((repo / 'tests/evaluator-execution-host').glob('*.test.ts'))
