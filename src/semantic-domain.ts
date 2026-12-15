@@ -8,6 +8,8 @@ import type { Store } from "./store.js"
 import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type GitHubSemanticAccess, type GitHubResolvedPin, type GitHubCommitPin, type GitHubCIPin, type GitHubCIStage, type GitHubCIFrontier, validCIFrontier, FORWARD_ATTEMPT_PAIRS, type DocumentContinuityEvidence, type DocumentContinuity } from "./external-originals.js"
 import { isDocumentPin, type GitHubDocumentPin } from "./semantic-github-pin.js"
 import { SemanticReadBudget, SEMANTIC_READ_LIMITS, futureReadFits, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
+import type { ControlledSnapshot } from "./controlled-evaluator.js"
+import type { LocalClaimKey } from "./semantic-meaning.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
 type Invocation=LedgerReadInvocation
@@ -45,6 +47,10 @@ export type LedgerReadAuthority={
   readonly invocation:Invocation
   readonly limits:SemanticReadLimits
   readonly inventoryResources:readonly string[]
+  controlledTask?:Readonly<{
+    resource:string
+    read(keys:readonly LocalClaimKey[],budget:SemanticReadBudget):Promise<Readonly<{snapshot:ControlledSnapshot;current():boolean}>|undefined>
+  }>
   readonly github?:Readonly<{directory:string;assertRepository(name:string):void|Promise<void>;
     assertDocumentCorpus?(name:string,root:string):number|Promise<number>;
     qualifyDocumentContinuity?(proof:DocumentContinuityEvidence):string|undefined|Promise<string|undefined>;

@@ -7,6 +7,9 @@ import type { LedgerReadAuthority, LedgerReadInvocation, LocalReadScope, NativeR
 import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "./external-originals.js"
 import type { SemanticReadLimits } from "./semantic-read-budget.js"
 import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
+import { semanticNativeReadRequest } from "./semantic-native-request.js"
+import type { LocalClaimKey } from "./semantic-meaning.js"
+import type { ControlledSnapshot } from "./controlled-evaluator.js"
 
 type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
   codemode?:boolean;automation?:unknown}>
@@ -20,6 +23,13 @@ export type NativeReadInvocation=Readonly<{invocation:LedgerReadInvocation;locat
  * ordinary recipient/provider/account/retention eligibility. */
 export type NativeLedgerReadOwner=LocalCandidateAuthority&{
   readonly limits:SemanticReadLimits
+  readonly controlledTask?:Readonly<{
+    eligible(actual:NativeReadInvocation,storeID:string):boolean|Promise<boolean>
+    read(actual:NativeReadInvocation,storeID:string,keys:readonly LocalClaimKey[],
+      bound:Readonly<{maxBytes:number;signal:AbortSignal}>):Promise<{
+        value:Readonly<{snapshot:ControlledSnapshot;current():boolean}>|undefined;bytes:number
+      }>
+  }>
   readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;
     assertDocumentCorpus?(name:string,root:string,actual:NativeReadInvocation):number|Promise<number>;
     qualifyDocumentContinuity?(proof:DocumentContinuityEvidence,actual:NativeReadInvocation):string|undefined|Promise<string|undefined>;
@@ -97,6 +107,23 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
     ...(owner.assertObservation?{assertObservation:(actor,focus,id)=>owner.assertObservation!(actor,focus,id)}:{}),
     ...(owner.assertArtifactReference?{assertArtifactReference:locator=>owner.assertArtifactReference!(locator)}:{}),
     ...(owner.assertQualifiedLocator?{assertQualifiedLocator:locator=>owner.assertQualifiedLocator!(locator)}:{}),
+  }
+  const source=owner.controlledTask
+  if(source){
+    const resource="loom:evidence:external:controlled-task:read:recipient:"+encodeURIComponent(tc.sessionID)
+    authority.controlledTask={resource,async read(keys,budget){
+      if(budget.signal!==signal)return refuse()
+      await live()
+      const storeID=store.reviews.storeID
+      if(!await source.eligible(actual,storeID)){signal.throwIfAborted();return undefined}
+      signal.throwIfAborted()
+      if(keys.some(key=>key.record.store_id!==storeID))return refuse()
+      const req=semanticNativeReadRequest(invocation,[resource])
+      await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req))
+      const result=await budget.external(resource,"original",bound=>source.read(actual,storeID,keys,bound))
+      if(!result)return undefined
+      return Object.freeze({snapshot:result.snapshot,current:()=>!signal.aborted&&store.captureScope()===location.state_path&&result.current()})
+    }}
   }
   return {authority,invocation:semanticInvocation,signal}
 }
