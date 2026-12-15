@@ -1,0 +1,68 @@
+import { expect, test } from "bun:test"
+import { evaluateControlledTask, type ControlledSnapshot } from "../src/controlled-evaluator.js"
+
+const claim = { record: { kind: "ledger" as const, store_id: "store", session_id: "session", record_id: "request" }, revision: "r1", slot: 0 }
+const scope = { namespace: "space", task: "task", criterion: claim, portion: "rollback", subjectRevision: "s1", conditions: "linux" }
+const grant = { ...scope, id: "g", version: "1", delegate: "delegate", acts: ["accept", "dismiss"] as const }
+const act = { ...scope, id: "a", issuer: "delegate", mandate: { id: "g", version: "1" }, kind: "accept" as const, predecessors: [], support: { kind: "rationale" as const, text: "checked" } }
+const snapshot: ControlledSnapshot = { namespace: "space", task: "task", currentVersion: 4, versions: [
+  { version: 1, event: { kind: "commitment", scope } },
+  { version: 2, event: { kind: "commitment", scope: { ...scope, portion: "inventory" } } },
+  { version: 3, event: { kind: "mandate", mandate: grant } },
+  { version: 4, event: { kind: "act", act } },
+] }
+
+test("derives scoped decisions from the source inventory and mandate history", () => {
+  expect(evaluateControlledTask(snapshot).map(x => [x.portion, x.state])).toEqual([["rollback", "resolved"], ["inventory", "outstanding"]])
+  const wrong: ControlledSnapshot = { ...snapshot, versions: snapshot.versions.map(v =>
+    v.event.kind === "mandate" ? { ...v, event: { kind: "mandate", mandate: { ...v.event.mandate, portion: "inventory" } } } : v) }
+  expect(evaluateControlledTask(wrong).map(x => x.state)).toEqual(["outstanding", "outstanding"])
+})
+
+test("an act cannot resolve a commitment introduced later", () => {
+  const versions = [
+    { version: 1, event: { kind: "mandate" as const, mandate: grant } },
+    { version: 2, event: { kind: "act" as const, act } },
+    { version: 3, event: { kind: "commitment" as const, scope } },
+  ]
+  expect(evaluateControlledTask({ ...snapshot, currentVersion: 3, versions })[0]?.state).toBe("unknown")
+})
+
+test("changed current subject or conditions invalidate the old act", () => {
+  for (const changed of [{ subjectRevision: "s2" }, { conditions: "windows" }]) {
+    const versions: ControlledSnapshot["versions"] = [...snapshot.versions,
+      { version: 5, event: { kind: "applicability", scope: { ...scope, ...changed } } }]
+    expect(evaluateControlledTask({ ...snapshot, currentVersion: 5, versions }).map(x => x.state))
+      .toEqual(["unknown", "outstanding"])
+  }
+})
+
+test("evidence support requires an independently admitted exact pin", () => {
+  const pin = { ...claim, record: { ...claim.record, record_id: "evidence" } }
+  const versions: ControlledSnapshot["versions"] = snapshot.versions.map(v =>
+    v.event.kind === "act" ? { ...v, event: { kind: "act", act: { ...act, support: { kind: "pin", pin } } } } : v)
+  const input = { ...snapshot, versions }
+  expect(evaluateControlledTask(input)[0]?.state).toBe("unknown")
+  expect(evaluateControlledTask(input, [{ ...pin, revision: "r2" }])[0]?.state).toBe("unknown")
+  expect(evaluateControlledTask(input, [pin])[0]?.state).toBe("resolved")
+})
+
+test("missing coverage and support remain unknown, unsupported challengers do not veto", () => {
+  expect(evaluateControlledTask({ ...snapshot, versions: snapshot.versions.filter(v => v.version !== 3) }).map(x => x.state)).toEqual(["unknown", "unknown"])
+  const missing: ControlledSnapshot = { ...snapshot, versions: snapshot.versions.map(v =>
+    v.event.kind === "act" ? { ...v, event: { kind: "act", act: { ...act, support: { kind: "missing" } } } } : v) }
+  expect(evaluateControlledTask(missing).map(x => x.state)).toEqual(["unknown", "outstanding"])
+  const challenger = { ...act, id: "b", kind: "dismiss" as const, support: { kind: "unsupported" as const } }
+  expect(evaluateControlledTask({ ...snapshot, currentVersion: 5, versions: [...snapshot.versions, { version: 5, event: { kind: "act", act: challenger } }] }).map(x => x.state)).toEqual(["resolved", "outstanding"])
+})
+
+test("conflicting acts require explicit eligible succession and revocation is unknown", () => {
+  const other = { ...act, id: "b", kind: "dismiss" as const }
+  const conflict: ControlledSnapshot = { ...snapshot, currentVersion: 5, versions: [...snapshot.versions, { version: 5, event: { kind: "act", act: other } }] }
+  expect(evaluateControlledTask(conflict).map(x => x.state)).toEqual(["unknown", "outstanding"])
+  const successor: ControlledSnapshot = { ...snapshot, currentVersion: 5, versions: [...snapshot.versions, { version: 5, event: { kind: "act", act: { ...other, predecessors: ["a"] } } }] }
+  const result = evaluateControlledTask(successor)
+  expect(result.map(x => x.state)).toEqual(["resolved", "outstanding"])
+  expect(result[0]?.act?.id).toBe("b")
+  expect(evaluateControlledTask({ ...snapshot, currentVersion: 5, versions: [...snapshot.versions, { version: 5, event: { kind: "withdraw-mandate", id: "g", version: "1" } }] }).map(x => x.state)).toEqual(["unknown", "outstanding"])
+})

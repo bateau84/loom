@@ -1,0 +1,119 @@
+import { resolveControlledFrontier } from "./controlled-frontier.js"
+import { matchesControlledMandate, type ControlledAct, type ControlledMandate } from "./controlled-mandate.js"
+
+type Scope = Pick<ControlledAct, "namespace" | "task" | "criterion" | "portion" | "subjectRevision" | "conditions">
+type Pin = Scope["criterion"]
+type Act = ControlledAct & {
+  id: string
+  predecessors: string[]
+  support: { kind: "rationale"; text: string } | { kind: "pin"; pin: Pin } | { kind: "unsupported" } | { kind: "missing" }
+}
+type Event =
+  | { kind: "commitment"; scope: Scope }
+  | { kind: "applicability"; scope: Scope }
+  | { kind: "mandate"; mandate: ControlledMandate }
+  | { kind: "withdraw-mandate"; id: string; version: string }
+  | { kind: "act"; act: Act }
+
+// The owner supplies its entire immutable, contiguous source history through
+// currentVersion, not a search result. Source provenance and currentness are
+// separate obligations and this calculation never authorizes disclosure.
+export type ControlledSnapshot = {
+  namespace: string
+  task: string
+  currentVersion: number
+  versions: { version: number; event: Event }[]
+}
+
+function scopeKey(s: Scope): string {
+  const c = s.criterion
+  return JSON.stringify([s.namespace, s.task, c.record.kind, c.record.store_id, c.record.session_id,
+    c.record.record_id, c.revision, c.slot, s.portion, s.subjectRevision, s.conditions])
+}
+
+function portionKey(s: Scope): string {
+  const c = s.criterion
+  return JSON.stringify([s.namespace, s.task, c.record.kind, c.record.store_id, c.record.session_id,
+    c.record.record_id, c.revision, c.slot, s.portion])
+}
+
+function validScope(s: Scope, snapshot: ControlledSnapshot): boolean {
+  const c = s.criterion
+  return s.namespace === snapshot.namespace && s.task === snapshot.task &&
+    [s.namespace, s.task, s.portion, s.subjectRevision, s.conditions, c.record.store_id,
+      c.record.session_id, c.record.record_id, c.revision].every(x => x.trim().length > 0) &&
+    c.record.kind === "ledger" && Number.isSafeInteger(c.slot) && c.slot >= 0
+}
+
+// admittedPins is independently admitted by the caller's boundary, not by the
+// source snapshot. Neither that input nor this result authorizes release.
+export function evaluateControlledTask(snapshot: ControlledSnapshot, admittedPins: readonly Pin[] = []): {
+  portion: string; state: "unknown" | "outstanding" | "resolved"; act?: Act
+}[] {
+  const commitments = new Map<string, Scope>()
+  const currentScopes = new Map<string, Scope>()
+  const active = new Map<string, ControlledMandate>()
+  const seenGrants = new Set<string>()
+  const seenActs = new Set<string>()
+  const acts: { act: Act; atAct: ControlledMandate | undefined; commitmentAtAct: boolean }[] = []
+  let invalid = !Number.isSafeInteger(snapshot.currentVersion) || snapshot.currentVersion < 1 ||
+    snapshot.currentVersion !== snapshot.versions.length || snapshot.versions.length > 256
+
+  for (const [index, version] of snapshot.versions.entries()) {
+    if (version.version !== index + 1) invalid = true
+    const e = version.event
+    if (e.kind === "commitment") {
+      const key = scopeKey(e.scope)
+      if (!validScope(e.scope, snapshot) || commitments.has(key)) invalid = true
+      if (currentScopes.has(portionKey(e.scope))) invalid = true
+      commitments.set(key, e.scope)
+      currentScopes.set(portionKey(e.scope), e.scope)
+    } else if (e.kind === "applicability") {
+      if (!validScope(e.scope, snapshot) || !currentScopes.has(portionKey(e.scope))) invalid = true
+      currentScopes.set(portionKey(e.scope), e.scope)
+    } else if (e.kind === "mandate") {
+      const m = e.mandate, key = JSON.stringify([m.id, m.version])
+      if (!m.id.trim() || !m.version.trim() || !validScope(m, snapshot) || seenGrants.has(key) || active.has(m.id)) invalid = true
+      seenGrants.add(key)
+      active.set(m.id, m)
+    } else if (e.kind === "withdraw-mandate") {
+      if (active.get(e.id)?.version !== e.version) invalid = true
+      active.delete(e.id)
+    } else if (e.kind === "act") {
+      if (!e.act.id.trim() || seenActs.has(e.act.id) || !validScope(e.act, snapshot)) invalid = true
+      if (e.act.predecessors.some(id => !seenActs.has(id)) ||
+          new Set(e.act.predecessors).size !== e.act.predecessors.length ||
+          (e.act.kind === "supersede" && e.act.predecessors.length === 0)) invalid = true
+      seenActs.add(e.act.id)
+      acts.push({ act: e.act, atAct: active.get(e.act.mandate.id), commitmentAtAct: commitments.has(scopeKey(e.act)) })
+    } else {
+      invalid = true
+    }
+  }
+
+  return [...commitments.entries()].map(([key, scope]) => {
+    const unknown = () => ({ portion: scope.portion, state: "unknown" as const })
+    if (invalid) return unknown()
+    const currentScope = currentScopes.get(portionKey(scope))
+    if (!currentScope || scopeKey(currentScope) !== key) return unknown()
+    const eligible: (Act & { disposition: Act["kind"] })[] = []
+    for (const { act, atAct, commitmentAtAct } of acts) {
+      if (scopeKey(act) !== key) continue
+      if (act.support.kind === "unsupported") continue
+      if (!commitmentAtAct) return unknown()
+      const support = act.support
+      const supported = support.kind === "rationale" ? !!support.text.trim() :
+        support.kind === "pin" && validScope({ ...scope, criterion: support.pin }, snapshot) &&
+          admittedPins.some(pin => portionKey({ ...scope, criterion: pin }) === portionKey({ ...scope, criterion: support.pin }))
+      if (!supported || !atAct) return unknown()
+      if (!matchesControlledMandate(act, atAct)) continue
+      const now = active.get(act.mandate.id)
+      if (!now || !matchesControlledMandate(act, now)) return unknown()
+      eligible.push({ ...act, disposition: act.kind })
+    }
+    const result = resolveControlledFrontier(eligible)
+    if (result.state === "unknown") return unknown()
+    if (result.state === "uncovered") return { portion: scope.portion, state: "outstanding" as const }
+    return { portion: scope.portion, state: "resolved" as const, act: result.act }
+  })
+}
