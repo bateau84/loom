@@ -1,395 +1,355 @@
 ---
 type: Architectural Decision
-title: ADR-005 — Show a Session's journal from the rows this instance witnessed
-description: Commit-time origin witness, eligible timeline fields, honest missingness and the shared EngineeringHistory seam for the first source-backed Session timeline on the local site.
+title: ADR-005 — Show a Session's journal from host-bound events this instance recorded
+description: Occurrence binding, exact committed-writer witness and release eligibility for the first source-backed Session timeline on the local site; closed metadata representation and neutral coverage.
 tags: [architecture, history, dashboard, sessions, disclosure]
 timestamp: 2026-12-15T00:00:00Z
 ---
 
-**Status:** Accepted for the first timeline slice (the first source-backed
-Session timeline milestone of Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`). Not implemented. It builds on
-[ADR-004](adr-004-local-host-session-catalog-without-pairing.md) and grants no
-access beyond the eligibility rules below. Source evidence is cited at catalog
-commit `bf51efcd368b532de45c929ec9d9b7f6d39d4687`.
+**Status:** Accepted for the first source-backed Session timeline milestone of
+Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`. Not implemented. It
+builds on [ADR-004](adr-004-local-host-session-catalog-without-pairing.md) at
+integration base `ea5818b125b09c05024ae79683f3d2b17fcd2c1b`. Loom source is
+cited at `bf51efcd368b532de45c929ec9d9b7f6d39d4687` (runtime code unchanged in
+`ea5818b`); OpenCode source at release v2.5.1,
+`d98c6c183c72d0f9aa66108721b2a27c04936df2`. The first version of this decision
+(commit `32d9d50`) treated the end of pairing as relaxing source rules; that
+reading was wrong and this version replaces it.
 
-# Show a Session's journal from the rows this instance witnessed
+# Show a Session's journal from host-bound events this instance recorded
 
 ## Decision
 
-When the reader opens a Session on the local site, show a chronological,
-attributed journal of the Loom records that **this serving plugin instance
-itself committed** for that Session since it started. The instance remembers,
-in memory only, which ledger rows it wrote. Nothing new is stored, nothing is
-backfilled, and the memory is dropped when the instance stops. Everything else
-(earlier work, work recorded by another instance or workspace, changed rows)
-is reported as missing, never shown as if it were complete.
+The local site shows, for a selected Session, a chronological, attributed list
+of **tool activity, skill and review-lens loads and Loom record kinds** that
+this serving plugin instance recorded for that Session since it started, plus
+links to its native child Sessions. Each entry says which agent acted, what
+kind of event it was, the tool, skill or lens name where the host supplied it,
+the outcome of a finished tool, and when the instance recorded it. No record
+text, verdict, prompt, return, Action, Plan or identifier is shown.
 
-Each entry says **who** (the host-supplied agent name), **what kind** of event
-(tool started or finished, skill loaded, finding, result, assessment and so
-on), **when it was recorded**, and, where eligible, a short excerpt of an
-agent-authored statement. Native child Sessions appear as links that open the
-child's own journal. Dispatch prompts and subagent returns are not shown.
+A row is released only when three **separate** facts hold:
 
-This is the smallest step that turns the catalog into real history. It needs
-no pairing, no new capture, no retention change and no new permission. It
-answers the origin question that blocked ADR-004 for rows written while the
-instance runs. **Price:** history from before the instance started, and from
-other OpenCode instances, stays invisible. Times are recording times, not
-execution times. Prompts, returns and Action or Plan links are absent.
+| Fact | What establishes it | What it does not establish |
+| --- | --- | --- |
+| **Occurrence binding:** the event happened in this instance's Location | OpenCode delivered the hook or ran the tool through the per-Location service graph that this plugin instance belongs to (see "Occurrence binding"). | Who may read the row now. |
+| **Committed writer witness:** this instance committed exactly this row | The instance's own Store connection inserted these bytes, outside any open transaction, and read them back unchanged with their sequence number (see "Committed writer witness"). | Where the event happened. |
+| **Release eligibility:** the row may be shown now | The Session is still admitted by the catalog rule, the Store and owner are the same, every dependent row still matches, and each field is on the closed list (see "Release"). | Origin. |
 
-Example: the operator starts OpenCode in `~/src/atlas` at 09:00 and asks for a
-cache fix. The primary agent runs tools, loads `test-driven-development`,
-dispatches a `debugger` child and records a concern. At 09:40 they open the
-local site and select Session 3. They see entries such as "09:02 · build ·
-Loaded skill test-driven-development", "09:05 · build · Tool subagent
-finished · Launch result only", "09:31 · build · Concern: cache key ignores
-locale …", a **Child Sessions** group with a link to Session 4, and a note
-"Loom records from before 09:00 aren't shown." Opening Session 4 shows the
-debugger's own tool entries and a return link to Session 3.
+Neither the current Session location nor the writer's identity is used as
+proof of origin. The user's withdrawal of pairing (`a47d738d`) changed the
+recipient to the local host; it did not relax source scope, origin or
+eligibility, and this decision relies on it for nothing else.
+
+**Price:** the journal shows *that* agents worked, with which tools and skills,
+in what order, and how Sessions relate. It does not show *what* they found or
+decided, because no positive eligibility basis exists for authored Loom text or
+verdicts (see "What the reader cannot learn yet"). Work from before the
+instance started, from other instances and from paths without a host binding is
+not shown.
+
+Example: at 09:40 the operator opens Session 3. They read "09:02 · build ·
+started tool `read`", "09:02 · build · finished tool `read` · completed",
+"09:05 · build · loaded skill `test-driven-development`", "09:06 · build ·
+started tool `subagent`", "09:31 · build · recorded a concern", a **Child
+Sessions** group linking Session 4, and the note "Shows only activity this
+OpenCode instance recorded for this Session since 09:00." Session 4 shows the
+debugger's own tool entries and a named return to Session 3.
 
 ## Satisfies
 
 - [BR-010: installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
-  attributed chronology of recorded work with or without an Action, native
-  child activity, one shared EngineeringHistory projection for the site and a
-  programmatic read, explicit missingness. Satisfied **in part**: the request,
-  dispatch prompt and return, Plans, evidence drill-down and pre-start history
-  are not delivered here (later Plan-view and evidence milestones of the Action; no backfill).
+  a readable, attributed chronology of recorded tool and record activity with
+  or without an Action, native child links, one shared EngineeringHistory
+  projection for the site and a programmatic read. **In part:** findings,
+  decisions, verification text, the request, dispatch prompt and return,
+  Plans, evidence drill-down and pre-start history are not delivered.
 - [BR-011: local startup](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md):
-  reuses the ADR-004 listener gate unchanged; browsing writes nothing.
+  the ADR-004 listener gate is unchanged; browsing writes nothing.
 - [OC-003: disclosure](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
-  no new capture, retention or export; a closed field list; changed, removed
-  and ineligible rows are visible as such, not as false absence.
+  no new capture, retention or export; no derived text; a view whose
+  dependencies cannot all be established is withheld as a whole.
 - [QS-006: progressive navigation](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md):
-  bounded paging and honest partial coverage only. Not qualified here.
+  bounded paging only. Not qualified here.
 
-Authority on the Timeline Action: local-host audience `a47d738d` (no pairing;
-local programs, including agents, may read the same eligible representation;
-source-origin and prompt/return evidence requirements still apply), automatic
+Authority on the Timeline Action: local-host audience `a47d738d`, automatic
 eligible history `cbbab647`, all Sessions discoverable `26d7a2da`, origin
-conclusions `5317309e` and concern `b806a8ba`, no eligible prompt/return
-source `5368e0c1`, child progress before admission `3b0c250e`.
+conclusions `5317309e`, origin concern `b806a8ba`, no eligible prompt or
+return source `5368e0c1`, child progress before admission `3b0c250e`. Critique
+`f6afbe28` and concern `ba9715ff` required this version.
 
-## Problem
+## Occurrence binding
 
-ADR-004 left ordinary history **blocked** because the physical Store is
-shared: `src/plugin.ts:388–390` puts one `ledger.sqlite` per project
-(project ID plus canonical path), so every workspace, directory and OpenCode
-process of that project writes to the same file, and Sessions can move
-(the SDK Session API includes `move`, `@opencode/plugin` 2.4.2
-`dist/promise/session.d.ts:214`). A row's `session_id` and `created_at`
-(`src/store.ts:470–475`) say nothing about which instance wrote it or where
-the Session was at the time. The user later withdrew pairing (`a47d738d`) but
-kept the requirement that released history has an established origin and
-scope. The question for this decision is how the serving instance can know a
-row is its own, which fields of such a row the local host may read, and how
-everything else is represented.
+**Why the Loom side cannot supply it.** One `ledger.sqlite` serves a whole
+project (`src/plugin.ts:388–390`), Sessions can move (SDK Session API
+`move`, `@opencode/plugin` 2.4.2 `dist/promise/session.d.ts:214`), hook events
+carry no location (`dist/promise/tool.d.ts:36–58`), and the plugin awaits
+configuration after its current-location check (`src/plugin.ts:2479–2482`;
+concern `b806a8ba`). A current-location check, a row's `session_id` or the
+writer's identity therefore cannot say where an event happened.
 
-## Decision drivers
+**What the pinned host does.** In OpenCode v2.5.1:
 
-- Origin must come from something the serving owner controls, not from row
-  contents, clocks, UUIDs, current Session location alone or caller data.
-- No new capture, stored column, retention, backfill, pairing or permission
-  (`a47d738d`, `cbbab647`, OC-003).
-- Origin is necessary but not sufficient: release also needs current scope
-  and per-field eligibility.
-- One projection shared by the site and a programmatic read (BR-010).
-- No silent omission: missing history must say what kind of missing it is.
-- A witness failure must never break ordinary recording.
+- Each Location gets its own service graph, bound to that Location, containing
+  the plugin, plugin-hook registry and tool services
+  (`packages/core/src/instance.ts:87–88,106,178–186`).
+- The hook registry and the tool service are Location nodes
+  (`packages/core/src/plugin/hooks.ts:120`, `packages/core/src/tool.ts:982`).
+- A plugin's `ctx.tool.hook` registers into its own graph's registry, and its
+  `ctx.location` comes from the same graph
+  (`packages/core/src/plugin/host.ts:73,83,159,547`).
+- The tool service triggers `execute.before` and `execute.after` only on its
+  own registry (`packages/core/src/tool.ts:194,259,274,297`), and runs the
+  tools a plugin registers with `ctx.tool.transform` in the same graph.
+- Every Session drain re-reads the Session and runs under the services of the
+  Session's Location at that moment; a move ends the drain and the next drain
+  runs at the new Location (`packages/core/src/session/execution.ts:127,139,148`;
+  default selector `packages/core/src/location-services.ts:40–44`). A move of
+  an active Session waits for a step boundary
+  (`packages/core/src/session/move.ts:127`, `inbox.ts:526`).
 
-## How the instance witnesses its own rows
+So when this plugin instance receives a tool hook, or one of its own tools
+runs, the host executed that call under this instance's Location. That is the
+occurrence binding. It does not depend on any later lookup.
 
-**Where rows are committed.** Every ledger row passes through one INSERT:
-`Store.insertLedger` (`src/store.ts:470–475`), called by `append`
-(`src/store.ts:462–466`) and by the authored-record path
-(`src/store.ts:499–534`). Observations come from `observe`,
-`startObservation` and `finishObservation` (`src/store.ts:364–460`), which the
-plugin calls from the tool, context, skill-load and companion hooks
-(`src/plugin.ts:2462–2468`, `2476–2532`, `2621–2634`; field set in
-`src/context.ts:331–353`). Collaboration and question routing also append
-(`src/collaboration.ts:243–444`, `src/question-routing.ts:110`). Each plugin
-setup opens its own connection and its own `Store` object
-(`src/plugin.ts:409–418`), so rows written by another workspace's setup or
-another process never pass through this object. All transactions on the
-connection are synchronous and never span an await
-(`src/semantic-reader.ts:125–126,140–142`; `src/collaboration.ts:191–196`;
-`src/store.ts:142–145`).
+**Bound write paths.** A row has an occurrence binding only when it is written
+for the **same Session** as the host event that triggered the write:
 
-**Witness rules.** The owner is the core setup closure in `src/plugin.ts`, the
-same owner as the ADR-004 catalog.
+| Path | Host event | Rows bound |
+| --- | --- | --- |
+| Tool hooks (`src/plugin.ts:2476–2532`) | `execute.before` / `execute.after` for `event.sessionID` | tool started, tool finished, skill loaded (`2519–2527`) |
+| Loom tools (`src/plugin.ts:654` onward) | Execution of a Loom tool for `toolContext.sessionID` | records the caller writes for its own Session (`store.record`, `2323`; collaboration writes whose row Session is the caller) |
+| Review companions (`src/review-companions.ts:108,166`; `src/plugin.ts:2621–2634`) | Companion tool execution for `tool.sessionID` | review-lens loaded |
 
-1. **Start.** After the Store opens, record the Store identity
-   (`store.reviews.storeID`), the high-water mark `start_seq` (largest ledger
-   `seq`) and the start time. Create an empty witness bound to `lifetime`.
-2. **Candidate at insert.** `Store` gets one optional owner-set insert
-   observer. `insertLedger` calls it synchronously after the INSERT runs with
-   `{ id, session_id, kind, sha256 }`, where `sha256` is the SHA-256 of the
-   exact encoded bytes it inserted. The witness keeps no body. An observer
-   error is caught, marks the witness **incomplete**, and never fails or
-   delays the write.
-3. **Commit confirmation.** The witness confirms candidates in a microtask.
-   Because no transaction spans an await, the inserting transaction has
-   committed or rolled back by then. Confirmation reads
-   `seq` by `id`, `session_id` and `kind`. Present means committed; keep
-   `{ id, seq, sha256 }` under the Session. Absent means rolled back; drop it
-   silently, because it never happened. Do not use `seq` alone: a rolled-back
-   `seq` can be reused by another writer.
-4. **Scope at recording.** Rows are only written for Sessions the recording
-   path admitted with `owns`/`sessionIsLocal` (tool calls
-   `src/plugin.ts:654`, context hook `2397`, tool hooks `2479` and `2494`,
-   companion `2623`; locality rule `471–477`). This is an invariant the
-   witness relies on. The three cross-Session system writes
-   (`src/collaboration.ts:338`, `src/collaboration.ts:444`,
-   `src/question-routing.ts:110`) must each be shown to write only for a
-   Session admitted as local. If one cannot be shown, exclude rows of that
-   shape from the witness rather than adding a host call.
-5. **Bound and lifetime.** Keep at most 50,000 confirmed rows per instance.
-   At the bound, stop adding and report **capacity reached**. Never evict.
-   Clear everything when `lifetime` aborts. A restart starts empty.
+**Excluded:** rows written for a different Session than the triggering event
+(`src/collaboration.ts:338,444`, `src/question-routing.ts:110` and any other
+`system` row), rows from the `context` session hook (`src/plugin.ts:2462`; its
+trigger site was not checked), rows written outside these paths (for example
+learning catch-up or dormant semantic writes), and every row of another
+instance or process.
 
-**What the host does not provide.** Hook events carry no location
-(`@opencode/plugin` 2.4.2 `dist/promise/tool.d.ts:36–58`), so the location at
-the moment a tool ran is not available. The witness establishes: *this
-instance committed the row, for a Session its recording path had just
-admitted as local*. A Session moved between the host event and that check, or
-moved away and back within it, is not detected. This residual is accepted
-under the local-host audience: the row still belongs to the same Session, it
-was never written by another instance, and the local host can read the Store
-directly (`a47d738d`). A host API that supplies location on hook events would
-remove the residual (see Confirmation).
+**Not verified:** that the installed `opencode serve` uses the default Location
+selector; a host may supply its own, though private instances are still keyed
+within one Location (`packages/core/src/location-services.ts:34–37,262–266`).
+The installed proof must confirm the binding (see Confirmation).
 
-## What an entry may contain
+## Committed writer witness
 
-A row is shown only when all three independent conditions hold at read time:
-**origin** (confirmed in this instance's witness, stored bytes still hash to
-the witnessed `sha256`), **scope** (the selected Session passes
-`ctx.session.get` and `sessionIsLocal` before and after assembly), and
-**eligibility** (the field rules below). Origin is not authority by itself.
-The owner asserts no native permission and passes no Session or agent for
-the browser, as in ADR-004.
+The owner is the core setup closure in `src/plugin.ts`, the same owner as the
+ADR-004 catalog.
+
+1. **Start.** After the Store opens and before any hook or tool is registered,
+   record the Store incarnation: the `Store` object and its connection,
+   `review_store_identity.store_id` (`src/store.ts:227–228`), the canonical
+   file from `captureScope()` (`src/store.ts:137–141`), and `start_seq`, the
+   largest ledger `seq`. Record the start time.
+2. **Binding scope.** At each bound path, the call site runs the Store write
+   inside `witness.bound(sessionID, () => store.…)`. Every bound Store write is
+   synchronous (`src/store.ts:142–145,364–534`; `src/collaboration.ts:191–196`),
+   so the binding covers exactly the rows inserted during that call.
+3. **Insert observer.** `Store.insertLedger` (`src/store.ts:470–475`) is the
+   only ledger INSERT. It calls an optional owner-set observer with
+   `{ id, session_id, kind, agent, sha256 }`, where `sha256` is the SHA-256 of
+   the exact encoded string passed to the INSERT. The observer keeps a
+   candidate only while a binding is active **and** `session_id` equals the
+   bound Session. It keeps no body.
+4. **Outermost commit.** After the bound call returns, admit candidates only if
+   the connection is not inside a transaction (bun:sqlite
+   `Database.inTransaction`, Bun 1.4.2 `bun-types/sqlite.d.ts:269`, exposed by
+   `src/sqlite-connection.ts`) and a read-back by `id` on the same connection
+   finds the same `session_id`, `kind` and `agent`, a `seq` greater than
+   `start_seq`, and stored bytes with the same SHA-256. Then the row is
+   committed and is exactly the one written. A `seq` alone is never used: a
+   rolled-back `seq` can be reused by another writer. If the call throws,
+   discard its candidates; if any of them is nevertheless present after the
+   throw, mark the witness **incomplete**.
+5. **Bound and lifetime.** At most 50,000 admitted rows per instance; at the
+   bound, stop admitting and record the time. Never evict. On `lifetime`
+   abort, which happens before the databases close (`src/plugin.ts:2653–2660`),
+   clear everything and refuse further admission. A restart starts empty.
+6. **Failure isolation.** The observer and admission never throw into the
+   Store write and do no I/O inside the transaction; any failure marks the
+   witness **incomplete**. Ledger bytes and recording behaviour are identical
+   with or without the witness.
+
+## Release
+
+For a timeline request the owner, in order:
+
+1. Resolves the catalog handle and rechecks `ctx.session.get` and
+   `sessionIsLocal` (ADR-004 catalog rule; this is release scope, not origin).
+2. Lists native children (see below).
+3. Synchronously, in one owner snapshot: checks the Store incarnation is the
+   same as at start, the witness is not **incomplete**, and every admitted row
+   of the Session up to the requested page end still has the same `seq`,
+   identity and SHA-256 and is not classified by the semantic classification
+   table. Then builds the page.
+4. Rechecks `get` and `sessionIsLocal` for the Session and each listed child.
+5. Returns; the listener checks `live()` when it writes the response.
+
+If any check in step 3 fails, the whole Session view is **History
+unavailable**, with no reason, count or placeholder. If step 1 or 4 fails, the
+answer is the catalog's `unavailable`.
+
+## Representation
 
 | Field | Released | Rule |
 | --- | --- | --- |
-| Entry handle | Yes | Random, at least 128 bits, stable for the owner generation. Never the record ID. |
-| Recorded time | Yes | `created_at`, labelled **recorded**; it is the owner's clock at insert, not execution time. |
-| Actor | Yes | Row `agent` (host `event.agent` or `toolContext.agent`, or `system` for Loom notes), 1–200 characters, shown as inert text. |
-| Kind | Yes | Closed list: `tool-started`, `tool-finished`, `skill-loaded`, `review-lens-loaded`, `agent-context`, `observation` (other phases), `claim`, `result`, `concern`, `assessment`, `qa`, `completion-reported`, `reopened`, `question`, `answer`, `assignment`, `delivery`, `loom-note`. |
-| Tool name | Yes, observations | Only if it matches `^[A-Za-z0-9_.:-]{1,120}$`; otherwise "unnamed tool". |
-| Outcome and pairing | Yes, finished tools | `completed` or `error`; `paired` only when `attribution` is `captured-at-start`, otherwise `unpaired`. The `subagent` tool's finish is labelled a launch result, not the child's report (`3b0c250e`, `5368e0c1`). |
-| Skill name | Yes, skill loads | Only when the row has `registry_content_sha256`, meaning exactly one registered skill matched at capture (`src/plugin.ts:2512–2526`); otherwise "skill name not verified". Companion loads: `skill_id` and lens `assessment` or `qa`. |
-| Verdict | Yes | `pass`, `fail`, `inconclusive` for `assessment` and `qa`. |
-| Statement excerpt | Yes, authored records only | Kinds `claim`, `result`, `concern`, `assessment`, `qa`, agent not `system`, data keys limited to the authored-record shape (`statement`, `evidence_ids`, `artifact_refs`, `verification`, optional `verdict`) with the fixed verification text (`src/store.ts:524–525`), and no `semantic_v*` member. At most 600 characters through the shared `engineeringHistoryRecordPresentation` (`src/engineering-history.ts:146–155`), with a "shortened" flag. |
-| Qualification | Yes | Fixed text: authored claims are not independently verified; observations do not establish outcomes. |
+| Entry handle | Yes | Random, at least 128 bits, stable for the owner generation. |
+| Recorded time | Yes | The row's `created_at`, labelled **recorded**: the owner's clock at insert, not execution time. |
+| Actor | Yes | The row's `agent`, which the host supplied as `event.agent` or `toolContext.agent`; 1–200 characters, inert text. |
+| Kind | Yes | Closed list: `tool-started`, `tool-finished`, `skill-loaded`, `review-lens-loaded`, `claim`, `result`, `concern`, `assessment`, `qa`, `completion-reported`, `reopened`, `question`, `answer`. Rows of other kinds or phases are not entries. |
+| Tool name | Yes | The host's `event.tool`, only if it matches `^[A-Za-z0-9_.:-]{1,120}$`; otherwise "tool". |
+| Tool outcome | Yes | The host's `event.status`, `completed` or `error`, on finished tools. |
+| Skill name | Only when host-registered | Skill loads: only when exactly one registered skill matched at capture (`registry_content_sha256` present, `src/plugin.ts:2512–2526`); otherwise "a skill". Review lenses: the installed skill the companion resolved and the lens `assessment` or `qa`. |
 
-**Always withheld:** record, message, call and correlation IDs, observer
-epochs, all digests, `evidence_ids`, `artifact_refs` (paths and URLs),
-`action_id`, `node_id`, `work_ref`, work-scope details, fingerprints (the
-Session–Action projection stays internal until the Plan-view milestone, ADR-003), stored
-qualification and attribution prose, the text of every kind not listed as
-eligible for excerpts, semantic or enriched members, tool input and output,
-native parts, the primary transcript, dispatch prompts and subagent returns.
-Text for questions, answers, completions, reopenings and system notes is not
-classified in this decision; those entries show their kind only.
+**Withheld:** every statement, question and answer text and every verdict (no
+positive eligibility basis; such text may derive from excluded material,
+`src/store.ts:499–526`, `src/engineering-history.ts:146–155`); pairing and
+attribution (they can depend on rows this instance did not witness); all IDs
+and digests; `evidence_ids`, `artifact_refs`, `action_id`, `node_id`,
+`work_ref`, work scope and fingerprints (the Session–Action projection stays
+internal, ADR-003); tool input and output; native parts; the transcript;
+dispatch prompts and subagent returns. The `subagent` tool's finish is shown
+only as a finished tool, never as the child's report (`3b0c250e`, `5368e0c1`).
 
-**Order.** Entries are in commit order (`seq` ascending) of this instance's
-own rows, which is its recording order. Children are not interleaved with
-entries because their only time would come from a different clock.
+**Order.** Commit order (`seq` ascending) of the admitted rows. Children are not
+interleaved.
 
-**Withheld rows stay visible.** A witnessed row whose bytes no longer match
-appears as "Changed after this instance recorded it". One that is gone appears
-as "Removed after recording". One that is now classified or fails shape
-validation appears as "Not shown in this version". None of them is dropped
-silently. Under the local-host audience the reason itself is disclosable, so
-the rest of the journal stays usable (this replaces ARD-021's whole-view
-withholding for this representation).
+## Child Sessions
 
-## Child Sessions and attribution
+For Session S the owner lists `ctx.session.list` with the project and
+`parentID: S` (at most 50 per page, catalog scan bound) and lists a child only
+if its `parentID` is S and both S and the child pass `sessionIsLocal` at
+release. Each gets the catalog's handle and "Session N" label. A child that
+fails is omitted without any signal. The relation is current host state read
+live from the authoritative inventory, between two Sessions the catalog rule
+admits, so it raises no historical origin question. The link says the host created the child
+under S; it does not say which dispatch created it, what it was asked or
+whether it succeeded.
 
-The child relation comes from the host, not the Store. For the selected
-Session S, the owner lists `ctx.session.list` with the project and
-`parentID: S` (at most 50 per page, same scan bound as the catalog), keeps
-rows whose `parentID` is S and that pass `sessionIsLocal`, and gives each the
-same catalog handle and "Session N" label the catalog would (one handle space,
-so the existing select works). A child that fails the local check is not
-listed; the group says "Some child Sessions are outside this instance". The
-relation shows that the host created the child under S. It does not say which
-dispatch created it, what it was asked or whether it succeeded. No title,
-time, path or archive flag is released.
+## Coverage
 
-## Missingness
-
-Each journal response carries closed coverage facts, computed from the Store
-without reading content:
-
-| Fact | Meaning shown to the reader |
-| --- | --- |
-| `witnessed_since` | Start time of this instance. |
-| `earlier_records` = `present` or `none` | Whether Loom rows for S exist with `seq <= start_seq`: "Loom records from before this instance started aren't shown." |
-| `other_writers` = `present` or `none` | Whether rows for S after `start_seq` exist that this instance did not witness (Store count minus confirmed present rows): "Records from another OpenCode instance, workspace or tool aren't shown." |
-| `witness` = `complete`, `capacity-reached` or `incomplete` | Whether the witness stopped or failed. |
-| Fixed notes | The request that started the Session, dispatch prompts, subagent returns and any work Loom did not record are not shown. |
-
-`none` is a statement about this Store's Loom rows only. It is never shown as
-"no activity".
+One neutral note, the same for every Session: "Shows only activity this
+OpenCode instance recorded for this Session since <start time>. Earlier work,
+other instances, record text, verdicts, prompts and returns are not shown."
+When the witness reached its bound, add "Activity after <time> is not
+included." Nothing is said about whether other rows exist.
 
 ## Shared EngineeringHistory seam
 
-- **Projection (programmatic read).** Add a synchronous, read-only
-  `EngineeringHistory.sessionTimeline` in `src/engineering-history.ts` taking
-  `{ session_id, witnessed: [{ id, seq, sha256 }] (seq ascending), start_seq,
-  after_seq?, limit? (≤ 50) }`. Inside one owner snapshot it reads only the
-  witnessed rows of the page (bounded by stored size, as
-  `Store.hydrateLedger` does), checks hashes, classification and shape,
-  applies the field rules and computes the coverage facts. It returns
-  `loom-session-timeline/v1` with record IDs and native Session ID, entries in
-  order and coverage. It reads no host data and makes no writes. It reuses the
-  existing row validation, classification exclusion and presentation helper;
-  it does not reuse or strip the rich `read` view
-  (`src/engineering-history.ts:756–925`), which carries IDs, Action and work
-  references and digests.
-- **Owner composition.** The catalog provider gains
-  `timeline(handle, continuation?)`. It resolves the handle, rechecks
-  `get` and `sessionIsLocal`, lists children, takes a witness snapshot for the
-  Session, calls the projection synchronously, maps record IDs to entry handles
-  and Session IDs to catalog handles, rechecks `get` and `sessionIsLocal`, then
-  returns `{ label, entries, children: { rows, continuation, outside_scope },
-  coverage, continuation }` or `unavailable`. Continuation handles are random,
-  bound to the owner generation, Session and last `seq`, at most 64 kept.
-  The response is at most 262,144 bytes.
-- **Listener.** Add `POST /catalog/timeline` with body `{ handle,
-  continuation? }` behind the unchanged ADR-004 gate (peer, Host, Origin,
-  JSON, 1 KiB body, `X-Loom-Catalog: 1`, no CORS, `no-store`, empty 404s,
-  `live()` checked when the response is written). Forged, stale and
-  disposed handles get the same `unavailable`.
+- **Projection (programmatic read):** `EngineeringHistory.sessionTimeline` in
+  `src/engineering-history.ts`, synchronous and read-only, takes
+  `{ session_id, admitted: [{ id, seq, sha256 }] (seq ascending),
+  incarnation, after_seq?, limit? (≤ 50) }`, performs release step 3 and returns
+  `loom-session-timeline/v1` with record IDs. It reads no host data. It reuses
+  the Store's bounded row reads and classification exclusion, not the rich
+  `read` view (`src/engineering-history.ts:756–925`).
+- **Owner:** the catalog provider gains `timeline(handle, continuation?)`
+  performing release steps 1–5, mapping record IDs to entry handles and
+  Session IDs to catalog handles. Continuations are random, bound to the owner
+  generation, Session and last `seq`, at most 64 kept. Responses are at most
+  262,144 bytes.
+- **Listener:** `POST /catalog/timeline` with body `{ handle, continuation? }`
+  behind the unchanged ADR-004 gate.
 
-A programmatic read means the projection called in process. Exposing it as a
-Loom tool operation is not part of this decision.
+## What the reader cannot learn yet
+
+M1 shows activity, not meaning. To show findings, decisions or verification,
+the system needs a **positive eligibility basis for agent-authored Loom text
+and verdicts** under the local-host audience: either a requirement decision
+that such ordinary records are eligible despite possibly quoting excluded
+material, or a capture-time classification that proves a statement derives
+only from eligible sources. That is a requirement or source-policy decision for
+the user through General, not an architecture choice, and it is not made here.
+The witness and projection above are the seam it would extend.
 
 ## Options and comparison
 
-1. **In-memory witness at the Store insert seam, closed projection (chosen).**
-   One seam covers every row this instance writes, including collaboration
-   and workspace rows, and future write paths. It rejects other writers by
-   construction. Cost: an optional Store observer, a witness module, one
-   indexed lookup per insert, and a hash per insert.
-2. **Witness at each plugin call site.** Same origin quality, but it misses
-   rows written inside collaboration, workspaces and question routing, whose
-   records do not return to the plugin, and every future write path must
-   remember to add itself.
-3. **Store an origin column.** Survives restart, but it is new retention and
-   a schema change, cannot cover earlier rows, and any writer can set it, so
-   it is not trusted origin.
-4. **Bracket each row with a second host locality check after commit.**
-   Doubles host calls per tool call. It still cannot see the location at the
-   moment the tool ran or a quick move away and back. Not worth it under the
-   local-host audience.
-5. **Filter Store rows by time since start.** Admits rows written by other
-   instances and workspaces, so it fails the first falsifier below.
-6. **Serve the existing rich history view and hide fields in the page.**
-   Sends IDs, Action links and digests to the browser; ARD-021 rules it out.
-7. **Stop and re-plan (Plan stop rule).** Not needed: the eligible fields give
-   an attributed, readable chronology with child links.
+1. **Host Location-bound events, committed-writer witness, closed metadata
+   (chosen).** The only origin found in the pinned host that does not rely on a
+   later lookup. Cost: a binding scope at three call sites, an optional Store
+   observer, one read-back per bound write.
+2. **Previous version (`32d9d50`).** Used the writer witness plus a current
+   location check as origin and released authored excerpts, placeholders and
+   presence signals. Rejected: current location and writer identity are not
+   origin, and text and signals had no positive basis.
+3. **Witness every row the Store object inserts.** Admits rows written for
+   other Sessions (system targets) with no binding.
+4. **Store an origin column.** New retention and schema; any writer can set it.
+5. **Stop (Plan stop rule).** Not needed: the bound metadata gives an attributed
+   chronology (who, kind, when) with child links, if a thinner one than planned.
 
-## Origin falsifiers under the local-host audience
+## Origin falsifiers
 
-The falsifiers from `5317309e` were written for a paired viewer. With the local
-host as recipient (`a47d738d`), confidentiality from local software is no
-longer a goal, but correct origin and scope still are.
-
-| Falsifier | Under this decision | Why |
-| --- | --- | --- |
-| Same Store, two workspaces A and B, Session S | **Applies.** B's rows for S are never entries in A's journal; A reports `other_writers: present`. | Separate Store objects; the witness only sees A's inserts. |
-| S worked in B, then moved to A | **Applies.** Only rows A committed after the move are entries; B's rows count under `other_writers` or `earlier_records`. | Same. |
-| S moved A → B → A | **Applies, with a stated residual.** A's rows before and after are entries; B's are not. A move inside one recording path's check window is not detected. | The host gives no location at occurrence. |
-| Restored or unknown-origin rows | **Applies.** Never witnessed, so never entries; reported as earlier or other writers. | Witness is in memory and per process. |
-| Stale owner | **Applies.** Disposal returns `unavailable`; restart drops the witness with no backfill. | `lifetime` and ADR-004 `live()`. |
-| Stale paired viewer generation | **Retired.** | No viewer identity exists (`a47d738d`). |
-| Denial after assembly, before HTTP commit | **Replaced** by a locality recheck after assembly and the existing `live()` check at write. A change after that is not fenced. | No per-viewer decision can be revoked; the local host could read the Store directly. |
-| Operator bound to A's source namespace by a deployment owner | **Retired.** | The recipient is the local host (`a47d738d`). The owner's scope binding is kept. |
-| Unknown rows silently dropped to salvage S | **Applies.** Coverage facts and withheld-row entries. | BR-010 and `5317309e`. |
-| Controlled allow stub as proof | **Applies.** Installed proof must use genuine Sessions. | `5317309e`. |
+| Falsifier (`5317309e`) | Result |
+| --- | --- |
+| Same Store, workspaces A and B, Session S | B's hooks fire in B's graph and B's Store object; none of B's rows enter A's witness. |
+| S worked in B, then moved to A | A's journal starts with A's first bound row after the move. |
+| S moved A → B → A | Rows from both A periods appear; B's never do. A step that was running in A when the move was requested belongs to A, where it ran. |
+| Restored or unknown-origin rows | Never admitted. |
+| Row changed or removed after commit | The whole Session view is **History unavailable**. |
+| Stale owner | `unavailable` after disposal; restart starts empty. |
+| Row written by this instance for another Session | Not admitted (no matching binding). |
+| Child outside scope | Omitted without signal. |
+| Unknown rows used to salvage S | No counts, gaps or placeholders exist to leak them. |
+| Controlled allow stub as proof | Not accepted; installed proof uses genuine Sessions. |
+| Paired viewer generation, operator binding | Retired with pairing (`a47d738d`); source rules unchanged. |
 
 ## Consequences
 
-- **Positive:** first real history on the site. It proves the
-  origin-to-release seam and the EngineeringHistory → owner → listener →
-  page path that Plan view and evidence drill-down will reuse. It is
-  reversible: removing the observer and route restores ADR-004.
-- **Negative:** a restart empties every journal. Work from before start and
-  from other instances is never shown. Recording time only. Children are a
-  separate group. Some kinds show no text.
-- **Access:** any local program, including an agent that native permission
-  would deny a `loom_history` read of S, can read this closed journal over
-  loopback. The user accepted this for eligible representations (`a47d738d`).
-  The assumption of a single-user workstation from ADR-004 still holds;
-  revisit before use on a shared host.
-- **Cost:** per insert, one SHA-256 and one indexed lookup; at most about
-  50,000 small witness entries in memory.
+- **Positive:** a real, source-backed journal; the origin and release seam that
+  later views reuse; reversible by removing the observer, bindings and route.
+- **Negative:** no text or verdicts; restart empties journals; earlier work and
+  other instances never appear; one read-back per bound write.
+- **Reader access:** local programs, including agents, can read this closed
+  journal over loopback, as `a47d738d` allows for eligible representations.
+  ADR-004's single-user workstation assumption still applies.
 
 ## Confirmation
 
-**Local tests (owner: implementer).** Using real Store instances on one
-SQLite file and the real projection:
+**Local tests (owner: implementer)**, with real Store instances on one SQLite
+file and the real projection:
 
-- Two Store objects on the same file (workspaces A and B): a row inserted
-  through B for S is not an entry in A's journal, and A reports
-  `other_writers: present`.
-- A row committed before the witness starts gives `earlier_records: present`
-  and is not an entry.
-- A rolled-back insert never appears and is not counted.
-- A witnessed row changed by another connection shows "Changed after this
-  instance recorded it"; a deleted one shows "Removed after recording".
-- A Session that moves away gives `unavailable` on the next read, including
-  when the move happens between assembly and return.
-- Disposal gives `unavailable`; a new owner on the same file has an empty
-  witness and reports `earlier_records: present`.
-- An observer that throws does not fail the Store write and yields
-  `witness: incomplete`.
-- The capacity bound yields `capacity-reached` without evicting entries.
-- Serialized responses contain only the fields in the table: hostile
-  statements, tool names and agent names are inert, and no record ID, path,
-  digest, Action ID, tool input or output appears in any byte.
+- A row inserted through a second Store object (workspace B) for S never
+  appears in A's journal.
+- A row the bound call writes for another Session is not admitted.
+- A rolled-back insert, and an insert made while an outer transaction is open,
+  is not admitted; a row committed despite a thrown call marks the witness
+  incomplete and the journal unavailable.
+- A witnessed row changed or deleted by another connection, or later
+  classified, makes the whole Session view unavailable, with no count or reason.
+- Changing `store_id` or the Store file makes every journal unavailable.
+- A Session moved away gives `unavailable`, also between assembly and return.
+- Disposal gives `unavailable`; a new owner on the same file starts empty.
+- An observer that throws does not change the Store write.
+- Serialized responses contain only the representation fields: no text,
+  verdict, ID, path, digest, Action, tool input or output in any byte; hostile
+  agent and tool names are inert.
 - Reads make no Store writes and change no selection or permission.
-- The provider's entries, order, qualifications and coverage equal the
-  projection's for the same Session, mapped through handles.
-- Each cross-Session system write path is shown to write only for a Session
-  admitted as local, or its rows are excluded.
+- The provider and projection give the same entries, order and coverage.
 
-**Installed proof (owner: reviewer, E2E-001).** In the ordinary installed
-plugin with genuine Sessions: a Session with a native subagent child and one
-with no Action show attributed entries that match the Store rows and the
-programmatic read; a Session that worked before start and one from a second
-instance show the missingness notes; after restart the journals are empty
-with `earlier_records: present`; cross-site reads stay blocked.
+**Installed proof (owner: reviewer, E2E-001):** with the ordinary installed
+plugin under OpenCode 2.5.1 and genuine Sessions, confirm that hooks of the
+serving instance fire only for Sessions executing at its Location (two
+Locations of one project, one Session moved between them), that the journal of
+a Session with a native child and of one without an Action match the Store rows
+and the programmatic read, that restart empties journals with the neutral note,
+and that cross-site reads stay blocked.
 
-**Reconsider if** the host supplies location on hook events or a move event
-(narrow the residual), the user authorizes persistent origin or backfill
-(cover restarts), the evidence milestone establishes an exact prompt or return source, the
-operator needs several instances in one view, or the deployment becomes
-multi-user.
+**Reconsider if** the installed host uses a selector that does not bind Sessions
+to Locations (then stop), the host adds location to hook events, the user or
+requirement owner establishes eligibility for authored text, or the deployment
+becomes multi-user.
 
 ## Changes to other documents
 
-Applied with this decision:
+Applied with this decision: ADR-004 "Ordinary history" row and "Reconsider
+if" point here; ARD-021 "Ordinary history decision" notes that this decision
+supplies the first release under its rule, narrowed to metadata.
 
-- **ADR-004:** the "Ordinary history" row of "What source eligibility is still
-  needed?" points here; "Reconsider if" names this decision.
-- **ARD-021:** "Ordinary history decision" notes that, for the local-host
-  timeline, this decision replaces the closed recording-fact rule, admits the
-  listed authored excerpts and replaces whole-view withholding with visible
-  withheld entries.
-
-For the implementer and integrator when the slice is delivered (accepted
-requirement and design meaning unchanged):
-
-- **DS-004, "First installed slice":** describe the delivered journal:
-  recorded-time entries with actor and kind, excerpts only for authored
-  findings, results and assessments, a **Child Sessions** group, the
-  missingness notes, paging; still no Plan, team, overlap strip, evidence
-  drill-down, prompt or return.
-- **BR-010, "Bounded first step":** add one sentence that a live-witnessed
-  journal of the serving instance's own records since start is a further
-  bounded step that does not cover earlier work, other instances, Plans or
-  dispatch text.
-- **ADR-004 and this decision:** status updated to implemented, with the
-  installed verdict, once proven.
+For the implementer and integrator when the slice is delivered, accepted
+meaning unchanged: DS-004 "First installed slice" describes the metadata
+journal, the child group and the neutral note; BR-010 "Bounded first step"
+gains one sentence that this journal is a further bounded step without record
+text, earlier work, other instances, Plans or dispatch text.
