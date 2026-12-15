@@ -345,23 +345,26 @@ def run(args):
                 def matched_pages(consumer,fmt):
                     value={**query,"limit":1}
                     if fmt=="markdown":value["response_format"]="markdown"
-                    pages=[];contents=[]
+                    pages=[];contents=[];original=None
                     while True:
                         page=invoke(consumer,"direct","history",value,question,capture=contents)
                         require(page["status"]=="available","Matched page unavailable")
                         pages.append(page)
+                        if fmt=="json" and original is None:
+                            action=next((n["input"] for n in page["view"]["navigation"]
+                                         if n["purpose"]=="inspect" and n["target"]==obligation["record"]),None)
+                            if action is not None:
+                                original=invoke(consumer,"direct","history",action)
+                                require(original["status"]=="available" and original["fragment"]["complete"],
+                                        "Matched arm follow-up unavailable")
                         if not page["view"]["next"]:break
                         value=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
                         if fmt=="markdown":value={**value,"response_format":"markdown"}
                     require(len(pages)>1,"Matched control did not paginate")
-                    return pages,contents
-                absent_json,unused=matched_pages(reader,"json")
-                absent_md,absent_text=matched_pages(reader,"markdown")
-                baseline_action=next(n["input"] for p in absent_json for n in p["view"]["navigation"]
-                                     if n["purpose"]=="inspect" and n["target"]==obligation["record"])
-                baseline_original=invoke(reader,"direct","history",baseline_action)
-                require(baseline_original["status"]=="available" and baseline_original["fragment"]["complete"],
-                        "Absent arm follow-up unavailable")
+                    if fmt=="json":require(original is not None,"Matched arm obligation inspect offer missing")
+                    return pages,contents,original
+                absent_json,unused,baseline_original=matched_pages(reader,"json")
+                absent_md,absent_text,unused_original=matched_pages(reader,"markdown")
                 request(host,"PATCH",f"/api/session/{reader}",{"permissions":agent("direct")["permissions"]})
                 # The reporting author uses its own discovery-returned offer.
                 author_found=invoke(b,"reader","history",query,question)
@@ -480,13 +483,8 @@ def run(args):
                         json.dumps(reported["claims"][0]["id"],sort_keys=True) not in json.dumps(pages,sort_keys=True),
                         "Report or report-dependent material survived revocation")
                 report["reported_continuity_revocation"]="PASS"
-                hidden_json,unused=matched_pages(restarted,"json")
-                hidden_md,hidden_text=matched_pages(restarted,"markdown")
-                hidden_action=next(n["input"] for p in hidden_json for n in p["view"]["navigation"]
-                                   if n["purpose"]=="inspect" and n["target"]==obligation["record"])
-                hidden_original=invoke(restarted,"direct","history",hidden_action)
-                require(hidden_original["status"]=="available" and hidden_original["fragment"]["complete"],
-                        "Hidden arm follow-up unavailable")
+                hidden_json,unused,hidden_original=matched_pages(restarted,"json")
+                hidden_md,hidden_text,unused_original=matched_pages(restarted,"markdown")
                 import re
                 as_of={p["view"]["as_of"] for p in absent_json+hidden_json+absent_md+hidden_md}
                 def normalized(value):
