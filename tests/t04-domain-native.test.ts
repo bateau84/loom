@@ -284,6 +284,50 @@ test("controlled contribution is bound to final release and append",async()=>{
   }
 })
 
+test("controlled continuation replays the admitted basis, not just its verdict",async()=>{
+  const f=fixture(["a"]),registry=new SemanticAcknowledgements(),o=owner()
+  const actual={actor:{session_id:invocation.sessionID,agent:invocation.agent},message_id:invocation.messageID,call_id:invocation.callID,
+    store_instance_id:registry.instance,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"}}
+  let version=1,available=true,hidden=false
+  const authority={...o.authority,assertBasis(){},controlledTask:{resource:"fixture:controlled",async read(keys:any[]){
+    if(!available)return []
+    const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
+    const visible={history:{namespace:"n",task:"t",scope,currentVersion:version,versions:[
+      {version:1,event:{kind:"commitment" as const,scope}},
+      ...(version===2?[{version:2,event:{kind:"mandate" as const,mandate:{...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}}}]:[])
+    ]},current:()=>true}
+    const other={...scope,criterion:{...keys[0],revision:"hidden"}}
+    return hidden?[visible,{history:{namespace:"n",task:"t",scope:other,currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope:other}}]},current:()=>false}]:[visible]
+  }}}
+  try{
+    const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),"current-location","Question",1,read=>({
+      ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),returnedTargets:[],
+      intents:[{purpose:"continue-foundation",position:0}],serialize(tokens){return JSON.stringify(tokens)}
+    }))
+    const token=JSON.parse(content)[0] as string
+    const resumed=await resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")
+    try{
+      expect([...resumed.read.controlledByPlan.values()].flat().map(x=>x.state)).toEqual(["outstanding"])
+      expect(await resumed.read.release("{}",0)).toBe("{}")
+    }finally{resumed.releaseBinding()}
+    hidden=true
+    const sibling=await resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")
+    try{expect(await sibling.read.release("{}",0)).toBe("{}")}finally{sibling.releaseBinding()}
+    version=2
+    const changed=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+    expect([...changed.controlledByPlan.values()].flat().map(x=>x.state)).toEqual(["outstanding"])
+    await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    version=1;available=false
+    await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    const empty=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),"current-location","Question",1,read=>({
+      ordered:read.candidates.map(c=>({pin:c.pin,role:"significant"})),returnedTargets:[],
+      intents:[{purpose:"continue-foundation",position:0}],serialize(tokens){return JSON.stringify(tokens)}
+    }))
+    available=true
+    await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),JSON.parse(empty)[0],"continue-foundation")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+  }finally{registry.clear();f.db.close()}
+})
+
 test("unmatched controlled criterion contributes no final resource",async()=>{
   const f=fixture(["a"])
   try{

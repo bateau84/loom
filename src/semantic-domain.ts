@@ -295,6 +295,7 @@ export async function prepareCurrentLedgerRead(store:Store,authority:LedgerReadA
   const subjects=await stageExternalSubjects(authority,budget,pinned?.externalSubjects??options?.externalSubjects??[],pinned?.externalSubjectDigests)
   const staged=await stageCurrentLedgerRead(store,authority,budget,scope,target)
   const read=await finishLocalLedgerRead(store,authority,signal,staged,offers,target?.material,options,origins,external,subjects)
+  if(pinned&&canonical(pinned.controlledBasisByPlan??null)!==canonical(read.selectionBasis.controlledBasisByPlan??null))throw new SemanticReadInvalidated()
   if(pinned?.documentContinuityDigest!==undefined&&pinned.documentContinuityDigest!==read.documentContinuityDigest)throw new SemanticReadInvalidated()
   for(const {subject,frontier,digest:expected} of pinned?pinnedForward(pinned):[]){
     const proof=await read.includeCI(subject,frontier)
@@ -608,9 +609,11 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     targetBasis:{material:selected.material,resources:staged.resources},
     exactOrigins:originReads.map(o=>({root:o.root??unavailable(),material:o.read.material}))
   }:{}
+  const controlledBasis=stages.map(stage=>controlledBasisByPlan.get(stage.plan)??null)
   return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,controlledByPlan,controlledBasisByPlan,
     continuityDigestFor:(p:typeof plan)=>digest(continuityByPlan.get(p)??[]),get material(){return material},get resources(){return resources},release,status,
     get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciFrontiers:Object.freeze([...ciFrontiers]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
+      ...(controlledBasis.some(Boolean)?{targetBasis:{material:selected.material,resources:staged.resources},controlledBasisByPlan:Object.freeze(controlledBasis)}:{}),
       ...(publicLocators.size?{publicReselectPins:Object.freeze([...publicLocators.values()].map(x=>x.pin))}:{}),
       ...(options?.projection||options?.continuity?{documentContinuityDigest}:{})}},ownerReads,
     includeCI,planCI,endCIPlan,includeHead,includeOriginal,includeAdmittedExternal,qualifyReselect,completeJobOffer,get ciHeadDigests(){return [...ciHeadDigests]},get ciProofDigests(){return [...ciProofDigests]},get ciStages(){return [...ciStages]},get externalPins(){return [...externalPins.values()]}}

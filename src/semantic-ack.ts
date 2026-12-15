@@ -59,6 +59,7 @@ export type LocalReadSelection=Readonly<{
   // Exact standalone/known-subject origins and separately pinned target inventory.
   exactOrigins?:readonly Readonly<{root:LocalResolvedLedgerPin;material:readonly SemanticResolvedPin[]}>[];
   targetBasis?:Readonly<{material:readonly SemanticResolvedPin[];resources:readonly string[]}>
+  controlledBasisByPlan?:readonly (string|null)[]
   ciSubjects?:readonly import("./semantic-github-pin.js").GitHubCommitPin[]
   externalOrigins?:readonly Readonly<{pin:import("./semantic-github-pin.js").GitHubResolvedPin;representation_sha256:string}>[]
   externalSubjects?:readonly import("./semantic-github-pin.js").GitHubResolvedPin[]
