@@ -515,12 +515,15 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       const supportKeys:LocalClaimKey[]=ownerRead.originals.flatMap(original=>
         Array.from({length:original.claimSlots},(_,slot)=>({record:original.pin.key,revision:original.pin.revision,slot})))
       const admittedSupport=new Set(supportKeys.map(key=>canonical(key)))
-      const admittedPortions=contribution.filter(portion=>admittedKeys.has(canonical(portion.history.scope.criterion))&&
+      const candidates=contribution.filter(portion=>admittedKeys.has(canonical(portion.history.scope.criterion))&&
         portion.history.versions.every(({event})=>event.kind!=="act"||event.act.support.kind!=="pin"||
           admittedSupport.has(canonical(event.act.support.pin))))
+      const validPortions=candidates.flatMap(portion=>{
+        const events=portion.current()?validatePublicEvents(portion.history,portion.publicEvents):undefined
+        return events?[{portion,events}]:[]
+      })
+      const admittedPortions=validPortions.map(item=>item.portion)
       if(!admittedPortions.length)continue
-      const publicEvents=admittedPortions.map(portion=>portion.current()?validatePublicEvents(portion.history,portion.publicEvents):undefined)
-      if(publicEvents.some(events=>!events))continue
       const request=admittedPortions[0]!.history.request
       if(!request||admittedPortions.some(portion=>!portion.history.request||canonical(portion.history.request)!==canonical(request)))continue
       const original=ownerRead.originals.find(item=>canonical(item.pin.key)===canonical(request.record)&&
@@ -535,7 +538,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       if(!budget.tryExtendFinal(next))continue
       resources=next
       controlledByPlan.set(ownerPlan,results)
-      controlledOriginalsByPlan.set(ownerPlan,publicEvents as ControlledPublicEvent[][])
+      controlledOriginalsByPlan.set(ownerPlan,validPortions.map(item=>item.events))
       controlledRequestByPlan.set(ownerPlan,{key:request,text})
       const basis=controlledBasisDigest(admittedPortions.map(portion=>portion.history),supportKeys)
       if(basis)controlledBasisByPlan.set(ownerPlan,basis)

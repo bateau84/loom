@@ -86,7 +86,7 @@ test("controlled source is bound to actual invocation and admitted before acquis
 })
 
 test("native controlled source is checked after paused final for release and append",async()=>{
-  for(const append of [false,true])for(const changed of [false,true])for(const malformed of [false,true]){
+  for(const append of [false,true])for(const changed of [false,true])for(const mode of ["valid","malformed","stale","absent"] as const){
     const dir=mkdtempSync(join(tmpdir(),"loom-controlled-domain-"))
     const db=new Database(join(dir,"state.sqlite")),store=new Store(db),controller=new AbortController()
     try{
@@ -106,26 +106,22 @@ test("native controlled source is checked after paused final for release and app
           unrelated??=new ControlledTaskFixture({...keys[0],revision:"unknown-revision"},{...keys[0],slot:0})
           for(const portion of ["rollback","inventory"] as const)source.designate(portion,actual,id)
           const value=(["rollback","inventory"] as const).flatMap(portion=>source!.readDesignated(portion,actual,id)??[])
-          if(malformed)value[0]!.publicEvents.pop()
+          if(mode==="malformed")value[0]!.publicEvents.pop()
+          if(mode==="stale")value[0]={...value[0]!,current:()=>false}
+          if(mode==="absent")value.shift()
           return {value,bytes:4096}
         }}} as unknown as NativeLedgerReadOwner
       const tc={sessionID:"s",agent:"a",messageID:"m",id:"c",signal:controller.signal}
       const native=nativeLedgerReadAuthority(ctx,tc,store,{project_id:"p",workspace_id:null,directory,state_path:state},
         {instance:"i"} as any,owner,controller.signal)
       const read=await prepareCurrentLedgerRead(store,native.authority,native.signal,"current-location",0)
-      if(malformed){
-        expect(read.controlledByPlan.size).toBe(0)
-        expect(read.controlledBasisByPlan.size).toBe(0)
-        expect(read.controlledOriginalsByPlan.size).toBe(0)
-        expect(read.resources).not.toContain("loom:evidence:external:controlled-task:read:recipient:s")
-        continue
-      }
-      expect([...read.controlledByPlan.values()].flat().map(result=>[result.portion,result.state])).toEqual([
-        ["rollback","resolved"],["inventory","outstanding"]])
-      const expectedBasis=controlledBasisDigest([source!.read("rollback").history,source!.read("inventory").history],[])
+      const surviving=mode==="valid"?["rollback","inventory"] as const:["inventory"] as const
+      expect([...read.controlledByPlan.values()].flat().map(result=>[result.portion,result.state])).toEqual(
+        mode==="valid"?[["rollback","resolved"],["inventory","outstanding"]]:[["inventory","outstanding"]])
+      const expectedBasis=controlledBasisDigest(surviving.map(portion=>source!.read(portion).history),[])
       if(!expectedBasis)throw new Error("expected controlled basis")
       expect([...read.controlledBasisByPlan.values()][0]).toBe(expectedBasis)
-      expect([...read.controlledOriginalsByPlan.values()][0]?.map(events=>events.length)).toEqual([3,2])
+      expect([...read.controlledOriginalsByPlan.values()][0]).toEqual(surviving.map(portion=>source!.read(portion).publicEvents))
       const controlled="loom:evidence:external:controlled-task:read:recipient:s"
       let wrote=false
       const run=read.release("{}",0,append?{authorize:async()=>{},append:verify=>{
@@ -133,7 +129,7 @@ test("native controlled source is checked after paused final for release and app
       }}:undefined)
       await paused
       unrelated!.withdraw("rollback")
-      if(changed)source!.withdraw("rollback")
+      if(changed)source!.withdraw(mode==="valid"?"rollback":"inventory")
       resume()
       if(changed)await expect(run).rejects.toBeInstanceOf(SemanticReadInvalidated)
       else expect(await run).toBe("{}")
