@@ -106,6 +106,25 @@ test("every unavailable cause gives the same bytes: forged or unknown handles, t
   } finally { s.close() }
 })
 
+test("an exception inside the synchronous block is the single unavailable answer, with a fixed diagnostic that names nothing", async () => {
+  const s = await site([{ id: "ses_a" }])
+  try {
+    s.j.record("ses_a")
+    const handle = s.handle("ses_a").handle
+    const original = s.j.witness.timeline.bind(s.j.witness)
+    for (const failure of [new Error("native secret /home/someone/project ses_a"), new TypeError("another secret"), "a thrown string"]) {
+      s.j.witness.timeline = () => { throw failure }
+      expect(await s.j.answer(handle)).toBe(UNAVAILABLE_BODY)
+    }
+    expect(s.inventory.reports.length).toBe(3)
+    expect(s.inventory.reports).toEqual(["Dashboard Session journal failed (Error)", "Dashboard Session journal failed (TypeError)", "Dashboard Session journal failed (error)"])
+    expect(JSON.stringify(s.inventory.reports)).not.toMatch(/secret|ses_a|home/)
+    // Positive control: nothing else changed, so the same handle answers again once the projection does.
+    s.j.witness.timeline = original
+    expect(JSON.parse(await s.j.answer(handle)).facts).toHaveLength(1)
+  } finally { s.close() }
+})
+
 test("a classified row, a replaced database or a disposed witness is the same single answer", async () => {
   const s = await site([{ id: "ses_a" }])
   try {
