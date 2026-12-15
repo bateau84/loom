@@ -8,6 +8,8 @@ import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedL
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
 import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, preparePageRecording, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, executeExactReadSelection, resumeExactContinuation, resumeExactOrigin, stageExactOrigin, stageCurrentLedgerRead, finishLocalLedgerRead, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
 import { fixture as producerFixture, count, pinOf } from "./t03-preparation/fixture.js"
+import { ControlledTaskFixture } from "./t05-host/controlled-task.js"
+import type { NativeReadInvocation } from "../src/semantic-native-read.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -259,6 +261,40 @@ test("changed pinned material before final assertion invalidates without release
     const calls=o.calls.length
     await expect(read.release("{}",0)).rejects.toBeInstanceOf(SemanticReaderUnavailable)
     expect(o.calls.length).toBe(calls)
+  }finally{f.db.close()}
+})
+
+test("domain admits only complete designated controlled originals",async()=>{
+  const f=fixture([]),o=owner(),abort=signal()
+  try{
+    const row=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Request"})
+    const pin=pinOf(f.store,row)
+    const claim={record:pin.key,revision:pin.revision,slot:0}
+    const source=new ControlledTaskFixture(claim,claim)
+    const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
+      codemode:false,purpose:"history",signal:abort}
+    const storeID=f.store.reviews.storeID,resource="fixture:controlled"
+    let mode:"absent"|"complete"|"incomplete"="absent"
+    const authority={...o.authority,assertBasis(){},controlledTask:{resource,async read(){
+      const portion=source.readDesignated("rollback",actual,storeID)
+      if(!portion)return undefined
+      return [mode==="complete"?portion:{...portion,publicEvents:portion.publicEvents.map(({namespace,...event})=>event)}]
+    }}}
+    for(const next of ["absent","incomplete","complete"] as const){
+      mode=next
+      if(next==="incomplete")source.designate("rollback",actual,storeID)
+      const read=await prepareExactLedgerRead(f.store,authority,abort,pin,0)
+      if(next==="complete"){
+        expect(read.resources).toContain(resource)
+        expect([...read.controlledByPlan.values()].flat().map(result=>result.state)).toEqual(["resolved"])
+        expect([...read.controlledOriginalsByPlan.values()].flat(2)).toEqual(source.readDesignated("rollback",actual,storeID)!.publicEvents)
+      }else{
+        expect(read.resources).not.toContain(resource)
+        expect(read.controlledByPlan.size).toBe(0)
+        expect(read.controlledOriginalsByPlan.size).toBe(0)
+      }
+      expect(await read.release("{}",0)).toBe("{}")
+    }
   }finally{f.db.close()}
 })
 
