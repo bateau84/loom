@@ -1,5 +1,6 @@
 import { resolveControlledFrontier } from "./controlled-frontier.js"
 import { matchesControlledMandate, type ControlledAct, type ControlledMandate } from "./controlled-mandate.js"
+import { canonical, digest } from "./model.js"
 
 type Scope = Pick<ControlledAct, "namespace" | "task" | "criterion" | "portion" | "subjectRevision" | "conditions">
 type Pin = Scope["criterion"]
@@ -49,6 +50,20 @@ function validScope(s: Scope, snapshot: ControlledSnapshot): boolean {
 // must include all relevant joins, including withdrawals and competing acts;
 // filtering a task-wide stream cannot establish that property.
 export type ControlledPortionHistory = ControlledSnapshot & { scope: Scope }
+
+// The caller must supply only independently admitted, complete source-owned
+// histories. This is a binding, not an admission or currentness check.
+export function controlledBasisDigest(histories: readonly ControlledPortionHistory[], admittedPins: readonly Pin[]): string | undefined {
+  if (!histories.length) return undefined
+  const admitted = new Set(admittedPins.map(pin => canonical(pin)))
+  const portions = histories.map(history => {
+    const support = history.versions.flatMap(({ event }) =>
+      event.kind === "act" && event.act.support.kind === "pin" && admitted.has(canonical(event.act.support.pin))
+        ? [canonical(event.act.support.pin)] : [])
+    return { history, support: [...new Set(support)].sort() }
+  }).sort((a, b) => canonical(a).localeCompare(canonical(b)))
+  return digest(portions)
+}
 
 export function evaluateControlledPortion(history: ControlledPortionHistory, admittedPins: readonly Pin[] = []) {
   const unknown = () => ({ scope: history.scope, portion: history.scope.portion, state: "unknown" as const })
