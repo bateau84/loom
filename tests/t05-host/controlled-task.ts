@@ -10,12 +10,12 @@ export class ControlledTaskFixture {
   readonly #streams = new Map<Portion, ControlledPortionHistory>()
   readonly #unrelated: ControlledPortionHistory
 
-  constructor(claim: Claim) {
+  constructor(claim: Claim, request: Claim) {
     const hiddenScope = { namespace: "t05", task: "other-task", criterion: structuredClone(claim),
       portion: "hidden", subjectRevision: "subject-1", conditions: "controlled" }
     const hiddenMandate = { ...hiddenScope, id: "hidden-grant", version: "1", delegate: "other-owner",
       acts: ["accept"] as const }
-    this.#unrelated = { namespace: hiddenScope.namespace, task: hiddenScope.task, scope: hiddenScope,
+    this.#unrelated = { namespace: hiddenScope.namespace, task: hiddenScope.task, scope: hiddenScope, request: structuredClone(request),
       currentVersion: 2, versions: [
         { version: 1, event: { kind: "commitment", scope: hiddenScope } },
         { version: 2, event: { kind: "mandate", mandate: hiddenMandate } },
@@ -29,7 +29,7 @@ export class ControlledTaskFixture {
       if (portion === "rollback") events.push({ kind: "act", act: { ...scope, id: "accept-rollback",
         issuer: "orchard-owner", mandate: { id: mandate.id, version: mandate.version }, kind: "accept",
         predecessors: [], support: { kind: "rationale", text: "Controlled rollback evidence checked." } } })
-      this.#streams.set(portion, { namespace: scope.namespace, task: scope.task, scope,
+      this.#streams.set(portion, { namespace: scope.namespace, task: scope.task, scope, request: structuredClone(request),
         currentVersion: events.length, versions: events.map((event, i) => ({ version: i + 1, event })) })
     }
   }

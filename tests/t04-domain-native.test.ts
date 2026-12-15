@@ -270,7 +270,7 @@ test("controlled contribution is bound to final release and append",async()=>{
       const authority={...o.authority,assertBasis(){},
         controlledTask:{resource,async read(keys:any[]){
           const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-          return [{history:{namespace:"n",task:"t",scope,currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>generation.value===1}]
+          return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>generation.value===1}]
         }},
         async assertNative(request:any){o.authority.assertNative(request);if(changed&&request.metadata.view_sha256)generation.value++}}
       const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
@@ -289,16 +289,16 @@ test("controlled continuation replays the admitted basis, not just its verdict",
   const f=fixture(["a"]),registry=new SemanticAcknowledgements(),o=owner()
   const actual={actor:{session_id:invocation.sessionID,agent:invocation.agent},message_id:invocation.messageID,call_id:invocation.callID,
     store_instance_id:registry.instance,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"}}
-  let version=1,available=true,hidden=false
+  let version=1,available=true,hidden=false,changedRequest=false
   const authority={...o.authority,assertBasis(){},controlledTask:{resource:"fixture:controlled",async read(keys:any[]){
     if(!available)return []
     const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-    const visible={history:{namespace:"n",task:"t",scope,currentVersion:version,versions:[
+    const visible={history:{namespace:"n",task:"t",scope,request:changedRequest?{...keys[0],revision:"changed"}:keys[0],currentVersion:version,versions:[
       {version:1,event:{kind:"commitment" as const,scope}},
       ...(version===2?[{version:2,event:{kind:"mandate" as const,mandate:{...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}}}]:[])
     ]},current:()=>true}
     const other={...scope,criterion:{...keys[0],revision:"hidden"}}
-    return hidden?[visible,{history:{namespace:"n",task:"t",scope:other,currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope:other}}]},current:()=>false}]:[visible]
+    return hidden?[visible,{history:{namespace:"n",task:"t",scope:other,request:keys[0],currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope:other}}]},current:()=>false}]:[visible]
   }}}
   try{
     const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),"current-location","Question",1,read=>({
@@ -314,6 +314,9 @@ test("controlled continuation replays the admitted basis, not just its verdict",
     hidden=true
     const sibling=await resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")
     try{expect(await sibling.read.release("{}",0)).toBe("{}")}finally{sibling.releaseBinding()}
+    changedRequest=true
+    await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),token,"continue-foundation")).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    changedRequest=false
     version=2
     const changed=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
     expect([...changed.controlledByPlan.values()].flat().map(x=>x.state)).toEqual(["outstanding"])
@@ -346,7 +349,7 @@ test("returned page recording replays controlled basis before the real Store app
       if(!available)return []
       const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
       const captured=generation
-      return [{history:{namespace:"n",task:"t",scope,currentVersion:version,versions:[
+      return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:version,versions:[
         {version:1,event:{kind:"commitment" as const,scope}},
         ...(version===2?[{version:2,event:{kind:"mandate" as const,mandate:{...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}}}]:[])
       ]},current:()=>generation===captured}]
@@ -426,7 +429,7 @@ test("page recording keeps controlled support scoped to each published parent pl
         const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,
           predecessors:[],support:{kind:"pin" as const,pin:id===s.id&&scenario==="wrong-slot"?{...claim(tp),slot:1}:claim(id===x.id?sp:tp)}}
         const changed=id===x.id&&changedX
-        return [{history:{namespace:"n",task:"t",scope,currentVersion:changed?4:3,versions:[
+        return [{history:{namespace:"n",task:"t",scope,request:key,currentVersion:changed?4:3,versions:[
           {version:1,event:{kind:"commitment" as const,scope}},
           {version:2,event:{kind:"mandate" as const,mandate}},
           {version:3,event:{kind:"act" as const,act}},
@@ -475,6 +478,37 @@ test("page recording keeps controlled support scoped to each published parent pl
  }
 },15000)
 
+test("controlled request requires a consistent admitted exact original",async()=>{
+  const f=fixture(["a"]),o=owner(),resource="fixture:controlled"
+  try{
+    for(const mode of ["valid","missing","revision","slot","inconsistent"] as const){
+      const authority={...o.authority,assertBasis(){},controlledTask:{resource,async read(keys:any[]){
+        const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
+        const request=mode==="missing"?undefined:mode==="revision"?{...keys[0],revision:"wrong"}:
+          mode==="slot"?{...keys[0],slot:99}:keys[0]
+        const make=(portion:string,binding:any)=>({history:{namespace:"n",task:"t",scope:{...scope,portion},request:binding,
+          currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope:{...scope,portion}}}]},current:()=>true})
+        return mode==="inconsistent"?[make("p",request),make("q",{...keys[0],slot:99})]:[make("p",request)]
+      }}}
+      const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
+      if(mode==="valid"){
+        expect(read.resources).toContain(resource)
+        const [resolved]=read.controlledRequestByPlan.values()
+        expect(resolved?.key).toEqual({record:read.candidates[0]!.pin.key,revision:read.candidates[0]!.pin.revision,slot:0})
+        const statement=read.candidates[0]!.record.data.statement
+        if(typeof statement!=="string")throw new Error("fixture statement missing")
+        expect(resolved?.text).toBe(statement)
+      }else{
+        expect(read.resources).not.toContain(resource)
+        expect(read.controlledByPlan.size).toBe(0)
+        expect(read.controlledBasisByPlan.size).toBe(0)
+        expect(read.controlledRequestByPlan.size).toBe(0)
+      }
+      await read.release("{}",0)
+    }
+  }finally{f.db.close()}
+})
+
 test("unmatched controlled criterion contributes no final resource",async()=>{
   const f=fixture(["a"])
   try{
@@ -482,7 +516,7 @@ test("unmatched controlled criterion contributes no final resource",async()=>{
     const authority={...o.authority,assertBasis(){},controlledTask:{resource,async read(keys:any[]){
       const criterion={...keys[0],revision:"different"}
       const scope={namespace:"n",task:"t",criterion,portion:"p",subjectRevision:"s",conditions:"c"}
-      return [{history:{namespace:"n",task:"t",scope,currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>false}]
+      return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>false}]
     }}}
     const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
     expect(read.resources).not.toContain(resource)
@@ -510,7 +544,7 @@ test("controlled support uses only exact claim slots admitted in the same plan",
         const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
         const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
         const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:basis}}
-        return [{history:{namespace:"n",task:"t",scope,currentVersion:3,versions:[
+        return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:3,versions:[
           {version:1,event:{kind:"commitment" as const,scope}},
           {version:2,event:{kind:"mandate" as const,mandate}},
           {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]
@@ -525,7 +559,7 @@ test("controlled support uses only exact claim slots admitted in the same plan",
       const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
       const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
       const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:good}}
-      return [{history:{namespace:"n",task:"t",scope,currentVersion:3,versions:[
+      return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:3,versions:[
         {version:1,event:{kind:"commitment" as const,scope}},
         {version:2,event:{kind:"mandate" as const,mandate}},
         {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]

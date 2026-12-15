@@ -50,7 +50,7 @@ test("controlled source is bound to actual invocation and admitted before acquis
       controlledTask:{eligible(actual:any,id:string){expect(actual.invocation.callID).toBe("c");expect(id).toBe(store.reviews.storeID);return true},
         async read(actual:any,id:string,keys:any,bound:any){calls.push("read");expect(actual.purpose).toBe("record-reference")
           expect(id).toBe(store.reviews.storeID);expect(keys).toHaveLength(1);expect(keys[0].record.record_id).toBe("r");expect(bound.maxBytes).toBeGreaterThan(0)
-          const fixture=new ControlledTaskFixture(keys[0])
+          const fixture=new ControlledTaskFixture(keys[0],{...keys[0],slot:0})
           return {value:fixture.readClaim(keys[0]).map(portion=>({...portion,current:()=>generation===1&&portion.current()})),bytes:1}}}} as unknown as NativeLedgerReadOwner
     const native=nativeLedgerReadAuthority(ctx,tc,store,{project_id:"p",workspace_id:null,directory,state_path:state},
       {instance:"i"} as any,owner,controller.signal,"record-reference")
@@ -89,8 +89,8 @@ test("native controlled source is checked after paused final for release and app
       const owner={limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
         assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
         controlledTask:{eligible(){return true},async read(_actual:any,_id:string,keys:any[]){
-          source??=new ControlledTaskFixture(keys[0])
-          unrelated??=new ControlledTaskFixture({...keys[0],revision:"unknown-revision"})
+          source??=new ControlledTaskFixture(keys[0],{...keys[0],slot:0})
+          unrelated??=new ControlledTaskFixture({...keys[0],revision:"unknown-revision"},{...keys[0],slot:0})
           return {value:[...keys.flatMap(key=>source!.readClaim(key)),unrelated.read("rollback")],bytes:4096}
         }}} as unknown as NativeLedgerReadOwner
       const tc={sessionID:"s",agent:"a",messageID:"m",id:"c",signal:controller.signal}

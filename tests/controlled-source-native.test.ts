@@ -5,7 +5,7 @@ import { ControlledTaskFixture } from "./t05-host/controlled-task.js"
 const claim = { record: { kind: "ledger" as const, store_id: "store", session_id: "session", record_id: "request" }, revision: "r1", slot: 0 }
 
 test("the source owns independent portion histories and checks currentness", () => {
-  const source = new ControlledTaskFixture(claim)
+  const source = new ControlledTaskFixture(claim, claim)
   expect(source.readClaim(claim).map(x => x.history.scope.portion)).toEqual(["rollback", "inventory"])
   expect(source.readClaim({ ...claim, revision: "r2" })).toEqual([])
   expect(source.readClaim({ ...claim, slot: 1 })).toEqual([])
@@ -27,7 +27,7 @@ test("the source owns independent portion histories and checks currentness", () 
 })
 
 test("a consumer cannot mutate the owned source through a returned snapshot", () => {
-  const source = new ControlledTaskFixture(claim)
+  const source = new ControlledTaskFixture(claim, claim)
   const read = source.read("rollback")
   read.history.versions.pop()
   expect(read.current()).toBe(false)
@@ -35,11 +35,12 @@ test("a consumer cannot mutate the owned source through a returned snapshot", ()
 })
 
 test("private basis binds admitted independent histories, not hidden siblings", () => {
-  const source = new ControlledTaskFixture(claim)
+  const source = new ControlledTaskFixture(claim, claim)
   const rollback = source.read("rollback").history
   const inventory = source.read("inventory").history
   const basis = controlledBasisDigest([rollback], [])
   expect(basis).toBeDefined()
+  expect(controlledBasisDigest([{...rollback,request:{...claim,slot:1}}], [])).not.toBe(basis)
   expect(controlledBasisDigest([], [])).toBeUndefined()
   source.withdraw("inventory")
   source.changeUnrelated()
@@ -54,7 +55,7 @@ test("private basis binds admitted independent histories, not hidden siblings", 
 })
 
 test("private basis records only exact admitted supporting pins", () => {
-  const history = new ControlledTaskFixture(claim).read("rollback").history
+  const history = new ControlledTaskFixture(claim, claim).read("rollback").history
   const event = history.versions[2]!.event
   if (event.kind !== "act") throw new Error("fixture")
   const pin = { ...claim, record: { ...claim.record, record_id: "evidence" } }

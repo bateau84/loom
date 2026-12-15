@@ -94,7 +94,7 @@ test("conflicting acts require explicit eligible succession and revocation is un
 })
 
 test("independently sourced portion histories retain scoped versions and isolate siblings", () => {
-  const history = { scope, namespace: "space", task: "task", currentVersion: 3, versions: [
+  const history = { scope, request: claim, namespace: "space", task: "task", currentVersion: 3, versions: [
     { version: 1, event: { kind: "commitment" as const, scope } },
     { version: 2, event: { kind: "mandate" as const, mandate: grant } },
     { version: 3, event: { kind: "act" as const, act } },

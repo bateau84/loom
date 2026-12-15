@@ -49,7 +49,7 @@ function validScope(s: Scope, snapshot: ControlledSnapshot): boolean {
 // A source-owned portion stream has its own original contiguous versions. It
 // must include all relevant joins, including withdrawals and competing acts;
 // filtering a task-wide stream cannot establish that property.
-export type ControlledPortionHistory = ControlledSnapshot & { scope: Scope }
+export type ControlledPortionHistory = ControlledSnapshot & { scope: Scope; request: Pin }
 
 // The caller must supply only independently admitted, complete source-owned
 // histories. This is a binding, not an admission or currentness check.
