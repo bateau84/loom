@@ -151,6 +151,9 @@ export function operationInputSchema(name: string, input: Record<string, unknown
     const requirements: Record<string, unknown>[] = Object.entries(operationRequirements[name] ?? {}).map(([operation, required]) => ({
       if: selected("operation", operation), then: { required },
     }))
+    if (name === "trace") requirements.push({
+      if: { required: ["response_format"] }, then: selected("operation", "timeline"),
+    })
     if (name === "context") requirements.push(
       depends("node_id", "action_id"),
       { if: selected("clear", true), then: absent("action_id", "node_id", "mode", "handoff_id") },
