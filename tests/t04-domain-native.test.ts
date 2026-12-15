@@ -374,22 +374,26 @@ test("returned page recording replays controlled basis before the real Store app
   const inv={sessionID:actor.session_id,agent:actor.agent,messageID:"message",callID:"call"}
   const actual={actor,message_id:inv.messageID,call_id:inv.callID,store_instance_id:registry.instance,
     location:{directory:f.project,project_id:"t03-local",workspace_id:null,state_path:f.path}}
+  const claim={record:f.sourcePin.key,revision:f.sourcePin.revision,slot:0}
+  const ownerInvocation:NativeReadInvocation={invocation:inv,location:actual.location,codemode:false,purpose:"history",signal:signal()}
+  const source=new ControlledTaskFixture(claim,claim),changedSource=new ControlledTaskFixture(claim,claim)
+  source.designate("rollback",ownerInvocation,f.store.reviews.storeID)
+  changedSource.withdraw("rollback")
+  changedSource.designate("rollback",ownerInvocation,f.store.reviews.storeID)
   let version=1,available=true,generation=1,changeFinal=false
   let pauseFinal:undefined|(()=>Promise<void>)
   const authority={invocation:inv,limits,inventoryResources:[f.path],assertRoute(){},assertAudience(){},assertSession(){},
     assertBasis(){},async assertNative(request:any){if(request.metadata.view_sha256){
       if(changeFinal)generation++
       if(pauseFinal)await pauseFinal()
-    }},
-    controlledTask:{resource:"fixture:controlled",async read(keys:any[]){
-      if(!available)return []
-      const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-      const captured=generation
-      return [{history:{namespace:"n",task:"t",scope,request:keys[0],currentVersion:version,versions:[
-        {version:1,event:{kind:"commitment" as const,scope}},
-        ...(version===2?[{version:2,event:{kind:"mandate" as const,mandate:{...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}}}]:[])
-      ]},current:()=>generation===captured}]
-    }}}
+     }},
+     controlledTask:{resource:"fixture:controlled",async read(keys:any[]){
+       if(!available)return []
+       if(!keys.some(key=>canonical(key)===canonical(claim)))return []
+       const captured=generation
+       const portion=(version===1?source:changedSource).readDesignated("rollback",ownerInvocation,f.store.reviews.storeID)
+       return portion?[{...portion,current:()=>generation===captured&&portion.current()}]:[]
+     }}}
   const writer={...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
     assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}
   try{
