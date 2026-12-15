@@ -3,12 +3,12 @@ type: Behavioral Requirement
 title: "BR-002 — Discover relevant engineering knowledge"
 description: "Recover an actionable decision basis and inspect its permitted evidence without exhaustive history reconstruction."
 tags: [loom, semantic-engineering, evidence, requirements]
-timestamp: 2026-12-14T22:54:00Z
+timestamp: 2026-12-15T00:10:00Z
 ---
 
 # BR-002 — Discover relevant engineering knowledge
 
-**Priority:** Must for reported continuity; otherwise Must if accepted. **Status:** S01 wording remains proposed; the maintainer has retained the existing QS-001/002 consumer and recovery witness obligations. The next-iteration clarification is pending acceptance and no runtime capability is demonstrated.
+**Priority:** Must for reported continuity and controlled disposition; otherwise Must if accepted. **Status:** S01 wording remains proposed; the maintainer has retained the existing QS-001/002 consumer and recovery witness obligations. The next-iteration clarification is pending acceptance and no runtime capability is demonstrated.
 
 **Statement:** When an authorized human or fresh agent seeks context for a recognizable engineering question or known work/source, Loom shall enable discovery of relevant retained engineering knowledge and selective inspection of its supporting and challenging evidence, without requiring prior knowledge of every contributing Session, record identity or formal work scope.
 
@@ -34,11 +34,17 @@ Where the admitted evidence suffices, let the reader inspect the original reques
 
 For this increment only, merge does not require observing genuine consumer choices or showing that consumers avoided needless repeat work. Neither outcome follows from scripted actions or tool results. Both remain unproven without the required consumer evidence. The full QS-001 and QS-002 criteria still apply to their respective scenarios; the bounded demonstration establishes neither scenario nor complete operational continuity.
 
+**Controlled disposition (separate required increment).** On the same installed question-led path, show what an established owner decided, why it applies, and what still needs action under OC-002. Keep the permitted originals inspectable even when work no longer needs action. Distinguish historical recommendations from current guidance. Preserve ordinary discovery and known-scope reads without a governing source, Action or Plan. No new tracking, execution or disclosure authority follows.
+
+Verify OC-002's delegation contrast in text and structured results, including across pages and restart. After a positive result, withdraw the decision, revoke access and make the governing source unavailable in separate trials. Check fresh reads and continuations for stale effects. Compare complete restricted results with an indistinguishable absent-source control, including a case where a withdrawal cannot be disclosed. Restore access to a current valid basis and confirm recovery. Compare the ordinary path without that basis against reported continuity. Controlled evidence designates no production authority and proves neither genuine consumer effectiveness nor full QS-001/002 acceptance.
+
 ## Derived from
+
+- Maintainer instruction of 2026-12-15 for the controlled disposition increment under the accepted operational continuity direction below.
 
 - Maintainer decision of 2026-12-14 on the report-only merge boundary.
 
-- [Accepted operational continuity direction](https://github.com/bateau84/loom/issues/227#issuecomment-7661159054); the maintainer's bounded implementation instruction limits this increment to reports where decision authority cannot be established.
+- [Accepted operational continuity direction](https://github.com/bateau84/loom/issues/227#issuecomment-7661159054); the report-only increment remains limited to reports where decision authority cannot be established.
 
 - [Trustworthy semantic engineering knowledge](/docs/anchors/semantic-engineering.md) — merged R01 Anchor (#265), maintainer-accepted direction; implementation and qualification remain separate.
 

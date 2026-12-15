@@ -3,12 +3,12 @@ type: Obligation Contract
 title: "OC-002 — Historical scope and current applicability"
 description: "Shared interpretation of original assertions, later corrections and relevance to a current subject."
 tags: [loom, semantic-engineering, evidence, requirements]
-timestamp: 2026-12-14T00:00:00Z
+timestamp: 2026-12-15T00:10:00Z
 ---
 
 # OC-002 — Historical scope and current applicability
 
-**Priority:** Must for reported continuity; otherwise Must if accepted. **Status:** The accepted continuity direction does not establish general acceptance of the S01 proposal or demonstrate runtime capability.
+**Priority:** Must for reported continuity and controlled disposition; otherwise Must if accepted. **Status:** The accepted continuity direction does not establish general acceptance of the S01 proposal or demonstrate runtime capability.
 
 **Participants:** Authors of findings, decisions and assessments; documentary authority and source owners; owners of historical work/artifact versions and supporting evidence; later correcting or assessing authors; independent readers using the knowledge for current work.
 
@@ -38,11 +38,23 @@ timestamp: 2026-12-14T00:00:00Z
 
 For each selected assertion, account for material admitted reports across the selection before dividing it into pages. A report on a later page must not leave an unqualified earlier assertion. Keep the permitted basis reachable, with the same limits in text and structured results. Never transfer a report to a sibling assertion, hide the target or contrary evidence, or suppress a permitted investigation because of reported disposition. A missing report proves neither closure nor outstanding work. Findings and suspicions may be reassessed on evidence without a formal owner; reassessment cannot cancel a commitment.
 
-**Separate full outcome.** For an accepted obligation, cease presenting only the affected portion as actionable when an explicit applicable decision from its independently established decision owner identifies that obligation, scope and disposition with supporting evidence or rationale. Preserve its history and distinguish acceptance, dismissal and supersession from verified conformance. Without that basis, leave disposition unconfirmed. The report-only increment cannot retire any portion.
+**Owner decisions (full outcome; required here in controlled scope).** A report alone never retires work. For each portion of an accepted obligation, readers may rely on a decision only when all of the following hold:
+
+- The governing source (for example, a shared task) establishes the commitment and its link to the exact original assertion, revision and criterion. It independently establishes the issuer's mandate for this decision, portion, subject revision and conditions when made. Identity, access, authorship and the issuer's own assertion of authority do not suffice. An established delegate needs no additional maintainer approval.
+- Evidence independent of the report attributes an explicit act to that issuer and binds it to the exact obligation, applicable portion, disposition and supporting evidence or rationale. Preserve the distinction between acceptance, dismissal, supersession and verified conformance.
+- At disclosure, current evidence authorized for this audience establishes continuing effect and covers **all** governing decisions, changes of mandate, withdrawals and replacements material to that portion. Seeing no contrary act in a selection cannot establish completeness: an omitted withdrawal could reverse the result.
+
+When these conditions hold, stop recommending exactly the disposed portion as outstanding. Keep uncovered applicable work actionable. Follow an established replacement only within its scope, identifying the successor and preserving the permitted chain of decisions, original request, reports and contrary evidence. Do not choose between conflicting acts by recency. Without established precedence leave the overlap unconfirmed; an unsupported claim cannot override an established decision.
+
+If the basis is ambiguous, stale, incomplete, revoked, hidden or unavailable, do not carry forward a prior positive result or suppress investigation. Qualify the affected disposition as unconfirmed, not proof of outstanding work. Apply this rule to the governing basis as a whole for that portion, not just visible acts. For identical authorized evidence and coverage, hidden material must have no observable effect, including on selection, ordering, counts, guidance, limitations or access to permitted history. Reassess on fresh access.
 
 **Discriminating check:** Compare two criteria in one source. A reported replacement of the first with a passing check must remain attributed, with no verified retirement of either. For the full outcome, contrast an established owner's applicable replacement of only the first: recover its history without recommending it as outstanding and keep the second distinct.
 
+For controlled disposition, start with accepted rollback and inventory checks. A delegate explicitly accepts rollback with supporting evidence. With a mandate for rollback alone, only inventory remains outstanding. Change **only** the independent mandate to inventory: the same act now retires neither. Also vary the target revision, remove the supporting basis, introduce incompatible governing acts, then establish explicit succession. Check each affected portion and its authorized history; no change may silently settle the sibling.
+
 ## Derived from
+
+- Maintainer instruction of 2026-12-15 limiting the authoritative decision check to controlled evidence. Completeness per affected portion is necessary to exclude an unseen reversal; the paired checks are specification examples.
 
 - [Accepted operational continuity and scoped disposition](https://github.com/bateau84/loom/issues/227#issuecomment-7661159054).
 

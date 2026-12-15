@@ -3,8 +3,12 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-14T22:54:00Z
+timestamp: 2026-12-15T00:10:00Z
 ---
+
+## 2026-12-15
+
+- Defined [controlled disposition](semantic-engineering/index.md) in semantic engineering BR-002 and OC-002 separately from report-only discovery.
 
 ## 2026-12-14
 

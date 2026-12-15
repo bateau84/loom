@@ -3,10 +3,14 @@ type: Log
 title: "Semantic engineering requirements change log"
 description: "History of S01 requirements, obligations and quality scenarios."
 tags: [loom, semantic-engineering, requirements, history]
-timestamp: 2026-12-14T22:54:00Z
+timestamp: 2026-12-15T00:10:00Z
 ---
 
 # Change log
+
+## 2026-12-15
+
+- Distinguished controlled owner decisions from reports in the topic index, BR-002 and OC-002. Added mandate-only comparison, partial scope, succession and loss-of-access checks without changing consumer acceptance.
 
 ## 2026-12-14
 
