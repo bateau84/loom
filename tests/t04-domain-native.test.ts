@@ -518,7 +518,7 @@ test("returned page recording replays controlled basis before the real Store app
 },15000)
 
 test("page recording keeps controlled support scoped to each published parent plan",async()=>{
- for(const scenario of ["stable","changed-x","wrong-slot"] as const){
+ for(const scenario of ["stable","changed-x","wrong-slot","absent"] as const){
   const f=producerFixture(),registry=new SemanticAcknowledgements()
   const actor={session_id:"t03-author",agent:"author"}
   const inv={sessionID:actor.session_id,agent:actor.agent,messageID:"message",callID:"call"}
@@ -529,7 +529,7 @@ test("page recording keeps controlled support scoped to each published parent pl
   const xp=pinOf(f.store,x),sp=pinOf(f.store,s),tp=f.sourcePin
   const claim=(pin:LocalResolvedLedgerPin)=>({record:pin.key,revision:pin.revision,slot:0})
   const ownerInvocation:NativeReadInvocation={invocation:inv,location:actual.location,codemode:false,purpose:"history",signal:signal()}
-  const xSource=new ControlledTaskFixture(claim(xp),claim(xp),claim(sp))
+  const xSource=new ControlledTaskFixture(claim(xp),claim(xp))
   const sSource=new ControlledTaskFixture(claim(sp),claim(sp),scenario==="wrong-slot"?{...claim(tp),slot:1}:claim(tp))
   xSource.designate("rollback",ownerInvocation,f.store.reviews.storeID)
   sSource.designate("rollback",ownerInvocation,f.store.reviews.storeID)
@@ -539,6 +539,7 @@ test("page recording keeps controlled support scoped to each published parent pl
       return keys.flatMap(key=>{
         const id=key.record.record_id
         if(id!==x.id&&id!==s.id)return []
+        if(id===s.id&&scenario==="absent")return []
         const expected=id===x.id?claim(xp):claim(sp)
         if(canonical(key)!==canonical(expected))return []
         const portion=(id===x.id?xSource:sSource).readDesignated("rollback",ownerInvocation,f.store.reviews.storeID)
@@ -549,16 +550,28 @@ test("page recording keeps controlled support scoped to each published parent pl
     assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}
   try{
     const snapshots:(readonly (string|null)[])[]=[]
+    let xChanged=false
     const select=async(scope:ReturnType<typeof localReadScope>,kind:"claim"|"source",exactRoots?:readonly LocalResolvedLedgerPin[])=>{
       const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),scope,"Question",1,read=>{
+        const withheld=kind==="source"&&(scenario==="wrong-slot"||scenario==="absent")
         expect([...read.controlledByPlan.values()].map(results=>results.map(result=>[result.scope.criterion.record.record_id,result.state])))
-          .toEqual(kind==="claim"?[[[x.id,"unknown"]]]:[[[s.id,scenario==="wrong-slot"?"unknown":"resolved"]]])
+          .toEqual(withheld?[]:kind==="claim"?[[[x.id,xChanged?"unknown":"resolved"]]]:[[[s.id,"resolved"]]])
         const basis=read.selectionBasis.controlledBasisByPlan
-        expect(basis).toBeDefined()
-        snapshots.push([...basis!])
-        expect(basis!.map(value=>value!==null)).toEqual(kind==="claim"?[true,false]:[true])
-        const [controlled]=read.controlledBasisByPlan.values()
-        expect(basis).toEqual(kind==="claim"?[controlled,null]:[controlled])
+        if(withheld){
+          expect(basis).toBeUndefined()
+          expect(read.controlledBasisByPlan.size).toBe(0)
+          expect(read.controlledRequestByPlan.size).toBe(0)
+          expect(read.controlledOriginalsByPlan.size).toBe(0)
+          expect(read.resources).not.toContain("fixture:controlled")
+          snapshots.push([])
+        }else{
+          expect(basis).toBeDefined()
+          snapshots.push([...basis!])
+          expect(basis!.map(value=>value!==null)).toEqual(kind==="claim"?[true,false]:[true])
+          const [controlled]=read.controlledBasisByPlan.values()
+          expect(basis).toEqual(kind==="claim"?[controlled,null]:[controlled])
+          expect(read.resources).toContain("fixture:controlled")
+        }
         const candidate=read.candidates.find(c=>c.pin.key.record_id===tp.key.record_id)
         expect(candidate).toBeDefined()
         const pin=candidate!.pin
@@ -576,7 +589,9 @@ test("page recording keeps controlled support scoped to each published parent pl
     if(scenario==="changed-x"){
       xSource.withdraw("rollback")
       xSource.designate("rollback",ownerInvocation,f.store.reviews.storeID)
+      xChanged=true
       await select("current-session","claim",[xp])
+      expect(snapshots[2]![0]).not.toBe(snapshots[0]![0])
     }
     const record=executeSemanticRecord(f.store,registry,actual,()=>undefined,{kind:"concern",statement:"Recorded",
       semantic:{version:1,relations:[{kind:"addresses",target:a,scope:"fixture"}],evidence:[{ref:b,role:"citation"}]}},writer,abort,
