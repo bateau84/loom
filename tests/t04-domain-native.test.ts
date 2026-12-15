@@ -404,6 +404,7 @@ test("returned page recording replays controlled basis before the real Store app
 },15000)
 
 test("page recording keeps controlled support scoped to each published parent plan",async()=>{
+ for(const scenario of ["stable","changed-x","wrong-slot"] as const){
   const f=producerFixture(),registry=new SemanticAcknowledgements()
   const actor={session_id:"t03-author",agent:"author"}
   const inv={sessionID:actor.session_id,agent:actor.agent,messageID:"message",callID:"call"}
@@ -413,6 +414,7 @@ test("page recording keeps controlled support scoped to each published parent pl
   const s=f.store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"Synthetic S"})
   const xp=pinOf(f.store,x),sp=pinOf(f.store,s),tp=f.sourcePin
   const claim=(pin:LocalResolvedLedgerPin)=>({record:pin.key,revision:pin.revision,slot:0})
+  let changedX=false
   const authority={invocation:inv,limits,inventoryResources:[f.path],assertRoute(){},assertAudience(){},assertSession(){},
     assertBasis(){},assertNative(){},
     controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
@@ -422,11 +424,13 @@ test("page recording keeps controlled support scoped to each published parent pl
         const scope={namespace:"n",task:"t",criterion:key,portion:"p",subjectRevision:"s",conditions:"c"}
         const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
         const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,
-          predecessors:[],support:{kind:"pin" as const,pin:claim(id===x.id?sp:tp)}}
-        return [{history:{namespace:"n",task:"t",scope,currentVersion:3,versions:[
+          predecessors:[],support:{kind:"pin" as const,pin:id===s.id&&scenario==="wrong-slot"?{...claim(tp),slot:1}:claim(id===x.id?sp:tp)}}
+        const changed=id===x.id&&changedX
+        return [{history:{namespace:"n",task:"t",scope,currentVersion:changed?4:3,versions:[
           {version:1,event:{kind:"commitment" as const,scope}},
           {version:2,event:{kind:"mandate" as const,mandate}},
-          {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]
+          {version:3,event:{kind:"act" as const,act}},
+          ...(changed?[{version:4,event:{kind:"withdraw-mandate" as const,id:"g",version:"1"}}]:[])]},current:()=>true}]
       })
     }}}
   const writer={...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
@@ -436,7 +440,7 @@ test("page recording keeps controlled support scoped to each published parent pl
     const select=async(scope:ReturnType<typeof localReadScope>,kind:"claim"|"source",exactRoots?:readonly LocalResolvedLedgerPin[])=>{
       const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),scope,"Question",1,read=>{
         expect([...read.controlledByPlan.values()].map(results=>results.map(result=>[result.scope.criterion.record.record_id,result.state])))
-          .toEqual(kind==="claim"?[[[x.id,"unknown"]]]:[[[s.id,"resolved"]]])
+          .toEqual(kind==="claim"?[[[x.id,"unknown"]]]:[[[s.id,scenario==="wrong-slot"?"unknown":"resolved"]]])
         const basis=read.selectionBasis.controlledBasisByPlan
         expect(basis).toBeDefined()
         snapshots.push([...basis!])
@@ -457,11 +461,18 @@ test("page recording keeps controlled support scoped to each published parent pl
       {kind:"session",session_id:actor.session_id},{kind:"session",session_id:"s"}]}),"source")
     expect(snapshots[0]![0]).not.toBe(snapshots[1]![0])
     const before=count(f.db),abort=signal()
-    await executeSemanticRecord(f.store,registry,actual,()=>undefined,{kind:"concern",statement:"Recorded",
+    if(scenario==="changed-x"){
+      changedX=true
+      await select("current-session","claim",[xp])
+    }
+    const record=executeSemanticRecord(f.store,registry,actual,()=>undefined,{kind:"concern",statement:"Recorded",
       semantic:{version:1,relations:[{kind:"addresses",target:a,scope:"fixture"}],evidence:[{ref:b,role:"citation"}]}},writer,abort,
       (refs,admission)=>preparePageRecording(f.store,authority,abort,refs,admission),authority)
-    expect(count(f.db)).toBe(before+1)
+    if(scenario==="changed-x")await expect(record).rejects.toBeInstanceOf(SemanticReadInvalidated)
+    else await record
+    expect(count(f.db)).toBe(before+(scenario==="changed-x"?0:1))
   }finally{registry.clear();f.close()}
+ }
 },15000)
 
 test("unmatched controlled criterion contributes no final resource",async()=>{
