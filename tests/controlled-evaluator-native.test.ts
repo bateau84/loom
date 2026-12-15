@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { evaluateControlledTask, type ControlledSnapshot } from "../src/controlled-evaluator.js"
+import { evaluateControlledTask, evaluateControlledPortion, type ControlledSnapshot } from "../src/controlled-evaluator.js"
 
 const claim = { record: { kind: "ledger" as const, store_id: "store", session_id: "session", record_id: "request" }, revision: "r1", slot: 0 }
 const scope = { namespace: "space", task: "task", criterion: claim, portion: "rollback", subjectRevision: "s1", conditions: "linux" }
@@ -91,4 +91,36 @@ test("conflicting acts require explicit eligible succession and revocation is un
   expect(result.map(x => x.state)).toEqual(["resolved", "outstanding"])
   expect(result[0]?.act?.id).toBe("b")
   expect(evaluateControlledTask({ ...snapshot, currentVersion: 5, versions: [...snapshot.versions, { version: 5, event: { kind: "withdraw-mandate", id: "g", version: "1" } }] }).map(x => x.state)).toEqual(["unknown", "outstanding"])
+})
+
+test("independently sourced portion histories retain scoped versions and isolate siblings", () => {
+  const history = { scope, namespace: "space", task: "task", currentVersion: 3, versions: [
+    { version: 1, event: { kind: "commitment" as const, scope } },
+    { version: 2, event: { kind: "mandate" as const, mandate: grant } },
+    { version: 3, event: { kind: "act" as const, act } },
+  ] }
+  const secondScope = { ...scope, portion: "inventory" }
+  const second = { ...history, scope: secondScope, versions: [
+    { version: 1, event: { kind: "commitment" as const, scope: secondScope } },
+    { version: 2, event: { kind: "mandate" as const, mandate: { ...grant, portion: "inventory" } } },
+    { version: 3, event: { kind: "act" as const, act: { ...act, portion: "inventory" } } },
+  ] }
+  expect(evaluateControlledPortion(history).state).toBe("resolved")
+  expect(evaluateControlledPortion(second).state).toBe("resolved")
+  const retained = evaluateControlledPortion(history)
+  const hiddenChange = { ...second, currentVersion: 4, versions: [...second.versions,
+    { version: 4, event: { kind: "withdraw-mandate" as const, id: "g", version: "1" } }] }
+  expect(evaluateControlledPortion(hiddenChange).state).toBe("unknown")
+  expect(evaluateControlledPortion(history)).toEqual(retained)
+  expect(evaluateControlledPortion({ ...history, currentVersion: 4 }).state).toBe("unknown")
+  expect(evaluateControlledPortion({ ...history, versions: [
+    history.versions[0]!, second.versions[1]!, history.versions[2]!,
+  ] }).state).toBe("unknown")
+  expect(evaluateControlledPortion({ ...history, versions: [history.versions[1]!, history.versions[2]!] }).state).toBe("unknown")
+  expect(evaluateControlledPortion({ ...history, versions: [
+    history.versions[0]!, history.versions[1]!, { ...history.versions[2]!, version: 4 },
+  ] }).state).toBe("unknown")
+  expect(evaluateControlledPortion({ ...history, currentVersion: 4, versions: [...history.versions,
+    { version: 4, event: { kind: "applicability", scope: { ...scope, conditions: "changed" } } },
+  ] }).state).toBe("unknown")
 })

@@ -45,6 +45,25 @@ function validScope(s: Scope, snapshot: ControlledSnapshot): boolean {
     c.record.kind === "ledger" && Number.isSafeInteger(c.slot) && c.slot >= 0
 }
 
+// A source-owned portion stream has its own original contiguous versions. It
+// must include all relevant joins, including withdrawals and competing acts;
+// filtering a task-wide stream cannot establish that property.
+export type ControlledPortionHistory = ControlledSnapshot & { scope: Scope }
+
+export function evaluateControlledPortion(history: ControlledPortionHistory, admittedPins: readonly Pin[] = []) {
+  const unknown = () => ({ scope: history.scope, portion: history.scope.portion, state: "unknown" as const })
+  if (!validScope(history.scope, history)) return unknown()
+  const key = portionKey(history.scope)
+  for (const { event } of history.versions) {
+    const scoped = event.kind === "commitment" || event.kind === "applicability" ? event.scope :
+      event.kind === "mandate" ? event.mandate : event.kind === "act" ? event.act : undefined
+    if (scoped && portionKey(scoped) !== key) return unknown()
+  }
+  const results = evaluateControlledTask(history, admittedPins)
+  if (results.length !== 1 || scopeKey(results[0]!.scope) !== scopeKey(history.scope)) return unknown()
+  return results[0]!
+}
+
 // admittedPins is independently admitted by the caller's boundary, not by the
 // source snapshot. Neither that input nor this result authorizes release.
 export function evaluateControlledTask(snapshot: ControlledSnapshot, admittedPins: readonly Pin[] = []): {
