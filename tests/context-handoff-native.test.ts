@@ -73,6 +73,8 @@ test("explicit and automatic continuation point to the original task when a rule
     await save(0, criteria)
     const read = () => f.invoke("context", { action_id, node_id: "work", mode: "continuation" }, "review", "investigator")
     const first = await read()
+    expect(first.result.action).toMatchObject({ title: "HTTP client", goal: "Maintain HTTP client reliability" })
+    expect(first.result.task.title).toBe(task.title)
     expect(first.result.task.criteria).toEqual(criteria)
     expect(first.result.task).not.toHaveProperty("read_plan")
     expect((await f.context("review", "investigator")).task.criteria).toEqual(criteria)
