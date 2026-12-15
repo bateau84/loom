@@ -25,7 +25,8 @@ export type NativeLedgerReadOwner=LocalCandidateAuthority&{
   readonly limits:SemanticReadLimits
   readonly controlledTask?:Readonly<{
     eligible(actual:NativeReadInvocation,storeID:string):boolean|Promise<boolean>
-    read(actual:NativeReadInvocation,storeID:string,keys:readonly LocalClaimKey[],
+    /** The trusted source owner checks designation against this actual invocation and Store. */
+    readDesignated(actual:NativeReadInvocation,storeID:string,keys:readonly LocalClaimKey[],
       bound:Readonly<{maxBytes:number;signal:AbortSignal}>):Promise<{
         value:readonly Readonly<{history:ControlledPortionHistory;publicEvents?:unknown;current():boolean}>[]|undefined;bytes:number
       }>
@@ -109,7 +110,7 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
     ...(owner.assertQualifiedLocator?{assertQualifiedLocator:locator=>owner.assertQualifiedLocator!(locator)}:{}),
   }
   const source=owner.controlledTask
-  if(source){
+  if(source&&typeof source.readDesignated==="function"){
     const resource="loom:evidence:external:controlled-task:read:recipient:"+encodeURIComponent(tc.sessionID)
     authority.controlledTask={resource,async read(keys,budget){
       if(budget.signal!==signal)return refuse()
@@ -120,7 +121,7 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
       if(keys.some(key=>key.record.store_id!==storeID))return refuse()
       const req=semanticNativeReadRequest(invocation,[resource])
       if(!await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req),true))return undefined
-      const result=await budget.external(resource,"original",bound=>source.read(actual,storeID,keys,bound))
+      const result=await budget.external(resource,"original",bound=>source.readDesignated(actual,storeID,keys,bound))
       if(!result)return undefined
       return result.map(portion=>Object.freeze({history:portion.history,publicEvents:portion.publicEvents,
         current:()=>!signal.aborted&&store.captureScope()===location.state_path&&portion.current()}))

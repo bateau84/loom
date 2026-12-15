@@ -52,7 +52,7 @@ test("controlled source is bound to actual invocation and admitted before acquis
     const owner={limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
       assertInvocation(){},assertAudience(){calls.push("audience")},assertBasis(){},
       controlledTask:{eligible(actual:any,id:string){expect(actual.invocation.callID).toBe("c");expect(id).toBe(store.reviews.storeID);return true},
-        async read(actual:any,id:string,actualKeys:any,bound:any){calls.push("read");expect(actual.purpose).toBe("record-reference")
+        async readDesignated(actual:any,id:string,actualKeys:any,bound:any){calls.push("read");expect(actual.purpose).toBe("record-reference")
           expect(id).toBe(store.reviews.storeID);expect(actualKeys).toEqual(keys);expect(bound.maxBytes).toBeGreaterThan(0)
           const portion=fixture.readDesignated("rollback",actual,id)
           return {value:portion?[{...portion,current:()=>generation===1&&portion.current()}]:[],bytes:1}}}} as unknown as NativeLedgerReadOwner
@@ -63,6 +63,10 @@ test("controlled source is bound to actual invocation and admitted before acquis
     generation++
     expect(result?.[0]?.current()).toBe(false)
     expect(calls).toEqual(["audience","native","read"])
+    const rawOnly={...owner,controlledTask:{eligible(){return true},async read(){throw new Error("raw read must not run")}}} as unknown as NativeLedgerReadOwner
+    const rawNative=nativeLedgerReadAuthority(ctx,tc,store,deployment,
+      {instance:"i"} as any,rawOnly,controller.signal,"record-reference",controller.signal)
+    expect(rawNative.authority.controlledTask).toBeUndefined()
     const other=nativeLedgerReadAuthority(ctx,{...tc,sessionID:"other"},store,deployment,
       {instance:"i"} as any,owner,controller.signal,"record-reference",controller.signal)
     expect(await other.authority.controlledTask!.read(keys,new SemanticReadBudget(other.signal,owner.limits))).toEqual([])
@@ -97,7 +101,7 @@ test("native controlled source is checked after paused final for release and app
         permission:{assert:async(req:any)=>{calls.push(req.resources);if(req.metadata.view_sha256){entered();await gate}}}} as any
       const owner={limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
         assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
-        controlledTask:{eligible(){return true},async read(actual:any,id:string,keys:any[]){
+        controlledTask:{eligible(){return true},async readDesignated(actual:any,id:string,keys:any[]){
           source??=new ControlledTaskFixture(keys[0],{...keys[0],slot:0})
           unrelated??=new ControlledTaskFixture({...keys[0],revision:"unknown-revision"},{...keys[0],slot:0})
           for(const portion of ["rollback","inventory"] as const)source.designate(portion,actual,id)
