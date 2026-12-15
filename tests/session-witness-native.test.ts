@@ -1,0 +1,356 @@
+import { test, expect } from "bun:test"
+import { Database } from "bun:sqlite"
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Store, type LedgerInsertObserver } from "../src/store.js"
+import { sqliteConnection } from "../src/sqlite-connection.js"
+import { Observer } from "../src/context.js"
+import { SessionWitness, WITNESS_LIMITS, type WitnessIncarnation } from "../src/session-witness.js"
+import type { SessionTimeline, SessionTimelineUnavailable } from "../src/engineering-history.js"
+
+// ADR-005 section A. Every case uses real Store instances over one SQLite file
+// and the real bun:sqlite connection adapter; nothing here injects witness state.
+
+const actor = (session_id: string) => ({ session_id, agent: "fixture-engineer" })
+
+function open() {
+  const dir = mkdtempSync(join(tmpdir(), "loom-witness-"))
+  const file = join(dir, "ledger.sqlite")
+  const db = new Database(file)
+  const store = new Store(sqliteConnection(db))
+  const witness = SessionWitness.start(store)
+  const seqOf = (id: string) => (db.query("SELECT seq FROM ledger WHERE id=?").get(id) as { seq: number }).seq
+  return { dir, file, db, store, witness, seqOf, close() { witness.dispose(); db.close(true); rmSync(dir, { recursive: true, force: true }) } }
+}
+type Fixture = ReturnType<typeof open>
+const available = (timeline: SessionTimeline) => {
+  if (timeline.status !== "available") throw new Error("timeline unavailable: " + timeline.reason)
+  return timeline
+}
+const claimKind = (f: Fixture, kind: "result" | "concern") =>
+  f.witness.bound("A", () => f.store.record(actor("A"), undefined, { kind, statement: "s" }))
+const claim = (f: Fixture, session: string, statement = "a claim") =>
+  f.witness.bound(session, () => f.store.record(actor(session), undefined, { kind: "claim", statement }))
+const quiet = (f: Fixture, session: string, data: Record<string, unknown> = { phase: "agent-context-snapshot" }) => f.store.observe(actor(session), undefined, data)
+
+test("committed rows of the bound Session are admitted with the rowid their own INSERT reported, as closed facts only", () => {
+  const f = open()
+  try {
+    for (let i = 0; i < 3; i++) quiet(f, "other") // The rowid cannot be a per-Session counter or a count.
+    const first = claim(f, "A", "SECRET-STATEMENT-TEXT")
+    quiet(f, "other")
+    const second = claim(f, "A", "another")
+    expect(f.witness.state).toBe("active")
+    expect(f.seqOf(first.id)).toBe(4)
+    expect(f.seqOf(second.id)).toBe(6)
+    const timeline = available(f.witness.timeline("A"))
+    expect(timeline.events).toEqual([
+      { record_id: first.id, seq: 4, kind: "claim", recorded_at: first.created_at },
+      { record_id: second.id, seq: 6, kind: "claim", recorded_at: second.created_at },
+    ])
+    expect(timeline.next_after_seq).toBeNull()
+    for (const event of timeline.events) expect(Object.keys(event).sort()).toEqual(["kind", "record_id", "recorded_at", "seq"])
+    expect(JSON.stringify(timeline)).not.toContain("SECRET-STATEMENT-TEXT")
+    expect(available(f.witness.timeline("never-seen")).events).toEqual([])
+  } finally { f.close() }
+})
+
+test("observer-recorded tool, skill and lens rows and authored kinds become fixed kinds; other rows are left out", () => {
+  const f = open()
+  try {
+    const observer = new Observer(f.store)
+    const call = { sessionID: "A", agent: "fixture-engineer", messageID: "m", id: "c1", tool: "shell", input: { command: "x" } }
+    f.witness.bound("A", () => observer.before(call))
+    f.witness.bound("A", () => observer.after({ ...call, status: "completed", result: { ok: true } }))
+    const failing = { ...call, id: "c2" }
+    f.witness.bound("A", () => observer.before(failing))
+    f.witness.bound("A", () => observer.after({ ...failing, status: "error", error: { format: "loom-tool-error/v1", message: "boom" } } as never))
+    f.witness.bound("A", () => quiet(f, "A", { phase: "skill-load-result", skill_id: "s" }))
+    f.witness.bound("A", () => quiet(f, "A", { phase: "companion-load-result", lens: "qa" }))
+    f.witness.bound("A", () => quiet(f, "A", { phase: "agent-context-snapshot" })) // Context-hook phase: admitted, never listed.
+    f.witness.bound("A", () => quiet(f, "A", { phase: "finished", status: "surprise" })) // Unknown host status: not a fact.
+    for (const kind of ["completion", "reopen", "question", "answer", "assignment"] as const)
+      f.witness.bound("A", () => f.store.append({ ...actor("A"), kind, data: { statement: "text" } }))
+    for (const kind of ["result", "concern"] as const) claimKind(f, kind)
+    f.witness.bound("A", () => f.store.record(actor("A"), undefined, { kind: "assessment", statement: "s", verdict: "pass" }))
+    f.witness.bound("A", () => f.store.record(actor("A"), undefined, { kind: "qa", statement: "s", verdict: "fail" }))
+    expect(f.witness.state).toBe("active")
+    const events = available(f.witness.timeline("A")).events
+    expect(events.map(event => event.kind + (event.host_status ? ":" + event.host_status : ""))).toEqual([
+      "tool-started", "tool-finished:completed", "tool-started", "tool-finished:error", "skill-loaded", "review-lens-loaded",
+      "completion-reported", "reopened", "question", "answer", "result", "concern", "assessment", "qa",
+    ])
+    expect(events.map(event => event.seq)).toEqual([...events.map(event => event.seq)].sort((a, b) => a - b))
+  } finally { f.close() }
+})
+test("rows of another Session or another Store object are never admitted", () => {
+  const f = open()
+  const second = new Database(f.file)
+  try {
+    const other = new Store(sqliteConnection(second))
+    f.witness.bound("A", () => quiet(f, "B"))
+    f.witness.bound("A", () => other.record(actor("A"), undefined, { kind: "claim", statement: "written by a second Store object" }))
+    f.witness.bound("B", () => f.store.record(actor("A"), undefined, { kind: "claim", statement: "Session A written while bound for B" }))
+    expect(f.witness.state).toBe("active")
+    expect((f.db.query("SELECT count(*) AS n FROM ledger").get() as { n: number }).n).toBe(3)
+    expect(available(f.witness.timeline("A")).events).toEqual([])
+    expect(available(f.witness.timeline("B")).events).toEqual([])
+    // Positive control: a row this Store wrote for the bound Session is admitted.
+    claim(f, "A")
+    expect(available(f.witness.timeline("A")).events).toHaveLength(1)
+  } finally { second.close(true); f.close() }
+})
+
+test("a rolled-back write is discarded and does not disturb the witness or later rowids", () => {
+  const f = open()
+  try {
+    const result = f.witness.bound("A", () => {
+      f.db.exec("BEGIN IMMEDIATE")
+      quiet(f, "A")
+      f.db.exec("ROLLBACK")
+      return "returned"
+    })
+    expect(result).toBe("returned")
+    expect(f.witness.state).toBe("active")
+    expect(available(f.witness.timeline("A")).events).toEqual([])
+    const later = claim(f, "A")
+    expect(available(f.witness.timeline("A")).events).toEqual([{ record_id: later.id, seq: f.seqOf(later.id), kind: "claim", recorded_at: later.created_at }])
+    // A real Store transaction that throws before committing is the same discard.
+    expect(() => f.witness.bound("A", () => f.store.record(actor("A"), { action_id: "missing" }, { kind: "claim", statement: "x" }))).toThrow("Unknown Action")
+    expect(f.witness.state).toBe("active")
+    expect(available(f.witness.timeline("A")).events).toHaveLength(1)
+  } finally { f.close() }
+})
+
+test("a write whose transaction is still open when the call returns invalidates the witness", () => {
+  const f = open()
+  try {
+    claim(f, "A")
+    f.db.exec("BEGIN IMMEDIATE")
+    f.witness.bound("A", () => quiet(f, "A"))
+    f.db.exec("COMMIT")
+    expect(f.witness.state).toBe("invalidated")
+    expect(f.witness.invalidation).toBe("open-transaction")
+    expect(f.witness.timeline("A")).toEqual({ status: "unavailable", reason: "invalidated" })
+    expect((f.db.query("SELECT count(*) AS n FROM ledger").get() as { n: number }).n).toBe(2) // The write itself was untouched.
+  } finally { f.close() }
+})
+
+test("a row committed despite a thrown error invalidates; a rolled-back one does not; the error is unchanged", () => {
+  const f = open()
+  try {
+    const rolledBack = new Error("after rollback")
+    expect(() => f.witness.bound("A", () => { f.db.exec("BEGIN IMMEDIATE"); quiet(f, "A"); f.db.exec("ROLLBACK"); throw rolledBack })).toThrow(rolledBack)
+    expect(f.witness.state).toBe("active")
+    const late = new Error("failed after the commit")
+    expect(() => f.witness.bound("A", () => { quiet(f, "A"); throw late })).toThrow(late)
+    expect(f.witness.state).toBe("invalidated")
+    expect(f.witness.invalidation).toBe("committed-despite-failure")
+    expect(f.witness.timeline("A")).toEqual({ status: "unavailable", reason: "invalidated" })
+  } finally { f.close() }
+})
+
+test("a row whose stored bytes, Session or kind differ from what its INSERT reported is not admitted", () => {
+  const cases: Array<[string, string]> = [
+    ["bytes", "UPDATE ledger SET data=replace(data,'a claim','a claiM') WHERE id=?"],
+    ["Session", "UPDATE ledger SET session_id='B' WHERE id=?"],
+    ["kind", "UPDATE ledger SET kind='concern' WHERE id=?"],
+  ]
+  for (const [name, statement] of cases) {
+    const f = open()
+    try {
+      f.witness.bound("A", () => { const row = f.store.record(actor("A"), undefined, { kind: "claim", statement: "a claim" }); f.db.query(statement).run(row.id) })
+      expect(f.witness.invalidation, name).toBe("stored-row-mismatch")
+    } finally { f.close() }
+  }
+})
+
+test("a reused or older rowid means the database is not the one the witness began on", () => {
+  const f = open()
+  try {
+    claim(f, "A")
+    const second = claim(f, "A")
+    f.db.query("DELETE FROM ledger WHERE id=?").run(second.id)
+    f.db.exec("UPDATE sqlite_sequence SET seq=1 WHERE name='ledger'")
+    const reused = claim(f, "A")
+    expect(f.seqOf(reused.id)).toBe(2) // The same rowid the witness already admitted.
+    expect(f.witness.invalidation).toBe("non-monotonic-rowid")
+  } finally { f.close() }
+})
+
+test("an asynchronous or nested bound write cannot be confirmed and invalidates", () => {
+  const first = open(), second = open()
+  try {
+    first.witness.bound("A", () => Promise.resolve(quiet(first, "A")))
+    expect(first.witness.invalidation).toBe("asynchronous-write")
+    second.witness.bound("A", () => second.witness.bound("A", () => quiet(second, "A")))
+    expect(second.witness.invalidation).toBe("nested-binding")
+  } finally { first.close(); second.close() }
+})
+
+test("any changed, moved, deleted or classified admitted row makes the whole Session unavailable", () => {
+  const cases: Array<[string, string, SessionTimelineUnavailable]> = [
+    ["changed bytes", "UPDATE ledger SET data=replace(data,'original','0riginal') WHERE id=?", "row"],
+    ["moved rowid", "UPDATE ledger SET seq=seq+1000 WHERE id=?", "row"],
+    ["deleted", "DELETE FROM ledger WHERE id=?", "row"],
+    ["reassigned Session", "UPDATE ledger SET session_id='B' WHERE id=?", "row"],
+    ["semantic classification", `UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?`, "classified"],
+  ]
+  for (const [name, statement, reason] of cases) {
+    const f = open()
+    try {
+      const target = claim(f, "A", "original"), untouched = claim(f, "A", "untouched")
+      expect(available(f.witness.timeline("A")).events.map(event => event.record_id)).toEqual([target.id, untouched.id])
+      f.db.query(statement).run(target.id)
+      expect(f.witness.timeline("A"), name).toEqual({ status: "unavailable", reason })
+      expect(f.witness.state, name).toBe("active") // Reads fail; the witness itself is not guessed invalid.
+    } finally { f.close() }
+  }
+})
+
+test("verification covers every admitted row up to the page end, including rows before the requested page", () => {
+  const f = open()
+  try {
+    const rows = Array.from({ length: 7 }, (_, i) => claim(f, "A", `original ${i}`))
+    const first = available(f.witness.timeline("A", { limit: 3 }))
+    expect(first.events.map(event => event.record_id)).toEqual(rows.slice(0, 3).map(row => row.id))
+    expect(first.next_after_seq).toBe(f.seqOf(rows[2]!.id))
+    const second = available(f.witness.timeline("A", { after_seq: first.next_after_seq!, limit: 3 }))
+    expect(second.events.map(event => event.record_id)).toEqual(rows.slice(3, 6).map(row => row.id))
+    const last = available(f.witness.timeline("A", { after_seq: second.next_after_seq!, limit: 3 }))
+    expect(last.events.map(event => event.record_id)).toEqual([rows[6]!.id])
+    expect(last.next_after_seq).toBeNull()
+    f.db.query("UPDATE ledger SET data=replace(data,'original 0','original X') WHERE id=?").run(rows[0]!.id)
+    expect(f.witness.timeline("A", { after_seq: second.next_after_seq!, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
+    expect(() => f.witness.timeline("A", { limit: 51 })).toThrow("Timeline limit")
+  } finally { f.close() }
+})
+
+test("a changed Store identity or a replaced main or -wal file makes reads unavailable", () => {
+  const replace = (path: string) => { copyFileSync(path, path + ".copy"); renameSync(path + ".copy", path) }
+  const cases: Array<[string, (f: Fixture) => void]> = [
+    ["store_id", f => f.db.exec("UPDATE review_store_identity SET store_id='replacement-' || store_id")],
+    ["main file", f => replace(f.file)],
+    ["-wal file", f => replace(f.file + "-wal")],
+  ]
+  for (const [name, tamper] of cases) {
+    const f = open()
+    try {
+      claim(f, "A")
+      expect(available(f.witness.timeline("A")).events, name).toHaveLength(1)
+      tamper(f)
+      expect(f.witness.timeline("A"), name).toEqual({ status: "unavailable", reason: "incarnation" })
+    } finally { f.close() }
+  }
+})
+
+test("the projection rejects another Store object's incarnation and a restart starts empty", () => {
+  const f = open()
+  const second = new Database(f.file)
+  try {
+    claim(f, "A")
+    const other = new Store(sqliteConnection(second))
+    const incarnation = (f.witness as unknown as { incarnation: WitnessIncarnation }).incarnation
+    expect(other.engineeringHistory.sessionTimeline({ session_id: "A", admitted: [], incarnation })).toEqual({ status: "unavailable", reason: "incarnation" })
+    // The same instance, restarted over the same file, has nothing admitted and backfills nothing.
+    f.witness.dispose()
+    const restarted = SessionWitness.start(other)
+    expect(available(restarted.timeline("A")).events).toEqual([])
+    expect((f.db.query("SELECT count(*) AS n FROM ledger").get() as { n: number }).n).toBe(1)
+    restarted.dispose()
+  } finally { second.close(true); f.close() }
+})
+
+test("disposal clears every admitted row, refuses admission and leaves writes untouched", () => {
+  const f = open()
+  try {
+    claim(f, "A")
+    // Release of memory is observable only in the witness's own state.
+    const held = () => (f.witness as unknown as { admitted: Map<string, unknown[]> }).admitted.size
+    expect(held()).toBe(1)
+    f.witness.dispose()
+    expect(held()).toBe(0)
+    expect(f.witness.state).toBe("disposed")
+    expect(f.witness.timeline("A")).toEqual({ status: "unavailable", reason: "disposed" })
+    const after = f.witness.bound("A", () => f.store.record(actor("A"), undefined, { kind: "claim", statement: "after disposal" }))
+    expect(f.seqOf(after.id)).toBe(2)
+    expect(f.witness.timeline("A")).toEqual({ status: "unavailable", reason: "disposed" })
+    // The Store observer slot is free again: nothing keeps the witness reachable.
+    const probe: LedgerInsertObserver = { wants: () => false, inserted() {}, invalidate() {} }
+    expect(() => f.store.attachLedgerObserver(probe)).not.toThrow()
+    expect(SessionWitness.start(f.store).invalidation).toBe("start-failed") // Only one observer at a time.
+  } finally { f.close() }
+})
+
+test("a throwing observer never changes, delays or fails the write and invalidates itself", () => {
+  const dir = mkdtempSync(join(tmpdir(), "loom-witness-"))
+  const db = new Database(join(dir, "ledger.sqlite"))
+  try {
+    const store = new Store(sqliteConnection(db))
+    let invalidated = 0
+    for (const broken of ["wants", "inserted"] as const) {
+      const observer: LedgerInsertObserver = {
+        wants: () => { if (broken === "wants") throw new Error("observer wants failure"); return true },
+        inserted: () => { throw new Error("observer inserted failure") },
+        invalidate: () => { invalidated++ },
+      }
+      const port = store.attachLedgerObserver(observer)
+      const record = store.record(actor("A"), undefined, { kind: "claim", statement: "still written " + broken })
+      expect(record.kind).toBe("claim")
+      expect((db.query("SELECT count(*) AS n FROM ledger WHERE id=?").get(record.id) as { n: number }).n).toBe(1)
+      port.detach()
+    }
+    expect(invalidated).toBe(2)
+  } finally { db.close(true); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("stored ledger bytes are the same with and without the witness", () => {
+  const normalize = (db: Database) => (db.query("SELECT seq,kind,session_id,data FROM ledger ORDER BY seq").all() as { seq: number; kind: string; session_id: string; data: string }[])
+    .map(row => ({ ...row, data: row.data.replace(/"id":"[^"]+"/, '"id":"ID"').replace(/"created_at":"[^"]+"/, '"created_at":"TIME"') }))
+  const run = (witnessed: boolean) => {
+    const f = open()
+    try {
+      if (!witnessed) f.witness.dispose()
+      const write = (fn: () => unknown) => witnessed ? f.witness.bound("A", fn) : fn()
+      write(() => f.store.record(actor("A"), undefined, { kind: "claim", statement: "same bytes" }))
+      write(() => f.store.observe(actor("A"), undefined, { phase: "started", tool: "t" }))
+      return normalize(f.db)
+    } finally { f.close() }
+  }
+  expect(run(true)).toEqual(run(false))
+})
+
+test("the admitted-row bound stops admission without evicting or recording anything else", () => {
+  const f = open()
+  try {
+    const total = WITNESS_LIMITS.admittedRows + 1
+    f.witness.bound("A", () => {
+      f.db.exec("BEGIN IMMEDIATE")
+      for (let i = 0; i < total; i++) quiet(f, "A", { phase: "started", tool: "t" })
+      f.db.exec("COMMIT")
+    })
+    expect(f.witness.state).toBe("active")
+    const lastSeq = (f.db.query("SELECT max(seq) AS seq FROM ledger").get() as { seq: number }).seq
+    expect(lastSeq).toBe(total)
+    const tail = available(f.witness.timeline("A", { after_seq: WITNESS_LIMITS.admittedRows - 2, limit: 50 }))
+    // Row 49,999 and 50,000 are still there (nothing evicted); row 50,001 was never admitted.
+    expect(tail.events.map(event => event.seq)).toEqual([WITNESS_LIMITS.admittedRows - 1, WITNESS_LIMITS.admittedRows])
+    expect(tail.next_after_seq).toBeNull()
+    expect(available(f.witness.timeline("A", { limit: 1 })).next_after_seq).toBe(1)
+    const stillBound = claim(f, "B")
+    expect(available(f.witness.timeline("B")).events).toEqual([])
+    expect(stillBound.session_id).toBe("B")
+  } finally { f.close() }
+}, 60000)
+
+test("no tool, route, log or other module can reach the witness or its projection", () => {
+  const root = join(import.meta.dir, "..")
+  const sources = readdirSync(join(root, "src")).filter(name => name.endsWith(".ts")).map(name => join("src", name)).concat("server.ts")
+  const importers = sources.filter(path => /session-witness/.test(readFileSync(join(root, path), "utf8"))).sort()
+  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts"])
+  const referencing = sources.filter(path => /sessionTimeline|sessionWitness|SessionWitness/.test(readFileSync(join(root, path), "utf8"))).sort()
+  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-witness.ts"])
+  // The packaged entry reads only the catalog and companion handle from the setup result.
+  expect(readFileSync(join(root, "server.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline/)
+})

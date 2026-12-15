@@ -17,6 +17,7 @@ export function sqliteConnection(db: Database): SQL {
     }
   }
   return {
+    get inTransaction() { return db.inTransaction },
     exec: sql => db.exec(sql),
     prepare: sql => ({
       get: (...params) => execute(sql, statement => statement.get(...params)),

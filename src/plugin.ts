@@ -9,6 +9,7 @@ import { SemanticAcknowledgements, executeSemanticRecord, semanticRecordInput, S
 import { Plugin } from "@opencode/plugin"
 import { Database } from "bun:sqlite"
 import { sqliteConnection } from "./sqlite-connection.js"
+import { SessionWitness } from "./session-witness.js"
 import { createHash, randomUUID } from "node:crypto"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { decodeConfigYaml } from "./config-parser.js"
@@ -393,7 +394,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     let stage = "state-directory"
     let db: Database | undefined, learningDB: Database | undefined
     let actionSQL: SQL, learningSQL: SQL | undefined
-    let store: Store, observer: Observer, learning: Learning | undefined
+    let store: Store, observer: Observer, witness: SessionWitness, learning: Learning | undefined
     let workspaces: Workspaces | undefined
     const workspaceManager = () => workspaces ??= new Workspaces(actionSQL, store, { projectScope, projectRoot: directory })
     try {
@@ -416,6 +417,10 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
           throw new SemanticReaderUnavailable()
       }
       store = new Store(actionSQL, projectScope, !semanticOwner)
+      // ADR-005 private witness: attached before any hook or tool can write, and
+      // forgotten before the database closes. It only watches; it has no output.
+      witness = SessionWitness.start(store)
+      lifetime.signal.addEventListener("abort", () => witness.dispose(), { once: true })
       stage = "observer-initialization"
       observer = new Observer(store)
     } catch (error) {
@@ -2147,7 +2152,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                       throw new Error("Answering Session is not a verified child of the dispatching Session")
                     verifiedParent = candidate.parentID as string
                   }
-                  const committed = store.collaboration.answer(actor, answer, verifiedParent)
+                  const committed = witness.bound(actor.session_id, () => store.collaboration.answer(actor, answer, verifiedParent))
                   result = await resumeAnswer(store, committed, async sessionID => {
                     const target = payload(unwrapped(await ctx.session.get({ sessionID })))
                     return target.id === sessionID && await sessionIsLocal(target)
@@ -2157,7 +2162,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 if (input.operation === "ask") {
                   if (input.recipient === undefined && input.session_id === undefined) {
                     if (input.review !== undefined) throw new Error("A review request requires a typed agent or role recipient")
-                    result = { ...store.collaboration.execute(actor, input, focus) as object, dispatch: QUESTION_DISPATCH,
+                    result = { ...witness.bound(actor.session_id, () => store.collaboration.execute(actor, input, focus)) as object, dispatch: QUESTION_DISPATCH,
                       guidance: input.blocking === true
                         ? "Recipient not contacted. Manual/native handling is required. If manual handling has been arranged, you may naturally yield for a response; blocking intent does not force a wait."
                         : "Recipient not contacted. Manual/native handling is required; continue your work and retrieve answers later." }
@@ -2262,11 +2267,11 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                         route = { mode: "manual", reason: "model-routing-host-unqualified" }
                     }
                   }
-                  const stored = store.collaboration.ask(actor, focus, askFields, {
+                  const stored = witness.bound(actor.session_id, () => store.collaboration.ask(actor, focus, askFields, {
                     ...(route.expected_agent ? { expected_agent: route.expected_agent } : {}),
                     ...((verifiedSession ?? route.expected_session) ? { expected_session: verifiedSession ?? route.expected_session } : {}),
                     ...(route.expected_parent_session ? { expected_parent_session: route.expected_parent_session } : {}),
-                  })
+                  }))
                   const dispatch = await sendQuestion(store, stored, route, {
                     delegate: async (agent, parentID, questionID, prompt, background) => {
                       const native = (await ctx.tool.list()).find(info => info.name === "subagent")
@@ -2307,7 +2312,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 if (["complete", "reopen"].includes(String(input.operation)) || (input.operation === "query" && input.view !== undefined && input.view !== "ledger")) {
                   // Presentation was validated above; collaboration owns only the query fields.
                   const { response_format: _responseFormat, ...query } = input
-                  result = store.collaboration.execute(actor, input.operation === "query" ? query : input, focus)
+                  result = witness.bound(actor.session_id, () => store.collaboration.execute(actor, input.operation === "query" ? query : input, focus))
                   if (input.operation === "complete") result = { ...payload(result),
                     workspace_cleanup: { status: "inspection-requested",
                       guidance: "Inspect loom_workspace inventory for this work. Preserve required output, resolve retained work and release stopped uses before removal. Completion neither deletes directories nor proves that consumers stopped." } }
@@ -2320,7 +2325,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                     source_session_id: input.source_session_id as string | undefined, record_kinds: input.record_kinds as RecordQuery["record_kinds"],
                     through: input.through as number | undefined } : {}) })
                 else if (input.operation === "add") {
-                  result = store.record(actor, focus, { kind: input.kind as Parameters<Store["record"]>[2]["kind"], statement: input.statement as string, evidence_ids: input.evidence_ids as string[] | undefined, artifact_refs: input.artifact_refs as string[] | undefined, verdict: input.verdict as string | undefined })
+                  result = witness.bound(actor.session_id, () => store.record(actor, focus, { kind: input.kind as Parameters<Store["record"]>[2]["kind"], statement: input.statement as string, evidence_ids: input.evidence_ids as string[] | undefined, artifact_refs: input.artifact_refs as string[] | undefined, verdict: input.verdict as string | undefined }))
                 } else throw new Error("Unknown record operation")
                 if (evidenceQuery) result = { ...payload(result), source_store_id: store.reviews.storeID }
                 break
@@ -2479,7 +2484,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
           if (!await owns(event.sessionID)) return
           const snapshot = await getConfig()
           if (lifetime.signal.aborted) { observer.captureGap(); return }
-          if (snapshot.config.ledger.capture === "automatic") observer.before(event)
+          if (snapshot.config.ledger.capture === "automatic") witness.bound(event.sessionID, () => observer.before(event))
           else observer.skip(event)
           if (learning) {
             learning.automatic.dispatches.observe(event.sessionID, event.messageID)
@@ -2501,7 +2506,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
             const observed = event.status === "error"
               ? { ...event, error: { format: "loom-tool-error/v1", message: event.error.message } }
               : event
-            const record = observer.after(observed, captureEnabled)
+            const record = witness.bound(event.sessionID, () => observer.after(observed, captureEnabled))
             if (record) learningRuntime?.notify(event.sessionID)
             if (record && record.data.attribution !== "captured-at-start") warn(`Evidence is unpaired (${record.data.attribution}). Inspect loom_record with operation=query, session_only=true.`)
             // Native skill loader result: provenance hint, not proof of model use.
@@ -2516,15 +2521,16 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                   !!s && typeof s === "object" && (s as { id?: unknown }).id === input.id) : []
                 const current = registered.length === 1 ? registered[0] as { content?: unknown } : undefined
                 const registeredText = typeof current?.content === "string" ? current.content : undefined
-                store.observe({ session_id: record.session_id, agent: record.agent },
+                const skillID = input.id, rendered = output.content
+                witness.bound(record.session_id, () => store.observe({ session_id: record.session_id, agent: record.agent },
                   record.action_id ? { action_id: record.action_id, ...(record.node_id ? { node_id: record.node_id } : {}) } : undefined,
-                  { phase: "skill-load-result", skill_id: input.id, call_id: event.id, message_id: event.messageID,
+                  { phase: "skill-load-result", skill_id: skillID, call_id: event.id, message_id: event.messageID,
                     work_scope: record.data.work_scope,
-                    rendered_sha256: createHash("sha256").update(output.content, "utf8").digest("hex"),
+                    rendered_sha256: createHash("sha256").update(rendered, "utf8").digest("hex"),
                     ...(registeredText ? { registry_content_sha256: createHash("sha256").update(registeredText, "utf8").digest("hex"),
-                      registered_content_present: output.content.includes(registeredText.trim()) } : {}),
+                      registered_content_present: rendered.includes(registeredText.trim()) } : {}),
                     observation: "completed native skill tool result; registry sampled afterward; not proof of final model exposure or application" },
-                  record.fingerprint)
+                  record.fingerprint))
               }
             }
           }
@@ -2623,12 +2629,12 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         if (lifetime.signal.aborted || !await owns(receipt.sessionID)) return
         const snapshot = await getConfig()
         if (snapshot.errors.length || snapshot.config.ledger.capture !== "automatic") return
-        store.observe({ session_id: receipt.sessionID, agent: receipt.agent }, store.selected(receipt.sessionID), {
+        witness.bound(receipt.sessionID, () => store.observe({ session_id: receipt.sessionID, agent: receipt.agent }, store.selected(receipt.sessionID), {
           phase: "companion-load-result", skill_id: receipt.skillID, lens: receipt.lens,
           message_id: receipt.messageID, call_id: receipt.callID, content_sha256: receipt.contentSha256,
           source: "successful-companion-tool-result",
           observation: "successful permission-checked companion tool result; not proof of final model receipt or application",
-        })
+        }))
         learningRuntime?.notify(receipt.sessionID)
       } catch (error) { warn(error) }
     }
@@ -2659,7 +2665,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       // must finish closing both databases before stopped-state backup can begin.
       try { learningDatabase?.close(true) } finally { database.close(true) }
       await disposeStartupGuard()
-    }, { captureCompanion, dashboardCatalog })
+    }, { captureCompanion, dashboardCatalog, sessionWitness: witness })
     } catch (error) {
       startupDispatch = "deny"
       startupDenial = "LOOM_MODEL_ROUTING_STARTUP_FAILED: plugin initialization failed; native dispatch blocked"

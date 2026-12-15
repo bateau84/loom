@@ -1,4 +1,5 @@
-import { requireLegacyLedger, withOwnerSnapshots } from "./semantic-reader.js"
+import { assertClassification, classifiedLedgerSQL, requireLegacyLedger, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
+import { sameIncarnationFiles, type AdmittedRow, type WitnessIncarnation } from "./session-witness.js"
 import { createHash } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
 import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type PlanNode, type RecordKind } from "./model.js"
@@ -320,15 +321,112 @@ function countRows(rows: Metadata[]): EngineeringHistoryCounts {
   return count
 }
 
-/** A live, read-only projection of the existing Loom source owner. Consumers must
- * authorize scope and all contributing Sessions before calling read, and recheck
- * that same resource union before disclosure. This class is not an authority. */
+/** Closed owner facts about one Session's witnessed activity (ADR-005). Names no
+ * agent, tool, skill, child Session or text, and is released nowhere. */
+export type SessionTimelineKind = "tool-started" | "tool-finished" | "skill-loaded" | "review-lens-loaded" | "claim" | "result"
+  | "concern" | "assessment" | "qa" | "completion-reported" | "reopened" | "question" | "answer"
+export type SessionTimelineEvent = Readonly<{ record_id: string; seq: number; kind: SessionTimelineKind; recorded_at: string; host_status?: "completed" | "error" }>
+export type SessionTimelineUnavailable = "invalidated" | "disposed" | "incarnation" | "row" | "classified" | "limit" | "read-error"
+export type SessionTimeline = { status: "available"; events: SessionTimelineEvent[]; next_after_seq: number | null }
+  | { status: "unavailable"; reason: SessionTimelineUnavailable }
+export const SESSION_TIMELINE_LIMITS = Object.freeze({ page: 50, verifyChunk: 50 })
+
+class SessionTimelineGap extends Error {
+  constructor(readonly reason: SessionTimelineUnavailable) { super(`Session timeline unavailable: ${reason}`) }
+}
+const timelineRecordKinds: Partial<Record<RecordKind, SessionTimelineKind>> = {
+  claim: "claim", result: "result", concern: "concern", assessment: "assessment", qa: "qa",
+  completion: "completion-reported", reopen: "reopened", question: "question", answer: "answer",
+}
+/** Rows of any other kind or phase are not part of the timeline. */
+function timelineFact(kind: RecordKind, data: unknown): Pick<SessionTimelineEvent, "kind" | "host_status"> | null {
+  if (kind !== "observation") { const mapped = timelineRecordKinds[kind]; return mapped ? { kind: mapped } : null }
+  if (!object(data)) throw new SessionTimelineGap("row")
+  switch (data.phase) {
+    case "started": return { kind: "tool-started" }
+    case "finished": return data.status === "completed" || data.status === "error" ? { kind: "tool-finished", host_status: data.status } : null
+    case "skill-load-result": return { kind: "skill-loaded" }
+    case "companion-load-result": return { kind: "review-lens-loaded" }
+    default: return null
+  }
+}
+
 /** Internal routing handoff; never return this identity as a public error. */
 export class HistoryContributorRequired extends Error {
   constructor(readonly sessionID: string) { super("Engineering history source admission required") }
 }
+/** A live, read-only projection of the existing Loom source owner. Consumers must
+ * authorize scope and all contributing Sessions before calling read, and recheck
+ * that same resource union before disclosure. This class is not an authority. */
 export class EngineeringHistory {
   constructor(private store: Store, private db: SQL) {}
+
+  /**
+   * Owner-only, synchronous and read-only (ADR-005). `admitted` is one Session's
+   * witnessed rows in `seq` order. In one snapshot this checks that the physical
+   * database and Store are the ones the witness began on and that EVERY admitted
+   * row up to the page end still exists with the same `seq`, id and SHA-256, for
+   * this Session and not semantically classified. Any mismatch makes the whole
+   * Session unavailable. It never reads host data and returns no authored text.
+   */
+  sessionTimeline(input: { session_id: string; admitted: readonly AdmittedRow[]; incarnation: WitnessIncarnation; after_seq?: number; limit?: number }): SessionTimeline {
+    const session = uid(input.session_id, "session_id"), after = input.after_seq ?? 0, limit = input.limit ?? SESSION_TIMELINE_LIMITS.page
+    if (!integer(after)) throw new Error("Invalid timeline after_seq")
+    if (!integer(limit) || limit < 1 || limit > SESSION_TIMELINE_LIMITS.page) throw new Error(`Timeline limit must be 1-${SESSION_TIMELINE_LIMITS.page}`)
+    try {
+      return withOwnerSnapshots([this.db], () => this.verifiedTimeline(session, input.admitted, input.incarnation, after, limit))
+    } catch (error) {
+      const reason: SessionTimelineUnavailable = error instanceof SessionTimelineGap ? error.reason
+        : error instanceof SemanticReaderUnavailable ? "classified" : error instanceof ProcessingLimitError ? "limit" : "read-error"
+      return { status: "unavailable", reason }
+    }
+  }
+
+  private verifiedTimeline(session: string, admitted: readonly AdmittedRow[], incarnation: WitnessIncarnation, after: number, limit: number): SessionTimeline {
+    const stored = this.db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as { store_id: string } | undefined
+    if (incarnation.store !== this.store || stored?.store_id !== incarnation.storeID || this.store.reviews.storeID !== incarnation.storeID
+      || !sameIncarnationFiles(incarnation)) throw new SessionTimelineGap("incarnation")
+    let previous = incarnation.startSeq
+    for (const row of admitted) {
+      if (!Number.isSafeInteger(row.seq) || row.seq <= previous || !digest(row.sha256) || typeof row.id !== "string") throw new SessionTimelineGap("row")
+      previous = row.seq
+    }
+    const page = admitted.filter(row => row.seq > after).slice(0, limit)
+    const end = page.at(-1)?.seq ?? Infinity, inPage = new Set(page.map(row => row.seq))
+    const checked = admitted.filter(row => row.seq <= end)
+    assertClassification(this.db)
+    const events: SessionTimelineEvent[] = []
+    let storedBytes = 0
+    for (let offset = 0; offset < checked.length; offset += SESSION_TIMELINE_LIMITS.verifyChunk) {
+      const chunk = checked.slice(offset, offset + SESSION_TIMELINE_LIMITS.verifyChunk)
+      // Size is checked in SQL first: an oversized or classified body never crosses the driver boundary.
+      const rows = this.db.prepare(`SELECT seq,id,session_id,kind,${classifiedLedgerSQL("ledger")} AS classified,octet_length(data) AS bytes,
+        CASE WHEN typeof(data)='text' AND octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} AND NOT (${classifiedLedgerSQL("ledger")}) THEN data END AS data
+        FROM ledger WHERE seq IN (${chunk.map(() => "?").join(",")})`).all(...chunk.map(row => row.seq)) as
+        { seq: number; id: string; session_id: string; kind: RecordKind; classified: number; bytes: number; data: string | null }[]
+      const bySeq = new Map(rows.map(row => [row.seq, row]))
+      for (const expected of chunk) {
+        const row = bySeq.get(expected.seq)
+        if (!row || row.id !== expected.id || row.session_id !== session) throw new SessionTimelineGap("row")
+        if (row.classified) throw new SessionTimelineGap("classified")
+        if (typeof row.data !== "string" || !integer(row.bytes)) throw new SessionTimelineGap("row")
+        storedBytes += row.bytes
+        if (storedBytes > ENGINEERING_HISTORY_LIMITS.storedBytes) throw new ProcessingLimitError("Session timeline verification exceeds its stored-byte bound")
+        if (hash(row.data) !== expected.sha256) throw new SessionTimelineGap("row")
+        if (!inPage.has(row.seq)) continue
+        let record: unknown
+        try { record = JSON.parse(row.data) } catch { throw new SessionTimelineGap("row") }
+        if (!object(record) || record.id !== row.id || record.session_id !== session || record.kind !== row.kind) throw new SessionTimelineGap("row")
+        const recordedAt = record.created_at
+        if (typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt)) || new Date(recordedAt).toISOString() !== recordedAt)
+          throw new SessionTimelineGap("row")
+        const fact = timelineFact(row.kind, record.data)
+        if (fact) events.push({ record_id: row.id, seq: row.seq, kind: fact.kind, recorded_at: recordedAt, ...(fact.host_status ? { host_status: fact.host_status } : {}) })
+      }
+    }
+    const more = page.length === limit && admitted.some(row => row.seq > end)
+    return { status: "available", events, next_after_seq: more ? end : null }
+  }
 
   /** Metadata-only original-evidence closure for an objective seed. Objective
    * membership stays authored; additional rows are explicitly referenced source

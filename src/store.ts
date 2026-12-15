@@ -6,11 +6,43 @@ import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolve
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode, type RecordKind, subject, uid, validatePlan, canonical, digest, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 
-export interface SQL { exec(sql: string): unknown; prepare(sql: string): { get(...params: any[]): unknown; all(...params: any[]): unknown[]; run(...params: any[]): unknown } }
+export interface SQL {
+  /** Whether this connection holds an open transaction. Absent when the adapter cannot report it. */
+  readonly inTransaction?: boolean
+  exec(sql: string): unknown
+  prepare(sql: string): { get(...params: any[]): unknown; all(...params: any[]): unknown[]; run(...params: any[]): unknown }
+}
+/** One ledger INSERT as the private Session witness sees it. `seq` is the
+ * rowid the INSERT itself reported on this connection; `sha256` hashes the
+ * exact encoded bytes inserted. No body is carried. */
+export type LedgerInsertReport = Readonly<{ id: string; session_id: string; kind: RecordKind; seq: number; sha256: string }>
+export interface LedgerInsertObserver {
+  /** Cheap pre-check so unrelated inserts are never hashed. */
+  wants(sessionID: string): boolean
+  inserted(report: LedgerInsertReport): void
+  /** Called by the Store when `wants` or `inserted` threw. The write is already unaffected. */
+  invalidate(): void
+}
+export type LedgerReadBack = { state: "absent" } | { state: "elsewhere" } | { state: "present"; session_id: string; kind: string; sha256: string }
+/** Owner-only handle to one Store's ledger inserts. Nothing here is a tool,
+ * route or log surface. */
+export type LedgerWitnessPort = Readonly<{
+  store: Store
+  storeID: string
+  /** Largest ledger `seq` when the observer was attached. */
+  startSeq: number
+  /** Canonical main database path; a name, not an identity. Undefined for a database with no file. */
+  location: string | undefined
+  /** Whether this Store's connection holds an open transaction. Throws when the adapter cannot report it. */
+  inTransaction(): boolean
+  /** The row stored at `seq` with `id`, or why it is not there. */
+  readBack(seq: number, id: string): LedgerReadBack
+  detach(): void
+}>
 /** Local work association, never a native dispatch/admission attestation. */
 export type ObservationWorkScope =
   | { status: "established"; work_ref: WorkRef }
@@ -91,6 +123,7 @@ export class Store {
   // One connection-owned INSERT recipe. Persistent triggers still run on every
   // execution; neither original material nor classification results are cached.
   private appendStatement?: ReturnType<SQL["prepare"]>
+  private ledgerObserver?: LedgerInsertObserver
   constructor(private db: SQL, _projectScope = "", private refuseAffected = false) {
     const observedVersion = db.prepare("PRAGMA user_version").get() as { user_version: number }
     if (![0, 1, 2, 3].includes(observedVersion.user_version)) throw new Error("Unsupported Loom Action database version; existing data was not modified")
@@ -138,6 +171,31 @@ export class Store {
     const row = this.db.prepare("PRAGMA database_list").all().find(row => (row as { name: string }).name === "main") as { file: string } | undefined
     if (!row || typeof row.file !== "string") throw new Error("Cannot identify the observation database")
     return row.file ? realpathSync(row.file) : this.db
+  }
+  /** Owner-only (ADR-005): let one observer see this Store's ledger INSERTs, with
+   * the means to confirm them after the enclosing transaction ends. The observer
+   * never changes, delays or fails a write. Only one observer may be attached. */
+  attachLedgerObserver(observer: LedgerInsertObserver): LedgerWitnessPort {
+    if (this.ledgerObserver) throw new Error("A ledger observer is already attached to this Store")
+    const ceiling = this.db.prepare("SELECT COALESCE(MAX(seq),0) AS through FROM ledger").get() as { through: number } | undefined
+    if (!ceiling || !Number.isSafeInteger(ceiling.through) || ceiling.through < 0) throw new Error("Ledger ceiling unavailable")
+    const scope = this.captureScope()
+    this.ledgerObserver = observer
+    return Object.freeze({
+      store: this, storeID: this.reviews.storeID, startSeq: ceiling.through, location: typeof scope === "string" ? scope : undefined,
+      inTransaction: () => {
+        if (typeof this.db.inTransaction !== "boolean") throw new Error("The connection cannot report its transaction state")
+        return this.db.inTransaction
+      },
+      readBack: (seq: number, id: string): LedgerReadBack => {
+        const row = this.db.prepare(`SELECT session_id,kind,CASE WHEN typeof(data)='text' AND octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} THEN data END AS data
+          FROM ledger WHERE seq=? AND id=?`).get(seq, id) as { session_id: string; kind: string; data: string | null } | undefined
+        if (!row) return this.db.prepare("SELECT 1 FROM ledger WHERE id=?").get(id) ? { state: "elsewhere" } : { state: "absent" }
+        if (typeof row.data !== "string") throw new Error("Stored ledger row is not readable within its byte allowance")
+        return { state: "present", session_id: row.session_id, kind: row.kind, sha256: createHash("sha256").update(row.data, "utf8").digest("hex") }
+      },
+      detach: () => { if (this.ledgerObserver === observer) this.ledgerObserver = undefined },
+    })
   }
   private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
@@ -470,8 +528,25 @@ export class Store {
   private insertLedger(input: Omit<LedgerRecord,"id"|"created_at">):LedgerRecord {
     const r: LedgerRecord = { ...input, id: randomUUID(), created_at: now() }
     const insert = this.appendStatement ??= this.db.prepare("INSERT INTO ledger(id,action_id,session_id,kind,data) VALUES(?,?,?,?,?)")
-    insert.run(r.id, r.action_id ?? null, r.session_id, r.kind, encode(r))
+    const encoded = encode(r)
+    const outcome = insert.run(r.id, r.action_id ?? null, r.session_id, r.kind, encoded)
+    this.reportLedgerInsert(r, encoded, outcome)
     return r
+  }
+  /** Runs only after the INSERT succeeded, so a failed write is never reported.
+   * Whether the enclosing transaction commits is for the observer to confirm. */
+  private reportLedgerInsert(r: LedgerRecord, encoded: string, outcome: unknown): void {
+    const observer = this.ledgerObserver
+    if (!observer) return
+    try {
+      if (!observer.wants(r.session_id)) return
+      const rowid = (outcome as { lastInsertRowid?: unknown } | undefined)?.lastInsertRowid
+      const seq = typeof rowid === "bigint" ? Number(rowid) : rowid
+      if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) throw new Error("The INSERT did not report its rowid")
+      observer.inserted({ id: r.id, session_id: r.session_id, kind: r.kind, seq, sha256: createHash("sha256").update(encoded, "utf8").digest("hex") })
+    } catch {
+      try { observer.invalidate() } catch { /* An observer failure never reaches the write. */ }
+    }
   }
   record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }): LedgerRecord {
     requireDormantWriter(input)
