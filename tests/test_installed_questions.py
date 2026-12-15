@@ -3,6 +3,7 @@ from host_versions import HOST_VERSION, SDK_VERSION
 import glob
 import hashlib
 import json
+import re
 import shlex
 import sqlite3
 import tempfile
@@ -541,10 +542,12 @@ class QuestionHarnessTest(unittest.TestCase):
         self.assertNotIn(isolated, collected)
         ci = (repo / '.github/workflows/ci.yml').read_text()
         self.assertEqual(ci.count('tests/t04-page-recording.test.ts'), 1)
+        test_job = re.search(r'(?ms)^  test:\n(.*?)(?=^  [\w-]+:|\Z)', ci)
+        self.assertIsNotNone(test_job)
         self.assertIn(
-            'run: sudo -n -- unshare --mount --pid --fork --mount-proc '
+            '        run: sudo -n -- unshare --mount --pid --fork --mount-proc '
             '"$(command -v bun)" test tests/t04-page-recording.test.ts',
-            ci,
+            test_job.group(1).splitlines(),
         )
         expected = set((repo / 'tests').glob('*.test.ts')) - {
             repo / 'tests/tool-search-codemode.test.ts', isolated,
