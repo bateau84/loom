@@ -171,8 +171,11 @@ Owner: the core setup closure in `src/plugin.ts`.
 `EngineeringHistory.sessionTimeline` in `src/engineering-history.ts`: called by
 the owner only, synchronous and read-only. Inputs: Session ID, that Session's
 admitted `{ id, seq, sha256 }` in `seq` order, the incarnation, `after?` (a
-`{ recorded_at, seq }` position in recorded order; the first revision took
-`after_seq`, see "Implementation status (§B)") and `limit?` (≤ 50). In one owner
+`{ recorded_at, seq, consumed }` position in recorded order, where `consumed`
+identifies everything read from the first fact through the position, tie
+qualifications included, and a continuation over a changed range is `unavailable`
+("revised"); the first revision took `after_seq`, see "Implementation status
+(§B)") and `limit?` (≤ 50). In one owner
 snapshot it checks the incarnation (same
 `store_id`, same device and inode for both files, read synchronously), then
 that **every** admitted row of the Session, for whatever page is asked (the
@@ -572,6 +575,34 @@ timeline milestone.
      is unavailable on every page (before, only its later pages were).
   4. *Left as advisory.* The family lookups still have no deadline of their own;
      no stall was observed on 2.5.1 and none was added without such evidence.
+- **Second correction after the installed follow-up review** (assessment
+  `e80b8fa8`, concerns `1842a0c1` and `42857e85`), which confirmed the first
+  correction's family eligibility, order and tie labelling for unchanged
+  journals. Two defects remained in the *live* behaviour; both are corrected
+  without any new wire field, capture or permission:
+  1. *Continuation over a changed range.* The position held only a time and a
+     `seq`, so work committed into the range already read (after the owner's
+     clock was set back) was skipped by a normal-looking last page, and an entry
+     already shown could stay unmarked after that work tied with it. The
+     position now also carries `consumed`, an identity of the whole range read
+     (every entry from the first through the position, with each tie
+     qualification), kept only inside the owner's opaque continuation. The
+     continuation is honoured only while that range is unchanged; otherwise the
+     owner answers with the one unavailable answer and the page shows "This view
+     changed" and offers a fresh read, which then contains the new work with its
+     ties marked. Work committed after the position, and other Sessions' work,
+     does not change the range and simply continues. The check runs inside the
+     same synchronous block as every other release check.
+  2. *Named return and Back.* The page kept the opener's focus but not how far
+     the reader had read. The history entry now records one plain value, the
+     recorded time of the last entry shown (never an identifier), and Back or a
+     named return re-reads pages until that time is covered again, then restores
+     the invoking control's focus. It is a fresh read: work committed meanwhile,
+     including inside the range after a clock set-back, appears in place with its
+     ties marked; every continuation of that read is checked as above, so nothing
+     is skipped or spliced. A journal that no longer verifies, or that ends before
+     the time reached, is "This view changed". Cost: one request per page read
+     before leaving, bounded by what the reader loaded (at most 1,000 pages).
 - **Evidence (local, at the exact runtime `596dbcf`; superseded for the corrected
   surfaces by the focused evidence of `873b188` recorded in the Timeline Action):** the repository gate ran in
   a genuine detached checkout with the locked dependencies (identical `bun.lock`,
@@ -599,8 +630,8 @@ timeline milestone.
   The default selector and idle moves remain the only installed binding evidence
   (`4d954227`); a custom selector and a move in flight are still not shown. Native
   family reads have no timeout of their own. A family link is source-qualified for
-  OpenCode 2.5.1 only. Appended later pages are not replayed after Back; the first
-  page is read again.
+  OpenCode 2.5.1 only. Returning to a Session re-reads the range read before
+  (see the second correction), so it costs one request per page read.
 
 ## What blocks the milestone
 

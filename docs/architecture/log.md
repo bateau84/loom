@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Recorded in [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) the second correction after the installed follow-up review (assessment `e80b8fa8`): a continuation now carries an identity of the whole range already read and is honoured only while that range, tie qualifications included, is unchanged (otherwise the owner's one unavailable answer and the changed-view recovery), and Back or a named return re-read the range read before. Updated the projection description and removed the "not replayed after Back" limit. The wire is unchanged; no accepted decision changed.
+
 - Recorded in the "Implementation status (§B)" of [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) the correction (commit `873b188`) after the first independent review (E2E-001 FAIL `ed145212`): a link now needs the linked Session's own journal to verify, over every admitted row, in the synchronous release block, and the projection orders and pages by recorded time with ties flagged and kept together. Aligned the projection description, the "not yet implemented" sentence in the Decision, and the wire notes (unchanged). No accepted decision changed; whether the tie qualification should become an explicit wire field is left to the architect and General.
 
 ## 2026-12-15
