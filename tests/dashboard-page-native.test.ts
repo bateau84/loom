@@ -33,11 +33,12 @@ class FakeNode extends Events {
   get classList() {
     const node = this
     return {
-      toggle(name: string) {
+      toggle(name: string, force?: boolean) {
         const names = node.className.split(/\s+/).filter(Boolean)
         const has = names.includes(name)
-        node.className = (has ? names.filter(value => value !== name) : [...names, name]).join(" ")
-        return !has
+        const want = force ?? !has
+        node.className = (want ? [...new Set([...names, name])] : names.filter(value => value !== name)).join(" ")
+        return want
       },
       add(name: string) { const names = node.className.split(/\s+/).filter(Boolean); node.className = [...new Set([...names, name])].join(" ") },
       contains(name: string) { return node.className.split(/\s+/).includes(name) },
@@ -57,15 +58,55 @@ class FakeNode extends Events {
   strings() { return [this.tag === "#text" ? this.text : this.text, ...this.attributes.values()] }
 }
 
+// The page's own stylesheet decides what is visible, so the fake reads it:
+// `display` declarations of simple selectors (tag, .class, #id, descendant
+// combinator), including rules inside @media (max-width) blocks that apply at
+// the viewport width. Later rules win; specificity, pseudo-classes and other
+// properties are not modelled, so a selector this does not understand is
+// ignored rather than guessed. A hidden Session link must not take focus.
+type DisplayRule = { selector: string[][]; display: string }
+function displayRules(css: string, viewport: number): DisplayRule[] {
+  const rules: DisplayRule[] = []
+  const walk = (text: string) => {
+    let rest = text
+    while (rest.trim()) {
+      const open = rest.indexOf("{")
+      const header = rest.slice(0, open).trim()
+      let depth = 0, close = open
+      for (let i = open; i < rest.length; i++) {
+        if (rest[i] === "{") depth++
+        else if (rest[i] === "}" && --depth === 0) { close = i; break }
+      }
+      const inner = rest.slice(open + 1, close)
+      rest = rest.slice(close + 1)
+      if (header.startsWith("@media")) {
+        const width = /\(max-width:(\d+)px\)/.exec(header)
+        if (width && viewport <= Number(width[1])) walk(inner)
+        continue
+      }
+      const display = /(?:^|;)display:([a-z-]+)/.exec(inner)?.[1]
+      if (!display) continue
+      for (const selector of header.split(",")) {
+        if (/[:\[>+~*]/.test(selector)) continue
+        rules.push({ selector: selector.trim().split(/\s+/).map(part => part.match(/[.#]?[a-zA-Z0-9_-]+/g) ?? []), display })
+      }
+    }
+  }
+  walk(css)
+  return rules
+}
+
 class FakeDom {
   readonly byId = new Map<string, FakeNode>()
   readonly root: FakeNode
+  readonly rules: DisplayRule[]
   active: FakeNode | undefined
   title = ""
   readonly document: Events & { getElementById(id: string): FakeNode | null; createElement(tag: string): FakeNode; title: string; visibilityState: string; activeElement: FakeNode | null }
   readonly window = new Events()
-  constructor(html: string) {
+  constructor(html: string, viewport = 1280) {
     this.root = new FakeNode("#root", this)
+    this.rules = displayRules(/<style>([\s\S]*?)<\/style>/.exec(html)![1]!.replace(/\n/g, ""), viewport)
     const markup = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<script>[\s\S]*?<\/script>/, "")
     const stack: FakeNode[] = [this.root]
     const voidTags = new Set(["meta", "br", "hr", "img", "link", "input", "path"])
@@ -102,7 +143,27 @@ class FakeDom {
     if (!node) throw new Error(`no element ${id}`)
     return node
   }
-  rendered(node: FakeNode | undefined): boolean { return !!node && (node.tag === "#root" || (!node.hidden && this.rendered(node.parent))) }
+  private matches(node: FakeNode, selector: string[][]): boolean {
+    const compound = (target: FakeNode, parts: string[]) => parts.every(part =>
+      part[0] === "." ? target.className.split(/\s+/).includes(part.slice(1)) : part[0] === "#" ? target.id === part.slice(1) : target.tag === part)
+    let at: FakeNode | undefined = node
+    for (let i = selector.length - 1; i >= 0; i--) {
+      if (i === selector.length - 1) { if (!compound(at!, selector[i]!)) return false; at = at!.parent; continue }
+      while (at && !compound(at, selector[i]!)) at = at.parent
+      if (!at) return false
+      at = at.parent
+    }
+    return true
+  }
+  /** Not rendered when hidden, or when the stylesheet's last matching rule says display:none, for it or an ancestor. */
+  rendered(node: FakeNode | undefined): boolean {
+    if (!node) return false
+    if (node.tag === "#root") return true
+    if (node.hidden) return false
+    const matching = this.rules.filter(rule => this.matches(node, rule.selector))
+    if (matching.at(-1)?.display === "none") return false
+    return this.rendered(node.parent)
+  }
   views() { return ["list", "session", "changed", "unavailable"].filter(name => this.rendered(this.get(name === "unavailable" ? "view-unavailable" : `view-${name}`))) }
   text(id: string) { return this.get(id).textContent }
   links() { return this.get("sessions").descendants().filter(node => node.tag === "a") }
@@ -157,12 +218,12 @@ type Intercept = (path: string, body: string) => Promise<Response> | Response | 
 
 // Opens the site the way a tab would: GET the root, then run its inline script.
 // Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
-async function openTab(origin: string, intercept?: Intercept) {
+async function openTab(origin: string, intercept?: Intercept, viewport = 1280) {
   const page = await fetch(`${origin}/`)
   expect(page.status).toBe(200)
   const html = await page.text()
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!
-  const dom = new FakeDom(html)
+  const dom = new FakeDom(html, viewport)
   const history = new FakeHistory(dom.window)
   const sent: Sent[] = []
   let fail = false
@@ -293,7 +354,9 @@ test("selecting a Session says history is unavailable; Back returns to the same 
     await until("restored list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 4 && tab.active() === "Session 3")
     expect(tab.count("/catalog/sessions")).toBe(2)
     expect(tab.dom.links()[2]!.getAttribute("aria-current")).toBeNull()
-    expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(true)
+    // The list is the rail: it is open again, and its aria-expanded agrees.
+    expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(false)
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
     // Forward restores the Session, rechecked with a fresh read.
     tab.history.forward()
     await until("forward session", () => tab.dom.views()[0] === "session" && tab.active() === "h-session")
@@ -308,9 +371,114 @@ test("selecting a Session says history is unavailable; Back returns to the same 
   })
 })
 
-test("browse control opens and closes the rail without changing the view", async () => {
-  await withSite(nativeInventory(rowsOf(2)), async origin => {
+test("the fake browser honours the page's own stylesheet: a collapsed rail hides its Sessions at 320 px only", async () => {
+  for (const [viewport, hidden] of [[320, true], [760, true], [761, false], [1280, false]] as const) {
+    await withSite(nativeInventory(rowsOf(2)), async origin => {
+      const tab = await openTab(origin, undefined, viewport)
+      await until("list", () => tab.dom.labels().length === 2)
+      expect(tab.dom.visible("browse")).toBe(viewport <= 760)
+      tab.open("Session 1")
+      await until("session", () => tab.dom.views()[0] === "session")
+      expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(true)
+      expect(tab.dom.rendered(tab.dom.links()[0])).toBe(!hidden)
+      // A hidden link cannot take focus, as in a real browser.
+      tab.dom.links()[0]!.focus()
+      expect(tab.dom.active === tab.dom.links()[0]).toBe(!hidden)
+    })
+  }
+})
+
+test("at 320 px Back to Sessions, browser Back and Forward reopen the rail and focus the Session that was opened", async () => {
+  await withSite(nativeInventory(rowsOf(4)), async origin => {
+    const tab = await openTab(origin, undefined, 320)
+    await until("list", () => tab.dom.labels().length === 4)
+    tab.open("Session 3")
+    await until("session", () => tab.dom.views()[0] === "session")
+    expect(tab.dom.rendered(tab.dom.links()[2])).toBe(false)
+    // The page's own control.
+    tab.click("back")
+    await until("list again", () => tab.dom.views()[0] === "list" && tab.active() === "Session 3")
+    expect(tab.dom.rendered(tab.dom.links()[2])).toBe(true)
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
+    expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(false)
+    // Forward restores the detail and collapses; browser Back returns the same way.
+    tab.history.forward()
+    await until("forward", () => tab.dom.views()[0] === "session" && tab.active() === "h-session")
+    expect(tab.dom.rendered(tab.dom.links()[2])).toBe(false)
+    tab.history.back()
+    await until("browser back", () => tab.dom.views()[0] === "list" && tab.active() === "Session 3")
+    expect(tab.dom.rendered(tab.dom.links()[2])).toBe(true)
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
+    // A reader who closed the list by hand still gets it back on return.
+    tab.click("browse")
+    expect(tab.dom.rendered(tab.dom.links()[2])).toBe(false)
+    tab.open("Session 3")
+  })
+})
+
+test("at 320 px a Session reached by browsing the rail still returns to the list with its link focused", async () => {
+  await withSite(nativeInventory(rowsOf(3)), async origin => {
+    const tab = await openTab(origin, undefined, 320)
+    await until("list", () => tab.dom.labels().length === 3)
+    tab.open("Session 1")
+    await until("first", () => tab.dom.text("h-session") === "Session 1")
+    tab.click("browse")
+    expect(tab.dom.rendered(tab.dom.links()[1])).toBe(true)
+    tab.open("Session 2")
+    await until("second", () => tab.dom.text("h-session") === "Session 2")
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list" && tab.active() === "Session 2")
+    expect(tab.dom.rendered(tab.dom.links()[1])).toBe(true)
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
+  })
+})
+
+test("Back to Sessions after moving between Sessions lands on the list and leaves browser Back and Forward in order", async () => {
+  await withSite(nativeInventory(rowsOf(60)), async origin => {
     const tab = await openTab(origin)
+    await until("first page", () => tab.dom.labels().length === 50)
+    tab.click("next")
+    await until("second page", () => tab.dom.labels()[0] === "Session 51")
+    tab.open("Session 52")
+    await until("detail one", () => tab.dom.text("h-session") === "Session 52")
+    tab.open("Session 55")
+    await until("detail two", () => tab.dom.text("h-session") === "Session 55")
+    const entries = tab.history.entries.length
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels()[0] === "Session 51")
+    // The list the Session came from, not the previous detail, and its link has focus.
+    expect(tab.dom.views()).toEqual(["list"])
+    expect(tab.active()).toBe("Session 55")
+    expect(tab.dom.get("prev").hidden).toBe(false)
+    expect(tab.history.entries.length).toBe(entries + 1)
+    expect(tab.history.index).toBe(entries)
+    // Ordinary browser Back keeps its destinations: detail two, detail one, then the list.
+    tab.history.back()
+    await until("back to two", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 55")
+    tab.history.back()
+    await until("back to one", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 52")
+    tab.history.back()
+    await until("back to list", () => tab.dom.views()[0] === "list" && tab.active() === "Session 52")
+    // Forward walks the same way, including the new list entry.
+    for (const label of ["Session 52", "Session 55"]) {
+      tab.history.forward()
+      await until("forward to " + label, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label)
+    }
+    tab.history.forward()
+    await until("forward to list", () => tab.dom.views()[0] === "list" && tab.active() === "Session 55")
+    // From a detail that was reached straight from the list, Back to Sessions is the browser's own Back.
+    tab.open("Session 54")
+    await until("detail", () => tab.dom.text("h-session") === "Session 54")
+    const before = tab.history.entries.length
+    tab.click("back")
+    await until("plain back", () => tab.dom.views()[0] === "list" && tab.active() === "Session 54")
+    expect(tab.history.entries.length).toBe(before)
+  })
+})
+
+test("browse control opens and closes the rail without changing the view (narrow layouts only)", async () => {
+  await withSite(nativeInventory(rowsOf(2)), async origin => {
+    const tab = await openTab(origin, undefined, 320)
     await until("list", () => tab.dom.labels().length === 2)
     expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
     tab.click("browse")

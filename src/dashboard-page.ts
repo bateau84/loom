@@ -117,6 +117,14 @@ function show(name, focus) {
   if (focus) focus.focus()
 }
 
+// At narrow widths the Sessions rail sits behind "Browse Sessions". Open state
+// and the button's aria-expanded always change together, so a destination that
+// focuses a Session link must open the rail first: a hidden link cannot take focus.
+function setRail(open) {
+  el.rail.classList.toggle("collapsed", !open)
+  el.browse.setAttribute("aria-expanded", String(open))
+}
+
 function setBusy(on) {
   busy = on
   el.list.setAttribute("aria-busy", String(on))
@@ -237,8 +245,12 @@ async function loadList(state, focus, move) {
   el.next.hidden = !page.continuation
   show("list")
   // Opening the site leaves focus at the top (skip link first); a reader's own
-  // navigation moves it to where they were, or to the heading.
-  if (move) ((focus && links.get(focus)) || views.list[1]).focus()
+  // navigation moves it to where they were, or to the heading. The list is the
+  // rail, so it is shown (not left collapsed from a Session view) before focus.
+  if (move) {
+    setRail(true)
+    ;((focus && links.get(focus)) || views.list[1]).focus()
+  }
   say(text)
   return true
 }
@@ -260,7 +272,9 @@ async function openSession(row) {
   if (data.status === "unavailable") { changed(); return }
   // Remember which link opened the Session so Back can return focus to it.
   if (current.view === "list") history.replaceState({ ...current, focus: row.handle }, "")
-  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: row.handle, list: { cont: base.cont, trail: base.trail } }
+  // "from" says what the previous history entry is, so Back to Sessions knows
+  // whether the browser's own Back already reaches the list.
+  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: row.handle, from: current.view, list: { cont: base.cont, trail: base.trail } }
   history.pushState(current, "")
   enterSession(row)
 }
@@ -272,8 +286,7 @@ function enterSession(row) {
     if (handle === selected) link.setAttribute("aria-current", "true"); else link.removeAttribute("aria-current")
   }
   el.sessionHeading.textContent = row.label
-  el.rail.classList.add("collapsed")
-  el.browse.setAttribute("aria-expanded", "false")
+  setRail(false)
   show("session", el.sessionHeading)
   say(row.label + ". History isn't available for this Session yet.")
 }
@@ -324,9 +337,20 @@ async function restore(state) {
   else changed()
 }
 
-function goBack() {
-  if (validState(current) && current.view === "session" && current.n > 0) history.back()
-  else void restore(history.state)
+// "Back to Sessions" always lands on the Session list. When the previous history
+// entry is that list, the browser's own Back is exactly that and keeps history
+// tidy. When the reader moved between Sessions through the rail, the previous
+// entry is another Session, so the list becomes a new destination instead and
+// the browser's Back and Forward keep their ordinary order.
+async function goBack() {
+  if (busy || !validState(current) || current.view !== "session") return
+  if (current.from === "list") { history.back(); return }
+  const base = position(current)
+  const state = listState(current.n + 1, base.cont, base.trail, current.handle)
+  selected = ""
+  if (!await loadList(state, current.handle, true)) return
+  current = state
+  history.pushState(state, "")
 }
 
 el.project.addEventListener("click", event => { event.preventDefault(); void restart() })
@@ -334,11 +358,8 @@ el.next.addEventListener("click", () => { void turn("next") })
 el.prev.addEventListener("click", () => { void turn("previous") })
 el.retryDown.addEventListener("click", () => { void restart() })
 el.restart.addEventListener("click", () => { void restart() })
-el.back.addEventListener("click", event => { event.preventDefault(); goBack() })
-el.browse.addEventListener("click", () => {
-  const open = el.rail.classList.toggle("collapsed") === false
-  el.browse.setAttribute("aria-expanded", String(open))
-})
+el.back.addEventListener("click", event => { event.preventDefault(); void goBack() })
+el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 window.addEventListener("popstate", event => { void restore(event.state) })
 window.addEventListener("pageshow", event => { if (event.persisted) void restore(history.state) })
