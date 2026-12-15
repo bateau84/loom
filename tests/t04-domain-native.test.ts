@@ -1,4 +1,4 @@
-import { SemanticAcknowledgements, type LocalReturnedTarget, type LocalReadIntent } from "../src/semantic-ack.js"
+import { SemanticAcknowledgements, executeSemanticRecord, type LocalReturnedTarget, type LocalReadIntent } from "../src/semantic-ack.js"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Store, type SQL } from "../src/store.js"
@@ -6,7 +6,8 @@ import { canonical, digest, type LedgerRecord } from "../src/model.js"
 import { createHash } from "node:crypto"
 import { SemanticReaderUnavailable, SemanticReadInvalidated, type LocalResolvedLedgerPin } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
-import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, executeExactReadSelection, resumeExactContinuation, resumeExactOrigin, stageExactOrigin, stageCurrentLedgerRead, finishLocalLedgerRead, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedgerRead, preparePageRecording, executeLocalReadSelection, resumeLocalReadSelection, resumeAcknowledgementRead, executeExactReadSelection, resumeExactContinuation, resumeExactOrigin, stageExactOrigin, stageCurrentLedgerRead, finishLocalLedgerRead, localReadScope, type LedgerReadAuthority } from "../src/semantic-domain.js"
+import { fixture as producerFixture, count } from "./t03-preparation/fixture.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -327,6 +328,64 @@ test("controlled continuation replays the admitted basis, not just its verdict",
     await expect(resumeLocalReadSelection(f.store,registry,actual,authority,signal(),JSON.parse(empty)[0],"continue-foundation")).rejects.toBeInstanceOf(SemanticReadInvalidated)
   }finally{registry.clear();f.db.close()}
 })
+
+test("returned page recording replays controlled basis before the real Store append",async()=>{
+  const f=producerFixture(),registry=new SemanticAcknowledgements()
+  const actor={session_id:"t03-author",agent:"author"}
+  const inv={sessionID:actor.session_id,agent:actor.agent,messageID:"message",callID:"call"}
+  const actual={actor,message_id:inv.messageID,call_id:inv.callID,store_instance_id:registry.instance,
+    location:{directory:f.project,project_id:"t03-local",workspace_id:null,state_path:f.path}}
+  let version=1,available=true,generation=1,changeFinal=false
+  const authority={invocation:inv,limits,inventoryResources:[f.path],assertRoute(){},assertAudience(){},assertSession(){},
+    assertBasis(){},assertNative(request:any){if(changeFinal&&request.metadata.view_sha256)generation++},
+    controlledTask:{resource:"fixture:controlled",async read(keys:any[]){
+      if(!available)return []
+      const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
+      const captured=generation
+      return [{history:{namespace:"n",task:"t",scope,currentVersion:version,versions:[
+        {version:1,event:{kind:"commitment" as const,scope}},
+        ...(version===2?[{version:2,event:{kind:"mandate" as const,mandate:{...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}}}]:[])
+      ]},current:()=>generation===captured}]
+    }}}
+  const writer={...f.authority,acknowledgementLimits:{maxBytes:32768,maxLines:1000},
+    assertWrite(){},assertPageWrite(){},assertAcknowledgement(){}}
+  try{
+    const makeRef=async(scope:"current-location"|"current-session"="current-location",kind:"claim"|"source"="claim")=>{
+      const content=await executeLocalReadSelection(f.store,registry,actual,authority,signal(),scope,"Question",1,read=>{
+        const pin=read.candidates[0]!.pin
+        const target=kind==="claim"?{kind:"claim" as const,claim:{record:pin.key,revision:pin.revision,slot:0}}:{kind:"source" as const,pin}
+        return {ordered:[{pin,role:"significant" as const}],returnedTargets:[{purpose:"record-reference" as const,target}],
+          intents:[{purpose:"record-reference" as const,target}],serialize:tokens=>JSON.stringify(tokens)}
+      })
+      return {kind:"returned",target_kind:kind,handle:JSON.parse(content)[0]}
+    }
+    const record=async(ref:unknown,source?:unknown)=>{
+      const s=signal()
+      return executeSemanticRecord(f.store,registry,actual,()=>undefined,{kind:"concern",statement:"Recorded",
+        semantic:{version:1,relations:[{kind:"addresses",target:ref,scope:"fixture"}],...(source?{evidence:[{ref:source,role:"citation"}]}:{})}},writer,s,
+        (refs,admission)=>preparePageRecording(f.store,authority,s,refs,admission),authority)
+    }
+    available=false
+    const emptyParent=await makeRef()
+    available=true
+    const second=await makeRef("current-session","source"),before=count(f.db)
+    await expect(record(emptyParent,second)).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    const ref=await makeRef()
+    version=2
+    await expect(record(ref)).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    version=1;available=false
+    await expect(record(ref)).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    available=true;changeFinal=true
+    await expect(record(ref)).rejects.toThrow()
+    expect(count(f.db)).toBe(before)
+    changeFinal=false
+    await record(ref,second)
+    expect(count(f.db)).toBe(before+1)
+  }finally{registry.clear();f.close()}
+},15000)
 
 test("unmatched controlled criterion contributes no final resource",async()=>{
   const f=fixture(["a"])

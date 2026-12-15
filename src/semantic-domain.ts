@@ -662,6 +662,8 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
   const read=await finishLocalLedgerRead(store,authority,signal,primary,0,undefined,{continuity:true},all,parents.flatMap(p=>p.external),parents.flatMap(p=>p.subjects))
   for(const {selection,stages,external,subjects} of parents){
     const reads=stages.map(stage=>read.ownerReads.get(stage.plan)??unavailable())
+    const controlledBasis=stages.map(stage=>read.controlledBasisByPlan.get(stage.plan)??null)
+    if(canonical(selection.controlledBasisByPlan??null)!==canonical(controlledBasis.some(Boolean)?controlledBasis:null))throw new SemanticReadInvalidated()
     if(selection.documentContinuityDigest!==undefined&&selection.documentContinuityDigest!==read.continuityDigestFor(stages.at(-1)!.plan))throw new SemanticReadInvalidated()
     const ci:GitHubCIStage[]=[]
     for(const {subject,frontier,digest:expected} of pinnedForward(selection)){
@@ -674,7 +676,7 @@ export async function preparePageRecording(store:Store,authority:LedgerReadAutho
     for(const source of selection.ciHeads??[]){const stage=await read.includeHead(source);if(!stage)throw new SemanticReadInvalidated();heads.push(stage)}
     if(selection.ciHeadDigests&&canonical(selection.ciHeadDigests)!==canonical(heads.map(s=>digest(s.references))))throw new SemanticReadInvalidated()
     const pins=[...new Map([...reads.flatMap(r=>r.material),...external.flatMap(e=>[e.pin,e.subject,...e.proof.references.flatMap(ref=>ref.basis)]),...subjects.flatMap(subjectMaterial),...ci.flatMap(s=>s.references.flatMap(ref=>[ref.pin,...ref.basis])),...heads.flatMap(s=>[s.pin??unavailable(),s.subject??unavailable(),...s.references.flatMap(ref=>ref.basis)])].map(p=>[canonical(p.key),p])).values()]
-    const resources=distinct([...stages.flatMap(s=>s.resources),...external.flatMap(e=>e.resources),...subjects.flatMap(s=>s.resources),...ci.flatMap(s=>s.resources),...heads.flatMap(s=>s.resources)])
+    const resources=distinct([...stages.flatMap(s=>s.resources),...external.flatMap(e=>e.resources),...subjects.flatMap(s=>s.resources),...(controlledBasis.some(Boolean)?[authority.controlledTask?.resource??unavailable()]:[]),...ci.flatMap(s=>s.resources),...heads.flatMap(s=>s.resources)])
     if(canonical(pins)!==canonical(selection.material)||canonical(resources)!==canonical(selection.resources))
       throw new SemanticReadInvalidated()
     assertLocalReturnedTargets(selection,reads.flatMap(r=>r.originals),pins.filter(p=>!isLedgerPin(p)))
