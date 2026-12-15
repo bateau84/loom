@@ -452,6 +452,72 @@ def run(args):
                         "Fresh selection did not recover the newly designated source")
                 live_selection=recovered["view"]["selection"]
                 report["controlled_source_recovery"]="PASS"
+                # Compare an actually absent rollback stream with a stream the
+                # owner has withdrawn and withholds as one whole unit.
+                def control_pages(fmt):
+                    value={**controlled_query,"limit":1}
+                    if fmt=="markdown":value["response_format"]="markdown"
+                    pages=[];contents=[];original=None
+                    while True:
+                        page=invoke(controlled_reader,"direct","history",value,controlled_question,capture=contents)
+                        require(page["status"]=="available","Controlled matched page unavailable")
+                        pages.append(page)
+                        if fmt=="json" and original is None:
+                            action=next((n["input"] for n in page["view"]["navigation"]
+                                         if n["purpose"]=="inspect" and n["target"]==original_request["record"]),None)
+                            if action is not None:
+                                original=invoke(controlled_reader,"direct","history",action)
+                                require(original["status"]=="available" and original["fragment"]["complete"],
+                                        "Controlled permitted original unavailable")
+                                data=json.loads(original["fragment"]["content_json"])["value"]
+                                require(hashlib.sha256(data.encode()).hexdigest()==original_request["record"]["revision"] and
+                                        json.loads(data)["data"]["statement"]==request_text,
+                                        "Controlled follow-up differs from exact request")
+                        if not page["view"]["next"]:break
+                        value=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
+                        if fmt=="markdown":value={**value,"response_format":"markdown"}
+                    require(len(pages)>1,"Controlled matched result did not paginate")
+                    if fmt=="json":require(original is not None,"Controlled exact request offer missing")
+                    return pages,contents,original
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"rollbackControl":"absent"}))
+                absent_pages,_,absent_original=control_pages("json")
+                absent_md,absent_text,_=control_pages("markdown")
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
+                valid_page=invoke(controlled_reader,"direct","history",{**controlled_query,"limit":1},controlled_question)
+                require(valid_page["status"]=="available" and valid_page["view"]["next"],
+                        "Controlled pre-withdrawal continuation unavailable")
+                stale_continue=next(n["input"] for n in valid_page["view"]["navigation"] if n["purpose"]=="continue")
+                (root/"controlled-task.json").write_text(json.dumps({**controlled_config,"rollbackControl":"hidden-withdrawal"}))
+                control_start=event_count(root)
+                invalid=invoke(controlled_reader,"direct","history",stale_continue)
+                require(any(e["type"]=="controlled-rollback-control" and
+                            e["data"]=={"state":"withdrawn-and-withheld","version":4}
+                            for e in events(root,after=control_start)),
+                        "Owner did not hold the withdrawn rollback stream")
+                require(invalid["kind"]=="failure" and invalid["status"]=="invalidated" and "view" not in invalid,
+                        "Old continuation disclosed a view after hidden withdrawal")
+                hidden_pages,_,hidden_original=control_pages("json")
+                hidden_md,hidden_text,_=control_pages("markdown")
+                import re
+                times={p["view"]["as_of"] for p in absent_pages+absent_md+hidden_pages+hidden_md}
+                def matched(value):
+                    text=json.dumps(value,sort_keys=True,ensure_ascii=False)
+                    text=re.sub(r"sk1_[A-Za-z0-9_-]+","<binding>",text)
+                    for timestamp in times:
+                        text=text.replace(timestamp,"<as_of>")
+                        text=text.replace(json.dumps(timestamp.replace("-","\\-").replace(".","\\."))[1:-1],"<as_of>")
+                    return text
+                require(matched(absent_pages)==matched(hidden_pages),"Hidden withdrawal differs from absent structured pages")
+                require(matched(absent_md)==matched(hidden_md) and matched(absent_text)==matched(hidden_text),
+                        "Hidden withdrawal differs from absent readable pages")
+                require(matched(absent_original)==matched(hidden_original),"Hidden withdrawal changed permitted follow-up")
+                require(any(p["view"]["intent"] and positive_inventory in p["view"]["intent"]["qualification"]
+                            for p in hidden_pages) and "withdraw-mandate" not in json.dumps(hidden_pages),
+                        "Hidden withdrawal displaced sibling or disclosed withdrawal")
+                report["controlled_hidden_withdrawal_absent"]="PASS"
+                (root/"controlled-task.json").write_text(json.dumps(controlled_config))
+                recovered=invoke(controlled_reader,"direct","history",controlled_query,controlled_question)
+                live_selection=recovered["view"]["selection"]
                 def withdraw_at_final():
                     nonce=jobs[controlled_reader]["nonce"]
                     (root/("withdraw-rollback-"+nonce)).write_text("withdraw")

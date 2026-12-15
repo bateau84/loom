@@ -118,6 +118,10 @@ export class ControlledTaskFixture {
     stream.currentVersion = version
   }
 
+  remove(portion: Portion): void {
+    if (!this.#streams.delete(portion)) throw new Error("Unknown controlled portion")
+  }
+
   changeUnrelated(): number {
     if (this.#unrelated.currentVersion !== 2) throw new Error("Already withdrawn")
     const version = this.#unrelated.currentVersion + 1

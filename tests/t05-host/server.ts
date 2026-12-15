@@ -134,7 +134,7 @@ export default Plugin.define({
       }
     }
     const controlledPath=join(root,"controlled-task.json")
-    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory";unavailable?: "rollback";variant?: import("./controlled-task.js").OrchardVariant}
+    type ControlledConfig={recipient:string;request:LocalClaimKey;rollback:LocalClaimKey;inventory:LocalClaimKey;grantScope:"rollback"|"inventory";unavailable?: "rollback";variant?: import("./controlled-task.js").OrchardVariant;rollbackControl?:"absent"|"hidden-withdrawal"}
     let controlled:ControlledTaskFixture|undefined, controlledConfig:ControlledConfig|undefined
     let configurationGeneration=0
     const config=():ControlledConfig|undefined=>{
@@ -142,6 +142,8 @@ export default Plugin.define({
       if(canonical(next)!==canonical(controlledConfig)){
         controlledConfig=next
         controlled=next?new ControlledTaskFixture(next.rollback,next.request,undefined,next.inventory,next.grantScope,next.variant):undefined
+        if (next?.rollbackControl === "absent") { controlled!.remove("rollback"); audit("controlled-rollback-control",{state:"absent"}) }
+        if (next?.rollbackControl === "hidden-withdrawal") { controlled!.withdraw("rollback"); audit("controlled-rollback-control",{state:"withdrawn-and-withheld",version:4}) }
         configurationGeneration++
       }
       return controlledConfig
@@ -160,7 +162,7 @@ export default Plugin.define({
           const source=controlled!
           const generation=configurationGeneration
           const selected=(["rollback","inventory"] as const).filter(portion=>
-            portion!==c.unavailable&&keys.some(key=>canonical(key)===canonical(c[portion])))
+            portion!==c.unavailable&&!(portion==="rollback"&&c.rollbackControl)&&keys.some(key=>canonical(key)===canonical(c[portion])))
           const value=selected.flatMap(portion=>{
             let item=source.readDesignated(portion,actual,id)
             if(!item){source.designate(portion,actual,id);item=source.readDesignated(portion,actual,id)}
