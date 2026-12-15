@@ -228,7 +228,7 @@ test("public plugin starts and releases its loopback listener", async () => {
     const origin = `http://127.0.0.1:${port}`
     const page = await fetch(`${origin}/`)
     expect(page.status).toBe(200)
-    expect(await page.text()).toContain("trusted desktop confirmation is not supported")
+    expect(await page.text()).toContain("Pair this tab")
     expect((await fetch(`${origin}/pair/challenge`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1" }, body: "{}",
     })).status).toBe(503)

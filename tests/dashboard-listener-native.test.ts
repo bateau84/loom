@@ -16,7 +16,7 @@ test("one exclusive loopback listener owns cleanup; occupancy never takes over",
     const response = await fetch(`http://127.0.0.1:${port}/`)
     expect(response.status).toBe(200)
     expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'")
-    expect(await response.text()).toContain("trusted desktop confirmation is not supported")
+    expect(await response.text()).toContain("Pair this tab")
     expect((await fetch(`http://127.0.0.1:${port}/`, { headers: { Host: `localhost:${port}` } })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${port}/`, { method: "POST" })).status).toBe(404)
   } finally {

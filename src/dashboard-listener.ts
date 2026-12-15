@@ -1,12 +1,6 @@
 import { createServer, type Server } from "node:http"
 import { randomBytes } from "node:crypto"
-
-const pairingPage = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Loom local history</title></head>
-<body><main><h1>Loom local history</h1>
-<p>Pairing is unavailable: trusted desktop confirmation is not supported by this installation.</p>
-<button type="button" disabled>Pair</button>
-<p>Catalog unavailable.</p></main></body></html>`
+import { pairingPage } from "./dashboard-page.js"
 
 // Fulfillment, including false after abort, acknowledges that the prompt has
 // stopped and released its resources. Rejection or non-settlement cannot
@@ -35,8 +29,8 @@ export async function startDashboardListener(port: number, options?: { confirm?:
     const local = request.socket.remoteAddress === "127.0.0.1" && hostHeaders.length === 1 &&
       request.headers.host === `127.0.0.1:${port}`
     if (local && request.method === "GET" && request.url === "/") {
-      response.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
-      response.end(pairingPage)
+      response.writeHead(200, { ...headers, "Content-Security-Policy": pairingPage.contentSecurityPolicy, "Content-Type": "text/html; charset=utf-8" })
+      response.end(pairingPage.html)
       return
     }
     const originHeaders = request.rawHeaders.filter((_, index) => index % 2 === 0 && request.rawHeaders[index]?.toLowerCase() === "origin")
