@@ -107,6 +107,10 @@ export class SessionWitness implements LedgerInsertObserver {
     })
   }
 
+  /** Sessions with admitted rows, in the order their first row was admitted. Empty unless active. */
+  sessions(): string[] { return this.current === "active" ? [...this.admitted.keys()] : [] }
+  hasRows(sessionID: string): boolean { return this.current === "active" && this.admitted.has(sessionID) }
+
   /** Lifetime end, before the database closes: forget everything and admit nothing more. */
   dispose(): void {
     if (this.current !== "disposed") this.stop("disposed")

@@ -1,6 +1,8 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { nativeInventoryPage } from "./native-inventory.js"
-import { createSessionCatalog, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
+import { createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
+import { createSessionJournal } from "./session-journal.js"
+import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
 import { preparePageRecording } from "./semantic-domain.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
 import { executeSemanticHistory, isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history.js"
@@ -2664,8 +2666,10 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     // included, and sessionIsLocal (real paths) decides admission, so aliases
     // are admitted and other locations or workspaces are not. No permission
     // assertion, Session/agent identity or Store access is involved.
+    const dashboardHandles = createSessionHandles(lifetime.signal)
     const dashboardCatalog = createSessionCatalog({
       signal: lifetime.signal,
+      handles: dashboardHandles,
       list: async cursor => {
         const native = payload(await ctx.session.list({ project: ctx.location.project.id, limit: NATIVE_PAGE_LIMIT,
           ...(cursor !== undefined ? { cursor } : {}) }))
@@ -2677,6 +2681,18 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       isLocal: sessionIsLocal,
       report: message => warn(message),
     })
+    // The Session journal (ADR-005 section B): closed, verified facts of the
+    // witness for a handle this catalog issued, plus Parent/Child links read
+    // from native creation-time parents. Those links are source-qualified for
+    // the exact qualified host only; any other reported version withholds them.
+    const dashboardJournal = createSessionJournal({
+      signal: lifetime.signal,
+      handles: dashboardHandles,
+      witness,
+      familyQualified: ctx.app?.version === QUALIFIED_OPENCODE_HOST,
+      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
+      report: message => warn(message),
+    })
     return Object.assign(async () => {
       startupDispatch = "deny"
       lifetime.abort()
@@ -2686,7 +2702,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       // must finish closing both databases before stopped-state backup can begin.
       try { learningDatabase?.close(true) } finally { database.close(true) }
       await disposeStartupGuard()
-    }, { captureCompanion, dashboardCatalog, sessionWitness: witness })
+    }, { captureCompanion, dashboardCatalog, dashboardJournal, sessionWitness: witness })
     } catch (error) {
       startupDispatch = "deny"
       startupDenial = "LOOM_MODEL_ROUTING_STARTUP_FAILED: plugin initialization failed; native dispatch blocked"

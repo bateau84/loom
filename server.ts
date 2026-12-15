@@ -4,6 +4,7 @@ import { loomSkill } from "./src/skill.js"
 import { registerReviewCompanions, type CompanionReceipt } from "./src/review-companions.js"
 import { startDashboardListener } from "./src/dashboard-listener.js"
 import type { SessionCatalog } from "./src/session-catalog.js"
+import type { SessionJournal } from "./src/session-journal.js"
 
 // Optional registry replay errors must not unwind the OpenCode plugin group,
 // which would dispose the core pre-transport model-request guard.
@@ -26,11 +27,12 @@ export default Plugin.define({
       // The listener serves only the catalog of the instance that wins the bind.
       // A core that failed startup has none; it must not take the port from a
       // healthy instance to show an empty "unavailable" site.
-      const catalog = cleanup && typeof cleanup === "function"
-        ? (cleanup as typeof cleanup & { dashboardCatalog?: SessionCatalog }).dashboardCatalog
+      const owner = cleanup && typeof cleanup === "function"
+        ? (cleanup as typeof cleanup & { dashboardCatalog?: SessionCatalog; dashboardJournal?: SessionJournal })
         : undefined
+      const catalog = owner?.dashboardCatalog
       if (!catalog) throw new Error("this instance has no Session catalog")
-      dashboard = await startDashboardListener(port, { catalog })
+      dashboard = await startDashboardListener(port, { catalog, journal: owner?.dashboardJournal })
     } catch (error) {
       warnOptional("dashboard listener unavailable", error)
     }

@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto"
 
-// The local Session catalog page (ADR-004, DS-004, DESIGN.md). It is served by
-// `dashboard-listener.ts` and reads only that listener's two catalog routes.
-// It shows neutral "Session N" labels and honest limits; no title, path, time,
-// history or Action ever reaches it. Every label and handle is set with
-// textContent and never interpreted as markup. Navigation state lives in
-// history.state; the address stays "/" and carries no handle.
+// The local Session catalog and journal page (ADR-004, ADR-005 section B, DS-004,
+// DESIGN.md). It is served by `dashboard-listener.ts` and reads only that
+// listener's catalog and timeline routes. It shows neutral "Session N" labels,
+// the closed facts of one Session (fixed kind, recorded time, configured agent ID),
+// its Parent and Child Session links and honest limits; no title, path, record ID,
+// tool or skill name, text or Action ever reaches it. Every label, handle and
+// agent is set with textContent and never interpreted as markup. Navigation state
+// lives in history.state; the address stays "/" and carries no handle.
 
 const style = String.raw`
 *{box-sizing:border-box}
@@ -50,6 +52,17 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .notice{padding:13px 16px;margin:0 0 22px;border-left:3px solid #728988;background:#eff0e9}
 .notice.warn{border-color:#b35425;background:#faeee2;color:#973b17}
 .sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.family{margin:0 0 18px}
+.family p{margin:0 0 6px}
+.family ul{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.family a{display:inline-block;min-height:44px;padding:9px 14px;border:1px solid #c6cec6;background:#fffef9}
+.day{font:normal 22px/1.25 Georgia,serif;margin:26px 0 6px;padding-top:12px;border-top:3px solid #142f3c}
+.events{margin:0 0 8px;padding:0;list-style:none}
+.events li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:2px 14px;padding:12px 4px;border-bottom:1px solid #d8dcd4}
+.events time{font:13px ui-monospace,monospace;color:#53656b;padding-top:3px}
+.events .kind{font:700 12px ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
+.events .qual{display:block;color:#53656b;font-size:13px}
+.more{margin:14px 0 0}
 @media(max-width:1100px){.shell{grid-template-columns:220px minmax(0,1fr)}}
 @media(max-width:760px){
 .descriptor{display:none}.logo{font-size:24px}.logo svg{width:29px}
@@ -59,6 +72,7 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .rail.collapsed .rail-body{display:none}
 .rail-body{margin-top:12px}
 main{padding:22px 16px}.paper{padding:16px}
+.events li{grid-template-columns:minmax(0,1fr)}
 }
 @media(forced-colors:active){button{border:2px solid ButtonText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}}
 `
@@ -72,6 +86,9 @@ const el = {
   prev: $("prev"), next: $("next"), coverage: $("coverage"), announce: $("announce"), main: $("main"),
   status: $("list-status"), back: $("back"), restart: $("restart"), retryDown: $("retry-unavailable"),
   sessionHeading: $("h-session"), downText: $("down-text"), changedText: $("changed-text"),
+  openStatus: $("open-status"), family: $("family"), parentRow: $("parent-row"), parent: $("parent"),
+  childrenRow: $("children-row"), children: $("children"), journalView: $("journal-view"), reading: $("reading-note"),
+  journal: $("journal"), empty: $("journal-empty"), more: $("more"), noHistory: $("journal-unavailable"), ret: $("return"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -83,6 +100,23 @@ const HANDLE = /^[a-f0-9]{64}$/
 const LABEL = /^Session [1-9][0-9]{0,8}$/
 const COVERAGE = ["end-reached", "more-available", "scan-incomplete"]
 const MAX_ROWS = 200
+const MAX_FACTS = 50
+const MAX_CHILDREN = 50
+const AGENT = /^(?:Agent|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/
+const WHEN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/
+// The closed fact kinds (ADR-005). "observed" rows are recorded by Loom when the host runs
+// a tool or loads a skill; "reported" rows are written by the agent and not independently checked.
+const KINDS = new Map([
+  ["tool-started", ["Tool started", "observed"]], ["tool-finished", ["Tool finished", "observed"]],
+  ["skill-loaded", ["Skill loaded", "observed"]], ["review-lens-loaded", ["Review lens loaded", "observed"]],
+  ["claim", ["Claim", "reported"]], ["result", ["Result", "reported"]], ["concern", ["Concern", "reported"]],
+  ["assessment", ["Assessment", "reported"]], ["qa", ["QA", "reported"]],
+  ["completion-reported", ["Completion reported", "reported"]], ["reopened", ["Reopened", "reported"]],
+  ["question", ["Question", "reported"]], ["answer", ["Answer", "reported"]],
+])
+const day = new Intl.DateTimeFormat(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" })
+const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+const zone = (() => { try { return new Intl.DateTimeFormat().resolvedOptions().timeZone || "your time zone" } catch (error) { return "your time zone" } })()
 const reopen = "Reopen " + location.origin + "/ from this computer while Loom is running."
 
 const epoch = (() => {
@@ -96,6 +130,8 @@ let model = { rows: [], continuation: null, coverage: "end-reached" }
 let links = new Map()
 let selected = ""
 let busy = false
+let reading = null   // the Session journal on screen: { target, facts, continuation, loading }
+let familyLinks = new Map()
 
 function say(text) {
   el.announce.textContent = ""
@@ -106,8 +142,10 @@ function listState(n, cont, trail, focus) {
   return { app: "loom-catalog", epoch, n, view: "list", cont, trail, focus: focus || "" }
 }
 function validState(state) {
-  return !!state && state.app === "loom-catalog" && state.epoch === epoch && typeof state.n === "number" &&
-    (state.view === "list" || state.view === "session")
+  if (!state || state.app !== "loom-catalog" || state.epoch !== epoch || typeof state.n !== "number") return false
+  if (state.view === "list") return true
+  return state.view === "session" && typeof state.handle === "string" && HANDLE.test(state.handle) &&
+    typeof state.label === "string" && LABEL.test(state.label) && !!state.list
 }
 function position(state) { return state.view === "session" ? state.list : state }
 
@@ -167,12 +205,42 @@ function readPage(result) {
   return { rows, continuation: data.continuation, coverage: data.coverage }
 }
 
+const isLink = value => !!value && typeof value === "object" && Object.keys(value).sort().join() === "handle,label" &&
+  typeof value.handle === "string" && HANDLE.test(value.handle) && typeof value.label === "string" && LABEL.test(value.label)
+
+// The exact timeline answer of ADR-005 section B, or null for anything else. The
+// answer for every kind of unavailability carries no other field.
+function readJournal(result) {
+  const data = result.data
+  if (result.status !== 200 || !data || typeof data !== "object" || Array.isArray(data)) return null
+  if (data.status === "unavailable") return { unavailable: true }
+  if (Object.keys(data).sort().join() !== "children,continuation,facts,parent,session") return null
+  if (!isLink(data.session) || !(data.parent === null || isLink(data.parent))) return null
+  if (!Array.isArray(data.children) || data.children.length > MAX_CHILDREN || !data.children.every(isLink)) return null
+  if (!Array.isArray(data.facts) || data.facts.length > MAX_FACTS) return null
+  if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
+  const facts = []
+  for (const fact of data.facts) {
+    if (!fact || typeof fact !== "object" || Object.keys(fact).sort().join() !== "agent,kind,recorded_at") return null
+    if (typeof fact.kind !== "string" || !KINDS.has(fact.kind) || typeof fact.agent !== "string" || !AGENT.test(fact.agent) ||
+        typeof fact.recorded_at !== "string" || !WHEN.test(fact.recorded_at) || Number.isNaN(Date.parse(fact.recorded_at))) return null
+    facts.push({ kind: fact.kind, agent: fact.agent, at: fact.recorded_at })
+  }
+  return { session: data.session, parent: data.parent, children: data.children, facts, continuation: data.continuation }
+}
+
 // A named problem state. The old rail is cleared: stale Sessions must not sit
 // beside a message that says the view can't be trusted.
 function problem(name, text) {
   setBusy(false)
   model = { rows: [], continuation: null, coverage: "end-reached" }
   selected = ""
+  // The Session on screen is no longer trusted either: nothing of it stays in the page.
+  reading = null
+  familyLinks = new Map()
+  el.journal.replaceChildren()
+  el.parent.replaceChildren()
+  el.children.replaceChildren()
   renderRows()
   el.prev.hidden = true
   el.next.hidden = true
@@ -193,7 +261,7 @@ function renderRows() {
     link.href = "/"
     link.textContent = row.label
     if (row.handle === selected) { link.className = "sel"; link.setAttribute("aria-current", "true") }
-    link.addEventListener("click", event => { event.preventDefault(); void openSession(row) })
+    link.addEventListener("click", event => { event.preventDefault(); void openJournal(row, null, "") })
     item.appendChild(link)
     el.list.appendChild(item)
     links.set(row.handle, link)
@@ -255,40 +323,171 @@ async function loadList(state, focus, move) {
   return true
 }
 
-async function openSession(row) {
+// One request opens a Session: its journal is read for the handle the owner issued,
+// never through the catalog's select, so a Session that has since changed in
+// OpenCode keeps the facts this instance recorded for it.
+// "key" names the control that opened it (a family link), so Back can focus it again.
+async function openJournal(target, via, key) {
   if (busy || !validState(current)) return
   const base = position(current)
   const mine = ++nav
-  say("Opening " + row.label + "…")
-  const result = await post("/catalog/session", { handle: row.handle })
+  say("Opening " + target.label + "…")
+  const result = await post("/catalog/session/timeline", { handle: target.handle })
   if (mine !== nav) return
-  const data = result.data
-  if (result.status === 0) { show("list"); el.status.hidden = false; el.status.className = "notice warn"; el.status.textContent = "Couldn't open " + row.label + ". " + noAnswer(result); links.get(row.handle).focus(); return }
-  if (result.status !== 200 || !data || (data.status !== "ok" && data.status !== "unavailable") ||
-      (data.status === "ok" && !(typeof data.label === "string" && data.label === row.label))) {
+  if (result.status === 0) {
+    const text = "Couldn't open " + target.label + ". " + noAnswer(result)
+    if (current.view === "list") {
+      show("list"); el.status.hidden = false; el.status.className = "notice warn"; el.status.textContent = text
+      const link = links.get(target.handle); if (link) link.focus()
+    } else {
+      el.openStatus.textContent = text; el.openStatus.hidden = false
+      const link = familyLinks.get(key); if (link) link.focus()
+    }
+    say(text)
+    return
+  }
+  const page = readJournal(result)
+  if (!page || (!page.unavailable && (page.session.handle !== target.handle || page.session.label !== target.label))) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
     return
   }
-  if (data.status === "unavailable") { changed(); return }
-  // Remember which link opened the Session so Back can return focus to it.
-  if (current.view === "list") history.replaceState({ ...current, focus: row.handle }, "")
+  // Remember which control opened the Session so Back can return focus to it.
+  history.replaceState({ ...current, focus: current.view === "list" ? target.handle : key }, "")
   // "from" says what the previous history entry is, so Back to Sessions knows
   // whether the browser's own Back already reaches the list.
-  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: row.handle, from: current.view, list: { cont: base.cont, trail: base.trail } }
+  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: target.handle, label: target.label,
+    from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "" }
   history.pushState(current, "")
-  enterSession(row)
+  enterSession(target, via, page, "")
 }
 
-function enterSession(row) {
-  selected = row.handle
+function familyLink(link, key, via) {
+  const anchor = document.createElement("a")
+  anchor.href = "/"
+  anchor.textContent = link.label
+  anchor.addEventListener("click", event => { event.preventDefault(); void openJournal(link, via, key) })
+  familyLinks.set(key, anchor)
+  return anchor
+}
+
+function renderFacts(from) {
+  el.journal.replaceChildren()
+  let list = null, last = ""
+  let focus = null
+  reading.facts.forEach((fact, index) => {
+    const when = new Date(fact.at)
+    const heading = day.format(when)
+    if (heading !== last) {
+      last = heading
+      const title = document.createElement("h2")
+      title.className = "day"
+      title.textContent = heading
+      list = document.createElement("ol")
+      list.className = "events"
+      el.journal.appendChild(title)
+      el.journal.appendChild(list)
+    }
+    const [name, basis] = KINDS.get(fact.kind)
+    const item = document.createElement("li")
+    item.setAttribute("tabindex", "-1")
+    const time = document.createElement("time")
+    time.setAttribute("datetime", fact.at)
+    time.textContent = clock.format(when)
+    const body = document.createElement("div")
+    const kind = document.createElement("span")
+    kind.className = "kind"
+    kind.textContent = name
+    const by = document.createElement("span")
+    by.textContent = " · " + fact.agent
+    const note = document.createElement("span")
+    note.className = "qual"
+    note.textContent = basis === "observed" ? "Observed by Loom" : "Reported by the agent, not independently checked"
+    body.appendChild(kind); body.appendChild(by); body.appendChild(note)
+    item.appendChild(time); item.appendChild(body)
+    list.appendChild(item)
+    if (index === from) focus = item
+  })
+  el.empty.hidden = reading.facts.length > 0
+  el.more.hidden = reading.continuation === null
+  el.more.setAttribute("aria-disabled", "false")
+  return focus
+}
+
+function enterSession(target, via, page, focusKey) {
+  selected = target.handle
   for (const [handle, link] of links) {
     link.className = handle === selected ? "sel" : ""
     if (handle === selected) link.setAttribute("aria-current", "true"); else link.removeAttribute("aria-current")
   }
-  el.sessionHeading.textContent = row.label
+  el.sessionHeading.textContent = target.label
+  el.openStatus.hidden = true
+  familyLinks = new Map()
+  el.parent.replaceChildren()
+  el.children.replaceChildren()
+  reading = null
+  if (page.unavailable) {
+    el.family.hidden = true
+    el.journalView.hidden = true
+    el.noHistory.hidden = false
+  } else {
+    el.noHistory.hidden = true
+    el.journalView.hidden = false
+    reading = { target, facts: page.facts, continuation: page.continuation, loading: false }
+    el.reading.textContent = "Times are when this OpenCode instance recorded each entry, shown in your time zone (" + zone + "), in the order it recorded them. " +
+      "Observed entries are recorded by Loom when a tool or skill runs; reported entries are written by the agent. The name is the configured agent that ran the step."
+    const here = { handle: target.handle, label: target.label }
+    el.parentRow.hidden = page.parent === null
+    if (page.parent) {
+      const item = document.createElement("li")
+      item.appendChild(familyLink(page.parent, "parent", here))
+      el.parent.appendChild(item)
+    }
+    for (const child of page.children) {
+      const item = document.createElement("li")
+      item.appendChild(familyLink(child, "child:" + child.handle, here))
+      el.children.appendChild(item)
+    }
+    el.childrenRow.hidden = page.children.length === 0
+    el.family.hidden = page.parent === null && page.children.length === 0
+    renderFacts(-1)
+  }
+  el.ret.hidden = !via
+  if (via) el.ret.textContent = "Back to " + via.label
   setRail(false)
-  show("session", el.sessionHeading)
-  say(row.label + ". History isn't available for this Session yet.")
+  show("session", (focusKey && familyLinks.get(focusKey)) || el.sessionHeading)
+  say(target.label + ". " + (page.unavailable ? "History isn't available for this Session right now."
+    : page.facts.length === 0 ? "No verified activity to show."
+    : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
+}
+
+async function more() {
+  if (!reading || reading.loading || reading.continuation === null || !validState(current)) return
+  const target = reading.target
+  const mine = ++nav
+  reading.loading = true
+  el.more.setAttribute("aria-disabled", "true")
+  say("Loading later activity…")
+  const result = await post("/catalog/session/timeline", { handle: target.handle, continuation: reading.continuation })
+  if (mine !== nav) return
+  reading.loading = false
+  el.more.setAttribute("aria-disabled", "false")
+  if (result.status === 0) {
+    el.openStatus.textContent = "Couldn't load later activity. " + noAnswer(result); el.openStatus.hidden = false
+    say(el.openStatus.textContent)
+    el.more.focus()
+    return
+  }
+  const page = readJournal(result)
+  if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
+  if (page.unavailable || page.session.handle !== target.handle || page.session.label !== target.label) { changed(); return }
+  el.openStatus.hidden = true
+  const start = reading.facts.length
+  reading.facts = reading.facts.concat(page.facts)
+  reading.continuation = page.continuation
+  const first = renderFacts(start)
+  // The new entries are appended after the old ones; focus goes to the first of them, not the top.
+  if (first) first.focus(); else if (reading.continuation !== null) el.more.focus(); else el.sessionHeading.focus()
+  say((page.facts.length === 1 ? "1 later entry" : page.facts.length + " later entries") + " added." + (reading.continuation ? " More activity is available." : ""))
 }
 
 async function turn(direction) {
@@ -328,12 +527,12 @@ async function restore(state) {
   selected = handle
   const ok = await loadList(listState(state.n, base.cont, base.trail, state.focus), handle ? "" : state.focus, true)
   if (!ok || !handle) return
-  const row = model.rows.find(candidate => candidate.handle === handle)
-  if (!row) { changed(); return }
   const mine = ++nav
-  const result = await post("/catalog/session", { handle })
+  const result = await post("/catalog/session/timeline", { handle })
   if (mine !== nav) return
-  if (result.status === 200 && result.data && result.data.status === "ok" && result.data.label === row.label) enterSession(row)
+  const page = readJournal(result)
+  if (page && !page.unavailable && page.session.handle === handle && page.session.label === state.label)
+    enterSession({ handle, label: state.label }, state.via || null, page, state.focus)
   else changed()
 }
 
@@ -359,6 +558,9 @@ el.prev.addEventListener("click", () => { void turn("previous") })
 el.retryDown.addEventListener("click", () => { void restart() })
 el.restart.addEventListener("click", () => { void restart() })
 el.back.addEventListener("click", event => { event.preventDefault(); void goBack() })
+// Only offered when this Session was opened from another one, whose entry is the previous destination.
+el.ret.addEventListener("click", event => { event.preventDefault(); if (validState(current) && current.view === "session" && current.via) history.back() })
+el.more.addEventListener("click", () => { void more() })
 el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 window.addEventListener("popstate", event => { void restore(event.state) })
@@ -373,6 +575,8 @@ void loadList(current, "", false)
 const mark = `<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="none" stroke="#a8d6bc" stroke-width="5" d="M4 4v21q0 10 10 10h21M13 4v19q0 3 4 3h18M22 4v13h13"/><path fill="none" stroke="#edaf77" stroke-width="5" d="M4 9h21q7 0 7 8v19M22 23v13M13 29v7"/></svg>`
 
 const scope = "Sessions from the OpenCode instance serving this page; other open instances aren't included."
+// ADR-005 section B: the one fixed coverage note, identical for every Session.
+const coverage = "Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing."
 
 const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <header>
@@ -404,8 +608,20 @@ const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <p class="label">Session</p>
 <h1 id="h-session" tabindex="-1"></h1>
 <p class="note">${scope}</p>
-<div class="paper"><h2 class="doc">History isn't available for this Session yet</h2><p>This version of the local site lists Sessions by neutral name only. That is not a statement that this Session has no recorded work, and nothing here changes it.</p></div>
-<div class="actions"><a href="/" id="back">Back to Sessions</a></div>
+<p id="open-status" class="notice warn" role="status" hidden></p>
+<nav id="family" class="family" aria-label="Related Sessions" hidden>
+<div id="parent-row" hidden><p>Parent Session</p><ul id="parent"></ul></div>
+<div id="children-row" hidden><p>Child Sessions</p><ul id="children"></ul></div>
+</nav>
+<div id="journal-view" hidden>
+<p class="note">${coverage}</p>
+<p class="note" id="reading-note"></p>
+<div id="journal"></div>
+<div class="paper" id="journal-empty" hidden><h2 class="doc">No verified activity to show</h2><p>This OpenCode instance has no activity it could verify for this Session. That is not a statement that nothing happened here.</p></div>
+<p class="more"><button type="button" class="quiet" id="more" aria-disabled="false" hidden>Show later activity</button></p>
+</div>
+<div class="paper" id="journal-unavailable" hidden><h2 class="doc">History isn't available for this Session right now</h2><p>Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p></div>
+<div class="actions"><a href="/" id="return" hidden></a><a href="/" id="back">Back to Sessions</a></div>
 </section>
 <section id="view-changed" aria-labelledby="h-changed" hidden>
 <p class="label">Status</p>

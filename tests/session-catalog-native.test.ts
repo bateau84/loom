@@ -1,7 +1,7 @@
 import { test, expect, spyOn } from "bun:test"
 import { rm, symlink } from "node:fs/promises"
 import core from "../src/plugin.js"
-import { HANDLE_BOUND, NATIVE_PAGE_LIMIT, ROW_TARGET, SCAN_PAGE_BOUND, type CatalogPage } from "../src/session-catalog.js"
+import { createSessionCatalog, createSessionHandles, HANDLE_BOUND, NATIVE_PAGE_LIMIT, ROW_TARGET, SCAN_PAGE_BOUND, type CatalogPage } from "../src/session-catalog.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 // The owner is the real core setup closure (not the listener, not a stub): its
@@ -213,6 +213,33 @@ test("disposal during a read yields unavailable and forgets every handle", async
     expect(await catalog.select(first.rows[0]!.handle)).toBe("unavailable")
     expect(await catalog.page(first.continuation!)).toBe("unavailable")
   } finally { await f.close().catch(() => {}) }
+})
+
+test("the catalog and the journal share one handle table: one handle and one label per Session wherever it is reached", async () => {
+  const abort = new AbortController()
+  const handles = createSessionHandles(abort.signal)
+  const catalog = createSessionCatalog({
+    signal: abort.signal, handles, report: () => {},
+    list: async () => ({ data: [{ id: "ses_listed", local: true }], next: null }),
+    get: async id => ({ id, local: true }), isLocal: async session => session.local === true,
+  })
+  const page = await catalog.page()
+  if (page === "unavailable") throw new Error("unavailable")
+  // A Session reached another way gets the next label and no place in the list; the listed one keeps its own.
+  const issued = handles.issue("ses_linked")!
+  expect(issued.label).toBe("Session 2")
+  expect(handles.issue("ses_listed")).toEqual(page.rows[0]!)
+  expect(handles.issue("ses_linked")).toBe(issued)
+  expect(handles.nativeOf(issued.handle)).toBe("ses_linked")
+  expect(handles.entry("ses_linked")).toBe(issued)
+  expect(handles.entry("ses_unknown")).toBeUndefined()
+  for (const forged of ["", "ses_linked", "f".repeat(64), "__proto__", 7, null, undefined]) expect(handles.nativeOf(forged)).toBeUndefined()
+  const second = await catalog.page()
+  if (second === "unavailable") throw new Error("unavailable")
+  expect(second.rows).toEqual(page.rows) // Issuing for a link did not add to the list.
+  expect(await catalog.select(issued.handle)).toEqual({ label: "Session 2" })
+  abort.abort()
+  expect([handles.live(), handles.issue("ses_late"), handles.issue("ses_linked"), handles.nativeOf(issued.handle), handles.entry("ses_linked")]).toEqual([false, undefined, undefined, undefined, undefined])
 })
 
 test("the handle table is bounded and never evicts a live handle", async () => {

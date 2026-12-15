@@ -26,6 +26,47 @@ export type CatalogPage = {
   continuation: string | null
   coverage: CatalogCoverage
 }
+/**
+ * The owner's one table of opaque handles and "Session N" labels. The catalog
+ * pages and the Session journal (ADR-005 section B) share it, so a Session has
+ * one handle and one label wherever it is reached. It stays inside the owner:
+ * the listener never receives it.
+ */
+export interface SessionHandles {
+  live(): boolean
+  /** The existing entry, or a new one; undefined once the owner ended or the handle bound is reached. */
+  issue(nativeID: string): { handle: string; label: string } | undefined
+  /** The native Session a handle was issued for. Never shown to the browser. */
+  nativeOf(handle: unknown): string | undefined
+  entry(nativeID: string): { handle: string; label: string } | undefined
+}
+
+const token = () => randomBytes(32).toString("hex")
+
+export function createSessionHandles(signal: AbortSignal): SessionHandles {
+  const byNative = new Map<string, { handle: string; label: string }>()
+  const byHandle = new Map<string, string>()
+  let labels = 0
+  const live = () => !signal.aborted
+  const forget = () => { byNative.clear(); byHandle.clear() }
+  if (signal.aborted) forget()
+  else signal.addEventListener("abort", forget, { once: true })
+  return {
+    live,
+    issue(nativeID) {
+      const known = byNative.get(nativeID)
+      if (known) return known
+      if (!live() || byNative.size >= HANDLE_BOUND) return undefined
+      const entry = { handle: token(), label: `Session ${++labels}` }
+      byNative.set(nativeID, entry)
+      byHandle.set(entry.handle, nativeID)
+      return entry
+    },
+    nativeOf: handle => typeof handle === "string" ? byHandle.get(handle) : undefined,
+    entry: nativeID => byNative.get(nativeID),
+  }
+}
+
 export interface SessionCatalog {
   /** True until the owner's lifetime ends. Callers check it again when writing a response. */
   live(): boolean
@@ -39,28 +80,18 @@ export function createSessionCatalog(deps: {
   get(sessionID: string): Promise<Record<string, unknown>>
   isLocal(session: Record<string, unknown>): Promise<boolean>
   signal: AbortSignal
+  /** The owner's handle table; the catalog makes its own when it has no other user. */
+  handles?: SessionHandles
   /** Receives a fixed message only; never native text, identifiers or paths. */
   report(message: string): void
 }): SessionCatalog {
-  const byNative = new Map<string, { handle: string; label: string }>()
-  const byHandle = new Map<string, string>()
+  const handles = deps.handles ?? createSessionHandles(deps.signal)
   const continuations = new Map<string, string>()
-  let labels = 0
   const live = () => !deps.signal.aborted
-  const forget = () => { byNative.clear(); byHandle.clear(); continuations.clear() }
-  if (deps.signal.aborted) forget()
-  else deps.signal.addEventListener("abort", forget, { once: true })
+  if (deps.signal.aborted) continuations.clear()
+  else deps.signal.addEventListener("abort", () => continuations.clear(), { once: true })
 
-  const token = () => randomBytes(32).toString("hex")
-  const admit = (nativeID: string) => {
-    const known = byNative.get(nativeID)
-    if (known) return known
-    if (!live() || byNative.size >= HANDLE_BOUND) return undefined
-    const entry = { handle: token(), label: `Session ${++labels}` }
-    byNative.set(nativeID, entry)
-    byHandle.set(entry.handle, nativeID)
-    return entry
-  }
+  const admit = handles.issue
   const remember = (cursor: string) => {
     const handle = token()
     continuations.set(handle, cursor)
@@ -115,7 +146,7 @@ export function createSessionCatalog(deps: {
     },
     async select(handle) {
       if (!live() || typeof handle !== "string") return "unavailable"
-      const nativeID = byHandle.get(handle)
+      const nativeID = handles.nativeOf(handle)
       if (nativeID === undefined) return "unavailable"
       try {
         const session = await deps.get(nativeID)
@@ -127,7 +158,7 @@ export function createSessionCatalog(deps: {
         // the browser must not learn which, and an expected miss is not a warning.
         return "unavailable"
       }
-      const entry = byNative.get(nativeID)
+      const entry = handles.entry(nativeID)
       return entry && live() ? { label: entry.label } : "unavailable"
     },
   }

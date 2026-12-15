@@ -322,10 +322,19 @@ function countRows(rows: Metadata[]): EngineeringHistoryCounts {
 }
 
 /** Closed owner facts about one Session's witnessed activity (ADR-005). Names no
- * agent, tool, skill, child Session or text, and is released nowhere. */
+ * tool, skill, child Session or text. `agent` is the configured agent ID the
+ * stored row recorded, or the fixed label below (ADR-005 §B, A1). The local
+ * site releases exactly `releasedFact(event)` and nothing else. */
 export type SessionTimelineKind = "tool-started" | "tool-finished" | "skill-loaded" | "review-lens-loaded" | "claim" | "result"
   | "concern" | "assessment" | "qa" | "completion-reported" | "reopened" | "question" | "answer"
-export type SessionTimelineEvent = Readonly<{ record_id: string; seq: number; kind: SessionTimelineKind; recorded_at: string; host_status?: "completed" | "error" }>
+export type SessionTimelineEvent = Readonly<{ record_id: string; seq: number; kind: SessionTimelineKind; recorded_at: string; agent: string; host_status?: "completed" | "error" }>
+/** What a reader may see of one fact: no record ID, ledger sequence or host status. */
+export type SessionFact = Readonly<{ kind: SessionTimelineKind; recorded_at: string; agent: string }>
+export const releasedFact = (event: SessionTimelineEvent): SessionFact => ({ kind: event.kind, recorded_at: event.recorded_at, agent: event.agent })
+/** Shown when the stored agent string is not a plain configured-ID shape. No trimming, case folding or normalization. */
+export const FALLBACK_AGENT_LABEL = "Agent"
+const RELEASABLE_AGENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+export const agentLabel = (stored: unknown): string => typeof stored === "string" && RELEASABLE_AGENT.test(stored) ? stored : FALLBACK_AGENT_LABEL
 export type SessionTimelineUnavailable = "invalidated" | "disposed" | "incarnation" | "row" | "classified" | "limit" | "read-error"
 export type SessionTimeline = { status: "available"; events: SessionTimelineEvent[]; next_after_seq: number | null }
   | { status: "unavailable"; reason: SessionTimelineUnavailable }
@@ -425,7 +434,9 @@ export class EngineeringHistory {
         if (typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt)) || new Date(recordedAt).toISOString() !== recordedAt)
           throw new SessionTimelineGap("row")
         const fact = timelineFact(row.kind, record.data)
-        if (fact) events.push({ record_id: row.id, seq: row.seq, kind: fact.kind, recorded_at: recordedAt, ...(fact.host_status ? { host_status: fact.host_status } : {}) })
+        // The agent is read from the same bytes whose SHA-256 was just compared; there is no second read.
+        if (fact) events.push({ record_id: row.id, seq: row.seq, kind: fact.kind, recorded_at: recordedAt, agent: agentLabel(record.agent),
+          ...(fact.host_status ? { host_status: fact.host_status } : {}) })
       }
     }
     const more = page.length === limit && admitted.some(row => row.seq > end)

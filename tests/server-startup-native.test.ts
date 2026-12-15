@@ -257,6 +257,12 @@ test("public plugin serves the live owner's neutral Session catalog with no pair
     expect(fixture.nativeListRequests).toEqual([{ project: "replay-206", limit: 50 }, { project: "replay-206", limit: 50, cursor: "after-one" }])
     expect(JSON.stringify(sessions)).not.toMatch(/ses_native|private title|archived/)
     expect(await (await post("/catalog/session", { handle: sessions.rows[0]!.handle })).json()).toEqual({ status: "ok", label: "Session 1" })
+    // The same entry point serves the live owner's Session journal behind the same gate (ADR-005 section B): nothing witnessed
+    // yet, so no facts, and this fixture's host is not the qualified one, so no family. A forged handle is the one unavailable answer.
+    expect(await (await post("/catalog/session/timeline", { handle: sessions.rows[0]!.handle })).json()).toEqual({
+      session: sessions.rows[0], parent: null, children: [], facts: [], continuation: null })
+    expect(await (await post("/catalog/session/timeline", { handle: "f".repeat(64) })).json()).toEqual({ status: "unavailable" })
+    expect((await fetch(`${origin}/catalog/session/timeline`, { method: "POST", headers: { "Content-Type": "application/json", "X-Loom-Catalog": "1" }, body: "{}" })).status).toBe(404)
     // Core is disposed before the listener closes: the listener then answers unavailable, never stale data.
   } finally {
     await fixture.shutdown()

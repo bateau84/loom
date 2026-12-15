@@ -3,7 +3,9 @@ import { createServer } from "node:net"
 import { request } from "node:http"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import type { SessionCatalog } from "../src/session-catalog.js"
+import type { SessionJournal } from "../src/session-journal.js"
 import { hostile, nativeInventory } from "./helpers/fake-native-inventory.js"
+import { witnessedJournal } from "./helpers/witnessed-journal.js"
 
 async function freePort() {
   const probe = createServer()
@@ -13,9 +15,9 @@ async function freePort() {
   return port
 }
 
-async function withListener<T>(catalog: SessionCatalog | undefined, body: (origin: string, port: number) => Promise<T>) {
+async function withListener<T>(catalog: SessionCatalog | undefined, body: (origin: string, port: number) => Promise<T>, journal?: SessionJournal) {
   const port = await freePort()
-  const listener = await startDashboardListener(port, { catalog })
+  const listener = await startDashboardListener(port, { catalog, journal })
   try { return await body(`http://127.0.0.1:${port}`, port) } finally { await listener?.close() }
 }
 
@@ -140,6 +142,88 @@ test("only the page's own same-origin request is accepted; everything else is an
     expect((await post(origin, "/catalog/sessions", {})).status).toBe(200)
     expect(calls).toBe(1)
   })
+})
+
+const timeline = "/catalog/session/timeline"
+const idle: SessionCatalog = { live: () => true, page: async () => "unavailable", select: async () => "unavailable" }
+
+test("the timeline route obeys the same gate as the catalog routes and reaches the journal only with the exact, well-formed request", async () => {
+  const calls: Array<[string, string | undefined]> = []
+  const journal: SessionJournal = { respond: async (handle, continuation, send) => { calls.push([handle, continuation]); send('{"spaced":  "bytes" }') } }
+  const handle = "a".repeat(64), continuation = "b".repeat(64)
+  await withListener(idle, async (origin, port) => {
+    const rejected = async (label: string, response: Promise<{ status: number; text: unknown }>) => {
+      const result = await response
+      const text = typeof result.text === "function" ? await (result as Response).text() : result.text
+      expect({ label, status: result.status, text }).toEqual({ label, status: 404, text: "" })
+    }
+    const body = { handle }
+    for (const origin2 of ["http://localhost:" + port, "http://127.0.0.1:" + (port + 1), "https://127.0.0.1:" + port, "null", "http://evil.example"])
+      await rejected("origin " + origin2, post(origin, timeline, body, same(origin2)))
+    const noOrigin = same(origin); delete (noOrigin as Record<string, string>).Origin
+    await rejected("no origin", post(origin, timeline, body, noOrigin))
+    const noHeader = same(origin); delete (noHeader as Record<string, string>)[CATALOG_HEADER]
+    await rejected("no custom header", post(origin, timeline, body, noHeader))
+    await rejected("wrong header value", post(origin, timeline, body, same(origin, { [CATALOG_HEADER]: "0" })))
+    await rejected("text/plain", post(origin, timeline, body, same(origin, { "Content-Type": "text/plain" })))
+    await rejected("json with charset", post(origin, timeline, body, same(origin, { "Content-Type": "application/json; charset=utf-8" })))
+    await rejected("GET", fetch(`${origin}${timeline}`, { headers: same(origin) }))
+    await rejected("PUT", fetch(`${origin}${timeline}`, { method: "PUT", headers: same(origin), body: "{}" }))
+    await rejected("OPTIONS preflight", fetch(`${origin}${timeline}`, { method: "OPTIONS", headers: { Origin: "http://evil.example", "Access-Control-Request-Method": "POST" } }))
+    for (const near of [timeline + "/", timeline + "s", timeline + "?x=1", "/catalog/session/Timeline", "/catalog/timeline", "/catalog/session/timeline/extra"])
+      await rejected("near-miss route " + near, post(origin, near, body))
+    // The literal request line, which a fetch client would normalize.
+    await rejected("double-slash route", raw(port, "//catalog/session/timeline", "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1"], JSON.stringify(body)))
+    await rejected("oversize body", post(origin, timeline, JSON.stringify({ handle, continuation: "a".repeat(2048) })))
+    await rejected("wrong Host (rebinding)", raw(port, timeline, "POST", ["Host", `rebind.example:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1"], JSON.stringify(body)))
+    await rejected("duplicate custom header", raw(port, timeline, "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1", CATALOG_HEADER, "1"], JSON.stringify(body)))
+    await rejected("declared oversize", raw(port, timeline, "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1", "Content-Length", "99999"], "{}"))
+    expect(calls).toEqual([])
+    // Malformed bodies from the page itself are a client error, never data, and never reach the journal.
+    for (const malformed of ["not json", "[]", "7", "null", "{}", JSON.stringify({ handle: 7 }), JSON.stringify({ handle: null }), JSON.stringify({ handle, continuation: 7 }),
+      JSON.stringify({ handle, continuation: null }), JSON.stringify({ handle: [handle] }), JSON.stringify({ continuation })])
+      expect({ malformed, status: (await post(origin, timeline, malformed)).status }).toEqual({ malformed, status: 400 })
+    expect(calls).toEqual([])
+    const first = await post(origin, timeline, { handle })
+    expect([first.status, first.headers.get("content-type"), first.headers.get("cache-control"), first.headers.get("referrer-policy")]).toEqual([200, "application/json", "no-store", "no-referrer"])
+    expect([...first.headers.keys()].filter(name => name.startsWith("access-control"))).toEqual([])
+    // The journal's bytes are handed over verbatim: the listener does not re-serialize them.
+    expect(await first.text()).toBe('{"spaced":  "bytes" }')
+    expect(await (await post(origin, timeline, { handle, continuation })).text()).toBe('{"spaced":  "bytes" }')
+    expect(await (await post(origin, timeline, { handle, extra: "ignored" })).text()).toBe('{"spaced":  "bytes" }')
+    expect(calls).toEqual([[handle, undefined], [handle, continuation], [handle, undefined]])
+  }, journal)
+})
+
+test("the timeline route answers the one unavailable answer without a journal, with a failed or disposed owner and for a journal that cannot answer", async () => {
+  const unavailable = '{"status":"unavailable"}'
+  const handle = "c".repeat(64)
+  const answers: string[] = []
+  // No journal at all (for example an owner built without one).
+  await withListener(idle, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) })
+  // No catalog (a setup that failed): even a journal is never asked.
+  let asked = 0
+  const counting: SessionJournal = { respond: async (_handle, _continuation, send) => { asked++; send("{}") } }
+  await withListener(undefined, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) }, counting)
+  // A catalog whose owner ended.
+  await withListener({ ...idle, live: () => false }, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) }, counting)
+  expect(asked).toBe(0)
+  // A real journal over a real owner: stale, forged and disposed handles are the same bytes as the catalog's.
+  const inventory = nativeInventory([{ id: "ses_a" }])
+  const j = witnessedJournal(inventory)
+  await withListener(inventory.catalog, async origin => {
+    const page = await (await post(origin, "/catalog/sessions", {})).json() as { rows: Array<{ handle: string }> }
+    j.record("ses_a")
+    const opened = await post(origin, timeline, { handle: page.rows[0]!.handle })
+    expect(Object.keys(await opened.json() as object)).toEqual(["session", "parent", "children", "facts", "continuation"])
+    for (const forged of [handle, "", "ses_a", page.rows[0]!.handle.toUpperCase()]) answers.push(await (await post(origin, timeline, { handle: forged })).text())
+    answers.push(await (await post(origin, timeline, { handle: page.rows[0]!.handle, continuation: "f".repeat(64) })).text())
+    inventory.dispose()
+    answers.push(await (await post(origin, timeline, { handle: page.rows[0]!.handle })).text())
+  }, j.journal)
+  j.close()
+  expect(answers.length).toBe(9)
+  expect([...new Set(answers)]).toEqual([unavailable])
 })
 
 test("a missing, failed, disposed or stale owner is one unavailable answer, never an empty catalog", async () => {

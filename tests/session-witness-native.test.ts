@@ -7,7 +7,7 @@ import { Store, type LedgerInsertObserver, type SQL } from "../src/store.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Observer } from "../src/context.js"
 import { SessionWitness, WITNESS_LIMITS, type WitnessIncarnation } from "../src/session-witness.js"
-import type { SessionTimeline, SessionTimelineUnavailable } from "../src/engineering-history.js"
+import { releasedFact, type SessionTimeline, type SessionTimelineUnavailable } from "../src/engineering-history.js"
 
 // ADR-005 section A. Every case uses real Store instances over one SQLite file
 // and the real bun:sqlite connection adapter; nothing here injects witness state.
@@ -50,13 +50,63 @@ test("committed rows of the bound Session are admitted with the rowid their own 
     expect(f.seqOf(second.id)).toBe(6)
     const timeline = available(f.witness.timeline("A"))
     expect(timeline.events).toEqual([
-      { record_id: first.id, seq: 4, kind: "claim", recorded_at: first.created_at },
-      { record_id: second.id, seq: 6, kind: "claim", recorded_at: second.created_at },
+      { record_id: first.id, seq: 4, kind: "claim", recorded_at: first.created_at, agent: "fixture-engineer" },
+      { record_id: second.id, seq: 6, kind: "claim", recorded_at: second.created_at, agent: "fixture-engineer" },
     ])
     expect(timeline.next_after_seq).toBeNull()
-    for (const event of timeline.events) expect(Object.keys(event).sort()).toEqual(["kind", "record_id", "recorded_at", "seq"])
+    for (const event of timeline.events) expect(Object.keys(event).sort()).toEqual(["agent", "kind", "record_id", "recorded_at", "seq"])
     expect(JSON.stringify(timeline)).not.toContain("SECRET-STATEMENT-TEXT")
     expect(available(f.witness.timeline("never-seen")).events).toEqual([])
+  } finally { f.close() }
+})
+
+// ADR-005 section B, A1: the agent is the top-level `agent` string of the stored bytes the projection hashed.
+test("each fact carries the stored agent exactly when it is a plain configured ID, otherwise the fixed label", () => {
+  const f = open()
+  try {
+    const stored = ["reviewer", "Agent2", "a.b_c-d", "x".repeat(64), "", "has space", "x".repeat(65), "naïve", ".leading-dot", "-leading-dash",
+      "trailing\n", " padded", "UPPER", "line\nbreak", "tab\tx", "ünï", "emoji😀"]
+    const sessions = stored.map((agent, index) => {
+      const session = "S" + index
+      f.witness.bound(session, () => f.store.record({ session_id: session, agent }, undefined, { kind: "claim", statement: "s" }))
+      return { agent, session }
+    })
+    const exact = new Set(["reviewer", "Agent2", "a.b_c-d", "x".repeat(64), "UPPER"])
+    for (const { agent, session } of sessions)
+      expect(available(f.witness.timeline(session)).events.map(event => event.agent), JSON.stringify(agent)).toEqual([exact.has(agent) ? agent : "Agent"])
+  } finally { f.close() }
+})
+
+test("the agent comes only from the verified bytes: a stored agent that was rewritten makes the Session unavailable, never relabelled", () => {
+  const f = open()
+  try {
+    const row = claim(f, "A")
+    const original = (f.db.query("SELECT data FROM ledger WHERE id=?").get(row.id) as { data: string }).data
+    expect(JSON.parse(original).agent).toBe("fixture-engineer")
+    // Not a Loom write: the bytes, and so their hash, change. The projection refuses them instead of reading a new label.
+    for (const agent of ["someone-else", 7, null]) {
+      f.db.query("UPDATE ledger SET data=? WHERE id=?").run(JSON.stringify({ ...JSON.parse(original), agent }), row.id)
+      expect(f.witness.timeline("A"), String(agent)).toEqual({ status: "unavailable", reason: "row" })
+    }
+    f.db.query("UPDATE ledger SET data=? WHERE id=?").run(original, row.id)
+    expect(available(f.witness.timeline("A")).events.map(event => event.agent)).toEqual(["fixture-engineer"])
+  } finally { f.close() }
+})
+
+test("the released fact is exactly kind, recorded time and agent, and is the same projection the owner reads", () => {
+  const f = open()
+  try {
+    const observer = new Observer(f.store)
+    const call = { sessionID: "A", agent: "reviewer", messageID: "m", id: "c1", tool: "TOOL-NAME-SECRET", input: { command: "x" } }
+    f.witness.bound("A", () => observer.before(call))
+    f.witness.bound("A", () => observer.after({ ...call, status: "error", error: { format: "loom-tool-error/v1", message: "OUTCOME-SECRET" } } as never))
+    const events = available(f.witness.timeline("A")).events
+    expect(events.map(event => event.host_status)).toEqual([undefined, "error"]) // The owner keeps the status; it is never released.
+    const released = events.map(releasedFact)
+    expect(released.map(fact => Object.keys(fact))).toEqual([["kind", "recorded_at", "agent"], ["kind", "recorded_at", "agent"]])
+    expect(released.map(fact => fact.agent)).toEqual(["reviewer", "reviewer"])
+    const text = JSON.stringify(released)
+    for (const secret of ["TOOL-NAME-SECRET", "OUTCOME-SECRET", "error", "record_id", "seq", events[0]!.record_id]) expect(text).not.toContain(secret)
   } finally { f.close() }
 })
 
@@ -119,7 +169,7 @@ test("a rolled-back write is discarded and does not disturb the witness or later
     expect(f.witness.state).toBe("active")
     expect(available(f.witness.timeline("A")).events).toEqual([])
     const later = claim(f, "A")
-    expect(available(f.witness.timeline("A")).events).toEqual([{ record_id: later.id, seq: f.seqOf(later.id), kind: "claim", recorded_at: later.created_at }])
+    expect(available(f.witness.timeline("A")).events).toEqual([{ record_id: later.id, seq: f.seqOf(later.id), kind: "claim", recorded_at: later.created_at, agent: "fixture-engineer" }])
     // A real Store transaction that throws before committing is the same discard.
     expect(() => f.witness.bound("A", () => f.store.record(actor("A"), { action_id: "missing" }, { kind: "claim", statement: "x" }))).toThrow("Unknown Action")
     expect(f.witness.state).toBe("active")
@@ -411,9 +461,12 @@ test("no tool, route, log or other module can reach the witness or its projectio
   const root = join(import.meta.dir, "..")
   const sources = readdirSync(join(root, "src")).filter(name => name.endsWith(".ts")).map(name => join("src", name)).concat("server.ts")
   const importers = sources.filter(path => /session-witness/.test(readFileSync(join(root, path), "utf8"))).sort()
-  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts"])
+  // The Session journal (ADR-005 section B) is the one owner-side reader, handed the witness by the core setup closure.
+  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts"])
+  expect(readFileSync(join(root, "src/session-journal.ts"), "utf8")).toMatch(/import type \{ SessionWitness \} from "\.\/session-witness\.js"/)
   const referencing = sources.filter(path => /sessionTimeline|sessionWitness|SessionWitness/.test(readFileSync(join(root, path), "utf8"))).sort()
-  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-witness.ts"])
-  // The packaged entry reads only the catalog and companion handle from the setup result.
+  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-witness.ts"])
+  // The packaged entry and the listener reach the journal only through its closed `respond` seam.
   expect(readFileSync(join(root, "server.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline/)
+  expect(readFileSync(join(root, "src/dashboard-listener.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline|session-witness/)
 })

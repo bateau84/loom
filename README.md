@@ -208,11 +208,20 @@ than adding a second entry, for example:
 Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
 There is no pairing step. The site lists the Sessions of the OpenCode instance
 that started it as opaque names (“Session 1”, “Session 2”, …), including
-archived, child and unplanned Sessions. Selecting one says that its history
-isn't available yet. It is read-only, shows no titles, paths, times or
-history, and does not list other open OpenCode instances. It is not a
-timeline. Programs on the same computer can read what it serves, and an
-unrelated website cannot. If the port is occupied, Loom does not take it
+archived, child and unplanned Sessions. Selecting one opens its **journal**: a
+dated list of the activity that same OpenCode instance recorded and could verify
+for that Session, each entry showing only a fixed kind (for example “Tool
+started”, “Claim”), when Loom recorded it and the configured agent that did it.
+Parent and Child Sessions appear as links (only between Sessions this instance
+recorded, and only on the exact OpenCode version Loom is qualified for), with a
+named return. The journal is not a complete history: earlier work, other
+instances and some later activity can be missing, and a Session with nothing
+verified says so without claiming that nothing happened. It is read-only, shows
+no titles, paths, tool or skill names, text, outcomes or Plans, and does not
+list other open OpenCode instances. Programs on the same computer can read what
+it serves, and an unrelated website cannot. See
+[ADR-005](docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md)
+and [DS-004](docs/design/design-spec/ds-004-loom-ltd-journal.md). If the port is occupied, Loom does not take it
 over or try another port, and the instance that did not get the port serves
 nothing. An instance whose Loom failed to start does not take the port. Other
 listener errors are reported as warnings without disabling the plugin.

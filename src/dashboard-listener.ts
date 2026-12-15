@@ -1,17 +1,20 @@
 import { createServer, type Server } from "node:http"
 import { catalogPage } from "./dashboard-page.js"
 import type { SessionCatalog } from "./session-catalog.js"
+import { UNAVAILABLE_BODY, type SessionJournal } from "./session-journal.js"
 
 // One exclusive IPv4 loopback listener on the configured port (BR-011, ADR-004).
-// It serves one inert page and two read-only data routes backed by the neutral
-// Session catalog of the plugin instance that won the bind. There is no
-// pairing, credential, CORS, redirect or write route; every request that is not
-// a same-origin page script request gets an empty 404.
+// It serves one inert page and three read-only data routes backed by the neutral
+// Session catalog and the Session journal (ADR-005 section B) of the plugin
+// instance that won the bind. There is no pairing, credential, CORS, redirect or
+// write route; every request that is not a same-origin page script request gets
+// an empty 404.
 
 const MAX_BODY = 1024
 export const CATALOG_HEADER = "x-loom-catalog"
+const ROUTES = ["/catalog/sessions", "/catalog/session", "/catalog/session/timeline"]
 
-export async function startDashboardListener(port: number, options?: { catalog?: SessionCatalog }): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
+export async function startDashboardListener(port: number, options?: { catalog?: SessionCatalog; journal?: SessionJournal }): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Dashboard port must be an integer from 1 to 65535")
   const origin = `http://127.0.0.1:${port}`
   const catalog = options?.catalog
@@ -33,7 +36,7 @@ export async function startDashboardListener(port: number, options?: { catalog?:
       response.end(catalogPage.html)
       return
     }
-    const route = request.url === "/catalog/sessions" || request.url === "/catalog/session" ? request.url : undefined
+    const route = ROUTES.find(candidate => candidate === request.url)
     const declared = request.headers["content-length"]
     if (!local || closed || !route || request.method !== "POST" || rawValues("origin") !== 1 ||
         request.headers.origin !== origin || request.headers["content-type"] !== "application/json" ||
@@ -43,10 +46,16 @@ export async function startDashboardListener(port: number, options?: { catalog?:
       response.end()
       return
     }
-    const reply = (status: number, data?: object) => {
+    const replyJSON = (json: string) => {
       if (response.destroyed || closed) return
-      response.writeHead(status, data ? { ...headers, "Content-Type": "application/json" } : headers)
-      response.end(data ? JSON.stringify(data) : undefined)
+      response.writeHead(200, { ...headers, "Content-Type": "application/json" })
+      response.end(json)
+    }
+    const reply = (status: number, data?: object) => {
+      if (status === 200 && data) return replyJSON(JSON.stringify(data))
+      if (response.destroyed || closed) return
+      response.writeHead(status, headers)
+      response.end()
     }
     try {
       const chunks: Buffer[] = []
@@ -72,6 +81,15 @@ export async function startDashboardListener(port: number, options?: { catalog?:
       }
       const handle = (body as { handle?: unknown }).handle
       if (typeof handle !== "string") { reply(400); return }
+      if (route === "/catalog/session/timeline") {
+        const continuation = (body as { continuation?: unknown }).continuation
+        if (continuation !== undefined && typeof continuation !== "string") { reply(400); return }
+        // The journal verifies and serializes in one synchronous block and hands
+        // `replyJSON` the final bytes in that same turn; nothing here may sit between.
+        if (!options?.journal) { replyJSON(UNAVAILABLE_BODY); return }
+        await options.journal.respond(handle, continuation, replyJSON)
+        return
+      }
       const selected = await catalog.select(handle)
       reply(200, selected === "unavailable" || !catalog.live() ? unavailable : { status: "ok", ...selected })
     } catch {
