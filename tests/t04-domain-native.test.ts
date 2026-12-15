@@ -336,8 +336,12 @@ test("returned page recording replays controlled basis before the real Store app
   const actual={actor,message_id:inv.messageID,call_id:inv.callID,store_instance_id:registry.instance,
     location:{directory:f.project,project_id:"t03-local",workspace_id:null,state_path:f.path}}
   let version=1,available=true,generation=1,changeFinal=false
+  let pauseFinal:undefined|(()=>Promise<void>)
   const authority={invocation:inv,limits,inventoryResources:[f.path],assertRoute(){},assertAudience(){},assertSession(){},
-    assertBasis(){},assertNative(request:any){if(changeFinal&&request.metadata.view_sha256)generation++},
+    assertBasis(){},async assertNative(request:any){if(request.metadata.view_sha256){
+      if(changeFinal)generation++
+      if(pauseFinal)await pauseFinal()
+    }},
     controlledTask:{resource:"fixture:controlled",async read(keys:any[]){
       if(!available)return []
       const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
@@ -382,6 +386,18 @@ test("returned page recording replays controlled basis before the real Store app
     await expect(record(ref)).rejects.toThrow()
     expect(count(f.db)).toBe(before)
     changeFinal=false
+    let entered!:()=>void, resume!:()=>void
+    const reached=new Promise<void>(resolve=>{entered=resolve})
+    const gate=new Promise<void>(resolve=>{resume=resolve})
+    pauseFinal=async()=>{entered();await gate}
+    const outcome=record(ref).then(()=>({error:undefined}),error=>({error}))
+    try{
+      await Promise.race([reached,outcome.then(()=>{throw new Error("record completed before final assertion paused")})])
+      generation++
+    }finally{resume()}
+    expect((await outcome).error).toBeInstanceOf(SemanticReadInvalidated)
+    expect(count(f.db)).toBe(before)
+    pauseFinal=undefined
     await record(ref,second)
     expect(count(f.db)).toBe(before+1)
   }finally{registry.clear();f.close()}
