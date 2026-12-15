@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-08T00:00:00Z
 ---
 
+## 2026-12-15
+
+- Explained how [compact continuation](/docs/architecture/design/ard-004-context-relevance.md#compact-output) preserves whole criteria and points back to the selected Task's Plan revision.
+
 ## 2026-12-13
 
 - Added [managed scratch and work](/docs/architecture/design/ard-020-managed-workspaces.md): stable owned paths, logical retention, separate holders/owners, transactional lifecycle observations, explicit disposition and non-destructive recovery. Reconciled the current [implementation boundary](/docs/architecture/design/ard-001-implementation-boundaries.md) and [tool discovery contract](/docs/architecture/spec/ars-013-tool-discovery.md). Historical installed-host evidence remains unchanged; the new capability requires separate installed qualification.

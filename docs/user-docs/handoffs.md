@@ -39,6 +39,13 @@ context preview. It is not a full-text injection or a newly generated summary.
 The source task can differ from the destination, but the Action must match.
 Missing, wrong-kind and cross-Action pins fail before saving the selection.
 
+Check the destination task's rules before acting. A compact continuation may
+show “Retry transient GET failures” and still omit an exception. If
+`task.criteria_omitted` is present, pass `task.read_plan.input` to `loom_plan`
+and find the node whose `id` matches `task.id` in `result.nodes`. Read its
+full `criteria` list. The request pins the revision you saw. If the plan has
+changed since then, refresh the selection and reconcile the changes.
+
 Read the full result without inheriting the destination task's filter:
 
 ```json

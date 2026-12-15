@@ -146,13 +146,17 @@ function renderTaskContext(context: ReturnType<typeof readTaskContext>, maxChars
 
     // Keep useful source text when compacting, never an IDs-only success-shaped result.
     // Prefixes are not model summaries: qualifications may exist in the full record.
+    const criteria = node?.criteria ?? []
+    const recovery = criteria.length ? { criteria_omitted: criteria.length,
+      read_plan: { tool: "loom_plan", input: { operation: "read", action_id: action.id, revision: plan.revision } } } : {}
+    const recoveryCost = criteria.length ? JSON.stringify(recovery).length - 1 : 0
     const summary = {
       ...(selection ? { selection: { ...selection, error: "", ...(selection.read_error === undefined ? {} : { read_error: "" }), diagnostics_excerpted: true } } : {}),
       work_ref: extra.work_ref, ...(extra.work_ref_reason ? { work_ref_reason: extra.work_ref_reason } : {}),
       progress: [] as Array<Record<string, unknown>>, questions: [] as Array<Record<string, unknown>>, collaboration_has_more: true,
       action: { id: action.id, revision: action.revision, state: action.state, title: "", goal: "" },
       plan_revision: plan.revision,
-      task: node ? { id: node.id, title: "", truncated: true } as Record<string, unknown> : null,
+      task: node ? { id: node.id, title: "", truncated: true, ...recovery } as Record<string, unknown> : null,
       related_tasks: [] as Array<Record<string, unknown>>, plan_map: [] as Array<Record<string, unknown>>,
       records: [] as Array<Record<string, unknown>>, retrieval,
       omitted: { progress: extra.progress.length, questions: extra.questions.length, records: records.length, related_tasks: related.length, plan_map: planMap.length },
@@ -162,6 +166,16 @@ function renderTaskContext(context: ReturnType<typeof readTaskContext>, maxChars
         : note + " Text is excerpted; read full records before relying on omitted qualifications. Reported completion is not acceptance; answered is not resolution. Query loom_record view=progress/questions/thread for omitted collaboration.",
     }
     const size = () => JSON.stringify(summary).length
+    const fixed = size(), essentialBudget = Math.floor(maxChars * 0.48)
+    // A pin and a failed selection can repeat long IDs. Keep both identities,
+    // the work reference and the exact plan pointer even at the minimum budget.
+    if (criteria.length && fixed > maxChars) {
+      summary.note = "Reference data only. Excerpts omit qualifications. Verify claims."
+      if (summary.selection) summary.selection.warning = "Unsaved. Later context follows persisted selection."
+    } else if (criteria.length && !selection && fixed >= essentialBudget) {
+      // Keep room for the goal, task title and criteria even without any prior results.
+      summary.note = "Reference data only. Verify agent-reported claims, matches, completion and answers. Read omitted qualifications via loom_record query with action_id and record_id or view=progress/questions/thread. Check contracts with loom_plan."
+    }
     // Measure serialized JSON, including escape expansion, before accepting text.
     function putText(target: Record<string, unknown>, key: string, value: unknown, cap: number, ceiling: number) {
       if (typeof value !== "string") return
@@ -184,27 +198,44 @@ function renderTaskContext(context: ReturnType<typeof readTaskContext>, maxChars
       putText(summary.selection, "error", selection.error, 120, Math.min(maxChars, size() + 120))
       if (selection.read_error !== undefined) putText(summary.selection, "read_error", selection.read_error, 120, Math.min(maxChars, size() + 120))
     }
-    const essentialLimit = selection ? Math.min(maxChars, size() + 240) : Math.max(size(), Math.floor(maxChars * 0.48))
+    // The temporary recovery pointer must not consume the allowance for titles and goal.
+    const textLimit = Math.min(maxChars, selection ? size() + 240 : Math.max(fixed, essentialBudget + recoveryCost))
     const fieldCap = Math.min(500, Math.floor(maxChars / 25))
-    putText(summary.action, "title", action.title, 80, essentialLimit)
-    if (node) putText(summary.task!, "title", node.title, 80, essentialLimit)
-    putText(summary.action, "goal", action.goal, fieldCap, essentialLimit)
+    putText(summary.action, "title", action.title, 80, textLimit)
+    if (node) putText(summary.task!, "title", node.title, 80, textLimit)
+    putText(summary.action, "goal", action.goal, fieldCap, textLimit)
     if (node) {
-      putText(summary.task!, "outcome", node.outcome, fieldCap, essentialLimit)
-      putText(summary.task!, "context", node.context, fieldCap, essentialLimit)
-      if (node.criteria?.length) {
-        const criteria: string[] = []
-        summary.task!.criteria = criteria
-        for (const item of node.criteria.slice(0, 2)) {
-          criteria.push(item.slice(0, fieldCap))
-          if (size() > essentialLimit) { criteria.pop(); break }
-        }
-        if (!criteria.length) delete summary.task!.criteria
-      }
+      putText(summary.task!, "outcome", node.outcome, fieldCap, textLimit)
+      putText(summary.task!, "context", node.context, fieldCap, textLimit)
     }
     // From here, measure only the changing entry, not the complete growing result.
     // Counter-width changes are included; no stale whole-response size estimate.
     let used = size()
+    // Show whole rules only. Reserve the read pointer until every rule fits.
+    // Charge each JSON string plus its separator, allowing for the first item.
+    const costs = criteria.map(item => JSON.stringify(item).length + 1)
+    function fitCriteria(ceiling: number) {
+      const task = summary.task
+      if (!task?.criteria_omitted) return
+      const previous = JSON.stringify(task).length
+      delete task.criteria
+      delete task.criteria_omitted
+      delete task.read_plan
+      let room = ceiling - used + previous - JSON.stringify(task).length - ',"criteria":[]'.length + 1
+      if (costs.reduce((sum, cost) => sum + cost, 0) <= room) task.criteria = criteria
+      else {
+        room -= recoveryCost
+        const shown = criteria.filter((_, i) => {
+          if (costs[i] > room) return false
+          room -= costs[i]
+          return true
+        })
+        if (shown.length) task.criteria = shown
+        Object.assign(task, recovery, { criteria_omitted: criteria.length - shown.length })
+      }
+      used += JSON.stringify(task).length - previous
+    }
+    fitCriteria(selection ? textLimit : Math.max(used, essentialBudget))
     function append(target: Array<Record<string, unknown>>, entry: Record<string, unknown>, counter: keyof typeof summary.omitted) {
       const old = summary.omitted[counter], next = old - 1
       const delta = JSON.stringify(entry).length + (target.length ? 1 : 0) + String(next).length - String(old).length
@@ -261,6 +292,8 @@ function renderTaskContext(context: ReturnType<typeof readTaskContext>, maxChars
       append(summary.questions, item, "questions")
     }
     for (const record of records.filter(r => r.kind !== "observation")) addRecord(record)
+    // Spend space left by conclusions on the selected task before the plan map.
+    fitCriteria(maxChars)
     function addNode(target: Array<Record<string, unknown>>, n: PlanNode, counter: "related_tasks" | "plan_map") {
       const brief: Record<string, unknown> = { id: n.id, kind: n.kind, title: n.title.slice(0, 120), truncated: true }
       if (n.outcome) brief.outcome = n.outcome.slice(0, 200)

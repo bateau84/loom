@@ -57,6 +57,45 @@ test("registered context mode persists through reads, reselection and automatic 
   } finally { await f.close() }
 })
 
+test("explicit and automatic continuation point to the original task when a rule cannot fit", async () => {
+  const f = await fixture()
+  try {
+    const action_id = (await f.invoke("action", { operation: "create", title: "HTTP client",
+      goal: "Maintain HTTP client reliability" }, "writer")).result.id
+    const criteria = ["Retry transient GET failures.", "Stop after three attempts.", "Never retry POST requests."]
+    // The fixture caps context at 2,000 characters. Unrelated titles force a compact view.
+    const others = Array.from({ length: 40 }, (_, i) =>
+      ({ id: `other-${i}`, kind: "task", title: `Document compatibility for endpoint ${i}` }))
+    const task = { id: "work", kind: "task", title: "Bounded retries", criteria }
+    const save = (expected_revision: number, rules: string[]) => f.invoke("plan", {
+      operation: "save", action_id, expected_revision, nodes: [{ ...task, criteria: rules }, ...others],
+    }, "writer")
+    await save(0, criteria)
+    const read = () => f.invoke("context", { action_id, node_id: "work", mode: "continuation" }, "review", "investigator")
+    const first = await read()
+    expect(first.result.action).toMatchObject({ title: "HTTP client", goal: "Maintain HTTP client reliability" })
+    expect(first.result.task.title).toBe(task.title)
+    expect(first.result.task.criteria).toEqual(criteria)
+    expect(first.result.task).not.toHaveProperty("read_plan")
+    expect((await f.context("review", "investigator")).task.criteria).toEqual(criteria)
+
+    const longer = [...criteria, "Check this exception. ".repeat(80)]
+    await save(1, longer)
+    const response = await read()
+    expect(JSON.stringify(response).length).toBeLessThanOrEqual(2000)
+    const preview = response.result.task
+    expect(preview).toMatchObject({ id: "work", criteria, criteria_omitted: 1,
+      read_plan: { tool: "loom_plan", input: { operation: "read", action_id, revision: 2 } } })
+    expect((await f.context("review", "investigator")).task.read_plan).toEqual(preview.read_plan)
+
+    // A later save must not change what the recovery request reads.
+    await save(2, ["New contract"])
+    const original = (await f.invoke("plan", preview.read_plan.input, "review", "investigator")).result
+    expect(original.revision).toBe(2)
+    expect(original.nodes.find((node: any) => node.id === preview.id).criteria).toEqual(longer)
+  } finally { await f.close() }
+})
+
 test("registered handoff pointer survives sampling and reads the full dependency record", async () => {
   const f = await fixture()
   try {
