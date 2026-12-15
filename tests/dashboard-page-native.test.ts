@@ -2,6 +2,7 @@ import { test, expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { createServer } from "node:net"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
+import type { SessionTimelinePosition } from "../src/engineering-history.js"
 import { hostile, nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
 import { witnessedJournal, type WitnessedJournal } from "./helpers/witnessed-journal.js"
 
@@ -790,7 +791,7 @@ test("the page shows the owner's recorded order oldest first, keeps one date tog
     for (let n = 69; n >= 0; n--) site.record("ses_0", "reviewer", "claim", stamp(n))
     const programmatic = () => {
       const events: Array<{ recorded_at: string; tied: boolean }> = []
-      let after: { recorded_at: string; seq: number } | undefined
+      let after: SessionTimelinePosition | undefined
       for (let guard = 0; guard < 10; guard++) {
         const page = site.witness.timeline("ses_0", { ...(after ? { after } : {}), limit: 50 })
         if (page.status !== "available") throw new Error("unavailable")
@@ -827,6 +828,141 @@ test("the page shows the owner's recorded order oldest first, keeps one date tog
     expect(headingsOf(tab)).toEqual(expected)
     expect(tab.dom.text("reading-note")).toContain("oldest first")
     expect(tab.dom.text("reading-note")).not.toContain("in the order it recorded them")
+  })
+})
+
+// DS-004 "Recovery and continuity": on Back or a named return the prior eligible reading range comes back, re-read and
+// rechecked, with the invoking control focused; when it cannot be safely restored the view is the changed one.
+const secs = (n: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + n * 1000).toISOString()
+/** 120 facts for ses_0 with a tie group of four that would straddle the first page: three pages of 48, 50 and 22. */
+const longJournal = (site: WitnessedJournal) => {
+  for (let i = 0; i < 120; i++) site.record("ses_0", i % 2 ? "reviewer" : "coder", "claim", secs(i < 48 ? i : i < 52 ? 48 : i - 3))
+}
+const familyRows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0" }]
+const loadAll = async (tab: Tab) => {
+  await until("first page", () => entriesOf(tab).length === 48)
+  tab.click("more"); await until("second page", () => entriesOf(tab).length === 98)
+  tab.click("more"); await until("third page", () => entriesOf(tab).length === 120)
+}
+const tieMarks = (tab: Tab) => entriesOf(tab).map(item => item.className === "tie")
+
+test("a named return after several pages restores the whole range read, the tie marks and the invoking link, re-reading it", async () => {
+  await withSite(nativeInventory(familyRows), async (origin, site) => {
+    longJournal(site); site.record("ses_1", "worker", "claim", secs(5))
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Session 1")
+    await loadAll(tab)
+    const before = { times: entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime")), ties: tieMarks(tab), headings: headingsOf(tab) }
+    expect(before.ties.filter(Boolean)).toHaveLength(4)
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    const sentBefore = tab.sent.length
+    tab.click("return")
+    await until("parent range restored", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 120)
+    await until("focus on the invoking link", () => tab.dom.active === linksIn(tab, "children")[0])
+    // Everything read before is back, in the same order, with the same tie qualification and dates.
+    expect(entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime"))).toEqual(before.times)
+    expect(tieMarks(tab)).toEqual(before.ties)
+    expect(headingsOf(tab)).toEqual(before.headings)
+    // It was re-read (the first page and both continuations), not replayed from memory, and the later-activity control is as it was.
+    const reread = tab.sent.slice(sentBefore).filter(request => request.path === "/catalog/session/timeline").map(request => JSON.parse(request.body))
+    expect(reread.map(body => body.continuation !== undefined)).toEqual([false, true, true])
+    expect(tab.dom.visible("more")).toBe(false)
+    expect((tab.history.state as { through?: string }).through).toBe(before.times.at(-1) ?? undefined)
+    // Browser Back to the parent from the child behaves the same way, with the range, after another visit.
+    linksIn(tab, "children")[0]!.click()
+    await until("child again", () => tab.dom.text("h-session") === "Session 2")
+    tab.history.back()
+    await until("restored by browser Back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 120)
+  })
+})
+
+test("a named return restores what was read plus work committed meanwhile, in place and tie-marked; it is the changed view when the journal no longer verifies", async () => {
+  await withSite(nativeInventory(familyRows), async (origin, site) => {
+    longJournal(site); site.record("ses_1", "worker", "claim", secs(5))
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Session 1")
+    await loadAll(tab)
+    // 1. Work committed later than everything read is simply more of the same journal.
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    site.record("ses_0", "late", "claim", secs(1000))
+    tab.click("return")
+    await until("restored with the later work", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 121)
+    expect(entriesOf(tab).at(-1)!.textContent).toContain("late")
+    // 2. The owner's clock was set back and work committed inside the range already read. The return is a fresh read of
+    //    that range: everything read before is back, the new work sits in place with the tie it creates marked, and
+    //    nothing is skipped.
+    const readBefore = entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime"))
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    site.record("ses_0", "architect", "concern", secs(20))
+    tab.click("return")
+    await until("restored with the new work in place", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 122)
+    const restored = entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime"))
+    expect(restored).toEqual([...readBefore, secs(20)].sort())
+    const architect = entriesOf(tab).filter(item => item.textContent.includes("architect"))
+    expect(architect).toHaveLength(1)
+    expect(architect[0]!.className).toBe("tie")
+    expect(entriesOf(tab).filter(item => within(item, "time")!.getAttribute("datetime") === secs(20)).every(item => item.className === "tie")).toBe(true)
+    await until("focus on the invoking link", () => tab.dom.active === linksIn(tab, "children")[0])
+    // 3. When the journal no longer verifies (a recorded row of it changed) there is nothing safe to restore.
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    const row = site.db.query("SELECT id FROM ledger WHERE session_id='ses_0' ORDER BY seq LIMIT 1").get() as { id: string }
+    site.db.query("UPDATE ledger SET data=replace(data,'claim','claiM') WHERE id=?").run(row.id)
+    tab.click("return")
+    await until("changed view", () => tab.dom.views()[0] === "changed")
+    expect(entriesOf(tab)).toEqual([])
+    expect(tab.active()).toBe("h-changed")
+  })
+})
+
+test("a continuation over a range that changed while reading is the changed view, not a shorter page; one that did not change continues", async () => {
+  await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
+    for (let i = 0; i < 60; i++) site.record("ses_0", "reviewer", "claim", secs(i))
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 50)
+    // Healthy: later work is just on the next page.
+    site.record("ses_0", "coder", "result", secs(900))
+    tab.click("more")
+    await until("rest", () => entriesOf(tab).length === 61)
+    expect(entriesOf(tab).at(-1)!.textContent).toContain("coder")
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 1")
+    await until("first page again", () => entriesOf(tab).length === 50)
+    // Changed: the clock was set back, and work committed inside the range read, before the continuation.
+    site.record("ses_0", "architect", "concern", secs(25))
+    tab.click("more")
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(entriesOf(tab)).toEqual([])
+    expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
+  })
+})
+
+test("when the range read before cannot be reached again the view is the changed one, not a shorter journal", async () => {
+  // A Session whose first page no longer has a continuation where the reader had loaded more is the changed view.
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    const fact = (n: number) => ({ kind: "claim", recorded_at: secs(n), agent: "reviewer" })
+    let single = false
+    const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
+      ? { facts: [fact(1), fact(2)], continuation: single ? null : hex("d") } : { facts: [fact(3)], continuation: null }))
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 2)
+    tab.click("more")
+    await until("both pages", () => entriesOf(tab).length === 3)
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list")
+    single = true
+    tab.history.forward()
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(entriesOf(tab)).toEqual([])
   })
 })
 
@@ -1034,11 +1170,20 @@ test("later activity is appended with focus on its first entry, and a failure or
     expect(tab.dom.visible("more")).toBe(false)
     expect(tab.dom.active).toBe(entriesOf(tab)[100])
     expect(tab.dom.text("announce")).toBe("20 later entries added.")
-    // A reload of the destination starts at the first page again; appended pages are not replayed.
+    // Leaving and coming back re-reads the whole range that was read (all three pages), not just the first.
     tab.click("back")
     await until("list again", () => tab.dom.views()[0] === "list")
     tab.history.forward()
-    await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50)
+    await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 120)
+    tab.click("back")
+    await until("list once more", () => tab.dom.views()[0] === "list")
+    tab.history.forward()
+    await until("restored again", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 120)
+    // A tab that has only read the first page has only that page to restore.
+    tab.click("project")
+    await until("fresh list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 1")
+    await until("first page only", () => entriesOf(tab).length === 50)
     // The owner stops answering a continuation: the view is a changed one, not a silent truncation.
     tab.setNetwork(true)
     const sent = tab.sent.length

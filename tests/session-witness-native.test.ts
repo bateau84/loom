@@ -7,7 +7,7 @@ import { Store, type LedgerInsertObserver, type SQL } from "../src/store.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
 import { Observer } from "../src/context.js"
 import { SessionWitness, WITNESS_LIMITS, type WitnessIncarnation } from "../src/session-witness.js"
-import { releasedFact, type SessionTimeline, type SessionTimelineUnavailable } from "../src/engineering-history.js"
+import { releasedFact, type SessionTimeline, type SessionTimelinePosition, type SessionTimelineUnavailable } from "../src/engineering-history.js"
 
 // ADR-005 section A. Every case uses real Store instances over one SQLite file
 // and the real bun:sqlite connection adapter; nothing here injects witness state.
@@ -290,7 +290,7 @@ test("verification covers every admitted row for every page, including rows befo
     const rows = recordAt(f, "A", Array.from({ length: 7 }, (_, i) => T(i)))
     const first = available(f.witness.timeline("A", { limit: 3 }))
     expect(first.events.map(event => event.record_id)).toEqual(rows.slice(0, 3))
-    expect(first.next_after).toEqual({ recorded_at: T(2), seq: f.seqOf(rows[2]!) })
+    expect(first.next_after).toEqual({ recorded_at: T(2), seq: f.seqOf(rows[2]!), consumed: expect.stringMatching(/^[a-f0-9]{64}$/) })
     const second = available(f.witness.timeline("A", { after: first.next_after!, limit: 3 }))
     expect(second.events.map(event => event.record_id)).toEqual(rows.slice(3, 6))
     const last = available(f.witness.timeline("A", { after: second.next_after!, limit: 3 }))
@@ -447,14 +447,17 @@ test("the admitted-row bound stops admission without evicting or recording anyth
     expect(f.witness.state).toBe("active")
     const lastSeq = (f.db.query("SELECT max(seq) AS seq FROM ledger").get() as { seq: number }).seq
     expect(lastSeq).toBe(total)
-    const stored = (seq: number) => JSON.parse((f.db.query("SELECT data FROM ledger WHERE seq=?").get(seq) as { data: string }).data).created_at as string
-    const before = WITNESS_LIMITS.admittedRows - 2
-    const tail = available(f.witness.timeline("A", { after: { recorded_at: stored(before), seq: before }, limit: 50 }))
-    // Row 49,999 and 50,000 are still there (nothing evicted); row 50,001 was never admitted. Thousands of rows
-    // share a millisecond here, so this also shows a huge tie group is one verified, bounded Session.
-    expect(tail.events.map(event => event.seq)).toEqual([WITNESS_LIMITS.admittedRows - 1, WITNESS_LIMITS.admittedRows])
-    expect(tail.next_after).toBeNull()
-    expect(available(f.witness.timeline("A", { limit: 1 })).next_after?.seq).toBe(1)
+    // Rows 1..50,000 are admitted and kept (nothing evicted); row 50,001 was never admitted. Walking 1,000 pages of
+    // a 50,000-row Session would re-verify it each time, so the admitted rows are read from the witness itself.
+    const admitted = (f.witness as unknown as { admitted: Map<string, Array<{ seq: number }>> }).admitted.get("A")!
+    expect([admitted.length, admitted[0]!.seq, admitted.at(-1)!.seq]).toEqual([WITNESS_LIMITS.admittedRows, 1, WITNESS_LIMITS.admittedRows])
+    // Thousands of rows share a few milliseconds, yet the whole Session is one verified, bounded read. The first page
+    // is the oldest rows (it may end early at a tie-group boundary) and has a continuation.
+    const first = available(f.witness.timeline("A", { limit: 50 }))
+    expect(first.events.length).toBeGreaterThan(0)
+    expect(first.events.length).toBeLessThanOrEqual(50)
+    expect(first.events.map(event => event.seq)).toEqual(Array.from({ length: first.events.length }, (_, i) => i + 1))
+    expect(first.next_after?.seq).toBe(first.events.length)
     const stillBound = claim(f, "B")
     expect(available(f.witness.timeline("B")).events).toEqual([])
     expect(stillBound.session_id).toBe("B")
@@ -470,7 +473,7 @@ function recordAt(f: Fixture, session: string, times: string[]) {
 }
 const walk = (f: Fixture, session: string, limit: number) => {
   const pages: Array<ReturnType<typeof available>> = []
-  let after: { recorded_at: string; seq: number } | undefined
+  let after: SessionTimelinePosition | undefined
   for (let guard = 0; guard < 100; guard++) {
     const page = available(f.witness.timeline(session, { ...(after ? { after } : {}), limit })) as ReturnType<typeof available> & { next_after?: typeof after | null }
     pages.push(page)
@@ -523,12 +526,77 @@ test("a continuation resumes strictly after the last returned position in record
     const rows = recordAt(f, "A", Array.from({ length: 7 }, (_, i) => T(40 - i * 5))) // Recorded newest-first: reverse of time order.
     const pages = walk(f, "A", 3)
     expect(pages.flatMap(page => page.events.map(event => event.record_id))).toEqual([...rows].reverse())
-    const second = (pages[0] as unknown as { next_after: { recorded_at: string; seq: number } }).next_after
+    const second = (pages[0] as unknown as { next_after: SessionTimelinePosition }).next_after
     // A change to the row that is OLDEST by time but newest by insertion, on a page already returned, still voids later pages.
     f.db.query("UPDATE ledger SET data=replace(data,'at ','AT ') WHERE id=?").run(rows[6]!)
     expect(f.witness.timeline("A", { after: second, limit: 3 })).toEqual({ status: "unavailable", reason: "row" })
-    expect(() => f.witness.timeline("A", { after: { recorded_at: "yesterday", seq: 1 }, limit: 3 })).toThrow()
-    expect(() => f.witness.timeline("A", { after: { recorded_at: T(1), seq: -1 }, limit: 3 })).toThrow()
+    expect(() => f.witness.timeline("A", { after: { ...second, recorded_at: "yesterday" }, limit: 3 })).toThrow()
+    expect(() => f.witness.timeline("A", { after: { ...second, seq: -1 }, limit: 3 })).toThrow()
+  } finally { setSystemTime(); f.close() }
+})
+
+// A continuation names the range already read (its recorded-order prefix, with each entry's tie qualification). It
+// continues only while that range is unchanged; otherwise the read is "revised" and the reader starts again.
+test("a continuation continues without omission while the range already read is unchanged, including work committed after it", () => {
+  const f = open()
+  try {
+    recordAt(f, "A", Array.from({ length: 6 }, (_, i) => T(i * 10)))
+    const first = available(f.witness.timeline("A", { limit: 3 }))
+    expect(first.events.map(event => event.recorded_at)).toEqual([T(0), T(10), T(20)])
+    // New work recorded later than everything read (and other Sessions' work) does not disturb the range.
+    const [later] = recordAt(f, "A", [T(100)])
+    recordAt(f, "B", [T(5)])
+    const second = available(f.witness.timeline("A", { after: first.next_after!, limit: 3 }))
+    expect(second.events.map(event => event.recorded_at)).toEqual([T(30), T(40), T(50)])
+    const third = available(f.witness.timeline("A", { after: second.next_after!, limit: 3 }))
+    expect(third.events.map(event => event.record_id)).toEqual([later])
+    expect(third.next_after).toBeNull()
+  } finally { setSystemTime(); f.close() }
+})
+
+test("a continuation is revised, never silently short, when work is committed before it with a clock set back, or when a tie changes", () => {
+  const cases: Array<[string, string, boolean]> = [
+    // [name, recorded time of the new commit, whether it falls inside the range already read]
+    ["before the cursor after a clock set-back", T(25), true],
+    ["equal to an entry already read (its tie qualification changes)", T(20), true],
+    ["equal to the cursor entry", T(40), true],
+    ["after the cursor (not part of the range read)", T(45), false],
+  ]
+  for (const [name, time, inside] of cases) {
+    const f = open()
+    try {
+      recordAt(f, "A", Array.from({ length: 6 }, (_, i) => T(i * 10))) // T(0) .. T(50); page of 5 reads T(0)..T(40)
+      const first = available(f.witness.timeline("A", { limit: 5 }))
+      expect(first.events).toHaveLength(5)
+      recordAt(f, "A", [time])
+      const second = f.witness.timeline("A", { after: first.next_after!, limit: 5 })
+      if (inside) {
+        expect(second, name).toEqual({ status: "unavailable", reason: "revised" })
+        // The fresh read has the new fact, with its tie qualification, in place.
+        const fresh = available(f.witness.timeline("A", { limit: 50 }))
+        expect(fresh.events.map(event => event.recorded_at), name).toContain(time)
+        expect(fresh.events.length, name).toBe(7)
+      } else {
+        expect(available(second).events.map(event => event.recorded_at), name).toEqual([T(45), T(50)])
+      }
+    } finally { setSystemTime(); f.close() }
+  }
+})
+
+test("the consumed-range identity cannot be forged or omitted, and covers every page read so far, not just the last", () => {
+  const f = open()
+  try {
+    recordAt(f, "A", Array.from({ length: 9 }, (_, i) => T(i)))
+    const first = available(f.witness.timeline("A", { limit: 3 }))
+    const second = available(f.witness.timeline("A", { after: first.next_after!, limit: 3 }))
+    expect(second.next_after!.consumed).not.toBe(first.next_after!.consumed)
+    // The second position's identity is of all six entries; the first position's of three. Swapping them is a revision.
+    expect(f.witness.timeline("A", { after: { ...second.next_after!, consumed: first.next_after!.consumed }, limit: 3 })).toEqual({ status: "unavailable", reason: "revised" })
+    expect(f.witness.timeline("A", { after: { ...first.next_after!, consumed: "0".repeat(64) }, limit: 3 })).toEqual({ status: "unavailable", reason: "revised" })
+    expect(() => f.witness.timeline("A", { after: { recorded_at: first.next_after!.recorded_at, seq: first.next_after!.seq } as never, limit: 3 })).toThrow()
+    expect(() => f.witness.timeline("A", { after: { ...first.next_after!, consumed: "not-a-digest" }, limit: 3 })).toThrow()
+    // Positive control: the genuine positions still continue.
+    expect(available(f.witness.timeline("A", { after: second.next_after!, limit: 3 })).events).toHaveLength(3)
   } finally { setSystemTime(); f.close() }
 })
 

@@ -150,6 +150,11 @@ function validState(state) {
     typeof state.label === "string" && LABEL.test(state.label) && !!state.list
 }
 function position(state) { return state.view === "session" ? state.list : state }
+// How far into a Session's journal the reader had read when this history entry was left: the recorded time of the
+// last entry shown (a plain time, never an identifier). Returning re-reads until that time is covered again.
+const horizonOf = state => typeof state.through === "string" && WHEN.test(state.through) ? state.through : ""
+const lastTime = facts => facts.length ? facts[facts.length - 1].at : ""
+const MAX_PAGES = 1000
 
 function show(name, focus) {
   for (const key of Object.keys(views)) views[key][0].hidden = key !== name
@@ -360,7 +365,7 @@ async function openJournal(target, via, key) {
   // "from" says what the previous history entry is, so Back to Sessions knows
   // whether the browser's own Back already reaches the list.
   current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: target.handle, label: target.label,
-    from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "" }
+    from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", through: page.unavailable ? "" : lastTime(page.facts) }
   history.pushState(current, "")
   enterSession(target, via, page, "")
 }
@@ -502,6 +507,9 @@ async function more() {
   const start = reading.facts.length
   reading.facts = reading.facts.concat(page.facts)
   reading.continuation = page.continuation
+  // Remember how far this destination has been read, so Back or a named return can bring the same range back.
+  current = { ...current, through: lastTime(reading.facts) }
+  history.replaceState(current, "")
   const first = renderFacts(start)
   // The new entries are appended after the old ones; focus goes to the first of them, not the top.
   if (first) first.focus(); else if (reading.continuation !== null) el.more.focus(); else el.sessionHeading.focus()
@@ -546,12 +554,24 @@ async function restore(state) {
   const ok = await loadList(listState(state.n, base.cont, base.trail, state.focus), handle ? "" : state.focus, true)
   if (!ok || !handle) return
   const mine = ++nav
-  const result = await post("/catalog/session/timeline", { handle })
+  const sameSession = page => !!page && !page.unavailable && page.session.handle === handle && page.session.label === state.label
+  let page = readJournal(await post("/catalog/session/timeline", { handle }))
   if (mine !== nav) return
-  const page = readJournal(result)
-  if (page && !page.unavailable && page.session.handle === handle && page.session.label === state.label)
-    enterSession({ handle, label: state.label }, state.via || null, page, state.focus)
-  else changed()
+  if (!sameSession(page)) { changed(); return }
+  // Bring back the range the reader had read here: re-read pages until the last time they had reached is covered
+  // again. It is a fresh read, so work committed into that range meanwhile appears in place with its ties marked;
+  // every continuation is also checked by the owner against what this read has consumed, so nothing is skipped or
+  // spliced. A range that cannot be reached again (the journal ends before it) is the changed view.
+  const horizon = horizonOf(state)
+  for (let read = 1; horizon && lastTime(page.facts) < horizon; read++) {
+    if (page.continuation === null || read >= MAX_PAGES) { changed(); return }
+    const next = readJournal(await post("/catalog/session/timeline", { handle, continuation: page.continuation }))
+    if (mine !== nav) return
+    const last = page.facts[page.facts.length - 1]
+    if (!sameSession(next) || (last && next.facts.length && next.facts[0].at < last.at)) { changed(); return }
+    page = { ...page, facts: page.facts.concat(next.facts), continuation: next.continuation }
+  }
+  enterSession({ handle, label: state.label }, state.via || null, page, state.focus)
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history

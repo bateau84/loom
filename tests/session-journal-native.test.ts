@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { releasedFact } from "../src/engineering-history.js"
+import { releasedFact, type SessionTimelinePosition } from "../src/engineering-history.js"
 import { HANDLE_BOUND } from "../src/session-catalog.js"
 import { FAMILY_READ_BOUND, JOURNAL_CONTINUATION_BOUND, JOURNAL_PAGE_LIMIT, UNAVAILABLE_BODY } from "../src/session-journal.js"
 import { nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
@@ -101,7 +101,7 @@ test("the wire lists facts oldest recorded time first and pages them in that ord
     expect(times[0]).toBe(iso(1))
     expect(new Set(times).size).toBe(120)
     // The same facts come from the owner's own pages, field for field.
-    let after: { recorded_at: string; seq: number } | undefined
+    let after: SessionTimelinePosition | undefined
     const owned: Array<{ recorded_at: string }> = []
     for (let guard = 0; guard < 10; guard++) {
       const page = s.j.witness.timeline("ses_a", { ...(after ? { after } : {}), limit: JOURNAL_PAGE_LIMIT })
@@ -111,6 +111,29 @@ test("the wire lists facts oldest recorded time first and pages them in that ord
       after = page.next_after
     }
     expect(pages.flatMap(page => page.facts)).toEqual(owned)
+  } finally { s.close() }
+}, 60000)
+
+test("a continuation over a changed range is the one unavailable answer (changed view), never a short terminal page; healthy ones continue", async () => {
+  const s = await site([{ id: "ses_a" }])
+  try {
+    for (let i = 0; i < 52; i++) s.j.record("ses_a", "reviewer", "claim", iso(i))
+    const first = await s.parse("ses_a")
+    expect(first.facts).toHaveLength(JOURNAL_PAGE_LIMIT)
+    // Healthy: work committed after everything read (a later recorded time) neither omits nor disturbs anything.
+    s.j.record("ses_a", "coder", "result", iso(500))
+    const healthy = await s.parse("ses_a", first.continuation)
+    expect(healthy.facts.map((fact: { recorded_at: string }) => fact.recorded_at)).toEqual([iso(50), iso(51), iso(500)])
+    expect(healthy.continuation).toBeNull()
+    // The owner's clock is set back and a different actor commits work that sorts INSIDE the range already read.
+    s.j.record("ses_a", "architect", "concern", iso(25))
+    expect(await s.j.answer(s.handle("ses_a").handle, first.continuation)).toBe(UNAVAILABLE_BODY)
+    // A fresh read has it, with the tie shown by the equal recorded times it now shares.
+    const fresh = await s.parse("ses_a")
+    expect(fresh.facts.filter((fact: { recorded_at: string }) => fact.recorded_at === iso(25)).map((fact: { agent: string }) => fact.agent).sort()).toEqual(["architect", "reviewer"])
+    // The old token stays unusable; a continuation from the fresh read works.
+    expect(await s.j.answer(s.handle("ses_a").handle, first.continuation)).toBe(UNAVAILABLE_BODY)
+    expect((await s.parse("ses_a", fresh.continuation)).facts.length).toBeGreaterThan(0)
   } finally { s.close() }
 }, 60000)
 
@@ -146,7 +169,7 @@ test("a tie group is never split by a page unless it alone exceeds the page, so 
     expect(b[0]!.at(-1)!.recorded_at).toBe(b[0]![0]!.recorded_at) // and its last entry on the full page still has equal neighbours,
     expect(b[1]![0]!.recorded_at).toBe(b[0]![0]!.recorded_at) // and the next page continues the same group.
     // The owner knows these are tied whatever the page.
-    const tied = (id: string, after?: { recorded_at: string; seq: number }) => s.j.witness.timeline(id, { ...(after ? { after } : {}), limit: JOURNAL_PAGE_LIMIT })
+    const tied = (id: string, after?: SessionTimelinePosition) => s.j.witness.timeline(id, { ...(after ? { after } : {}), limit: JOURNAL_PAGE_LIMIT })
     const first = tied("ses_b")
     if (first.status !== "available" || !first.next_after) throw new Error("expected a first page")
     const second = tied("ses_b", first.next_after)

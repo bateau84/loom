@@ -332,8 +332,10 @@ export type SessionTimelineKind = "tool-started" | "tool-finished" | "skill-load
  * sees it as equal recorded times, which neighbouring facts always show because ties are never separated unless
  * one tie group alone exceeds a page. */
 export type SessionTimelineEvent = Readonly<{ record_id: string; seq: number; kind: SessionTimelineKind; recorded_at: string; agent: string; tied: boolean; host_status?: "completed" | "error" }>
-/** A position in recorded order: facts sort by `recorded_at`, then `seq` (a stable place inside a tie, not an order claim). */
-export type SessionTimelinePosition = Readonly<{ recorded_at: string; seq: number }>
+/** A position in recorded order: facts sort by `recorded_at`, then `seq` (a stable place inside a tie, not an order claim).
+ * `consumed` identifies the whole range already read, from the first fact through this position, including each
+ * fact's tie qualification. A continuation is honoured only while that range is unchanged (see `sessionTimeline`). */
+export type SessionTimelinePosition = Readonly<{ recorded_at: string; seq: number; consumed: string }>
 /** What a reader may see of one fact: no record ID, ledger sequence or host status. */
 export type SessionFact = Readonly<{ kind: SessionTimelineKind; recorded_at: string; agent: string }>
 export const releasedFact = (event: SessionTimelineEvent): SessionFact => ({ kind: event.kind, recorded_at: event.recorded_at, agent: event.agent })
@@ -341,7 +343,8 @@ export const releasedFact = (event: SessionTimelineEvent): SessionFact => ({ kin
 export const FALLBACK_AGENT_LABEL = "Agent"
 const RELEASABLE_AGENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const agentLabel = (stored: unknown): string => typeof stored === "string" && RELEASABLE_AGENT.test(stored) ? stored : FALLBACK_AGENT_LABEL
-export type SessionTimelineUnavailable = "invalidated" | "disposed" | "incarnation" | "row" | "classified" | "limit" | "read-error"
+/** "revised": work was committed into, or changed the tie qualification of, the range a continuation had already read. */
+export type SessionTimelineUnavailable = "invalidated" | "disposed" | "incarnation" | "row" | "classified" | "limit" | "read-error" | "revised"
 export type SessionTimeline = { status: "available"; events: SessionTimelineEvent[]; next_after: SessionTimelinePosition | null }
   | { status: "unavailable"; reason: SessionTimelineUnavailable }
 export const SESSION_TIMELINE_LIMITS = Object.freeze({ page: 50, verifyChunk: 50 })
@@ -393,7 +396,7 @@ export class EngineeringHistory {
    */
   sessionTimeline(input: { session_id: string; admitted: readonly AdmittedRow[]; incarnation: WitnessIncarnation; after?: SessionTimelinePosition; limit?: number }): SessionTimeline {
     const session = uid(input.session_id, "session_id"), after = input.after, limit = input.limit ?? SESSION_TIMELINE_LIMITS.page
-    if (after !== undefined && (!object(after) || !canonicalTime(after.recorded_at) || !integer(after.seq))) throw new Error("Invalid timeline position")
+    if (after !== undefined && (!object(after) || !canonicalTime(after.recorded_at) || !integer(after.seq) || !digest(after.consumed))) throw new Error("Invalid timeline position")
     if (!integer(limit) || limit < 1 || limit > SESSION_TIMELINE_LIMITS.page) throw new Error(`Timeline limit must be 1-${SESSION_TIMELINE_LIMITS.page}`)
     try {
       return withOwnerSnapshots([this.db], () => this.verifiedTimeline(session, input.admitted, input.incarnation, after, limit))
@@ -453,8 +456,16 @@ export class EngineeringHistory {
     // Canonical times compare as strings. Equal times keep a stable place by `seq` and are flagged, whatever page they fall on.
     events.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : a.recorded_at > b.recorded_at ? 1 : a.seq - b.seq)
     const ordered = events.map((event, index) => ({ ...event, tied: events[index - 1]?.recorded_at === event.recorded_at || events[index + 1]?.recorded_at === event.recorded_at }))
-    const start = after === undefined ? 0 : ordered.findIndex(event => event.recorded_at > after.recorded_at || (event.recorded_at === after.recorded_at && event.seq > after.seq))
-    if (start < 0) return { status: "available", events: [], next_after: null }
+    // A continuation resumes after the range it already read. That range, as it is NOW (including any fact committed
+    // into it after a clock set-back, and every tie qualification), must be the one that was read; otherwise the read
+    // is revised and the reader starts again, instead of a later page that silently skips or mislabels.
+    const consumedBy = (count: number) => hash(JSON.stringify(ordered.slice(0, count).map(event => [event.seq, event.recorded_at, event.tied, event.record_id, event.kind, event.agent])))
+    let start = 0
+    if (after !== undefined) {
+      const index = ordered.findIndex(event => event.recorded_at > after.recorded_at || (event.recorded_at === after.recorded_at && event.seq > after.seq))
+      start = index < 0 ? ordered.length : index
+      if (consumedBy(start) !== after.consumed) throw new SessionTimelineGap("revised")
+    }
     let end = Math.min(start + limit, ordered.length)
     // Do not end a page inside a tie group; only a group that fills the page from its first entry is split.
     if (end < ordered.length && ordered[end - 1]!.recorded_at === ordered[end]!.recorded_at) {
@@ -463,7 +474,8 @@ export class EngineeringHistory {
       if (earlier > start) end = earlier
     }
     const last = ordered[end - 1]
-    return { status: "available", events: ordered.slice(start, end), next_after: end < ordered.length && last ? { recorded_at: last.recorded_at, seq: last.seq } : null }
+    return { status: "available", events: ordered.slice(start, end),
+      next_after: end < ordered.length && last ? { recorded_at: last.recorded_at, seq: last.seq, consumed: consumedBy(end) } : null }
   }
 
   /** Metadata-only original-evidence closure for an objective seed. Objective
