@@ -5,7 +5,7 @@ not a fixture semantic tool or directly inserted semantic ledger rows.
 """
 from __future__ import annotations
 from host_versions import HOST_VERSION
-import argparse, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, html, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from installed_host_smoke import PrivateHost, isolated_environment, require
 from installed_instruction_variants import verify_host_version
@@ -13,6 +13,28 @@ from installed_historical_evidence import verify_candidate
 from installed_questions import request, idle, events, event_count, result_value
 
 QUESTION = "Do watchers’ teardowns explain lost icons?"
+
+def assert_inert_originals(markdown, expected):
+    # Check only the human guidance, never the machine appendix. Match the
+    # renderer's deliberately narrow literal form, not raw JSON substrings.
+    section = markdown.split("## Admitted request and current guidance\n\n", 1)
+    require(len(section) == 2, "Markdown guidance section missing")
+    section = section[1].split("\n\n## ", 1)[0]
+    blocks = section.split("\n\n")
+    marker = "Inert canonical JSON source event quotations:"
+    positions = [i for i, block in enumerate(blocks) if block == marker]
+    require(len(positions) == 2, "Markdown quotation groups missing or duplicated")
+    def literal(value):
+        value = html.escape(value, quote=False)
+        return re.sub(r"[\\`*_{}\[\]()#+.!|~-]", lambda m: "\\" + m.group(), value)
+    encoded = [literal(json.dumps(event, separators=(",", ":"), sort_keys=True)) for event in expected]
+    for index, count, start, portion in ((positions[0], 3, 0, "rollback"), (positions[1], 2, 3, "inventory")):
+        require(index > 0 and f'portion "{portion}"' in blocks[index - 1],
+                "Markdown quotation group has wrong portion label")
+        require(blocks[index + 1:index + 1 + count] == encoded[start:start + count],
+                "Markdown originals omitted, altered, reordered or active")
+    quoted = [block for block in blocks if block.startswith("\\{")]
+    require(quoted == encoded, "Markdown originals duplicated or outside their labelled groups")
 
 def public_report(report, journey, failed):
     statuses = {
@@ -288,8 +310,7 @@ def run(args):
                 md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
                           controlled_question,capture=readable)
                 require(md["view"]["intent"]==intent,"Markdown controlled guidance differs from structured output")
-                require(all(json.dumps(event,separators=(",",":"),sort_keys=True) in readable[0] for event in expected),
-                        "Markdown omitted exact inline originals")
+                assert_inert_originals(readable[0], expected)
                 report["controlled_orchard_positive"]="PASS"
                 (root/"controlled-task.json").unlink()
                 # Standalone obligation and subsequent attributed report, both
