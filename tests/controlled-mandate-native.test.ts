@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { matchesControlledMandate, type ControlledAct, type ControlledMandate } from "../src/controlled-mandate.js"
+import { matchesControlledMandate, matchesEffectiveControlledMandates, type ControlledAct, type ControlledMandate } from "../src/controlled-mandate.js"
 
 const claim = { record: { kind: "ledger" as const, store_id: "store", session_id: "session", record_id: "request" }, revision: "r1", slot: 0 }
 const act: ControlledAct = { namespace: "task-space", task: "task", issuer: "delegate", mandate: { id: "grant", version: "1" },
@@ -22,4 +22,12 @@ test("a decision matches only its independently supplied exact mandate", () => {
   expect(matchesControlledMandate(act, { ...mandate, criterion: { ...claim, revision: "r2" } })).toBe(false)
   expect(matchesControlledMandate(act, { ...mandate, namespace: "other" })).toBe(false)
   expect(matchesControlledMandate({ ...act, portion: "" }, { ...mandate, portion: "" })).toBe(false)
+})
+
+test("a candidate requires its exact mandate independently effective at decision and now", () => {
+  expect(matchesEffectiveControlledMandates(act, mandate, mandate)).toBe(true)
+  expect(matchesEffectiveControlledMandates(act, undefined, mandate)).toBe(false)
+  expect(matchesEffectiveControlledMandates(act, mandate, undefined)).toBe(false)
+  expect(matchesEffectiveControlledMandates(act, { ...mandate, version: "2" }, mandate)).toBe(false)
+  expect(matchesEffectiveControlledMandates(act, mandate, { ...mandate, portion: "inventory" })).toBe(false)
 })

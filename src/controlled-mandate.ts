@@ -29,3 +29,15 @@ export function matchesControlledMandate(act: ControlledAct, mandate: Controlled
     a.record.session_id === b.record.session_id && a.record.record_id === b.record.record_id &&
     a.revision === b.revision && a.slot === b.slot
 }
+
+// The source must independently establish which original mandate is effective
+// at each point. Matching those originals alone does not establish authority,
+// frontier completeness, support, conflict resolution, or recipient admission.
+export function matchesEffectiveControlledMandates(
+  act: ControlledAct,
+  atDecision: ControlledMandate | undefined,
+  now: ControlledMandate | undefined,
+): boolean {
+  return atDecision !== undefined && now !== undefined &&
+    matchesControlledMandate(act, atDecision) && matchesControlledMandate(act, now)
+}
