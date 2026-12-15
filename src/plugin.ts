@@ -1,5 +1,6 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { nativeInventoryPage } from "./native-inventory.js"
+import { createSessionCatalog, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
 import { preparePageRecording } from "./semantic-domain.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
 import { executeSemanticHistory, isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history.js"
@@ -2631,6 +2632,24 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         learningRuntime?.notify(receipt.sessionID)
       } catch (error) { warn(error) }
     }
+    // Neutral Session identities of this instance's own scope for the local site
+    // (ADR-004). Project filter only: archived, child and unlinked Sessions are
+    // included, and sessionIsLocal (real paths) decides admission, so aliases
+    // are admitted and other locations or workspaces are not. No permission
+    // assertion, Session/agent identity or Store access is involved.
+    const dashboardCatalog = createSessionCatalog({
+      signal: lifetime.signal,
+      list: async cursor => {
+        const native = payload(await ctx.session.list({ project: ctx.location.project.id, limit: NATIVE_PAGE_LIMIT,
+          ...(cursor !== undefined ? { cursor } : {}) }))
+        if (!Array.isArray(native.data)) throw new Error("Native Session list did not return a data array")
+        const next = payload(native.cursor).next
+        return { data: native.data, next: typeof next === "string" ? next : null }
+      },
+      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
+      isLocal: sessionIsLocal,
+      report: message => warn(message),
+    })
     return Object.assign(async () => {
       startupDispatch = "deny"
       lifetime.abort()
@@ -2640,7 +2659,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       // must finish closing both databases before stopped-state backup can begin.
       try { learningDatabase?.close(true) } finally { database.close(true) }
       await disposeStartupGuard()
-    }, { captureCompanion })
+    }, { captureCompanion, dashboardCatalog })
     } catch (error) {
       startupDispatch = "deny"
       startupDenial = "LOOM_MODEL_ROUTING_STARTUP_FAILED: plugin initialization failed; native dispatch blocked"

@@ -1,13 +1,43 @@
-import { test, expect, spyOn } from "bun:test"
+import { test, expect } from "bun:test"
 import { createServer } from "node:net"
 import { request } from "node:http"
-import { startDashboardListener } from "../src/dashboard-listener.js"
+import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
+import type { SessionCatalog } from "../src/session-catalog.js"
+import { hostile, nativeInventory } from "./helpers/fake-native-inventory.js"
 
-test("one exclusive loopback listener owns cleanup; occupancy never takes over", async () => {
+async function freePort() {
   const probe = createServer()
   await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
   const port = (probe.address() as { port: number }).port
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
+  return port
+}
+
+async function withListener<T>(catalog: SessionCatalog | undefined, body: (origin: string, port: number) => Promise<T>) {
+  const port = await freePort()
+  const listener = await startDashboardListener(port, { catalog })
+  try { return await body(`http://127.0.0.1:${port}`, port) } finally { await listener?.close() }
+}
+
+const same = (origin: string, extra: Record<string, string> = {}) => ({
+  Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1", ...extra,
+})
+const post = (origin: string, path: string, body: unknown, headers: Record<string, string> = same(origin)) =>
+  fetch(`${origin}${path}`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) })
+
+/** A raw request that can carry a Host or duplicate headers a browser would never send. */
+const raw = (port: number, path: string, method: string, headers: string[], body = "") => new Promise<{ status: number; text: string; headers: Record<string, unknown> }>((resolve, reject) => {
+  const req = request({ host: "127.0.0.1", port, path, method, headers: headers as never }, res => {
+    let text = ""
+    res.on("data", chunk => { text += chunk })
+    res.on("end", () => resolve({ status: res.statusCode ?? 0, text, headers: res.headers }))
+  })
+  req.on("error", reject)
+  req.end(body)
+})
+
+test("one exclusive loopback listener owns cleanup; occupancy never takes over", async () => {
+  const port = await freePort()
   const [a, b] = await Promise.all([startDashboardListener(port), startDashboardListener(port)])
   const owner = a ?? b
   expect(Number(!!a) + Number(!!b)).toBe(1)
@@ -16,7 +46,9 @@ test("one exclusive loopback listener owns cleanup; occupancy never takes over",
     const response = await fetch(`http://127.0.0.1:${port}/`)
     expect(response.status).toBe(200)
     expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'")
-    expect(await response.text()).toContain("Pair this tab")
+    const html = await response.text()
+    expect(html).toContain("Skip to Sessions")
+    expect(html.toLowerCase()).not.toContain("pair")
     expect((await fetch(`http://127.0.0.1:${port}/`, { headers: { Host: `localhost:${port}` } })).status).toBe(404)
     expect((await fetch(`http://127.0.0.1:${port}/`, { method: "POST" })).status).toBe(404)
   } finally {
@@ -39,207 +71,151 @@ test("invalid ports fail instead of selecting an alternate port", async () => {
   }
 })
 
-test("controlled confirmation grants only the requesting tab until disconnect", async () => {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  const origin = `http://127.0.0.1:${port}`
-  let shown = ""
-  const listener = await startDashboardListener(port, { confirm: async ({ comparison }) => { shown = comparison; return true } })
-  const post = (path: string, body: object, token?: string) => fetch(`${origin}${path}`, {
-    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
+test("the catalog is served to the local host with no pairing step and the old pairing routes are gone", async () => {
+  const inventory = nativeInventory([{ id: "ses_a" }, { id: "ses_b", archived: true }])
+  await withListener(inventory.catalog, async origin => {
+    const first = await post(origin, "/catalog/sessions", {})
+    expect(first.status).toBe(200)
+    expect(first.headers.get("cache-control")).toBe("no-store")
+    expect(first.headers.get("referrer-policy")).toBe("no-referrer")
+    expect([...first.headers.keys()].filter(name => name.startsWith("access-control"))).toEqual([])
+    const page = await first.json() as { status: string; rows: Array<{ handle: string; label: string }>; coverage: string; continuation: string | null }
+    expect(Object.keys(page).sort()).toEqual(["continuation", "coverage", "rows", "status"])
+    expect(page).toMatchObject({ status: "ok", coverage: "end-reached", continuation: null })
+    expect(page.rows.map(row => row.label)).toEqual(["Session 1", "Session 2"])
+    const selected = await post(origin, "/catalog/session", { handle: page.rows[1]!.handle })
+    expect(await selected.json()).toEqual({ status: "ok", label: "Session 2" })
+    for (const path of ["/pair/challenge", "/pair/confirm", "/pair/status", "/pair/disconnect"]) {
+      const response = await post(origin, path, {}, { ...same(origin), "X-Loom-Pairing": "1", Authorization: "Bearer " + "a".repeat(64) })
+      expect(response.status).toBe(404)
+      expect(await response.text()).toBe("")
+    }
   })
-  try {
-    const issued = await (await post("/pair/challenge", {})).json() as { challenge: string; comparison: string }
-    const response = await post("/pair/confirm", { challenge: issued.challenge })
-    expect(response.status).toBe(200)
-    const { token } = await response.json() as { token: string }
-    expect(shown).toBe(issued.comparison)
-    expect((await post("/pair/status", {})).status).toBe(403)
-    expect((await post("/pair/status", {}, token)).status).toBe(200)
-    const rawStatus = (authorization: string[]) => new Promise<number>((resolve, reject) => {
-      const req = request(`${origin}/pair/status`, {
-        method: "POST",
-        headers: ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", "X-Loom-Pairing", "1", ...authorization],
-      }, res => { res.resume(); res.on("end", () => resolve(res.statusCode ?? 0)) })
-      req.on("error", reject)
-      req.end("{}")
-    })
-    expect(await rawStatus(["Authorization", `Bearer ${token}`, "Authorization", "Bearer other"])).toBe(403)
-    expect(await rawStatus(["Authorization", `Bearer ${token}, Bearer other`])).toBe(403)
-    expect(await rawStatus(["Authorization", "Bearer"])).toBe(403)
-    expect((await post("/pair/status", {}, token)).status).toBe(200)
-    expect((await post("/pair/confirm", { challenge: issued.challenge })).status).toBe(403)
-    expect((await post("/pair/disconnect", {}, token)).status).toBe(200)
-    expect((await post("/pair/status", {}, token)).status).toBe(403)
-  } finally {
-    await listener?.close()
-  }
+  inventory.dispose()
 })
 
-test("client disconnect aborts the outstanding confirmer", async () => {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  const origin = `http://127.0.0.1:${port}`
-  let entered!: () => void
-  let aborted!: () => void
-  let approve!: (value: boolean) => void
-  const started = new Promise<void>(resolve => { entered = resolve })
-  const stopped = new Promise<void>(resolve => { aborted = resolve })
-  const listener = await startDashboardListener(port, { confirm: ({ signal }) => {
-    signal.addEventListener("abort", aborted, { once: true })
-    entered()
-    return new Promise<boolean>(resolve => { approve = resolve })
-  } })
-  const headers = { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1" }
-  try {
-    const issue = await fetch(`${origin}/pair/challenge`, { method: "POST", headers, body: "{}" })
-    const { challenge } = await issue.json() as { challenge: string }
-    const controller = new AbortController()
-    const response = fetch(`${origin}/pair/confirm`, { method: "POST", headers, body: JSON.stringify({ challenge }), signal: controller.signal }).catch(() => undefined)
-    await started
-    controller.abort()
-    await stopped
-    approve(true)
-    expect(await response).toBeUndefined()
-  } finally { await listener?.close() }
-})
-
-test("confirmation deadline aborts the confirmer and rejects late approval", async () => {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  const origin = `http://127.0.0.1:${port}`
-  let time = 0
-  let signal: AbortSignal | undefined
-  let approve!: (value: boolean) => void
-  const listener = await startDashboardListener(port, { now: () => time, confirm: ({ signal: current }) => {
-    signal = current
-    return new Promise<boolean>(resolve => { approve = resolve })
-  } })
-  const post = (path: string, body: string) => fetch(`${origin}${path}`, {
-    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1" }, body,
-  })
-  try {
-    const { challenge } = await (await post("/pair/challenge", "{}")).json() as { challenge: string }
-    const body = JSON.stringify({ challenge })
-    time = 59_999
-    const response = await post("/pair/confirm", body)
-    expect(response.status).toBe(403)
-    expect(signal?.aborted).toBe(true)
-    time = 61_000
-    expect((await post("/pair/challenge", "{}")).status).toBe(429)
-    approve(true)
-    expect((await post("/pair/confirm", body)).status).toBe(403)
-    expect((await post("/pair/challenge", "{}")).status).toBe(200)
-  } finally { await listener?.close() }
-})
-
-test("confirmer rejection without shutdown acknowledgement keeps the slot closed", async () => {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  const origin = `http://127.0.0.1:${port}`
-  let time = 0
-  const listener = await startDashboardListener(port, { now: () => time, confirm: async () => { throw new Error("shutdown unknown") } })
-  const post = (path: string, body: object) => fetch(`${origin}${path}`, {
-    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1" }, body: JSON.stringify(body),
-  })
-  try {
-    const { challenge } = await (await post("/pair/challenge", {})).json() as { challenge: string }
-    expect((await post("/pair/confirm", { challenge })).status).not.toBe(200)
-    time = 61_000
-    expect((await post("/pair/challenge", {})).status).toBe(429)
-  } finally { await listener?.close() }
-})
-
-test("wall-clock adjustments do not control challenge or bearer expiry", async () => {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  const origin = `http://127.0.0.1:${port}`
-  const clock = spyOn(Date, "now").mockReturnValue(1_000_000)
-  const listener = await startDashboardListener(port, { confirm: async () => true })
-  const post = (path: string, body: object, token?: string) => fetch(`${origin}${path}`, {
-    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body),
-  })
-  try {
-    const { challenge } = await (await post("/pair/challenge", {})).json() as { challenge: string }
-    clock.mockReturnValue(100_000_000)
-    const paired = await post("/pair/confirm", { challenge })
-    expect(paired.status).toBe(200)
-    const { token } = await paired.json() as { token: string }
-    clock.mockReturnValue(-1_000_000)
-    expect((await post("/pair/status", {}, token)).status).toBe(200)
-    clock.mockReturnValue(200_000_000)
-    expect((await post("/pair/status", {}, token)).status).toBe(200)
-  } finally {
-    clock.mockRestore()
-    await listener?.close()
-  }
-})
-
-test("unavailable, denied, expired and foreign requests never pair", async () => {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  const origin = `http://127.0.0.1:${port}`
-  const post = (path: string, body: object, source = origin) => fetch(`${origin}${path}`, {
-    method: "POST", headers: { Origin: source, "Content-Type": "application/json", "X-Loom-Pairing": "1" }, body: JSON.stringify(body),
-  })
-  const unsupported = await startDashboardListener(port)
-  expect((await post("/pair/challenge", {})).status).toBe(503)
-  await unsupported?.close()
-  let time = 0
+test("only the page's own same-origin request is accepted; everything else is an empty 404 and never reaches the owner", async () => {
   let calls = 0
-  const listener = await startDashboardListener(port, { now: () => time, confirm: async () => { calls++; return false } })
-  try {
-    expect((await post("/pair/challenge", {}, "http://evil.test")).status).toBe(404)
-    const challenge = await (await post("/pair/challenge", {})).json() as { challenge: string }
-    expect((await post("/pair/confirm", { challenge: challenge.challenge })).status).toBe(403)
-    expect(calls).toBe(1)
-    expect((await post("/pair/confirm", { challenge: challenge.challenge })).status).toBe(403)
-    time = 999
-    expect((await post("/pair/challenge", {})).status).toBe(429)
-    time = 2000
-    const expired = await (await post("/pair/challenge", {})).json() as { challenge: string }
-    time += 60_000
-    expect((await post("/pair/confirm", { challenge: expired.challenge })).status).toBe(403)
-    expect(calls).toBe(1)
-  } finally {
-    await listener?.close()
+  const spy: SessionCatalog = {
+    live: () => true,
+    page: async () => { calls++; return { rows: [], continuation: null, coverage: "end-reached" } },
+    select: async () => { calls++; return "unavailable" },
   }
+  await withListener(spy, async (origin, port) => {
+    const rejected = async (label: string, response: Promise<{ status: number; text: string | (() => Promise<string>); headers: unknown }> | Promise<Response>) => {
+      const result = await response as Response & { text: unknown }
+      expect({ label, status: result.status }).toEqual({ label, status: 404 })
+      const text = typeof result.text === "function" ? await (result as Response).text() : result.text
+      expect({ label, text }).toEqual({ label, text: "" })
+    }
+    const foreign = ["http://localhost:" + port, "http://127.0.0.1:" + (port + 1), "https://127.0.0.1:" + port, "null", "http://evil.example"]
+    for (const origin2 of foreign) await rejected("origin " + origin2, post(origin, "/catalog/sessions", {}, same(origin2)))
+    const noOrigin = same(origin); delete (noOrigin as Record<string, string>).Origin
+    await rejected("no origin", post(origin, "/catalog/sessions", {}, noOrigin))
+    const noHeader = same(origin); delete (noHeader as Record<string, string>)[CATALOG_HEADER]
+    await rejected("no custom header", post(origin, "/catalog/sessions", {}, noHeader))
+    await rejected("wrong header value", post(origin, "/catalog/sessions", {}, same(origin, { [CATALOG_HEADER]: "0" })))
+    await rejected("text/plain", post(origin, "/catalog/sessions", {}, same(origin, { "Content-Type": "text/plain" })))
+    await rejected("form", post(origin, "/catalog/sessions", "a=b", same(origin, { "Content-Type": "application/x-www-form-urlencoded" })))
+    await rejected("json with charset", post(origin, "/catalog/sessions", {}, same(origin, { "Content-Type": "application/json; charset=utf-8" })))
+    await rejected("GET data route", fetch(`${origin}/catalog/sessions`, { headers: same(origin) }))
+    await rejected("GET with query", fetch(`${origin}/?x=1`))
+    await rejected("PUT", fetch(`${origin}/catalog/sessions`, { method: "PUT", headers: same(origin), body: "{}" }))
+    await rejected("OPTIONS preflight", fetch(`${origin}/catalog/sessions`, { method: "OPTIONS", headers: { Origin: "http://evil.example", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": `content-type,${CATALOG_HEADER}` } }))
+    await rejected("unknown route", post(origin, "/catalog/other", {}))
+    await rejected("route with trailing slash", post(origin, "/catalog/sessions/", {}))
+    await rejected("oversize body", post(origin, "/catalog/sessions", JSON.stringify({ continuation: "a".repeat(2048) })))
+    await rejected("wrong Host (rebinding)", raw(port, "/catalog/sessions", "POST", ["Host", `rebind.example:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1"], "{}"))
+    await rejected("duplicate Host", raw(port, "/catalog/sessions", "POST", ["Host", `127.0.0.1:${port}`, "Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1"], "{}"))
+    await rejected("duplicate Origin", raw(port, "/catalog/sessions", "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1"], "{}"))
+    await rejected("duplicate custom header", raw(port, "/catalog/sessions", "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1", CATALOG_HEADER, "1"], "{}"))
+    await rejected("declared oversize", raw(port, "/catalog/sessions", "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1", "Content-Length", "99999"], "{}"))
+    expect(calls).toBe(0)
+    // Malformed bodies from the page itself are a client error, never data.
+    for (const body of ["not json", "[]", "7", "null"]) expect((await post(origin, "/catalog/sessions", body)).status).toBe(400)
+    expect((await post(origin, "/catalog/sessions", { continuation: 7 })).status).toBe(400)
+    expect((await post(origin, "/catalog/session", {})).status).toBe(400)
+    expect((await post(origin, "/catalog/session", { handle: 7 })).status).toBe(400)
+    expect(calls).toBe(0)
+    expect((await post(origin, "/catalog/sessions", {})).status).toBe(200)
+    expect(calls).toBe(1)
+  })
 })
 
-test("disposal aborts a pending confirmation and prevents a late approval", async () => {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  const origin = `http://127.0.0.1:${port}`
-  let signal: AbortSignal | undefined
-  let started!: () => void
-  const entered = new Promise<void>(resolve => { started = resolve })
-  const listener = await startDashboardListener(port, { confirm: ({ signal: current }) => {
-    signal = current
-    started()
-    return new Promise<boolean>(() => {})
-  } })
-  const post = (path: string, body: object) => fetch(`${origin}${path}`, {
-    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1" }, body: JSON.stringify(body),
+test("a missing, failed, disposed or stale owner is one unavailable answer, never an empty catalog", async () => {
+  // No catalog (for example a setup that failed): unavailable, not "no Sessions".
+  await withListener(undefined, async origin => {
+    for (const [path, body] of [["/catalog/sessions", {}], ["/catalog/session", { handle: "a".repeat(64) }]] as const) {
+      const response = await post(origin, path, body)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ status: "unavailable" })
+    }
   })
-  const issued = await (await post("/pair/challenge", {})).json() as { challenge: string }
-  const response = post("/pair/confirm", { challenge: issued.challenge }).catch(() => undefined)
-  await entered
-  await listener?.close()
-  expect(signal?.aborted).toBe(true)
-  expect((await response)?.status ?? 0).not.toBe(200)
+  const inventory = nativeInventory([{ id: "ses_a" }])
+  await withListener(inventory.catalog, async origin => {
+    const page = await (await post(origin, "/catalog/sessions", {})).json() as { rows: Array<{ handle: string }>; continuation: string | null }
+    const stale = await (await post(origin, "/catalog/session", { handle: "f".repeat(64) })).text()
+    const forgedContinuation = await (await post(origin, "/catalog/sessions", { continuation: "f".repeat(64) })).text()
+    expect(stale).toBe('{"status":"unavailable"}')
+    expect(forgedContinuation).toBe(stale)
+    // A native failure is unavailable, even though an empty list would be a valid answer.
+    inventory.state.fail = true
+    expect(await (await post(origin, "/catalog/sessions", {})).text()).toBe(stale)
+    expect(JSON.stringify(inventory.reports)).not.toContain("secret")
+    inventory.state.fail = false
+    inventory.dispose()
+    expect(await (await post(origin, "/catalog/session", { handle: page.rows[0]!.handle })).text()).toBe(stale)
+    expect(await (await post(origin, "/catalog/sessions", {})).text()).toBe(stale)
+  })
+})
+
+test("an owner disposed while a native read is in flight is never answered with data", async () => {
+  const inventory = nativeInventory([{ id: "ses_a" }])
+  let release: () => void = () => {}
+  inventory.state.gate = new Promise<void>(resolve => { release = resolve })
+  await withListener(inventory.catalog, async origin => {
+    const pending = post(origin, "/catalog/sessions", {})
+    for (let i = 0; i < 100 && inventory.requests.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 5))
+    expect(inventory.requests).toHaveLength(1)
+    inventory.dispose()
+    release()
+    expect(await (await pending).json()).toEqual({ status: "unavailable" })
+  })
+})
+
+test("hostile native titles and identifiers never reach any response byte", async () => {
+  const rows = [
+    { id: hostile.id, title: hostile.title, archived: true },
+    { id: "ses_child", title: "<script>alert(1)</script>", parentID: hostile.id },
+    { id: "ses_foreign", title: "foreign", local: false },
+  ]
+  const inventory = nativeInventory(rows)
+  await withListener(inventory.catalog, async (origin, port) => {
+    const response = await post(origin, "/catalog/sessions", {})
+    const text = await response.text()
+    const page = JSON.parse(text) as { rows: Array<{ handle: string }> }
+    const selected = await (await post(origin, "/catalog/session", { handle: page.rows[0]!.handle })).text()
+    for (const bytes of [text, selected, await (await fetch(`${origin}/`)).text()]) {
+      for (const leaked of [hostile.id, "onerror", "passwd", "ses_leak", "ses_child", "ses_foreign", "<script>alert", "archived", "parentID"]) expect(bytes).not.toContain(leaked)
+    }
+    expect(JSON.parse(text).rows).toHaveLength(2)
+    expect(port).toBeGreaterThan(0)
+  })
+  inventory.dispose()
+})
+
+test("closing the listener releases the port and stops answering", async () => {
+  const inventory = nativeInventory([{ id: "ses_a" }])
+  const port = await freePort()
+  const listener = await startDashboardListener(port, { catalog: inventory.catalog })
+  const origin = `http://127.0.0.1:${port}`
+  expect((await post(origin, "/catalog/sessions", {})).status).toBe(200)
+  await Promise.all([listener!.close(), listener!.close()])
+  await expect(post(origin, "/catalog/sessions", {})).rejects.toThrow()
+  await new Promise<void>((resolve, reject) => {
+    const probe = createServer()
+    probe.once("error", reject)
+    probe.listen({ port, host: "127.0.0.1", exclusive: true }, () => probe.close(error => error ? reject(error) : resolve()))
+  })
+  inventory.dispose()
 })

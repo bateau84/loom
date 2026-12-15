@@ -1,22 +1,21 @@
 import { createServer, type Server } from "node:http"
-import { randomBytes } from "node:crypto"
-import { pairingPage } from "./dashboard-page.js"
+import { catalogPage } from "./dashboard-page.js"
+import type { SessionCatalog } from "./session-catalog.js"
 
-// Fulfillment, including false after abort, acknowledges that the prompt has
-// stopped and released its resources. Rejection or non-settlement cannot
-// establish shutdown, so the slot remains unavailable until listener disposal.
-// A future desktop adapter must fulfill only after its process has exited.
-type Confirmation = (request: { comparison: string; origin: string; signal: AbortSignal }) => Promise<boolean>
+// One exclusive IPv4 loopback listener on the configured port (BR-011, ADR-004).
+// It serves one inert page and two read-only data routes backed by the neutral
+// Session catalog of the plugin instance that won the bind. There is no
+// pairing, credential, CORS, redirect or write route; every request that is not
+// a same-origin page script request gets an empty 404.
 
-export async function startDashboardListener(port: number, options?: { confirm?: Confirmation; now?: () => number }): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
+const MAX_BODY = 1024
+export const CATALOG_HEADER = "x-loom-catalog"
+
+export async function startDashboardListener(port: number, options?: { catalog?: SessionCatalog }): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Dashboard port must be an integer from 1 to 65535")
   const origin = `http://127.0.0.1:${port}`
-  const now = options?.now ?? (() => performance.now())
-  let pending: { challenge: string; comparison: string; expires: number } | undefined
-  let prompt: AbortController | undefined
+  const catalog = options?.catalog
   let closed = false
-  let lastIssue = -Infinity
-  const tokens = new Map<string, number>()
   const server = createServer(async (request, response) => {
     const headers = {
       "Cache-Control": "no-store",
@@ -25,96 +24,63 @@ export async function startDashboardListener(port: number, options?: { confirm?:
       "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "X-Content-Type-Options": "nosniff",
     }
-    const hostHeaders = request.rawHeaders.filter((_, index) => index % 2 === 0 && request.rawHeaders[index]?.toLowerCase() === "host")
-    const local = request.socket.remoteAddress === "127.0.0.1" && hostHeaders.length === 1 &&
+    const rawValues = (name: string) => request.rawHeaders.filter((_, index) =>
+      index % 2 === 0 && request.rawHeaders[index]?.toLowerCase() === name).length
+    const local = request.socket.remoteAddress === "127.0.0.1" && rawValues("host") === 1 &&
       request.headers.host === `127.0.0.1:${port}`
-    if (local && request.method === "GET" && request.url === "/") {
-      response.writeHead(200, { ...headers, "Content-Security-Policy": pairingPage.contentSecurityPolicy, "Content-Type": "text/html; charset=utf-8" })
-      response.end(pairingPage.html)
+    if (local && !closed && request.method === "GET" && request.url === "/") {
+      response.writeHead(200, { ...headers, "Content-Security-Policy": catalogPage.contentSecurityPolicy, "Content-Type": "text/html; charset=utf-8" })
+      response.end(catalogPage.html)
       return
     }
-    const originHeaders = request.rawHeaders.filter((_, index) => index % 2 === 0 && request.rawHeaders[index]?.toLowerCase() === "origin")
-    if (!local || closed || request.method !== "POST" || originHeaders.length !== 1 ||
+    const route = request.url === "/catalog/sessions" || request.url === "/catalog/session" ? request.url : undefined
+    const declared = request.headers["content-length"]
+    if (!local || closed || !route || request.method !== "POST" || rawValues("origin") !== 1 ||
         request.headers.origin !== origin || request.headers["content-type"] !== "application/json" ||
-        request.headers["x-loom-pairing"] !== "1") {
+        rawValues(CATALOG_HEADER) !== 1 || request.headers[CATALOG_HEADER] !== "1" ||
+        (declared !== undefined && !(Number(declared) <= MAX_BODY))) {
       response.writeHead(404, headers)
       response.end()
       return
     }
     const reply = (status: number, data?: object) => {
       if (response.destroyed || closed) return
-      response.writeHead(status, { ...headers, "Content-Type": "application/json" })
-      response.end(data ? JSON.stringify(data) : "{}")
+      response.writeHead(status, data ? { ...headers, "Content-Type": "application/json" } : headers)
+      response.end(data ? JSON.stringify(data) : undefined)
     }
-    let text = ""
     try {
+      const chunks: Buffer[] = []
+      let size = 0
       for await (const chunk of request) {
-        text += chunk.toString()
-        if (text.length > 1024) { reply(413); return }
+        size += chunk.length
+        if (size > MAX_BODY) { response.writeHead(404, headers); response.end(); request.destroy(); return }
+        chunks.push(chunk)
       }
-      const body: unknown = JSON.parse(text)
+      const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"))
       if (!body || typeof body !== "object" || Array.isArray(body)) { reply(400); return }
-      if (request.url === "/pair/challenge") {
-        if (!options?.confirm) { reply(503); return }
-        if (prompt || (pending && pending.expires > now()) || now() - lastIssue < 1000) { reply(429); return }
-        lastIssue = now()
-        pending = { challenge: randomBytes(32).toString("hex"), comparison: randomBytes(8).toString("hex"), expires: now() + 60_000 }
-        reply(200, { challenge: pending.challenge, comparison: pending.comparison })
+      // One answer for every kind of unavailability: no catalog, a disposed owner,
+      // a stale or forged handle or continuation, a Session that moved away.
+      const unavailable = { status: "unavailable" as const }
+      if (!catalog || !catalog.live()) { reply(200, unavailable); return }
+      if (route === "/catalog/sessions") {
+        const continuation = (body as { continuation?: unknown }).continuation
+        if (continuation !== undefined && typeof continuation !== "string") { reply(400); return }
+        const page = await catalog.page(continuation)
+        // The owner may have been disposed while the native read was in flight.
+        reply(200, page === "unavailable" || !catalog.live() ? unavailable : { status: "ok", ...page })
         return
       }
-      if (request.url === "/pair/confirm") {
-        const current = pending
-        if (!current || current.expires <= now() || !("challenge" in body) || body.challenge !== current.challenge || prompt || !options?.confirm) {
-          reply(403); return
-        }
-        const confirm = options.confirm
-        pending = undefined
-        const controller = new AbortController()
-        prompt = controller
-        const abort = () => { controller.abort(); if (closed) response.destroy() }
-        response.once("close", abort)
-        const timer = setTimeout(abort, Math.max(0, current.expires - now()))
-        try {
-          const confirmation = Promise.resolve().then(() => controller.signal.aborted
-            ? false
-            : confirm({ comparison: current.comparison, origin, signal: controller.signal }))
-            .then(result => {
-              if (prompt === controller) prompt = undefined
-              return result
-            })
-          const approved = await Promise.race([
-            confirmation,
-            new Promise<false>(resolve => controller.signal.addEventListener("abort", () => resolve(false), { once: true })),
-          ])
-          if (closed) { response.destroy(); return }
-          if (!approved || controller.signal.aborted || closed || response.destroyed || now() >= current.expires) { reply(403); return }
-          for (const [key, expiry] of tokens) if (expiry <= now()) tokens.delete(key)
-          if (tokens.size >= 32) { reply(429); return }
-          const token = randomBytes(32).toString("hex")
-          tokens.set(token, now() + 8 * 60 * 60_000)
-          reply(200, { token })
-        } finally {
-          clearTimeout(timer)
-          response.off("close", abort)
-        }
-        return
-      }
-      const authorization = request.headers.authorization
-      const authorizationHeaders = request.rawHeaders.filter((_, index) => index % 2 === 0 && request.rawHeaders[index]?.toLowerCase() === "authorization")
-      const token = authorizationHeaders.length === 1 && authorization && /^Bearer [a-f0-9]{64}$/.test(authorization)
-        ? authorization.slice(7) : ""
-      const expires = tokens.get(token)
-      if (!expires || expires <= now()) { tokens.delete(token); reply(403); return }
-      if (request.url === "/pair/status") { reply(200, { paired: true, catalog: "unavailable" }); return }
-      if (request.url === "/pair/disconnect") { tokens.delete(token); reply(200); return }
-      reply(404)
+      const handle = (body as { handle?: unknown }).handle
+      if (typeof handle !== "string") { reply(400); return }
+      const selected = await catalog.select(handle)
+      reply(200, selected === "unavailable" || !catalog.live() ? unavailable : { status: "ok", ...selected })
     } catch {
       reply(400)
     }
   })
   const started = await new Promise<boolean>((resolve, reject) => {
     const onError = (error: NodeJS.ErrnoException) => {
-      if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") resolve(false)
+      if (error.code === "EADDRINUSE") resolve(false)
       else reject(error)
     }
     server.once("error", onError)
@@ -131,9 +97,6 @@ export async function startDashboardListener(port: number, options?: { confirm?:
     close: () => {
       if (!closing) {
         closed = true
-        pending = undefined
-        tokens.clear()
-        prompt?.abort()
         closing = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
       }
       return closing

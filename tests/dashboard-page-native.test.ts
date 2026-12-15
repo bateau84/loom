@@ -1,12 +1,14 @@
 import { test, expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { createServer } from "node:net"
-import { startDashboardListener } from "../src/dashboard-listener.js"
+import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
+import { hostile, nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
 
-// These tests serve the real page from the real listener and run the page's own
-// inline script against it. Only the browser is simulated, by a small DOM that
-// reads the served markup. It refuses focus on hidden elements, as browsers do.
-// Positive pairing uses an injected confirmer; the ordinary plugin has none.
+// These tests serve the real page from the real listener, backed by the real
+// catalog over a fake native inventory, and run the page's own inline script
+// against it. Only the browser is simulated: a small DOM built from the served
+// markup (it refuses focus on hidden elements, as browsers do) and a history
+// that fires popstate. The real-browser check is separate (installed review).
 
 type Handler = (event: any) => void
 class Events {
@@ -15,68 +17,125 @@ class Events {
   dispatch(type: string, event: object = {}) { for (const handler of this.handlers.get(type) ?? []) handler({ type, ...event }) }
 }
 
-class FakeElement extends Events {
-  hidden: boolean
-  textContent = ""
-  className = ""
-  private attributes = new Map<string, string>()
-  constructor(readonly id: string, readonly parent: string | undefined, hidden: boolean, private dom: FakeDom) { super(); this.hidden = hidden }
+class FakeNode extends Events {
+  readonly attributes = new Map<string, string>()
+  children: FakeNode[] = []
+  parent?: FakeNode
+  text = ""
+  constructor(readonly tag: string, private dom: FakeDom) { super() }
+  get id() { return this.attributes.get("id") ?? "" }
+  get hidden() { return this.attributes.has("hidden") }
+  set hidden(value: boolean) { if (value) this.attributes.set("hidden", ""); else this.attributes.delete("hidden") }
+  get className() { return this.attributes.get("class") ?? "" }
+  set className(value: string) { this.attributes.set("class", value) }
+  set href(value: string) { this.attributes.set("href", value) }
+  get href() { return this.attributes.get("href") ?? "" }
+  get classList() {
+    const node = this
+    return {
+      toggle(name: string) {
+        const names = node.className.split(/\s+/).filter(Boolean)
+        const has = names.includes(name)
+        node.className = (has ? names.filter(value => value !== name) : [...names, name]).join(" ")
+        return !has
+      },
+      add(name: string) { const names = node.className.split(/\s+/).filter(Boolean); node.className = [...new Set([...names, name])].join(" ") },
+      contains(name: string) { return node.className.split(/\s+/).includes(name) },
+    }
+  }
+  get textContent(): string { return this.tag === "#text" ? this.text : this.text + this.children.map(child => child.textContent).join("") }
+  set textContent(value: string) { this.children = []; this.text = String(value) }
   setAttribute(name: string, value: string) { this.attributes.set(name, String(value)) }
   getAttribute(name: string) { return this.attributes.get(name) ?? null }
-  focus() { if (this.dom.rendered(this.id)) this.dom.active = this }
-  contains(other: FakeElement): boolean { return other === this || (!!other.parent && this.contains(this.dom.get(other.parent))) }
-  click() { if (this.dom.rendered(this.id)) this.dispatch("click", { preventDefault() {} }) }
-  strings() { return [this.textContent, this.className, ...this.attributes.values()] }
+  removeAttribute(name: string) { this.attributes.delete(name) }
+  appendChild(child: FakeNode) { child.parent = this; this.children.push(child); return child }
+  replaceChildren(...nodes: FakeNode[]) { this.children = []; this.text = ""; for (const node of nodes) this.appendChild(node) }
+  focus() { if (this.dom.rendered(this)) this.dom.active = this }
+  contains(other: FakeNode | undefined): boolean { return !!other && (other === this || this.contains(other.parent)) }
+  click() { if (this.dom.rendered(this)) this.dispatch("click", { preventDefault() {} }) }
+  descendants(): FakeNode[] { return this.children.flatMap(child => [child, ...child.descendants()]) }
+  strings() { return [this.tag === "#text" ? this.text : this.text, ...this.attributes.values()] }
 }
 
 class FakeDom {
-  elements = new Map<string, FakeElement>()
-  active: FakeElement | undefined
+  readonly byId = new Map<string, FakeNode>()
+  readonly root: FakeNode
+  active: FakeNode | undefined
   title = ""
-  visibilityState = "visible"
-  readonly document: Events & { getElementById(id: string): FakeElement | null; title: string; visibilityState: string }
+  readonly document: Events & { getElementById(id: string): FakeNode | null; createElement(tag: string): FakeNode; title: string; visibilityState: string; activeElement: FakeNode | null }
   readonly window = new Events()
   constructor(html: string) {
+    this.root = new FakeNode("#root", this)
     const markup = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<script>[\s\S]*?<\/script>/, "")
-    const stack: { tag: string; id?: string }[] = []
-    for (const [, close, tag, attributes, selfClose] of markup.matchAll(/<(\/?)([a-z0-9]+)([^>]*?)(\/?)>/gi)) {
-      const name = tag!.toLowerCase()
-      if (close) {
-        while (stack.length && stack.pop()!.tag !== name);
+    const stack: FakeNode[] = [this.root]
+    const voidTags = new Set(["meta", "br", "hr", "img", "link", "input", "path"])
+    for (const [, close, tag, attributes, selfClose, text] of markup.matchAll(/<!doctype[^>]*>|<(\/?)([a-zA-Z0-9]+)([^>]*?)(\/?)>|([^<]+)/gi)) {
+      if (text !== undefined) {
+        if (text.trim()) { const node = new FakeNode("#text", this); node.text = text; stack.at(-1)!.appendChild(node) }
         continue
       }
-      const id = /\bid="([^"]*)"/.exec(attributes!)?.[1]
-      if (id) {
-        const parent = [...stack].reverse().find(open => open.id)?.id
-        this.elements.set(id, new FakeElement(id, parent, /\shidden(?=[\s>/]|$)/.test(attributes!), this))
+      if (!tag) continue
+      const name = tag.toLowerCase()
+      if (close) {
+        while (stack.length > 1 && stack.pop()!.tag !== name);
+        continue
       }
-      if (!selfClose && !["meta", "br", "hr", "img", "link", "input"].includes(name)) stack.push({ tag: name, id })
+      const node = new FakeNode(name, this)
+      for (const [, key, value] of attributes!.matchAll(/([a-zA-Z-]+)(?:="([^"]*)")?/g)) node.attributes.set(key!, value ?? "")
+      if (name === "noscript") node.hidden = true
+      stack.at(-1)!.appendChild(node)
+      if (node.id) this.byId.set(node.id, node)
+      if (!selfClose && !voidTags.has(name)) stack.push(node)
     }
     const dom = this
     const events = new Events()
     this.document = Object.defineProperties(events, {
-      getElementById: { value: (id: string) => this.elements.get(id) ?? null },
+      getElementById: { value: (id: string) => this.byId.get(id) ?? null },
+      createElement: { value: (tag: string) => new FakeNode(tag, dom) },
       title: { get: () => dom.title, set: (value: string) => { dom.title = value } },
-      visibilityState: { get: () => dom.visibilityState },
+      visibilityState: { get: () => "visible" },
       activeElement: { get: () => dom.active ?? null },
     }) as FakeDom["document"]
   }
   get(id: string) {
-    const element = this.elements.get(id)
-    if (!element) throw new Error(`no element ${id}`)
-    return element
+    const node = this.byId.get(id)
+    if (!node) throw new Error(`no element ${id}`)
+    return node
   }
-  rendered(id: string): boolean {
-    const element = this.get(id)
-    return !element.hidden && (!element.parent || this.rendered(element.parent))
-  }
-  views() { return ["unpaired", "waiting", "paired", "unverified"].filter(name => this.rendered(`view-${name}`)) }
-  visible(id: string) { return this.rendered(id) }
+  rendered(node: FakeNode | undefined): boolean { return !!node && (node.tag === "#root" || (!node.hidden && this.rendered(node.parent))) }
+  views() { return ["list", "session", "changed", "unavailable"].filter(name => this.rendered(this.get(name === "unavailable" ? "view-unavailable" : `view-${name}`))) }
   text(id: string) { return this.get(id).textContent }
-  all() { return [...this.elements.values()].flatMap(element => element.strings()).concat(this.title) }
+  links() { return this.get("sessions").descendants().filter(node => node.tag === "a") }
+  labels() { return this.links().map(node => node.textContent) }
+  visible(id: string) { return this.rendered(this.get(id)) }
+  all() { return [...this.root.descendants()].flatMap(node => node.strings()).concat(this.title) }
 }
 
-type Sent = { path: string; method: string; headers: Record<string, string>; body: string; init: RequestInit }
+class FakeHistory {
+  entries: unknown[] = [null]
+  index = 0
+  constructor(private window: Events) {}
+  get state() { return this.entries[this.index] }
+  pushState(state: unknown, _title: string, url?: unknown) {
+    if (url !== undefined) throw new Error("the page must never change its address")
+    this.entries = [...this.entries.slice(0, this.index + 1), structuredClone(state)]
+    this.index++
+  }
+  replaceState(state: unknown, _title: string, url?: unknown) {
+    if (url !== undefined) throw new Error("the page must never change its address")
+    this.entries[this.index] = structuredClone(state)
+  }
+  go(delta: number) {
+    const target = this.index + delta
+    if (target < 0 || target >= this.entries.length) return
+    this.index = target
+    setTimeout(() => this.window.dispatch("popstate", { state: this.state }), 0)
+  }
+  back() { this.go(-1) }
+  forward() { this.go(1) }
+}
+
+type Sent = { path: string; headers: Record<string, string>; body: string; init: RequestInit }
 
 async function freePort() {
   const probe = createServer()
@@ -87,67 +146,56 @@ async function freePort() {
 }
 
 async function until(label: string, ready: () => boolean) {
-  for (let attempt = 0; attempt < 400; attempt++) {
+  for (let attempt = 0; attempt < 600; attempt++) {
     if (ready()) return
     await new Promise(resolve => setTimeout(resolve, 5))
   }
   throw new Error(`timed out waiting for ${label}`)
 }
 
-// Opens the page the way a tab would: GET the root, then run its inline script.
+type Intercept = (path: string, body: string) => Promise<Response> | Response | void
+
+// Opens the site the way a tab would: GET the root, then run its inline script.
 // Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
-async function openTab(origin: string, before?: (path: string) => Response | void) {
+async function openTab(origin: string, intercept?: Intercept) {
   const page = await fetch(`${origin}/`)
   expect(page.status).toBe(200)
   const html = await page.text()
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!
   const dom = new FakeDom(html)
+  const history = new FakeHistory(dom.window)
   const sent: Sent[] = []
+  let fail = false
   const tabFetch = (path: string, init: RequestInit & { headers: Record<string, string> }) => {
-    sent.push({ path, method: init.method ?? "GET", headers: { ...init.headers }, body: String(init.body ?? ""), init })
-    const injected = before?.(path)
+    const body = String(init.body ?? "")
+    sent.push({ path, headers: { ...init.headers }, body, init })
+    if (fail) return Promise.reject(new TypeError("Failed to fetch"))
+    const injected = intercept?.(path, body)
     if (injected) return Promise.resolve(injected)
     return fetch(`${origin}${path}`, { ...init, headers: { ...init.headers, Origin: origin } })
   }
-  new Function("document", "window", "location", "fetch", "AbortController", "setTimeout", "clearTimeout", script)(
-    dom.document, dom.window, { origin }, tabFetch, AbortController, setTimeout, clearTimeout)
-  const tab = {
-    html, script, dom, sent,
-    click: (id: string) => dom.get(id).click(),
-    bearer: () => sent.find(request => request.headers.Authorization)?.headers.Authorization?.slice(7),
+  new Function("document", "window", "location", "history", "fetch", "AbortController", "setTimeout", "clearTimeout", "crypto", script)(
+    dom.document, dom.window, { origin }, history, tabFetch, AbortController, setTimeout, clearTimeout, crypto)
+  return {
+    html, script, dom, history, sent,
     count: (path: string) => sent.filter(request => request.path === path).length,
-    active: () => dom.active?.id,
+    active: () => dom.active?.id || dom.active?.textContent,
+    click: (id: string) => dom.get(id).click(),
+    open: (label: string) => dom.links().find(node => node.textContent === label)!.click(),
+    setNetwork: (up: boolean) => { fail = !up },
   }
-  return tab
 }
 
-// A controlled desktop confirmer. Aborting its signal fulfills with false, which
-// is how a real adapter acknowledges that its prompt has stopped.
-function controlledConfirmer() {
-  const calls: { comparison: string; origin: string; signal: AbortSignal }[] = []
-  let settle: (approved: boolean) => void = () => {}
-  const confirm = (request: { comparison: string; origin: string; signal: AbortSignal }) => {
-    calls.push(request)
-    return new Promise<boolean>(resolve => {
-      settle = resolve
-      request.signal.addEventListener("abort", () => resolve(false), { once: true })
-    })
-  }
-  return { confirm, calls, settle: (approved: boolean) => settle(approved) }
-}
+const rowsOf = (count: number, extra: Partial<NativeRow> = {}): NativeRow[] => Array.from({ length: count }, (_, i) => ({ id: `ses_${i}`, ...extra }))
 
-async function withListener<T>(options: Parameters<typeof startDashboardListener>[1], body: (origin: string, port: number) => Promise<T>) {
+async function withSite<T>(inventory: ReturnType<typeof nativeInventory> | undefined, body: (origin: string) => Promise<T>) {
   const port = await freePort()
-  const listener = await startDashboardListener(port, options)
-  try { return await body(`http://127.0.0.1:${port}`, port) } finally { await listener?.close() }
+  const listener = await startDashboardListener(port, { catalog: inventory?.catalog })
+  try { return await body(`http://127.0.0.1:${port}`) } finally { await listener?.close(); inventory?.dispose() }
 }
-
-const authorized = (origin: string, token: string, path: string) => fetch(`${origin}${path}`, {
-  method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1", Authorization: `Bearer ${token}` }, body: "{}",
-})
 
 test("the served page is inert, self-contained and allowed only by exact content hashes", async () => {
-  await withListener(undefined, async origin => {
+  await withSite(nativeInventory(rowsOf(2)), async origin => {
     const response = await fetch(`${origin}/`)
     const html = await response.text()
     const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!
@@ -156,414 +204,339 @@ test("the served page is inert, self-contained and allowed only by exact content
     const policy = response.headers.get("content-security-policy")!
     expect(policy).toContain(`script-src ${hash(script)};`)
     expect(policy).toContain(`style-src ${hash(style)};`)
-    expect(policy).toContain("default-src 'none'")
-    expect(policy).toContain("connect-src 'self'")
-    expect(policy).toContain("frame-ancestors 'none'")
+    for (const directive of ["default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'"]) expect(policy).toContain(directive)
     expect(policy).not.toContain("unsafe")
     expect(response.headers.get("cache-control")).toBe("no-store")
     // Everything outside the one script and style block is markup that cannot load or run anything.
     const markup = html.replace(script, "").replace(style, "")
     expect(markup).not.toMatch(/\son[a-z]+=|\ssrc=|\sstyle=|javascript:|https?:\/\/(?!www\.w3\.org)/i)
-    // No place to keep a credential beyond the script's own closure, and no way to render server text as markup.
-    expect(script).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|caches\b|history\.|location\.(hash|search|href|assign|replace)|innerHTML|insertAdjacentHTML|outerHTML|eval\(|new Function|WebSocket|EventSource|sendBeacon|postMessage|console\./)
+    // Server text can only become text; nothing is stored beyond history.state, and the address never changes.
+    expect(script).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|caches\b|location\.(hash|search|href|assign|replace)|innerHTML|insertAdjacentHTML|outerHTML|eval\(|new Function|WebSocket|EventSource|sendBeacon|postMessage|console\.|Authorization|Bearer/)
+    expect([...new Set([...script.matchAll(/history\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(["back", "pushState", "replaceState", "state"])
+    for (const call of script.matchAll(/history\.(?:push|replace)State\(([^)]*)\)/g)) expect(call[1]!.split(",").pop()!.trim()).toBe('""')
+    expect(html.toLowerCase()).not.toContain("pair")
     const tab = await openTab(origin)
-    expect(tab.sent).toEqual([])
-    expect(tab.dom.views()).toEqual(["unpaired"])
-    expect(tab.dom.visible("pairing-bar")).toBe(false)
-    expect(tab.dom.title).toBe("Pair this tab · Loom Ltd.")
+    await until("first read", () => tab.dom.visible("view-list") && tab.dom.labels().length === 2)
   })
 })
 
-test("every control is a native button and there is no web approval", async () => {
-  await withListener(undefined, async origin => {
+test("every control is a native button or link in reading order, with no web approval or credential field", async () => {
+  await withSite(undefined, async origin => {
     const html = await (await fetch(`${origin}/`)).text()
     const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
     const buttons = [...markup.matchAll(/<button\b[^>]*>/g)].map(([tag]) => ({ id: /\bid="([^"]*)"/.exec(tag)![1], type: /\btype="([^"]*)"/.exec(tag)?.[1] }))
-    expect(buttons).toEqual(["disconnect", "pair", "cancel", "retry", "retry-unverified"].map(id => ({ id, type: "button" })))
-    expect(markup.match(/<a\b/g)).toHaveLength(1)
+    expect(buttons).toEqual(["browse", "prev", "next", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
+    expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
     expect(markup).not.toMatch(/<(input|select|textarea|form|details)\b|\brole="(?!status")/)
+    expect(markup.indexOf('id="skip"')).toBeLessThan(markup.indexOf("<header>"))
+    expect(markup).toContain('aria-label="Project and Sessions"')
   })
 })
 
-test("the ordinary plugin has no confirmer, so the page reports unavailable and can be retried", async () => {
-  await withListener(undefined, async origin => {
+test("opening the site goes straight to the neutral Session list with no pairing step", async () => {
+  const inventory = nativeInventory([
+    { id: hostile.id, title: hostile.title, archived: true },
+    { id: "ses_child", title: "child", parentID: hostile.id },
+    { id: "ses_unlinked", title: "unlinked" },
+    { id: "ses_foreign", title: "foreign", local: false },
+  ])
+  await withSite(inventory, async origin => {
     const tab = await openTab(origin)
-    tab.click("pair")
-    tab.click("pair")
-    await until("unavailable notice", () => tab.dom.text("notice").includes("Desktop confirmation isn't available"))
-    expect(tab.dom.text("notice")).toStartWith("This tab wasn't paired.")
-    expect(tab.sent.map(request => request.path)).toEqual(["/pair/challenge"])
-    expect(tab.dom.views()).toEqual(["unpaired"])
-    expect(tab.dom.visible("pairing-bar")).toBe(false)
-    expect(tab.active()).toBe("pair")
-    expect(tab.dom.get("pair").getAttribute("aria-disabled")).toBe("false")
-    expect(tab.dom.text("announce")).toBe(tab.dom.text("notice"))
-    expect(tab.bearer()).toBeUndefined()
-    tab.click("pair")
-    await until("second request", () => tab.count("/pair/challenge") === 2)
+    await until("list", () => tab.dom.labels().length === 3)
+    expect(tab.dom.labels()).toEqual(["Session 1", "Session 2", "Session 3"])
+    expect(tab.sent.map(request => request.path)).toEqual(["/catalog/sessions"])
+    expect(tab.sent[0]!.body).toBe("{}")
+    expect(tab.sent[0]!.headers).toEqual({ "Content-Type": "application/json", "X-Loom-Catalog": "1" })
+    expect(tab.sent[0]!.init).toMatchObject({ method: "POST", credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" })
+    expect(tab.dom.views()).toEqual(["list"])
+    expect(tab.dom.text("group-heading")).toBe("Unknown working directory")
+    expect(tab.dom.get("sessions").getAttribute("aria-busy")).toBe("false")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
+    expect(tab.dom.text("list-status")).toBe("Loading Sessions…")
+    expect(tab.dom.visible("list-status")).toBe(false)
+    expect(tab.dom.text("coverage")).toContain("Showing 3 Sessions")
+    expect(tab.dom.text("announce")).toBe(tab.dom.text("coverage"))
+    expect(tab.dom.text("main")).toContain("other open instances aren't included")
+    // Opening the site does not steal focus from the skip link, and no hostile or native text is present.
+    expect(tab.dom.active).toBeUndefined()
+    const text = tab.dom.all().join("\n")
+    for (const leaked of [hostile.id, "onerror", "passwd", "ses_child", "ses_unlinked", "ses_foreign", "unlinked", "foreign"]) expect(text).not.toContain(leaked)
+    expect(text).not.toMatch(/pair|disconnect|token|approve/i)
+    expect(tab.dom.get("prev").hidden).toBe(true)
+    expect(tab.dom.get("next").hidden).toBe(true)
   })
 })
 
-test("approval on the desktop pairs only this tab, shows status, and disconnect revokes it", async () => {
-  const desktop = controlledConfirmer()
-  await withListener({ confirm: desktop.confirm }, async origin => {
+test("selecting a Session says history is unavailable; Back returns to the same link by keyboard-operable controls", async () => {
+  const inventory = nativeInventory(rowsOf(4, { title: "secret title" }))
+  await withSite(inventory, async origin => {
     const tab = await openTab(origin)
-    tab.click("pair")
-    await until("waiting", () => tab.dom.views().includes("waiting"))
-    await until("prompt", () => desktop.calls.length === 1)
-    expect(tab.dom.text("comparison")).toBe(desktop.calls[0]!.comparison)
-    expect(tab.dom.text("comparison")).toMatch(/^[a-f0-9]{16}$/)
-    expect(tab.dom.text("origin")).toBe(origin)
-    expect(desktop.calls[0]!.origin).toBe(origin)
-    expect(tab.dom.views()).toEqual(["waiting"])
-    expect(tab.active()).toBe("h-waiting")
-    expect(tab.dom.title).toBe("Check your desktop · Loom Ltd.")
-    expect(tab.dom.text("announce")).toStartWith("Waiting for approval on this computer.")
-    expect(tab.dom.visible("notice")).toBe(false)
-    expect(tab.bearer()).toBeUndefined()
-    // The challenge secret travels only in the confirm body; the comparison value never does.
-    const confirm = tab.sent.find(request => request.path === "/pair/confirm")!
-    expect(JSON.parse(confirm.body)).toEqual({ challenge: expect.stringMatching(/^[a-f0-9]{64}$/) })
-    expect(confirm.body).not.toContain(desktop.calls[0]!.comparison)
-
-    desktop.settle(true)
-    await until("paired", () => tab.dom.views().includes("paired") && tab.dom.text("catalog-note").startsWith("Checked"))
-    expect(tab.dom.views()).toEqual(["paired"])
-    expect(tab.dom.visible("pairing-bar")).toBe(true)
-    expect(tab.dom.text("pairing-label")).toBe("Paired")
-    expect(tab.active()).toBe("h-paired")
-    expect(tab.dom.text("comparison")).toBe("")
-    expect(tab.dom.text("announce")).toBe("Paired. Catalog unavailable.")
-    expect(tab.dom.visible("notice")).toBe(false)
-    expect(tab.dom.text("catalog-note")).toBe("Checked: still unavailable.")
-    expect(tab.dom.title).toBe("Paired · Loom Ltd.")
-    const token = tab.bearer()!
-    expect(token).toMatch(/^[a-f0-9]{64}$/)
-
-    tab.click("retry")
-    await until("retry status", () => tab.count("/pair/status") === 2)
-    await until("retry settled", () => tab.dom.get("retry").getAttribute("aria-disabled") === "false")
-    expect((await authorized(origin, token, "/pair/status")).status).toBe(200)
-
-    tab.click("disconnect")
-    await until("disconnected", () => tab.dom.text("notice").startsWith("Disconnected."))
-    expect(tab.dom.views()).toEqual(["unpaired"])
-    expect(tab.dom.visible("pairing-bar")).toBe(false)
-    expect(tab.active()).toBe("h-unpaired")
-    expect(tab.count("/pair/disconnect")).toBe(1)
-    expect((await authorized(origin, token, "/pair/status")).status).toBe(403)
-
-    // The credential only ever appeared in Authorization headers and left nothing in the page.
-    for (const request of tab.sent) {
-      expect(request.path + request.body).not.toContain(token)
-      expect(Object.entries(request.headers).filter(([, value]) => value.includes(token)).map(([name]) => name)).toEqual(
-        request.headers.Authorization ? ["Authorization"] : [])
-      expect(request.init).toMatchObject({ credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" })
-    }
-    expect(tab.dom.all().join("\n")).not.toContain(token)
+    await until("list", () => tab.dom.labels().length === 4)
+    tab.open("Session 3")
+    await until("session view", () => tab.dom.views()[0] === "session")
+    expect(tab.dom.text("h-session")).toBe("Session 3")
+    expect(tab.dom.title).toBe("Session 3 · Loom Ltd.")
+    expect(tab.active()).toBe("h-session")
+    expect(tab.dom.text("view-session")).toContain("History isn't available for this Session yet")
+    expect(tab.dom.text("view-session")).toContain("other open instances aren't included")
+    expect(JSON.parse(tab.sent.at(-1)!.body)).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null, null, "true", null])
+    expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(true)
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("false")
+    // The address never changes; state holds only opaque handles.
+    const state = tab.history.state as Record<string, unknown>
+    expect(state).toMatchObject({ view: "session", n: 1 })
+    expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|secret/)
+    // Back to Sessions, via the page's own control, restores the list with focus on the link that opened it.
+    tab.click("back")
+    await until("restored list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 4 && tab.active() === "Session 3")
+    expect(tab.count("/catalog/sessions")).toBe(2)
+    expect(tab.dom.links()[2]!.getAttribute("aria-current")).toBeNull()
+    expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(true)
+    // Forward restores the Session, rechecked with a fresh read.
+    tab.history.forward()
+    await until("forward session", () => tab.dom.views()[0] === "session" && tab.active() === "h-session")
+    expect(tab.count("/catalog/session")).toBe(2)
+    expect(tab.dom.text("h-session")).toBe("Session 3")
+    // Choosing another Session from the rail adds a destination and keeps one return path.
+    tab.open("Session 1")
+    await until("second session", () => tab.dom.text("h-session") === "Session 1")
+    expect(tab.history.index).toBe(2)
+    tab.history.back()
+    await until("back to session 3", () => tab.dom.text("h-session") === "Session 3")
   })
 })
 
-test("a declined, failed or expired request leaves the tab unpaired with focus on Pair", async () => {
-  let time = 0
-  let answer: "decline" | "throw" = "decline"
-  await withListener({
-    now: () => time,
-    confirm: async () => {
-      if (answer === "throw") throw new Error("desktop unavailable")
-      return false
-    },
-  }, async origin => {
+test("browse control opens and closes the rail without changing the view", async () => {
+  await withSite(nativeInventory(rowsOf(2)), async origin => {
     const tab = await openTab(origin)
-    const attempt = async (expected: string) => {
-      time += 2000
-      tab.click("pair")
-      await until(expected, () => tab.dom.text("notice").includes(expected))
-      expect(tab.dom.text("notice")).toStartWith("This tab wasn't paired.")
-      expect(tab.dom.views()).toEqual(["unpaired"])
-      expect(tab.active()).toBe("pair")
-      expect(tab.dom.text("comparison")).toBe("")
-      expect(tab.bearer()).toBeUndefined()
-      expect(tab.dom.visible("pairing-bar")).toBe(false)
-    }
-    await attempt("declined, cancelled, expired or didn't match")
-    answer = "throw"
-    await attempt("could not be completed (status 400)")
-    // The slot stays closed until the confirmer acknowledges shutdown; a rejection never does.
-    time += 70_000
-    tab.click("pair")
-    await until("busy", () => tab.dom.text("notice").includes("Another pairing request is in progress"))
-    expect(tab.dom.get("pair").getAttribute("aria-disabled")).toBe("false")
-  })
-  // The operator is still deciding when the request reaches its deadline.
-  time = 0
-  const desktop = controlledConfirmer()
-  await withListener({ now: () => time, confirm: desktop.confirm }, async origin => {
-    const tab = await openTab(origin, path => { if (path === "/pair/confirm") time = 59_999 })
-    tab.click("pair")
-    await until("expired", () => tab.dom.text("notice").includes("declined, cancelled, expired or didn't match"))
-    expect(desktop.calls[0]!.signal.aborted).toBe(true)
-    expect(tab.dom.views()).toEqual(["unpaired"])
-    expect(tab.active()).toBe("pair")
-    expect(tab.bearer()).toBeUndefined()
-    desktop.settle(true)
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(tab.dom.views()).toEqual(["unpaired"])
+    await until("list", () => tab.dom.labels().length === 2)
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
+    tab.click("browse")
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("false")
+    expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(true)
+    tab.click("browse")
+    expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
+    expect(tab.dom.views()).toEqual(["list"])
   })
 })
 
-test("Cancel and Escape stop the desktop request and the tab can pair again", async () => {
-  let time = 0
-  const desktop = controlledConfirmer()
-  await withListener({ now: () => time, confirm: desktop.confirm }, async origin => {
+test("a partial list offers More Sessions and Previous Sessions, and says it is partial", async () => {
+  const inventory = nativeInventory(rowsOf(60))
+  await withSite(inventory, async origin => {
     const tab = await openTab(origin)
-    for (const stop of [() => tab.click("cancel"), () => tab.dom.document.dispatch("keydown", { key: "Escape" })]) {
-      time += 2000
-      const before = desktop.calls.length
-      tab.click("pair")
-      await until("prompt", () => desktop.calls.length === before + 1)
-      expect(tab.dom.views()).toEqual(["waiting"])
-      stop()
-      expect(tab.dom.views()).toEqual(["unpaired"])
-      expect(tab.active()).toBe("pair")
-      expect(tab.dom.text("notice")).toBe("You cancelled the request. This tab wasn't paired.")
-      expect(tab.dom.text("comparison")).toBe("")
-      expect(tab.bearer()).toBeUndefined()
-      await until("desktop request stopped", () => desktop.calls[before]!.signal.aborted)
-      await new Promise(resolve => setTimeout(resolve, 20))
-      // The abandoned request's late failure must not overwrite the cancellation.
-      expect(tab.dom.text("notice")).toBe("You cancelled the request. This tab wasn't paired.")
-      expect(tab.dom.views()).toEqual(["unpaired"])
-    }
-    // Escape outside a pending request does nothing.
-    const notice = tab.dom.text("notice")
-    tab.dom.document.dispatch("keydown", { key: "Escape" })
-    expect(tab.dom.text("notice")).toBe(notice)
+    await until("first page", () => tab.dom.labels().length === 50)
+    expect(tab.dom.text("coverage")).toContain("More Sessions are available. This list is partial.")
+    expect(tab.dom.get("next").hidden).toBe(false)
+    expect(tab.dom.get("prev").hidden).toBe(true)
+    tab.click("next")
+    await until("second page", () => tab.dom.labels().length === 10 && tab.dom.labels()[0] === "Session 51")
+    expect(tab.dom.text("coverage")).toContain("read the list to its end")
+    expect(tab.dom.get("next").hidden).toBe(true)
+    expect(tab.dom.get("prev").hidden).toBe(false)
+    expect(tab.active()).toBe("Session 51")
+    // Previous Sessions returns to the first page by its private continuation trail.
+    tab.click("prev")
+    await until("first again", () => tab.dom.labels().length === 50 && tab.dom.labels()[0] === "Session 1")
+    expect(tab.dom.get("prev").hidden).toBe(true)
+    // Back and Forward re-read the same destinations.
+    tab.history.back()
+    await until("back to second page", () => tab.dom.labels()[0] === "Session 51")
+    tab.history.back()
+    await until("back to first page", () => tab.dom.labels()[0] === "Session 1" && tab.dom.labels().length === 50)
+    expect(inventory.requests.filter(cursor => cursor === undefined).length).toBeGreaterThanOrEqual(3)
   })
 })
 
-test("a second tab cannot pair while a request is pending and never receives another tab's credential", async () => {
-  const desktop = controlledConfirmer()
-  await withListener({ confirm: desktop.confirm }, async origin => {
-    const first = await openTab(origin)
-    const second = await openTab(origin)
-    first.click("pair")
-    await until("first waiting", () => first.dom.views().includes("waiting"))
-    second.click("pair")
-    await until("second refused", () => second.dom.text("notice").includes("Another pairing request is in progress"))
-    expect(second.dom.views()).toEqual(["unpaired"])
-    expect(second.bearer()).toBeUndefined()
-    desktop.settle(true)
-    await until("first paired", () => first.dom.views().includes("paired"))
-    expect(second.dom.views()).toEqual(["unpaired"])
-    expect(second.sent.map(request => request.path)).toEqual(["/pair/challenge"])
+test("a final page of the pinned host still has a next cursor; an empty trailing page is not reported as an empty project", async () => {
+  await withSite(nativeInventory(rowsOf(30)), async origin => {
+    const tab = await openTab(origin)
+    await until("first page", () => tab.dom.labels().length === 30)
+    expect(tab.dom.get("next").hidden).toBe(false)
+    tab.click("next")
+    await until("empty trailing page", () => tab.dom.text("coverage").startsWith("No more Sessions"))
+    expect(tab.dom.labels()).toEqual([])
+    expect(tab.dom.text("coverage")).not.toContain("No Sessions found in this project")
+    expect(tab.dom.get("prev").hidden).toBe(false)
   })
 })
 
-// Retries are driven with focus on the pressed button, as a keyboard or pointer user would have it.
-const retryFrom = (tab: Awaited<ReturnType<typeof openTab>>, id: string) => { tab.dom.get(id).focus(); tab.click(id) }
+test("sparse pages are not an empty project: zero rows with more to read says so and can continue", async () => {
+  const rows: NativeRow[] = [...rowsOf(6 * 50, { local: false }).map((row, i) => ({ ...row, id: `ses_foreign_${i}` })), { id: "ses_found" }]
+  await withSite(nativeInventory(rows), async origin => {
+    const tab = await openTab(origin)
+    await until("sparse answer", () => tab.dom.text("coverage").includes("found no Sessions yet"))
+    expect(tab.dom.labels()).toEqual([])
+    expect(tab.dom.text("coverage")).toContain("does not mean this project has none")
+    expect(tab.dom.text("coverage")).not.toContain("No Sessions found in this project")
+    expect(tab.dom.get("next").hidden).toBe(false)
+    tab.click("next")
+    await until("found", () => tab.dom.labels().length === 1)
+  })
+})
 
-test("a failed status check leaves the tab unconfirmed, never Paired, and a valid reply recovers it", async () => {
-  const desktop = controlledConfirmer()
-  await withListener({ confirm: desktop.confirm }, async origin => {
-    let outage: "none" | "network" | "unexpected" = "none"
-    const tab = await openTab(origin, path => {
-      if (path !== "/pair/status" || outage === "none") return
-      if (outage === "network") throw new TypeError("network down")
-      return Response.json({ paired: false, catalog: "unavailable" })
+test("confirmed empty, unreadable and unreachable are different states, each with a way forward", async () => {
+  const inventory = nativeInventory([])
+  await withSite(inventory, async origin => {
+    const tab = await openTab(origin)
+    await until("empty", () => tab.dom.text("coverage").includes("No Sessions found in this project"))
+    expect(tab.dom.views()).toEqual(["list"])
+    // The catalog cannot be read: not "no Sessions".
+    inventory.state.fail = true
+    tab.click("project")
+    await until("unavailable", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("h-unavailable")).toBe("Catalog unavailable")
+    expect(tab.dom.text("down-text")).toContain("does not mean there are no Sessions")
+    expect(tab.dom.text("coverage")).toBe("")
+    expect(tab.dom.title).toBe("Catalog unavailable · Loom Ltd.")
+    expect(tab.active()).toBe("h-unavailable")
+    expect(tab.dom.text("announce")).toContain("Catalog unavailable")
+    expect(tab.dom.all().join("\n")).not.toContain("secret")
+    // Retry reads again and recovers once the owner can.
+    inventory.state.fail = false
+    inventory.state.rows = rowsOf(2)
+    tab.click("retry-unavailable")
+    await until("recovered", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 2)
+    expect(tab.active()).toBe("h-list")
+    // Loom itself unreachable.
+    tab.setNetwork(false)
+    tab.click("project")
+    await until("unreachable", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("down-text")).toContain("couldn't be reached")
+    expect(tab.dom.text("down-text")).toContain("Reopen " + origin + "/ from this computer while Loom is running.")
+    tab.setNetwork(true)
+    tab.click("retry-unavailable")
+    await until("reachable again", () => tab.dom.views()[0] === "list")
+  })
+})
+
+test("a disposed owner leaves the page unavailable, never empty", async () => {
+  const inventory = nativeInventory(rowsOf(3))
+  await withSite(inventory, async origin => {
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 3)
+    inventory.dispose()
+    tab.open("Session 2")
+    await until("changed after disposal", () => tab.dom.views()[0] === "changed")
+    tab.click("restart")
+    await until("unavailable after restart", () => tab.dom.views()[0] === "unavailable")
+    tab.click("retry-unavailable")
+    await until("still unavailable", () => tab.count("/catalog/sessions") === 3 && tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.labels()).toEqual([])
+  })
+})
+
+test("a stale handle starts a fresh read at the root instead of showing old data", async () => {
+  const inventory = nativeInventory(rowsOf(3))
+  await withSite(inventory, async origin => {
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 3)
+    inventory.state.getFails.add("ses_1")
+    tab.open("Session 2")
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(tab.dom.text("h-changed")).toBe("This view changed")
+    expect(tab.dom.labels()).toEqual([])
+    expect(tab.active()).toBe("h-changed")
+    expect(tab.dom.title).toBe("This view changed · Loom Ltd.")
+    expect(tab.history.index).toBe(0)
+    tab.click("restart")
+    await until("fresh read", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 3)
+    expect(tab.dom.labels()).toEqual(["Session 1", "Session 2", "Session 3"])
+    expect(tab.active()).toBe("h-list")
+    // A state from another page lifetime (reload, restored tab) is never replayed.
+    const before = tab.sent.length
+    tab.dom.window.dispatch("popstate", { state: { app: "loom-catalog", epoch: "0000000000000000", n: 1, view: "session", handle: "a".repeat(64), list: { cont: null, trail: [] } } })
+    await until("foreign state", () => tab.dom.views()[0] === "changed")
+    tab.dom.window.dispatch("popstate", { state: null })
+    expect(tab.sent.length).toBe(before)
+    expect(tab.dom.labels()).toEqual([])
+  })
+})
+
+test("late answers for an abandoned selection are ignored", async () => {
+  const inventory = nativeInventory(rowsOf(3))
+  await withSite(inventory, async origin => {
+    let held: ((response: Response) => void) | undefined
+    let firstSelect = true
+    const tab = await openTab(origin, (path, body) => {
+      if (path !== "/catalog/session" || !firstSelect) return
+      firstSelect = false
+      return new Promise<Response>(resolve => { held = resolve; void body })
     })
-    tab.click("pair")
-    await until("prompt", () => desktop.calls.length === 1)
-    desktop.settle(true)
-    await until("paired", () => tab.dom.text("catalog-note").startsWith("Checked"))
-    expect(tab.dom.views()).toEqual(["paired"])
-    expect(tab.dom.text("pairing-label")).toBe("Paired")
-    const token = tab.bearer()!
-
-    // Transport failure: nothing claims Paired, but the credential, Retry and Disconnect remain.
-    const unconfirmed = () => {
-      expect(tab.dom.views()).toEqual(["unverified"])
-      expect(tab.dom.visible("h-paired")).toBe(false)
-      expect(tab.dom.text("pairing-label")).toBe("Pairing unconfirmed")
-      expect(tab.dom.title).toBe("Pairing not confirmed · Loom Ltd.")
-      expect(tab.dom.text("h-unverified")).toBe("")
-      expect(tab.dom.visible("pairing-bar")).toBe(true)
-      expect(tab.dom.visible("disconnect")).toBe(true)
-      expect(tab.dom.text("unverified-note")).toBe("Last check failed.")
-      expect(tab.dom.get("retry-unverified").getAttribute("aria-disabled")).toBe("false")
-      expect(tab.dom.text("notice")).toStartWith("Loom could not confirm this tab's pairing.")
-      expect(tab.dom.text("notice")).not.toContain("holding its pairing")
-      // Everything the tab shows while unconfirmed: no positive pairing claim anywhere visible.
-      expect(["h-unverified", "pairing-label", "notice", "unverified-note"].map(id => tab.dom.rendered(id) ? tab.dom.text(id) : "").join(" ")).not.toMatch(/\bPaired\b/)
-    }
-    outage = "network"
-    retryFrom(tab, "retry")
-    await until("unconfirmed", () => tab.dom.views().includes("unverified"))
-    unconfirmed()
-    expect(tab.dom.text("notice")).toContain(`Reopen ${origin}/ from this computer while Loom is running.`)
-    expect(tab.active()).toBe("h-unverified")
-
-    // Still down: stays unconfirmed, and focus stays on the Retry the user pressed.
-    retryFrom(tab, "retry-unverified")
-    await until("second failure", () => tab.count("/pair/status") === 3)
-    await until("settled", () => tab.dom.get("retry-unverified").getAttribute("aria-disabled") === "false")
-    unconfirmed()
-    expect(tab.active()).toBe("retry-unverified")
-
-    // An answer that is not the expected status is also unconfirmed, with its own wording.
-    outage = "unexpected"
-    retryFrom(tab, "retry-unverified")
-    await until("unexpected", () => tab.dom.text("notice").includes("unexpected answer (status 200)"))
-    unconfirmed()
-
-    // Valid reply for the same credential: Paired again, focus on the heading, same bearer throughout.
-    outage = "none"
-    retryFrom(tab, "retry-unverified")
-    await until("recovered", () => tab.dom.views().includes("paired"))
-    expect(tab.dom.views()).toEqual(["paired"])
-    expect(tab.dom.text("pairing-label")).toBe("Paired")
-    expect(tab.dom.title).toBe("Paired · Loom Ltd.")
-    expect(tab.dom.text("catalog-note")).toBe("Checked: still unavailable.")
-    expect(tab.dom.text("announce")).toBe("Paired. Catalog unavailable.")
-    expect(tab.active()).toBe("h-paired")
-    expect(new Set(tab.sent.filter(request => request.headers.Authorization).map(request => request.headers.Authorization))).toEqual(new Set([`Bearer ${token}`]))
-    expect((await authorized(origin, token, "/pair/status")).status).toBe(200)
-
-    // Returning to the tab rechecks by itself, in both directions, without moving focus.
-    outage = "network"
-    tab.dom.get("disconnect").focus()
-    tab.dom.document.dispatch("visibilitychange")
-    await until("unconfirmed by visibility", () => tab.dom.views().includes("unverified"))
-    unconfirmed()
-    expect(tab.active()).toBe("disconnect")
-    outage = "none"
-    tab.dom.document.dispatch("visibilitychange")
-    await until("recovered by visibility", () => tab.dom.views().includes("paired"))
-    expect(tab.dom.text("pairing-label")).toBe("Paired")
-    expect(tab.active()).toBe("disconnect")
+    await until("list", () => tab.dom.labels().length === 3)
+    tab.open("Session 1")
+    await until("held", () => held !== undefined)
+    tab.open("Session 3")
+    await until("session 3", () => tab.dom.text("h-session") === "Session 3")
+    held!(new Response(JSON.stringify({ status: "ok", label: "Session 1" }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(tab.dom.text("h-session")).toBe("Session 3")
+    expect(tab.history.index).toBe(1)
   })
 })
 
-test("after a restart the first definite answer ends the pairing; disconnecting while unreachable claims no revocation", async () => {
-  const port = await freePort()
-  const origin = `http://127.0.0.1:${port}`
-  const desktop = controlledConfirmer()
-  let listener = await startDashboardListener(port, { confirm: desktop.confirm })
-  try {
+test("double activation does not stack requests", async () => {
+  await withSite(nativeInventory(rowsOf(60)), async origin => {
     const tab = await openTab(origin)
-    tab.click("pair")
-    await until("prompt", () => desktop.calls.length === 1)
-    desktop.settle(true)
-    await until("paired", () => tab.dom.text("catalog-note").startsWith("Checked"))
+    await until("first page", () => tab.dom.labels().length === 50)
+    tab.click("next")
+    tab.click("next")
+    await until("second page", () => tab.dom.labels().length === 10)
+    expect(tab.count("/catalog/sessions")).toBe(2)
+  })
+})
 
-    // The service is down: unconfirmed, not Paired.
-    await listener?.close()
-    listener = undefined
-    retryFrom(tab, "retry")
-    await until("unconfirmed", () => tab.dom.views().includes("unverified"))
-    expect(tab.dom.text("pairing-label")).toBe("Pairing unconfirmed")
-    expect(tab.dom.visible("h-paired")).toBe(false)
-    expect(tab.dom.text("notice")).toContain("couldn't be reached")
-
-    // Restarted: its memory of the pairing is gone, so the 403 is a confirmed loss, not another outage.
-    listener = await startDashboardListener(port, { confirm: desktop.confirm })
-    retryFrom(tab, "retry-unverified")
-    await until("ended", () => tab.dom.views().includes("unpaired"))
-    expect(tab.dom.text("notice")).toBe("Pairing ended. Pair this tab again to continue.")
-    expect(tab.active()).toBe("h-unpaired")
-    expect(tab.dom.visible("pairing-bar")).toBe(false)
-    // An ended pairing leaves no credential behind to revoke or reuse.
-    tab.dom.window.dispatch("pagehide", { persisted: false })
-    expect(tab.count("/pair/disconnect")).toBe(0)
-
-    // Pair again, lose the service, and disconnect while it is unreachable.
-    tab.click("pair")
-    await until("second prompt", () => desktop.calls.length === 2)
-    desktop.settle(true)
-    await until("paired again", () => tab.dom.text("catalog-note").startsWith("Checked"))
-    await listener?.close()
-    listener = undefined
-    retryFrom(tab, "retry")
-    await until("unconfirmed again", () => tab.dom.views().includes("unverified"))
-    tab.click("disconnect")
-    await until("unconfirmed disconnect", () => tab.dom.text("notice").includes("could not confirm the disconnect"))
-    expect(tab.dom.views()).toEqual(["unpaired"])
-    expect(tab.dom.visible("pairing-bar")).toBe(false)
-    expect(tab.dom.text("notice")).toContain(`Reopen ${origin}/ from this computer while Loom is running.`)
-    expect(tab.dom.text("notice")).not.toContain("Disconnected.")
-    expect(tab.active()).toBe("h-unpaired")
-    tab.click("pair")
-    await until("pair attempt", () => tab.count("/pair/challenge") === 3)
-    await until("unreachable pair", () => tab.dom.text("notice").startsWith("This tab wasn't paired. Loom's local site couldn't be reached."))
-    expect(tab.active()).toBe("pair")
-  } finally {
-    await listener?.close()
+test("unexpected, forged or hostile answers become a plain failure with no markup", async () => {
+  const hostileLabel = "<img src=x onerror=alert(1)>"
+  const answers: Array<{ answer: unknown; status?: number }> = [
+    { answer: { status: "ok", rows: [{ handle: "a".repeat(64), label: hostileLabel }], coverage: "end-reached", continuation: null } },
+    { answer: { status: "ok", rows: [{ handle: "not-a-handle", label: "Session 1" }], coverage: "end-reached", continuation: null } },
+    { answer: { status: "ok", rows: [], coverage: "everything", continuation: null } },
+    { answer: { status: "ok", rows: [], coverage: "end-reached", continuation: "ses_native_cursor" } },
+    { answer: { status: "ok", rows: Array.from({ length: 201 }, (_, i) => ({ handle: "a".repeat(64), label: `Session ${i + 1}` })), coverage: "end-reached", continuation: null } },
+    { answer: { rows: [] } },
+    { answer: "text", status: 200 },
+    { answer: {}, status: 500 },
+  ]
+  for (const { answer, status } of answers) {
+    await withSite(nativeInventory(rowsOf(1)), async origin => {
+      const tab = await openTab(origin, path => path === "/catalog/sessions"
+        ? new Response(typeof answer === "string" ? answer : JSON.stringify(answer), { status: status ?? 200 }) : undefined)
+      await until("failure", () => tab.dom.views()[0] === "unavailable")
+      expect(tab.dom.text("down-text")).toStartWith("Loom gave an unexpected answer (status ")
+      expect(tab.dom.labels()).toEqual([])
+      expect(tab.dom.all().join("\n")).not.toContain("<img")
+    })
   }
-})
-
-test("leaving the page revokes the pairing and stops a pending request; restored pages start unpaired", async () => {
-  const desktop = controlledConfirmer()
-  let time = 0
-  await withListener({ now: () => time, confirm: desktop.confirm }, async origin => {
-    const paired = await openTab(origin)
-    paired.click("pair")
-    await until("prompt", () => desktop.calls.length === 1)
-    desktop.settle(true)
-    await until("paired", () => paired.dom.text("catalog-note").startsWith("Checked"))
-    const token = paired.bearer()!
-    paired.dom.window.dispatch("pagehide", { persisted: false })
-    await until("revoked", () => paired.count("/pair/disconnect") === 1)
-    expect(paired.sent.at(-1)!.init).toMatchObject({ keepalive: true })
-    expect(paired.sent.at(-1)!.headers.Authorization).toBe(`Bearer ${token}`)
-    expect((await authorized(origin, token, "/pair/status")).status).toBe(403)
-
-    // Restored from the back/forward cache: no credential survives, whatever was left on screen.
-    paired.dom.window.dispatch("pageshow", { persisted: true })
-    expect(paired.dom.views()).toEqual(["unpaired"])
-    expect(paired.active()).toBe("h-unpaired")
-    expect(paired.dom.text("notice")).toContain("restored from history")
-    paired.dom.window.dispatch("pageshow", { persisted: false })
-    expect(paired.dom.text("notice")).toContain("restored from history")
-
-    const pending = await openTab(origin)
-    time += 2000
-    pending.click("pair")
-    await until("second prompt", () => desktop.calls.length === 2)
-    pending.dom.window.dispatch("pagehide", { persisted: false })
-    await until("pending prompt stopped", () => desktop.calls[1]!.signal.aborted)
-    expect(pending.count("/pair/disconnect")).toBe(0)
-
-    // Leaving while the comparison value is still being requested ends that request quietly.
-    time += 2000
-    const early = await openTab(origin)
-    early.click("pair")
-    early.dom.window.dispatch("pagehide", { persisted: false })
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect(early.dom.text("notice")).toBe("Requesting a comparison value…")
-    expect(early.count("/pair/confirm")).toBe(0)
+  await withSite(nativeInventory(rowsOf(2)), async origin => {
+    const tab = await openTab(origin, path => path === "/catalog/session"
+      ? new Response(JSON.stringify({ status: "ok", label: hostileLabel }), { status: 200 }) : undefined)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Session 1")
+    await until("failure", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.all().join("\n")).not.toContain("<img")
   })
 })
 
-test("coming back to a paired tab rechecks the pairing", async () => {
-  const desktop = controlledConfirmer()
-  await withListener({ confirm: desktop.confirm }, async origin => {
+test("a failed selection read leaves the list in place with a named failure and focus on the link", async () => {
+  await withSite(nativeInventory(rowsOf(2)), async origin => {
     const tab = await openTab(origin)
-    tab.click("pair")
-    await until("prompt", () => desktop.calls.length === 1)
-    desktop.settle(true)
-    await until("paired", () => tab.dom.text("catalog-note").startsWith("Checked"))
-    tab.dom.visibilityState = "hidden"
-    tab.dom.document.dispatch("visibilitychange")
-    expect(tab.count("/pair/status")).toBe(1)
-    tab.dom.visibilityState = "visible"
-    tab.dom.document.dispatch("visibilitychange")
-    await until("recheck", () => tab.count("/pair/status") === 2)
-    // Unpaired tabs never call a private endpoint.
-    tab.click("disconnect")
-    await until("disconnected", () => tab.dom.views().includes("unpaired") && tab.dom.text("notice").startsWith("Disconnected."))
-    const requests = tab.sent.length
-    tab.dom.document.dispatch("visibilitychange")
-    expect(tab.sent.length).toBe(requests)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.setNetwork(false)
+    tab.open("Session 2")
+    await until("notice", () => tab.dom.visible("list-status"))
+    expect(tab.dom.text("list-status")).toContain("Couldn't open Session 2.")
+    expect(tab.active()).toBe("Session 2")
+    expect(tab.dom.labels()).toEqual(["Session 1", "Session 2"])
+    expect(tab.history.index).toBe(0)
+  })
+})
+
+test("the catalog headers are the only route to data: the page never calls the listener without them", async () => {
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    for (const request of tab.sent) expect(request.headers[CATALOG_HEADER === "x-loom-catalog" ? "X-Loom-Catalog" : CATALOG_HEADER]).toBe("1")
   })
 })

@@ -52,6 +52,8 @@ test("public entrypoint arms the native deny hook before optional registration f
       model: { providerID: "paid-default", id: "example" }, kind: "primary" }))
       .toThrow(/LOOM_MODEL_ROUTING_STARTUP_FAILED/)
     expect(warnings.mock.calls.map(call => String(call[0]))).toEqual([
+      // The failed core has no Session catalog, so it does not bind the site's port.
+      expect.stringContaining("dashboard listener unavailable"),
       expect.stringContaining("native skill registration unavailable"),
       expect.stringContaining("review companion registration unavailable"),
     ])
@@ -85,11 +87,13 @@ test("missing native hook-registration capability is not misreported as guarded"
  * A registry rebuild invokes the SAME callbacks that server.setup registered.
  * The installed 2.2.6 host test separately exercises native State.group.
  */
-async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPort?: number | null } = {}) {
+async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPort?: number | null; brokenState?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), "loom-206-replay-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = join(root, "private-state")
   process.env.OPENCODE_CONFIG_DIR = join(root, "private-config")
+  // A file where the state directory belongs makes core startup fail while its deny guard stays.
+  if (options.brokenState) await writeFile(join(root, "private-state"), "not a directory")
   if (options.corruptLearning) {
     const projectScope = digest({ project: "replay-206", canonical: root })
     await mkdir(join(root, "private-state", "loom", "actions-v1", projectScope, "learning.sqlite"), { recursive: true })
@@ -107,6 +111,7 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
   const skillTransforms: Array<(editor: any) => void> = []
   const toolTransforms: Array<(editor: any) => void> = []
   const disposed: string[] = []
+  const nativeListRequests: any[] = []
   let fault: "skill" | "review" | undefined
   let opaqueReviewError = false
   let coreDisposalError: Error | undefined
@@ -136,7 +141,17 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
     model: { list: async () => ({ data: [] }) },
     provider: { list: async () => ({ data: [] }) },
     integration: { connection: { active: async () => undefined } },
-    session: { hook: async (name: string, fn: any) => {
+    session: {
+      // The pinned host's list shape: the last page still carries a next cursor.
+      list: async (query: any) => {
+        nativeListRequests.push(query)
+        const row = (id: string, extra: object = {}) => ({ id, projectID: "replay-206", location: { directory: root }, title: "private title " + id, ...extra })
+        return query.cursor === undefined
+          ? { data: [row("ses_native_one", { time: { archived: 3 } }), row("ses_native_foreign", { projectID: "other" })], cursor: { next: "after-one" } }
+          : { data: [], cursor: { next: null } }
+      },
+      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, projectID: "replay-206", location: { directory: root } }),
+      hook: async (name: string, fn: any) => {
       // OpenCode composes multiple handlers for the same native hook. A Map
       // keyed only by name incorrectly overwrites an established deny handler
       // when another component also installs a model.request hook.
@@ -191,7 +206,7 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
     throw error
   }
   return {
-    hooks, skills, tools, disposed,
+    hooks, skills, tools, disposed, nativeListRequests,
     arm: (next: "skill" | "review") => { fault = next },
     useOpaqueReviewError: () => { opaqueReviewError = true },
     rebuild: () => {
@@ -218,26 +233,58 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
   }
 }
 
-test("public plugin starts and releases its loopback listener", async () => {
+test("public plugin serves the live owner's neutral Session catalog with no pairing and releases its loopback listener", async () => {
   const probe = createServer()
   await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
   const port = (probe.address() as { port: number }).port
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
   const fixture = await liveCoreFixture({ dashboardPort: port })
+  const origin = `http://127.0.0.1:${port}`
+  const post = (path: string, body: object) => fetch(`${origin}${path}`, {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Catalog": "1" }, body: JSON.stringify(body),
+  })
   try {
-    const origin = `http://127.0.0.1:${port}`
     const page = await fetch(`${origin}/`)
     expect(page.status).toBe(200)
-    expect(await page.text()).toContain("Pair this tab")
-    expect((await fetch(`${origin}/pair/challenge`, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Pairing": "1" }, body: "{}",
-    })).status).toBe(503)
+    const html = await page.text()
+    expect(html).toContain("Skip to Sessions")
+    expect(html.toLowerCase()).not.toContain("pair")
+    expect((await post("/pair/challenge", {})).status).toBe(404)
+    // The ordinary entrypoint reaches the real core owner: its native list is read with the project filter only.
+    const sessions = await (await post("/catalog/sessions", {})).json() as { status: string; rows: Array<{ handle: string; label: string }>; coverage: string }
+    expect(sessions).toMatchObject({ status: "ok", rows: [{ label: "Session 1" }], coverage: "end-reached", continuation: null })
+    expect(sessions.rows).toHaveLength(1)
+    expect(fixture.nativeListRequests).toEqual([{ project: "replay-206", limit: 50 }, { project: "replay-206", limit: 50, cursor: "after-one" }])
+    expect(JSON.stringify(sessions)).not.toMatch(/ses_native|private title|archived/)
+    expect(await (await post("/catalog/session", { handle: sessions.rows[0]!.handle })).json()).toEqual({ status: "ok", label: "Session 1" })
+    // Core is disposed before the listener closes: the listener then answers unavailable, never stale data.
   } finally {
     await fixture.shutdown()
   }
   await fixture.shutdown()
   await new Promise<void>((resolve, reject) => probe.listen({ port, host: "127.0.0.1", exclusive: true }, resolve).once("error", reject))
   await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
+})
+
+test("a core that failed startup has no catalog and does not take the port from a healthy instance", async () => {
+  const probe = createServer()
+  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
+  const port = (probe.address() as { port: number }).port
+  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
+  const warnings = spyOn(console, "warn").mockImplementation(() => {})
+  const errors = spyOn(console, "error").mockImplementation(() => {})
+  try {
+    const failed = await liveCoreFixture({ dashboardPort: port, brokenState: true })
+    try {
+      expect(failed.hooks.has("model.request")).toBe(true)
+      expect(warnings.mock.calls.some(call => String(call[0]).includes("dashboard listener unavailable"))).toBe(true)
+      await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow()
+      // A healthy instance started afterwards wins the bind and serves its own catalog.
+      const healthy = await liveCoreFixture({ dashboardPort: port })
+      try { expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200) }
+      finally { await healthy.shutdown() }
+    } finally { await failed.shutdown() }
+  } finally { warnings.mockRestore(); errors.mockRestore() }
 })
 
 test("invalid dashboard port does not prevent ordinary plugin setup", async () => {
