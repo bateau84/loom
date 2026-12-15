@@ -782,6 +782,92 @@ test("a Session's journal lists entries in recorded order with the configured ag
   })
 })
 
+test("the page shows the owner's recorded order oldest first, keeps one date together after a clock set-back, and marks every tied entry, also across a page", async () => {
+  await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
+    // 70 facts written newest-first (so insertion order is the reverse of time order). Entries 46 to 53 share one
+    // time: that group straddles the 50-entry boundary, so the owner ends the first page before it.
+    const stamp = (n: number) => new Date(Date.UTC(2026, 11, 10, 22, 0, 0) + (n < 46 ? n : n < 54 ? 46 : n - 7) * 1000 * 60 * 20).toISOString()
+    for (let n = 69; n >= 0; n--) site.record("ses_0", "reviewer", "claim", stamp(n))
+    const programmatic = () => {
+      const events: Array<{ recorded_at: string; tied: boolean }> = []
+      let after: { recorded_at: string; seq: number } | undefined
+      for (let guard = 0; guard < 10; guard++) {
+        const page = site.witness.timeline("ses_0", { ...(after ? { after } : {}), limit: 50 })
+        if (page.status !== "available") throw new Error("unavailable")
+        events.push(...page.events)
+        if (!page.next_after) return events
+        after = page.next_after
+      }
+      throw new Error("did not end")
+    }
+    const owned = programmatic()
+    expect(owned.map(event => event.recorded_at)).toEqual([...owned.map(event => event.recorded_at)].sort())
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length > 0)
+    const tiedOf = () => entriesOf(tab).map(item => item.className === "tie")
+    const timesOf = () => entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime")!)
+    // First page: the group is not started on it, so no entry on it is marked; the page is shorter than 50.
+    expect(entriesOf(tab).length).toBe(46)
+    expect(tiedOf().every(flag => flag === false)).toBe(true)
+    expect(tab.dom.visible("more")).toBe(true)
+    tab.click("more")
+    await until("everything", () => entriesOf(tab).length === 70)
+    expect(timesOf()).toEqual(owned.map(event => event.recorded_at))
+    // Browser and owner agree on which entries are tied, across the page boundary.
+    expect(tiedOf()).toEqual(owned.map(event => event.tied))
+    expect(tiedOf().filter(Boolean)).toHaveLength(8)
+    const marked = entriesOf(tab).filter(item => item.className === "tie")
+    for (const item of marked) expect(item.textContent).toContain("Relative order unknown")
+    expect(entriesOf(tab).filter(item => item.className !== "tie").every(item => !item.textContent.includes("Relative order unknown"))).toBe(true)
+    // A date is never split: headings are in strictly increasing local-date order, one per distinct date.
+    const heading = (iso: string) => dayOf(iso)
+    const expected = [...new Set(owned.map(event => heading(event.recorded_at)))]
+    expect(headingsOf(tab)).toEqual(expected)
+    expect(tab.dom.text("reading-note")).toContain("oldest first")
+    expect(tab.dom.text("reading-note")).not.toContain("in the order it recorded them")
+  })
+})
+
+test("the page rejects an answer that is not oldest first, so a date cannot be split or a tie hidden", async () => {
+  const fact = (at: string) => ({ kind: "claim", recorded_at: at, agent: "reviewer" })
+  const backwards = [fact("2026-12-10T12:00:05.000Z"), fact("2026-12-10T12:00:00.000Z")]
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    const tab = await openTab(origin, crafted("Session 1", { facts: backwards }))
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("failure", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("down-text")).toStartWith("Loom gave an unexpected answer (status ")
+    expect(entriesOf(tab)).toEqual([])
+  })
+  // A later page that starts before what is already shown is a changed view, never spliced in.
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
+      ? { facts: [fact("2026-12-10T12:00:05.000Z")], continuation: hex("d") } : { facts: [fact("2026-12-10T12:00:01.000Z")] }))
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 1)
+    tab.click("more")
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(entriesOf(tab)).toEqual([])
+  })
+  // Equal times across a page boundary are still marked on both sides (the owner never produces this split except
+  // for a group longer than a page, and the page does not depend on that).
+  await withSite(nativeInventory(rowsOf(1)), async origin => {
+    const same = "2026-12-10T12:00:05.000Z"
+    const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
+      ? { facts: [fact("2026-12-10T12:00:00.000Z"), fact(same), fact(same)], continuation: hex("d") } : { facts: [fact(same), fact("2026-12-10T12:00:09.000Z")] }))
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 3)
+    expect(entriesOf(tab).map(item => item.className)).toEqual(["", "tie", "tie"])
+    tab.click("more")
+    await until("both pages", () => entriesOf(tab).length === 5)
+    expect(entriesOf(tab).map(item => item.className)).toEqual(["", "tie", "tie", "tie", ""])
+  })
+})
+
 test("a Session with nothing verified says so without claiming that nothing happened", async () => {
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const tab = await openTab(origin)

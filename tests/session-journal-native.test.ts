@@ -78,6 +78,83 @@ test("pages hold at most 50 facts; a continuation is bound to its Session and po
   } finally { s.close() }
 }, 60000)
 
+// DS-004: comparable recorded times oldest first; equal times relative order unknown, also across pages.
+const iso = (offsetSeconds: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + offsetSeconds * 1000).toISOString()
+
+test("the wire lists facts oldest recorded time first and pages them in that order, exactly as the owner's projection does", async () => {
+  const s = await site([{ id: "ses_a" }])
+  try {
+    // Written newest-first, with the owner's clock set back between writes: insertion order is the reverse of time order.
+    const offsets = Array.from({ length: 120 }, (_, i) => 120 - i)
+    for (const offset of offsets) s.j.record("ses_a", "reviewer", "claim", iso(offset))
+    const pages: Array<{ facts: Array<{ recorded_at: string }>; continuation: string | null }> = []
+    let continuation: string | undefined
+    for (let guard = 0; guard < 10; guard++) {
+      const body = await s.parse("ses_a", continuation)
+      pages.push(body)
+      if (!body.continuation) break
+      continuation = body.continuation
+    }
+    const times = pages.flatMap(page => page.facts.map(fact => fact.recorded_at))
+    expect(pages.map(page => page.facts.length)).toEqual([JOURNAL_PAGE_LIMIT, JOURNAL_PAGE_LIMIT, 20])
+    expect(times).toEqual([...times].sort())
+    expect(times[0]).toBe(iso(1))
+    expect(new Set(times).size).toBe(120)
+    // The same facts come from the owner's own pages, field for field.
+    let after: { recorded_at: string; seq: number } | undefined
+    const owned: Array<{ recorded_at: string }> = []
+    for (let guard = 0; guard < 10; guard++) {
+      const page = s.j.witness.timeline("ses_a", { ...(after ? { after } : {}), limit: JOURNAL_PAGE_LIMIT })
+      if (page.status !== "available") throw new Error("unavailable")
+      owned.push(...page.events.map(releasedFact))
+      if (!page.next_after) break
+      after = page.next_after
+    }
+    expect(pages.flatMap(page => page.facts)).toEqual(owned)
+  } finally { s.close() }
+}, 60000)
+
+test("a tie group is never split by a page unless it alone exceeds the page, so every tied entry shows a tied neighbour on its own side", async () => {
+  const s = await site([{ id: "ses_a" }, { id: "ses_b" }])
+  try {
+    // ses_a: 48 distinct times, then 5 entries sharing one time (they would straddle the 50-entry boundary), then 3 more.
+    for (let i = 0; i < 48; i++) s.j.record("ses_a", "reviewer", "claim", iso(i))
+    for (let i = 0; i < 5; i++) s.j.record("ses_a", "coder", "claim", iso(100))
+    for (let i = 0; i < 3; i++) s.j.record("ses_a", "reviewer", "claim", iso(200 + i))
+    // ses_b: one group of 60 identical times, which cannot fit a page whatever the boundary.
+    for (let i = 0; i < 60; i++) s.j.record("ses_b", "coder", "claim", iso(5))
+    const walk = async (id: string) => {
+      const pages: Array<Array<{ recorded_at: string }>> = []
+      let continuation: string | undefined
+      for (let guard = 0; guard < 10; guard++) {
+        const body = await s.parse(id, continuation)
+        pages.push(body.facts)
+        if (!body.continuation) return pages
+        continuation = body.continuation
+      }
+      throw new Error("did not end")
+    }
+    const a = await walk("ses_a")
+    expect(a.map(page => page.length)).toEqual([48, 8]) // The group of 5 moved whole to the second page.
+    for (const page of a) {
+      const times = page.map(fact => fact.recorded_at)
+      // Every entry that shares its time has a neighbour with that time on its own page.
+      for (const [index, time] of times.entries()) if (times.filter(other => other === time).length > 1) expect([times[index - 1], times[index + 1]]).toContain(time)
+    }
+    const b = await walk("ses_b")
+    expect(b.map(page => page.length)).toEqual([JOURNAL_PAGE_LIMIT, 10]) // Only a group longer than a page is divided,
+    expect(b[0]!.at(-1)!.recorded_at).toBe(b[0]![0]!.recorded_at) // and its last entry on the full page still has equal neighbours,
+    expect(b[1]![0]!.recorded_at).toBe(b[0]![0]!.recorded_at) // and the next page continues the same group.
+    // The owner knows these are tied whatever the page.
+    const tied = (id: string, after?: { recorded_at: string; seq: number }) => s.j.witness.timeline(id, { ...(after ? { after } : {}), limit: JOURNAL_PAGE_LIMIT })
+    const first = tied("ses_b")
+    if (first.status !== "available" || !first.next_after) throw new Error("expected a first page")
+    const second = tied("ses_b", first.next_after)
+    if (second.status !== "available") throw new Error("unavailable")
+    expect([...first.events, ...second.events].every(event => event.tied)).toBe(true)
+  } finally { s.close() }
+}, 60000)
+
 test("every unavailable cause gives the same bytes: forged or unknown handles, tampered rows, an invalidated witness and a disposed owner", async () => {
   const s = await site([{ id: "ses_a" }, { id: "ses_b" }])
   try {
@@ -188,6 +265,86 @@ test("a fork, a failed read, an unwitnessed Session and an unsupported native sh
   } finally { s.close() }
 })
 
+// B1: a link needs BOTH journals independently eligible when the bytes are handed over, not merely admitted earlier.
+const ineligible: Array<[string, string]> = [
+  ["changed bytes", "UPDATE ledger SET data=replace(data,'claim','claiM') WHERE id=?"],
+  ["removed row", "DELETE FROM ledger WHERE id=?"],
+  ["newly classified row", `UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?`],
+]
+
+test("a linked Session whose own journal no longer verifies is not linked, in either direction, and the source's facts are kept", async () => {
+  for (const [name, statement] of ineligible) {
+    for (const direction of ["parent-view", "child-view"] as const) {
+      const s = await site([{ id: "ses_parent" }, { id: "ses_child", parentID: "ses_parent" }])
+      try {
+        const ids = { ses_parent: [] as string[], ses_child: [] as string[] }
+        // 60 rows each: the row that changes is on the target's SECOND page, so a first-page check cannot see it.
+        for (let i = 0; i < 60; i++) { ids.ses_parent.push(s.j.record("ses_parent").id); ids.ses_child.push(s.j.record("ses_child").id) }
+        const source = direction === "parent-view" ? "ses_parent" : "ses_child", target = direction === "parent-view" ? "ses_child" : "ses_parent"
+        const linked = async () => { const body = await s.parse(source); return direction === "parent-view" ? body.children : body.parent }
+        expect(await linked(), `${name} ${direction} control`).toEqual(direction === "parent-view" ? [s.handle("ses_child")] : s.handle("ses_parent"))
+        s.inventory.reads.length = 0
+        s.j.db.query(statement).run(ids[target as "ses_parent" | "ses_child"][55]!)
+        const body = await s.parse(source)
+        expect(direction === "parent-view" ? body.children : body.parent, `${name} ${direction}`).toEqual(direction === "parent-view" ? [] : null)
+        expect(body.facts.length, `${name} ${direction}`).toBe(JOURNAL_PAGE_LIMIT) // The source's own healthy facts are unaffected.
+        expect(Object.keys(body)).toEqual(["session", "parent", "children", "facts", "continuation"])
+        // Neutral: nothing marks the omission, and the bound on native reads is unchanged.
+        expect(JSON.stringify(body)).not.toMatch(/omit|ineligible|unavailable|verif/i)
+        expect(s.inventory.reads.length).toBeLessThanOrEqual(FAMILY_READ_BOUND)
+        // The target itself says so when opened directly: one single answer.
+        expect(await s.j.answer(s.handle(target).handle), `${name} ${direction} target`).toBe(UNAVAILABLE_BODY)
+      } finally { s.close() }
+    }
+  }
+}, 60000)
+
+test("no handle is issued for a linked Session whose journal does not verify, and a verifying one gets exactly one", async () => {
+  for (const [name, statement] of ineligible) {
+    const s = await site([{ id: "ses_child", parentID: "ses_parent" }]) // The parent is not a catalog row: only a link could give it a handle.
+    try {
+      const row = s.j.record("ses_parent"); s.j.record("ses_child")
+      s.j.db.query(statement).run(row.id)
+      expect((await s.parse("ses_child")).parent, name).toBeNull()
+      expect(s.inventory.handles.entry("ses_parent"), name).toBeUndefined()
+    } finally { s.close() }
+  }
+  const s = await site([{ id: "ses_child", parentID: "ses_parent" }])
+  try {
+    s.j.record("ses_parent"); s.j.record("ses_child")
+    const linked = (await s.parse("ses_child")).parent
+    expect(linked).toEqual(s.inventory.handles.entry("ses_parent"))
+  } finally { s.close() }
+})
+
+test("target eligibility is judged in the synchronous block, after the lookups: a target changed while they were in flight is omitted", async () => {
+  for (const [name, statement] of ineligible) {
+    const s = await site([{ id: "ses_parent" }, { id: "ses_child", parentID: "ses_parent" }])
+    try {
+      s.j.record("ses_parent"); const child = s.j.record("ses_child")
+      let open!: () => void
+      s.inventory.state.readGate = new Promise<void>(resolve => { open = resolve })
+      const pending = s.j.answer(s.handle("ses_parent").handle)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      s.j.db.query(statement).run(child.id)
+      open()
+      const body = JSON.parse(await pending)
+      expect(body.children, name).toEqual([])
+      expect(body.facts, name).toHaveLength(1)
+    } finally { s.close() }
+  }
+})
+
+test("every row of the requested Session is verified, not only those up to the page end: a late change voids the first page", async () => {
+  const s = await site([{ id: "ses_a" }])
+  try {
+    const ids = Array.from({ length: JOURNAL_PAGE_LIMIT * 2 }, () => s.j.record("ses_a").id)
+    expect(JSON.parse(await s.j.answer(s.handle("ses_a").handle)).facts).toHaveLength(JOURNAL_PAGE_LIMIT)
+    s.j.db.query("DELETE FROM ledger WHERE id=?").run(ids.at(-1)!)
+    expect(await s.j.answer(s.handle("ses_a").handle)).toBe(UNAVAILABLE_BODY)
+  } finally { s.close() }
+})
+
 test("unsupported native shapes never make a link", async () => {
   const shapes: Array<[string, (id: string) => unknown]> = [
     ["another id", () => ({ id: "ses_other", parentID: "ses_parent" })],
@@ -275,7 +432,12 @@ test("the verification and handoff are one synchronous turn after the last nativ
       return timeline(session, page)
     }
     await s.j.journal.respond(s.handle("ses_parent").handle, undefined, () => order.push("send"))
-    expect(order).toEqual(["timeline after 2 reads", "send", "microtask"])
+    // The requested Session and each linked Session are verified (one projection each), all after the reads and all
+    // before the hand-over; no microtask ran in between, so nothing yielded.
+    const send = order.indexOf("send")
+    expect(order.slice(0, send)).toEqual(Array(send).fill("timeline after 2 reads"))
+    expect(send).toBeGreaterThanOrEqual(2) // The requested Session and its one Child.
+    expect(order.slice(send)).toEqual(["send", ...Array(send).fill("microtask")])
   } finally { s.close() }
 })
 

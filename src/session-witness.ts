@@ -1,6 +1,6 @@
 import { statSync } from "node:fs"
 import type { LedgerInsertObserver, LedgerInsertReport, LedgerWitnessPort, Store } from "./store.js"
-import type { SessionTimeline } from "./engineering-history.js"
+import type { SessionTimeline, SessionTimelinePosition } from "./engineering-history.js"
 import type { RecordKind } from "./model.js"
 
 /**
@@ -100,7 +100,7 @@ export class SessionWitness implements LedgerInsertObserver {
   }
 
   /** Closed owner facts for one Session, or why they are unavailable. Synchronous, read-only. */
-  timeline(sessionID: string, page: { after_seq?: number; limit?: number } = {}): SessionTimeline {
+  timeline(sessionID: string, page: { after?: SessionTimelinePosition; limit?: number } = {}): SessionTimeline {
     if (this.current !== "active" || !this.incarnation) return { status: "unavailable", reason: this.current === "disposed" ? "disposed" : "invalidated" }
     return this.store.engineeringHistory.sessionTimeline({
       session_id: sessionID, admitted: this.admitted.get(sessionID) ?? [], incarnation: this.incarnation, ...page,
@@ -110,6 +110,14 @@ export class SessionWitness implements LedgerInsertObserver {
   /** Sessions with admitted rows, in the order their first row was admitted. Empty unless active. */
   sessions(): string[] { return this.current === "active" ? [...this.admitted.keys()] : [] }
   hasRows(sessionID: string): boolean { return this.current === "active" && this.admitted.has(sessionID) }
+  /**
+   * Whether the Session's journal is eligible to be shown right now: it has admitted rows and the same
+   * verification `timeline` applies to every one of them (and to the incarnation) passes. Cached admission alone
+   * is not eligibility. Synchronous; reads no host data.
+   */
+  eligible(sessionID: string): boolean {
+    return this.hasRows(sessionID) && this.timeline(sessionID, { limit: 1 }).status === "available"
+  }
 
   /** Lifetime end, before the database closes: forget everything and admit nothing more. */
   dispose(): void {

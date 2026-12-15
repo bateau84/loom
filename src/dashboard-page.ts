@@ -62,6 +62,8 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .events time{font:13px ui-monospace,monospace;color:#53656b;padding-top:3px}
 .events .kind{font:700 12px ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
 .events .qual{display:block;color:#53656b;font-size:13px}
+.events li.tie{border-left:3px solid #b35425;padding-left:10px}
+.events .tie.qual{color:#973b17}
 .more{margin:14px 0 0}
 @media(max-width:1100px){.shell{grid-template-columns:220px minmax(0,1fr)}}
 @media(max-width:760px){
@@ -224,6 +226,8 @@ function readJournal(result) {
     if (!fact || typeof fact !== "object" || Object.keys(fact).sort().join() !== "agent,kind,recorded_at") return null
     if (typeof fact.kind !== "string" || !KINDS.has(fact.kind) || typeof fact.agent !== "string" || !AGENT.test(fact.agent) ||
         typeof fact.recorded_at !== "string" || !WHEN.test(fact.recorded_at) || Number.isNaN(Date.parse(fact.recorded_at))) return null
+    // Oldest recorded time first: a list that goes backwards would split dates and contradict the tie notes.
+    if (facts.length && facts[facts.length - 1].at > fact.recorded_at) return null
     facts.push({ kind: fact.kind, agent: fact.agent, at: fact.recorded_at })
   }
   return { session: data.session, parent: data.parent, children: data.children, facts, continuation: data.continuation }
@@ -403,6 +407,16 @@ function renderFacts(from) {
     note.className = "qual"
     note.textContent = basis === "observed" ? "Observed by Loom" : "Reported by the agent, not independently checked"
     body.appendChild(kind); body.appendChild(by); body.appendChild(note)
+    // Equal recorded times are never separated by the server except inside one group longer than a page, so a
+    // neighbour with the same time (before or after, even across an appended page) is the whole test.
+    const neighbours = [reading.facts[index - 1], reading.facts[index + 1]]
+    if (neighbours.some(other => other && other.at === fact.at)) {
+      const tie = document.createElement("span")
+      tie.className = "qual tie"
+      tie.textContent = "Relative order unknown: another entry has the same recorded time."
+      body.appendChild(tie)
+      item.className = "tie"
+    }
     item.appendChild(time); item.appendChild(body)
     list.appendChild(item)
     if (index === from) focus = item
@@ -433,7 +447,8 @@ function enterSession(target, via, page, focusKey) {
     el.noHistory.hidden = true
     el.journalView.hidden = false
     reading = { target, facts: page.facts, continuation: page.continuation, loading: false }
-    el.reading.textContent = "Times are when this OpenCode instance recorded each entry, shown in your time zone (" + zone + "), in the order it recorded them. " +
+    el.reading.textContent = "Times are when this OpenCode instance recorded each entry, shown in your time zone (" + zone + "), oldest first. " +
+      "Entries with the same recorded time are marked: their relative order is unknown. " +
       "Observed entries are recorded by Loom when a tool or skill runs; reported entries are written by the agent. The name is the configured agent that ran the step."
     const here = { handle: target.handle, label: target.label }
     el.parentRow.hidden = page.parent === null
@@ -480,6 +495,9 @@ async function more() {
   const page = readJournal(result)
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
   if (page.unavailable || page.session.handle !== target.handle || page.session.label !== target.label) { changed(); return }
+  // Later pages continue the same oldest-first sequence; one that starts earlier than what is shown cannot be spliced in.
+  const shown = reading.facts[reading.facts.length - 1]
+  if (shown && page.facts.length && page.facts[0].at < shown.at) { changed(); return }
   el.openStatus.hidden = true
   const start = reading.facts.length
   reading.facts = reading.facts.concat(page.facts)

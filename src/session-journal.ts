@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto"
-import { releasedFact, SESSION_TIMELINE_LIMITS } from "./engineering-history.js"
+import { releasedFact, SESSION_TIMELINE_LIMITS, type SessionTimelinePosition } from "./engineering-history.js"
 import type { SessionHandles } from "./session-catalog.js"
 import type { SessionWitness } from "./session-witness.js"
 
@@ -49,10 +49,10 @@ export function createSessionJournal(deps: {
   /** Receives a fixed message only; never native text, identifiers or paths. */
   report(message: string): void
 }): SessionJournal {
-  const positions = new Map<string, { native: string; after_seq: number }>()
+  const positions = new Map<string, { native: string; after: SessionTimelinePosition }>()
   deps.signal.addEventListener("abort", () => positions.clear(), { once: true })
   if (deps.signal.aborted) positions.clear()
-  const remember = (position: { native: string; after_seq: number }) => {
+  const remember = (position: { native: string; after: SessionTimelinePosition }) => {
     const token = randomBytes(32).toString("hex")
     positions.set(token, position)
     if (positions.size > JOURNAL_CONTINUATION_BOUND) positions.delete(positions.keys().next().value!)
@@ -85,16 +85,19 @@ export function createSessionJournal(deps: {
     const native = deps.handles.nativeOf(handle)
     const self = native === undefined ? undefined : deps.handles.entry(native)
     if (native === undefined || !self) return UNAVAILABLE_BODY
-    let after = 0
+    let after: SessionTimelinePosition | undefined
     if (continuation !== undefined) {
       const position = positions.get(continuation)
       if (!position || position.native !== native) return UNAVAILABLE_BODY
-      after = position.after_seq
+      after = position.after
     }
-    const page = deps.witness.timeline(native, { after_seq: after, limit: JOURNAL_PAGE_LIMIT })
+    const page = deps.witness.timeline(native, { ...(after ? { after } : {}), limit: JOURNAL_PAGE_LIMIT })
     if (page.status !== "available") return UNAVAILABLE_BODY
+    // A link needs BOTH journals independently eligible now: the same verification of every admitted row, of the
+    // target as of the requested Session, runs here, before a handle is issued. An ineligible target is left out
+    // without a trace; the requested Session's own facts are unaffected. (The requested Session was just verified.)
     const link = (id: string): Link | undefined => {
-      if (!deps.witness.hasRows(native) || !deps.witness.hasRows(id)) return undefined
+      if (!deps.witness.hasRows(native) || !deps.witness.eligible(id)) return undefined
       const entry = deps.handles.issue(id)
       return entry && { handle: entry.handle, label: entry.label }
     }
@@ -111,7 +114,7 @@ export function createSessionJournal(deps: {
       session: { handle: self.handle, label: self.label },
       parent, children,
       facts: page.events.map(releasedFact),
-      continuation: page.next_after_seq === null ? null : remember({ native, after_seq: page.next_after_seq }),
+      continuation: page.next_after === null ? null : remember({ native, after: page.next_after }),
     })
   }
 

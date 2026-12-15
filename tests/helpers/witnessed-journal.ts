@@ -1,3 +1,4 @@
+import { setSystemTime } from "bun:test"
 import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -26,11 +27,19 @@ export function witnessedJournal(inventory: ReturnType<typeof nativeInventory>, 
     familyQualified: options.familyQualified ?? true, report: message => inventory.reports.push(message),
   })
   const sent: string[] = []
+  let ticks = 0
   return {
     journal, witness, store, db, file, sent,
-    /** One fact for `session` from `agent`, written through the witness's bound route. */
-    record: (session: string, agent = "reviewer", kind: "claim" | "result" | "concern" = "claim") =>
-      witness.bound(session, () => store.record({ session_id: session, agent }, undefined, { kind, statement: "FACT-TEXT-SECRET" })),
+    /**
+     * One fact for `session` from `agent`, written through the witness's bound route. Each fact is recorded one second
+     * after the previous one (no accidental ties) unless `at` sets the owner's clock for that write, as a clock
+     * adjustment or a shared millisecond would.
+     */
+    record: (session: string, agent = "reviewer", kind: "claim" | "result" | "concern" = "claim", at?: string) => {
+      setSystemTime(new Date(at ?? new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + ticks++ * 1000).toISOString()))
+      try { return witness.bound(session, () => store.record({ session_id: session, agent }, undefined, { kind, statement: "FACT-TEXT-SECRET" })) }
+      finally { setSystemTime() }
+    },
     /** The journal's answer for a handle, as the exact bytes it would send. */
     answer: async (handle: string, continuation?: string): Promise<string> => {
       const bytes: string[] = []

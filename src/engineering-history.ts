@@ -327,7 +327,13 @@ function countRows(rows: Metadata[]): EngineeringHistoryCounts {
  * site releases exactly `releasedFact(event)` and nothing else. */
 export type SessionTimelineKind = "tool-started" | "tool-finished" | "skill-loaded" | "review-lens-loaded" | "claim" | "result"
   | "concern" | "assessment" | "qa" | "completion-reported" | "reopened" | "question" | "answer"
-export type SessionTimelineEvent = Readonly<{ record_id: string; seq: number; kind: SessionTimelineKind; recorded_at: string; agent: string; host_status?: "completed" | "error" }>
+/** `tied`: another fact of the same Session has exactly this recorded time, so their relative order is unknown
+ * (DS-004). It is judged over the whole verified Session, never per page. It is not released as a field: a reader
+ * sees it as equal recorded times, which neighbouring facts always show because ties are never separated unless
+ * one tie group alone exceeds a page. */
+export type SessionTimelineEvent = Readonly<{ record_id: string; seq: number; kind: SessionTimelineKind; recorded_at: string; agent: string; tied: boolean; host_status?: "completed" | "error" }>
+/** A position in recorded order: facts sort by `recorded_at`, then `seq` (a stable place inside a tie, not an order claim). */
+export type SessionTimelinePosition = Readonly<{ recorded_at: string; seq: number }>
 /** What a reader may see of one fact: no record ID, ledger sequence or host status. */
 export type SessionFact = Readonly<{ kind: SessionTimelineKind; recorded_at: string; agent: string }>
 export const releasedFact = (event: SessionTimelineEvent): SessionFact => ({ kind: event.kind, recorded_at: event.recorded_at, agent: event.agent })
@@ -336,9 +342,12 @@ export const FALLBACK_AGENT_LABEL = "Agent"
 const RELEASABLE_AGENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const agentLabel = (stored: unknown): string => typeof stored === "string" && RELEASABLE_AGENT.test(stored) ? stored : FALLBACK_AGENT_LABEL
 export type SessionTimelineUnavailable = "invalidated" | "disposed" | "incarnation" | "row" | "classified" | "limit" | "read-error"
-export type SessionTimeline = { status: "available"; events: SessionTimelineEvent[]; next_after_seq: number | null }
+export type SessionTimeline = { status: "available"; events: SessionTimelineEvent[]; next_after: SessionTimelinePosition | null }
   | { status: "unavailable"; reason: SessionTimelineUnavailable }
 export const SESSION_TIMELINE_LIMITS = Object.freeze({ page: 50, verifyChunk: 50 })
+/** The one ISO-8601 form the Store writes (UTC, milliseconds), so recorded times compare as strings. */
+const canonicalTime = (value: unknown): value is string =>
+  typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 
 class SessionTimelineGap extends Error {
   constructor(readonly reason: SessionTimelineUnavailable) { super(`Session timeline unavailable: ${reason}`) }
@@ -374,13 +383,17 @@ export class EngineeringHistory {
    * Owner-only, synchronous and read-only (ADR-005). `admitted` is one Session's
    * witnessed rows in `seq` order. In one snapshot this checks that the physical
    * database and Store are the ones the witness began on and that EVERY admitted
-   * row up to the page end still exists with the same `seq`, id and SHA-256, for
-   * this Session and not semantically classified. Any mismatch makes the whole
-   * Session unavailable. It never reads host data and returns no authored text.
+   * row of the Session, whatever page is asked for, still exists with the same
+   * `seq`, id and SHA-256, for this Session and not semantically classified. Any
+   * mismatch makes the whole Session unavailable; that same check is what makes a
+   * Session eligible to be linked. Facts are ordered by recorded time oldest
+   * first (then `seq`), equal times are flagged `tied`, and a page never ends
+   * inside a tie group unless the group alone exceeds the page. It never reads
+   * host data and returns no authored text.
    */
-  sessionTimeline(input: { session_id: string; admitted: readonly AdmittedRow[]; incarnation: WitnessIncarnation; after_seq?: number; limit?: number }): SessionTimeline {
-    const session = uid(input.session_id, "session_id"), after = input.after_seq ?? 0, limit = input.limit ?? SESSION_TIMELINE_LIMITS.page
-    if (!integer(after)) throw new Error("Invalid timeline after_seq")
+  sessionTimeline(input: { session_id: string; admitted: readonly AdmittedRow[]; incarnation: WitnessIncarnation; after?: SessionTimelinePosition; limit?: number }): SessionTimeline {
+    const session = uid(input.session_id, "session_id"), after = input.after, limit = input.limit ?? SESSION_TIMELINE_LIMITS.page
+    if (after !== undefined && (!object(after) || !canonicalTime(after.recorded_at) || !integer(after.seq))) throw new Error("Invalid timeline position")
     if (!integer(limit) || limit < 1 || limit > SESSION_TIMELINE_LIMITS.page) throw new Error(`Timeline limit must be 1-${SESSION_TIMELINE_LIMITS.page}`)
     try {
       return withOwnerSnapshots([this.db], () => this.verifiedTimeline(session, input.admitted, input.incarnation, after, limit))
@@ -391,7 +404,7 @@ export class EngineeringHistory {
     }
   }
 
-  private verifiedTimeline(session: string, admitted: readonly AdmittedRow[], incarnation: WitnessIncarnation, after: number, limit: number): SessionTimeline {
+  private verifiedTimeline(session: string, admitted: readonly AdmittedRow[], incarnation: WitnessIncarnation, after: SessionTimelinePosition | undefined, limit: number): SessionTimeline {
     const stored = this.db.prepare("SELECT store_id FROM review_store_identity WHERE singleton=1").get() as { store_id: string } | undefined
     if (incarnation.store !== this.store || stored?.store_id !== incarnation.storeID || this.store.reviews.storeID !== incarnation.storeID
       || !sameIncarnationFiles(incarnation)) throw new SessionTimelineGap("incarnation")
@@ -401,9 +414,9 @@ export class EngineeringHistory {
         || !(RECORD_KINDS as readonly unknown[]).includes(row.kind)) throw new SessionTimelineGap("row")
       previous = row.seq
     }
-    const page = admitted.filter(row => row.seq > after).slice(0, limit)
-    const end = page.at(-1)?.seq ?? Infinity, inPage = new Set(page.map(row => row.seq))
-    const checked = admitted.filter(row => row.seq <= end)
+    // Every admitted row is verified for every page: order by recorded time needs every time, and a Session is
+    // either wholly eligible or not eligible at all. The witness's row and the store's byte bounds cap the cost.
+    const checked = admitted
     // Revalidating after a schema change would compare the whole shared ledger before any
     // budget applies. This read fails closed instead; another reader's revalidation re-admits it.
     if (!classificationAdmitted(this.db)) throw new SessionTimelineGap("classified")
@@ -426,21 +439,31 @@ export class EngineeringHistory {
         storedBytes += row.bytes
         if (storedBytes > ENGINEERING_HISTORY_LIMITS.storedBytes) throw new ProcessingLimitError("Session timeline verification exceeds its stored-byte bound")
         if (hash(row.data) !== expected.sha256) throw new SessionTimelineGap("row")
-        if (!inPage.has(row.seq)) continue
         let record: unknown
         try { record = JSON.parse(row.data) } catch { throw new SessionTimelineGap("row") }
         if (!object(record) || record.id !== row.id || record.session_id !== session || record.kind !== row.kind) throw new SessionTimelineGap("row")
         const recordedAt = record.created_at
-        if (typeof recordedAt !== "string" || !Number.isFinite(Date.parse(recordedAt)) || new Date(recordedAt).toISOString() !== recordedAt)
-          throw new SessionTimelineGap("row")
+        if (!canonicalTime(recordedAt)) throw new SessionTimelineGap("row")
         const fact = timelineFact(row.kind, record.data)
         // The agent is read from the same bytes whose SHA-256 was just compared; there is no second read.
-        if (fact) events.push({ record_id: row.id, seq: row.seq, kind: fact.kind, recorded_at: recordedAt, agent: agentLabel(record.agent),
+        if (fact) events.push({ record_id: row.id, seq: row.seq, kind: fact.kind, recorded_at: recordedAt, agent: agentLabel(record.agent), tied: false,
           ...(fact.host_status ? { host_status: fact.host_status } : {}) })
       }
     }
-    const more = page.length === limit && admitted.some(row => row.seq > end)
-    return { status: "available", events, next_after_seq: more ? end : null }
+    // Canonical times compare as strings. Equal times keep a stable place by `seq` and are flagged, whatever page they fall on.
+    events.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : a.recorded_at > b.recorded_at ? 1 : a.seq - b.seq)
+    const ordered = events.map((event, index) => ({ ...event, tied: events[index - 1]?.recorded_at === event.recorded_at || events[index + 1]?.recorded_at === event.recorded_at }))
+    const start = after === undefined ? 0 : ordered.findIndex(event => event.recorded_at > after.recorded_at || (event.recorded_at === after.recorded_at && event.seq > after.seq))
+    if (start < 0) return { status: "available", events: [], next_after: null }
+    let end = Math.min(start + limit, ordered.length)
+    // Do not end a page inside a tie group; only a group that fills the page from its first entry is split.
+    if (end < ordered.length && ordered[end - 1]!.recorded_at === ordered[end]!.recorded_at) {
+      let earlier = end
+      while (earlier > start && ordered[earlier - 1]!.recorded_at === ordered[end]!.recorded_at) earlier--
+      if (earlier > start) end = earlier
+    }
+    const last = ordered[end - 1]
+    return { status: "available", events: ordered.slice(start, end), next_after: end < ordered.length && last ? { recorded_at: last.recorded_at, seq: last.seq } : null }
   }
 
   /** Metadata-only original-evidence closure for an objective seed. Objective
