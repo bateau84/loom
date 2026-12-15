@@ -1,8 +1,43 @@
 import { expect, test } from "bun:test"
 import { controlledBasisDigest, evaluateControlledPortion } from "../src/controlled-evaluator.js"
 import { ControlledTaskFixture } from "./t05-host/controlled-task.js"
+import type { NativeReadInvocation } from "../src/semantic-native-read.js"
 
 const claim = { record: { kind: "ledger" as const, store_id: "store", session_id: "session", record_id: "request" }, revision: "r1", slot: 0 }
+
+test("synthetic owner designates one exact portion for the actual invocation", () => {
+  const source = new ControlledTaskFixture(claim, claim)
+  const actual: NativeReadInvocation = { invocation: { sessionID: "recipient", agent: "agent", messageID: "message", callID: "call" },
+    location: { directory: "/work", project_id: "project", workspace_id: null, state_path: "/state" },
+    codemode: false, purpose: "history", signal: new AbortController().signal }
+  expect(source.readDesignated("rollback", actual, "store")).toBeUndefined()
+  source.designate("rollback", actual, "store")
+  for (const other of [
+    { ...actual, invocation: { ...actual.invocation, sessionID: "other" } },
+    { ...actual, invocation: { ...actual.invocation, callID: "other" } },
+    { ...actual, location: { ...actual.location, project_id: "other" } },
+    { ...actual, purpose: "record-reference" as const },
+    { ...actual, codemode: true },
+  ]) expect(source.readDesignated("rollback", other, "store")).toBeUndefined()
+  expect(source.readDesignated("rollback", actual, "other-store")).toBeUndefined()
+  expect(source.readDesignated("inventory", actual, "store")).toBeUndefined()
+  const original = source.readDesignated("rollback", actual, "store")!
+  expect(original.publicEvents).toHaveLength(3)
+  expect(original.current()).toBe(true)
+  source.changeUnrelated()
+  source.withdraw("inventory")
+  expect(original.current()).toBe(true)
+  source.withdraw("rollback")
+  expect(original.current()).toBe(false)
+  expect(source.readDesignated("rollback", actual, "store")).toBeUndefined()
+  source.designate("rollback", actual, "store")
+  const fresh = source.readDesignated("rollback", actual, "store")!
+  expect(fresh.publicEvents.at(-1)?.event.kind).toBe("withdraw-mandate")
+  expect(fresh.current()).toBe(true)
+  fresh.publicEvents.pop()
+  expect(fresh.current()).toBe(false)
+  expect(original.current()).toBe(false)
+})
 
 test("the source owns independent portion histories and checks currentness", () => {
   const source = new ControlledTaskFixture(claim, claim)

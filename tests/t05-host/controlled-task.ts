@@ -1,5 +1,7 @@
 import type { ControlledPortionHistory } from "../../src/controlled-evaluator.js"
 import type { ControlledPublicEvent } from "../../src/controlled-public-events.js"
+import type { NativeReadInvocation } from "../../src/semantic-native-read.js"
+import { canonical } from "../../src/model.js"
 
 type Claim = ControlledPortionHistory["scope"]["criterion"]
 type Portion = "rollback" | "inventory"
@@ -10,6 +12,7 @@ type Event = ControlledPortionHistory["versions"][number]["event"]
 export class ControlledTaskFixture {
   readonly #streams = new Map<Portion, ControlledPortionHistory>()
   readonly #unrelated: ControlledPortionHistory
+  readonly #designations = new Map<Portion, { context: string; snapshot: string }>()
 
   constructor(claim: Claim, request: Claim) {
     const hiddenScope = { namespace: "t05", task: "other-task", criterion: structuredClone(claim),
@@ -55,6 +58,35 @@ export class ControlledTaskFixture {
         key.record.session_id === claim.record.session_id && key.record.record_id === claim.record.record_id &&
         key.revision === claim.revision && key.slot === claim.slot ? [this.read(portion)] : []
     })
+  }
+
+  // Explicit synthetic-owner decision, not a native permission or production grant.
+  designate(portion: Portion, actual: NativeReadInvocation, storeID: string): void {
+    const stream = this.#streams.get(portion)
+    if (!stream || actual.signal.aborted) throw new Error("Cannot designate controlled portion")
+    this.#designations.set(portion, {
+      context: this.#context(actual, storeID),
+      snapshot: canonical(stream),
+    })
+  }
+
+  readDesignated(portion: Portion, actual: NativeReadInvocation, storeID: string): ReturnType<ControlledTaskFixture["read"]> | undefined {
+    const designation = this.#designations.get(portion)
+    const stream = this.#streams.get(portion)
+    if (!designation || !stream || actual.signal.aborted ||
+        designation.context !== this.#context(actual, storeID) || designation.snapshot !== canonical(stream)) return undefined
+    const result = this.read(portion)
+    const originals = canonical(result.publicEvents)
+    return { ...result, current: () => !actual.signal.aborted &&
+      this.#designations.get(portion) === designation &&
+      designation.context === this.#context(actual, storeID) &&
+      canonical(this.#streams.get(portion)) === designation.snapshot &&
+      result.current() && canonical(result.publicEvents) === originals }
+  }
+
+  #context(actual: NativeReadInvocation, storeID: string): string {
+    return canonical({ invocation: actual.invocation, location: actual.location, codemode: actual.codemode,
+      purpose: actual.purpose, storeID })
   }
 
   withdraw(portion: Portion): void {
