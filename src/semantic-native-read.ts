@@ -7,7 +7,7 @@ import type { LedgerReadAuthority, LedgerReadInvocation, LocalReadScope, NativeR
 import type { ExternalOriginalTransport, DocumentContinuityEvidence } from "./external-originals.js"
 import type { SemanticReadLimits } from "./semantic-read-budget.js"
 import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
-import { semanticNativeReadRequest } from "./semantic-native-request.js"
+import { isRecoverableSemanticReadRefusal, semanticNativeReadRequest } from "./semantic-native-request.js"
 import type { LocalClaimKey } from "./semantic-meaning.js"
 import type { ControlledPortionHistory } from "./controlled-evaluator.js"
 
@@ -120,7 +120,16 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
       signal.throwIfAborted()
       if(keys.some(key=>key.record.store_id!==storeID))return refuse()
       const req=semanticNativeReadRequest(invocation,[resource])
-      if(!await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req),true))return undefined
+      let denied=false
+      const eligible=await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),async()=>{
+        try{await authority.assertNative(req)}
+        catch(error){
+          signal.throwIfAborted()
+          if(!isRecoverableSemanticReadRefusal(error))throw error
+          denied=true
+        }
+      },true)
+      if(!eligible||denied)return undefined
       const result=await budget.external(resource,"original",bound=>source.readDesignated(actual,storeID,keys,bound))
       if(!result)return undefined
       return result.map(portion=>Object.freeze({history:portion.history,publicEvents:portion.publicEvents,

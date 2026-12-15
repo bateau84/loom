@@ -77,11 +77,24 @@ test("controlled source is bound to actual invocation and admitted before acquis
     expect(await native.authority.controlledTask!.read(keys,optionalBudget)).toBeUndefined()
     optionalBudget.check()
     owner.assertAudience=()=>{}
-    const refusal={_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}
-    ctx.permission.assert=async()=>{throw refusal}
-    const refusedBudget=new SemanticReadBudget(native.signal,owner.limits)
-    await expect(native.authority.controlledTask!.read(keys,refusedBudget)).rejects.toBe(refusal)
-    expect(()=>refusedBudget.check()).toThrow(SemanticReaderUnavailable)
+    for(const tag of ["Permission.BlockedError","Permission.CorrectedError"]){
+      const refusal={_tag:"Tool.Error",error:{_tag:tag}}
+      calls.length=0
+      ctx.permission.assert=async()=>{calls.push("native");throw refusal}
+      const refusedBudget=new SemanticReadBudget(native.signal,owner.limits)
+      expect(await native.authority.controlledTask!.read(keys,refusedBudget)).toBeUndefined()
+      refusedBudget.check()
+      expect(calls).toEqual(["native"])
+      expect(refusedBudget.futureWork([]).decisions).toEqual([[native.authority.controlledTask!.resource]])
+    }
+    const unknown={_tag:"Tool.Error",error:{_tag:"Permission.OtherError"}}
+    ctx.permission.assert=async()=>{throw unknown}
+    const failedBudget=new SemanticReadBudget(native.signal,owner.limits)
+    await expect(native.authority.controlledTask!.read(keys,failedBudget)).rejects.toBe(unknown)
+    expect(()=>failedBudget.check()).toThrow(SemanticReaderUnavailable)
+    const cancelled=new Error("cancelled")
+    ctx.permission.assert=async()=>{controller.abort(cancelled);throw {_tag:"Tool.Error",error:{_tag:"Permission.BlockedError"}}}
+    await expect(native.authority.controlledTask!.read(keys,new SemanticReadBudget(native.signal,owner.limits))).rejects.toBe(cancelled)
   } finally {db.close();rmSync(dir,{recursive:true,force:true})}
 })
 
