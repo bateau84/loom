@@ -1,4 +1,5 @@
-import { test, expect } from "bun:test"
+import { test, expect, spyOn } from "bun:test"
+import { createHash } from "node:crypto"
 import { Database } from "bun:sqlite"
 import { readdirSync } from "node:fs"
 import { writeFile } from "node:fs/promises"
@@ -18,6 +19,8 @@ const config = "agents:\n  author:\n    roles: [implementation]\n  investigator:
 async function host(skills: any[] = [], yaml = config) {
   // The core setup closure itself: the packaged entry (server.ts) never forwards the witness.
   const f = await registeredLoom(skills, { core, beforeSetup: async directory => { await writeFile(join(directory, ".loom.yaml"), yaml) } })
+  // The packaged entry registers the native skill transform; the bare core does not, so seed the registry the hook samples.
+  for (const skill of skills) f.skills.set(skill.id, { ...skill })
   const witness = (f.cleanup as unknown as { sessionWitness: SessionWitness }).sessionWitness
   const ledger = () => {
     const stack = [join(f.directory, "state")]
@@ -62,6 +65,85 @@ test("hooks record tool and skill facts for owned Sessions only, and only while 
       sessionID: "s", agent: "author", messageID: "m", callID: "lens", skillID: "alpha", lens: "qa", contentSha256: "0".repeat(64) })
     expect(kinds(witness.timeline("s")).at(-1)).toBe("review-lens-loaded")
   } finally { await f.close() }
+})
+
+// OpenCode 2.5.1 completes the native `skill` tool with `result.content` as an array of Tool.Content
+// parts ({ type: "text", text } | { type: "file", uri, mime }), not a string. Sanitized fixture: one text part.
+const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex")
+const alpha = [{ id: "alpha", name: "alpha", description: "d", content: "Alpha body" }]
+async function loadSkill(f: Awaited<ReturnType<typeof host>>["f"], id: string, content: unknown, session = "s", tool = "skill", input: unknown = { id: "alpha" }) {
+  const event = { sessionID: session, agent: "author", messageID: "m", id, tool, input }
+  await f.hooks.get("execute.before")(event)
+  await f.hooks.get("execute.after")({ ...event, status: "completed", result: content === undefined ? {} : { content } })
+}
+const skillRows = (db: Database) => (db.query("SELECT data FROM ledger WHERE json_extract(data,'$.data.phase')='skill-load-result' ORDER BY seq").all() as { data: string }[])
+  .map(row => ({ text: row.data, record: JSON.parse(row.data) as { session_id: string; data: Record<string, unknown> } }))
+
+test("an array-valued native skill result records the same hash-only receipt and private skill fact as a string", async () => {
+  const { f, witness, ledger } = await host(alpha)
+  try {
+    await loadSkill(f, "string-call", "Alpha body")
+    await loadSkill(f, "array-call", [{ type: "text", text: "Alpha body" }])
+    await loadSkill(f, "split-call", [{ type: "text", text: "Alpha " }, { type: "text", text: "body" }])
+    expect(witness.state).toBe("active")
+    expect(kinds(witness.timeline("s")).filter(kind => kind === "skill-loaded")).toHaveLength(3)
+    const db = ledger()
+    try {
+      const rows = skillRows(db)
+      expect(rows.map(row => row.record.data.call_id)).toEqual(["string-call", "array-call", "split-call"])
+      for (const row of rows) {
+        expect(row.record.session_id).toBe("s")
+        expect(row.record.data).toMatchObject({ phase: "skill-load-result", skill_id: "alpha", message_id: "m", rendered_sha256: sha("Alpha body"),
+          registry_content_sha256: sha("Alpha body"), registered_content_present: true })
+        expect(row.text).not.toContain("Alpha body") // Hashes only: no skill text is stored.
+      }
+      const { call_id: _a, ...stringReceipt } = rows[0]!.record.data
+      for (const row of rows.slice(1)) { const { call_id: _b, ...receipt } = row.record.data; expect(receipt).toEqual(stringReceipt) }
+      // The private fact names the row the Store committed for this call, from the executing Session only.
+      const committed = db.query("SELECT id,seq FROM ledger WHERE json_extract(data,'$.data.call_id')='array-call' AND json_extract(data,'$.data.phase')='skill-load-result'").get() as { id: string; seq: number }
+      const timeline = witness.timeline("s")
+      if (timeline.status !== "available") throw new Error("unavailable")
+      expect(timeline.events.find(event => event.record_id === committed.id)).toMatchObject({ kind: "skill-loaded", seq: committed.seq })
+    } finally { db.close(true) }
+  } finally { await f.close() }
+})
+
+test("unsupported or unavailable native skill content records no receipt and never disturbs the paired hooks", async () => {
+  const { f, witness, ledger } = await host(alpha)
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    const text = (value: string) => ({ type: "text", text: value })
+    const file = { type: "file", uri: "file:///skills/alpha.md", mime: "text/markdown" }
+    const bad: Array<[string, unknown]> = [
+      ["file part only", [file]], ["text with file", [text("Alpha body"), file]], ["empty array", []], ["null part", [null]],
+      ["text not a string", [{ type: "text", text: 5 }]], ["text missing", [{ type: "text" }]], ["unknown part type", [{ type: "image", text: "Alpha body" }]],
+      ["bare part object", text("Alpha body")], ["null content", null], ["absent content", undefined], ["number content", 7],
+      ["too many parts", Array.from({ length: 33 }, () => text("a"))],
+      ["oversize across parts", [text("a".repeat(70000)), text("a".repeat(61073))]], ["oversize string", "a".repeat(131073)],
+    ]
+    for (const [name, content] of bad) await loadSkill(f, "bad " + name, content)
+    // Skipped by validation, not by an exception: the hook reports a caught exception through console.warn with its
+    // message. Other test files' background activity in a shared process emits unrelated Loom warnings, so look only
+    // for the signature of a failure in this route.
+    expect(warn.mock.calls.map(call => String(call[0])).filter(message => /TypeError|RangeError|undefined|null|content|skill/i.test(message))).toEqual([])
+    const db = ledger()
+    try {
+      expect(skillRows(db)).toEqual([])
+      expect(kinds(witness.timeline("s")).filter(kind => kind !== "tool-started" && kind !== "tool-finished:completed")).toEqual([])
+      expect(kinds(witness.timeline("s"))).toHaveLength(bad.length * 2) // Every call still paired.
+      expect(witness.state).toBe("active")
+      // Boundaries that are still supported: exactly 32 parts, exactly the byte limit.
+      await loadSkill(f, "limit parts", Array.from({ length: 32 }, () => text("a")))
+      await loadSkill(f, "limit bytes", [text("a".repeat(131072))])
+      expect(skillRows(db).map(row => row.record.data.call_id)).toEqual(["limit parts", "limit bytes"])
+      // Attribution is the requested skill on the skill tool only, in an owned Session only.
+      await loadSkill(f, "other tool", [text("Alpha body")], "s", "shell")
+      await loadSkill(f, "no skill id", [text("Alpha body")], "s", "skill", {})
+      f.sessions.set("foreign", { id: "foreign", projectID: "elsewhere", location: { directory: f.directory } })
+      await loadSkill(f, "not owned", [text("Alpha body")], "foreign")
+      expect(skillRows(db)).toHaveLength(2)
+    } finally { db.close(true) }
+  } finally { warn.mockRestore(); await f.close() }
 })
 
 test("with capture off the hooks write nothing, so nothing is witnessed", async () => {

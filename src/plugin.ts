@@ -72,6 +72,28 @@ function unwrapped(value: unknown): unknown {
   if (value && typeof value === "object" && "data" in value) return (value as { data: unknown }).data
   return value
 }
+const NATIVE_SKILL_CONTENT = Object.freeze({ bytes: 131072, parts: 32 })
+/** The rendered text of a completed native skill result. The pinned host
+ * (@opencode/schema Tool.Result) gives `content` as a string or as an array of
+ * `{ type: "text", text }` / `{ type: "file", ... }` parts, and OpenCode 2.5.1
+ * completes the skill tool with the array. Only a string or a non-empty array of
+ * at most 32 text parts within 128 KiB in total is supported; the parts are joined
+ * with no separator. A file part or any other shape is unsupported, not partly read. */
+function nativeSkillText(content: unknown): string | undefined {
+  const limit = NATIVE_SKILL_CONTENT.bytes
+  if (typeof content === "string") return Buffer.byteLength(content, "utf8") <= limit ? content : undefined
+  if (!Array.isArray(content) || content.length === 0 || content.length > NATIVE_SKILL_CONTENT.parts) return undefined
+  let text = "", bytes = 0
+  for (const part of content as unknown[]) {
+    if (!part || typeof part !== "object" || (part as { type?: unknown }).type !== "text") return undefined
+    const segment = (part as { text?: unknown }).text
+    if (typeof segment !== "string" || segment.length > limit) return undefined // UTF-8 is never shorter than the UTF-16 length.
+    bytes += Buffer.byteLength(segment, "utf8")
+    if (bytes > limit) return undefined
+    text += segment
+  }
+  return text
+}
 /** Bound diagnostic JSON before reserving it, leaving room for useful context and
  * selection/readback outcomes. All failing sources remain visible as prefixes. */
 function contextConfigDiagnostics(errors: string[], maxChars: number): { config_errors?: string[]; config_errors_excerpted?: true } {
@@ -2513,15 +2535,14 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
             // Never store the skill body, original tool output or a claim of final delivery.
             if (record && record.data.attribution === "captured-at-start" && event.tool === "skill" && event.status === "completed") {
               const input = event.input && typeof event.input === "object" && !Array.isArray(event.input) ? event.input as Record<string, unknown> : {}
-              const output = event.result as { content?: unknown }
-              if (typeof input.id === "string" && input.id.length > 0 && input.id.length <= 200 &&
-                  typeof output.content === "string" && Buffer.byteLength(output.content, "utf8") <= 131072) {
+              const rendered = nativeSkillText((event.result as { content?: unknown } | null | undefined)?.content)
+              if (typeof input.id === "string" && input.id.length > 0 && input.id.length <= 200 && rendered !== undefined) {
                 const registry = unwrapped(await ctx.skill.list())
                 const registered = Array.isArray(registry) ? registry.filter(s =>
                   !!s && typeof s === "object" && (s as { id?: unknown }).id === input.id) : []
                 const current = registered.length === 1 ? registered[0] as { content?: unknown } : undefined
                 const registeredText = typeof current?.content === "string" ? current.content : undefined
-                const skillID = input.id, rendered = output.content
+                const skillID = input.id
                 witness.bound(record.session_id, () => store.observe({ session_id: record.session_id, agent: record.agent },
                   record.action_id ? { action_id: record.action_id, ...(record.node_id ? { node_id: record.node_id } : {}) } : undefined,
                   { phase: "skill-load-result", skill_id: skillID, call_id: event.id, message_id: event.messageID,
