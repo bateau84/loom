@@ -327,7 +327,15 @@ def run(args):
                 report["controlled_orchard_restart"]="PASS"
                 live_selection=restarted_controlled["view"]["selection"]
                 live=invoke(controlled_reader,"direct","history",{"operation":"open-report","handle":live_selection})
-                require(live["status"]=="available","Controlled selection was not live before withdrawal")
+                require(live["kind"]=="report" and live["format"]=="loom-semantic-history/v1" and
+                        live["status"]=="unavailable" and live["basis_status"]=="available" and
+                        live["delivery"] is None and live["limitation"]["code"]=="delivery-unavailable" and
+                        live["view"] is not None and
+                        live["view"]["format"]=="loom-decision-foundation/v1" and
+                        live["view"]["intent"]==restarted_controlled["view"]["intent"] and
+                        live["view"]["propositions"]==restarted_controlled["view"]["propositions"] and
+                        live["view"]["as_of"]==restarted_controlled["view"]["as_of"],
+                        "Controlled selection did not retain its live qualified text foundation")
                 report["controlled_orchard_positive"]="PASS"
                 def withdraw_at_final():
                     nonce=jobs[controlled_reader]["nonce"]
