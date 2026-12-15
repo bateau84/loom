@@ -196,6 +196,21 @@ hook or tool call. No background watcher or model request is used for reload.
 
 ## Configuration
 
+The plugin attempts to listen on `127.0.0.1:4319` at startup. Set the
+OpenCode plugin option `dashboardPort` to an integer from 1 through 65535
+to select another port. Replace the checkout's existing plugin entry rather
+than adding a second entry, for example:
+
+```jsonc
+{ "plugins": [{ "package": "/absolute/path/to/loom", "options": { "dashboardPort": 4320 } }] }
+```
+
+The listener currently returns empty 404 responses only: it is not a usable
+timeline and exposes no history. If the port is occupied, Loom does not take
+it over or try another port. Other listener errors are reported as warnings
+without disabling the plugin. Loopback binding does not authorize access to
+history or prevent an independently configured proxy.
+
 Precedence, from low to high:
 
 1. `$OPENCODE_CONFIG_DIR/.loom.yaml`, or

@@ -2,6 +2,7 @@ import { Plugin, Skill } from "@opencode/plugin"
 import core from "./src/plugin.js"
 import { loomSkill } from "./src/skill.js"
 import { registerReviewCompanions, type CompanionReceipt } from "./src/review-companions.js"
+import { startDashboardListener } from "./src/dashboard-listener.js"
 
 // Optional registry replay errors must not unwind the OpenCode plugin group,
 // which would dispose the core pre-transport model-request guard.
@@ -16,6 +17,15 @@ export default Plugin.define({
   async setup(ctx) {
     // Core installs the native pre-transport guard before any optional registration.
     const cleanup = await core.setup(ctx)
+    let dashboard: Awaited<ReturnType<typeof startDashboardListener>>
+    try {
+      const configuredPort = ctx.options?.dashboardPort
+      const port = configuredPort === undefined ? 4319 : configuredPort
+      if (typeof port !== "number") throw new Error("Dashboard port must be an integer from 1 to 65535")
+      dashboard = await startDashboardListener(port)
+    } catch (error) {
+      warnOptional("dashboard listener unavailable", error)
+    }
     let registration: { dispose(): Promise<void> } | undefined
     let companions: (() => Promise<void>) | undefined
     try {
@@ -55,6 +65,7 @@ export default Plugin.define({
         try { await dispose() } catch (error) { failures.push({ feature, error }) }
       }
       await attempt("core", () => cleanup?.())
+      await attempt("dashboard listener", () => dashboard?.close())
       await attempt("review companions", () => companions?.())
       await attempt("skill registration", () => registration?.dispose())
       for (const failure of failures.slice(1))

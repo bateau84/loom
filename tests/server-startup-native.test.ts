@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createServer } from "node:net"
 import server from "../server.js"
 import { digest } from "../src/model.js"
 
@@ -84,7 +85,7 @@ test("missing native hook-registration capability is not misreported as guarded"
  * A registry rebuild invokes the SAME callbacks that server.setup registered.
  * The installed 2.2.6 host test separately exercises native State.group.
  */
-async function liveCoreFixture(options: { corruptLearning?: boolean } = {}) {
+async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPort?: number | null } = {}) {
   const root = await mkdtemp(join(tmpdir(), "loom-206-replay-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = join(root, "private-state")
@@ -129,6 +130,7 @@ async function liveCoreFixture(options: { corruptLearning?: boolean } = {}) {
     namespace: () => {},
   })
   const ctx: any = {
+    options: { dashboardPort: options.dashboardPort },
     app: { version: "2.2.6" },
     location: { directory: root, project: { id: "replay-206", canonical: root, directory: root } },
     model: { list: async () => ({ data: [] }) },
@@ -215,6 +217,54 @@ async function liveCoreFixture(options: { corruptLearning?: boolean } = {}) {
     },
   }
 }
+
+test("public plugin starts and releases its loopback listener", async () => {
+  const probe = createServer()
+  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
+  const port = (probe.address() as { port: number }).port
+  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
+  const fixture = await liveCoreFixture({ dashboardPort: port })
+  try {
+    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(404)
+  } finally {
+    await fixture.shutdown()
+  }
+  await fixture.shutdown()
+  await new Promise<void>((resolve, reject) => probe.listen({ port, host: "127.0.0.1", exclusive: true }, resolve).once("error", reject))
+  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
+})
+
+test("invalid dashboard port does not prevent ordinary plugin setup", async () => {
+  const warnings = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    for (const dashboardPort of [0, null]) {
+      warnings.mockClear()
+      const fixture = await liveCoreFixture({ dashboardPort })
+      try {
+        expect(fixture.tools.size).toBeGreaterThan(0)
+        expect(warnings.mock.calls.some(call => String(call[0]).includes("dashboard listener unavailable"))).toBe(true)
+      } finally {
+        await fixture.shutdown()
+      }
+    }
+  } finally {
+    warnings.mockRestore()
+  }
+})
+
+test("an unrelated listener survives plugin startup and cleanup", async () => {
+  const occupant = createServer()
+  await new Promise<void>(resolve => occupant.listen(0, "127.0.0.1", resolve))
+  const port = (occupant.address() as { port: number }).port
+  try {
+    const fixture = await liveCoreFixture({ dashboardPort: port })
+    try { expect(fixture.tools.size).toBeGreaterThan(0) }
+    finally { await fixture.shutdown() }
+    expect(occupant.listening).toBe(true)
+  } finally {
+    await new Promise<void>((resolve, reject) => occupant.close(error => error ? reject(error) : resolve()))
+  }
+})
 
 for (const kind of ["skill", "review"] as const) {
   test("healthy core retains a deny hook when optional " + kind + " transform fails on deferred replay", async () => {

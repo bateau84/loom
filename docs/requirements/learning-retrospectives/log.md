@@ -3,9 +3,15 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-15T00:00:00Z
 ---
 # Change log
+
+## 2026-12-15
+
+- Recorded [installed website startup](../requirements/learning-retrospectives/br-011-local-history-startup.md),
+  including the operator's loopback and occupied-port decisions. The website
+  and its authorization remain unverified; listener delivery alone is not acceptance.
 
 ## 2026-11-30
 
