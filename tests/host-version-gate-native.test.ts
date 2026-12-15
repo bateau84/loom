@@ -10,6 +10,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { prepareCurrentLedgerRead } from "../src/semantic-domain.js"
 import { SemanticReadInvalidated } from "../src/semantic-reader.js"
+import { ControlledTaskFixture } from "./t05-host/controlled-task.js"
+import { controlledBasisDigest } from "../src/controlled-evaluator.js"
 
 // Exactly one qualified host; earlier and neighbouring versions fail closed.
 test("the qualified OpenCode host is exactly 2.5.1 and separate from the plugin SDK", async () => {
@@ -48,13 +50,14 @@ test("controlled source is bound to actual invocation and admitted before acquis
       controlledTask:{eligible(actual:any,id:string){expect(actual.invocation.callID).toBe("c");expect(id).toBe(store.reviews.storeID);return true},
         async read(actual:any,id:string,keys:any,bound:any){calls.push("read");expect(actual.purpose).toBe("record-reference")
           expect(id).toBe(store.reviews.storeID);expect(keys).toHaveLength(1);expect(keys[0].record.record_id).toBe("r");expect(bound.maxBytes).toBeGreaterThan(0)
-          return {value:{snapshot:{namespace:"n",task:"t",currentVersion:1,versions:[]},current:()=>generation===1},bytes:1}}}} as unknown as NativeLedgerReadOwner
+          const fixture=new ControlledTaskFixture(keys[0])
+          return {value:fixture.readClaim(keys[0]).map(portion=>({...portion,current:()=>generation===1&&portion.current()})),bytes:1}}}} as unknown as NativeLedgerReadOwner
     const native=nativeLedgerReadAuthority(ctx,tc,store,{project_id:"p",workspace_id:null,directory,state_path:state},
       {instance:"i"} as any,owner,controller.signal,"record-reference")
     const result=await native.authority.controlledTask!.read(keys,new SemanticReadBudget(native.signal,owner.limits))
-    expect(result?.current()).toBe(true)
+    expect(result?.[0]?.current()).toBe(true)
     generation++
-    expect(result?.current()).toBe(false)
+    expect(result?.[0]?.current()).toBe(false)
     expect(calls).toEqual(["audience","native","read"])
     owner.assertAudience=()=>{throw new SemanticReaderUnavailable()}
     const optionalBudget=new SemanticReadBudget(native.signal,owner.limits)
@@ -77,7 +80,7 @@ test("native controlled source is checked after paused final for release and app
       store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"request"})
       const directory=process.cwd(),state=store.captureScope()
       if(typeof state!=="string")throw new Error("expected file-backed store")
-      let generation=1,entered!:()=>void,resume!:()=>void
+      let source:ControlledTaskFixture|undefined,unrelated:ControlledTaskFixture|undefined,entered!:()=>void,resume!:()=>void
       const paused=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>resume=r)
       const calls:string[][]=[]
       const ctx={app:{version:QUALIFIED_OPENCODE_HOST},location:{project:{id:"p"},directory,workspaceID:null},
@@ -86,20 +89,27 @@ test("native controlled source is checked after paused final for release and app
       const owner={limits:{maxResources:902,maxResourceBytes:1048576,maxResponseBytes:32768,maxResponseLines:1000},
         assertInvocation(){},assertInventory(){},assertAudience(){},assertSession(){},assertBasis(){},
         controlledTask:{eligible(){return true},async read(_actual:any,_id:string,keys:any[]){
-          const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-          return {value:{snapshot:{namespace:"n",task:"t",currentVersion:1,versions:[{version:1,event:{kind:"commitment",scope}}]},current:()=>generation===1},bytes:128}
+          source??=new ControlledTaskFixture(keys[0])
+          unrelated??=new ControlledTaskFixture({...keys[0],revision:"unknown-revision"})
+          return {value:[...keys.flatMap(key=>source!.readClaim(key)),unrelated.read("rollback")],bytes:4096}
         }}} as unknown as NativeLedgerReadOwner
       const tc={sessionID:"s",agent:"a",messageID:"m",id:"c",signal:controller.signal}
       const native=nativeLedgerReadAuthority(ctx,tc,store,{project_id:"p",workspace_id:null,directory,state_path:state},
         {instance:"i"} as any,owner,controller.signal)
       const read=await prepareCurrentLedgerRead(store,native.authority,native.signal,"current-location",0)
+      expect([...read.controlledByPlan.values()].flat().map(result=>[result.portion,result.state])).toEqual([
+        ["rollback","resolved"],["inventory","outstanding"]])
+      const expectedBasis=controlledBasisDigest([source!.read("rollback").history,source!.read("inventory").history],[])
+      if(!expectedBasis)throw new Error("expected controlled basis")
+      expect([...read.controlledBasisByPlan.values()][0]).toBe(expectedBasis)
       const controlled="loom:evidence:external:controlled-task:read:recipient:s"
       let wrote=false
       const run=read.release("{}",0,append?{authorize:async()=>{},append:verify=>{
         verify();store.record({session_id:"s",agent:"author"},undefined,{kind:"result",statement:"appended"});wrote=true
       }}:undefined)
       await paused
-      if(changed)generation++
+      unrelated!.withdraw("rollback")
+      if(changed)source!.withdraw("rollback")
       resume()
       if(changed)await expect(run).rejects.toBeInstanceOf(SemanticReadInvalidated)
       else expect(await run).toBe("{}")

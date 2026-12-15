@@ -9,7 +9,7 @@ import type { SemanticReadLimits } from "./semantic-read-budget.js"
 import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
 import { semanticNativeReadRequest } from "./semantic-native-request.js"
 import type { LocalClaimKey } from "./semantic-meaning.js"
-import type { ControlledSnapshot } from "./controlled-evaluator.js"
+import type { ControlledPortionHistory } from "./controlled-evaluator.js"
 
 type ToolInvocation=Readonly<{sessionID:string;agent:string;messageID:string;id:string;signal:AbortSignal;
   codemode?:boolean;automation?:unknown}>
@@ -27,7 +27,7 @@ export type NativeLedgerReadOwner=LocalCandidateAuthority&{
     eligible(actual:NativeReadInvocation,storeID:string):boolean|Promise<boolean>
     read(actual:NativeReadInvocation,storeID:string,keys:readonly LocalClaimKey[],
       bound:Readonly<{maxBytes:number;signal:AbortSignal}>):Promise<{
-        value:Readonly<{snapshot:ControlledSnapshot;current():boolean}>|undefined;bytes:number
+        value:readonly Readonly<{history:ControlledPortionHistory;current():boolean}>[]|undefined;bytes:number
       }>
   }>
   readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;
@@ -122,7 +122,8 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
       if(!await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req),true))return undefined
       const result=await budget.external(resource,"original",bound=>source.read(actual,storeID,keys,bound))
       if(!result)return undefined
-      return Object.freeze({snapshot:result.snapshot,current:()=>!signal.aborted&&store.captureScope()===location.state_path&&result.current()})
+      return result.map(portion=>Object.freeze({history:portion.history,
+        current:()=>!signal.aborted&&store.captureScope()===location.state_path&&portion.current()}))
     }}
   }
   return {authority,invocation:semanticInvocation,signal}

@@ -269,7 +269,7 @@ test("controlled contribution is bound to final release and append",async()=>{
       const authority={...o.authority,assertBasis(){},
         controlledTask:{resource,async read(keys:any[]){
           const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
-          return {snapshot:{namespace:"n",task:"t",currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>generation.value===1}
+          return [{history:{namespace:"n",task:"t",scope,currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>generation.value===1}]
         }},
         async assertNative(request:any){o.authority.assertNative(request);if(changed&&request.metadata.view_sha256)generation.value++}}
       const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
@@ -291,7 +291,7 @@ test("unmatched controlled criterion contributes no final resource",async()=>{
     const authority={...o.authority,assertBasis(){},controlledTask:{resource,async read(keys:any[]){
       const criterion={...keys[0],revision:"different"}
       const scope={namespace:"n",task:"t",criterion,portion:"p",subjectRevision:"s",conditions:"c"}
-      return {snapshot:{namespace:"n",task:"t",currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>false}
+      return [{history:{namespace:"n",task:"t",scope,currentVersion:1,versions:[{version:1,event:{kind:"commitment" as const,scope}}]},current:()=>false}]
     }}}
     const read=await prepareCurrentLedgerRead(f.store,authority,signal(),"current-location",0)
     expect(read.resources).not.toContain(resource)
@@ -319,10 +319,10 @@ test("controlled support uses only exact claim slots admitted in the same plan",
         const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
         const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
         const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:basis}}
-        return {snapshot:{namespace:"n",task:"t",currentVersion:3,versions:[
+        return [{history:{namespace:"n",task:"t",scope,currentVersion:3,versions:[
           {version:1,event:{kind:"commitment" as const,scope}},
           {version:2,event:{kind:"mandate" as const,mandate}},
-          {version:3,event:{kind:"act" as const,act}}]},current:()=>true}
+          {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]
       }}}
       const read=await prepareExactLedgerRead(store,authority,signal(),pin(root),0)
       expect([...read.controlledByPlan.values()].flat().map(result=>result.state)).toEqual([expected])
@@ -334,10 +334,10 @@ test("controlled support uses only exact claim slots admitted in the same plan",
       const scope={namespace:"n",task:"t",criterion:keys[0],portion:"p",subjectRevision:"s",conditions:"c"}
       const mandate={...scope,id:"g",version:"1",delegate:"d",acts:["accept" as const]}
       const act={...scope,id:"a",issuer:"d",mandate:{id:"g",version:"1"},kind:"accept" as const,predecessors:[],support:{kind:"pin" as const,pin:good}}
-      return {snapshot:{namespace:"n",task:"t",currentVersion:3,versions:[
+      return [{history:{namespace:"n",task:"t",scope,currentVersion:3,versions:[
         {version:1,event:{kind:"commitment" as const,scope}},
         {version:2,event:{kind:"mandate" as const,mandate}},
-        {version:3,event:{kind:"act" as const,act}}]},current:()=>true}
+        {version:3,event:{kind:"act" as const,act}}]},current:()=>true}]
     }}}
     const combined=await prepareCurrentLedgerRead(store,authority,signal(),"current-location",0,undefined,{exactRoots:[pin(root),pin(other)]})
     const states=[...combined.controlledByPlan.values()].flat().map(result=>[result.scope.criterion.record.record_id,result.state])
