@@ -205,11 +205,19 @@ than adding a second entry, for example:
 { "plugins": [{ "package": "/absolute/path/to/loom", "options": { "dashboardPort": 4320 } }] }
 ```
 
-The listener currently returns empty 404 responses only: it is not a usable
-timeline and exposes no history. If the port is occupied, Loom does not take
-it over or try another port. Other listener errors are reported as warnings
-without disabling the plugin. Loopback binding does not authorize access to
-history or prevent an independently configured proxy.
+Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
+There is no pairing step. The site lists the Sessions of the OpenCode instance
+that started it as opaque names (“Session 1”, “Session 2”, …), including
+archived, child and unplanned Sessions. Selecting one says that its history
+isn't available yet. It is read-only, shows no titles, paths, times or
+history, and does not list other open OpenCode instances. It is not a
+timeline. Programs on the same computer can read what it serves, and an
+unrelated website cannot. If the port is occupied, Loom does not take it
+over or try another port, and the instance that did not get the port serves
+nothing. An instance whose Loom failed to start does not take the port. Other
+listener errors are reported as warnings without disabling the plugin.
+Loopback binding does not prevent an independently configured proxy. See
+[ADR-004](docs/architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md).
 
 Precedence, from low to high:
 

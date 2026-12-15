@@ -3,8 +3,12 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-15T00:00:00Z
 ---
+
+## 2026-12-15
+
+- Added the [Loom Ltd. visual language](../../DESIGN.md), the approved fictional HTML study (`prototypes/loom-ltd.html`), the [engineering journal experience (DS-004)](design-spec/ds-004-loom-ltd-journal.md), [stories US-008–010](user-stories/index.md) and [scenarios SC-008–011](scenarios/index.md), and indexed them. Pairing is withdrawn: DS-004 and SC-008/011 start at the Session list, and DS-004 states what the first installed slice (the neutral Session list) delivers and does not.
 
 ## 2026-12-12
 

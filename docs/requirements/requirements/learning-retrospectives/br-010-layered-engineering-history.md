@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-11-27T00:00:00Z
+timestamp: 2026-12-15T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -53,7 +53,74 @@ deny protected sources at each applicable boundary and retain the explicit
 missing-native-source qualifications. A first ledger-navigation increment can
 satisfy a bounded subset only when the remaining owner dependencies are named.
 
+## Installed Session timeline increment
+
+On the [local website](br-011-local-history-startup.md), let the reader choose
+a project and Session without knowing record IDs. With or without an Action or
+Plan, the reader must be able to follow the request, participating agents,
+native assignments and child activity, findings, decisions, failed attempts,
+corrections and verification as far as recorded. Make that sequence readable
+without assembling raw conversations or running separate tool requests.
+Order comparable events by established chronology; distinguish uncertain order.
+Proximity alone establishes neither overlap nor causation. Preserve native
+dispatch and its observation hooks; a child relationship alone proves neither
+the assignment text nor successful execution.
+
+Use one programmatically readable EngineeringHistory for the website and future
+consumers, with selective expansion. From relevant entries, let the reader
+inspect permitted conversations, records, skill loads, tool activity, observations
+and available originals, then return to the selected context. Distinguish
+excerpts from originals and unavailable evidence from negative findings.
+Identify denial separately only where disclosure permits. Apply OC-003 to each
+read; do not salvage a denied scope by silently dropping contributors.
+
+When an associated Plan is readable, offer distinct Timeline and Plan views
+with keyboard switching in both directions without changing the selected
+Session. Show intended work by Plan structure and status, identifying its
+Action and revision. Keep historical attribution under BR-002. No Plan editing
+or creation. A Session read never authorizes a linked Action or Plan.
+
+Keep every evidenced, reader-visible Session–Action association, including
+Actions without a visible Plan. Let the reader choose among all separately
+authorized associated Plans with their Action context; never pick an arbitrary
+default or merge Plans. Timeline covers all in-scope Session work regardless
+of that choice, including work without an Action or Plan.
+
+**Specification choice:** Recognize direct ties such as a current selection,
+authored Action ledger activity or attributable Plan save. Neither shared
+titles nor proximity establish a tie. A save establishes authorship, not
+execution. Show current intent separately from work at its recorded revision.
+Without a readable match, keep the independently permitted timeline usable.
+Do not expose protected associations through switch availability, labels or
+counts, or assert that no Plan exists when availability is unknown.
+
+**Bounded first step:** Listing the Sessions of one OpenCode instance's own
+scope to the local host, as neutral names with “History isn't available”,
+satisfies only part of choosing a Session. It needs no pairing, because the
+operator withdrew that requirement (`a47d738d`; local programs may read the
+same eligible representation). It is not the Session timeline, other instances
+or working-directory groups, and it releases no history, title or path.
+
+**Increment verification:** An independent reviewer uses the ordinary installed
+plugin in a desktop browser. Demonstrate genuine planned and unplanned work,
+including work without an Action. With visible keyboard focus, navigate from
+project to Session, follow a native assignment into child evidence, inspect
+an original and return. In one genuine Session with multiple Actions and
+multiple visible Plans, choose each Plan by Action and switch back to the
+same complete authorized Timeline without changing Session. Compare the
+account of failure, correction and verification with actual sources and the
+equivalent programmatic reads. Controlled cases can supplement this proof
+for ambiguous associations, changed revisions, missing evidence and denied
+access; planted examples alone cannot establish readability on genuine work.
+This does not complete all #227 or QS-006 qualification, certify accessibility,
+run Evaluator, expand semantic capture or confer authoritative disposition.
+
 ## Derived from
+
+- Operator's 2026-12-15 installed timeline objective, completion criteria and
+  Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`: same-Session view switch
+  `5ed61997-2eec-48af-9cf4-bb8070f1de2f` and multiple Actions and Plans
+  `ea24432b-5b57-49b3-8cee-c7a130255cc9`.
 
 - [Issue #227 — accepted layered engineering history direction](https://github.com/bateau84/loom/issues/227).
 - [BR-001 — Preserve execution attribution](br-001-preserve-execution-attribution.md), [BR-002 — Preserve historical work scopes](br-002-preserve-historical-work-scopes.md), [BR-004 — Actual review basis and qualified findings](br-004-preserve-review-basis-and-verdict.md) and [BR-005 — Source evidence and gaps](br-005-expose-source-evidence-and-gaps.md).

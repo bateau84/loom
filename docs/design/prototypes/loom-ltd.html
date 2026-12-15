@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Loom Ltd. — Engineering journal</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf9f4;color:#172e39;font:16px/1.5 system-ui,sans-serif;--ink:#142f3c;--green:#146454;--rule:#d8dcd4;--muted:#53656b}
+a{color:var(--green);text-underline-offset:4px}a:hover{text-decoration-thickness:2px}button,select{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #ac470c;outline-offset:3px}.skip{position:absolute;top:-120px;left:8px;background:white;padding:10px;z-index:5}.skip:focus{top:8px}
+header{display:flex;align-items:center;gap:24px;padding:14px 3%;background:var(--ink);color:#fffdf4}
+.logo{font:bold 29px Georgia,serif;letter-spacing:-1.3px;display:flex;align-items:center;gap:12px}.logo svg{width:38px}
+header span{border-left:1px solid #78919a;padding-left:24px;font-size:14px}header small{margin-left:auto;color:#f7d6a5}
+.shell{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1650px;margin:auto}
+aside{background:#efefe7;min-height:calc(100vh - 66px);padding:30px 18px;border-right:1px solid var(--rule)}
+.label,aside label,dt{font: bold 11px/1.6 ui-monospace,monospace;letter-spacing:1.5px;text-transform:uppercase;color:var(--muted)}
+select{width:100%;padding:10px;background:#faf9f4;border:1px solid #778587;border-radius:5px;margin:6px 0 30px;font-weight:600}
+details{margin:8px 0}summary{cursor:pointer;color:var(--green);font-size:14px;font-weight:600;min-height:28px;padding:3px 0}
+aside summary{font:600 13px/1.6 monospace;color:#465b61;margin-top:20px;overflow-wrap:anywhere}
+aside a{display:block;padding:10px 12px;text-decoration:none;color:var(--ink);font-size:14px;border-radius:4px;border-left:3px solid transparent}
+aside a:hover{background:#e2e6df}aside small{display:block;color:#526568;margin-top:3px}
+aside a[aria-current]{background:#d9e7dc;border-color:var(--green);font-weight:650}
+main{padding:34px clamp(20px,4vw,70px) 80px;min-width:0;overflow-wrap:anywhere}
+h1,h2,h3,p{margin:0}h1,h2{font:normal clamp(31px,3.2vw,49px)/1.16 Georgia,serif;letter-spacing:-.035em;margin:9px 0 10px}
+h2{font-size:29px}h3{font-size:17px;line-height:1.36}.intro{max-width:68ch;color:#41575c}
+.views{display:flex;gap:30px;border-bottom:1px solid #bcc7c5;margin:18px 0 25px}
+.views a{padding:11px 2px;text-decoration:none;font-weight:650;color:#506269;border-bottom:3px solid transparent}
+.views a[aria-current]{border-color:var(--green);color:var(--green)}
+.columns{display:grid;grid-template-columns:minmax(0,1fr) 254px;gap:clamp(22px,3.5vw,64px)}
+.desk{border-top:3px solid var(--ink);padding-top:12px}.desk h2{font-size:24px;margin:4px 0 14px}
+.member{display:flex;text-align:left;align-items:center;gap:11px;border:0;background:none;border-bottom:1px solid var(--rule);width:100%;padding:9px 3px;font-weight:650;font-size:14px}
+.member:hover,.member[aria-pressed=true]{background:#e5ece4}.member small{display:block;color:var(--muted);font-weight:400;font-size:12px}
+.face{width:43px;height:43px;flex:none;border-radius:50%;box-shadow:0 0 0 1px #182d3522}
+.desk p{font-size:14px;color:#465960;margin:8px 0}.desk section{margin-top:24px}.desk a{font-size:14px}
+.strip{margin:6px 0 20px;background:#f0f2eb;padding:12px 16px;border-radius:4px}
+.bar{display:grid;grid-template-columns:86px auto;align-items:center;font:12px/1.7 monospace}
+.bar i{background:repeating-linear-gradient(to right,#c7cfca 0 1px,transparent 1px 25%);height:14px}
+.bar b{display:block;height:8px;margin-top:3px;border-radius:1px}
+.ticks{display:flex;justify-content:space-between;margin-left:86px;color:var(--muted);font:11px monospace}
+.day{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:4px 0 16px}
+article{position:relative;display:grid;grid-template-columns:48px 43px minmax(0,1fr);gap:13px;padding:0 0 25px;scroll-margin-top:25px}
+article:not(:last-child):before{content:"";position:absolute;top:44px;bottom:0;left:82px;border-left:1px solid #abbdb5}
+article:target,.mark{background:#fff1ce;outline:5px solid #fff1ce}
+time{font:13px monospace;color:var(--muted);padding-top:12px}
+.by{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:14px;margin:3px 0 6px}
+.kind{font:700 11px monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
+.entry p{font-size:15px;margin:5px 0;color:#374d55}
+.entry a,.job a{font-size:14px}.entry details{margin:3px 0}.entry details p,.note{padding:10px 14px;background:#eff0e9;border-left:3px solid #728988}
+.warn,.pass{padding:13px 16px 10px;border-left:3px solid #b35425;background:#faeee2}.warn .kind{color:#973b17}
+.pass{background:#e7f0e8;border-color:#287660}.pass .kind{color:#125941}
+.job{border:1px solid #c6cec6;padding:20px 22px;background:#fffef9;margin:18px 0;border-top:3px solid #316960}
+.job h3{font:24px/1.2 Georgia;margin:6px 0}.job summary{padding:10px 0}.step{border-top:1px solid var(--rule);padding:12px 0;font-size:15px}
+.step strong{display:block}.step small{display:block;color:#455f64;margin:4px 0}
+.back{display:inline-block;margin-bottom:16px;font-size:14px}
+@media(max-width:1100px){.columns{grid-template-columns:1fr}.desk{grid-row:1}.roster{display:flex;flex-wrap:wrap}.member{width:auto;padding-right:18px}.desk section{margin:10px 0}.desk h2{display:none}}
+@media(max-width:760px){.shell{display:block}aside{min-height:0;padding:12px 18px;border-bottom:1px solid var(--rule)}aside summary{margin:3px 0}aside select{margin-bottom:10px}header span{display:none}header{gap:10px}header small{font-size:11px;text-align:right}.logo{white-space:nowrap;font-size:24px}.logo svg{width:29px}main{padding:22px 16px}article{grid-template-columns:38px minmax(0,1fr);gap:10px}article time{grid-column:1;grid-row:1;font-size:12px;padding:0}article .face{grid-column:1;grid-row:1;margin-top:24px;width:36px;height:36px}article:not(:last-child):before{left:18px;top:62px}.member{width:50%;padding:6px 2px;font-size:13px;gap:6px}.member small{display:none}.member .face{width:32px;height:32px}.day{flex-wrap:wrap}.strip{padding:10px}.job{padding:14px}}
+@media(max-width:480px){.ticks span:nth-child(even){display:none}}
+#files>summary{font:600 14px system-ui;color:var(--green)}
+@media(min-width:761px){#files>summary{display:none}}
+</style>
+<a href="#main" class="skip">Skip to journal</a>
+<header><div class="logo"><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="none" stroke="#a8d6bc" stroke-width="5" d="M4 4v21q0 10 10 10h21M13 4v19q0 3 4 3h18M22 4v13h13"/><path fill="none" stroke="#edaf77" stroke-width="5" d="M4 9h21q7 0 7 8v19M22 23v13M13 29v7"/></svg>Loom Ltd.</div><span>Engineering journal</span><small>Design study · Fictional data</small></header>
+<div class="shell"><aside><label for="project">Project</label><select id="project"><option>Atlas</option><option>Harbour</option></select><details id="files" open><summary>Browse Sessions</summary><nav aria-label="Sessions" id="sessions"></nav></details></aside>
+<main id="main" tabindex="-1"></main></div>
+<script>
+const people=[
+['General','Coordination','#c5d7e3','#25465f','#ad6541','#392a25'],
+['Coder','Development','#a9d7c4','#216d5b','#f1bc8e','#522d25'],
+['Reviewer','Quality assurance','#efcf92','#8d531c','#8b5034','#211f25'],
+['Debugger','Diagnostics','#edbba2','#a4442a','#ebad83','#a34926'],
+['Researcher','Investigation','#d6c9e6','#664b85','#c7895b','#302b38']];
+function face(i){
+const [name,,bg,shirt,skin,hair]=people[i];
+const styles=['M14 30Q8 4 35 9L49 5Q58 19 49 31L44 20Q32 27 19 20Z','M13 42Q3 12 23 10Q48 1 52 24L53 48H42L45 28L32 17L18 28L22 46Z','M12 31Q4 23 11 17Q9 8 20 8Q26 0 33 6Q44 1 47 11Q59 12 52 25L48 32L44 22Q31 27 19 22L16 34Z','M14 29Q8 17 20 8L23 12L36 3L36 9L49 6Q56 19 48 32L43 20L18 23Z','M13 37Q6 22 17 13Q12 2 30 2Q47 2 43 13Q57 18 49 38L44 24L24 17L18 27Z'];
+return `<svg class="face" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" fill="${bg}"/><path fill="${shirt}" d="M4 64Q8 46 32 46T60 64"/><path fill="${skin}" d="M26 38H38V51Q32 57 26 51Z"/><ellipse fill="${skin}" cx="32" cy="29" rx="17" ry="19"/><path fill="${hair}" d="${styles[i]}"/>${i===3?`<path fill="${hair}" d="M16 31Q31 49 48 31Q48 51 32 50T16 31"/>`:''}<g fill="#17232c"><circle cx="25" cy="30" r="1.7"/><circle cx="39" cy="30" r="1.7"/></g><g stroke="#252938" stroke-width="1.4" fill="none"><path d="M28 38q4 4 9 0"/>${[0,2,4].includes(i)?'<circle cx="24" cy="30" r="6"/><circle cx="40" cy="30" r="6"/><path d="M30 30h4"/>':''}</g>${i===0?'<path fill="white" d="M25 47L32 54L39 47L42 50L32 64L22 50Z"/>':''}</svg>`}
+const data={
+cache:['Atlas','atlas / main','Fix cache expiry','104','Stop serving stale prices at the expiry boundary without changing the public cache API.',[
+['09:12',0,'Decision','Keep the existing cache API','Change the expiry comparison, not the callers.','Record','Decision 04 · A cached price is stale as soon as its expiry time is reached.'],
+['09:14',0,'Assignment → Debugger','Investigate the boundary failure','Action 01 · Correct cache expiry','Dispatch prompt','Reproduce the stale price at the exact expiry time. Identify the smallest failing case. Do not edit files.','child'],
+['09:16',0,'Assignment → Reviewer','Check the regression suite','Action 02 · Verify regression coverage','Dispatch prompt','Inspect the existing expiry tests. Report gaps, including the exact boundary.'],
+['09:20',2,'Finding','The suite skips the exact expiry time','Tests cover one second before and after expiry. Neither checks equality.','Subagent return','The two fixtures miss now = expiresAt. Add one case at that exact instant.','', 'warn'],
+['09:22',3,'Investigation','Reproduced a stale price','At exactly 10:00:00, the cache returned yesterday’s price.','Subagent return','With the clock fixed at expiresAt, the strict greater-than check returns the stale value.','child'],
+['09:26',1,'Failed check','The new boundary test failed','Expected a cache miss. Received a cached price.','Test output','FAIL cache.test.ts:42 · expected undefined, received 19.95','','warn'],
+['09:31',1,'Correction','Expired entries now include equality','Updated the comparison in cache.ts and reran the boundary checks.','Tools & skills','Skills loaded: TypeScript testing, test-driven development. Tools: read × 2, patch × 1, shell × 2.'],
+['09:36',2,'Verification','Three boundary checks passed','Before, at and after expiry. Full integration suite not checked.','Test output','cache.test.ts · 3 passed, 0 failed · exit 0','','pass']]],
+child:['Atlas','atlas / main','Trace stale prices','105','Investigate a stale cache hit at the exact expiry time.',[
+['09:15',3,'Skill loaded','Causal investigation','Opened the investigation guide.'],
+['09:17',3,'Tool execution','Read the expiry check','The cache compares now > expiresAt.','Tools & skills','Tool: read · cache.ts · lines 33–48'],
+['09:21',3,'Finding','The equality case returns a stale value','The fixed-clock example reproduced the failure. Original output unavailable.']]],
+schema:['Atlas','atlas / main','Review schema changes','106','Check compatibility with older exports.',[['11:02',4,'Finding','Older exports omit the currency field','The archive predates the currency column. Original file unavailable.']]],
+old:['Atlas','atlas / release','Prepare release notes','092','Collect the changes in the release branch.',[['08:12',1,'Record','Draft prepared','Release notes cover the cache changes. No publication recorded.']]],
+gap:['Atlas','Unknown working directory','Session 088','088','History unavailable for this Session.',[]],
+port:['Harbour','harbour / main','Inspect import failures','209','Investigate the skipped rows in the December import.',[['14:12',4,'Finding','Two rows have no date','The import skipped both rows.','Record','Import log · lines 18 and 27 · missing date.'],['14:18',0,'Decision','Keep undated rows out of totals','Report skipped rows separately.']]]};
+const profiles=[['Set the expiry policy and delegated two investigations.','Coordination','subagent × 2'],['Added the boundary test and changed the comparison.','TypeScript testing · Test-driven development','read × 2 · patch × 1 · shell × 2'],['Found the missing case and verified the correction.','TypeScript testing','read × 2 · shell × 1'],['Reproduced the stale read with a fixed clock.','Causal investigation','read × 1 · shell × 1']];
+const plans=[['Correct cache expiry',[[4,'Reproduce stale reads','Reported complete'],[6,'Correct the comparison','Reported complete']]],['Verify regression coverage',[[3,'Inspect existing tests','Reported complete'],[7,'Verify the boundary cases','Reported complete'],[null,'Run integration suite','Open']]]];
+const $=id=>document.getElementById(id);
+const project=$('project'),main=$('main'),sessions=$('sessions');
+const narrow=matchMedia('(max-width:760px)');
+narrow.onchange=()=>{$('files').open=!narrow.matches};
+project.onchange=()=>location.hash=project.value==='Atlas'?'cache':'port';
+function render(initial=false){
+ $('files').open=!narrow.matches;
+let [id,view,focus]=location.hash.slice(1).split('/');
+if(id==='main'){main.focus();return}
+if(!Object.hasOwn(data,id))id='cache';
+const [company,dir,title,num,intent,events]=data[id],planned=id==='cache',showPlan=planned&&view==='plan';
+project.value=company;document.title=title+' · '+(showPlan?'Plan':'Timeline')+' · Loom Ltd.';
+const rows=Object.entries(data).filter(([,s])=>s[0]===company);
+sessions.innerHTML='<div class="label">Sessions</div>'+[...new Set(rows.map(([,s])=>s[1]))].map(d=>`<details open><summary>${d}</summary>${rows.filter(([,s])=>s[1]===d).map(([k,s])=>`<a href="#${k}" ${k===id?'aria-current="page"':''}>${s[2]}<small>S-${s[3]} ${k==='old'?' · Archived':k==='child'?' · Child Session':''}</small></a>`).join('')}</details>`).join('');
+let team=[...new Set(events.map(e=>e[1]))].sort();
+const diary=events.map(([time,i,kind,name,text,label,details,link,state],n)=>`<article id="e${n}" tabindex="-1"><time>${time}</time>${face(i)}<div class="entry ${state||''}"><div class="by"><b>${people[i][0]}</b><span class="kind">${kind}</span></div><h3>${name}</h3><p>${text}</p>${label?`<details><summary>${label}</summary><p>${details}</p></details>`:''}${link?`<a href="#child">Open Debugger’s Session →</a>`:''}</div></article>`).join('');
+const activity=planned?`<details class="strip" open><summary>Parallel assignments · 09:12–09:36</summary>${[[3,2,8],[2,4,4]].map(([i,t,len])=>`<div class="bar"><span>${people[i][0]}</span><i role="img" aria-label="09:${12+t} to 09:${12+t+len}"><b style="background:${people[i][3]};margin-left:${100*t/24}%;width:${100*len/24}%"></b></i></div>`).join('')}<div class="ticks"><span>09:12</span><span>09:18</span><span>09:24</span><span>09:30</span><span>09:36</span></div></details>`:'';
+const jobs=plans.map(([name,tasks],i)=>`<section class="job"><span class="label">Action 0${i+1} · Plan revision ${2-i}</span><h3>${name}</h3><details ${focus==='p'+i?'open':''}><summary>View plan · ${tasks.length} tasks</summary>${tasks.map(([n,task,status],j)=>`<div class="step"><strong>${j+1}. ${task}</strong><small>${status}</small>${n!==null?`<a href="#cache/timeline/e${n}">See ${events[n][0]} in Timeline →</a>`:''}</div>`).join('')}</details></section>`).join('');
+main.innerHTML=`${id==='child'?'<a class="back" href="#cache/timeline/e1">← Parent Session · Fix cache expiry</a>':''}<div class="label">${company} &nbsp; / &nbsp; Session ${num} &nbsp; · &nbsp; ${id==='old'?'08':'15'} Dec 2026</div><h1>${title}</h1><p class="intro">${intent}</p>
+<nav class="views" aria-label="Session views"><a href="#${id}/timeline" ${!showPlan?'aria-current="page"':''}>Timeline</a>${planned?`<a href="#cache/plan" ${showPlan?'aria-current="page"':''}>Plan</a>`:''}</nav>
+<div class="columns"><section>${showPlan?`<h2>Plans by Action</h2><p class="intro">Intended work. Completion reports are not independent verification.</p>${jobs}`:events.length?`${activity}<div class="day"><b>Work journal</b><span class="label">Times in UTC</span></div>${diary}`:'<p class="note">No readable entries. Choose another Session from the list.</p>'}</section>
+${team.length?`<div class="desk"><div class="label">Session team</div><h2>On this assignment</h2><div class="roster">${team.map(i=>`<button class="member" aria-pressed="false" data-i="${i}">${face(i)}<span>${people[i][0]}<small>${people[i][1]}</small></span></button>`).join('')}</div><section id="staff" aria-live="polite"><p>Select a team member to inspect their work.</p></section>${planned&&!showPlan?`<section><div class="label">Related Actions</div>${plans.map(([name],i)=>`<p><a href="#cache/plan/p${i}">${name} →</a></p>`).join('')}</section>`:''}</div>`:''}</div>`;
+document.querySelectorAll('.member').forEach(b=>b.onclick=()=>{
+const i=+b.dataset.i,n=events.findIndex(e=>e[1]===i),profile=planned?profiles[i]:null;
+document.querySelectorAll('.member').forEach(m=>m.setAttribute('aria-pressed',String(m===b)));
+$('staff').innerHTML=`<div class="label">${people[i][0]} · Work record</div><p>${profile?profile[0]:events[n][3]}</p>${profile?`<p><b>Skills loaded</b><br>${profile[1]}</p><p><b>Tools used</b><br>${profile[2]}</p>`:''}<a href="#${id}/timeline/e${n}">First entry →</a>`});
+if(planned&&!showPlan)[[1,4],[2,3]].forEach(([a,b])=>{
+const link=document.createElement('a');link.href='#cache/timeline/e'+b;link.textContent='Jump to '+events[b][0]+' return →';
+$('e'+a).querySelector('.entry').append(document.createElement('br'),link);
+});
+if(!initial){main.focus({preventScroll:true});window.scrollTo(0,0)}
+if(!showPlan&&/^e\d+$/.test(focus)&&$(focus)){$(focus).classList.add('mark');$(focus).focus();$(focus).scrollIntoView({block:'center'})}
+}
+document.querySelector('.skip').onclick=e=>{e.preventDefault();main.focus()};
+window.onhashchange=()=>render();render(true);
+</script></html>

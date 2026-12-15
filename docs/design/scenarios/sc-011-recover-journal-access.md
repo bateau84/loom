@@ -1,0 +1,37 @@
+---
+type: Scenario
+title: "SC-011 — Recover access without exposing history"
+description: "Distinguish inventory from history access through a restart, refresh and changed eligibility."
+tags: [loom, engineering-history, accessibility, disclosure]
+timestamp: 2026-12-15T00:00:00Z
+---
+
+# SC-011 — Recover access without exposing history
+
+**Context and goal:** The local operator returns after a break. They want
+newly eligible work without manually sharing each Session. There is no
+pairing step: opening the local site goes straight to the Session list.
+
+**Journey:** Open the site and choose a Session. After new ordinary work
+becomes eligible, revisit the Session and inspect it without publication.
+Restart OpenCode, then use Back or reload the page.
+
+**Edge:** Separately exercise a catalog that is unavailable because the
+OpenCode instance that served it has ended, a visible Session without
+content access, a Session that left the project while its page was open and
+loss of one contributor's eligibility during inspection. Try a copied
+address in a new tab and a reload.
+
+**Observable outcome:** The reader can tell whether Sessions are available
+and whether history is. A Session list alone displays no history. A reload or
+a new tab starts at the Session list, and a stale view says "This view
+changed" rather than replaying old data. No denied view survives as a
+misleading partial account or reappears via Back. A fresh successful read
+shows newly eligible work without manual sharing. The operator can safely
+retry or leave without changing engineering work.
+
+## Derived from
+
+- [Find ordinary work (US-008)](../user-stories/us-008-find-session.md)
+- [Follow an assignment (US-009)](../user-stories/us-009-follow-assignment.md)
+- [Protected source and derived report access (OC-003)](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md)

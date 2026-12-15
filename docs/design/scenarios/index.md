@@ -9,3 +9,12 @@ D01 proposed design journeys, not system Quality Scenarios or executed qualifica
 - [SC-005 — Discover applicable decisions and obligations](sc-005-applicable-decisions-obligations.md)
 - [SC-006 — Encounter incomplete or unauthorized evidence](sc-006-incomplete-restricted-evidence.md)
 - [SC-007 — Reconsider an earlier conclusion](sc-007-reconsider-conclusion.md)
+
+## Loom Ltd. engineering journal
+
+These journeys describe intended outcomes, not executed acceptance tests.
+
+- [SC-008 — Return to an unplanned Session](sc-008-find-unplanned-session.md)
+- [SC-009 — Inspect overlapping assignments and a correction](sc-009-inspect-parallel-assignments.md)
+- [SC-010 — Compare two Plans in one Session](sc-010-switch-action-plans.md)
+- [SC-011 — Recover access without exposing history](sc-011-recover-journal-access.md)

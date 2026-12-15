@@ -6,3 +6,9 @@ The Session learning specification describes the human evaluation journey. The p
 - [Product design documentation history](log.md)
 - [Scenarios](scenarios/index.md)
 - [User stories](user-stories/index.md)
+
+## Loom Ltd. engineering journal
+
+- [Visual language and illustrated employees](../../DESIGN.md)
+- [Session navigation, Timeline, Plan and evidence inspection (DS-004)](design-spec/ds-004-loom-ltd-journal.md)
+- [Approved standalone HTML study](prototypes/loom-ltd.html) — open locally; fictional data, not the installed viewer.

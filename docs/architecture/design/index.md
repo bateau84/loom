@@ -27,3 +27,5 @@
 - [Semantic engineering knowledge (ARD-019)](ard-019-semantic-engineering-knowledge.md) — A01 architecture candidate for review.
 
 - [Managed scratch and work (ARD-020)](ard-020-managed-workspaces.md) — Explicit directory lifetimes, ownership, native permission and recoverable cleanup.
+
+- [Discover Sessions on the local host (ARD-021)](ard-021-paired-local-session-discovery.md) — Listener, owner decisions and release limits; pairing withdrawn, neutral catalog slice implemented under ADR-004.

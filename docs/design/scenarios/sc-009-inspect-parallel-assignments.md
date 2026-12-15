@@ -1,0 +1,36 @@
+---
+type: Scenario
+title: "SC-009 — Inspect overlapping assignments and a correction"
+description: "Trace a diagnosis without confusing a launch, an agent report and an observed test."
+tags: [loom, engineering-history, agents, evidence]
+timestamp: 2026-12-15T00:00:00Z
+---
+
+# SC-009 — Inspect overlapping assignments and a correction
+
+**Context and goal:** A reviewer wants to know why a cached price remained
+visible at expiry. Debugger investigated while Reviewer checked coverage.
+An earlier run failed; a later report says three checks passed.
+
+**Journey:** Identify each assignment and the basis for the overlap. Choose
+Debugger in the team list, inspect recorded skills and tools, and follow its
+entry. Where eligible, compare the actual dispatch prompt and return with
+the exact call. Visit the child Session and return to the assignment.
+Follow the failed test through the correction to the three passing boundary
+checks. Inspect a supporting ordinary original and return to the same event.
+Repeat the critical path with Tab, Shift+Tab, Enter, Space and browser Back.
+
+**Edge:** Repeat with two calls involving the same child, one failed launch
+that retained a child reference, an unavailable return and uncertain event
+order. A separate authored summary exists. Do not substitute it for the return.
+
+**Observable outcome:** The reviewer can name the original failure, who found
+the missing case, the correction and the scope of the rerun. They do not infer
+that the integration suite ran, the child finished from a launch receipt, or
+that a loaded skill was applied. Uncertain events remain inspectable without
+invented times or links. No primary chat is exposed. A summary-only case
+cannot establish the exact-text journey.
+
+## Derived from
+
+- [Follow an assignment (US-009)](../user-stories/us-009-follow-assignment.md)

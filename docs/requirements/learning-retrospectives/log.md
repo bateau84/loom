@@ -12,6 +12,10 @@ timestamp: 2026-12-15T00:00:00Z
 - Recorded [installed website startup](../requirements/learning-retrospectives/br-011-local-history-startup.md),
   including the operator's loopback and occupied-port decisions. The website
   and its authorization remain unverified; listener delivery alone is not acceptance.
+- Added the installed Session timeline increment to
+  [BR-010](../requirements/learning-retrospectives/br-010-layered-engineering-history.md),
+  with a bounded first step: the neutral Session list needs no pairing
+  (`a47d738d`) and is not the timeline. BR-011 is unchanged.
 
 ## 2026-11-30
 

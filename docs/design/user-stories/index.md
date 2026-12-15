@@ -9,3 +9,9 @@ D01 proposed stories, pending A01 reconciliation.
 - [US-005 — Discover applicable knowledge](us-005-discover-applicable-knowledge.md)
 - [US-006 — Understand evidence limitations](us-006-understand-evidence-limitations.md)
 - [US-007 — Reconsider earlier conclusions](us-007-reconsider-earlier-conclusions.md)
+
+## Loom Ltd. engineering journal
+
+- [US-008 — Find ordinary work by project and directory](us-008-find-session.md)
+- [US-009 — Follow an assignment through correction and verification](us-009-follow-assignment.md)
+- [US-010 — Compare intended work with a Session’s history](us-010-compare-action-plans.md)

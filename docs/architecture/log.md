@@ -3,8 +3,12 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-08T00:00:00Z
+timestamp: 2026-12-15T00:00:00Z
 ---
+
+## 2026-12-15
+
+- Recorded [ADR-003](/docs/architecture/decisions/adr-003-session-catalog-and-content-authority.md) (inventory versus content authority) and [ADR-004](/docs/architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md): the local site serves the neutral Session catalog of the instance that won the bind, with no pairing. Pairing was withdrawn by the operator, so [ARD-021](/docs/architecture/design/ard-021-paired-local-session-discovery.md) no longer describes it (file name kept). The catalog slice is implemented; installed proof is pending and no history content is released.
 
 ## 2026-12-13
 

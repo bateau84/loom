@@ -1,0 +1,280 @@
+---
+type: Design Specification
+title: "DS-004 — Loom Ltd. engineering journal"
+description: "Read a Session across agents and assignments, inspect supporting evidence and compare multiple Action Plans in a local browser."
+tags: [loom, engineering-history, web, accessibility, sessions]
+timestamp: 2026-12-15T00:00:00Z
+---
+
+# DS-004 — Loom Ltd. engineering journal
+
+An engineer returns to a cache problem. They choose the project and Session,
+see that Reviewer identified a missed boundary case while Debugger reproduced
+the failure, and follow Coder's correction to three passing checks. They open
+**Plan** and see the integration task still open. Back in **Timeline**, they
+can inspect the check itself. If only a report survives, they know the
+result was reported, not independently observed.
+
+This is the intended **read-only** experience. The operator approved the
+visual direction, not a claim that the browser can retrieve these records.
+The example describes the fictional study. Real journeys depend on the
+eligible information below. No editing, dispatch, scoring, Evaluator run,
+semantic discovery or authority over work follows from browsing.
+
+## Reading the reference
+
+Open `docs/design/prototypes/loom-ltd.html` locally with JavaScript enabled.
+It is self-contained. Start with Atlas → Fix cache expiry. Select Debugger,
+follow the first entry, expand a prompt, then inspect the two Plans. Try
+Trace stale prices for unplanned work and Session 088 for a gap.
+
+The approved reference fixes the engineering-office character, visual hierarchy,
+illustrations, journal, compact overlap strip, team detail and work-order
+treatment. Its hash is `10bc56111b35b6abcc547eada672be127177ee5235954b521d16fa8be34cf368`
+(SHA-256). Keep the fictional-data label on the study. Do not ship its data,
+assume real titles, paths, timestamps or report bodies are available, or copy
+its shortcuts for access, history, focus or URL handling. The experience below
+governs where the illustration is silent or less constrained.
+
+## Entry and access
+
+The operator opens the local site while Loom is running. A port already
+in use is not proof that the page belongs to Loom. No setup wizard, manual
+per-Session share or fallback public address is part of the reading journey.
+
+| Situation | What the operator sees and can do |
+| --- | --- |
+| Opening the site | Company masthead, then the Session list straight away. No sign-in, pairing or confirmation step. The page shows the project, the **Unknown working directory** group and a scope note: “Sessions from the OpenCode instance serving this page; other open instances aren’t included.” |
+| Catalog unavailable | When the OpenCode instance serving the page cannot provide Sessions, or cannot be reached, show “Catalog unavailable” with **Retry**, never an empty list. If the service is unreachable, explain how to reopen the local site. |
+| Reload, new tab or restart | Start at the Session list with a fresh read. A copied address or Back from before the reload gives no replay of the earlier view: show “This view changed” and a way to start again. |
+
+The browser tab is not an identity and holds no credential. The local site
+serves only what its eligibility rules allow, to whoever can reach the local
+host; other local programs, including agents, may read the same representation
+(`a47d738d`). The site gives the reader no agent's permissions. The catalog and
+each dependent view still need separate positive eligibility for live
+participating location and contributing sources. All eligible ordinary history
+is available automatically, including newly eligible work on the next read.
+Expansion changes reading depth, not permissions. There is no manual publish
+step.
+
+Do not send restricted material to the browser and merely hide it. A denied
+contributor withholds its dependent view, not just one row. Do not leak its
+existence through counts, portraits, chart gaps, labels, disabled links, page
+titles or errors. An independently available parent can remain usable.
+Exclude the primary chat transcript, raw native originals, protected and
+enriched material. This design does not authorize new capture or retention.
+
+## Project and Session navigation
+
+Use a browser reading experience with document-like Back and Forward. The
+local root is the entry. Keep destinations in the tab's history state; do
+not put working paths, evidence, raw identifiers, opaque handles or titles
+in addresses. Changing project, Session, view or opening a separate original
+creates a retraceable destination. Inline disclosures and team selection do
+not. Reload or a new tab starts at the Session list, not a replay of the
+previous view.
+
+1. Choose **Project** with an explicit selection, never focus alone. Replace
+   the Session list and clear the old reading pane and team. Prompt “Choose
+   a Session.” Do not open the first Session by default.
+2. List every admitted Session in participating project scope, even archived,
+   inactive, child, unplanned or without records. Do not filter on timeline
+   eligibility. Use distinct, neutral reader-visible labels. Where a richer
+   label is not eligible, do not derive one from a prompt, title or path.
+   Archive and parent badges in the study are illustrative, not assumed
+   catalog metadata.
+3. Group by the Session's own authorized working directory, using distinguishable
+   neutral group names unless path display is separately allowed. Disambiguate
+   repeated basenames only with allowed context. **Unknown working directory**
+   is for an admitted Session without usable directory information. Project
+   location or ancestry is not a working directory.
+4. Directory headings expand in place. Provide Previous and Next for bounded
+   lists, repeat group headings and label a continuation when known. A sparse
+   page with more results is not an empty project. Preserve every distinct
+   admitted Session; never merge lookalikes from different owners. Indicate
+   partial coverage rather than promising an exhaustive snapshot of live work.
+5. Opening a Session marks its link current and focuses the main heading.
+   Keep project, Session identity, available date, scope limitations and
+   separately supported intent above both views. Without an eligible intent,
+   leave it unknown; a current objective is not the original request.
+   Browsing never changes the active work in OpenCode.
+
+## Timeline · what happened
+
+Default to **Timeline**. One ordered journal covers the Session across all
+Actions, including work without any Action. Show evidenced child contributions
+in context, retaining their Session identity. A child link opens that child's
+own journal, with a named return to the originating assignment. Independent
+child activity is not automatically the result of a particular dispatch.
+
+- **Order.** Use comparable event times oldest first, grouped by date with
+  a visible time zone. Label recording time as such when it is not execution
+  time. Keep tied events together with “Relative order unknown” where needed;
+  put undated or incomparable material in a reachable labelled group. Ledger
+  order alone does not establish cross-Session sequence or cause.
+- **Parallel assignments.** When overlapping intervals are established, show
+  a compact collapsible overview above the journal with shared scale, agent
+  names and text start/end times. Omit unsupported bars. Do not infer a
+  duration from adjacent events, fill idle gaps or imply continuous work.
+  The journal remains usable with the overview closed.
+- **Entries.** Time and portrait flank an attributed headline, event kind,
+  concise account and visible qualification. Keep findings, decisions,
+  failures, corrections and verification prominent. Preserve the failed
+  attempt when showing a later correction. Connect them only when supported.
+  Name what was checked, on what subject and what was not covered. Distinguish
+  authored reports from directly observed results.
+- **Assignments.** Show sender, recipient and child link only to the degree
+  established. Use separate collapsed **Dispatch prompt** and **Subagent
+  return** disclosures for actual, individually eligible values tied to that
+  exact call. Link to a later return without moving it earlier. Label an
+  immediate launch receipt as such, not a child's report. A stored prompt is
+  not proof of the effective instructions received. A child ID, agent name,
+  nearby time or matching text alone cannot attach an output to an assignment.
+  Keep repeated assignments distinct even when they reuse one child.
+- **Evidence.** A named disclosure opens the selected record, observation,
+  skill load, tool execution or permitted ordinary original. Include actor,
+  source kind, scope, time and revision when known. Render source text as
+  inert, selectable text. Label summaries, excerpts, truncation and digests
+  explicitly. Never promote them to originals. Where permitted, say “Return
+  unavailable” rather than inventing text. A copied tool request is not
+  browser inspection.
+- **Team.** List evidenced participants, not all configured agents. Selecting
+  one marks it selected and reveals its Session-scoped contribution, **Skills
+  loaded**, **Tools used** and a link to the first relevant entry. Selection
+  does not filter the journal. Use actual role labels where available; keep
+  different Sessions distinguishable. No fabricated employee stats. Group
+  consecutive routine calls only where their context is clear. Let the reader
+  inspect individual activity without burying a failure or intervening agent.
+  A load is not proof of applying a skill; a successful tool call is not a
+  successful assignment.
+
+## Plan · what was intended
+
+Keep the Session header and team in place. Show every readable, evidenced
+Action association in **Related Actions**, including Actions without a visible
+Plan. Never imply a missing Plan from incomplete access. Only offer **Plan**
+when at least one associated Plan is readable. Otherwise show Timeline alone,
+without a disabled control, empty tab or creation prompt.
+
+For one readable Plan, open its structure directly. For several, show **Plans
+by Action** as separate paper panels, initially collapsed. Each names the
+Action and Plan revision. Expand either or both independently. Following a
+specific Action link may open that Action's Plan. Do not choose arbitrarily
+or merge Plans. Distinguish an empty saved Plan (“No tasks in this revision”)
+from no visible Plan. Keep Actions without Plans independently readable.
+
+Show the intended hierarchy, task names and dependencies in reading order.
+Use **Open**, **Reported complete**, **Needs reconfirmation** and **Validity
+unknown** with the permitted reason or report. Never turn reported completion
+into verified success. A task link opens the exact related journal entry when
+established; keep the event's historical revision even if the current Plan
+differs. Show the recorded revision beside that relationship. A changed Plan
+does not rewrite history. Switching back restores the whole Session rather
+than limiting it to the selected Action.
+
+## Recovery and continuity
+
+| Condition | Response and way back |
+| --- | --- |
+| Loading or switching scope | Acknowledge the request immediately, announce the pending destination, prevent duplicates and allow leaving. Do not show the old team's data under a new heading. Ignore late results for an abandoned selection. |
+| Confirmed empty | “No Sessions in this project” or “No recorded activity in this range.” Offer another project, Session or available range. Use only when coverage supports absence. |
+| Partial / uncertain | Name the visible range and permitted gaps next to the relevant material. Offer continuation where available. Keep unknown distinct from failed, withheld and not yet expanded. |
+| Read fails or target disappears | “Couldn’t open this entry.” Offer Retry and Back to the last permitted context. A missing original leaves an independently eligible excerpt labelled as such. Never imply an unavailable result failed. |
+| Access changes | Withhold the affected view and safely return to eligible context. “History unavailable” is sufficient if no reason may be disclosed. Do not reveal hidden contributors, even indirectly. |
+| Page or revision changes | “This view changed. Reload the current version.” Start a fresh read rather than splicing pages from different revisions. Do not jump the reader to newly arriving entries. |
+
+On Back, restore the prior eligible selection, page, expanded groups, scroll
+position and initiating control. On a changed destination, focus the nearest
+remaining heading and announce the change. A return link goes to the originating
+item, not merely the top of the list. If opened without that context, offer a
+safe route to Sessions. Recheck eligibility before redisplaying material.
+
+## Input, accessibility and responsive checks
+
+Target **WCAG 2.2 AA**. Check the rendered product, not just the study:
+
+- **Structure (1.1.1, 1.3.1–2, 2.4.1, 2.4.6):** Skip to journal first;
+  named Session navigation, main heading, view links, ordered events, team
+  and related Actions. Use text beside decorative portraits. With styles
+  removed, preserve event order, role attribution and task hierarchy.
+- **Input (2.1.1–2, 2.4.3–4, 2.4.7, 2.4.11, 2.5.8):** Tab and Shift+Tab
+  follow visible reading order. Enter follows links; Enter or Space operates
+  native disclosures and buttons. Keep focus on an inline trigger, move it
+  to the destination heading or linked event on navigation. No traps, hover-only
+  actions or obscured outlines. Test at least 24 × 24 CSS px targets or a
+  valid exception, with pointer and keyboard.
+- **Meaning (1.4.1, 1.4.3, 1.4.11, 4.1.2–3):** Expose current view, selected
+  team member and disclosure states by name and state. Announce asynchronous
+  status without stealing focus. Test text and control contrast against the
+  visual guide. Confirm failures, overlap and selection remain understandable
+  without colour.
+- **Reflow (1.4.4, 1.4.10, 1.4.12):** At roughly 1100 px move the team into
+  a compact row above the journal with matching reading order. At roughly
+  760 px put the Session rail behind **Browse Sessions**, above the title.
+  At 320 CSS px, 200% text size and adjusted spacing, retain full names,
+  working links and usable evidence. Wrap paths and reduce axis labels before
+  sacrificing text; no page-wide horizontal scrolling. Test long returns.
+
+## Design decisions and evidence limits
+
+A continuous journal preserves the sequence through concurrent investigations.
+A lane-only control room made long findings hard to read; the optional strip
+keeps its useful comparison. A literal office floor would add travel between
+desks. Portraits and the roster preserve that personality without displacing
+the evidence. A read-only Plan document, rather than a movable board, keeps
+intention separate from observation. The existing history dashboard's native
+disclosures inform expansion; its static output alone cannot demonstrate
+browser navigation.
+
+The website presents the shared EngineeringHistory account, not a separate
+interpretation. Positive source eligibility, reliable attribution and exact
+eligible dispatch values are capability dependencies, not assumptions about
+native permissions. The neutral Session catalog
+([ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md))
+is the first implemented slice. It cannot by itself satisfy this experience:
+it shows Session names only and says history is unavailable. If only metadata is readable, present
+that limited scope honestly. For genuine installed checks, compare the visible
+account with the corresponding permitted structured history and originals.
+Neither a fictional example nor an entirely withheld history proves success.
+
+## First installed slice (implemented; installed browser proof pending)
+
+The local site currently delivers only the neutral Session list of the
+OpenCode instance that serves it ([ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md)),
+in this reference's masthead, rail and reading-pane structure:
+
+- One **Current project** entry and one **Unknown working directory** group.
+  Sessions are “Session N”, numbered in the order the page first saw them.
+  Nothing says which Session is which; no title, date, path, archive or
+  parent marker is shown.
+- Selecting a Session shows its header, the scope note and “History isn’t
+  available for this Session yet”. There is no Timeline, Plan, team or evidence.
+- **More Sessions** and **Previous Sessions** page through the list with a
+  partial-coverage note. A page can follow sparse native pages to a fixed
+  bound and then says it stopped, rather than calling the project empty.
+- Back restores the list with focus on the Session that was opened, by reading
+  the page again. Scroll position is not restored by the page.
+- Not built: project choice among several instances, directory grouping,
+  Timeline, Plan, evidence, team, the overlap strip and every portrait.
+
+## Derived from
+
+- [Layered engineering history (BR-010)](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md) and [local website startup (BR-011)](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md)
+- [Dispatch provenance (OC-001)](../../requirements/obligation-contracts/learning-retrospectives/oc-001-host-observation-and-dispatch-provenance.md) and [source access (OC-003)](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md)
+- Operator direction, 15 December 2026: all participating Sessions grouped by
+  working directory; automatic eligible history in the local browser rather
+  than manual sharing; no primary chat. The later audience and presentation
+  decisions narrow the broad reference to conversations in BR-010. They do
+  not change native access or authorize a new source. The operator then
+  withdrew pairing as a requirement (`a47d738d`).
+
+## References
+
+- [Approved visual language](../../../DESIGN.md)
+- [Find a Session (US-008)](../user-stories/us-008-find-session.md) · [Unplanned work and sparse pages (SC-008)](../scenarios/sc-008-find-unplanned-session.md)
+- [Follow an assignment (US-009)](../user-stories/us-009-follow-assignment.md) · [Concurrent work and evidence (SC-009)](../scenarios/sc-009-inspect-parallel-assignments.md)
+- [Compare Plans (US-010)](../user-stories/us-010-compare-action-plans.md) · [Switch Actions (SC-010)](../scenarios/sc-010-switch-action-plans.md)
+- [Access changes and restart (SC-011)](../scenarios/sc-011-recover-journal-access.md)
+- [Local Session discovery boundaries (ARD-021)](../../architecture/design/ard-021-paired-local-session-discovery.md) and [ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md) — proposed boundaries and the neutral catalog slice, not a permission grant.
+- [Progressive navigation (QS-006)](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) — separate qualification, not established by the design.
