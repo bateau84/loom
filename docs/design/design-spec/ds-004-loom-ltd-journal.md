@@ -238,11 +238,17 @@ that limited scope honestly. For genuine installed checks, compare the visible
 account with the corresponding permitted structured history and originals.
 Neither a fictional example nor an entirely withheld history proves success.
 
-## First installed slice (implemented; installed browser proof pending)
+## First installed slice (implemented; installed browser review passed for this slice)
 
 The local site currently delivers only the neutral Session list of the
 OpenCode instance that serves it ([ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md)),
-in this reference's masthead, rail and reading-pane structure:
+in this reference's masthead, rail and reading-pane structure. An independent
+installed-browser review passed this slice at `bf51efc`: keyboard list and
+Session navigation, Back and Forward with focus return, 1280 px and 320 px with
+200% text, and catalog outage and restart recovery. That is not assistive-technology
+or WCAG certification, and it does not cover the Timeline, Plan or evidence
+views, other instances or directory grouping, none of which is built. The slice
+delivers:
 
 - One **Current project** entry and one **Unknown working directory** group.
   Sessions are “Session N”, numbered in the order the page first saw them.

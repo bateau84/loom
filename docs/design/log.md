@@ -10,6 +10,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 - Added the [Loom Ltd. visual language](../../DESIGN.md), the approved fictional HTML study (`prototypes/loom-ltd.html`), the [engineering journal experience (DS-004)](design-spec/ds-004-loom-ltd-journal.md), [stories US-008–010](user-stories/index.md) and [scenarios SC-008–011](scenarios/index.md), and indexed them. Pairing is withdrawn: DS-004 and SC-008/011 start at the Session list, and DS-004 states what the first installed slice (the neutral Session list) delivers and does not.
 
+- Updated the [DS-004 first installed slice](design-spec/ds-004-loom-ltd-journal.md) to record the passed independent installed-browser review of the neutral Session list at `bf51efc`, with its limits (no assistive-technology or WCAG certification, no Timeline, Plan, evidence, other instances or grouping). No design change.
+
 ## 2026-12-12
 
 - Qualified the 2.4.2 historical host statements in DS-003 against the integrated 2.5.1 host gate and separate 2.4.2 SDK; no new experience qualification.

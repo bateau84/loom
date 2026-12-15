@@ -10,8 +10,9 @@ timestamp: 2026-12-15T00:00:00Z
 isolation from local software is not a requirement, so the recipient is the
 local host and no pairing step exists. [ADR-004](../decisions/adr-004-local-host-session-catalog-without-pairing.md)
 records and implements the first slice, the neutral Session catalog of one
-instance's own scope. That slice is built and covered by focused tests;
-installed-browser proof is pending. Source release for ordinary history stays
+instance's own scope. That slice is built, covered by focused tests and passed
+an independent installed-browser review at `bf51efc` for that scope only
+(ADR-004, Confirmation item 3). Source release for ordinary history stays
 conditional on competent ownership. (The file keeps its original name so links
 resolve.)
 

@@ -7,10 +7,12 @@ timestamp: 2026-12-15T00:00:00Z
 ---
 
 **Status:** Accepted for this milestone and implemented on branch
-`catalog-no-pairing-e3d57090` (code commit `643185b`, based on `3461a97`).
-Focused tests and a headless-Chrome and real-browser smoke pass; **installed
-proof is pending** (see Confirmation, item 3). Grants neutral Session
-identities only. Grants no history content.
+`catalog-no-pairing-e3d57090` (code commit `643185b`, based on `3461a97`; page
+correction `9d9ae51`; head `bf51efc`). The independent installed review
+**passed** on `bf51efc` (tree `b9814612`; Loom assessment `027a19b4`, which
+supersedes its earlier fail `0c02f783`). The pass covers this single-owner
+neutral catalog only; see Confirmation, item 3, for what it did and did not
+show. Grants neutral Session identities only. Grants no history content.
 
 **Correction after installed review.** The independent installed run of
 `8d33a69` found two page defects (concern `5d03caba`): at 320 px, returning to
@@ -19,9 +21,14 @@ the list left the opened Session's link hidden and focus on the page body; and
 previous Session. The page now reopens the rail before focusing a list link,
 and Back to Sessions uses the browser's Back only when the previous entry is
 the list, otherwise it adds the list as a new destination. The earlier page
-test removed the stylesheet and so could not see either defect; its simulated
-browser now applies the page's own `display` rules at a given viewport width.
-Neither change touches authority, handles or the listener.
+test could not see the first defect because it removed the stylesheet, so its
+simulated browser never hid the collapsed rail. It could not see the second
+because its only **Back to Sessions** step followed a direct selection from the
+list; its later move between Sessions was checked with the browser's own Back,
+not the page's control. The simulated browser now applies the page's own
+`display` rules at a given viewport width, and a separate case uses **Back to
+Sessions** after a rail move. Neither change touches authority, handles or the
+listener.
 
 **Implementation record.** Code: `src/session-catalog.ts` (owner),
 `src/plugin.ts` (attaches `dashboardCatalog`), `server.ts` (caller),
@@ -273,6 +280,26 @@ against a fake native inventory also showed the list, keyboard selection, Back
 and Forward with focus return, an unchanged address, and blocked cross-origin
 reads from a second local origin. That is a developer smoke, not the
 independent installed review in item 3.
+
+Status of item 3 at `bf51efc`: **passed for this slice, with limits**
+(reviewer assessment `027a19b4`, agent-reported). The reviewer ran the exact
+ordinary file-package plugin under OpenCode 2.5.1 in a disposable data
+directory with created, archived child, parent and unlinked Sessions, in
+Chromium 149. Observed: keyboard selection, **Back to Sessions** and browser
+Back and Forward with focus on the opened Session at 1280 px and at 320 px
+with 200% text; an unchanged address; catalog outage, Retry and recovery after
+a restart (old handles gone, a stale tab told “This view changed”); neutral
+response bodies with no raw identifiers, titles or paths; and unchanged native
+rows, permissions and Loom state files around browsing. Multi-process port
+occupancy, an unrelated occupant and cross-site denial were **carried** from
+the earlier run `dbb37948` and apply only because the owner, listener and
+security gate are unchanged. The implementer's repository gate on genuine
+clones of `bf51efc` (typecheck, core tests, build, four native shards) is
+recorded in `fb88ec07`.
+
+Not established by this proof: a failed-core installed case, assistive-technology
+or WCAG certification, Timeline, working-directory grouping, other instances
+or projects, and any release.
 
 **Reconsider if** a host API supplies execution cwd (enable grouping), a
 commit-time origin witness exists (first content view), the operator needs
