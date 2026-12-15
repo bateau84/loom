@@ -315,6 +315,52 @@ def run(args):
                 require(positive_rollback is not None and "Resolved by orchard-owner" in positive_rollback and
                         positive_inventory is not None and "Admitted uncovered work remains actionable" in positive_inventory,
                         "Positive grant did not resolve only rollback")
+                # Follow the offered original while its page binding is live:
+                # later discoveries can evict old handles from the registry.
+                paged_input={**controlled_query,"limit":1}
+                paged=[]; inspected=set(); qualified=set()
+                originals=((original_request,a,request_text),
+                           (rollback,a,"Orchard controlled release rollback drill is required."),
+                           (inventory,b,"Orchard controlled release restore inventory is required."))
+                while True:
+                    page=invoke(controlled_reader,"direct","history",paged_input,controlled_question)
+                    require(page["status"]=="available" and page["view"] is not None,
+                            "Authoritative Orchard page unavailable")
+                    paged.append(page)
+                    page_intent=page["view"]["intent"]
+                    if page_intent is not None:
+                        require(page_intent["basis"]==intent["basis"] and page_intent["text"]==request_text,
+                                "Paged Orchard guidance lost its exact request")
+                        page_lines=page_intent["qualification"].splitlines()
+                        page_events=[json.loads(line) for line in page_lines if line.startswith("{")]
+                        portions={event["portion"] for event in page_events}
+                        require(portions and page_events==[event for event in expected if event["portion"] in portions],
+                                "Paged Orchard guidance lost or altered inline originals")
+                        for portion,positive in (("rollback",positive_rollback),("inventory",positive_inventory)):
+                            if portion in portions:
+                                require(positive in page_lines,"Paged Orchard guidance changed scoped disposition")
+                        qualified.update(portions)
+                    for source,author,text in originals:
+                        if source["record"]["key"]["record_id"] in inspected:continue
+                        action=next((n["input"] for n in page["view"]["navigation"]
+                                     if n["purpose"]=="inspect" and n["target"]==source["record"]),None)
+                        if action is None:continue
+                        original=invoke(controlled_reader,"direct","history",action)
+                        require(original["status"]=="available" and original["fragment"]["complete"],
+                                "Paged Orchard exact original unavailable")
+                        value=json.loads(original["fragment"]["content_json"])["value"]
+                        decoded=json.loads(value)
+                        require(hashlib.sha256(value.encode()).hexdigest()==source["record"]["revision"] and
+                                decoded["id"]==source["record"]["key"]["record_id"] and
+                                decoded["session_id"]==author and decoded["data"]["statement"]==text,
+                                "Paged Orchard original bytes, revision or attribution differ")
+                        inspected.add(source["record"]["key"]["record_id"])
+                    if not page["view"]["next"]:break
+                    paged_input=next(n["input"] for n in page["view"]["navigation"] if n["purpose"]=="continue")
+                require(len(paged)>1,"Authoritative Orchard did not paginate")
+                require(qualified=={"rollback","inventory"},"Paged Orchard omitted scoped guidance")
+                require(inspected,"Paged Orchard offered no permitted exact original")
+                report["controlled_orchard_pagination"]="PASS"
                 readable=[]
                 md=invoke(controlled_reader,"direct","history",{**controlled_query,"response_format":"markdown"},
                           controlled_question,capture=readable)
