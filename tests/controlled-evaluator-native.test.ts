@@ -35,6 +35,13 @@ test("changed current subject or conditions invalidate the old act", () => {
     expect(evaluateControlledTask({ ...snapshot, currentVersion: 5, versions }).map(x => x.state))
       .toEqual(["unknown", "outstanding"])
   }
+  const versions: ControlledSnapshot["versions"] = [
+    ...snapshot.versions.slice(0, 3),
+    { version: 4, event: { kind: "applicability", scope: { ...scope, subjectRevision: "s2" } } },
+    { version: 5, event: { kind: "act", act } },
+    { version: 6, event: { kind: "applicability", scope } },
+  ]
+  expect(evaluateControlledTask({ ...snapshot, currentVersion: 6, versions })[0]?.state).toBe("unknown")
 })
 
 test("evidence support requires an independently admitted exact pin", () => {

@@ -85,7 +85,9 @@ export function evaluateControlledTask(snapshot: ControlledSnapshot, admittedPin
           new Set(e.act.predecessors).size !== e.act.predecessors.length ||
           (e.act.kind === "supersede" && e.act.predecessors.length === 0)) invalid = true
       seenActs.add(e.act.id)
-      acts.push({ act: e.act, atAct: active.get(e.act.mandate.id), commitmentAtAct: commitments.has(scopeKey(e.act)) })
+      const current = currentScopes.get(portionKey(e.act))
+      acts.push({ act: e.act, atAct: active.get(e.act.mandate.id),
+        commitmentAtAct: commitments.has(scopeKey(e.act)) && !!current && scopeKey(current) === scopeKey(e.act) })
     } else {
       invalid = true
     }
