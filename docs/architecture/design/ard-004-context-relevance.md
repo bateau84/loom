@@ -42,9 +42,17 @@ limits do not delete records or change the selected work.
 
 ## Compact output
 
-When the full context exceeds `context.max_chars`, keep a short goal and Task
-context, then prioritize excerpts of conclusions, followed by related Task
-summaries, observations and the plan map. This replaces the old IDs-only fallback.
+When continuation exceeds `context.max_chars`, keep a short goal and Task
+context. Try the selected Task's criteria in the space reserved for that
+context. After sampling progress, questions and conclusions, use any remaining
+room for whole criteria before related Tasks, observations and the plan map.
+
+The preview preserves the order of the criteria it shows. A long rule may be
+skipped while a later short rule fits. If any rule is missing,
+`task.criteria_omitted` counts the missing rules and `task.read_plan` points to
+the Action and Plan revision from the same snapshot. Look up `task.id` in that
+revision to recover the complete list. The preview never cuts a criterion in
+the middle, where it could lose an exception or change the meaning.
 
 The serializer measures actual JSON length, including escaped characters. It
 marks the response and compact records as truncated, reports omitted candidate

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Store } from '../.test-build/store.js'
 import { taskContext } from '../.test-build/context.js'
+import { workContext } from '../.test-build/work-context.js'
 
 const actor = { session_id: 'producer', agent: 'external-engineer' }
 const task = (id, extra = {}) => ({ id, kind: 'task', title: id, ...extra })
@@ -19,6 +20,101 @@ function setup(t, nodes = [task('work')]) {
 const record = (s, f, kind, statement, extra = {}) => s.record(actor, f, { kind, statement, ...extra })
 function noise(s, f, count = 80) { for (let i = 0; i < count; i++) s.observe(actor, f, { phase: 'finished', status: 'completed', tool: 'read', n: i }) }
 const includes = (context, id) => context.records?.some(r => r.id === id)
+
+test('continuation preserves selected criteria in either order before unrelated titles', t => {
+  const get = ['Retry transient GET failures.', 'Stop after three attempts.']
+  const post = 'Never retry POST requests.'
+  const others = Array.from({ length: 150 }, (_, i) => task(`other-${i}`, {
+    title: `Document the compatibility behavior of the client for API endpoint number ${i}`,
+  }))
+  for (const criteria of [[...get, post], [post, ...get]]) {
+    for (const scenario of ['alone', 'wide', 'history']) {
+      const { store, focus } = setup(t, [task('work', { criteria }), ...(scenario === 'wide' ? others : [])])
+      const results = scenario === 'history' ? [1, 2].map(() =>
+        record(store, focus, 'result', 'Example evidence text. '.repeat(320).trim())) : []
+      const out = workContext(store, focus)
+      assert.equal(out.truncated, scenario !== 'alone')
+      assert.deepEqual(out.task.criteria, criteria)
+      assert.equal(out.task.criteria_omitted, undefined)
+      assert.equal(out.task.read_plan, undefined)
+      assert.ok(results.every(result => includes(out, result.id)))
+      assert.ok(JSON.stringify(out).length <= 16000)
+    }
+  }
+})
+
+test('short criteria leave room for essential text and a pinned result at small budgets', t => {
+  const criteria = ['Retry transient GET failures.', 'Stop after three attempts.', 'Never retry POST requests.']
+  for (const [budget, id, title, goal, taskTitle] of [
+    [2700, 'work', 'A', 'Z', 'T'],
+    [2000, 'x'.repeat(52), 'HTTP client', 'Maintain HTTP client reliability', 'Bounded retries'],
+  ]) {
+    const { store } = setup(t, [])
+    const action = store.create(title, goal, actor)
+    store.savePlan(action.id, 0, [task(id, { title: taskTitle, criteria })])
+    const focus = { action_id: action.id, node_id: id }
+    const result = record(store, focus, 'result', 'ABC'.repeat(3000))
+    if (budget === 2000) focus.handoff_id = result.id
+    const out = workContext(store, focus, budget, 'coder', { envelopeChars: 12 })
+    assert.ok(JSON.stringify(out).length <= budget - 12)
+    assert.deepEqual(out.task.criteria, criteria)
+    assert.equal(out.action.title, title)
+    assert.equal(out.action.goal, goal)
+    assert.equal(out.task.title, taskTitle)
+    assert.match(out.records.find(r => r.id === result.id)?.data.statement, /^ABC/)
+    if (focus.handoff_id) assert.equal(out.handoff.record_id, result.id)
+  }
+})
+
+test('continuation omits whole escaped criteria and recovers the exact task revision', t => {
+  const criteria = ['First rule', '\u0001"\\'.repeat(600), 'Final rule']
+  const { store, focus } = setup(t, [task('work', { criteria })])
+  const out = workContext(store, focus, 2000)
+  assert.ok(JSON.stringify(out).length <= 2000)
+  assert.deepEqual(out.task.criteria, [criteria[0], criteria[2]])
+  assert.equal(out.task.criteria_omitted, 1)
+  assert.deepEqual(out.task.read_plan, {
+    tool: 'loom_plan', input: { operation: 'read', action_id: focus.action_id, revision: 1 },
+  })
+  store.savePlan(focus.action_id, 1, [task('work', { criteria: ['Replacement rule'] })])
+  const { action_id, revision } = out.task.read_plan.input
+  const original = store.plan(action_id, revision).nodes.find(node => node.id === out.task.id)
+  assert.deepEqual(original.criteria, criteria)
+})
+
+test('long rules use space left by conclusions without clipping or displacing the result', t => {
+  const criteria = Array.from({ length: 6 }, (_, i) => `Rule ${i} ` + 'x'.repeat(1500) + ' except Sundays.')
+  const { store, focus } = setup(t, [task('work', { criteria })])
+  const result = record(store, focus, 'result', 'Evidence. '.repeat(800))
+  const out = workContext(store, focus)
+  assert.equal(out.truncated, true)
+  assert.deepEqual(out.task.criteria, criteria)
+  assert.equal(out.task.criteria_omitted, undefined)
+  assert.equal(out.task.read_plan, undefined)
+  assert.ok(includes(out, result.id))
+  assert.ok(JSON.stringify(out).length <= 16000)
+})
+
+test('minimum budget retains a pin, failed selection and criteria recovery together', t => {
+  const id = 'w'.repeat(120)
+  const criteria = Array(50).fill('x'.repeat(2000))
+  const { db, store, action } = setup(t, [task(id, { criteria })])
+  const focus = { action_id: action.id, node_id: id }
+  const result = record(store, focus, 'result', 'Original handoff')
+  const prior = { ...focus, handoff_id: result.id, context_mode: 'continuation' }
+  store.select('reader', prior)
+  db.exec("CREATE TRIGGER fail_selection BEFORE UPDATE ON focus BEGIN SELECT RAISE(ABORT,'selection failed'); END")
+  const out = workContext(store, { ...focus, handoff_id: result.id }, 2000, 'coder',
+    { selectForSession: 'reader', envelopeChars: 12 })
+  assert.ok(JSON.stringify(out).length <= 1988)
+  assert.equal(out.handoff.record_id, result.id)
+  assert.equal(out.selection.status, 'save-failed')
+  assert.deepEqual(out.selection.persisted, prior)
+  assert.equal(out.task.id, id)
+  assert.equal(out.task.criteria, undefined)
+  assert.equal(out.task.criteria_omitted, criteria.length)
+  assert.equal(out.task.read_plan.input.revision, out.plan_revision)
+})
 
 test('an important Task result survives 80 later observations', t => {
   const { store: s, focus: f } = setup(t)
