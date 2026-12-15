@@ -27,7 +27,7 @@ export type NativeLedgerReadOwner=LocalCandidateAuthority&{
     eligible(actual:NativeReadInvocation,storeID:string):boolean|Promise<boolean>
     read(actual:NativeReadInvocation,storeID:string,keys:readonly LocalClaimKey[],
       bound:Readonly<{maxBytes:number;signal:AbortSignal}>):Promise<{
-        value:readonly Readonly<{history:ControlledPortionHistory;current():boolean}>[]|undefined;bytes:number
+        value:readonly Readonly<{history:ControlledPortionHistory;publicEvents?:unknown;current():boolean}>[]|undefined;bytes:number
       }>
   }>
   readonly github?:Readonly<{assertRepository(name:string,actual:NativeReadInvocation):void|Promise<void>;
@@ -122,7 +122,7 @@ export function nativeLedgerReadAuthority(ctx:Plugin.Context,tc:ToolInvocation,s
       if(!await budget.permission(req.resources,"common",0,()=>authority.assertAudience(req),()=>authority.assertNative(req),true))return undefined
       const result=await budget.external(resource,"original",bound=>source.read(actual,storeID,keys,bound))
       if(!result)return undefined
-      return result.map(portion=>Object.freeze({history:portion.history,
+      return result.map(portion=>Object.freeze({history:portion.history,publicEvents:portion.publicEvents,
         current:()=>!signal.aborted&&store.captureScope()===location.state_path&&portion.current()}))
     }}
   }

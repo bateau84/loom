@@ -9,6 +9,7 @@ import { githubSemanticAccess, SourceGap, type ExternalOriginalTransport, type G
 import { isDocumentPin, type GitHubDocumentPin } from "./semantic-github-pin.js"
 import { SemanticReadBudget, SEMANTIC_READ_LIMITS, futureReadFits, type SemanticReadLimits, type LaneAllocation, type SemanticAdmission } from "./semantic-read-budget.js"
 import { controlledBasisDigest, evaluateControlledPortion, type ControlledPortionHistory } from "./controlled-evaluator.js"
+import { validatePublicEvents, type ControlledPublicEvent } from "./controlled-public-events.js"
 import type { LocalClaimKey } from "./semantic-meaning.js"
 
 export type LedgerReadInvocation=Readonly<{sessionID:string;agent:string;messageID:string;callID:string}>
@@ -49,7 +50,7 @@ export type LedgerReadAuthority={
   readonly inventoryResources:readonly string[]
   controlledTask?:Readonly<{
     resource:string
-    read(keys:readonly LocalClaimKey[],budget:SemanticReadBudget):Promise<readonly Readonly<{history:ControlledPortionHistory;current():boolean}>[]|undefined>
+    read(keys:readonly LocalClaimKey[],budget:SemanticReadBudget):Promise<readonly Readonly<{history:ControlledPortionHistory;publicEvents?:unknown;current():boolean}>[]|undefined>
   }>
   readonly github?:Readonly<{directory:string;assertRepository(name:string):void|Promise<void>;
     assertDocumentCorpus?(name:string,root:string):number|Promise<number>;
@@ -498,6 +499,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
   const controlledByPlan=new Map<typeof plan,ReturnType<typeof evaluateControlledPortion>[]>()
   const controlledBasisByPlan=new Map<typeof plan,string>()
   const controlledRequestByPlan=new Map<typeof plan,Readonly<{key:LocalClaimKey;text:string}>>()
+  const controlledOriginalsByPlan=new Map<typeof plan,readonly (readonly ControlledPublicEvent[])[]>()
   const controlledCurrent:(()=>boolean)[]=[]
   if(authority.controlledTask){
     for(const [ownerPlan,ownerRead] of ownerReads){
@@ -514,6 +516,8 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
         Array.from({length:original.claimSlots},(_,slot)=>({record:original.pin.key,revision:original.pin.revision,slot})))
       const admittedPortions=contribution.filter(portion=>admittedKeys.has(canonical(portion.history.scope.criterion)))
       if(!admittedPortions.length)continue
+      const publicEvents=admittedPortions.map(portion=>portion.current()?validatePublicEvents(portion.history,portion.publicEvents):undefined)
+      if(publicEvents.some(events=>!events))continue
       const request=admittedPortions[0]!.history.request
       if(!request||admittedPortions.some(portion=>!portion.history.request||canonical(portion.history.request)!==canonical(request)))continue
       const original=ownerRead.originals.find(item=>canonical(item.pin.key)===canonical(request.record)&&
@@ -528,6 +532,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       if(!budget.tryExtendFinal(next))continue
       resources=next
       controlledByPlan.set(ownerPlan,results)
+      controlledOriginalsByPlan.set(ownerPlan,publicEvents as ControlledPublicEvent[][])
       controlledRequestByPlan.set(ownerPlan,{key:request,text})
       const basis=controlledBasisDigest(admittedPortions.map(portion=>portion.history),supportKeys)
       if(basis)controlledBasisByPlan.set(ownerPlan,basis)
@@ -621,7 +626,7 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
     exactOrigins:originReads.map(o=>({root:o.root??unavailable(),material:o.read.material}))
   }:{}
   const controlledBasis=stages.map(stage=>controlledBasisByPlan.get(stage.plan)??null)
-  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,controlledByPlan,controlledBasisByPlan,controlledRequestByPlan,
+  return {budget,boundary:admitted,candidates:selected.candidates,originals,continuities,continuityFor,documentContinuityDigest,controlledByPlan,controlledBasisByPlan,controlledRequestByPlan,controlledOriginalsByPlan,
     continuityDigestFor:(p:typeof plan)=>digest(continuityByPlan.get(p)??[]),get material(){return material},get resources(){return resources},release,status,
     get selectionBasis(){return {...(ciStages.length||subjects.length||externalOrigins.length?{...selectionBasis,targetBasis:{material:selected.material,resources:staged.resources},ciSubjects:Object.freeze([...ciSubjects]),ciProofDigests:Object.freeze([...ciProofDigests]),ciFrontiers:Object.freeze([...ciFrontiers]),ciHeads:Object.freeze([...ciHeads]),ciHeadDigests:Object.freeze([...ciHeadDigests]),externalOrigins:Object.freeze([...externalOrigins]),externalSubjects:Object.freeze(subjects.map(s=>s.pin)),externalSubjectDigests:Object.freeze(subjects.map(subjectDigest))}:selectionBasis),
       ...(controlledBasis.some(Boolean)?{targetBasis:{material:selected.material,resources:staged.resources},controlledBasisByPlan:Object.freeze(controlledBasis)}:{}),
