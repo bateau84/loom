@@ -10,6 +10,8 @@ import { admitCurrentLedgerDomains, prepareCurrentLedgerRead, prepareExactLedger
 import { fixture as producerFixture, count, pinOf } from "./t03-preparation/fixture.js"
 import { ControlledTaskFixture } from "./t05-host/controlled-task.js"
 import type { NativeReadInvocation } from "../src/semantic-native-read.js"
+import { executeSemanticHistory } from "../src/semantic-history.js"
+import { decodeSemanticHistoryEnvelope } from "../src/semantic-history-wire.js"
 
 const invocation = { sessionID: "reader", agent: "general", messageID: "message", callID: "call" }
 const common = ["fixture:authorized-inventory", "/fixture/ledger.sqlite"]
@@ -295,6 +297,60 @@ test("domain admits only complete designated controlled originals",async()=>{
       }
       expect(await read.release("{}",0)).toBe("{}")
     }
+  }finally{f.db.close()}
+})
+
+test("history renders designated portion guidance and exact original request",async()=>{
+  const f=fixture([]),o=owner(),abort=signal(),registry=new SemanticAcknowledgements()
+  try{
+    const row=f.store.record({session_id:"a",agent:"author"},undefined,{kind:"result",statement:"Orchard rollback request"})
+    const pin=pinOf(f.store,row),claim={record:pin.key,revision:pin.revision,slot:0}
+    const source=new ControlledTaskFixture(claim,claim)
+    const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
+      codemode:false,purpose:"history",signal:abort}
+    const context={actor:{session_id:invocation.sessionID,agent:invocation.agent},message_id:invocation.messageID,
+      call_id:invocation.callID,store_instance_id:registry.instance,location:actual.location}
+    const storeID=f.store.reviews.storeID
+    source.designate("rollback",actual,storeID)
+    source.designate("inventory",actual,storeID)
+    let include=true
+    const authority={...o.authority,assertBasis(){},controlledTask:{resource:"fixture:controlled",async read(){
+      return include?["rollback","inventory"].flatMap(portion=>{
+        const found=source.readDesignated(portion as "rollback"|"inventory",actual,storeID)
+        return found?[found]:[]
+      }):undefined
+    }}}
+    const query={operation:"discover",question:"Orchard rollback request"}
+    const result=JSON.parse(await executeSemanticHistory(f.store,registry,context,authority,abort,query)).result
+    expect(result.view.intent.text).toBe(row.data.statement)
+    expect(result.view.intent.basis).toEqual(claim)
+    expect(result.view.intent.qualification).toContain("Resolved by orchard-owner")
+    expect(result.view.intent.qualification).toContain("Admitted uncovered work remains actionable")
+    const events=result.view.intent.qualification.split("\n").filter((line:string)=>line.startsWith("{")).map(JSON.parse)
+    const expected=(portion:"rollback"|"inventory")=>{
+      const scope={namespace:"t05",task:"orchard",criterion:claim,portion,subjectRevision:"subject-1",conditions:"controlled"}
+      const mandate={...scope,id:`grant-${portion}`,version:"1",delegate:"orchard-owner",acts:["accept","dismiss"]}
+      const base={namespace:"t05",task:"orchard",criterion:claim,portion}
+      return [{...base,version:1,event:{kind:"commitment",scope}},
+        {...base,version:2,event:{kind:"mandate",mandate}},
+        ...(portion==="rollback"?[{...base,version:3,event:{kind:"act",act:{...scope,id:"accept-rollback",issuer:"orchard-owner",
+          mandate:{id:"grant-rollback",version:"1"},kind:"accept",predecessors:[],
+          support:{kind:"rationale",text:"Controlled rollback evidence checked."}}}}]:[])]
+    }
+    expect(events).toEqual([...expected("rollback"),...expected("inventory")])
+    const markdown=await executeSemanticHistory(f.store,registry,context,authority,abort,{...query,response_format:"markdown"})
+    expect(markdown).toContain("Admitted request and current guidance")
+    expect((decodeSemanticHistoryEnvelope(markdown,true).view as any).intent).toEqual(result.view.intent)
+    source.withdraw("rollback")
+    source.designate("rollback",actual,storeID)
+    const changed=JSON.parse(await executeSemanticHistory(f.store,registry,context,authority,abort,query)).result
+    expect(changed.view.intent.qualification).toContain("Current disposition is unconfirmed")
+    expect(changed.view.intent.qualification).not.toContain("Resolved by orchard-owner")
+    expect(changed.view.intent.qualification).toContain("Admitted uncovered work remains actionable")
+    include=false
+    const withheld=JSON.parse(await executeSemanticHistory(f.store,registry,context,authority,abort,query)).result
+    expect(withheld.view.intent).toBeNull()
+    expect(withheld.view.propositions).toEqual(result.view.propositions)
   }finally{f.db.close()}
 })
 
@@ -606,7 +662,7 @@ test("controlled support uses only exact claim slots admitted in the same plan",
     const good=claim(support),o=owner()
     const actual:NativeReadInvocation={invocation,location:{directory:"/fixture",project_id:"fixture",workspace_id:null,state_path:"/fixture/ledger.sqlite"},
       codemode:false,purpose:"history",signal:signal()}
-    for(const [basis,expected] of [[good,"resolved"],[{...good,revision:"wrong"},"unknown"],[claim(support,1),"unknown"],[claim(observation),"unknown"]] as const){
+    for(const [basis,expected] of [[good,["resolved"]],[{...good,revision:"wrong"},[]],[claim(support,1),[]],[claim(observation),[]]] as const){
       const source=new ControlledTaskFixture(claim(root),claim(root),basis)
       source.designate("rollback",actual,store.reviews.storeID)
       const authority={...o.authority,assertBasis(){},assertObservation(){},controlledTask:{resource:"fixture:controlled",async read(keys:readonly any[]){
@@ -615,7 +671,7 @@ test("controlled support uses only exact claim slots admitted in the same plan",
         return portion?[portion]:[]
       }}}
       const read=await prepareExactLedgerRead(store,authority,signal(),pin(root),0)
-      expect([...read.controlledByPlan.values()].flat().map(result=>result.state)).toEqual([expected])
+      expect([...read.controlledByPlan.values()].flat().map(result=>result.state)).toEqual([...expected])
       await read.release("{}",0)
     }
     const other=store.record(actor,undefined,{kind:"result",statement:"Other parent"})
@@ -633,7 +689,7 @@ test("controlled support uses only exact claim slots admitted in the same plan",
     const combined=await prepareCurrentLedgerRead(store,authority,signal(),"current-location",0,undefined,{exactRoots:[pin(root),pin(other)]})
     const states=[...combined.controlledByPlan.values()].flat().map(result=>[result.scope.criterion.record.record_id,result.state])
     expect(states).toContainEqual([root.id,"resolved"])
-    expect(states).toContainEqual([other.id,"unknown"])
+    expect(states.some(([id])=>id===other.id)).toBe(false)
     await combined.release("{}",0)
   }finally{db.close()}
 })

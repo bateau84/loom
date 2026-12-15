@@ -514,7 +514,10 @@ export async function finishLocalLedgerRead(store:Store,authority:LedgerReadAuth
       const admittedKeys=new Set(keys.map(key=>canonical(key)))
       const supportKeys:LocalClaimKey[]=ownerRead.originals.flatMap(original=>
         Array.from({length:original.claimSlots},(_,slot)=>({record:original.pin.key,revision:original.pin.revision,slot})))
-      const admittedPortions=contribution.filter(portion=>admittedKeys.has(canonical(portion.history.scope.criterion)))
+      const admittedSupport=new Set(supportKeys.map(key=>canonical(key)))
+      const admittedPortions=contribution.filter(portion=>admittedKeys.has(canonical(portion.history.scope.criterion))&&
+        portion.history.versions.every(({event})=>event.kind!=="act"||event.act.support.kind!=="pin"||
+          admittedSupport.has(canonical(event.act.support.pin))))
       if(!admittedPortions.length)continue
       const publicEvents=admittedPortions.map(portion=>portion.current()?validatePublicEvents(portion.history,portion.publicEvents):undefined)
       if(publicEvents.some(events=>!events))continue
