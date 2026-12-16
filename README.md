@@ -209,13 +209,18 @@ Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
 There is no pairing step. The site is read-only. It lists the Sessions of the
 OpenCode instance that started it as opaque names (“Session 1”, “Session 2”, …),
 including archived, child and unplanned Sessions, and does not list other open
-OpenCode instances. It shows no Session titles or file paths.
+OpenCode instances. Loom adds no Session titles, file paths or native
+identifiers of its own to the Session list or the journal. Text that agents
+wrote is a separate matter; see the warning below the limits.
 
 Selecting a Session opens its **Timeline**, the default view: a dated journal,
 oldest recorded time first (entries sharing a time are marked as relative order
 unknown), read from that Session's own records in the project's Loom Store.
-Records from before this OpenCode process started are included, so a Session
-that worked yesterday is readable after a restart. Each entry shows when Loom
+Eligible records from before this OpenCode process started are included, so a
+Session whose eligible records were retained is readable after a restart. That
+is not every past Session or row: records Loom cannot read or that are
+classified, records beyond the bound, and Sessions that are no longer in this
+site's scope are left out (see the limits). Each entry shows when Loom
 recorded it, which configured agent acted, and whether Loom observed the step or
 the agent reported it. A tool call adds the tool name and the host's status
 ("completed" or "error"). A skill load or review lens adds which one. An agent's
@@ -234,19 +239,24 @@ family reads are withheld, and the site does not substitute a guess.
 When a Session is tied to an Action with a saved Plan, a **Plan** view appears
 beside Timeline: the saved Plan as written, each task's status (Open, Reported
 complete, Needs reconfirmation or Validity unknown) and its last report. A task
-whose deciding report is in this Session links to that journal entry. A report is
-the agent's own claim and is not independently checked. A Session with no
+links to the exact journal entry of its deciding report when that entry is
+eligible. The report can belong to another Session this site has admitted, so
+following the link can open a different Session's journal, with a named return.
+Task links are left out when the report's Session cannot be admitted, and for
+every task of a Plan when more than 50 tasks have reports. A report is the
+agent's own claim and is not independently checked. A Session with no
 readable Plan shows Timeline alone, and a read that fails says so without
 claiming that the Session has no Plans.
 
 Limits of what the site shows:
 
-- Tool inputs, results and error text, skill text, fingerprints, native
-  identifiers, the dispatch prompt, the subagent return and which call started a
-  child Session are not shown. The coverage note states this
+- Loom's own structured fields are left out: tool inputs, results and error
+  text, skill text, fingerprints, record IDs and other native identifiers, the
+  dispatch prompt, the subagent return and which call started a child Session.
+  The coverage note says so for the last three
   ("Dispatch prompt unavailable. Return unavailable. This site does not show
   which call sent work to a child Session."). Loom has no eligible source for
-  them, so it does not infer an assignment from family, timing or names.
+  those three, so it does not infer an assignment from family, timing or names.
 - The journal is not a complete history. Work Loom did not record, other
   instances' unrecorded work and some later activity can be missing. A Session
   with nothing verified says so without claiming that nothing happened.
@@ -256,12 +266,22 @@ Limits of what the site shows:
 - A journal is bounded at 100,000 facts and pages are read one request at a
   time, so reaching a late entry in a very long journal can take many requests.
   Load capacity has not been measured.
-- Authored text is shown as the agent wrote it, as inert text.
+- Authored text is not filtered. See the warning below.
 - Assistive-technology review and WCAG certification have not been done, and no
   other host is qualified.
 
-Programs on the same computer can read what the site serves, and an unrelated
-website cannot. See
+**Warning: local readers, and text agents wrote.** Programs on the same computer
+can read what the site serves, and an unrelated website cannot. Leaving out
+Loom's structured fields (above) does not make what is shown free of sensitive
+material. Eligible authored text and references are shown exactly as stored and
+unredacted (the list shows the first 200 characters, and Entry details shows
+the whole text): record statements, questions with their context and choices,
+answers, artifact references and attachments, and the Plan names, goals and
+criteria that agents saved. Because agents wrote them, they can contain file
+paths, native Session or call IDs, quoted tool output or other sensitive text.
+The page shows that text as inert text, which stops it from running or acting on
+the page. It does not hide or redact it. Treat everything the site serves as
+readable by every program on this computer. See
 [ADR-005](docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md),
 [ADR-006](docs/architecture/decisions/adr-006-session-action-associations-and-plans.md),
 [ADR-007](docs/architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md),
