@@ -206,27 +206,73 @@ than adding a second entry, for example:
 ```
 
 Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
-There is no pairing step. The site lists the Sessions of the OpenCode instance
-that started it as opaque names (“Session 1”, “Session 2”, …), including
-archived, child and unplanned Sessions. Selecting one opens its **journal**: a
-dated list, oldest recorded time first (entries sharing a time are marked as
-relative order unknown), of the activity that same OpenCode instance recorded and
-could verify for that Session, each entry showing only a fixed kind (for example “Tool
-started”, “Claim”), when Loom recorded it and the configured agent that did it.
-Parent and Child Sessions appear as links (only between Sessions this instance
-recorded, and only on the exact OpenCode version Loom is qualified for), with a
-named return. The journal is not a complete history: earlier work, other
-instances and some later activity can be missing, and a Session with nothing
-verified says so without claiming that nothing happened. It is read-only, shows
-no titles, paths, tool or skill names, text, outcomes or Plans, and does not
-list other open OpenCode instances. Programs on the same computer can read what
-it serves, and an unrelated website cannot. See
-[ADR-005](docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md)
-and [DS-004](docs/design/design-spec/ds-004-loom-ltd-journal.md). If the port is occupied, Loom does not take it
-over or try another port, and the instance that did not get the port serves
-nothing. An instance whose Loom failed to start does not take the port. Other
-listener errors are reported as warnings without disabling the plugin.
-Loopback binding does not prevent an independently configured proxy. See
+There is no pairing step. The site is read-only. It lists the Sessions of the
+OpenCode instance that started it as opaque names (“Session 1”, “Session 2”, …),
+including archived, child and unplanned Sessions, and does not list other open
+OpenCode instances. It shows no Session titles or file paths.
+
+Selecting a Session opens its **Timeline**, the default view: a dated journal,
+oldest recorded time first (entries sharing a time are marked as relative order
+unknown), read from that Session's own records in the project's Loom Store.
+Records from before this OpenCode process started are included, so a Session
+that worked yesterday is readable after a restart. Each entry shows when Loom
+recorded it, which configured agent acted, and whether Loom observed the step or
+the agent reported it. A tool call adds the tool name and the host's status
+("completed" or "error"). A skill load or review lens adds which one. An agent's
+record adds its verdict, as the agent's own, and the first 200 characters of its
+text.
+
+**Entry details** opens Loom's record of a step in place: the authored text
+exactly as recorded, its references, and links along relations Loom validated
+when it wrote the record. A record links to the observations it cites in the
+same Session, an answer to its question, and a tool finish to its start. A
+followed link has a named return to the same entry. Parent and Child Sessions
+appear as links with a named return, only on the exact OpenCode version Loom is
+qualified for (2.5.1). On any other version, family links and the journal's
+family reads are withheld, and the site does not substitute a guess.
+
+When a Session is tied to an Action with a saved Plan, a **Plan** view appears
+beside Timeline: the saved Plan as written, each task's status (Open, Reported
+complete, Needs reconfirmation or Validity unknown) and its last report. A task
+whose deciding report is in this Session links to that journal entry. A report is
+the agent's own claim and is not independently checked. A Session with no
+readable Plan shows Timeline alone, and a read that fails says so without
+claiming that the Session has no Plans.
+
+Limits of what the site shows:
+
+- Tool inputs, results and error text, skill text, fingerprints, native
+  identifiers, the dispatch prompt, the subagent return and which call started a
+  child Session are not shown. The coverage note states this
+  ("Dispatch prompt unavailable. Return unavailable. This site does not show
+  which call sent work to a child Session."). Loom has no eligible source for
+  them, so it does not infer an assignment from family, timing or names.
+- The journal is not a complete history. Work Loom did not record, other
+  instances' unrecorded work and some later activity can be missing. A Session
+  with nothing verified says so without claiming that nothing happened.
+- A Session that moves to another worktree or is deleted loses its retained
+  journal at this site. If the serving instance itself witnessed facts for it,
+  only those facts remain.
+- A journal is bounded at 100,000 facts and pages are read one request at a
+  time, so reaching a late entry in a very long journal can take many requests.
+  Load capacity has not been measured.
+- Authored text is shown as the agent wrote it, as inert text.
+- Assistive-technology review and WCAG certification have not been done, and no
+  other host is qualified.
+
+Programs on the same computer can read what the site serves, and an unrelated
+website cannot. See
+[ADR-005](docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md),
+[ADR-006](docs/architecture/decisions/adr-006-session-action-associations-and-plans.md),
+[ADR-007](docs/architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md),
+[ADR-008](docs/architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md)
+and [DS-004](docs/design/design-spec/ds-004-loom-ltd-journal.md).
+
+If the port is occupied, Loom does not take it over or try another port, and the
+instance that did not get the port serves nothing. An instance whose Loom failed
+to start does not take the port. Other listener errors are reported as warnings
+without disabling the plugin. Loopback binding does not prevent an independently
+configured proxy. See
 [ADR-004](docs/architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md).
 
 Precedence, from low to high:
