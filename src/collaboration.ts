@@ -471,13 +471,17 @@ export class Collaboration {
   progress(actionID: string, nodeID?: string, offset = 0, limit = 20) {
     page(offset, limit)
     if (nodeID !== undefined) uid(nodeID, "node id")
-    return this.store.contextSnapshot(actionID, (action, plan) => {
-      const allowance = { bytes: 0 }
-      const ids = nodeID === undefined ? plan.nodes.map(n => n.id) : [nodeID]
-      const budget = workReferenceBudget()
-      return { items: ids.slice(offset, offset + limit).map(id => this.progressAt(action, plan, id, budget, allowance)),
-        next_offset: ids.length > offset + limit ? offset + limit : null, plan_revision: plan.revision, note: semantics }
-    })
+    return this.store.contextSnapshot(actionID, (action, plan) => this.progressSnapshot(action, plan, nodeID, offset, limit))
+  }
+  /** `progress` for an Action and Plan the caller already read inside its own synchronous read snapshot. */
+  progressSnapshot(action: Action, plan: Plan, nodeID?: string, offset = 0, limit = 20) {
+    page(offset, limit)
+    if (nodeID !== undefined) uid(nodeID, "node id")
+    const allowance = { bytes: 0 }
+    const ids = nodeID === undefined ? plan.nodes.map(n => n.id) : [nodeID]
+    const budget = workReferenceBudget()
+    return { items: ids.slice(offset, offset + limit).map(id => this.progressAt(action, plan, id, budget, allowance)),
+      next_offset: ids.length > offset + limit ? offset + limit : null, plan_revision: plan.revision, note: semantics }
   }
   private questionRows(q: QuestionQuery, relevant?: string[], agent?: string, newest = false) {
     uid(q.action_id)
