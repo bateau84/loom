@@ -1,4 +1,4 @@
-import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, SemanticReaderUnavailable } from "./semantic-reader.js"
+import { requireLegacyLedger, requireLegacyAffectedRows, affectedPayloadMember, classifiedLedgerSQL, requiredSemanticSQL, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { type Action, type Actor, type Focus, type LedgerRecord, type Plan, type PlanNode,
   canonical, digest, uid, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS } from "./model.js"
 import type { SQL, Store } from "./store.js"
@@ -151,6 +151,10 @@ export function checkedRef(value: WorkRef): WorkRef {
 
 const semantics = "Agent-reported, not independent acceptance. Answered means a response exists, not resolution, approval or permission."
 type ReadAllowance = { bytes: number }
+/** What a task's status and its last-report attribution read from the newest completion or reopening. */
+export type DecidingReport = { id: string; kind: "completion" | "reopen"; session_id: string; agent: string; created_at: string
+  work_ref: unknown; work_ref_oversize: boolean; plan_revision: unknown }
+const WORK_REF_TEXT_LIMIT = 16384
 type Candidate = { seq: number; data_bytes: number }
 type QuestionQuery = { action_id: string; node_id?: string; respondent?: string; state?: "open" | "answered" | "all"; after?: number; limit?: number }
 
@@ -451,22 +455,59 @@ export class Collaboration {
       WHERE action_id=? AND json_extract(data,'$.node_id')=? AND kind IN ('completion','reopen') ORDER BY seq DESC LIMIT 1`, [action, node])
     return this.load(rows, allowance)[0]
   }
-  private progressAt(action: Action, plan: Plan, node: string, budget: ProcessingBudget, allowance: ReadAllowance) {
-    const last = this.latest(action.id, node, allowance), current_node = plan.nodes.some(n => n.id === node)
+  /**
+   * The newest completion or reopening of one task, reduced to the bounded
+   * fields status and attribution need. The statement, evidence and artifact
+   * text are never selected, so a long report neither crosses the driver nor
+   * counts against a read allowance. The caller has already applied the
+   * Action-wide classification guard (`guardReports`); a classified or
+   * semantically affected deciding row still fails closed here.
+   */
+  private deciding(action: string, node: string): DecidingReport | undefined {
+    const row = this.db.prepare(`SELECT id, session_id, kind, octet_length(data) AS bytes,
+        ${classifiedLedgerSQL("ledger")} AS classified, ${requiredSemanticSQL("data")} AS affected,
+        json_extract(data,'$.agent') AS agent, json_extract(data,'$.created_at') AS created_at,
+        json_type(data,'$.data.work_ref') AS ref_type,
+        CASE WHEN json_type(data,'$.data.work_ref')='object' AND length(json_extract(data,'$.data.work_ref'))<=${WORK_REF_TEXT_LIMIT}
+          THEN json_extract(data,'$.data.work_ref') END AS work_ref,
+        json_extract(data,'$.data.plan_revision') AS plan_revision
+      FROM ledger WHERE action_id=? AND json_extract(data,'$.node_id')=? AND kind IN ('completion','reopen') ORDER BY seq DESC LIMIT 1`)
+      .get(action, node) as { id: string; session_id: string; kind: string; bytes: number; classified: number; affected: number; agent: unknown;
+        created_at: unknown; ref_type: string | null; work_ref: string | null; plan_revision: unknown } | undefined
+    if (!row) return undefined
+    if (row.classified || row.affected) throw new SemanticReaderUnavailable()
+    const short = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max
+    if (!Number.isSafeInteger(row.bytes) || row.bytes < 0 || row.bytes > PROCESSING_LIMITS.recordChars * 3)
+      throw new ProcessingLimitError("stored ledger row exceeds its byte allowance; history is unchanged")
+    if ((row.kind !== "completion" && row.kind !== "reopen") || !short(row.agent, 200) || !short(row.created_at, 64))
+      throw new Error("Stored report is invalid or changed; history is unchanged")
+    let work_ref: unknown
+    if (row.work_ref !== null) work_ref = JSON.parse(row.work_ref)
+    return { id: uid(row.id), kind: row.kind, session_id: uid(row.session_id), agent: row.agent, created_at: row.created_at, work_ref,
+      work_ref_oversize: row.ref_type === "object" && row.work_ref === null, plan_revision: row.plan_revision }
+  }
+  /** One Action-wide check, before any task is read: a classified completion or reopening anywhere in the Action refuses all of its statuses. */
+  private guardReports(action: string) {
+    requireLegacyLedger(this.db, "action_id=? AND kind IN ('completion','reopen')", [action])
+  }
+  private progressAt(action: Action, plan: Plan, node: string, budget: ProcessingBudget) {
+    const last = this.deciding(action.id, node), current_node = plan.nodes.some(n => n.id === node)
     let state: "open" | "reported-complete" | "needs-reconfirmation" | "validity-unknown" = "open"
     let reason: string | undefined
     if (last?.kind === "completion") {
       if (!current_node) { state = "needs-reconfirmation"; reason = "node-not-in-current-plan" }
       else try {
-        const ref = checkedRef(last.data.work_ref as WorkRef)
+        if (last.work_ref_oversize) throw new ProcessingLimitError("work reference exceeds its read limit")
+        const ref = checkedRef(last.work_ref as WorkRef)
         state = workReference(action, plan, node, budget).hash === ref.hash ? "reported-complete" : "needs-reconfirmation"
       } catch (error) {
         if (!(error instanceof ProcessingLimitError)) throw error
         state = "validity-unknown"; reason = "processing-limit"
       }
     }
-    return { node_id: node, state, current_node, ...(last ? { report_id: last.id, reported_by: last.agent,
-      session_id: last.session_id, reported_at: last.created_at, work_ref: last.data.work_ref } : {}), ...(reason ? { reason } : {}) }
+    const item = { node_id: node, state, current_node, ...(last ? { report_id: last.id, reported_by: last.agent,
+      session_id: last.session_id, reported_at: last.created_at, work_ref: last.work_ref } : {}), ...(reason ? { reason } : {}) }
+    return { item, report: last }
   }
   progress(actionID: string, nodeID?: string, offset = 0, limit = 20) {
     page(offset, limit)
@@ -477,11 +518,27 @@ export class Collaboration {
   progressSnapshot(action: Action, plan: Plan, nodeID?: string, offset = 0, limit = 20) {
     page(offset, limit)
     if (nodeID !== undefined) uid(nodeID, "node id")
-    const allowance = { bytes: 0 }
     const ids = nodeID === undefined ? plan.nodes.map(n => n.id) : [nodeID]
+    const wanted = ids.slice(offset, offset + limit)
+    if (wanted.length) this.guardReports(action.id)
     const budget = workReferenceBudget()
-    return { items: ids.slice(offset, offset + limit).map(id => this.progressAt(action, plan, id, budget, allowance)),
+    return { items: wanted.map(id => this.progressAt(action, plan, id, budget).item),
       next_offset: ids.length > offset + limit ? offset + limit : null, plan_revision: plan.revision, note: semantics }
+  }
+  /**
+   * Every task of `plan` with the report that decided its status, derived
+   * exactly as `progress` derives it, in the same pages of 50 (so the same
+   * work-reference budget applies). The classification guard runs once for the
+   * Action even when the Plan has no tasks. Inside the caller's read snapshot.
+   */
+  planProgress(action: Action, plan: Plan): Array<{ item: ReturnType<Collaboration["progressAt"]>["item"]; report?: DecidingReport }> {
+    this.guardReports(action.id)
+    const out: Array<{ item: ReturnType<Collaboration["progressAt"]>["item"]; report?: DecidingReport }> = []
+    for (let offset = 0; offset < plan.nodes.length; offset += 50) {
+      const budget = workReferenceBudget()
+      for (const node of plan.nodes.slice(offset, offset + 50)) out.push(this.progressAt(action, plan, node.id, budget))
+    }
+    return out
   }
   private questionRows(q: QuestionQuery, relevant?: string[], agent?: string, newest = false) {
     uid(q.action_id)
@@ -647,7 +704,8 @@ export class Collaboration {
     else if (focus.node_id) try { work_ref = workReference(action, plan, focus.node_id, budget) }
     catch (error) { if (!(error instanceof ProcessingLimitError)) throw error; work_ref_reason = "processing-limit" }
     const ids = focus.node_id ? relevant : plan.nodes.map(n => n.id)
-    const progress = ids.slice(0, 16).map(id => this.progressAt(action, plan, id, budget, allowance))
+    if (ids.length) this.guardReports(action.id)
+    const progress = ids.slice(0, 16).map(id => this.progressAt(action, plan, id, budget).item)
       .filter(p => p.report_id || p.node_id === focus.node_id)
     const q = { action_id: action.id, limit: 6, state: "open" as const }
     const open = this.questionRows(q, focus.node_id ? relevant : undefined, agent)

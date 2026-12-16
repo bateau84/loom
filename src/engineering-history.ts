@@ -1,7 +1,7 @@
 import { classificationAdmitted, classifiedLedgerSQL, requireLegacyLedger, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { sameIncarnationFiles, type AdmittedRow, type WitnessIncarnation } from "./session-witness.js"
 import { createHash } from "node:crypto"
-import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
+import { checkedRef, workReference, type Collaboration, type WorkRef } from "./collaboration.js"
 import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type Action, type Plan, type PlanNode, type RecordKind } from "./model.js"
 import { RECORD_KINDS, savedObservationWorkScope, type SQL, type Store } from "./store.js"
 import { EngineeringConnections, type EngineeringHistoryOwners, type EngineeringHistoryConnections } from "./engineering-trajectories.js"
@@ -561,7 +561,7 @@ export class EngineeringHistory {
         const last = page.at(-1)
         return { status: "available", actions: page.map(item => ({
           action_id: item.action.id, title: item.action.title, goal: item.action.goal, state: item.action.state, created_at: item.action.created_at,
-          ties: SESSION_ACTION_TIES.filter(tie => item.ties.has(tie)), plan: this.planState(item.action.id) })),
+          ties: SESSION_ACTION_TIES.filter(tie => item.ties.has(tie)), plan: this.currentPlan(item.action.id) })),
           next_after: from + limit < known.length && last ? { created_at: last.action.created_at, action_id: last.action.id } : null }
       })
     } catch (error) { return sessionActionsFailure(error) }
@@ -620,22 +620,33 @@ export class EngineeringHistory {
     return ties
   }
 
-  /** The existence and revision of an Action's current Plan, without reading its nodes. */
-  private planState(actionID: string): SessionActionPlanState {
-    const row = this.db.prepare("SELECT revision, octet_length(data) AS bytes FROM plans WHERE action_id=? ORDER BY revision DESC LIMIT 1").get(actionID) as
-      { revision: unknown; bytes: unknown } | undefined
+  /**
+   * Whether an Action's current Plan revision exists and can be read, without
+   * parsing it. The list and the detail both ask this, so "saved" always means
+   * the detail can open it. `Store.plan` refuses a stored revision longer than
+   * `storedPlanChars` UTF-16 units, so the rule is exactly that: units are never
+   * fewer than code points and never more than UTF-8 bytes, which settles most
+   * rows from SQL sizes alone; only a row between the two bounds is measured, in
+   * UTF-16 units, as the Store measures it.
+   */
+  private currentPlan(actionID: string): SessionActionPlanState {
+    const limit = PROCESSING_LIMITS.storedPlanChars
+    const row = this.db.prepare("SELECT revision, octet_length(data) AS bytes, length(data) AS points FROM plans WHERE action_id=? ORDER BY revision DESC LIMIT 1").get(actionID) as
+      { revision: unknown; bytes: unknown; points: unknown } | undefined
     if (!row) return { state: "none" }
-    return integer(row.revision) && row.revision >= 1 && integer(row.bytes) && row.bytes <= PROCESSING_LIMITS.storedPlanChars * 3
-      ? { state: "saved", revision: row.revision } : { state: "unavailable" }
+    if (!integer(row.revision) || row.revision < 1 || !integer(row.bytes) || !integer(row.points)) return { state: "unavailable" }
+    const saved = { state: "saved", revision: row.revision } as const
+    if (row.bytes <= limit) return saved
+    if (row.points > limit || row.bytes > limit * 3) return { state: "unavailable" }
+    const text = this.db.prepare("SELECT data FROM plans WHERE action_id=? AND revision=?").get(actionID, row.revision) as { data: unknown } | undefined
+    return typeof text?.data === "string" && text.data.length <= limit ? saved : { state: "unavailable" }
   }
 
   private planView(action: Action, classificationOK: boolean): SessionPlan {
-    let plan: Plan
-    try { plan = this.store.plan(action.id) } catch (error) {
-      if (error instanceof ProcessingLimitError) return { state: "unavailable" }
-      throw error
-    }
-    if (plan.revision === 0) return { state: "none" }
+    const readable = this.currentPlan(action.id)
+    if (readable.state !== "saved") return readable
+    const plan = this.store.plan(action.id)
+    if (plan.revision !== readable.revision) throw new SessionActionsGap("row")
     let nodes: PlanNode[]
     try {
       if (!integer(plan.revision) || !Array.isArray(plan.nodes) || plan.nodes.length > 300) throw new SessionActionsGap("row")
@@ -651,39 +662,29 @@ export class EngineeringHistory {
   }
 
   /**
-   * Reuses `Collaboration.progressSnapshot` in the pages of 50 that `loom_record
-   * progress` serves, so a state means exactly what that tool reports. A
-   * reopening stores the revision it was made against (`data.plan_revision`),
+   * `Collaboration.planProgress`: the derivation `loom_record progress` serves,
+   * in its pages of 50, from the newest completion or reopening of each task
+   * with only the bounded fields that derivation and the attribution need. No
+   * report text is selected, so a long report cannot exhaust a read allowance. A
+   * reopening carries the revision it was made against (`data.plan_revision`),
    * not a work reference, and leaves the task open; a completion's revision is
-   * the one its work reference recorded. Undefined when a status input is
-   * independently restricted (a classified completion or reopening of this
-   * Action) or beyond the processing bounds: no status is then computed from
-   * part of its inputs, and the Plan is still returned without any.
+   * the one its work reference recorded. The Action-wide classification guard
+   * runs once, even for a Plan with no tasks. Undefined when a status input is
+   * independently restricted or beyond the processing bounds: no status is then
+   * computed from part of its inputs, and the Plan is still returned without any.
    */
   private taskProgress(action: Action, plan: Plan): Map<string, SessionTaskProgress> | undefined {
-    type Item = { node_id: string; state: SessionTaskProgress["state"]; reason?: unknown; report_id?: string; reported_by?: unknown; reported_at?: unknown; work_ref?: { plan_revision?: unknown } }
-    const items: Item[] = []
-    try {
-      for (let offset = 0; offset < plan.nodes.length; offset += 50)
-        items.push(...this.store.collaboration.progressSnapshot(action, plan, undefined, offset, 50).items as Item[])
-    } catch (error) {
+    let derived: ReturnType<Collaboration["planProgress"]>
+    try { derived = this.store.collaboration.planProgress(action, plan) } catch (error) {
       if (error instanceof SemanticReaderUnavailable || error instanceof ProcessingLimitError) return undefined
       throw error
     }
-    const ids = items.flatMap(item => item.report_id ? [item.report_id] : [])
-    const stored = new Map<string, { kind: string; revision: unknown }>()
-    if (ids.length) for (const row of this.db.prepare(`SELECT id, kind, CASE WHEN octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} THEN json_extract(data,'$.data.plan_revision') END AS revision
-      FROM ledger WHERE id IN (${ids.map(() => "?").join(",")}) AND NOT (${classifiedLedgerSQL("ledger")})`).all(...ids) as { id: string; kind: string; revision: unknown }[])
-      stored.set(row.id, row)
     const view = new Map<string, SessionTaskProgress>()
-    for (const item of items) {
-      const report = item.report_id === undefined ? undefined : stored.get(item.report_id)
-      if (item.report_id !== undefined && report?.kind !== "completion" && report?.kind !== "reopen") return undefined
-      const revision = report?.kind === "reopen" ? report.revision : item.work_ref?.plan_revision
-      view.set(item.node_id, { state: item.state, ...(typeof item.reason === "string" ? { reason: item.reason } : {}),
-        ...(report ? { last_report: { kind: report.kind === "reopen" ? "reopen" : "completion",
-          ...(integer(revision) && revision >= 1 ? { revision } : {}),
-          agent: agentLabel(item.reported_by), ...(canonicalTime(item.reported_at) ? { recorded_at: item.reported_at } : {}) } } : {}) })
+    for (const { item, report } of derived) {
+      const wanted = report?.kind === "reopen" ? report.plan_revision : (report?.work_ref as { plan_revision?: unknown } | undefined)?.plan_revision
+      view.set(item.node_id, { state: item.state, ...(item.reason ? { reason: item.reason } : {}),
+        ...(report ? { last_report: { kind: report.kind, ...(integer(wanted) && wanted >= 1 ? { revision: wanted } : {}),
+          agent: agentLabel(report.agent), ...(canonicalTime(report.created_at) ? { recorded_at: report.created_at } : {}) } } : {}) })
     }
     return view
   }

@@ -266,8 +266,6 @@ test("a row that is only independently restricted creates no tie and no hint, an
     classify(s, r3.id)
     j.db.query("DELETE FROM plans WHERE action_id=?").run(restricted.id)
     expect(actions.list(handle)).toBe(before)
-    // A handle issued while the tie existed is refused once the tie is gone: nothing is redisplayed from before.
-    expect(actions.plan(handle, "f".repeat(64))).toBe(UNAVAILABLE_BODY)
   } finally { j.close(); inventory.dispose(); rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -530,5 +528,119 @@ test("nothing in a read yields between the Store read and the hand-over, and an 
       history: { sessionActions: () => { throw new TypeError("native detail ses_secret /home/x") }, sessionPlan: () => { throw new Error("x") } } })
     expect(broken.list(s.handle("ses_s"))).toBe(UNAVAILABLE_BODY)
     expect(s.inventory.reports).toEqual(["Dashboard Session Actions failed (TypeError)"])
+  })
+})
+
+test("valid long reports by another Session neither exhaust a read allowance nor lose any status, and no report prose is read", async () => {
+  await withSite(["ses_s"], s => {
+    const a = s.store.create("Long reports", "g", actor("ses_s"))
+    const nodes = Array.from({ length: 40 }, (_, i) => node(`n${i}`, `Task ${i}`))
+    s.store.savePlan(a.id, 0, nodes, actor("ses_s"))
+    // 40 valid completions by ses_other, each about 110 KB of statement and artifact references: over 4 MiB of stored report bodies.
+    const refs = Array.from({ length: 50 }, (_, i) => `artifact-${i}-${"r".repeat(1900)}`)
+    const reports = nodes.map((n, i) => at(new Date(Date.UTC(2026, 11, 10, 12, 0, i)).toISOString(), () =>
+      s.store.collaboration.complete(actor("ses_other", "coder"), { work_ref: workReference(a, s.store.plan(a.id), n.id), statement: "LONG-REPORT-PROSE ".repeat(800), artifact_refs: refs })))
+    expect((s.db.query("SELECT sum(octet_length(data)) AS bytes FROM ledger WHERE kind='completion'").get() as { bytes: number }).bytes).toBeGreaterThan(4_194_304)
+    const handle = s.list("ses_s").actions[0].handle
+    // The projection never hydrates a report row: it selects only the bounded deciding fields.
+    const hydrate = s.store.hydrateLedger.bind(s.store)
+    let hydrated = 0
+    ;(s.store as unknown as { hydrateLedger: unknown }).hydrateLedger = (...args: Parameters<typeof hydrate>) => { hydrated++; return hydrate(...args) }
+    const read = s.plan("ses_s", handle)
+    ;(s.store as unknown as { hydrateLedger: unknown }).hydrateLedger = hydrate
+    expect(hydrated).toBe(0)
+    expect(read.plan.progress).toBe("shown")
+    expect(read.plan.nodes).toHaveLength(40)
+    read.plan.nodes.forEach((n: { progress: unknown }, i: number) => expect(n.progress).toEqual({ state: "reported-complete",
+      last_report: { kind: "completion", revision: 1, agent: "coder", recorded_at: reports[i]!.created_at } }))
+    // Same states as the existing derivation serves in its ordinary pages.
+    const served = [0, 20].flatMap(offset => s.store.collaboration.progress(a.id, undefined, offset, 20).items)
+    expect(served.map(i => [i.node_id, i.state])).toEqual(read.plan.nodes.map((n: { id: string; progress: { state: string } }) => [n.id, n.progress.state]))
+    expect(JSON.stringify(read)).not.toMatch(/LONG-REPORT-PROSE|artifact-/)
+    // Classification stays fail-closed: one classified completion withholds every status of this Action, whatever the sizes.
+    classify(s, reports[7]!.id)
+    const withheld = s.plan("ses_s", handle).plan
+    expect(withheld.progress).toBe("withheld")
+    expect(withheld.nodes).toHaveLength(40)
+    expect(withheld.nodes.some((n: object) => "progress" in n)).toBe(false)
+  })
+})
+
+test("a Plan is saved in the list exactly when its detail can open: ASCII at and past the limit, valid Unicode and the astral case in between", async () => {
+  await withSite(["ses_s"], s => {
+    const LIMIT = 524_288
+    const padded = (units: number) => {
+      const base = JSON.stringify({ revision: 1, nodes: [], pad: "" }).length
+      return JSON.stringify({ revision: 1, nodes: [], pad: "x".repeat(units - base) })
+    }
+    const unicode = JSON.stringify({ revision: 1, nodes: Array.from({ length: 40 }, (_, i) => node(`u${i}`, `Euro ${i}`, { outcome: "€".repeat(7500) })) })
+    const astral = JSON.stringify({ revision: 1, nodes: [], pad: "😀".repeat(270_000) })
+    const cases: Array<[string, string, "saved" | "unavailable"]> = [
+      ["ascii at the limit", padded(LIMIT), "saved"],
+      ["ascii one unit past the limit", padded(LIMIT + 1), "unavailable"],
+      ["ascii between the unit and byte ceilings", padded(530_097), "unavailable"],
+      ["valid unicode over the byte limit, under the unit limit", unicode, "saved"],
+      ["astral over the unit limit, under the code-point limit", astral, "unavailable"]]
+    expect(padded(LIMIT).length).toBe(LIMIT)
+    expect(Buffer.byteLength(unicode)).toBeGreaterThan(LIMIT)
+    expect(unicode.length).toBeLessThanOrEqual(LIMIT)
+    expect(astral.length).toBeGreaterThan(LIMIT)
+    expect([...astral].length).toBeLessThanOrEqual(LIMIT)
+    for (const [title, data] of cases) {
+      const action = s.store.create(title, "g", actor("ses_s")); claim(s, "ses_s", action.id)
+      s.db.query("INSERT INTO plans(action_id,revision,data) VALUES(?,1,?)").run(action.id, data)
+    }
+    const empty = s.store.create("empty saved", "g", actor("ses_s")); claim(s, "ses_s", empty.id); s.store.savePlan(empty.id, 0, [], actor("ses_s"))
+    const by = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string }) => [x.title, x]))
+    for (const [title, , expected] of cases) {
+      const detail = s.plan("ses_s", by[title].handle).plan
+      expect([title, by[title].plan.state, detail.state]).toEqual([title, expected, expected])
+    }
+    // The readable Unicode revision opens with every node and its text intact; the saved empty Plan is saved in both.
+    const readable = s.plan("ses_s", by["valid unicode over the byte limit, under the unit limit"].handle).plan
+    expect(readable.nodes).toHaveLength(40)
+    expect(readable.nodes[0].outcome).toBe("€".repeat(7500))
+    expect(by["empty saved"].plan).toEqual({ state: "saved", revision: 1 })
+    expect(s.plan("ses_s", by["empty saved"].handle).plan).toMatchObject({ state: "saved", revision: 1, nodes: [] })
+  })
+})
+
+test("an empty saved Plan is governed by the Action's restricted reports before any task is read", async () => {
+  await withSite(["ses_s"], s => {
+    const withReport = s.store.create("Earlier work", "g", actor("ses_s"))
+    const clean = s.store.create("Always empty", "g", actor("ses_s")); claim(s, "ses_s", withReport.id)
+    s.store.savePlan(withReport.id, 0, [node("w", "Earlier task")], actor("ses_s"))
+    const report = s.store.collaboration.complete(actor("ses_other", "coder"), { work_ref: workReference(withReport, s.store.plan(withReport.id), "w"), statement: "done" })
+    s.store.savePlan(withReport.id, 1, [], actor("ses_s")) // r2 has no tasks: the earlier report belongs to a task that is gone
+    s.store.savePlan(clean.id, 0, [], actor("ses_s"))
+    const handles = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string; handle: string }) => [x.title, x.handle]))
+    expect(s.plan("ses_s", handles["Earlier work"]).plan).toEqual({ state: "saved", revision: 2, saved_by: "planner", progress: "shown", nodes: [] })
+    expect(s.plan("ses_s", handles["Always empty"]).plan.progress).toBe("shown")
+    classify(s, report.id)
+    expect(s.plan("ses_s", handles["Earlier work"]).plan).toEqual({ state: "saved", revision: 2, saved_by: "planner", progress: "withheld", nodes: [] })
+    expect(s.plan("ses_s", handles["Always empty"]).plan.progress).toBe("shown") // Another Action's Plan is independent.
+  })
+})
+
+test("a handle the list genuinely issued is refused once its only tie is gone, whatever kind of tie it was", async () => {
+  await withSite(["ses_s"], s => {
+    const selected = s.store.create("Selection only", "g", actor("ses_s"))
+    s.store.savePlan(selected.id, 0, [node("w", "Task")], actor("ses_o"))
+    const active = at("2026-12-10T12:00:00.000Z", () => s.store.create("Activity only", "g", actor("ses_o")))
+    s.store.savePlan(active.id, 0, [node("w", "Task")], actor("ses_o"))
+    const row = claim(s, "ses_s", active.id)
+    s.store.select("ses_s", { action_id: selected.id }) // `create` by another Session moved nothing for ses_s; select explicitly
+    const issued = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string; handle: string; ties: string[] }) => [x.title, x]))
+    expect(issued["Selection only"].ties).toEqual(["selection"])
+    expect(issued["Activity only"].ties).toEqual(["activity"])
+    for (const title of ["Selection only", "Activity only"]) expect(s.plan("ses_s", issued[title].handle).plan.state, title).toBe("saved") // controls
+    s.store.select("ses_s", undefined)
+    expect(s.actions.plan(s.handle("ses_s"), issued["Selection only"].handle)).toBe(UNAVAILABLE_BODY)
+    classify(s, row.id)
+    expect(s.actions.plan(s.handle("ses_s"), issued["Activity only"].handle)).toBe(UNAVAILABLE_BODY)
+    expect(s.list("ses_s")).toMatchObject({ actions: [], continuation: null })
+    // The same handles work again as soon as a tie exists again: nothing was remembered as ineligible.
+    s.store.select("ses_s", { action_id: selected.id })
+    expect(s.plan("ses_s", issued["Selection only"].handle).plan.state).toBe("saved")
   })
 })
