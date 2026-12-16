@@ -122,6 +122,31 @@ test("Coverage and limitations kept open on the Timeline is still open after Pla
   }, { plans: true })
 })
 
+test("ordinary deep Back in a long Plan restores the place and leaves focus on a control the reader can see, not the heading above", async () => {
+  await withSite(nativeInventory([{ id: "ses_0" }, { id: "ses_1" }]), async (origin, site) => {
+    site.record("ses_0", "coder"); site.record("ses_1", "coder")
+    const a = site.store.create("Long Plan", "goal", actor("ses_0"))
+    site.store.savePlan(a.id, 0, Array.from({ length: 60 }, (_, i) => node(`t${i}`, `Task ${i}`, { outcome: `Outcome ${i}` })), actor("ses_0", "planner"))
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 1)
+    tab.click("go-plan")
+    await until("plan", () => showingPlans(tab) && taskNames(tab).length === 60)
+    tab.dom.window.scrollTo(0, 300 + 40 * 40)
+    const place = tab.dom.scrollY
+    expect(tab.dom.rect(tab.dom.get("h-plan")).bottom).toBeLessThan(0)
+    tab.open("Session 2")
+    await until("session 2", () => tab.dom.text("h-session") === "Session 2")
+    tab.history.back()
+    await until("back to the plan", () => showingPlans(tab) && taskNames(tab).length === 60 && tab.dom.text("h-session") === "Session 1")
+    expect(tab.dom.scrollY).toBe(place)
+    const active = tab.dom.active!
+    expect(active).toBeDefined()
+    expect(active).not.toBe(tab.dom.get("h-plan"))
+    expect(tab.dom.rect(active).bottom).toBeGreaterThan(0)
+    expect(tab.dom.rect(active).top).toBeLessThan(tab.dom.viewportHeight)
+  }, { plans: true })
+})
+
 test("one saved Plan opens directly; several are separate collapsed panels that open independently and are never defaulted or merged", async () => {
   await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
     site.record("ses_0", "coder")

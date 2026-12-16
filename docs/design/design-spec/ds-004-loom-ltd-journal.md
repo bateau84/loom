@@ -305,7 +305,9 @@ behavior are otherwise unchanged.
   "This view changed". The reading position comes back too, separately from focus:
   the entry that was at the top of the viewport returns to the same place, also at
   another width, and on an ordinary Back or Forward focus goes to the heading
-  without moving it. On a named return focus goes to the invoking link, which is
+  without moving it while the heading is on screen (when the restored place has
+  scrolled it out of view, focus goes to an entry the reader can see instead; see
+  "Visual fidelity correction"). On a named return focus goes to the invoking link, which is
   brought into view, and only on that genuine return: arriving from the list or by
   Forward, even after an earlier named return, is ordinary traversal.
 - **States.** A Session with nothing verified says so and does not claim that
@@ -573,6 +575,14 @@ rule given under "Coverage" below, not a blanket rule.
   position is restored, because an open note moves the journal below it. The instance-only
   warning and, for a Session out of scope, its fixed qualification stay visible
   outside the disclosure.
+- **Focus after an ordinary Back or Forward.** The saved reading place is restored
+  and focus never moves it. Focus goes to the Session heading (the Plans heading in
+  the Plan view) when that heading is on screen, which is always so at the top.
+  When the restored place is deep and the heading is entirely above the viewport,
+  focus goes to the journal entry at that place that is on screen (in the Plan view,
+  the first Plan button or "Task details" control that is), and to the main region
+  if nothing else shows. A named return, a link to an entry and the browser's Back
+  from a child Session are unchanged: they focus the invoking link or the target.
 - **Evidence for this correction.** Page tests over the real listener, owner and
   Store, and a comparison in Chromium 149 against the published page and the
   approved study, at 960 px and 720 px (about half of a 1920 px and a 1440 px screen), at 1280 px and

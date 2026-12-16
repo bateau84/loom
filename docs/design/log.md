@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Corrected the "Second slice" focus sentence and added a "Focus after an ordinary Back or Forward" rule to the visual fidelity section of [DS-004](design-spec/ds-004-loom-ltd-journal.md): with the restored place deep and the heading off screen, focus goes to a visible entry instead of the heading. ADR-005's historical sentence that an ordinary Forward focuses the heading is not rewritten here. No requirement changed.
+
 - Corrected the "Visual fidelity correction" section of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after independent assessment `b60c280a`: whether Coverage and limitations is open belongs to its history entry (a fresh Session starts closed; Back, Forward and a view switch restore what that entry had), and the section's blanket claim that all earlier behavior is unchanged now names that one state. No requirement or ADR wording changed.
 
 - Added "Visual fidelity correction: journal, supporting column and coverage" to [DS-004](design-spec/ds-004-loom-ltd-journal.md) and updated its index entry and the "Fourth slice" list of what was not built: the page restores the study's composition (journal with time, portrait and thread, and a supporting column of agents in loaded entries and Related Actions) and puts the unchanged ADR-007 section 5 note, with ADR-008's passage, in a Coverage and limitations disclosure beside a concise visible qualification. No requirement, route, wire shape, eligibility rule or ADR wording changed; the team selection, overlap strip, grouping and Session intent remain unbuilt.

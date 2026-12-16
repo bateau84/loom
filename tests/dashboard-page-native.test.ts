@@ -541,6 +541,8 @@ test("a Session's journal lists entries in recorded order with the configured ag
   })
 })
 
+/** Focus is on a journal entry the reader can see now (an off-screen heading would be invisible focus). */
+const onScreenEntry = (tab: Tab) => !!tab.dom.active && entriesOf(tab).includes(tab.dom.active) && tab.dom.rect(tab.dom.active).bottom > 0 && tab.dom.rect(tab.dom.active).top < tab.dom.viewportHeight
 const faceOf = (node: FakeNode) => node.descendants().find(item => item.tag === "span" && item.className.startsWith("face"))!
 
 test("who is in the journal: the five study portraits only for exactly those names, a neutral monogram for anyone else, and a supporting column that lists only agents the loaded entries name", async () => {
@@ -883,8 +885,8 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(topEntry()).toBe(anchor)
       expect(within(entriesOf(tab)[topEntry()]!, "time")!.getAttribute("datetime")).toBe(anchorTime)
       expect(tab.dom.scrollY).toBeGreaterThan(400 + 60 * rowHeight)
-      // Restoring the position did not move focus: it is the heading, as on any arrival.
-      expect(tab.active()).toBe("h-session")
+      // Restoring the position did not move it for focus: focus is on an entry the reader can see (the heading is far above).
+      expect(onScreenEntry(tab)).toBe(true)
     })
   })
 }
@@ -917,7 +919,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(first).toBeGreaterThan(60)
       await ordinaryBackAndForward()
       expect(topEntry()).toBe(first)
-      expect(tab.active()).toBe("h-session")
+      expect(onScreenEntry(tab)).toBe(true)
       // 2. Visit the child and return by name: the invoking link is focused and in view.
       tab.dom.window.scrollTo(0, 0)
       link().click()
@@ -933,7 +935,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       await ordinaryBackAndForward()
       expect(topEntry()).toBe(second)
       expect(tab.dom.scrollY).toBeGreaterThan(400 + 70 * rowHeight)
-      expect(tab.active()).toBe("h-session") // Focus did not take the reader to the link.
+      expect(onScreenEntry(tab)).toBe(true) // Focus did not take the reader to the link, or to the heading above.
       // 4. A genuine return from the child still shows the invoking link, after all of that.
       tab.dom.window.scrollTo(0, 0)
       link().click()
@@ -985,6 +987,54 @@ test("the reading anchor is an entry, so it survives a different layout, and fal
     expect(tab.dom.scrollY).toBeLessThanOrEqual(400)
   })
 })
+
+// Ordinary Back and Forward (no invoking link) put the reader back where they were reading. When that place is deep, the Session heading is
+// entirely above the viewport, so focus must go to an entry the reader can see and the place must not move; focus on the heading would be
+// invisible (and, without preventScroll, would throw the reader to the top).
+for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320, rowHeight: 200 }]) {
+  test(`ordinary deep Back and Forward leave focus on a visible entry and the reading place where it was (${width} px)`, async () => {
+    await withSite(nativeInventory(rowsOf(2)), async (origin, site) => {
+      for (let i = 0; i < 40; i++) { site.record("ses_0", "reviewer"); site.record("ses_1", "coder") }
+      const tab = await openTab(origin, undefined, width)
+      tab.dom.rowHeight = rowHeight
+      await until("list", () => tab.dom.labels().length === 2)
+      const visible = (node: FakeNode | undefined) => !!node && tab.dom.rect(node).bottom > 0 && tab.dom.rect(node).top < tab.dom.viewportHeight
+      const topEntry = () => entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0)
+      tab.open("Session 1")
+      await until("session 1", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      tab.dom.window.scrollTo(0, 400 + 25 * rowHeight)
+      const first = { scrollY: tab.dom.scrollY, top: topEntry() }
+      expect(visible(tab.dom.get("h-session"))).toBe(false)
+      const fromRail = (label: string) => { if (width <= 760) tab.click("browse"); tab.open(label) } // Activated in place: the reader leaves from this deep place.
+      fromRail("Session 2")
+      await until("session 2", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 40)
+      tab.dom.window.scrollTo(0, 400 + 30 * rowHeight)
+      const second = { scrollY: tab.dom.scrollY, top: topEntry() }
+      tab.history.back()
+      await until("back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      expect({ scrollY: tab.dom.scrollY, top: topEntry() }).toEqual(first)
+      expect(entriesOf(tab)).toContain(tab.dom.active!)
+      expect(visible(tab.dom.active)).toBe(true)
+      expect(tab.dom.scrollY).toBe(first.scrollY) // Focus did not move the place.
+      tab.history.forward()
+      await until("forward", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 40)
+      expect({ scrollY: tab.dom.scrollY, top: topEntry() }).toEqual(second)
+      expect(entriesOf(tab)).toContain(tab.dom.active!)
+      expect(visible(tab.dom.active)).toBe(true)
+      expect(tab.dom.scrollY).toBe(second.scrollY)
+      // At the top the heading is on screen and is still where focus goes.
+      tab.dom.window.scrollTo(0, 0)
+      tab.history.back()
+      await until("back to the top", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      tab.dom.window.scrollTo(0, 0)
+      fromRail("Session 2")
+      await until("session 2 again", () => tab.dom.text("h-session") === "Session 2")
+      tab.history.back()
+      await until("back at the top", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      expect(tab.dom.active).toBe(tab.dom.get("h-session"))
+    })
+  })
+}
 
 test("a named return keeps the invoking link visible and focused; a link already in view leaves the reading position where it was", async () => {
   await withSite(nativeInventory(familyRows), async (origin, site) => {

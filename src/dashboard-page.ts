@@ -1289,7 +1289,13 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }) }
   else if (arrived >= 0) reading.items[arrived].focus()
   else if (place >= 0) focusInView(reading.items[place])
-  else if (extra.pane === "plan") el.planHeading.focus()
+  // An ordinary Back or Forward (a restored place, no invoking link) with the heading scrolled out of view: focus goes to a control the
+  // reader can see and the restored place does not move. Focus on an off-screen heading would be invisible.
+  else if (kept && !inView(extra.pane === "plan" ? el.planHeading : el.sessionHeading) && extra.heading !== "timeline") {
+    if (extra.pane === "plan") focusVisible([...screen.panels.values()].flatMap(panel => [panel.toggle, ...[...panel.details.values()].map(details => details.children[0])]))
+    else if (reading && reading.items.length) focusInView(reading.items[Math.min(kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
+    else focusVisible([])
+  } else if (extra.pane === "plan") el.planHeading.focus()
   else if (extra.heading === "timeline" && reading && reading.items.length && !inView(el.timelineHeading)) {
     // Choosing Timeline puts the reader back at the entry they were reading, which can be far below its heading: focus then goes
     // to that entry, on screen, and the place is not moved.
@@ -1311,7 +1317,15 @@ const starts = node => { const top = node.getBoundingClientRect().top; return to
 function focusInView(preferred) {
   const items = reading.items
   const node = starts(preferred) ? preferred : items.find(starts) || (inView(preferred) ? preferred : items.find(inView))
-  if (node) node.focus({ preventScroll: true }); else el.sessionHeading.focus({ preventScroll: true })
+  if (node) node.focus({ preventScroll: true }); else focusVisible([])
+}
+// The first of these controls that starts on screen, else the first that shows at all, else the main region (large, so on screen
+// wherever the reader is): never a heading that has scrolled away, and never moving the place.
+function focusVisible(nodes) {
+  const node = nodes.find(starts) || nodes.find(inView)
+  if (node) node.focus({ preventScroll: true })
+  else if (inView(el.sessionHeading)) el.sessionHeading.focus({ preventScroll: true })
+  else el.main.focus({ preventScroll: true })
 }
 
 function make(tag, className, text) {

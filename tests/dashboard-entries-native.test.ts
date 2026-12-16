@@ -238,7 +238,9 @@ for (const width of [1280, 320]) {
       await until("forward", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && !detailOf(tab, 47).hidden && detailOf(tab, 47).getAttribute("aria-busy") === null)
       expect(buttonOf(tab, 47).getAttribute("aria-expanded")).toBe("true")
       expect(tab.dom.text("announce")).toMatch(/^Session 1\. /)
-      expect(tab.dom.active).toBe(tab.dom.get("h-session"))
+      // The heading is far above the restored place: focus is on an entry the reader can see, and the place has not moved.
+      expect(entriesOf(tab)).toContain(tab.dom.active!)
+      expect(tab.dom.rect(tab.dom.active!).bottom).toBeGreaterThan(0)
       // Forward to the destination: its target opened again, read again.
       tab.history.forward()
       await until("destination again", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && !detailOf(tab, 46).hidden && detailOf(tab, 46).getAttribute("aria-busy") === null)
