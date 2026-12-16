@@ -226,11 +226,15 @@ export function createSessionJournal(deps: {
         const native = deps.handles.nativeOf(handle)
         const self = native === undefined ? undefined : deps.handles.entry(native)
         if (native === undefined || !self) return UNAVAILABLE_BODY
-        // A child that cannot be given a handle never enters the read, so it cannot use any of the budget either.
-        const children = read.children.flatMap(id => { const issued = label(id); return issued ? [{ id, issued }] : [] })
-        const answer = deps.history.sessionSkillStatistics({ members: [native, ...children.map(child => child.id)], boundary: read.boundary })
+        // A child is issued its handle only once it is eligible in the SAME snapshot that counts it (and the selected Session is eligible), so
+        // an omitted child takes no handle slot or label number, and a child that cannot be issued one is never counted or charged to the budget.
+        const handleOf = new Map<string, Link>()
+        const answer = deps.history.sessionSkillStatistics({ members: [native, ...read.children], boundary: read.boundary, issue: id => {
+          const issued = label(id)
+          if (issued) handleOf.set(id, issued)
+          return issued !== undefined
+        } })
         if (answer.status !== "available") return UNAVAILABLE_BODY
-        const handleOf = new Map(children.map(child => [child.id, child.issued]))
         return JSON.stringify({ session: { handle: self.handle, label: self.label }, children_read: deps.familyQualified,
           members: answer.members.map(member => releasedSkillStatistics(member, handleOf.get(member.session_id) ?? self)) })
       })

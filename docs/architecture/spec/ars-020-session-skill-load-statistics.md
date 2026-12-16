@@ -8,7 +8,7 @@ timestamp: 2026-12-16T00:00:00Z
 
 # ARS-020 — Session skill-load statistics
 
-**Status:** Proposed contract with a local backend built on the baseline `94800221`. The projection, the route and the conformance cases S1–S10 below exist and pass locally. Not yet independently reviewed, not proven on an installed host, not activated. The page that shows these numbers is a separate increment. The Architect's contract (Loom Action `e3d57090`, record `050e7b59`) numbered this ARS-019; that number already belongs to [ARS-019](ars-019-independent-permission-admission.md), so this specification is ARS-020.
+**Status:** Proposed contract with a local backend built on the baseline `94800221`. The projection, the route and the conformance cases S1–S10 below exist and pass locally. A first independent review failed two points (handles issued before eligibility; recorded work identity folded when its Action cannot be shown). Both are corrected here and need an independent recheck. Not proven on an installed host, not activated. The page that shows these numbers is a separate increment. The Architect's contract (Loom Action `e3d57090`, record `050e7b59`) numbered this ARS-019; that number already belongs to [ARS-019](ars-019-independent-permission-admission.md), so this specification is ARS-020.
 
 An operator watching a Session asks how much skill use it recorded and how it split between the main Session and the Sessions it created. Loom can answer that from rows it already keeps. It cannot say that a skill was applied, which dispatch created a child, how long anything ran, or which files were edited. This specification fixes what is counted, what each number means, and what is never shown as a number.
 
@@ -36,7 +36,7 @@ In: recorded successful native skill-load receipts and recorded finished tool ca
 
 1. Take the read boundary `M` (`ledgerBoundary()`).
 2. Admit the selected Session. Not admitted gives the one unavailable answer, **even when this instance witnessed rows for it**: counts never come from the witness fallback. On the qualified host only, read its direct children from the host (at most 50 rows; the creation-time parent is the Session; no fork; same project, workspace and directory). Otherwise read none.
-3. One synchronous block, no await: the owner is live and the handle resolves; give each child a handle (a child that cannot be given one never enters the read, so it uses none of the budget); project at `M`; the selected Session must be eligible or the answer is unavailable; a child whose own journal is not eligible is omitted with no trace; serialize; send once.
+3. One synchronous block, no await: the owner is live and the handle resolves; project at `M`. In that one snapshot the selected Session must be eligible or the answer is unavailable, and nothing else has been done. Each child is then checked for eligibility, and only an eligible child is given its handle, before it is counted. A child that is not eligible is omitted with no trace: it takes no handle slot and no "Session N" label number, so it cannot change a visible peer's label or leave the peer without a slot. A child that cannot be given a handle (the table is full) is left out and spends none of the budget. Then serialize and send once.
 
 ## Wire
 
@@ -55,11 +55,11 @@ In: recorded successful native skill-load receipts and recorded finished tool ca
     | { session: { handle, label }, relation: "child", counted: false } ] }
 ```
 
-The groups of a member add up to its `skill_loads` and are empty when it is null. The three `content_check` values add up to the group's count. A group is one skill, one shown agent label and one recorded work: two Actions with one title stay two groups, while every row whose Action is not shown has no work and shares one group. Order: skill, agent (by code unit), work null last, then Action title, internal Action identity, task null first, task. No record ID, ledger position, digest, native identifier, entry handle or skill text is sent.
+The groups of a member add up to its `skill_loads` and are empty when it is null. The three `content_check` values add up to the group's count. A group is one skill, one shown agent label and the Action and task the row **recorded**. That recorded identity keys and orders the groups but is never sent, and `work` is only what may be shown. So two Actions with one title stay two groups. Unscoped work, work recorded under an Action that cannot be shown, and the same Action with two tasks are also separate groups, and every group with no Action shown has `work: null`. Several groups can therefore look alike on the wire; the wire does not say which is unscoped and which is unavailable, and a reader must not merge or compare them. Order: skill, agent (by code unit), work null last, then Action title, recorded Action identity (none first), recorded task (none first). No record ID, ledger position, digest, native identifier, entry handle or skill text is sent.
 
 ## Budget and coverage
 
-The members share one budget of counted facts (tool-finished plus skill-loaded) equal to the journal's row bound. The selected Session is counted first. The first child whose addition would exceed the budget, and every later child, is returned as `counted: false` and shows no number. The budget is decided from visible facts only, so a classified, `system`, unreadable or after-boundary row can never move it. A child that is not eligible (a fork, another directory, over the row bound, unreadable) is not listed at all.
+The members share one budget of counted facts (tool-finished plus skill-loaded) equal to the journal's row bound. The selected Session is counted first. The first child whose addition would exceed the budget, and every later child, is returned as `counted: false` and shows no number. The budget is decided from visible facts only, so a classified, `system`, unreadable or after-boundary row can never move it. A child that is not eligible (a fork, another directory, over the row bound, unreadable) is not listed at all and was never given a handle. A child that is listed but over the budget has a handle and no number.
 
 ## What a reader may be told
 
@@ -82,7 +82,9 @@ The cases are in `tests/dashboard-statistics-native.test.ts` (with `tests/helper
 | S1 | Counts equal the journal's facts across every page at one boundary: totals, per-skill-and-agent tallies, content checks, and work as the entry route shows it. |
 | S2 | Classified, system-agent, unreadable, duplicate-member and after-boundary rows are in no count and change no byte. |
 | S3 | Null, zero, error and completed-without-receipt are four different answers. |
+| S1b | Unscoped, missing-Action and same-title work are separate groups, work-less groups sort last, and no recorded identity is sent. |
 | S4 | A fork, a child elsewhere and an over-bound child are omitted and the answer equals a native list without them; a grandchild's facts are never counted; an unadmitted classification makes the answer unavailable. |
+| S4b | An ineligible child, even the first in native order, takes no handle slot or label number, before or after the selected Session's check, and a child that cannot be issued a handle spends no budget. |
 | S5 | An unqualified host reads no children and says so. |
 | S6 | An unadmitted Session has no statistics even with witnessed rows; a stale or forged handle gives the same bytes. |
 | S7 | The budget cuts in native order; hidden rows move nothing. |
@@ -92,7 +94,7 @@ The cases are in `tests/dashboard-statistics-native.test.ts` (with `tests/helper
 
 ## Limits and open work
 
-- Not independently reviewed. Not run on stock OpenCode 2.5.1 with the built revision. Neither is claimed here.
+- The corrected revision has not been independently rechecked and has not been run on stock OpenCode 2.5.1 with the built revision. Neither is claimed here.
 - A count of facts says what Loom recorded, not what happened. A skill call whose receipt Loom did not write is a tool call and not a load.
 - The number of groups is bounded by the number of facts (at most the row bound), not by a separate cap. A Session with very many distinct skill, agent and work combinations returns a correspondingly large answer.
 - The page, the Team panel and every number of dispatches, durations and file edits stay unbuilt. They need a source Loom does not have (ADR-008) or new authorized capture.

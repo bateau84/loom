@@ -94,7 +94,7 @@ test("S1 counts equal the journal's facts across every page at one boundary: tot
     expect(body.members[0].session).toEqual(o.handle("ses_p")); expect(body.members[1].session).toEqual(o.handle("ses_c")); expect(body.session).toEqual(o.handle("ses_p"))
     // The programmatic read and the route are one projection.
     const history = o.store.engineeringHistory
-    const direct = history.sessionSkillStatistics({ members: ["ses_p", "ses_c"], boundary: history.ledgerBoundary() })
+    const direct = history.sessionSkillStatistics({ members: ["ses_p", "ses_c"], boundary: history.ledgerBoundary(), issue: () => true })
     expect(direct.status === "available" && direct.members.map(m => m.counted && [m.skill_loads, m.tool_calls_recorded])).toEqual([[mine.skill_loads, mine.tool_calls_recorded], [1, 1]])
   })
 })
@@ -104,7 +104,7 @@ test("S2 classified, system-agent, unreadable and duplicate-member rows and rows
     call(o, "ses_p", "coder", "k1", "bash", 0); load(o, "ses_p", "coder", "tdd", 10, undefined, true)
     const clean = await o.statistics("ses_p")
     const boundary = o.store.engineeringHistory.ledgerBoundary()
-    const read = () => JSON.stringify(o.store.engineeringHistory.sessionSkillStatistics({ members: ["ses_p"], boundary }))
+    const read = () => JSON.stringify(o.store.engineeringHistory.sessionSkillStatistics({ members: ["ses_p"], boundary, issue: () => true }))
     const atBoundary = read()
     // Hidden rows: classified (a load and a finished call), written by `system`, unreadable (a number where text is required, an unknown host status)
     // and one that repeats a member so SQLite and JSON.parse would read it two ways.
@@ -171,6 +171,100 @@ test("S4 a fork, a child elsewhere, an over-bound child and a grandchild leave t
     // A classification that is not admitted for the schema makes the selected Session's own journal unreadable: nothing is answered.
     o.db.exec("CREATE TABLE schema_generation_probe(x)")
     expect(await o.statistics("ses_p")).toBe(UNAVAILABLE_BODY)
+  })
+})
+
+/** An owner whose handle table starts EMPTY: nothing is pre-issued by a catalog read, as for a Session first reached by its handle. */
+async function withFreshOwner<T>(rows: NativeRow[], body: (o: RetainedOwner) => Promise<T>, options: { rows?: number } = {}) {
+  const f = ledgerFile(), o = openOwner(f.file, rows, options)
+  try { return await body(o) } finally { o.close(); f.done() }
+}
+/** The statistics bytes for a Session whose handle is issued now (as the first read of it would). */
+const freshAnswer = async (o: RetainedOwner, id: string) => {
+  const bytes: string[] = []
+  await o.journal.statistics(o.inventory.handles.issue(id)!.handle, json => bytes.push(json))
+  expect(bytes).toHaveLength(1)
+  return bytes[0]!
+}
+/** Opaque handles removed; the visible "Session N" labels kept, so numbering differences show. */
+const withoutHandlesOnly = (text: string) => JSON.stringify(JSON.parse(text), (key, value) => key === "handle" ? undefined : value)
+
+test("S4b a child that is not eligible is never issued a handle: no label number, no handle slot and no budget is spent on it, before or after the selected Session's own check", async () => {
+  const hidden: NativeRow = { id: "ses_big", parentID: "ses_p" }
+  const write = (o: RetainedOwner, withHidden: boolean) => {
+    call(o, "ses_p", "coder", "p1"); load(o, "ses_p", "coder", "tdd", 10); load(o, "ses_c2", "reviewer", "two", 30)
+    if (!withHidden) return
+    for (let i = 0; i < 9; i++) at(iso(50 + i), () => o.store.record(actor("ses_big", "coder"), undefined, { kind: "claim", statement: "big " + i })) // Over the bound of 8.
+    load(o, "ses_big", "coder", "LEAK-big", 70)
+  }
+  const answers: string[] = []
+  // The unseen over-bound child comes FIRST in the host's list; its visible peer is reached with fresh handles.
+  await withFreshOwner([{ id: "ses_p" }, hidden, { id: "ses_c2", parentID: "ses_p" }], async o => {
+    write(o, true); answers.push(await freshAnswer(o, "ses_p"))
+    expect(o.inventory.handles.entry("ses_big")).toBeUndefined()
+    expect(o.inventory.handles.issue("probe")!.label).toBe("Session 3") // p, c2, and now the probe: the hidden child took no number.
+  }, { rows: 8 })
+  await withFreshOwner([{ id: "ses_p" }, { id: "ses_c2", parentID: "ses_p" }], async o => { write(o, false); answers.push(await freshAnswer(o, "ses_p")) }, { rows: 8 })
+  expect(withoutHandlesOnly(answers[0]!)).toBe(withoutHandlesOnly(answers[1]!))
+  expect(JSON.parse(answers[0]!).members.map((m: any) => [m.session.label, m.relation, m.counted, m.skill_loads])).toEqual([["Session 1", "selected", true, 1], ["Session 2", "child", true, 1]])
+  // One handle slot left: the hidden child must not take it from the visible one.
+  await withFreshOwner([{ id: "ses_p" }, hidden, { id: "ses_c2", parentID: "ses_p" }], async o => {
+    write(o, true)
+    const self = o.inventory.handles.issue("ses_p")!
+    for (let i = 0; i < 1998; i++) expect(o.inventory.handles.issue("filler-" + i)).toBeDefined() // 1,999 of 2,000.
+    const bytes: string[] = []
+    await o.journal.statistics(self.handle, json => bytes.push(json))
+    const body = JSON.parse(bytes[0]!)
+    expect(body.members.map((m: any) => [m.relation, m.counted, m.skill_loads])).toEqual([["selected", true, 1], ["child", true, 1]])
+    expect(o.inventory.handles.entry("ses_big")).toBeUndefined()
+    expect(bytes[0]).not.toContain("LEAK")
+  }, { rows: 8 })
+  // The table is full and the FIRST child, eligible, cannot be issued a handle: it is left out and its facts spend none of the budget, so the next child,
+  // which already has a handle, is still counted. (The bound is 7: 2 + 3 for the first would leave no room for the second's 3.)
+  await withFreshOwner([{ id: "ses_p" }, { id: "ses_c1", parentID: "ses_p" }, { id: "ses_c2", parentID: "ses_p" }], async o => {
+    call(o, "ses_p", "coder", "p1"); load(o, "ses_p", "coder", "tdd", 10)
+    for (let i = 0; i < 3; i++) call(o, "ses_c1", "coder", "a" + i, "bash", 20 + i * 2)
+    for (let i = 0; i < 3; i++) load(o, "ses_c2", "coder", "tdd", 40 + i)
+    const self = o.inventory.handles.issue("ses_p")!
+    o.inventory.handles.issue("ses_c2")
+    for (let i = 0; i < 1998; i++) o.inventory.handles.issue("filler-" + i)
+    expect(o.inventory.handles.issue("ses_c1")).toBeUndefined() // Full.
+    const bytes: string[] = []
+    await o.journal.statistics(self.handle, json => bytes.push(json))
+    expect(JSON.parse(bytes[0]!).members.map((m: any) => [m.relation, m.counted, m.skill_loads])).toEqual([["selected", true, 1], ["child", true, 3]])
+  }, { rows: 7 })
+  // The selected Session's own journal is not eligible: nothing is answered and no child is issued anything.
+  await withFreshOwner([{ id: "ses_p" }, { id: "ses_c2", parentID: "ses_p" }], async o => {
+    write(o, false)
+    o.db.exec("CREATE TABLE schema_generation_probe(x)") // The classification is no longer admitted: no journal is readable.
+    expect(await freshAnswer(o, "ses_p")).toBe(UNAVAILABLE_BODY)
+    expect(o.inventory.handles.entry("ses_c2")).toBeUndefined()
+  })
+})
+
+test("S1b recorded Action and task identity keeps groups apart even when the Action cannot be shown: unscoped, missing and same-title work are separate groups and no identity is sent", async () => {
+  await withOwner([{ id: "ses_p" }], async o => {
+    const a1 = action(o, "ses_p", "Cache fix", ["t1"]), a2 = action(o, "ses_p", "Cache fix", ["t1"])
+    let time = 0
+    const raw = (agent: string, scope?: { action: string; node?: string }) => rawRow(o, { session: "ses_p", kind: "observation", agent, at: iso(time += 2), ...(scope ? { action: scope.action, ...(scope.node ? { node: scope.node } : {}) } : {}),
+      data: { phase: "skill-load-result", skill_id: "tdd" } })
+    raw("coder") // Genuinely unscoped.
+    raw("coder", { action: "ACTION-GONE-1", node: "t1" }); raw("coder", { action: "ACTION-GONE-1", node: "t9" }); raw("coder", { action: "ACTION-GONE-2", node: "t1" }); raw("coder", { action: "ACTION-GONE-2", node: "t1" })
+    raw("coder", { action: a1.id, node: "t1" }); raw("coder", { action: a2.id, node: "t1" }) // Same title, readable.
+    const text = await o.statistics("ses_p"), groups = JSON.parse(text).members[0].groups
+    const noWork = groups.filter((g: any) => g.work === null)
+    // Five recorded loads without a shown Action: unscoped, (gone-1,t1), (gone-1,t9), and (gone-2,t1) twice: four groups, never one.
+    expect(noWork.map((g: any) => g.count).sort()).toEqual([1, 1, 1, 2])
+    expect(groups.filter((g: any) => g.work?.action === "Cache fix").map((g: any) => g.count)).toEqual([1, 1]) // Same-title Actions stay two groups.
+    expect(groups.map((g: any) => g.work === null)).toEqual([false, false, true, true, true, true]) // Work-less groups sort last.
+    expect(JSON.parse(text).members[0].skill_loads).toBe(7)
+    expect(groups.reduce((sum: number, g: any) => sum + g.count, 0)).toBe(7)
+    expect(text).not.toMatch(/ACTION-GONE|"action_id"|"node/)
+    for (const group of groups) expect(Object.keys(group)).toEqual(GROUP_KEYS)
+    // The entry route shows the same work for each of these loads: none, for every one that has no shown Action.
+    const entries = (await o.walk("ses_p")).facts.filter(fact => fact.kind === "skill-loaded")
+    expect((await Promise.all(entries.map(async fact => (await o.open("ses_p", fact.entry)).entry.work === null))).filter(Boolean)).toHaveLength(5)
+    expect(await o.statistics("ses_p")).toBe(text) // The same facts give the same bytes.
   })
 })
 

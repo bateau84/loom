@@ -451,7 +451,7 @@ export class EngineeringHistory {
    * in one snapshot at `boundary`. Like `sessionJournal` it does not admit anything: the caller read admission after taking `boundary`.
    * See `RetainedJournal.skillStatistics`.
    */
-  sessionSkillStatistics(input: { members: readonly string[]; boundary: number }): SkillStatisticsRead { return this.retained.skillStatistics(input) }
+  sessionSkillStatistics(input: { members: readonly string[]; boundary: number; issue: (session: string) => boolean }): SkillStatisticsRead { return this.retained.skillStatistics(input) }
   /** Owner-only (ADR-007): whether a Session's retained journal is eligible (classification admitted, within its row bound). */
   journalEligible(input: { session_id: string; boundary: number }): boolean { return this.retained.eligible(input.session_id, input.boundary) }
 

@@ -50,8 +50,12 @@ export type PlanRoster = Readonly<{ key: string; sessions: string[] }>
 
 /** The Action and task a skill-loaded row was recorded under, as the entry route shows them (title and task ID only). */
 export type SkillWork = Readonly<{ action: string; task: string | null }>
-/** `action_id` is the internal identity that keeps two Actions with one title apart. It orders groups and is never sent. */
-export type SkillGroup = { skill: string; agent: string; work: SkillWork | null; action_id: string | null; count: number;
+/**
+ * `action_id` and `node_id` are the Action and task the row RECORDED, whether or not that Action can be shown. They key and order the
+ * groups, so unscoped work, work under an Action that cannot be shown and two Actions with one title stay apart. `work` is only what
+ * may be shown (null when no Action is shown). Neither internal identity is ever sent.
+ */
+export type SkillGroup = { skill: string; agent: string; work: SkillWork | null; action_id: string | null; node_id: string | null; count: number;
   content_check: { included: number; not_included: number; not_checked: number } }
 export type SkillStatisticsMember =
   | { session_id: string; relation: "selected" | "child"; counted: true; tool_calls_recorded: number; skill_tool_calls: { completed: number; error: number };
@@ -267,8 +271,12 @@ export class RetainedJournal {
    * not eligible is left out with no trace. The remaining children share one budget of `limits.rows` counted facts (tool-finished and
    * skill-loaded); the first child that would exceed it, and every later one, is returned as not counted. The budget is decided from
    * visible facts only, so a hidden row can change nothing.
+   *
+   * `issue` gives a child its handle. It is called synchronously, for a child only AFTER the selected Session and that child have been
+   * found eligible in this snapshot, and before the child is counted: a child that is omitted is never offered, so it spends no handle
+   * slot or label number, and a child `issue` cannot serve is left out and spends no budget.
    */
-  skillStatistics(input: { members: readonly string[]; boundary: number }): SkillStatisticsRead {
+  skillStatistics(input: { members: readonly string[]; boundary: number; issue: (session: string) => boolean }): SkillStatisticsRead {
     try {
       return withOwnerSnapshots([this.db], () => {
         const ids = input.members.map(id => uid(id, "session_id"))
@@ -279,7 +287,10 @@ export class RetainedJournal {
         let used = 0, exhausted = false
         for (const [index, session] of ids.entries()) {
           const relation = index === 0 ? "selected" : "child"
-          if (index > 0) { try { this.requireEligible(session, input.boundary) } catch { continue } }
+          if (index > 0) {
+            try { this.requireEligible(session, input.boundary) } catch { continue }
+            if (!input.issue(session)) continue
+          }
           const tally = exhausted ? undefined : this.tally(session, input.boundary)
           if (index > 0 && (!tally || used + tally.counted > this.limits.rows)) { exhausted = true; members.push({ session_id: session, relation: "child", counted: false }); continue }
           used += tally!.counted
@@ -312,7 +323,7 @@ export class RetainedJournal {
 
   /**
    * One Session's skill-loaded facts grouped by skill, shown agent label and the work recorded on the row. Work is the entry route's
-   * own derivation (Action title and task ID); a row whose Action is not shown has no work, whatever Action it named. The order is
+   * own derivation (Action title and task ID); a row whose Action is not shown has no shown work but keeps its recorded identity in the key. The order is
    * fixed here so the same facts always give the same bytes. Call inside the caller's snapshot.
    */
   private skillGroups(session: string, boundary: number, titles: Map<string, string | null>): SkillGroup[] {
@@ -325,21 +336,22 @@ export class RetainedJournal {
     for (const row of rows) {
       if (typeof row.skill !== "string" || typeof row.agent !== "string" || !integer(row.n) || typeof row.present !== "string"
         || (row.action_id !== null && typeof row.action_id !== "string") || (row.node !== null && typeof row.node !== "string")) throw new JournalGap("row")
-      const actionID = row.action_id as string | null
+      const actionID = row.action_id as string | null, node = row.node as string | null
       if (actionID !== null && !titles.has(actionID)) titles.set(actionID, this.actionTitle(actionID))
       const title = actionID === null ? null : titles.get(actionID) ?? null
-      const work = title === null ? null : { action: title, task: row.node as string | null }
       const agent = agentLabel(row.agent)
-      const key = JSON.stringify([row.skill, agent, work === null ? null : [actionID, work.task]])
-      const group = groups.get(key) ?? { skill: row.skill, agent, work, action_id: work === null ? null : actionID, count: 0, content_check: { included: 0, not_included: 0, not_checked: 0 } }
+      // The key is what was recorded, not what can be shown: an Action that cannot be shown still keeps its own groups.
+      const key = JSON.stringify([row.skill, agent, actionID, node])
+      const group = groups.get(key) ?? { skill: row.skill, agent, work: title === null ? null : { action: title, task: node }, action_id: actionID, node_id: node, count: 0,
+        content_check: { included: 0, not_included: 0, not_checked: 0 } }
       group.count += row.n
       group.content_check[row.present === "true" ? "included" : row.present === "false" ? "not_included" : "not_checked"] += row.n
       groups.set(key, group)
     }
     const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+    const nullFirst = (a: string | null, b: string | null) => a === null || b === null ? (a === null ? 0 : 1) - (b === null ? 0 : 1) : order(a, b)
     return [...groups.values()].sort((a, b) => order(a.skill, b.skill) || order(a.agent, b.agent) || (a.work === null ? 1 : 0) - (b.work === null ? 1 : 0)
-      || (a.work && b.work ? order(a.work.action, b.work.action) || order(a.action_id!, b.action_id!) || (a.work.task === null ? 0 : 1) - (b.work.task === null ? 0 : 1)
-        || order(a.work.task ?? "", b.work.task ?? "") : 0))
+      || (a.work && b.work ? order(a.work.action, b.work.action) : 0) || nullFirst(a.action_id, b.action_id) || nullFirst(a.node_id, b.node_id))
   }
 
   /** Every fact of the Session at or before `boundary`, ordered; only small metadata crosses the driver. */
