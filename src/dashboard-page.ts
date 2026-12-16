@@ -389,13 +389,17 @@ async function openJournal(target, via, key) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
     return
   }
-  // Remember which control opened the Session so Back can return focus to it, and where the reader was in this one.
+  // The departing entry remembers which control opened this Session (focus), and this Session entry remembers
+  // which entry opened it (openedFrom). Only a traversal from this entry back to that one is a return that puts focus
+  // on the invoking control; any other way into the departing entry (from the list, a Forward) is ordinary. Where the
+  // reader was in the departing journal is saved separately.
   savePosition()
   history.replaceState({ ...current, focus: current.view === "list" ? target.handle : key }, "")
   // "from" says what the previous history entry is, so Back to Sessions knows
   // whether the browser's own Back already reaches the list.
   current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: target.handle, label: target.label,
-    from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, ...(page.unavailable ? {} : markOf(page.facts)) }
+    from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
+    ...(page.unavailable ? {} : markOf(page.facts)) }
   history.pushState(current, "")
   enterSession(target, via, page, "")
 }
@@ -585,6 +589,10 @@ async function restart() {
 async function restore(state) {
   nav++
   if (!validState(state)) { changed(); return }
+  // Navigation intent: this is a RETURN (the invoking control is focused) only when the entry being left is the one this
+  // entry opened. Arriving from the Sessions list or by a Forward is ordinary: the reading position decides, not focus.
+  const departing = current
+  const returning = !!departing && departing.view === "session" && !!state.id && departing.openedFrom === state.id
   current = state
   const base = position(state)
   const handle = state.view === "session" ? state.handle : ""
@@ -609,7 +617,7 @@ async function restore(state) {
     if (!sameSession(next) || (last && next.facts.length && next.facts[0].at < last.at)) { changed(); return }
     page = { ...page, facts: page.facts.concat(next.facts), continuation: next.continuation }
   }
-  enterSession({ handle, label: state.label }, state.via || null, page, state.focus, positions.get(state.id))
+  enterSession({ handle, label: state.label }, state.via || null, page, returning ? state.focus : "", positions.get(state.id))
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history

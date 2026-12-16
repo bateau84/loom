@@ -1037,6 +1037,67 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
   })
 }
 
+// Navigation intent is decided by the traversal, not left behind on an entry: the invoking link is focused only on the
+// way back from the journal it opened. The whole composed journey, in one tab, at two layouts.
+for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320, rowHeight: 200 }]) {
+  test(`a composed journey keeps the reader's place through ordinary traversal, a named return and ordinary traversal again (${width} px)`, async () => {
+    await withSite(nativeInventory(familyRows), async (origin, site) => {
+      for (let i = 0; i < 109; i++) site.record("ses_0", "reviewer")
+      for (let i = 0; i < 3; i++) site.record("ses_1", "worker")
+      const tab = await openTab(origin, undefined, width)
+      tab.dom.rowHeight = rowHeight
+      await until("list", () => tab.dom.labels().length === 2)
+      tab.open("Session 1")
+      await until("first page", () => entriesOf(tab).length === 50)
+      tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
+      tab.click("more"); await until("third page", () => entriesOf(tab).length === 109)
+      const link = () => linksIn(tab, "children")[0]!
+      const topEntry = () => entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0)
+      const ordinaryBackAndForward = async () => {
+        tab.history.back()
+        await until("list", () => tab.dom.views()[0] === "list")
+        tab.history.forward()
+        await until("journal restored", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+      }
+      // 1. Ordinary Back and Forward keep the reader's place, with focus on the heading.
+      tab.dom.window.scrollTo(0, 400 + 77 * rowHeight)
+      const first = topEntry()
+      expect(first).toBeGreaterThan(60)
+      await ordinaryBackAndForward()
+      expect(topEntry()).toBe(first)
+      expect(tab.active()).toBe("h-session")
+      // 2. Visit the child and return by name: the invoking link is focused and in view.
+      tab.dom.window.scrollTo(0, 0)
+      link().click()
+      await until("child", () => tab.dom.text("h-session") === "Session 2")
+      tab.click("return")
+      await until("named return", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+      expect(tab.dom.active).toBe(link())
+      expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
+      // 3. Scroll to another deep entry and traverse ordinarily again: the place is kept, not the old link's.
+      tab.dom.window.scrollTo(0, 400 + 84 * rowHeight)
+      const second = topEntry()
+      expect(second).toBeGreaterThan(first)
+      await ordinaryBackAndForward()
+      expect(topEntry()).toBe(second)
+      expect(tab.dom.scrollY).toBeGreaterThan(400 + 70 * rowHeight)
+      expect(tab.active()).toBe("h-session") // Focus did not take the reader to the link.
+      // 4. A genuine return from the child still shows the invoking link, after all of that.
+      tab.dom.window.scrollTo(0, 0)
+      link().click()
+      await until("child again", () => tab.dom.text("h-session") === "Session 2")
+      tab.history.back() // The browser's own Back from the child is a return too.
+      await until("returned by Back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+      expect(tab.dom.active).toBe(link())
+      expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
+      // 5. Going Forward into the child again is not a return: focus is the child's heading.
+      tab.history.forward()
+      await until("child by Forward", () => tab.dom.text("h-session") === "Session 2")
+      expect(tab.active()).toBe("h-session")
+    })
+  })
+}
+
 test("the reading anchor is an entry, so it survives a different layout, and falls back to the nearest later entry when that entry is gone", async () => {
   await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
     for (let i = 0; i < 40; i++) site.record("ses_0", "reviewer")
