@@ -770,7 +770,7 @@ capture or user decision:
 | Links through `context_attachments` | **Not offered** | Not a validated relation | — |
 | Following a citation into another Session | **Not in this increment** | A probe set chosen among cited Sessions can depend on hidden targets (see "Cross-Session citations") | A later decision with a target-independent probe set, if genuine use needs it |
 | DS-004 Team panel, overlap strip | **Not in this slice** | Needs a whole-Session aggregate | A later page increment |
-| Recorded tool-call and skill-load counts of a Session and its direct children | **Backend built outside this slice; page not built** | [ARS-020](../spec/ars-020-session-skill-load-statistics.md) counts only facts under this decision's one fact rule, at one boundary, with counts shown as not counted when Loom recorded nothing. It adds no capture, retention or schema, and it says nothing about dispatches, durations, file edits or skill application | The page increment, after independent review and installed proof of ARS-020 |
+| Recorded tool-call and skill-load counts of a Session and its direct children | **Backend and page built locally; page not independently reviewed; not proven installed** | [ARS-020](../spec/ars-020-session-skill-load-statistics.md) counts only facts under this decision's one fact rule, at one boundary, with counts shown as not counted when Loom recorded nothing. It adds no capture, retention or schema, and it says nothing about dispatches, durations, file edits or skill application | Independent review of the page, then installed proof of ARS-020 and its page |
 
 ## Implementation status
 

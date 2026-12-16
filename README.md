@@ -228,8 +228,15 @@ record adds its verdict, as the agent's own, and the first 200 characters of its
 text.
 
 Beside the journal, a supporting column lists the agents the loaded entries
-name, with how many loaded entries name each, and the Related Actions of the
-Session (below about 1100 px it becomes a row above the journal). A portrait is
+name, with how many loaded entries name each, the Related Actions of the
+Session and its **Skill-load records** (below about 1100 px the column becomes a
+row above the journal, with the records closed until opened). The records are
+Loom's counts of completed native skill tool calls that returned skill text, for
+the Session and its direct child Sessions it could read, by skill, agent and the
+work recorded. A count is a record, not proof the skill was applied; "Not counted"
+is never 0; children Loom cannot read and a child's own children are not included
+and no total is shown. They are read when the Session is opened and do not update
+while the page is open. A portrait is
 shown only for a configured agent named exactly General, Coder, Reviewer,
 Debugger or Researcher; anyone else gets a plain monogram. A portrait says
 nothing about role or authority. The fixed coverage note, with its list of what

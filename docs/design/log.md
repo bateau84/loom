@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Added "Skill-load records in the supporting column" to [DS-004](design-spec/ds-004-loom-ltd-journal.md) and updated its index entry, the "Fourth slice" note on skill counts, the supporting-column layout statement and the [README](/README.md): the page shows [ARS-020](/docs/architecture/spec/ars-020-session-skill-load-statistics.md)'s recorded skill-load counts for the selected Session and its eligible direct child Sessions, nested, with separate breakdowns by skill, agent and recorded work; zero, not counted and uncounted stay different; no total, dispatch, duration or file-edit number is shown. Built locally; not independently reviewed, not installed, not activated. No requirement, route, wire shape or ADR rule changed.
+
 - Added a note to the "Fourth slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) for the next page increment: the Team panel stays unbuilt, a backend for recorded skill-load counts now exists ([ARS-020](/docs/architecture/spec/ars-020-session-skill-load-statistics.md)), and the page must show its fixed wording (a count is not proof of application; not counted is never 0). Dispatch counts, target agents, durations and file edits have no source. No accepted design changed.
 
 - Corrected the "Visual fidelity correction" section of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after independent assessment `b60c280a`: whether Coverage and limitations is open belongs to its history entry (a fresh Session starts closed; Back, Forward and a view switch restore what that entry had), and the section's blanket claim that all earlier behavior is unchanged now names that one state. No requirement or ADR wording changed.

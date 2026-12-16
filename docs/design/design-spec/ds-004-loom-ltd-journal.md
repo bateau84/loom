@@ -425,8 +425,8 @@ when something changed or cannot be read.
 
 ## Fourth slice: retained journal, entry evidence and task links (M3; installed review E2E-003 passed as a controlled run; integrated locally, not activated)
 
-> **Team panel, skill counts (a note for the next page increment).** The Team panel stays
-> unbuilt. A backend now exists for one part of it: [ARS-020](../../architecture/spec/ars-020-session-skill-load-statistics.md)
+> **Team panel, skill counts.** The Team panel stays
+> unbuilt. A backend exists for one part of it: [ARS-020](../../architecture/spec/ars-020-session-skill-load-statistics.md)
 > returns, for the selected Session and each eligible direct child, how many tool calls
 > and how many successful native skill loads Loom recorded, by skill, agent and the Action
 > and task recorded on the receipt. The page must show ARS-020's fixed wording unchanged:
@@ -435,8 +435,9 @@ when something changed or cannot be read.
 > counted" is never shown as 0; and children beyond what this site can read are not
 > counted and their number is not shown. Dispatch counts, unique versus resumed
 > dispatches, target agents, time per dispatch and most-edited files have no source
-> (ADR-008) and stay out of the Team panel until a source is accepted. This note changes
-> no accepted design and builds no page; the page waits for the visual-fidelity slice.
+> (ADR-008) and stay out of the Team panel until a source is accepted. The page now shows the
+> counts, as described under "Skill-load records in the supporting column" below; the Team panel
+> itself (selecting an agent, portraits of a team) is still not built.
 
 [ADR-007](../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md)
 reads, for a Session the catalog admitted, the Session's own retained records in
@@ -548,8 +549,9 @@ rule given under "Coverage" below, not a blanket rule.
   the reading column holds the journal and a 254 px supporting column sits at its
   right from about 1100 px. Below that width the supporting column becomes a compact
   row above the journal, first in reading order, as the "Reflow" checks require.
-  A Session with nothing to put in it has no supporting column, and the journal
-  takes the width. The view links keep their thick underline for the current view
+  Before the skill-load records below, a Session with nothing to put in it had no
+  supporting column and the journal took the width; now an opened Session always has
+  the records disclosure, which says what it could not count. The view links keep their thick underline for the current view
   and still appear only when a Plan is readable.
 - **Entries.** Time, portrait and text share one row, with the fine vertical
   thread as a reading guide only. Each entry reads actor, then kind, then a
@@ -598,6 +600,75 @@ rule given under "Coverage" below, not a blanket rule.
   first entry; the overlap strip; working-directory grouping; Session date and
   intent; the "Jump to return" and child-assignment links of the study. Building any
   of them needs data the page does not have.
+
+## Skill-load records in the supporting column (built locally; not activated)
+
+The operator's priority is usefulness: the main Session is the hub, and the reader
+should see how many skill loads Loom recorded for it and for the Sessions it
+created. This increment shows the answer of [ARS-020](../../architecture/spec/ars-020-session-skill-load-statistics.md)
+in the supporting column. It adds no route beyond ARS-020's, no capture, no schema,
+no configuration and no new design language: the disclosure, list and "not counted"
+treatments are the supporting column's existing ones.
+
+- **Where.** A native **Skill-load records** disclosure after Related Actions. Beside
+  the journal it is open on arrival. Above the journal (below about 1100 px) it is
+  closed on arrival, so the journal stays first, and its summary always says what is
+  in it: the headline ("9 loads in this Session · 4 child Sessions", "not counted"),
+  "reading", or why nothing is shown ("not available", "couldn't be read", "unexpected
+  answer"). Whether it is open belongs to its history entry, as Coverage and
+  limitations and Related Actions do: a fresh arrival takes the default above, and
+  Back, Forward and a view switch bring back what that entry had.
+- **Hierarchy.** The selected Session, with its eligible direct child Sessions
+  nested beneath it in the host's order. A child's name links to its own journal
+  exactly as the Child Sessions links do (the same way back, with focus returning to
+  that family link). That is the host's creation-time family. It is not a statement of
+  which call started the child, and the page shows no dispatch, target agent, duration
+  or file edit.
+- **What each Session shows.** Skill loads recorded; tool calls recorded (any tool);
+  skill tool calls completed and ended in error. Then three separate breakdowns:
+  loads **by skill** and **by agent**, each a sum of the groups below it and ordered
+  by count, and loads **by work**, one row per recorded group with its work, skill,
+  agent, count and what Loom's check of the installed skill text found. Rows are never
+  merged. Identical shown work can be different Actions or tasks, and "No work shown"
+  does not mean no work was selected; the page says so beside the work sentence.
+- **Zero, not counted, uncounted.** "Skill loads recorded: 0" means Loom recorded tool
+  calls and no load. "Not counted: Loom recorded no tool calls for this Session" means
+  nothing was recorded, and shows no number. A child the answer marks as not counted
+  shows "Not counted" with the reason (the answer reached the most records Loom adds
+  up at once) and no number. An unqualified host says it cannot read child Sessions
+  and that this is not a statement that there are none.
+- **No total.** The page adds no number across Sessions. Children this site cannot
+  read, beyond 50 or over the answer's budget are missing, and a child's own children
+  are never in it, so a sum would read as a total it is not.
+- **Fixed words.** ARS-020's sentences are visible and unchanged: a count is Loom's
+  record of completed native skill tool calls that returned skill text and is not
+  proof the skill was applied; work is the Action and task selected when the call
+  started; a child is the host's creation-time child and not proof which call started
+  it; children that cannot be read, beyond 50, and a child's own children are not
+  included and their number is not shown.
+- **Freshness.** The records are read when a Session is entered and read again on every
+  Back, Forward, view switch back to Timeline or named return. The panel says when
+  this page read them and that they do not update while the page is open. While a read
+  is outstanding the panel says it is reading and shows no earlier numbers; an answer
+  for a Session the reader has left is dropped. An answer the page does not accept
+  (any field outside the closed set, a sum that does not add up, a null where a count
+  was recorded, a counted child after an uncounted one) is one plain status with no
+  numbers; it is not the changed view and the journal stays usable. Unavailable and
+  unreachable are the same, each with its own words.
+- **Focus and reading place.** Nothing here takes focus, and the records arrive after
+  the Session is shown. When the reader has scrolled, the entry at the top of the
+  window stays where it was when the records change the height above it.
+- **Evidence.** Page tests over the real listener, owner, statistics projection and
+  Store, with seven targeted breakages each caught; and a run of the real page in
+  Chromium 149 on fixture content only, at 1280 px, at 320 CSS px and at 320 CSS px
+  with every font size of the stylesheet doubled, covering the states above, keyboard
+  operation, focus outline, target size, computed text contrast, horizontal overflow,
+  Back and Forward, late and stale answers, and the reading place with a late answer
+  (with and without Chromium's own scroll anchoring). It is not an independent review,
+  an installed-host proof, an assistive-technology review or WCAG certification.
+- **Still not built.** Dispatch counts, unique versus resumed dispatches, dispatches by
+  agent, time per dispatch, file edits and most-edited files (no source, ADR-008, or no
+  accepted capture), and selecting an agent in the supporting column.
 
 ## Assignment evidence on the local site (ADR-008)
 

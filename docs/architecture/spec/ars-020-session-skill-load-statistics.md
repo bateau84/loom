@@ -8,7 +8,7 @@ timestamp: 2026-12-16T00:00:00Z
 
 # ARS-020 — Session skill-load statistics
 
-**Status:** Proposed contract with a local backend built on the baseline `94800221`. The projection, the route and the conformance cases S1–S10 below exist and pass locally. A first independent review failed two points (handles issued before eligibility; recorded work identity folded when its Action cannot be shown). Both are corrected here and need an independent recheck. Not proven on an installed host, not activated. The page that shows these numbers is a separate increment. The Architect's contract (Loom Action `e3d57090`, record `050e7b59`) numbered this ARS-019; that number already belongs to [ARS-019](ars-019-independent-permission-admission.md), so this specification is ARS-020.
+**Status:** Proposed contract with a local backend built on the baseline `94800221`. The projection, the route and the conformance cases S1–S10 below exist and pass locally. A first independent review failed two points (handles issued before eligibility; recorded work identity folded when its Action cannot be shown); the correction passed an independent recheck. The page that shows these numbers is built locally on the visual base (DS-004, "Skill-load records in the supporting column"); it has not had an independent review. Not proven on an installed host, not activated. The Architect's contract (Loom Action `e3d57090`, record `050e7b59`) numbered this ARS-019; that number already belongs to [ARS-019](ars-019-independent-permission-admission.md), so this specification is ARS-020.
 
 An operator watching a Session asks how much skill use it recorded and how it split between the main Session and the Sessions it created. Loom can answer that from rows it already keeps. It cannot say that a skill was applied, which dispatch created a child, how long anything ran, or which files were edited. This specification fixes what is counted, what each number means, and what is never shown as a number.
 
@@ -30,7 +30,7 @@ In: recorded successful native skill-load receipts and recorded finished tool ca
 
 ## Seam
 
-`RetainedJournal.skillStatistics`, reached as `EngineeringHistory.sessionSkillStatistics({ members, boundary })`, reads every member in one `withOwnerSnapshots` snapshot. `members` is the selected Session first, then its children in the host's list order. It uses the same `factRule`, `requireEligible` and `agentLabel` as the journal, and the entry route's work derivation (Action title and task ID only; no task title or revision). The owner, `createSessionJournal(...).statistics(handle, send)`, reuses admission, the child read (`readRetainedChildren`, shared with the family links), `handles.issue` and the one synchronous hand-over of `finish`.
+`RetainedJournal.skillStatistics`, reached as `EngineeringHistory.sessionSkillStatistics({ members, boundary, issue })`, reads every member in one `withOwnerSnapshots` snapshot. `members` is the selected Session first, then its children in the host's list order. `issue(session)` is the owner's synchronous callback that gives a child its handle; it is called only after the selected Session and that child are found eligible in the same snapshot, and a child it cannot serve is left out. The projection uses the same `factRule`, `requireEligible` and `agentLabel` as the journal, and the entry route's work derivation (Action title and task ID only; no task title or revision). The owner, `createSessionJournal(...).statistics(handle, send)`, reuses admission, the child read (`readRetainedChildren`, shared with the family links), `handles.issue` and the one synchronous hand-over of `finish`.
 
 ## Order of one request
 
@@ -94,7 +94,7 @@ The cases are in `tests/dashboard-statistics-native.test.ts` (with `tests/helper
 
 ## Limits and open work
 
-- The corrected revision has not been independently rechecked and has not been run on stock OpenCode 2.5.1 with the built revision. Neither is claimed here.
+- The backend and the page have not been run on stock OpenCode 2.5.1 with the built revision, and the page has not been independently reviewed. Neither is claimed here.
 - A count of facts says what Loom recorded, not what happened. A skill call whose receipt Loom did not write is a tool call and not a load.
 - The number of groups is bounded by the number of facts (at most the row bound), not by a separate cap. A Session with very many distinct skill, agent and work combinations returns a correspondingly large answer.
-- The page, the Team panel and every number of dispatches, durations and file edits stay unbuilt. They need a source Loom does not have (ADR-008) or new authorized capture.
+- The Team panel and every number of dispatches, durations and file edits stay unbuilt. The page shows no total over the Sessions, because the members that are missing from the answer (unreadable, beyond 50, over the budget, a child's own children) would make it read as one. They need a source Loom does not have (ADR-008) or new authorized capture.
