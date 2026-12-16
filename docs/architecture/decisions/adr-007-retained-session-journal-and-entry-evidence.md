@@ -6,19 +6,23 @@ tags: [architecture, history, dashboard, sessions, evidence, journal]
 timestamp: 2026-12-16T00:00:00Z
 ---
 
-**Status:** Proposed, fourth revision. A focused critic reconciliation is still
-to come before acceptance and implementation. This decision raises no user
-question. Every class below is eligible under existing authority or withheld
-at a named real boundary, and the user's rule `8ae14312` is kept in its exact
-scope.
+**Status:** Accepted for implementation on the static contract of the fourth
+revision (`f3d9380`, blob `bd9c3433`; critic QA `57abb4d0` approved it). **Implemented
+locally** on the assembled candidate: the retained journal, entry route, typed
+links and task links (t3-4) and the page that shows them (t3-5). **Not yet proven
+on the installed plugin (E2E-003 is pending) and not activated.** See
+"Implementation status". This decision raised no user question. Every class
+below is eligible under existing authority or withheld at a named real
+boundary, and the user's rule `8ae14312` is kept in its exact scope.
 
-Static decision: no code, capture, persistence, configuration or runtime
-change. Sources: Loom at `4c70450648faae8e7ba759ff685a322e143c765d`, whose
+The contract below is the static decision; it adds no capture, persistence,
+Store schema or configuration change. Sources: Loom at
+`4c70450648faae8e7ba759ff685a322e143c765d`, whose
 `src/` tree equals the gate-passing `229fd72`. The OpenCode facts come from
 ADR-005, ADR-008 and the t3-2 research (`5939a3f6`). The SDK's
 `SessionListInput.parentID` was read from the installed `@opencode/client`
-types that `@opencode/plugin` 2.4.2 uses. Nothing was observed on an installed
-host.
+types that `@opencode/plugin` 2.4.2 uses. Nothing in the decision itself was
+observed on an installed host.
 
 This revision corrects the task-link cutoff of `f74055e` (blob `018f666c`)
 after critic QA `b585df81` and concern `0f19eeec`. It follows `2f22194`'s
@@ -765,6 +769,32 @@ capture or user decision:
 | Following a citation into another Session | **Not in this increment** | A probe set chosen among cited Sessions can depend on hidden targets (see "Cross-Session citations") | A later decision with a target-independent probe set, if genuine use needs it |
 | DS-004 Team panel, overlap strip | **Not in this slice** | Needs a whole-Session aggregate | A later page increment |
 
+## Implementation status
+
+What is built, and what is not (system facts; the review and gate record is in
+the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
+
+| Part | State |
+| --- | --- |
+| Owner and projection (t3-4): `src/retained-journal.ts`, `src/session-journal.ts`, `src/session-catalog.ts`, `src/session-actions.ts`, `src/engineering-history.ts` | Built on the local candidate. The journal route reads a Session's retained rows with `scope: retained` and the per-kind keys above, admitted on every read, with the `this-instance` fallback kept for a Session that left scope. The entry route opens one entry by a sealed handle. Typed links, the copied-choice rule, family eligibility and Part B task links (one roster of deciding reports per Plan answer; a roster that cannot be settled is the single unavailable answer) are implemented. One rule decides whether a stored row is a journal fact, and the row bound, the page, an entry, every typed relation and the pairing counts all use it. The accepted wire is the one in "3. Routes and wire". |
+| Page (t3-5): `src/dashboard-page.ts` | Built. Closed readers for the retained wire, **Entry details** in place, links with a named return, task report links, the fixed coverage note with ADR-008's passage, the out-of-scope fallback, and a fresh read on Back, Forward and Plan to Timeline with the opened entries restored by handle. DS-004 "Fourth slice" describes what a reader sees. |
+| Local proof | Focused native suites compose the real Store, owner, listener and page script (`tests/dashboard-entries-native.test.ts`, the Plan and page suites, and the retained-journal, contract and task-link suites). They show the accepted wire, the Confirmation falsifiers that can be run locally and the page behavior in a fake browser and in a real Chrome smoke. They are local tests, not installed proof. |
+| Installed proof | **Not done.** E2E-003 on the file-installed plugin (OpenCode 2.5.1, real Chromium, restart between two server processes, rows from real tool calls) is pending. The installed plugin does not serve this journal yet. |
+| Repository gate | Not run on the assembled candidate. |
+| Activation | Not activated. |
+
+**Cost limit (advisory, not a measured browser result).** Deciding the one fact
+rule for every page costs about 0.6 s a page at 30,000 facts in the producer's
+synthetic long-journal case, against about 0.2 s before the rule was
+unified, so reading that journal to its 100,000-fact bound page by page takes
+minutes. This decision sets no duration promise ("Order, paging and bounds"),
+the page uses a 15-second limit per request and not a limit on the traversal, and
+no optimization was applied. Whether a real journal's reading time is acceptable
+is a question for the installed review and genuine use, not settled here.
+
+**Limits of what is shown.** No installed behavior of any kind is claimed. The
+promises in "Implementable slice and what stays unmet" stay unmet as listed.
+
 ## Options considered
 
 1. **Retained rows, per-read admission, a read boundary and the `8ae14312`
@@ -964,8 +994,13 @@ Genuine operator work remains M4.
 
 ## Changes to other documents
 
-Applied only when this decision is accepted, with the implementation. General
-reconciles indexes and logs.
+**Applied** with the assembled local candidate: ADR-005, ADR-006, ADR-004,
+DS-004, ADR-008's status wording, BR-010's "Realized by", the decisions index,
+and the architecture, design and requirements logs and indexes. **Not applied:**
+the DS-004 Team panel (stays unbuilt) and anything that would say the journal is
+installed or activated, because E2E-003 has not run.
+
+The list below is the change that was required of each document.
 
 - **ADR-005:**
   - The status says the journal reads retained rows for an admitted Session

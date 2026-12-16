@@ -9,7 +9,10 @@ timestamp: 2026-12-16T00:00:00Z
 **Status:** Proposed, fourth revision. **Implemented locally** as the
 projection and routes (t2-2, independent review PASS at `45907cd`) and the
 page (t2-3). The page passed the independent controlled installed review
-(E2E-002, assessment `f0eddd16`, at `8a19251`); it is **not activated**. Task links (Part B) are not built. See "Implementation status".
+(E2E-002, assessment `f0eddd16`, at `8a19251`); it is **not activated**. Task links
+(Part B) are realized by [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md)
+section 4 and implemented on the assembled local candidate; they are not proven on
+the installed plugin (E2E-003 pending). See "Implementation status".
 No user question and no further specification round is needed. It
 replaces the blocked revision `6b23336` and the earlier proposals `3ae71a6`
 and `88fa4ca` (see "Revision history"). Product basis: the user's direct
@@ -260,7 +263,7 @@ accepted by the user.
 | --- | --- | --- |
 | Plans "not released" (ADR-004 table) | Derived, pending eligibility | Replaced by this decision. |
 | Witness-only ties, title provenance, label class, neutral "Action N", withheld goal and details (earlier ADR-006 revisions) | Derived | Withdrawn by this revision. |
-| Live-only journal and its closed "never in the response" list (tool and skill names, outcomes, text) (ADR-005 §B) | Derived from the record-origin question (`b806a8ba`, `5317309e`); `8ae14312` was a user choice inside that framing, kept by `f2f8bc8e` for witnessed facts | **Not changed here.** `f2f8bc8e` requires retained history to be proven separately, without reconstituting the witness. That journal decision is separate from t2-1; it also closes the task-link gap for past reports. |
+| Live-only journal and its closed "never in the response" list (tool and skill names, outcomes, text) (ADR-005 §B) | Derived from the record-origin question (`b806a8ba`, `5317309e`); `8ae14312` was a user choice inside that framing, kept by `f2f8bc8e` for witnessed facts | **Not changed here; resolved by [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md).** `f2f8bc8e` required retained history to be proven separately, without reconstituting the witness. ADR-007 reads the Session's own retained rows for an admitted Session and keeps the witness only as the fallback, and so closes the task-link gap for past reports. |
 | Localhost, read-only, no pairing, no inherited native permissions, no protected or enriched material, raw native originals or primary transcript | Accepted (`a47d738d`, `cbbab647`) | Kept. |
 | "Explicit positive source-owner eligibility at release" (`cbbab647`) | Accepted wording | Realized as: the project's Loom owner reads its own Store for the selected Session's own ties, consistent with `f2f8bc8e` ("a Session need not have run in the serving process to be readable from an independently eligible retained source"). Not per-field approval and not live-only. |
 
@@ -299,6 +302,20 @@ fresh read). How the specifier's clauses are realized:
 
 ## Task links (Part B, separate increment)
 
+**Realized by [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md)
+section 4, which replaces the mechanics below.** ADR-007 gives the contract that
+is built: `progress.last_report.entry = { "session", "entry" }` exactly when the
+deciding report row is identified by record identity and is a fact of the
+reporting Session's eligible retained journal; the task positions considered are
+fixed by the visible answer (more than 50 positions with a last report means no
+links and no Session is probed); the Plan route first reads the admission of each
+reporting Session, and a roster of deciding reports that cannot be settled is the
+single unavailable answer; the page reads the target's journal up to its
+100,000-fact bound, not 1,000 pages. The Plan route's other behavior is unchanged.
+It is implemented on the assembled local candidate, not proven on the installed
+plugin (E2E-003 pending). The original description follows as the intent it
+realizes.
+
 DS-004 and SC-010 let the reader follow a task to "the exact related journal
 entry when established". This is **not part of the core Plan view (t2-2)**,
 which neither changes nor depends on the journal wire. It is a separate,
@@ -323,10 +340,12 @@ coordinated change, scheduled by General after t2-2:
   focuses the entry, and Back returns to the Plan with the task focused; an
   entry no longer found gives "This view changed".
 
-**Limit:** a report the journal does not release (recorded before the serving
-instance started, or not witnessed by it) gets no link until the journal's
-retained-history scope is decided (see "Derived restrictions"). Report text
-stays with evidence drill-down (M3).
+**Limit (resolved by ADR-007):** this section first said a report the journal
+does not release (recorded before the serving instance started, or not witnessed
+by it) gets no link until the journal's retained-history scope is decided. That
+scope is now decided: a retained report of an admitted Session gets a link when
+ADR-007 section 4 holds, and a report the journal does not release still gets
+none. Report text and evidence are the entry details of ADR-007 (M3).
 
 ## Reuse of the earlier partial projection
 
@@ -437,11 +456,13 @@ coder; independent review afterwards):
 18. **Journal untouched:** the journal route's bytes are unchanged by the
     core; its page parser still accepts exactly three fact keys.
 
-Part B (task links), when scheduled: a completion released by a witnessed
-Session's journal gives `last_report.entry` and following it focuses that
-exact fact; a report the journal does not release gives no `entry`; matching
-by time, agent or kind never produces one; the amended parser accepts the
-fourth key and rejects any other.
+Part B (task links): checked by ADR-007's Confirmation (the task-link cases),
+which replaces this paragraph's witnessed-only wording: a report the retained
+journal releases gives `last_report.entry` and following it focuses that exact
+entry; a report the journal does not release gives no `entry`; matching by time,
+agent or kind never produces one; the page's parser accepts the optional key and
+rejects any other. Item 18 above describes the core Plan view as it was before
+Part B and stays true of it.
 
 Installed, controlled (E2E-002; owner: reviewer; ordinary installed plugin,
 desktop browser, a scripted local model provider and the registered Loom tools,
@@ -469,8 +490,8 @@ saved Plan, tasks and revision; a genuine Session with two independently
 expandable Plans; genuine unplanned work; and the work trail to permitted
 originals, with return.
 
-Only once Part B ships: a task link followed into the journal and back, where
-the report is released by that journal.
+Part B on genuine work, which M4 owns: a task link followed into the journal and
+back, where the report is released by that journal.
 
 ## Implementation status
 
@@ -484,8 +505,8 @@ the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
 | Closed wire on the page | The page accepts only the exact answers described under "Routes and wire". Anything else (an extra key, an unknown tie, state or kind, a repeated handle, another Session's label, a revision that is not a positive integer, a parent that is not of a higher level, a dependency outside the revision) is one plain failure and nothing is rendered. |
 | History entries | A Session entry records its view and, for a Plan entry, the Plans the reader had open with their revisions and which of their task details were expanded (as positions in that revision, never text), plus how many Actions had been read. Back re-reads all of it through the same routes and opens the remembered details only in a Plan whose revision is the one read. A Plan or Action that moved since, or is no longer listed, is the changed view and nothing of the old Plan is shown. No handle, title or text goes into an address. |
 | Report times | The Plan view says "Times are when Loom recorded each report". A report retained from an earlier process is shown under that wording; the Timeline's own wording about this OpenCode instance stays on the journal. |
-| Task links (Part B) | Not built. Tasks show their status and last report without a link to a journal entry. |
-| Report text, evidence disclosures | Not built (M3). |
+| Task links (Part B) | Built on the assembled local candidate through ADR-007 section 4 (owner, `last_report.entry`, and the page's report link with its named return to the Plan). Not proven on the installed plugin (E2E-003 pending) and not activated; the installed review E2E-002 above was of the Plan view without them. |
+| Report text, evidence disclosures | Built on the assembled local candidate as ADR-007's entry details; same installed-proof status as task links. |
 
 Honest limits of what has been shown: the installed review (E2E-002) was a
 controlled run (ordinary installed plugin, desktop Chromium at 1280 and 320 CSS
@@ -541,5 +562,8 @@ saved Plan" and "Plan unavailable", task and planning details, last report,
 "Third slice", and "Entry and access" in the design owner's wording from
 `f2f8bc8e`, with the one-instance limits kept in the slice notes.
 
-**Not applied:** **ADR-005 §B**, only with Part B: the `entry` key, fact-key
-list and parser.
+**Applied with Part B** (assembled local candidate; ADR-007 "Changes to other
+documents"): **ADR-005 §B**'s `entry` key, fact-key list and parser, as ADR-005's
+status, "Fields" and "Route" notes and ADR-007's wire; this ADR's Part B and
+"Limit" paragraphs and the live-only row of "Derived restrictions", resolved above;
+the Plan route's reporting-Session admission pre-read, recorded in Part B.

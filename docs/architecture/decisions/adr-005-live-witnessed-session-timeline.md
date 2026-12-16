@@ -26,6 +26,16 @@ cited at `bf51efcd368b532de45c929ec9d9b7f6d39d4687` (runtime code unchanged in
 Earlier versions (`32d9d50`, `d502758`) released content without a positive
 basis; this version replaces them.
 
+**Retained rows ([ADR-007](adr-007-retained-session-journal-and-entry-evidence.md)).**
+For a Session the catalog admits on a read, the journal now reads the
+Session's own retained Loom rows, so it reaches back past this instance. The
+witness, the §B journal and the user's rule `8ae14312` described here are kept
+unchanged as the `this-instance` fallback (a Session that left this site's
+scope shows only the facts this instance witnessed). A1 and B1 are kept for
+every journal. ADR-007 is implemented on the assembled local candidate, not
+proven on the installed plugin (E2E-003 pending) and not activated; the
+installed E2E-001 result below describes the §B journal only.
+
 # Witness host-bound Session events; release a closed, attributed Session timeline
 
 ## Decision
@@ -354,6 +364,12 @@ reviewer's journal shows "Session 4 · Parent: Session 2", then
 
 ### Fields
 
+*For a Session admitted on the read, ADR-007 extends these fields: every fact also
+carries `entry`, and per kind the keys in ADR-007 "Journal route (extended)", with
+`scope: retained`. ADR-007's class table replaces the "Never in the response" list
+below for that case (native IDs, record IDs and ledger positions are still never
+sent). This section describes `scope: this-instance`, the fallback.*
+
 | Field | Source | Rule |
 | --- | --- | --- |
 | Session label and handle | The catalog's existing handle map (ADR-004) | Same random handle and "Session N" label. |
@@ -448,7 +464,10 @@ the host and does not use the catalog's `select`.
 
 `POST /catalog/session/timeline` with JSON `{ "handle": string,
 "continuation"?: string }`, behind the same loopback listener, same-origin gate
-and request limits as the ADR-004 catalog routes. Response:
+and request limits as the ADR-004 catalog routes. The body below is the
+`this-instance` answer. For an admitted Session ADR-007 adds `scope` and the
+per-kind fact keys to it, and a new entry route; the request is unchanged.
+Response:
 
 ```json
 {
@@ -631,6 +650,9 @@ Action's other milestones.
      pages (a cap that is not derived from the row bound, because pages shorten at
      tie groups); past it the view is "This view changed", not a shorter journal.
      The reading boundary was refined by the third correction below.
+     *Superseded by ADR-007 on the assembled candidate:* the 1,000-page cap is
+     replaced by a read that continues while the journal holds fewer than its bound
+     of 100,000 facts, however short the pages (DS-004 "Fourth slice").
 - **Third correction after the second installed review** (assessment `5d937354`,
   concerns `4c557092` and `197c611e`), which confirmed the stale-continuation
   detection and the changed-view cases and found two gaps in the return and Back
