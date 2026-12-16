@@ -615,15 +615,22 @@ treatments are the supporting column's existing ones.
   closed on arrival, so the journal stays first, and its summary always says what is
   in it: the headline ("9 loads in this Session · 4 child Sessions", "not counted"),
   "reading", or why nothing is shown ("not available", "couldn't be read", "unexpected
-  answer"). Whether it is open belongs to its history entry, as Coverage and
+  answer"). One polite live status, always rendered and outside the disclosure, says
+  the same when a read starts and when it ends, so a read that finishes while the
+  disclosure is closed is still announced; the status line inside the disclosure is
+  not live, so nothing is announced twice. Whether it is open belongs to its history entry, as Coverage and
   limitations and Related Actions do: a fresh arrival takes the default above, and
   Back, Forward and a view switch bring back what that entry had.
 - **Hierarchy.** The selected Session, with its eligible direct child Sessions
-  nested beneath it in the host's order. A child's name links to its own journal
-  exactly as the Child Sessions links do (the same way back, with focus returning to
-  that family link). That is the host's creation-time family. It is not a statement of
-  which call started the child, and the page shows no dispatch, target agent, duration
-  or file edit.
+  nested beneath it in the host's order. A child's name links to its own journal and
+  has an identity of its own, apart from the Child Sessions link for the same child.
+  Coming back (the named return or the browser's Back) puts focus on the control that
+  was used, once the records are read again: until then focus rests on the Session
+  heading, and it moves only if it is still there (a reader who has moved on keeps
+  their place). If that link is no longer in the answer, or the reader had closed the
+  disclosure, focus goes to the disclosure's summary, the panel they came from. That
+  is the host's creation-time family. It is not a statement of which call started the
+  child, and the page shows no dispatch, target agent, duration or file edit.
 - **What each Session shows.** Skill loads recorded; tool calls recorded (any tool);
   skill tool calls completed and ended in error. Then three separate breakdowns:
   loads **by skill** and **by agent**, each a sum of the groups below it and ordered
@@ -649,23 +656,30 @@ treatments are the supporting column's existing ones.
 - **Freshness.** The records are read when a Session is entered and read again on every
   Back, Forward, view switch back to Timeline or named return. The panel says when
   this page read them and that they do not update while the page is open. While a read
-  is outstanding the panel says it is reading and shows no earlier numbers; an answer
-  for a Session the reader has left is dropped. An answer the page does not accept
+  is outstanding the panel says it is reading and shows no earlier numbers. Leaving the
+  Session view for the Sessions list ends the records' work: the panel and its live
+  status are emptied at once, and an answer that arrives later, or one for a Session
+  the reader has since left through a link, is dropped. An answer the page does not accept
   (any field outside the closed set, a sum that does not add up, a null where a count
   was recorded, a counted child after an uncounted one) is one plain status with no
   numbers; it is not the changed view and the journal stays usable. Unavailable and
   unreachable are the same, each with its own words.
-- **Focus and reading place.** Nothing here takes focus, and the records arrive after
-  the Session is shown. When the reader has scrolled, the entry at the top of the
+- **Focus and reading place.** Reading, success and failure never move focus; the only
+  focus the records give is the return to a child's link described under "Hierarchy".
+  The records arrive after the Session is shown. When the reader has scrolled, the entry at the top of the
   window stays where it was when the records change the height above it.
 - **Evidence.** Page tests over the real listener, owner, statistics projection and
-  Store, with seven targeted breakages each caught; and a run of the real page in
-  Chromium 149 on fixture content only, at 1280 px, at 320 CSS px and at 320 CSS px
-  with every font size of the stylesheet doubled, covering the states above, keyboard
-  operation, focus outline, target size, computed text contrast, horizontal overflow,
-  Back and Forward, late and stale answers, and the reading place with a late answer
-  (with and without Chromium's own scroll anchoring). It is not an independent review,
-  an installed-host proof, an assistive-technology review or WCAG certification.
+  Store, with targeted breakages each caught; and runs of the real page in Chromium on
+  fixture content only, at 1280 px, at 320 CSS px and at 320 CSS px with every font
+  size of the stylesheet doubled, covering the states above, keyboard operation (Tab to
+  a child link, Enter, the named return and the browser's Back, with the focus
+  outline), target size, computed text contrast, horizontal overflow, late and stale
+  answers, the reading place with a late answer (with and without Chromium's own scroll
+  anchoring), and the accessibility tree of the closed panel at 320 CSS px with doubled
+  text (the live status is a polite status outside the disclosure, not ignored, and its
+  text follows the pending, success and failure states while focus stays put). It is
+  fixture evidence: not an installed-host proof, a test with a screen reader or other
+  assistive technology, or WCAG certification.
 - **Still not built.** Dispatch counts, unique versus resumed dispatches, dispatches by
   agent, time per dispatch, file edits and most-edited files (no source, ADR-008, or no
   accepted capture), and selecting an agent in the supporting column.

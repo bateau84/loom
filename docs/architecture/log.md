@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Removed review-pending wording from [ARS-020](/docs/architecture/spec/ars-020-session-skill-load-statistics.md)'s status and limits and from the [ADR-007](/docs/architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md) slice row (status that belongs to the work record, not to lasting specifications); the local-versus-installed distinction is kept. No wire shape, rule or conformance case changed.
+
 - Reconciled [ARS-020](/docs/architecture/spec/ars-020-session-skill-load-statistics.md) and the [ADR-007](/docs/architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md) slice-table row with the page that now shows the counts: the specification's status records that the correction passed its independent recheck and that the page is built locally and not independently reviewed; its seam example now includes the owner's synchronous `issue` callback (the advisory in the recheck); and it says why the page shows no total over the Sessions. No wire shape, rule or conformance case changed.
 
 - Corrected [ARS-020](/docs/architecture/spec/ars-020-session-skill-load-statistics.md) after independent review: a child is given its handle only after the selected Session and that child are found eligible in the same snapshot (so an omitted child takes no handle slot or label number, and a child that cannot be given a handle spends no budget), and a skill group is keyed by the Action and task the row recorded, so work whose Action cannot be shown no longer folds into one group. Nothing is added to the wire and no accepted decision changed. Review verdicts stay in the Loom Action.
