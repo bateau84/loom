@@ -155,6 +155,41 @@ test("after a restart the same Actions and Plans read from the stored work, unde
   })
 })
 
+test("an agent label the registered writer accepts keeps its report valid for progress, context and the Plan detail alike", async () => {
+  await withDirectory(async directory => {
+    const o = await owner(directory)
+    try {
+      // The control (a configured-style ID), the A1 boundary (64), the first label past it, the old reader's limit (200, 201) and a long one.
+      const labels = { control: "coder", a1: "a".repeat(64), past: "b".repeat(65), l200: "c".repeat(200), l201: "d".repeat(201), long: "e".repeat(5000) }
+      const action = await o.tool("action", { operation: "create", title: "Labels", goal: "g" }, "ses_s")
+      await o.tool("plan", { operation: "save", action_id: action.id, expected_revision: 0, nodes: Object.keys(labels).map(id => ({ id, kind: "task", title: `Task ${id}` })) }, "ses_s")
+      const completed = new Map<string, { created_at: string }>()
+      for (const [id, label] of Object.entries(labels)) {
+        const ctx = await o.tool("context", { action_id: action.id, node_id: id }, `ses_w_${id}`, label)
+        completed.set(id, await o.tool("record", { operation: "complete", work_ref: ctx.work_ref, statement: "done" }, `ses_w_${id}`, label))
+      }
+      const handle = (await o.handles("ses_s")).get("ses_s")!
+      const actionHandle = (await o.list(handle)).actions[0].handle
+      // Reader 1 and 2: the shared derivation keeps the original actor of every accepted report.
+      const progress = (await o.tool("record", { operation: "query", view: "progress", limit: 50 }, "ses_s")).items as Array<{ node_id: string; state: string; reported_by: string }>
+      for (const [id, label] of Object.entries(labels)) {
+        expect(progress.find(item => item.node_id === id), id).toMatchObject({ state: "reported-complete", reported_by: label })
+        const ctx = await o.tool("context", { action_id: action.id, node_id: id }, `ses_c_${id}`, "author")
+        expect(ctx.progress.find((item: { node_id: string }) => item.node_id === id), id).toMatchObject({ state: "reported-complete", reported_by: label })
+      }
+      // Reader 3: the Plan detail is available, and the display policy (a simple identifier of at most 64 characters, else Agent) applies only here.
+      const detail = await o.plan(handle, actionHandle)
+      expect(detail.plan).toMatchObject({ state: "saved", progress: "shown" })
+      const shown = Object.fromEntries(detail.plan.nodes.map((n: { id: string; progress: { state: string; last_report: { agent: string; recorded_at: string; kind: string; revision: number } } }) => [n.id, n.progress]))
+      const display = { control: "coder", a1: labels.a1, past: "Agent", l200: "Agent", l201: "Agent", long: "Agent" }
+      for (const [id, agent] of Object.entries(display)) {
+        expect(shown[id], id).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent, recorded_at: completed.get(id)!.created_at } })
+      }
+      expect(JSON.stringify(detail)).not.toContain(labels.long)
+    } finally { await o.close() }
+  })
+})
+
 test("the browser route and the owner's programmatic read return the same bytes, and a stopped owner answers nothing", async () => {
   await withDirectory(async directory => {
     const o = await owner(directory)

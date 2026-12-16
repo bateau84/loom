@@ -479,7 +479,9 @@ export class Collaboration {
     const short = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max
     if (!Number.isSafeInteger(row.bytes) || row.bytes < 0 || row.bytes > PROCESSING_LIMITS.recordChars * 3)
       throw new ProcessingLimitError("stored ledger row exceeds its byte allowance; history is unchanged")
-    if ((row.kind !== "completion" && row.kind !== "reopen") || !short(row.agent, 200) || !short(row.created_at, 64))
+    // The actor is the host string the registered writer stored, bounded only by the row (checked above): the writer
+    // admits any such label, so readers keep it. Only the Plan view shortens it for display (EngineeringHistory.agentLabel).
+    if ((row.kind !== "completion" && row.kind !== "reopen") || typeof row.agent !== "string" || !short(row.created_at, 64))
       throw new Error("Stored report is invalid or changed; history is unchanged")
     let work_ref: unknown
     if (row.work_ref !== null) work_ref = JSON.parse(row.work_ref)
