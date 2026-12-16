@@ -32,9 +32,9 @@ Session's own retained Loom rows, so it reaches back past this instance. The
 witness, the §B journal and the user's rule `8ae14312` described here are kept
 unchanged as the `this-instance` fallback (a Session that left this site's
 scope shows only the facts this instance witnessed). A1 and B1 are kept for
-every journal. ADR-007 is implemented on the assembled local candidate, not
-proven on the installed plugin (E2E-003 pending) and not activated; the
-installed E2E-001 result below describes the §B journal only.
+every journal. ADR-007 is implemented, passed the controlled installed review
+E2E-003 (assessment `8b81450e`) and is integrated into the local line, not
+activated; the installed E2E-001 result below describes the §B journal only.
 
 # Witness host-bound Session events; release a closed, attributed Session timeline
 
@@ -650,7 +650,7 @@ Action's other milestones.
      pages (a cap that is not derived from the row bound, because pages shorten at
      tie groups); past it the view is "This view changed", not a shorter journal.
      The reading boundary was refined by the third correction below.
-     *Superseded by ADR-007 on the assembled candidate:* the 1,000-page cap is
+     *Superseded by ADR-007 on the local integration line:* the 1,000-page cap is
      replaced by a read that continues while the journal holds fewer than its bound
      of 100,000 facts, however short the pages (DS-004 "Fourth slice").
 - **Third correction after the second installed review** (assessment `5d937354`,

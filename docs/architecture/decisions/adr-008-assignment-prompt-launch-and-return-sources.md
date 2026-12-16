@@ -17,11 +17,12 @@ persistence, configuration or runtime change.
 
 **Current implemented behavior.** No assignment label, Dispatch prompt or
 Subagent return disclosure exists, and none is planned. The page's fixed coverage
-passage below is carried by the page of the assembled local candidate (ADR-007
-section 5), verbatim and identical for every Session, and that page's local tests
-show it. The candidate awaits M3's installed review (E2E-003) and is not
-activated; the page installed so far does not show the passage, and no installed
-conformance is claimed. The unmet promises under "What stays unmet" stay unmet.
+passage below is carried by the page (ADR-007 section 5), verbatim and identical
+for every Session. Local page tests show it, and the controlled installed review
+E2E-003 (assessment `8b81450e`, candidate `92e702e`) saw it in every Session it
+exercised, with no assignment binding, prompt or return claimed. It is integrated
+into the local line and not activated. The unmet promises under "What stays unmet"
+stay unmet. The unmet promises under "What stays unmet" stay unmet.
 
 **Acceptance record.** The targeted critic reconciliation of this revision
 passed (QA `0a892887-7295-4a39-8b5b-8da94624c6ac`, same-session reassessment of
@@ -70,7 +71,7 @@ holds any of them exactly, attributably and eligibly for this site:
 Parent and Child Session links (ADR-005 B1) remain the only child navigation.
 They state family only, never which call sent work to the child.
 
-**Common coverage note (accepted wording; carried by the assembled local candidate's page, not yet on an installed page).**
+**Common coverage note (accepted wording; carried by the page; seen in the controlled installed review E2E-003; not activated).**
 The page's coverage note has one fixed passage, identical for every
 Session and independent of any Session's contents:
 "Dispatch prompt unavailable. Return unavailable. This site does not show which
@@ -235,7 +236,7 @@ instructions, delivery, completion or a return.
 - **Negative:** the assignment part of BR-010's increment and of M4 cannot pass
   as written.
 - **Neutral:** no runtime change. The only page change this decision asks for is
-  the fixed sentence in the coverage note, which the assembled local candidate's page carries.
+  the fixed sentence in the coverage note, which the page carries.
 
 **Reconsider if** OpenCode provides an immutable, reader-scoped receipt for a
 transcript call or adds a call ID to subagent reports, or the user changes the
@@ -248,7 +249,7 @@ described above.
 The targeted critic reconciliation required before acceptance is recorded in
 the status section above.
 
-The page of the assembled local candidate is checked locally (`tests/dashboard-entries-native.test.ts`
+The page is checked locally (`tests/dashboard-entries-native.test.ts`
 case 24 for the passage; the closed-wire cases for the page accepting no assignment
 key; the family-link tests in `tests/dashboard-page-native.test.ts`). The response-byte
 checks belong to the reviewed t3-4 owner tests. The conditions are:
@@ -260,9 +261,11 @@ checks belong to the reviewed t3-4 owner tests. The conditions are:
 - No entry carries an assignment label, control or placeholder.
 - B1 family links behave as accepted.
 
-Installed proof of this negative outcome belongs to M3's end-to-end review
-(E2E-003). This document claims no installed conformance; the local tests above
-are of the assembled local candidate, which is not installed or activated.
+Installed proof of this negative outcome belonged to M3's end-to-end review
+(E2E-003), which passed as a controlled run: the passage appeared identically in
+all exercised Sessions, and no response held a prompt, return or assignment edge or
+disclosure. That is the controlled run only; the site is
+not activated, and nothing claims a genuine-work or other-host conformance.
 
 ## Changes to other documents
 

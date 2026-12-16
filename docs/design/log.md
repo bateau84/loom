@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Updated the "Fourth slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its index entry after the independent controlled installed review (E2E-003, assessment `8b81450e`): the slice passed at 1280 px and 320 CSS px with doubled text, is integrated into the local line and is not activated; the "Second slice" and the ADR-008 passage now describe the page as it is integrated. The description of what a reader sees is unchanged. Genuine-work acceptance (M4) and assistive-technology review stay open.
+
 - Reconciled the "Fourth slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its index entry with the assembled local candidate: the slice is built and assembled locally, the installed review (E2E-003) is pending and it is not activated; the "Second slice" says its journal wording is the fallback now, and the ADR-008 passage is described as carried by the assembled local page, not an installed one. The slice's own description of what a reader sees is unchanged.
 
 - Reconciled the "Third slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its index entry after the independent controlled installed review (E2E-002, assessment `f0eddd16`): the slice passed at 1280 px and 320 px with doubled text and is not activated; the "Next" paragraph no longer says the review is outstanding.

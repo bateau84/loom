@@ -7,11 +7,13 @@ timestamp: 2026-12-16T00:00:00Z
 ---
 
 **Status:** Accepted for implementation on the static contract of the fourth
-revision (`f3d9380`, blob `bd9c3433`; critic QA `57abb4d0` approved it). **Implemented
-locally** on the assembled candidate: the retained journal, entry route, typed
-links and task links (t3-4) and the page that shows them (t3-5). **Not yet proven
-on the installed plugin (E2E-003 is pending) and not activated.** See
-"Implementation status". This decision raised no user question. Every class
+revision (`f3d9380`, blob `bd9c3433`; critic QA `57abb4d0` approved it). **Implemented**:
+the retained journal, entry route, typed links and task links (t3-4) and the page
+that shows them (t3-5). They passed the independent controlled installed review
+E2E-003 (assessment `8b81450e`, candidate `92e702e`) within the limits in
+"Implementation status", and are **integrated into the local integration line
+only: not pushed and not activated**. See "Implementation status". This decision
+raised no user question. Every class
 below is eligible under existing authority or withheld at a named real
 boundary, and the user's rule `8ae14312` is kept in its exact scope.
 
@@ -776,12 +778,13 @@ the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
 
 | Part | State |
 | --- | --- |
-| Owner and projection (t3-4): `src/retained-journal.ts`, `src/session-journal.ts`, `src/session-catalog.ts`, `src/session-actions.ts`, `src/engineering-history.ts` | Built on the local candidate. The journal route reads a Session's retained rows with `scope: retained` and the per-kind keys above, admitted on every read, with the `this-instance` fallback kept for a Session that left scope. The entry route opens one entry by a sealed handle. Typed links, the copied-choice rule, family eligibility and Part B task links (one roster of deciding reports per Plan answer; a roster that cannot be settled is the single unavailable answer) are implemented. One rule decides whether a stored row is a journal fact, and the row bound, the page, an entry, every typed relation and the pairing counts all use it. The accepted wire is the one in "3. Routes and wire". |
+| Owner and projection (t3-4): `src/retained-journal.ts`, `src/session-journal.ts`, `src/session-catalog.ts`, `src/session-actions.ts`, `src/engineering-history.ts` | Built. The journal route reads a Session's retained rows with `scope: retained` and the per-kind keys above, admitted on every read, with the `this-instance` fallback kept for a Session that left scope. The entry route opens one entry by a sealed handle. Typed links, the copied-choice rule, family eligibility and Part B task links (one roster of deciding reports per Plan answer; a roster that cannot be settled is the single unavailable answer) are implemented. One rule decides whether a stored row is a journal fact, and the row bound, the page, an entry, every typed relation and the pairing counts all use it. The accepted wire is the one in "3. Routes and wire". |
 | Page (t3-5): `src/dashboard-page.ts` | Built. Closed readers for the retained wire, **Entry details** in place, links with a named return, task report links, the fixed coverage note with ADR-008's passage, the out-of-scope fallback, and a fresh read on Back, Forward and Plan to Timeline with the opened entries restored by handle. DS-004 "Fourth slice" describes what a reader sees. |
 | Local proof | Focused native suites compose the real Store, owner, listener and page script (`tests/dashboard-entries-native.test.ts`, the Plan and page suites, and the retained-journal, contract and task-link suites). They show the accepted wire, the Confirmation falsifiers that can be run locally and the page behavior in a fake browser and in a real Chrome smoke. They are local tests, not installed proof. |
-| Installed proof | **Not done.** E2E-003 on the file-installed plugin (OpenCode 2.5.1, real Chromium, restart between two server processes, rows from real tool calls) is pending. The installed plugin does not serve this journal yet. |
-| Repository gate | Not run on the assembled candidate. |
-| Activation | Not activated. |
+| Installed proof | **Passed the independent controlled installed review E2E-003** (assessment `8b81450e`, candidate `92e702e`, run evidence `2c5ccfd4`). The ordinary file-installed plugin ran on stock OpenCode 2.5.1 in an isolated profile; process 1 produced the work through real registered tools and hooks, and the server was stopped and a new process 2 read it back through the retained projection, the listener and a real Chromium at 1280 CSS px and at 320 CSS px with 200% text. The 61 retained facts matched the Store rows in order and field by field; the keyboard journeys (entry details, cited evidence and named return, task report link and Back, Forward) held; a stale handle, a sibling worktree writing to the shared Store, a native loss of admission and a classified row behaved as decided; browsing changed no Loom or native state; ADR-008's passage was shown and no assignment binding was claimed. **Limits:** only the model provider was substituted (deterministic, no real inference), no live data; not M4 genuine-work acceptance, not QS-006 or load capacity, not a full WCAG or assistive-technology review, not other hosts or a release. Reading a very long journal and restoring more than 24 deferred details were checked by tests, not at capacity on the installed plugin. |
+| Repository gate | Green on `e6e6f3c` (typecheck, `test:core` 438 pass, build, and the four native shards 347, 485, 482 and 420 pass over the 154 `test:native` files, none failing; Node 24.15.0, Bun 1.4.5, private PID and network, pinned dependencies). `e6e6f3c` is the reviewed candidate `92e702e` plus one test-only commit that adds four modules to the copy list of `tests/reload-capture-review.test.mjs`; without it that file's two module-graph cases fail on `92e702e`. The pinned CI's Bun 1.4.2 and Node 22 were not run. |
+| Integration | In the local integration line `timeline-integration-e3d57090`, unpushed. |
+| Activation | **Not activated.** Whether to activate it is a separate decision. |
 
 **Cost limit (advisory, not a measured browser result).** Deciding the one fact
 rule for every page costs about 0.6 s a page at 30,000 facts in the producer's
@@ -792,8 +795,10 @@ the page uses a 15-second limit per request and not a limit on the traversal, an
 no optimization was applied. Whether a real journal's reading time is acceptable
 is a question for the installed review and genuine use, not settled here.
 
-**Limits of what is shown.** No installed behavior of any kind is claimed. The
-promises in "Implementable slice and what stays unmet" stay unmet as listed.
+**Limits of what is shown.** The installed claims are those, and only those, of the
+controlled run above. The promises in "Implementable slice and what stays unmet"
+stay unmet as listed: a tool call's input, result or error, an original, and following
+a native assignment into child evidence are not shown.
 
 ## Options considered
 
@@ -990,15 +995,15 @@ with a nearby permitted case.
 Installed proof belongs to E2E-003 (t3-6). It needs a Session produced in an
 earlier server process and read after restart, a move with the fallback, the
 M1 and M2 journeys, family links, error status and the skill content check.
-Genuine operator work remains M4.
+The controlled run passed (see "Implementation status"). Genuine operator work
+remains M4.
 
 ## Changes to other documents
 
-**Applied** with the assembled local candidate: ADR-005, ADR-006, ADR-004,
-DS-004, ADR-008's status wording, BR-010's "Realized by", the decisions index,
-and the architecture, design and requirements logs and indexes. **Not applied:**
-the DS-004 Team panel (stays unbuilt) and anything that would say the journal is
-installed or activated, because E2E-003 has not run.
+**Applied** with the local integration: ADR-005, ADR-006, ADR-004, DS-004,
+ADR-008's status wording, BR-010's "Realized by", the decisions index, and the
+architecture, design and requirements logs and indexes. **Not applied:** the DS-004
+Team panel (stays unbuilt) and anything that would say the journal is activated.
 
 The list below is the change that was required of each document.
 

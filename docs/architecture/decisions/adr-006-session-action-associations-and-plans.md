@@ -11,8 +11,9 @@ projection and routes (t2-2, independent review PASS at `45907cd`) and the
 page (t2-3). The page passed the independent controlled installed review
 (E2E-002, assessment `f0eddd16`, at `8a19251`); it is **not activated**. Task links
 (Part B) are realized by [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md)
-section 4 and implemented on the assembled local candidate; they are not proven on
-the installed plugin (E2E-003 pending). See "Implementation status".
+section 4, implemented, and passed the controlled installed review E2E-003
+(assessment `8b81450e`); they are integrated into the local line and not activated.
+See "Implementation status".
 No user question and no further specification round is needed. It
 replaces the blocked revision `6b23336` and the earlier proposals `3ae71a6`
 and `88fa4ca` (see "Revision history"). Product basis: the user's direct
@@ -312,9 +313,9 @@ links and no Session is probed); the Plan route first reads the admission of eac
 reporting Session, and a roster of deciding reports that cannot be settled is the
 single unavailable answer; the page reads the target's journal up to its
 100,000-fact bound, not 1,000 pages. The Plan route's other behavior is unchanged.
-It is implemented on the assembled local candidate, not proven on the installed
-plugin (E2E-003 pending). The original description follows as the intent it
-realizes.
+It is implemented and passed the controlled installed review E2E-003 (assessment
+`8b81450e`), integrated into the local line, not activated. The original
+description follows as the intent it realizes.
 
 DS-004 and SC-010 let the reader follow a task to "the exact related journal
 entry when established". This is **not part of the core Plan view (t2-2)**,
@@ -505,8 +506,8 @@ the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
 | Closed wire on the page | The page accepts only the exact answers described under "Routes and wire". Anything else (an extra key, an unknown tie, state or kind, a repeated handle, another Session's label, a revision that is not a positive integer, a parent that is not of a higher level, a dependency outside the revision) is one plain failure and nothing is rendered. |
 | History entries | A Session entry records its view and, for a Plan entry, the Plans the reader had open with their revisions and which of their task details were expanded (as positions in that revision, never text), plus how many Actions had been read. Back re-reads all of it through the same routes and opens the remembered details only in a Plan whose revision is the one read. A Plan or Action that moved since, or is no longer listed, is the changed view and nothing of the old Plan is shown. No handle, title or text goes into an address. |
 | Report times | The Plan view says "Times are when Loom recorded each report". A report retained from an earlier process is shown under that wording; the Timeline's own wording about this OpenCode instance stays on the journal. |
-| Task links (Part B) | Built on the assembled local candidate through ADR-007 section 4 (owner, `last_report.entry`, and the page's report link with its named return to the Plan). Not proven on the installed plugin (E2E-003 pending) and not activated; the installed review E2E-002 above was of the Plan view without them. |
-| Report text, evidence disclosures | Built on the assembled local candidate as ADR-007's entry details; same installed-proof status as task links. |
+| Task links (Part B) | Built through ADR-007 section 4 (owner, `last_report.entry`, and the page's report link with its named return to the Plan). Passed the controlled installed review E2E-003 (assessment `8b81450e`, candidate `92e702e`: the saved Plan's task link opened the exact entry and Back returned to the task); integrated into the local line, not activated. The installed review E2E-002 above was of the Plan view without them. |
+| Report text, evidence disclosures | Built as ADR-007's entry details; same review and integration status as task links. |
 
 Honest limits of what has been shown: the installed review (E2E-002) was a
 controlled run (ordinary installed plugin, desktop Chromium at 1280 and 320 CSS
@@ -562,7 +563,7 @@ saved Plan" and "Plan unavailable", task and planning details, last report,
 "Third slice", and "Entry and access" in the design owner's wording from
 `f2f8bc8e`, with the one-instance limits kept in the slice notes.
 
-**Applied with Part B** (assembled local candidate; ADR-007 "Changes to other
+**Applied with Part B** (local integration; ADR-007 "Changes to other
 documents"): **ADR-005 §B**'s `entry` key, fact-key list and parser, as ADR-005's
 status, "Fields" and "Route" notes and ADR-007's wire; this ADR's Part B and
 "Limit" paragraphs and the live-only row of "Derived restrictions", resolved above;

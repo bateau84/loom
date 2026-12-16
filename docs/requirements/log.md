@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:10:00Z
 
 ## 2026-12-16
 
+- Updated the [ADR-007](../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md) entry in the "Realized by" list of [BR-010](requirements/learning-retrospectives/br-010-layered-engineering-history.md): the retained journal, entry evidence and task links passed the controlled installed review E2E-003 (assessment `8b81450e`) and are integrated into the local line, not activated. No requirement changed or was waived; genuine-work acceptance (M4), "inspect an original and return" and "follow a native assignment into child evidence" stay unmet.
+
 - Added [ADR-007](../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md) to the "Realized by" list of [BR-010](requirements/learning-retrospectives/br-010-layered-engineering-history.md). No requirement changed or was waived: the retained journal, entry evidence and task links are implemented on the assembled local candidate and not proven on the installed plugin (E2E-003 pending), and "inspect an original and return" and "follow a native assignment into child evidence" stay unmet.
 
 - Updated [BR-010](requirements/learning-retrospectives/br-010-layered-engineering-history.md): the "Installed Session timeline increment" now states the operator's purpose (current and past local Sessions, goals, Plans and tasks, assignments and how work was done), carries the verbatim and expandable Plan content rule, keeps a field or value independently identified as restricted restricted when reused in a Plan or Action, and adds the past-work and controlled-source verification. Source decisions are cited in its "Derived from". This transfers the specifier's reconciliations; it does not change what has been delivered.

@@ -260,9 +260,8 @@ at 1280 px and at 320 px with doubled text, on real OpenCode 2.5.1 and Chromium
 149, within the limits in the ADR's "Implementation status (§B)"; it is in the
 local integration line and **not activated**. Its coverage and empty-journal
 wording and its "this OpenCode instance" scope describe the journal as it was
-installed; on the assembled local candidate the journal reads a Session's
-retained records and keeps this wording only as the fallback (see "Fourth
-slice"). It replaces the first slice's
+installed; since the fourth slice the journal reads a Session's retained records
+and keeps this wording only as the fallback (see "Fourth slice"). It replaces the first slice's
 "History isn't available for this Session yet" panel for a Session that has a
 journal. The first slice's list, paging, Back and Forward and narrow-width
 behavior are otherwise unchanged.
@@ -424,7 +423,7 @@ several saved Plans as written with each task's reported status and last report,
 go back to the Timeline with the whole journal and place intact, and see plainly
 when something changed or cannot be read.
 
-## Fourth slice: retained journal, entry evidence and task links (M3; built and assembled locally; installed review E2E-003 pending; not activated)
+## Fourth slice: retained journal, entry evidence and task links (M3; installed review E2E-003 passed as a controlled run; integrated locally, not activated)
 
 [ADR-007](../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md)
 reads, for a Session the catalog admitted, the Session's own retained records in
@@ -433,8 +432,13 @@ second and third slices said about the journal; everything else in them stands.
 It has had local page tests over the real listener, owner and Store, and a smoke in
 a real Chrome at 1280 px, at 320 CSS px, and at 320 CSS px with every font size of
 the page's stylesheet doubled (text size only, layout width unchanged). It has not
-had the installed review (E2E-003, pending), an assistive-technology review or
-WCAG certification. The installed plugin does not serve it yet.
+had a genuine-work acceptance (M4), an assistive-technology review or WCAG
+certification. The independent controlled installed review E2E-003 (assessment
+`8b81450e`, candidate `92e702e`) passed at 1280 px and at 320 CSS px with doubled
+text, on real OpenCode 2.5.1 and Chromium 149, with the model provider alone
+substituted and no live data; the work was produced in one server process and read
+after restart in another. The slice is integrated into the local line and **not
+activated**.
 
 - **The list.** A Session's journal now reaches back past this OpenCode process.
   Each entry still says when Loom recorded it, which configured agent acted, and
@@ -538,10 +542,10 @@ What this changes in the design above:
   "Dispatch prompt unavailable. Return unavailable. This site does not show
   which call sent work to a child Session."
 
-**State of that passage.** The page of the assembled local candidate (see the
-fourth slice) carries it verbatim, identical for every Session, and local page
-tests show that. That candidate awaits M3's installed review (E2E-003) and is not
-activated; the page installed so far does not show the passage.
+**State of that passage.** The page (see the fourth slice) carries it verbatim,
+identical for every Session; local page tests show that, and the controlled
+installed review E2E-003 saw it in every Session it exercised. It is integrated
+into the local line and not activated.
 
 **Still unmet.** BR-010's "follow a native assignment into child evidence" and
 "inspect an original and return", and the assignment-to-child drill-down in M4
