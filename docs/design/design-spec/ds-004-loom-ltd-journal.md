@@ -425,6 +425,19 @@ when something changed or cannot be read.
 
 ## Fourth slice: retained journal, entry evidence and task links (M3; installed review E2E-003 passed as a controlled run; integrated locally, not activated)
 
+> **Team panel, skill counts (a note for the next page increment).** The Team panel stays
+> unbuilt. A backend now exists for one part of it: [ARS-020](../../architecture/spec/ars-020-session-skill-load-statistics.md)
+> returns, for the selected Session and each eligible direct child, how many tool calls
+> and how many successful native skill loads Loom recorded, by skill, agent and the Action
+> and task recorded on the receipt. The page must show ARS-020's fixed wording unchanged:
+> a count is a record of a completed skill tool call, not proof the skill was applied;
+> a child is the host's creation-time child, not proof which call started it; "Not
+> counted" is never shown as 0; and children beyond what this site can read are not
+> counted and their number is not shown. Dispatch counts, unique versus resumed
+> dispatches, target agents, time per dispatch and most-edited files have no source
+> (ADR-008) and stay out of the Team panel until a source is accepted. This note changes
+> no accepted design and builds no page; the page waits for the visual-fidelity slice.
+
 [ADR-007](../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md)
 reads, for a Session the catalog admitted, the Session's own retained records in
 Loom's project Store, and the page now shows them. This slice changes what the

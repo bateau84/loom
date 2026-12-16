@@ -26,3 +26,4 @@
 - [ARS-017 — Authorized semantic discovery and decision foundation](ars-017-semantic-engineering-access.md)
 - [ARS-018 — Semantic engineering public interfaces](ars-018-semantic-engineering-interfaces.md)
 - [ARS-019 — Independent non-interactive permission admission](ars-019-independent-permission-admission.md)
+- [ARS-020 — Session skill-load statistics](ars-020-session-skill-load-statistics.md)
