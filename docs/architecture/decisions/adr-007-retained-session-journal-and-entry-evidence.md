@@ -1,28 +1,28 @@
 ---
 type: Architectural Decision
 title: ADR-007 — Build the Session journal from Loom's retained records and open the evidence behind each entry
-description: "M3 work trail: the journal reads the selected Session's own retained ledger rows (current and past, across restarts) instead of the live witness; each entry shows who acted, the tool, skill or lens used, the host status and the agent's records, opens its full record and cited evidence, and returns to the same place; task reports link to their exact entry; ADR-008's fixed passage is shown."
+description: "M3 work trail: the journal reads the selected Session's own retained ledger rows (current and past, across restarts), admitted on every read, with the user's occurrence-bound rule kept for facts this instance witnessed; each entry shows who acted, the tool, skill or lens used, the host status and the agent's records, opens its record and typed evidence links, and returns to the same place; task reports link to their exact entry; ADR-008's fixed passage is shown."
 tags: [architecture, history, dashboard, sessions, evidence, journal]
 timestamp: 2026-12-16T00:00:00Z
 ---
 
-**Status:** Proposed. An independent critic review is still to come before
-acceptance and implementation. This decision raises no user question: every
-class below is eligible under existing authority or withheld at a named real
-boundary.
+**Status:** Proposed, second revision. A focused critic reconciliation is still
+to come before acceptance and implementation. This decision raises no user
+question. Every class below is eligible under existing authority or withheld
+at a named real boundary, and the user's rule `8ae14312` is kept in its exact
+scope.
 
 Static decision: no code, capture, persistence, configuration or runtime
 change. Sources: Loom at `4c70450648faae8e7ba759ff685a322e143c765d`, whose
 `src/` tree equals the gate-passing `229fd72`. The OpenCode facts come from
-ADR-008 and the t3-2 research (`5939a3f6`). The plugin SDK fact was read from
-the installed `@opencode/client` package that `@opencode/plugin` 2.4.2 uses.
-Nothing was observed on an installed host.
+ADR-005, ADR-008 and the t3-2 research (`5939a3f6`). The SDK's
+`SessionListInput.parentID` was read from the installed `@opencode/client`
+types that `@opencode/plugin` 2.4.2 uses. Nothing was observed on an installed
+host.
 
-This decision replaces the two unintegrated ADR-007 proposals (`881eab3`,
-`b34a4d7`, branch `t3-1-evidence-disposition-e3d57090`). Their source facts are
-reused after a recheck at `4c70450`. Their withholding reasons are re-justified
-or retired in "Evidence classes", and their label choice O-1/O-2 is gone
-(`efd9860d`).
+This revision corrects `72fe4d5` (blob `b11e8d27`) after critic QA `3c8ac860`
+and concern `239d3ca8` (see "Revision history"). It replaces the two
+unintegrated ADR-007 proposals `881eab3` and `b34a4d7`.
 
 # Build the Session journal from Loom's retained records and open the evidence behind each entry
 
@@ -30,24 +30,32 @@ or retired in "Evidence classes", and their label choice O-1/O-2 is gone
 
 The Session journal on the local site is read from **the selected Session's
 own rows in the project's Loom Store**, the same retained source Plan view
-already uses (ADR-006). The live witness of ADR-005 no longer decides what the
-journal shows. So a Session that worked in an earlier OpenCode process is
+uses (ADR-006). So a Session that worked in an earlier OpenCode process is
 readable after a restart, with every step Loom recorded for it.
+
+**Admission is checked on every read, not once per handle.** A handle is only
+an opaque name for the owner's life. If the Session is no longer in this
+site's scope when it is read (moved to another worktree, or deleted), the
+retained journal is not shown. If this OpenCode instance itself witnessed
+facts for it, the journal falls back to exactly what the user's rule
+`8ae14312` keeps: those witnessed facts, as the first journal showed them.
 
 Each entry says who acted, when Loom recorded it and what kind of step it was.
 For a tool call it adds the tool and the host's status. For a skill or review
 lens it adds which one. For an agent's record it adds the start of its text and
-any verdict. Opening an entry, in place, shows the complete record, its
-artifact references, the evidence it cites (as links to those entries), its
-Action and task, and for a tool call whether Loom matched its finish to its
-start. Following a link and coming back returns the reader to the same entry.
-In Plan view, a task's last report links to its exact journal entry.
+any verdict. Opening an entry, in place, shows:
 
-The journal's coverage note states what is and is not shown, including
-ADR-008's fixed passage. The site never shows tool inputs, outputs or error
-text, skill text, fingerprints, native identifiers, the dispatch prompt, the
-subagent return or which call started a child, because none of them is in an
-eligible source.
+- the record's full authored text, verdict and references, as Loom stored them;
+- links along the record's typed relations: a record to the observations it
+  cites, an answer to its question, a tool finish to its start;
+- the Action and task the work belonged to.
+
+Following a link and coming back returns the reader to the same entry. In Plan
+view, a task's deciding report links to its exact journal entry.
+
+The site never shows tool inputs, outputs or error text, skill text,
+fingerprints, native identifiers, the dispatch prompt, the subagent return or
+which call started a child. None of them is in an eligible source.
 
 **Example: a past Session after a restart.** Yesterday Session 12 fixed a
 cache bug in an OpenCode process that has since stopped. Today the reader opens
@@ -59,57 +67,60 @@ the local site and chooses Session 12. The journal, oldest first, shows:
 - "12:09 · coder · Result · Expiry is computed before the clock skew…"
 - "12:15 · reviewer · Review lens loaded · QA · software-engineering"
 - "12:20 · reviewer · QA · fail · Boundary case at ttl=0…"
+- "12:21 · reviewer · Reopened · ttl=0 still fails"
 
-Opening the QA entry shows the reviewer's complete text, "Verdict: fail", work
-"Fix cache expiry › repro (revision 3)", and two cited observations: the bash
-call at 12:01 and one in another Session, which is "not available here". The
-reader follows the first link. The bash entry says it finished with the host
-status "error", that Loom matched it to its start at 12:01, and that Loom kept
-only fingerprints of its input and result, not their content. "Back to the QA
-entry" returns to the QA entry with its details still open. In Plan view, task
-"repro" shows "Reopened by reviewer at 12:20 (revision 3)" as a link to that
-entry.
+Opening the QA entry shows the reviewer's full text, "Verdict: fail", work "Fix
+cache expiry › repro", and a link to the bash call it cited. The page adds
+"Only cited records this site can open are linked." The reader follows the
+link. The bash entry says it finished with host status "error", that Loom
+matched it to its start at 12:01, and that Loom kept only fingerprints of its
+input and result. "Back to the QA entry" returns to the QA entry with its
+details still open. In Plan view, task "repro" shows "Reopened by reviewer at
+12:21 (revision 3)" as a link to the **Reopened** entry: that report decides the
+task's status, not the QA record.
 
 ## Satisfies
 
-- [BR-010: Installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
-  "eligible retained history as well as eligible current work"; "a Session
-  need not have run in the serving process"; "who acted, the tools, calls and
-  methods they used, decisions, failed attempts, corrections and
-  verification"; "selective drill-down to the relevant records … and return to
-  the same Session and context"; "one programmatically readable
-  EngineeringHistory"; "distinguish excerpts from originals and unavailable
-  evidence from negative findings"; and "do not imply that unrecorded or
-  unavailable work did not occur".
+- [BR-010: Installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md),
+  as far as this decision delivers it:
+  - "eligible retained history as well as eligible current work";
+  - "a Session need not have run in the serving process";
+  - "who acted, the tools, calls and methods they used, decisions, failed
+    attempts, corrections and verification";
+  - "selective drill-down to the relevant records … and return to the same
+    Session and context";
+  - "one programmatically readable EngineeringHistory";
+  - "distinguish excerpts from originals and unavailable evidence from
+    negative findings";
+  - "qualify coverage without exposing protected contents or their existence";
+  - "do not imply that unrecorded or unavailable work did not occur".
+
   **Not satisfied here:** "inspect … permitted originals" for native call
   content, and "follow a native assignment into child evidence" (see
   "Implementable slice and what stays unmet").
 - [BR-005: Source evidence and gaps](../../requirements/requirements/learning-retrospectives/br-005-expose-source-evidence-and-gaps.md):
-  a fingerprint is described, never presented as content. A complete record is
-  labelled as the complete record, and an excerpt as an excerpt.
+  a fingerprint is described, never presented as content. Text is labelled for
+  what it is: an excerpt, authored text as recorded, or not an original.
 - [OC-003: Protected source and derived-report access](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
-  no new capture, retention or export. Classified rows, protected stores and
-  native originals are never read into an answer.
+  no new capture, retention or export. Classified rows, copies with a known
+  restricted lineage, protected stores and native originals are never read into
+  an answer.
 - [DS-004: Timeline · Entries, Evidence, Recovery and continuity](../../design/design-spec/ds-004-loom-ltd-journal.md),
   SC-008 to SC-011, US-008 to US-010 and the prototype
   `docs/design/prototypes/loom-ltd.html`: presentation authority.
 
 Authority on Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`:
 
-- Operator purpose `79c64835-b98c-4c1f-b826-f0c63d57f39e`: the site is for the
-  operator to understand their own current and past work, including tools,
-  calls and methods. No product intent hides that work from the operator.
+- Operator purpose `79c64835-b98c-4c1f-b826-f0c63d57f39e`.
 - Specifier reconciliation `f2f8bc8e-3772-4db9-997e-4c10e4e11cd9`: retained
-  history must be proven separately, without reconstituting the witness,
-  replaying stale handles or claiming origin from the shared Store. Host status
-  belongs in call detail, labelled as host status.
-- Retirement of the per-field label gate: `efd9860d`.
-- Restricted copies `fbf8137b`.
-- Local-host audience, no pairing, no borrowed permissions, no raw native
-  originals, primary transcript, protected or enriched material, and no new
-  capture: `a47d738d`, `cbbab647`.
-- Configured agent IDs A1 `d5148b03` and family links B1 `6f9cb905`, both kept.
-- Assignment evidence: ADR-008 (accepted, QA `0a892887`).
+  history proven separately; no witness reconstitution, stale-handle replay or
+  origin claimed from the shared Store; host status in call detail.
+- User rule `8ae14312-8009-490c-b9b4-543ee6491cf3`, scoped by
+  `3910cd8b-6fc8-4a00-aa0a-211f9386befd`.
+- Retirement of the per-field gate `efd9860d`; restricted copies `fbf8137b`.
+- `a47d738d` and `cbbab647`.
+- A1 `d5148b03` and B1 `6f9cb905`.
+- ADR-008 (QA `0a892887`).
 - M2 acceptance `6dd7a7c1` and handback `67275b27`.
 
 ## Depends on
@@ -118,8 +129,8 @@ Authority on Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`:
   gate, limits, Session handle table, admission predicate and single
   unavailable answer.
 - [ADR-005 — witnessed Session timeline](adr-005-live-witnessed-session-timeline.md):
-  this decision replaces its journal source, extends its §B wire and keeps its
-  A1 agent rule and B1 family links (see "Relation to ADR-005").
+  its witness and §B journal remain the fallback under `8ae14312`. Its wire is
+  extended, and A1 and B1 are kept (see "Relation to ADR-005").
 - [ADR-006 — Session–Action associations and Plans](adr-006-session-action-associations-and-plans.md):
   same retained-source precedent and exclusions. Its Part B task links are
   realized here.
@@ -130,221 +141,331 @@ Authority on Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`:
 
 ### Whose rows
 
-A row belongs in Session S's journal when **all** of these hold, in one read
-snapshot of the project Store:
+A row belongs in Session S's retained journal when **all** of these hold, in
+one read snapshot of the project Store, and its `seq` is at most the read
+boundary M (see "Admission, read boundary and freshness"):
 
 | Rule | Why | Source at `4c70450` |
 | --- | --- | --- |
-| `session_id = S`, for a handle the owner issued (catalog page or family link) | Loom writes `session_id` from the host's tool context or hook event of the Session that ran the call or the Loom write | `src/store.ts:520–534`; `src/context.ts:333,345`; `src/plugin.ts:2549,2656`; index `ledger_session`, `src/store.ts:143` |
-| `agent` is not `system` | Loom writes `system` rows for S while serving **another** Session's operation: a respondent binding, an answer hand-off and a question-dispatch annotation. They are not S's work. | `src/collaboration.ts:342,448`; `src/question-routing.ts:110` |
-| Not semantically classified | A classified row is protected (enriched) material. It is filtered in SQL so its body never crosses the driver, as ADR-006 does for ties. | `src/semantic-reader.ts:24–31,126`; `src/engineering-history.ts:478–481` |
-| Its kind is one of the journal kinds | The journal kinds are tool started, tool finished (`completed` or `error`), skill loaded, review lens loaded, claim, result, concern, assessment, QA, completion reported, reopened, question and answer. Other observation phases (agent context snapshots, workspace lifecycle) and the legacy assignment and delivery kinds are not journal entries. | `src/engineering-history.ts:406–421`; `src/model.ts:9`; `src/workspaces.ts:234`; `src/plugin.ts:2492` |
+| `session_id = S` | Loom writes `session_id` from the host's tool context or hook event of the Session that ran the call or the Loom write | `src/store.ts:520–534`; `src/context.ts:333,345`; `src/plugin.ts:2549,2656`; index `ledger_session`, `src/store.ts:143` |
+| `agent` is not `system` | Loom writes `system` rows for S while serving **another** Session's operation (respondent binding, answer hand-off, question-dispatch annotation). They are not S's work. | `src/collaboration.ts:342,448`; `src/question-routing.ts:110` |
+| Not semantically classified | Protected (enriched) material. It is filtered in SQL, so its body never crosses the driver (ADR-006). | `src/semantic-reader.ts:24–31,126`; `src/engineering-history.ts:478–481` |
+| A journal kind | Tool started; tool finished (`completed` or `error`); skill loaded; review lens loaded; claim; result; concern; assessment; QA; completion reported; reopened; question; answer. Other observation phases and the legacy assignment and delivery kinds are not entries. | `src/engineering-history.ts:406–421`; `src/model.ts:9` |
+| Readable | Within the Store's own size bound (`PROCESSING_LIMITS.recordChars × 3` bytes, `src/model.ts:17`). Valid JSON whose `id`, `session_id` and `kind` equal the row's columns. A canonical `created_at`. List fields of the expected type. | — |
 
-**Admission** of S is the catalog's existing rule. The owner holds a handle
-for S only after the catalog listed it, or a family link admitted it with the
-same predicate (`sessionIsLocal`: same project, same workspace, the Session's
-current directory is this owner's directory, `src/plugin.ts:501–505`). A
-Session whose current location is another worktree is never reachable here.
-That is the existing inventory limit (ADR-006 "Access").
+A row that fails "readable" is **left out silently**. In particular, a row whose
+bytes contradict its own `session_id` column is not assumed to be S's. An
+unreadable row's JSON cannot be classified (the classification trigger needs
+valid JSON, `src/semantic-reader.ts:29`), so naming it could hint at a
+restricted row. The fixed coverage note covers it instead: "records it cannot
+read are not shown". There is no flag, count or position.
 
 **No origin claim.** The Store is shared by every worktree and Location of the
-project: its path is derived from the project identity alone
-(`src/plugin.ts:414–416`). Rows record no Location. S's own rows recorded while
-S was in another worktree of the same project are S's own work, and they are
-shown. The journal never says where a step ran, and the coverage note says so.
-Rows of any other Session are never in S's journal.
+project: its path comes from the project identity alone
+(`src/plugin.ts:414–416`). Rows record no Location. S's rows recorded while S
+was in another worktree **before** the read boundary are S's own work and are
+shown, but the journal never says where a step ran. Rows of any other Session
+are never in S's journal.
 
-**Past and current alike.** Rows recorded before this OpenCode process started,
-by an earlier process or another Loom version, are included. Nothing is
-backfilled or written: the journal reads what Loom already retained.
+**Past and current alike.** Rows recorded before this OpenCode process started
+are included. Reading writes nothing and backfills nothing.
 
-### Rows that cannot be read
+### Admission, read boundary and freshness
 
-A row that passes the rules above but cannot be read is left out of the list,
-and the answer sets one flag, `coverage.unreadable: true`. Examples are a row
-larger than the Store's own bound (`PROCESSING_LIMITS.recordChars × 3` bytes,
-`src/model.ts:17`), invalid JSON, a stored record whose `id`, `session_id` or
-`kind` differs from its columns, or a non-canonical `created_at`. The page then
-says once: "Some recorded entries couldn't be read." The flag gives no count,
-position or kind. Such a row is the Session's own ordinary row, not protected
-material, so naming the gap is honest and reveals nothing restricted.
+A handle from the shared table (`src/session-catalog.ts:46–67`) is an opaque
+name, valid for the owner's life. **It is not admission.** Every journal read,
+entry read and task-link check first establishes admission for that read:
+
+1. **Read boundary.** Synchronously read M = the Store's largest ledger `seq`.
+   This is a plain read; nothing is released.
+2. **Admission.** Asynchronously, `ctx.session.get(S)` must return S, and
+   `sessionIsLocal` must accept it: same project, same workspace, and the
+   current directory is this owner's directory (`src/plugin.ts:501–505`).
+3. **Release block.** Synchronously: if admission held, the answer includes
+   only S's rows with `seq ≤ M`. If admission failed (moved, deleted, read
+   error), see "The occurrence-bound fallback".
+
+**What this guarantees, and what it does not.**
+
+- A row committed after step 1 is never in this answer.
+- If S had already moved away when step 2 ran, no retained row is shown.
+- So a Session that moved away and then recorded new work at its new Location
+  cannot add that work to this site's answer: the next read sees the move.
+- **There is no fence.** The host offers plugins no synchronous current-location
+  read. A move commits in OpenCode's database and reaches plugins only
+  asynchronously (ADR-005 "Why a rule and not a host check", finding
+  `b81d0274`).
+- A move between step 2 and the hand-over is therefore not detected by that
+  answer. That answer contains only rows with `seq ≤ M`, all committed before
+  admission was confirmed. No answer claims to be current when sent (ADR-006
+  "Snapshot"). The `parentID` immutability argument of ADR-005 §B applies to
+  family relations only. It is not a location fence and is not used as one.
+
+Archive and rename do not change `sessionIsLocal`, so the retained journal of
+an archived or renamed Session stays readable, as the catalog lists it.
+
+### The occurrence-bound fallback (`8ae14312`, kept)
+
+The user's rule: a fact this serving instance has witnessed and verified for a
+Session stays eligible at the Location where it was recorded for the rest of
+the instance's life, despite a later move, archive, rename or deletion
+(`8ae14312`, scoped by `3910cd8b`). That rule is **kept exactly**. It does not
+retire with this refactor, and it is not extended to unwitnessed rows:
+
+- The witness of ADR-005 stays as it is, admitting only rows this instance's
+  bound routes committed.
+- When admission fails for a handle the owner already issued, and the witness
+  has admitted rows for S, the journal answers with ADR-005 §B's journal for S,
+  exactly as M1 shipped it. The facts are the witness-verified rows, each with
+  kind, recorded time and agent only, ordered and paged as before. There is no
+  `entry` key and no detail, and family links follow §B.
+- The page shows the fixed qualification "Showing only what this OpenCode
+  instance itself recorded for this Session." It names no reason: a move, a
+  deletion and a read failure look the same (`3910cd8b`: no placeholders,
+  counts, labels or edges that expose native deletion).
+- If the witness has no rows for S, the answer is the single unavailable
+  answer.
+- A continuation from the retained journal is refused after a switch to the
+  fallback, and the reverse, so the page shows "This view changed".
+
+Consequence: the witness is **not** retired. Its only remaining purpose is this
+fallback. Its cost is unchanged.
 
 ### Classification state
 
-If the classification is not admitted for the current schema generation
-(`classificationAdmitted` false), a clean row cannot be told from a restricted
-one. The journal and the entry route then answer unavailable for every Session,
-as ADR-006's actions route does. The page says "History isn't available for
-this Session right now". No whole-ledger revalidation runs inside a request.
+If the classification is not admitted for the current schema generation, a
+clean row cannot be told from a restricted one. The retained journal, the entry
+route and task links then answer as if unavailable, as ADR-006's actions route
+does. The fallback keeps ADR-005's own behaviour. No whole-ledger revalidation
+runs inside a request.
 
 ### Order, paging and bounds
 
-- Facts are ordered by recorded time (`created_at`, the Store's clock at insert,
-  oldest first), then by `seq` (a stable place inside a tie, not an order
-  claim). Equal times are tied over the whole Session. A page of 50 never ends
-  inside a tie group unless the group alone is longer than a page. This is
-  ADR-005's existing rule, unchanged.
+- Facts are ordered by recorded time (oldest first), then by `seq` (a stable
+  place inside a tie, not an order claim). Ties are judged over the whole
+  Session. A page of 50 never ends inside a tie group unless the group alone is
+  longer than a page. This is ADR-005's rule, unchanged.
 - Times from earlier processes and other worktrees are wall-clock times of
-  different processes. The journal says "recorded by Loom" and never presents
-  them as execution times or as cross-process causation.
-- A continuation keeps ADR-005's `consumed` check: an identity of the whole
-  range already read, now computed over `(seq, recorded_at, tied, id, kind,
-  agent, stored byte length)`. If work was committed into that range, or a row
-  in it changed size, the continuation is refused and the page shows "This view
-  changed".
-- The read takes sort keys and list fields in SQL (`json_extract`,
-  `substr`). It parses no full body except for the 50 returned facts, which it
-  hashes for their entry handles. Bound: 100,000 journal rows per Session
+  different processes. They are labelled "recorded by Loom", never execution
+  time or causation.
+- A continuation keeps ADR-005's `consumed` check, computed over `(seq,
+  recorded_at, tied, id, kind, agent, stored byte length)` of the range already
+  read. Work committed into that range, or a row in it changing size, refuses
+  the continuation and the page shows "This view changed".
+- **Bound:** 100,000 journal rows per Session
   (`ENGINEERING_HISTORY_LIMITS.records`, `src/engineering-history.ts:100`).
-  Beyond that the Session is unavailable, with the same answer as any other
-  unavailability.
+  Beyond that the retained journal is unavailable, with the single answer. Its
+  sort keys and list fields are read in SQL (`json_extract`, `substr`). Only the
+  returned facts' bodies are parsed.
 
 ### Relation to ADR-005 (witness and §B)
 
 | Part of ADR-005 | Disposition |
 | --- | --- |
-| Private witness, Store insert observer, `witness.bound` wrappers | **Retired.** The journal no longer reads them. Their only consumer is `src/session-journal.ts`, plus the projection helper `sessionTimeline` and `sameIncarnationFiles`. The implementation removes the witness and the observer hook. Ledger bytes are identical with and without the witness (ADR-005 "Failure isolation"), so writes do not change. |
-| Occurrence-bound rule `8ae14312` | **Retires with the witness.** It governed only that volatile witness (`f2f8bc8e`). The retained journal makes no Location claim, so it neither needs nor reconstitutes it. |
-| §B wire | **Extended:** new fact keys and one `coverage` key (see "3. Routes and wire"). The route and the unavailable answer stay the same. |
-| A1 agent rule | **Kept** for every agent label. |
-| B1 family links | **Kept, with re-sourced conditions:** see "Family links". |
-| "Never in the response" list | **Replaced** by the class table below. Native IDs, record IDs and ledger positions remain never sent. |
-| Coverage wording "this OpenCode instance recorded and could verify" | **Replaced** by the note in "5. Coverage note". |
+| Private witness, Store insert observer, `witness.bound` | **Kept**, for the fallback only |
+| `sessionTimeline` and §B journal | **Kept** as the fallback answer, unchanged |
+| Occurrence-bound rule `8ae14312` | **Kept** in its exact scope (witnessed facts only) |
+| §B wire for an admitted Session | **Extended:** `scope` and per-kind fact keys (see "3. Routes and wire") |
+| A1 agent rule | **Kept** for every agent label |
+| B1 family links | **Kept**, conditions restated in "Family links" |
+| "Never in the response" | For an admitted Session, replaced by the class table below. Native IDs, record IDs and ledger positions remain never sent. |
+| Coverage wording | Replaced by "5. Coverage note" |
 
-### Family links (B1, re-sourced)
+### Family links (B1)
 
-The family read moves from the witness to the native inventory. It still runs
-only on the exact qualified host (`QUALIFIED_OPENCODE_HOST`), before the
-synchronous block:
+B1 (`6f9cb905`): a Parent or Child link appears only when **each journal is
+independently eligible**, excluding forks. Reads run before the block, only on
+the exact qualified host (`QUALIFIED_OPENCODE_HOST`):
 
 - **Parent:** `ctx.session.get(S)` gives `parentID` with no `fork`. Then
-  `ctx.session.get(parent)` must pass `sessionIsLocal`.
+  admission (`get` and `sessionIsLocal`) of the parent.
 - **Children:** `ctx.session.list({ project, directory, parentID: S, limit: 50
-  })`, the same call `src/plugin.ts:530` already makes. A row counts only when
-  its `parentID` is S, it has no `fork`, and it passes `sessionIsLocal`. The
-  `parentID` filter is in the SDK's `SessionListInput`; its behaviour on the
-  2.5.1 host is already used by `src/plugin.ts:530`, but its completeness there
-  is **[unverified]**. No completeness is claimed.
-- **In the block:** handles are issued through the shared table only for
-  Sessions admitted this way. A child with no recorded entries is linked; its
-  journal says "No recorded activity". The link states family only (B1). It
-  never states which call, prompt or result produced the child (ADR-008).
+  })`, the call `src/plugin.ts:530` already makes. A row counts when its
+  `parentID` is S, it has no `fork`, and it passes `sessionIsLocal`. Whether
+  this list is complete on the 2.5.1 host is **[unverified]**, so no
+  completeness is claimed.
+- **In the block, for each target:** its retained journal is eligible in the
+  same snapshot. That means classification admitted, at most 100,000 journal
+  rows (an indexed count), and admission held in this request. Only then is the
+  handle issued.
+
+When S itself is in the fallback, links follow §B's witness conditions instead.
+A failed read, a fork, an over-bound target or a full handle table omits only
+that link, with no placeholder or count. A link states family only (ADR-008).
 
 ## 2. Evidence classes
 
-"Shown" means sent on the wire and rendered as inert text. Each row cites its
-source at `4c70450`. The last column rechecks the reason from proposal
-`b34a4d7`.
+"Shown" means sent on the wire and rendered as inert text, for an admitted
+Session. The last column rechecks proposal `b34a4d7`'s reason.
 
 | Class | Field | Disposition | Source | Earlier reason, rechecked |
 | --- | --- | --- | --- | --- |
 | **Attribution** | Configured agent ID | Shown, A1 rule | row `agent` | Unchanged |
 | | Recorded time | Shown, labelled "recorded by Loom" | row `created_at` | Unchanged |
-| **Authored records** (claim, result, concern, assessment, QA, completion, reopening) | Statement, complete | Shown in the entry detail. The first 200 code points are in the list, marked as an excerpt when cut. | `src/store.ts:577,600`; `src/collaboration.ts:248,257` | "Prose may restate excluded material" is **retired as a withholding reason**. ADR-006 "Independent exclusions" and `fbf8137b` set the rule: ordinary text with no independently identified restriction is shown as written; arbitrary pastes are not detected or certified. Classified rows, the known restriction, are excluded. |
-| | Verdict (`pass`, `fail`, `inconclusive`) | Shown, labelled as the agent's verdict | `src/store.ts:580,600` | Retired: it is the agent's own reported field, never shown as verified |
-| | Artifact references | Shown as inert text, labelled "unverified reference"; never a link, fetched or opened | `src/store.ts:581–582,600` | Retired: authored text like the statement |
-| | Cited observations (`evidence_ids`) | Shown as links to entries that can be opened (see "References") | `src/store.ts:555–571,594–598` | The edge rule is kept: an edge needs both ends openable here |
-| | Work (Action and task) | Shown: Action title (current, as in Plan view), task node ID, and the task title and revision only where the row records a revision | row `action_id`, `node_id`; completion `work_ref`; reopen `plan_revision`; started `work_scope` (`src/collaboration.ts:248,257`; `src/store.ts:430–450`) | The Session is tied to that Action by this very row (ADR-006 `activity` tie) |
-| | Completion `work_goal` snapshot, `previous_report_id`, the stored `verification` text | Not sent: superseded by the current title, internal, and replaced by the page's own label | `src/collaboration.ts:249,257`; `src/store.ts:600` | — |
-| **Questions and answers** | Question text, context, choice labels, blocking | Shown | `src/collaboration.ts:307–309,66–84` | Retired, as for statements |
-| | Recipient | Kind and, for an agent, role or manual recipient, the configured ID (A1 rule). A Session recipient is shown as "a Session", never its native ID. | `src/collaboration.ts:307–308` | — |
-| | Answer text, reason, cannot-select | Shown | `src/collaboration.ts:86–103,388–390` | Retired |
-| | Answer → its question; `context_attachments` | Links under "References" | `src/collaboration.ts:388–390` | Edge rule |
-| **Tool calls** | Tool ID | Shown verbatim as inert text | host `event.tool`, `src/context.ts:334,346` | "No source-specific name authority" is **retired**: it is the host's tool name recorded at occurrence, and the operator's purpose is to see the tools used (`79c64835`, `f2f8bc8e`) |
-| | Host status (`completed`, `error`) | Shown as "Host status: completed" or "Host status: error", never as task or assignment success | `src/context.ts:349` | O-1/O-2 retired (`efd9860d`) |
-| | Start match | Shown: a link from the finish to its start, and from the start to its finish, when the stored attribution is `captured-at-start` and both rows are in this journal. Otherwise the stored reason as fixed words ("Loom couldn't match this to its start: …"). | `src/store.ts:481–517` | "May reveal an unadmitted start" is **retired**: matching is within the same Session (`src/store.ts:485–486`), so the start is the same Session's own row |
-| | Capture gap at start | Shown as a qualification: "Loom's capture had a gap before this call" | `src/context.ts:336` | — |
-| | Input, result and error text | **Withheld: not retained.** Loom keeps digests only, and the error message is digested (`src/context.ts:335,348`; `src/plugin.ts:2531–2533`). The text exists only in native tool parts, which are excluded as raw native originals. | — | Real source gap, plus an accepted exclusion |
-| | Fingerprint values | **Withheld** | `src/context.ts:335,348` | Real boundary: a digest of a raw native input is a guessing oracle for content the site may not show (`cbbab647`), and it means nothing to a reader without that content (BR-005). The page says in words what was kept (see "Labels"). |
-| | `learning_purpose`, message, call and correlation IDs, observer epoch | Not sent | `src/context.ts:334–336,346–350` | Internal or native identifiers with no reading purpose; handles stand in |
-| **Skill-load receipts** | Skill ID | Shown, labelled "Skill requested" | `src/plugin.ts:2541–2551` | "Model-supplied call input" is **retired as a withholding reason**. Loom stored this identifier as its own observation field, only for a completed `skill` call that returned content. It is not the raw input part. It is shown as the identifier the call named. |
-| | Content check | Shown: "The returned content included the installed skill text when Loom checked", "… did not include …" or "Not checked" | `registered_content_present`, `src/plugin.ts:2543–2555` | "Second source" is **retired**: Loom recorded the comparison result at occurrence in the same row. The row says the registry was sampled afterwards, and the page says "when Loom checked". |
-| | Load meaning | Fixed wording: "A load is not proof the skill was applied" | — | — |
-| **Review-lens receipts** | Lens (`assessment` or `qa`) and skill ID | Shown | `src/plugin.ts:2657` | Retired, as for skill IDs |
-| **Native child evidence** beyond family links (dispatch metadata, child status, child report) | — | **Withheld: native-only** | ADR-008; `5939a3f6` | Unchanged |
-| **Dispatch prompt, subagent return, launch receipt, dispatch-to-child binding** | — | **Withheld** (ADR-008) | ADR-008 | Unchanged |
-| **Native originals and primary transcript** | — | **Withheld** (`cbbab647`, `a47d738d`) | `src/plugin.ts:1545–1557` | Unchanged |
-| **Protected or enriched material** | Classified rows, learning and evaluation stores | **Never read** | `src/semantic-reader.ts:24–31` | Unchanged |
+| **Authored records** (claim, result, concern, assessment, QA, completion, reopening) | Statement | Detail: the authored text exactly as stored, labelled "Text as recorded". List: the first 200 code points, labelled as an excerpt when cut. | `src/store.ts:577,600`; `src/collaboration.ts:248,257` | "Prose may restate excluded material" is **retired as a withholding reason** under ADR-006 "Independent exclusions" and `fbf8137b`. Ordinary text with no independently identified restriction is shown as written; arbitrary pastes are not detected or certified. Known restrictions are enforced (see "Known restricted lineage"). |
+| | Verdict | Shown as the agent's verdict | `src/store.ts:580,600` | Retired: the agent's own reported field, never shown as verified |
+| | Artifact references | Shown as inert text, "unverified reference"; never a link, fetched or opened | `src/store.ts:581–582,600` | Retired: authored text |
+| | Cited observations (`evidence_ids`) | Typed links (see "Evidence links") | `src/store.ts:555–572,594–598` | Edge rule kept, now typed |
+| | Work (Action and task) | Action title (current, as in Plan view) and task node ID. Task title and revision only where the row records a revision. | row `action_id`, `node_id`; completion `work_ref`; reopen `plan_revision`; started `work_scope` (`src/collaboration.ts:248,257`; `src/store.ts:430–450`) | The row itself is the ADR-006 `activity` tie |
+| | `work_goal`, `previous_report_id`, stored `verification` | Not sent: superseded, internal, or replaced by the page's label | `src/collaboration.ts:249,257`; `src/store.ts:600` | — |
+| **Questions and answers** | Question text, context, choice labels, blocking | Shown (the asker's own text) | `src/collaboration.ts:307–309,66–84` | Retired, as for statements |
+| | Recipient | Kind; for an agent, role or manual recipient, the configured ID (A1). A Session recipient is "a Session", never a native ID. | `src/collaboration.ts:307–308` | — |
+| | Answer text (text answer or cannot-select) and reason | Shown (the answerer's own text) | `src/collaboration.ts:86–97,388–390` | Retired |
+| | Selected choice of a multi-choice answer | Shown **only** when its question is linkable in the same read (see "Known restricted lineage"). Otherwise withheld, with fixed wording. | `src/collaboration.ts:99–102,388–390` | New: a copy with a known source |
+| | Answer → question | Typed link | `src/collaboration.ts:220–225,386–390` | — |
+| | `context_attachments` | Shown as inert strings, "attached references, not resolved"; never links | `src/collaboration.ts:44–48,277,354` | Not a typed relation: the strings are not validated as records at write |
+| **Tool calls** | Tool ID | Shown verbatim | host `event.tool`, `src/context.ts:334,346` | "No name authority" retired: the host's tool name at occurrence, and the operator's purpose (`79c64835`, `f2f8bc8e`) |
+| | Host status | "Host status: completed" or "Host status: error", never task or assignment success | `src/context.ts:349` | O retired (`efd9860d`) |
+| | Matched to its start | From the finish row's own stored `attribution` | `src/store.ts:514–516` | — |
+| | Start and finish links | Typed links (see "Evidence links") | `src/store.ts:481–517` | Same-Session by construction (`src/store.ts:485–486`) |
+| | Capture gap at start | "Loom's capture had a gap before this call" | `src/context.ts:336` | — |
+| | Input, result and error text | **Withheld: not retained.** Digests only, error digested (`src/context.ts:335,348`; `src/plugin.ts:2531–2533`); native-only; raw originals excluded. | — | Real gap plus accepted exclusion |
+| | Fingerprint values | **Withheld** | `src/context.ts:335,348` | Real boundary: a digest of a raw native input is a guessing oracle for content the site may not show (`cbbab647`), and it has no reading value without the content (BR-005) |
+| | `learning_purpose`, message, call and correlation IDs, observer epoch | Not sent | `src/context.ts:334–336,346–350` | No reading purpose; handles stand in |
+| **Skill-load receipts** | Skill ID | "Skill requested: …" | `src/plugin.ts:2541–2551` | "Model-supplied input" retired as a withholding reason: Loom's own observation field, recorded only for a completed skill call that returned content, not the raw input part |
+| | Content check | "Included the installed skill text when Loom checked", "did not include", "not checked" | `src/plugin.ts:2543–2555` | "Second source" retired: Loom recorded the comparison at occurrence in the same row |
+| **Review-lens receipts** | Lens and skill ID | Shown | `src/plugin.ts:2657` | As for skill IDs |
+| **Native child evidence** beyond family | — | **Withheld: native-only** | ADR-008; `5939a3f6` | Unchanged |
+| **Dispatch prompt, return, launch receipt, binding** | — | **Withheld** (ADR-008) | ADR-008 | Unchanged |
+| **Native originals, primary transcript** | — | **Withheld** (`cbbab647`, `a47d738d`) | `src/plugin.ts:1545–1557` | Unchanged |
+| **Protected or enriched material** | Classified rows; learning and evaluation stores | **Never read** | `src/semantic-reader.ts:24–31` | Unchanged |
 
-**Restricted copies (`fbf8137b`).** A field or value independently identified
-as restricted stays restricted wherever it is reused. At `4c70450` the only
-such identification in the ledger is classification, which this decision
-enforces. Ledger writers are limited to `src/store.ts`, `src/collaboration.ts`,
-`src/question-routing.ts`, `src/workspaces.ts`, `src/semantic-domain.ts` and
-`src/plugin.ts`, and the learning and evaluation modules do not write the
-ledger. If a source decision later identifies another restricted field, value
-or lineage, the owner must withhold it on first read and on redisplay, or that
-disclosure does not ship. Not following references is not offered as such
-proof.
+### Evidence links
 
-### References
+A link exists only along a **typed relation that Loom validated at write**, and
+only when the same rule holds again on this read:
 
-A reference is an `evidence_ids` entry, a `context_attachments` entry, or an
-answer's `question_id`. It becomes a link only when its target is a journal
-fact (all rules in "Whose rows") in:
+| Relation | Validated at write | Checked again on every read |
+| --- | --- | --- |
+| Record → cited observation (`evidence_ids`) | The target is an existing observation. A record under an Action may cite any observation of that Action. A Session-only record may cite only unscoped observations of its own Session (`src/store.ts:555–572`). | The target row is a journal fact, kind `observation`. If the citing row has an `action_id`, the target's `action_id` equals it. If not, the target has no `action_id` and the same `session_id`. |
+| Answer → question (`question_id`) | The question exists and its scope is admitted (`src/collaboration.ts:220–225`). The answer takes the question's `action_id` and `node_id` (`src/collaboration.ts:388`). | The target row is a journal fact of kind `question` with that `id` and the same `action_id`. |
+| Finish → start (`start_id`, `attribution: captured-at-start`) | Same Session, same agent, same input digest (`src/store.ts:481–517`). | The target row is a journal fact of kind `observation`, phase `started`, the same Session, with that `id`. |
+| Start → finish | The reverse of the above. | The finished row with `start_id` equal to this row and `captured-at-start` is a journal fact. |
 
-- **the same Session:** checked in the same snapshot; or
-- **another Session admitted here:** the owner reads that Session natively
-  before the block, applies `sessionIsLocal`, and checks the row in the same
-  snapshot. At most 8 other Sessions are checked per request; others count as
-  not available.
+A target **is a journal fact** when it satisfies every rule of "Whose rows",
+including `seq ≤` its Session's read boundary. Its Session must be admitted in
+this request: the same Session, or another Session whose admission was read
+before the block. Its journal must be within the 100,000-row bound.
 
-Every other reference is not linked. If any reference of the record is not
-linked, the detail carries `references_unavailable: true`, and the page says
-once: "Some referenced records aren't available here." There is no count and no
-reason. The reasons share that one wording:
+**No denied-dependent hints under bounded reads.** Candidate targets are
+selected in SQL with classified rows already excluded. Only then are their
+Sessions counted against the 8-Session budget per entry request, so a
+restricted target never takes a slot or changes which other links appear. A
+target that fails any rule is simply not linked, whatever the reason:
+restricted, removed, out of scope, not an entry, over budget or over bound.
+There is no flag, count or reason. Every authored detail carries the same fixed
+sentence: "Only cited records this site can open are linked." A finish whose
+own attribution says it was matched shows "Matched to its start" whether or not
+the start can be linked.
 
-- the target belongs to a Session that is not admitted here;
-- the target is not a journal entry;
-- the target was removed;
-- the target is restricted. Classification marks `semantic_v*` record bodies
-  and rows whose stored JSON repeats its `data` member,
-  `src/semantic-reader.ts:29`; `src/store.ts:603`.
+### Known restricted lineage
 
-The note comes from the citing record's own unclassified content. It reveals no
-target's content, kind or restriction. It qualifies coverage without asserting
-that nothing was cited.
+A field or value independently identified as restricted stays restricted
+wherever it is reused (`fbf8137b`). At `4c70450` two identifications apply to
+the journal:
+
+1. **Classification** of a row: such rows are excluded.
+2. **A selected choice copied into an answer.** A multi-choice answer stores
+   the chosen label copied verbatim from its question, together with the
+   question's ID (`src/collaboration.ts:99–102,388–390`). That label's lineage
+   is known. It is shown only when, in the same read, the answer → question
+   link holds. That means the question is an unclassified journal fact of an
+   admitted Session within bound, and its stored choice with that `choice_id`
+   has exactly that label.
+
+   Otherwise the answer's `text` is `null` in the detail and its list excerpt
+   is `null`, and the page says "The chosen option is shown with its question."
+   The words are the same whether the question is restricted, removed or out of
+   scope. The answer's own `reason` is the answerer's text and is shown. This is
+   checked again on every read, so a question classified later withholds the
+   copy on the next read and on redisplay.
+
+The list never carries an excerpt for a multi-choice answer, so the list cannot
+depend on the question's state.
+
+Arbitrary pastes with no identified lineage are not detected, filtered or
+certified (ADR-006, `fbf8137b`). Ledger writers are limited to
+`src/store.ts`, `src/collaboration.ts`, `src/question-routing.ts`,
+`src/workspaces.ts`, `src/semantic-domain.ts` and `src/plugin.ts`, and the
+learning and evaluation modules do not write the ledger. If a source decision
+later identifies another restricted lineage, the owner must withhold it on
+first read and on redisplay, or that disclosure does not ship.
+
+### What an opened entry is, and is not
+
+- **Authored text** (statement, question, context, choices, answer, reason,
+  artifact references, attachments) is shown exactly as stored: complete, never
+  cut, never normalized. It may itself contain paths, identifiers or quoted
+  output that the agent wrote; that text is not filtered.
+- **The entry is a filtered representation** of Loom's stored record. It omits
+  Loom-supplied fields: IDs, digests, `work_goal`, the stored `verification`
+  text and internal markers. The page labels the detail "Loom's record of this
+  step (some stored fields are not shown)".
+- **It is not an original** of the work. For a tool call, the original input
+  and result are unavailable. For an authored record, the stored text is the
+  agent's report, not independent evidence.
 
 ## 3. Seam, routes and wire
 
 ### Owner and projection
 
 - **Owner:** `src/session-journal.ts` (`createSessionJournal`) keeps the
-  ordering rule: asynchronous host reads first, then one synchronous block. It
-  receives the shared Session handle table, a new shared **entry handle table**
-  (below), the Store's `EngineeringHistory`, the native `get` and `list` reads,
-  `sessionIsLocal`, the host-version flag and the lifetime signal. It no longer
-  receives the witness.
+  ordering rule: synchronous boundary read, asynchronous host reads, then one
+  synchronous block. It receives the shared Session handle table, the
+  entry-handle codec (below), the Store's `EngineeringHistory`, the witness
+  (for the fallback), the native `get` and `list` reads, `sessionIsLocal`, the
+  host-version flag and the lifetime signal.
 - **Projection:** new owner-only, synchronous, read-only `EngineeringHistory`
   methods, each inside one `withOwnerSnapshots` read:
-  - `sessionJournal({ session_id, after?, limit? })`: the ordered page with
-    list fields, the `consumed` position, the `unreadable` flag, and each
-    returned fact's `record_id`, `seq` and SHA-256 of its stored bytes.
-  - `sessionEntry({ session_id, record_id, seq, sha256, admitted_sessions })`:
-    one fact's detail from the same row, after checking that it is still a
-    journal fact of S with the same `seq`, `id` and SHA-256. It also resolves
-    references against the same snapshot.
-- **Released shapes:** `releasedFact(event)` and `releasedEntry(detail)` are the
-  only functions that turn projection results into wire objects. Both routes
-  use them. The programmatic read is these same loopback routes (ADR-006
-  precedent, `a47d738d`); no Loom tool is added.
-- `sessionTimeline`, the witness types and `sameIncarnationFiles` are removed
-  with the witness.
+  - `sessionJournal({ session_id, boundary, after?, limit? })`: an ordered page
+    of retained facts with list fields, the `consumed` position, and each
+    returned fact's `record_id`, `seq` and the SHA-256 of its stored bytes.
+  - `sessionEntry({ session_id, boundary, record_id, seq, sha256, admitted })`:
+    one fact's detail from the same row, after checking it is still a journal
+    fact of S with the same `seq`, `id` and SHA-256. It resolves typed links
+    and the copied-choice rule in the same snapshot.
+  - `journalEligible({ session_id, boundary })`: the bound and classification
+    check used for every link target.
+- **Released shapes:** `releasedFact` and `releasedEntry` are the only
+  functions that turn projection results into wire objects. The routes are the
+  programmatic read (ADR-006 precedent, `a47d738d`).
+- `sessionTimeline` and the witness stay, for the fallback.
 
 ### Entry handles
 
-- A random 64-hex handle per (owner generation, Session, record), stable for
-  the owner's life: re-reading the same record returns the same handle.
-- The table holds `{ session, record_id, seq, sha256 }`, keyed both ways. It is
-  bounded at 20,000 entries, with the oldest-issued evicted first, and cleared
-  when the lifetime ends.
-- An entry handle is accepted only together with the handle of its own
-  Session. A restart, eviction, forgery, foreign pairing or changed row gives
-  the single unavailable answer. A handle never encodes a sequence, record ID or
-  count.
-- The table is shared by the journal (issues handles for facts and links) and
-  Plan view (issues handles for task links). One module, next to
-  `createSessionHandles` in `src/session-catalog.ts`.
+An entry handle is **self-contained and authenticated**, not a table entry. So
+no traversal, eviction or number of entries read can invalidate it:
+
+- **Content:** `{ session, seq, record_id, sha256 }`. `sha256` is the SHA-256 of
+  the row's stored bytes when issued.
+- **Encoding:** sealed with AES-256-GCM under an owner key made at start and
+  kept in memory. The nonce is derived from an HMAC of the content under a
+  second owner key, so the same row with the same bytes always gets the same
+  handle for the owner's life. The result is base64url text of at most 256
+  characters.
+- **Never readable from outside:** no sequence, record ID or count can be read
+  from a handle. Forging one is not possible without the key.
+- **Accepted only** together with the Session handle of the same Session.
+- **Version binding:** a row whose bytes changed has a different SHA-256, so
+  the old handle fails its check.
+- **Restart:** a new owner has new keys, so every old handle gives the single
+  unavailable answer.
+- **One codec**, next to `createSessionHandles`, used by the journal, the
+  entry route and Plan view.
+
+### Reachability of a link target
+
+A link (typed relation, family link or task link) is issued only when its
+target is a journal fact of an eligible journal **in the same snapshot**, as
+defined above. Following a link, the page reads the target journal from its
+first page until the target handle appears. The page cap now follows the
+journal bound: reading stops when the target appears, when the journal ends, or
+when 100,000 facts have been read. Pages are never empty before the end, so an
+unchanged journal within bound always reaches its target. If the target is not
+found (the journal changed, the row was removed or reclassified, or admission
+failed), the page shows "This view changed". The same rule replaces ADR-005's
+1,000-page cap for named returns. Cost: reaching a late entry of a very long
+journal takes one request per page read.
 
 ### Journal route (extended)
 
@@ -354,9 +475,9 @@ string }`, unchanged.
 ```json
 {
   "session": { "handle": "…", "label": "Session 12" },
+  "scope": "retained",
   "parent": null,
   "children": [],
-  "coverage": { "unreadable": false },
   "facts": [
     { "kind": "tool-finished", "recorded_at": "2026-12-15T12:01:07.000Z", "agent": "coder",
       "entry": "…", "tool": "bash", "status": "error" },
@@ -367,8 +488,10 @@ string }`, unchanged.
 }
 ```
 
-Fact keys, exactly. Every fact has `kind`, `recorded_at`, `agent` and `entry`.
-Per kind it adds:
+`scope` is `retained` or `this-instance`. With `this-instance` (the fallback),
+the facts are exactly §B's (`kind`, `recorded_at`, `agent`) and nothing else.
+With `retained`, every fact has `kind`, `recorded_at`, `agent` and `entry`, and
+per kind adds:
 
 | Kind | Added keys |
 | --- | --- |
@@ -376,20 +499,18 @@ Per kind it adds:
 | `tool-finished` | `tool`, `status` (`completed` or `error`) |
 | `skill-loaded` | `skill` |
 | `review-lens-loaded` | `lens` (`assessment` or `qa`), `skill` |
-| `claim`, `result`, `concern`, `completion-reported`, `reopened` | `excerpt`, `truncated` |
+| `claim`, `result`, `concern`, `completion-reported`, `reopened`, `question` | `excerpt`, `truncated` |
 | `assessment`, `qa` | `verdict`, `excerpt`, `truncated` |
-| `question`, `answer` | `excerpt`, `truncated` |
+| `answer` | `excerpt` (`null` for a multi-choice answer), `truncated` |
 
-`excerpt` is the first 200 Unicode code points of the statement, question or
-answer text. `truncated` is `true` when the text is longer. A stored value of
-the wrong type, or a missing one, makes the row unreadable (see "Rows that
-cannot be read"). `coverage` is present on every page. `parent` and `children`
-behave as in ADR-005 §B (first page only).
+`excerpt` is the first 200 Unicode code points of the statement, question text
+or answer text, and `truncated` says whether it was cut. `parent` and
+`children` are on the first page only, as in §B.
 
 ### Entry route (new)
 
 `POST /catalog/session/entry`, body `{ "handle": string, "entry": string }`
-(at most 1 KiB), behind the same gate and limits.
+(at most 1 KiB), behind the same gate and limits. Only for `scope: retained`.
 
 ```json
 {
@@ -400,123 +521,116 @@ behave as in ADR-005 §B (first page only).
     "text": "Boundary case at ttl=0 is not handled …",
     "verdict": "fail",
     "references": ["tests/cache.test.ts"],
-    "links": [ { "session": null, "entry": "…", "kind": "tool-finished", "recorded_at": "…" } ],
-    "references_unavailable": true
+    "links": [ { "session": null, "entry": "…", "kind": "tool-finished", "recorded_at": "…" } ]
   }
 }
 ```
 
-Every detail has `kind`, `recorded_at`, `agent` and `work` (`null`, or an
-object with `action` and `task`, plus `task_title` and `revision` where the row
-records a revision; each key is `null` when absent). Per kind:
+Every detail has `kind`, `recorded_at`, `agent` and `work`. `work` is `null`,
+or an object with `action` and `task`, plus `task_title` and `revision` where
+recorded, each `null` when absent. Per kind:
 
 | Kind | Added keys |
 | --- | --- |
-| `claim`, `result`, `concern` | `text`, `references`, `links`, `references_unavailable` |
+| `claim`, `result`, `concern` | `text`, `references`, `links` |
 | `assessment`, `qa` | the same, plus `verdict` |
 | `completion-reported` | `text`, `references` |
 | `reopened` | `text` |
-| `question` | `text`, `context` (string, may be empty), `choices` (labels; `[]` for a text question), `blocking`, `recipient` (`{ "kind": "agent" \| "role" \| "dispatcher" \| "user" \| "session" \| "manual", "agent": string \| null }`), `links`, `references_unavailable` |
-| `answer` | `text`, `reason` (string or `null`), `links` (the question first, then attachments), `references_unavailable` |
-| `tool-started` | `tool`, `capture_gap` (boolean), `finish` (link or `null`) |
-| `tool-finished` | `tool`, `status`, `start` (link or `null`), `unmatched` (`null`, or one of `capture-gap`, `ambiguous-host-call`, `missing-start`, `already-finished-host-call`, `observer-restarted`, `actor-mismatch`, `input-mismatch`, `other`) |
+| `question` | `text`, `context`, `choices`, `blocking`, `recipient` (`{ "kind": "agent" \| "role" \| "dispatcher" \| "user" \| "session" \| "manual", "agent": string \| null }`), `attachments` |
+| `answer` | `text` (`null` when a selected choice is withheld), `reason` (string or `null`), `question` (link or `null`), `attachments` |
+| `tool-started` | `tool`, `capture_gap`, `finish` (link or `null`) |
+| `tool-finished` | `tool`, `status`, `matched` (boolean, from the row's own attribution), `start` (link or `null`), `unmatched` (`null` or one of `capture-gap`, `ambiguous-host-call`, `missing-start`, `already-finished-host-call`, `observer-restarted`, `actor-mismatch`, `input-mismatch`, `other`) |
 | `skill-loaded` | `skill`, `content_check` (`included`, `not-included` or `not-checked`) |
 | `review-lens-loaded` | `lens`, `skill` |
 
-- A **link** is `{ "session": <Session handle> | null, "entry": <entry handle>,
-  "kind": …, "recorded_at": … }`. `session` is `null` for the same Session.
-- `text`, `context`, `reason`, `choices` and `references` are the stored
-  strings exactly: complete, never cut, never normalized. They are bounded by
-  the Store's record budget (`src/model.ts:17`; `src/store.ts:575`).
-- `unmatched` takes the code before the first `;` of the stored attribution;
-  an unknown code is `other`.
+A **link** is `{ "session": <Session handle> | null, "entry": <entry handle>,
+"kind": …, "recorded_at": … }`, with `session` `null` for the same Session.
+`links` lists cited observations in their stored order. `unmatched` takes the
+code before the first `;` of the stored attribution; an unknown code is
+`other`.
 
 Never in any answer: record IDs, `seq`, Store IDs, native Session, message or
 call IDs, correlation keys, digests, `learning_purpose`, `work_goal`, the stored
-`verification` text, error text, or any native content.
+`verification` text, error text, any native content, or any count of omitted
+links.
 
 ### Release blocks and hold-through-send
 
-**Journal:** family reads first (qualified host only), then one synchronous
-block, with no `await`, callback or timer:
+**Journal route:**
 
-1. Owner live.
-2. Handle and continuation resolve.
-3. `sessionJournal` runs in one snapshot.
-4. Entry handles and family handles are issued.
-5. The answer is serialized and handed to the response.
+1. Boundary M (synchronous).
+2. Asynchronously: admission of S, and family reads on the qualified host.
+3. One synchronous block, with no `await`, callback or timer:
+   - owner live; handle and continuation resolve;
+   - choose `retained` (admitted) or `this-instance` (not admitted, witness
+     rows) or unavailable;
+   - project in one snapshot;
+   - check each family target's eligibility and issue handles;
+   - serialize, and hand to the response.
 
-**Entry:** first, a synchronous pre-read (no release) finds the Session IDs of
-cross-Session references. Then up to 8 native reads apply `sessionIsLocal`.
-Then one synchronous block:
+**Entry route:**
 
-1. Owner live.
-2. Both handles resolve and match.
-3. `sessionEntry` runs in one snapshot, checking the row's `seq`, `id`,
-   SHA-256 and journal rules, and resolving references against the admitted
-   set.
-4. Link handles are issued.
-5. The answer is serialized and handed to the response.
+1. Boundary M and a synchronous pre-read of the candidate link targets'
+   Sessions (classified targets excluded in SQL).
+2. Asynchronously: admission of S, and of at most 8 other target Sessions
+   (with their own boundaries read first).
+3. One synchronous block:
+   - owner live; both handles resolve and match;
+   - S admitted;
+   - `sessionEntry` in one snapshot;
+   - link and copied-choice checks;
+   - serialize, and hand to the response.
 
-Any failure or exception gives the single unavailable answer. A malformed body
-gives an empty 400, as on the other routes.
-
-Neither route claims to be current at the moment of sending (ADR-006
-"Snapshot"). A row deleted, rewritten or newly classified after a list makes
-its entry unavailable on open. The page then shows "This view changed" and a
-fresh read.
+Any failure gives the single unavailable answer, and a malformed body gives an
+empty 400. A row removed, rewritten or reclassified after a list makes its
+entry unavailable on open, and the page shows "This view changed".
 
 ### Page: rendering, labels and navigation
 
-- **Inert text.** Every string is inserted as a text node only: never as HTML,
-  never as a link target, and with no automatic linking. Each field sits in its
-  own element with bidirectional isolation and wraps at any character. Long
-  text never causes page-wide horizontal scrolling at 320 CSS px with doubled
-  text.
+- **Inert text:** text nodes only, never HTML, link targets or automatic links.
+  Each field is bidirectionally isolated and wraps at any character, with no
+  page-wide horizontal scroll at 320 CSS px with doubled text.
 - **Labels from the kind alone:**
-  - Tool, skill and lens entries say "Observed by Loom". Authored kinds say
-    "Reported by the agent, not independently checked".
+  - "Observed by Loom" or "Reported by the agent, not independently checked".
   - "Reported complete" is never verified. "Host status: error" is the host's
-    status for that call, not a failed task.
-  - Fingerprint wording per kind:
+    status for the call, not a failed task.
+  - Fingerprint wording:
     - started: "Loom kept a fingerprint of the input, not the input";
     - finished: "… of the input and of the result (or error), not their
       content";
     - skill: "… of the returned content";
     - lens: "… of the lens content".
-  - The list's text is marked as an excerpt when `truncated`. The detail's
-    text is labelled "Full record".
+  - The list text is marked as an excerpt when `truncated`. The detail's
+    labels follow "What an opened entry is, and is not".
+- **Scope:** with `this-instance`, the page shows its fixed qualification, no
+  entry buttons and no links other than §B family links.
 - **Opening an entry** is an inline disclosure: a native button with its
-  expanded state. Focus stays on the button, and no history entry is created
-  (DS-004 navigation).
-- **Following a link** (reference, start or finish, a task link from Plan view,
-  a family link) is a destination. The new history entry records `openedFrom`,
-  and the page reads pages until the target entry is covered (at most 1,000
-  pages, as for a named return), then focuses it. A named return ("Back to the
-  QA entry"), browser Back and Forward reuse ADR-005's reading boundary,
-  reading position and `openedFrom` focus rules. Back restores which entries
-  were expanded (by entry handle, in history state, never in the address). A
-  target no longer found, or a handle refused, gives "This view changed".
-- **Redisplay** never reuses a stored answer: every return re-reads through the
-  routes.
+  expanded state, focus kept on it, and no history entry.
+- **Following a link** (typed, family or task link) is a destination, with
+  `openedFrom` and a named return. Back, Forward and named returns reuse
+  ADR-005's reading boundary, reading position and focus rules, with the
+  traversal limit above. Back restores expanded entries by entry handle, in
+  history state and never in the address. Every return re-reads.
 
 ## 4. Task report to journal entry (ADR-006 Part B)
 
-The Plan route's `progress.last_report` gains `entry: { "session": <Session
-handle>, "entry": <entry handle> }` exactly when the deciding report row is a
-journal fact of its reporting Session R, judged by **record identity**:
+The Plan answer's `progress.last_report` gains `entry: { "session": <Session
+handle>, "entry": <entry handle> }` exactly when:
 
-- The Plan route's snapshot identifies the row.
-- R is S, or R passes `sessionIsLocal` in a native read before the block (at
-  most 50 distinct reporting Sessions per Plan answer).
-- In the block the row satisfies every rule in "Whose rows".
-- The handles are issued from the shared tables.
+1. The deciding report row (the `completion` or `reopen` that Loom's progress
+   derivation selects, `src/collaboration.ts:452–530`, `deciding` at 466) is identified by
+   its record identity in the Plan route's snapshot. Matching by time, agent,
+   kind or text is never used.
+2. Its Session R is S, or R's admission was read before the block, with R's
+   boundary read first (at most 50 reporting Sessions per Plan answer).
+3. In the block, the row is a journal fact of R's eligible retained journal
+   (every rule above, within bound).
+4. The handles are issued from the shared Session table and the entry codec.
 
-Matching by time, agent, kind or text never produces a link. Otherwise the key
-is absent, with no placeholder. This lifts ADR-006's limit for reports outside
-the live witness: a past report links whenever its Session is admitted here.
-The Plan route keeps its other behaviour and adds only this pre-read. Its page
-parser gains the optional `entry` key and rejects anything else.
+Otherwise the key is absent, with no placeholder. Because handles are sealed,
+not tabled, a task link to, say, R's 20,001st fact stays valid while the page
+reads R's journal to reach it. The Plan route's other behaviour is unchanged,
+and its page parser gains only this optional key.
 
 ## 5. Coverage note and ADR-008's passage
 
@@ -525,79 +639,84 @@ every Session and is part of the page, not the answer:
 
 "Shows what Loom recorded for this Session in this project: tool calls, skill
 and review-lens loads, and the agents' own records, oldest first, at the times
-Loom recorded them. It does not say where each step ran. Work Loom did not
-record, and some kinds of Loom records, are not shown; tool inputs, results and
+Loom recorded them. It does not say where each step ran. Loom's records can be
+incomplete: work it did not record, records removed later, records it cannot
+read and some kinds of Loom records are not shown, and tool inputs, results and
 skill text are not kept. Dispatch prompt unavailable. Return unavailable. This
 site does not show which call sent work to a child Session."
 
-The last three sentences are ADR-008's accepted passage, verbatim. When the
-answer's `coverage.unreadable` is `true`, the page adds "Some recorded entries
-couldn't be read."
+The last three sentences are ADR-008's accepted passage, verbatim. With
+`scope: this-instance` the page adds its fixed qualification (above).
+
+An admitted journal with no facts says "Loom has no records it can show for
+this Session." It never says that nothing happened. This follows DS-004
+"Confirmed empty: use only when coverage supports absence"; Loom's records
+cannot support that.
 
 ## Implementable slice and what stays unmet
 
-The whole decision is one implementable slice on existing sources. It needs no
-host capability, capture or user decision:
+One implementable slice on existing sources. It needs no host capability,
+capture or user decision:
 
-- **t3-4:** retained journal, entry route, entry handles, references, family
-  re-source, Part B in the Plan answer, witness removal.
+- **t3-4:** retained journal with per-read admission and boundary, fallback,
+  entry route, sealed entry handles, typed links, copied-choice rule, family
+  eligibility, Part B.
 - **t3-5:** page.
-
-What it cannot deliver, and why:
 
 | Promise | State | Reason | Owner |
 | --- | --- | --- | --- |
-| Inspect a tool call's input, result or error | **Unmet** | Not retained by Loom; native-only; raw native originals excluded | A capture or host-read change is a user trade-off, raised only if a concrete path needs it (`f2f8bc8e`) |
-| BR-010 "inspect an original and return" | **Partly open** | The entry detail is the complete stored Loom record. Whether that counts as the "eligible original" M4 must show is the requirement owner's call; this decision claims no such credit. | Requirement owner (specifier, with the user through General) |
-| BR-010 "follow a native assignment into child evidence"; dispatch prompt and subagent return | **Unmet** | ADR-008 | General reports it to the user |
-| DS-004 Team panel ("Tools used", "Skills loaded"), overlap strip | **Not in this slice** | Needs a whole-Session aggregate; the entries now carry the facts it needs | A later page increment |
-| Legacy assignment and delivery records | **Not shown** | Not journal kinds; covered by the note | — |
+| Inspect a tool call's input, result or error | **Unmet** | Not retained; native-only; raw originals excluded | A user trade-off, raised only if a concrete path needs it (`f2f8bc8e`) |
+| BR-010 "inspect an original and return" | **Unmet** by this decision | The entry is Loom's filtered record, not an original; no credit is claimed | Requirement owner (specifier, with the user through General) |
+| BR-010 "follow a native assignment into child evidence"; prompt and return | **Unmet** | ADR-008 | General reports it to the user |
+| A moved or deleted Session's retained history at this site | **Limited** to `8ae14312`'s witnessed facts | Admission is per read; another instance's site is out of scope (ADR-004) | — |
+| Links through `context_attachments` | **Not offered** | Not a validated relation | — |
+| DS-004 Team panel, overlap strip | **Not in this slice** | Needs a whole-Session aggregate | A later page increment |
 
 ## Options considered
 
-1. **Retained rows of the selected Session, no Location claim (chosen).** It
-   uses the same authority as Plan view, covers current and past work, and
-   needs no capture. Cost: no claim about where a step ran.
-2. **Keep the witness for current work and add retained history beside it.**
-   Rejected: two sources for one list, with different eligibility,
-   qualification and paging. The reader gains only "verified at this Location"
-   for current-process rows, which the operator did not ask for.
-3. **Retained rows only from Sessions that never moved.** Rejected: there is
-   no source for past Locations, so it cannot be decided without guessing.
-4. **Persist witness admissions.** Rejected: new retention, and still nothing
-   for history recorded before it.
-5. **Whole Session unavailable on one classified row (ADR-005 rule).**
-   Rejected: one protected record would hide all past work. ADR-006 already
-   filters per row with no hint.
-6. **Inline full text in every journal page.** Rejected: up to 50 full records
-   per page, re-sent on every return.
-7. **Cross-Session references unresolved.** Rejected: under an Action,
-   reviewers cite other Sessions' observations (`src/store.ts:558–562`). A
-   bounded admission read keeps them useful.
+1. **Retained rows, per-read admission, a read boundary and the `8ae14312`
+   fallback (chosen).** It uses the same authority as Plan view, keeps the
+   user's rule in its exact scope, and claims no fence or Location.
+2. **Admission once per handle (`72fe4d5`).** Rejected: an old handle would
+   read work recorded after a move to another worktree (critic `239d3ca8`).
+3. **Retire the witness and `8ae14312`.** Rejected: a user rule cannot retire
+   with a refactor; only the user can withdraw it.
+4. **Generalize `8ae14312` to every retained row.** Rejected: the rule
+   covers witnessed facts only (`3910cd8b`).
+5. **A FIFO entry-handle table (`72fe4d5`).** Rejected: reading a long journal
+   evicted the handle being sought.
+6. **Link any reference whose two ends are readable.** Rejected: an
+   attachment is not a validated relation, and two readable ends do not prove
+   an edge.
+7. **An `unreadable` or `references_unavailable` flag.** Rejected: such a flag
+   can depend on restricted rows.
 
 ## Consequences
 
 - **Positive:**
-  - The operator reads current and past work, with tools, skills, lenses,
-    host status and the agents' own records.
-  - Task reports link to their entries.
-  - The witness and its write-path observer are removed.
-  - No capture.
+  - Current and past work is readable, with tools, skills, lenses, host status
+    and the agents' records.
+  - Typed links, and task links that survive long journals.
+  - The user's rule kept exactly. No capture, no fence claimed.
 - **Negative:**
-  - Steps are not attributed to a Location.
-  - Each journal page reads the Session's sort keys, up to 100,000 rows.
-  - An evicted or restarted entry handle gives "This view changed".
-  - Agent-written text is shown as written; arbitrary pastes are not filtered.
+  - One more native read per request (admission), plus up to 8 for cross-Session
+    links and 50 for task links.
+  - The witness stays, for the fallback only.
+  - Reaching a late entry in a long journal costs one request per page.
+  - A Session that moves away loses its retained journal at this site and keeps
+    only witnessed facts.
+  - Agent-written text is shown as written.
 - **Neutral:** the catalog, gate, A1 and B1 semantics, and ADR-008 are
   unchanged.
 
 **Reconsider if:**
 
-- a source decision identifies another restricted field, value or lineage;
-- Loom starts recording a Location per row (then attribute it);
-- Loom retains call content under a new capture decision;
-- OpenCode offers an exact reader-scoped native read (ADR-008 triggers);
-- or genuine use shows the 100,000-row or 20,000-handle bounds are too small.
+- a source decision identifies another restricted lineage;
+- Loom records a Location per row;
+- OpenCode offers a synchronous current-location read (then a fence becomes
+  possible);
+- the user withdraws or changes `8ae14312`;
+- genuine use shows the 100,000-row bound is too small.
 
 ## Confirmation
 
@@ -605,72 +724,82 @@ Local, with real Store instances, the real owner, listener and page. The coder
 builds these; an independent review follows. Each case pairs a failing input
 with a nearby permitted case.
 
-1. **Past work:** a Store written by an earlier owner (a separate process or
-   Store object) and read after a restart shows the same facts in the same
-   order, with fresh handles. An entry handle from before the restart gives the
-   unavailable bytes.
-2. **Another worktree:** Session T's rows are in the shared Store, but T is
-   local to another worktree. T is not listed and cannot be reached by
-   handle. A citation of T's observation is not a link and sets
-   `references_unavailable`. A family link to T is not issued. Session S's own
-   rows recorded before it moved here are shown, with no Location wording.
-3. **Rows before start** are included. No row is written by reading.
-4. **Classified row:** it is absent from the list, with no flag or count, and
-   the list is byte-identical to the same Store without it. Its entry handle,
-   if issued before classification, gives unavailable. With classification not
-   admitted, both routes answer unavailable.
-5. **Restricted copy:** only classification identifies one at `4c70450`, so
-   case 4 covers it. If another identification exists when this is
-   implemented, add the case: withheld on first read and on redisplay.
-6. **`system` rows** for S (a respondent binding, an answer hand-off, a
-   question-dispatch annotation) are never facts.
-7. **Hostile and oversized text:** markup, `javascript:` URLs, bidi controls,
-   NUL and C0 characters, and 131,072 characters with no space, in a statement,
-   context, choice, reason, artifact reference or tool or skill ID, render as
-   text only, with no element, link or navigation and no horizontal scroll at
-   320 px with doubled text. A row over the byte bound sets `unreadable` and
-   is absent.
-8. **Cross-Session reference:** a QA under Action A cites an observation of
-   admitted Session U. It is linked as `{ session: U's handle }`, and following
-   it opens U's journal at that entry. A citation of a non-journal observation
-   (workspace lifecycle) is not linked.
-9. **Changed between list and open:** a row deleted or rewritten (different
-   bytes, same `seq`), or newly classified, after the list makes its entry
-   unavailable, and the page shows "This view changed". Rows committed into an
-   already-read range refuse the continuation.
-10. **Handles:** forged, stale, evicted, from another owner generation, or an
-    entry handle paired with another Session's handle: all give identical
-    unavailable bytes.
-11. **Tool error versus failed task:** a call with host status `error` in a
-    task later reported complete shows "Host status: error" and "Reported
-    complete"; nothing says the task failed or succeeded. A `completed`
-    subagent call says nothing about the child's success.
-12. **Start match:** a matched pair links both ways. An unmatched finish shows
-    its reason code, and a capture gap shows its qualification.
-13. **Task link by identity only:** a completion that is a journal fact of its
-    admitted Session gives `last_report.entry`, and following it focuses that
-    exact fact. A report from a non-admitted Session gives no `entry`. A
-    different row with the same time, agent and kind never produces one.
-14. **Navigation:** citing entry → cited entry → named return → Back → Forward,
-    at 1280 px and at 320 px with doubled text. Each leg restores the reading
-    position, focuses the followed link only on a genuine return, and keeps
-    expanded entries expanded.
-15. **Wire and parity:** key sets per kind exactly as tabled. No forbidden item
-    is in any byte. The programmatic read equals the route field for field. The
-    Plan route without task links is byte-identical to ADR-006's.
-16. **Coverage:** the note, with ADR-008's passage verbatim, is identical for
-    every Session. `unreadable` adds only its fixed sentence.
-17. **Family:** a real child, linked both ways, a fork with no link, and a
-    child in another worktree with no link. An unqualified host reads and links
-    nothing.
-18. **Witness removed:** ledger bytes for the same writes are identical before
-    and after the removal.
+1. **Past work:** a Store written by an earlier owner and read after a restart
+   shows the same facts in the same order. A handle from before the restart
+   gives the unavailable bytes.
+2. **Move after admission:** S is read once. It then moves to another worktree
+   and records new rows there. The next read through the old handle has
+   `scope: "this-instance"` with only witnessed facts, or is unavailable when
+   none exist. It contains none of the new rows.
+3. **Read boundary:** a row committed after the boundary read but before the
+   block is absent from that answer and present on the next read (S still
+   admitted).
+4. **Another worktree:** Session T is local to another worktree. It cannot be
+   listed or reached, is never linked as family, citation, question or task
+   report, and no link count changes because of it.
+5. **Deletion:** a deleted S with witnessed facts falls back exactly as a move
+   does, with the same qualification. Without witnessed facts it is
+   unavailable.
+6. **`8ae14312` not generalized:** a moved S whose retained rows were never
+   witnessed (recorded before this instance started) shows no fact from them.
+7. **Rows before start** are included for an admitted S. Reading writes nothing.
+8. **Classified row:** absent, with no trace. The list is byte-identical to the
+   Store without it. As a citation target it is not linked, takes no
+   cross-Session slot, and the fixed sentence is unchanged. A handle issued
+   before classification gives unavailable.
+9. **Copied choice:** a multi-choice answer whose question is linkable shows the
+   label. After the question is classified, or when its Session is not
+   admitted, the answer shows `text: null` and the fixed wording, on first read
+   and on Back. The list never carries its excerpt. The answer's own `reason`
+   stays.
+10. **Typed links only:** a citation under Action A to an observation of A in
+    admitted Session U is linked. An observation with a different `action_id`,
+    a non-observation row, an unscoped observation of another Session, and
+    every `context_attachments` string are not linked.
+11. **`system` rows** for S are never facts.
+12. **Unreadable rows:** an oversized row, invalid JSON, or bytes contradicting
+    the `session_id` column is absent, with no flag or count.
+13. **Hostile and oversized text:** markup, `javascript:` URLs, bidi controls,
+    NUL and C0 characters, and 131,072 characters with no space, in any shown
+    text field or tool or skill ID, render as text only, with no horizontal
+    scroll at 320 px with doubled text.
+14. **Changed between list and open:** a row deleted, rewritten with the same
+    `seq` or reclassified gives unavailable on open, and "This view changed".
+    Rows committed into an already-read range refuse the continuation.
+15. **Handles:** forged, tampered, from another owner generation, or paired
+    with another Session's handle: identical unavailable bytes.
+16. **Long journal:** a task link and a citation to fact 20,001 of an unchanged
+    journal of 30,000 facts are reached by reading from the start. The handle
+    stays valid throughout, and the page focuses the target.
+17. **Tool error versus failed task:** a call with host status `error` in a
+    task later reported complete shows both, and nothing says the task failed
+    or succeeded. A `completed` subagent call says nothing about the child.
+18. **Start match:** a matched pair links both ways. A matched finish whose
+    start is not linkable still says "Matched to its start" with no link. An
+    unmatched finish shows its reason.
+19. **Task link by identity:** a deciding `reopen` of admitted Session R gives
+    `last_report.entry` focused on the Reopened fact. A QA by the same agent at
+    the same time never gets it. A report from a non-admitted Session gets no
+    `entry`.
+20. **Family eligibility:** a real child, linked both ways. A fork, a child in
+    another worktree, and a child whose journal exceeds 100,000 rows are not
+    linked. A failed read omits only its own link. An unqualified host reads
+    and links nothing.
+21. **Empty journal:** "Loom has no records it can show for this Session",
+    never a claim that nothing happened.
+22. **Navigation:** citing entry → cited entry → named return → Back → Forward,
+    at 1280 px and at 320 px with doubled text, restores position, focus and
+    expanded entries.
+23. **Wire and parity:** the key sets per kind and scope are exactly as tabled,
+    nothing forbidden appears, and the programmatic read equals the route. The
+    fallback's facts equal §B's byte for byte.
+24. **Coverage:** the note, with ADR-008's passage verbatim, is identical for
+    every Session.
 
 Installed proof belongs to E2E-003 (t3-6). It needs a Session produced in an
-earlier server process and read after restart, revalidation of the M1 journey
-(now retained) and of the M2 Plan journey, and the cases above that need a real
-host: family, error status and the skill content check. Genuine operator work
-remains M4.
+earlier server process and read after restart, a move with the fallback, the
+M1 and M2 journeys, family links, error status and the skill content check.
+Genuine operator work remains M4.
 
 ## Changes to other documents
 
@@ -678,37 +807,47 @@ Applied only when this decision is accepted, with the implementation. General
 reconciles indexes and logs.
 
 - **ADR-005:**
-  - The status names ADR-007 as the journal's source.
-  - "Private committed-writer witness", "Private projection" and "Eligibility
-    after the Session moves" become history, superseded for the journal.
-  - §B "Fields", "Never in the response", "Hold through send", "Route" and
-    "Family links" (conditions 2 and 3) point to ADR-007's tables.
-  - A1 and B1 approvals are recorded as kept.
+  - The status says the journal reads retained rows for an admitted Session
+    (ADR-007), and that the witness, §B journal and `8ae14312` remain as the
+    fallback.
+  - §B "Fields" and "Route" point to ADR-007's tables for `scope: retained`.
+  - The 1,000-page cap is replaced by the traversal limit.
+  - A1 and B1 are kept.
 - **ADR-006:**
   - "Task links (Part B)" is realized by ADR-007 §4.
-  - The "Limit" paragraph and the "Derived restrictions" row for the live-only
-    journal are resolved.
-  - The Plan route gains its reporting-Session pre-read.
-- **Proposed ADR-007 `b34a4d7`:** superseded by this document; the branch is
-  not integrated.
+  - The "Limit" paragraph and the live-only "Derived restrictions" row are
+    resolved.
+  - The Plan route gains its reporting-Session admission pre-read.
+- **Proposed ADR-007 `b34a4d7`:** superseded; not to be integrated.
 - **DS-004:**
-  - Timeline "Entries" and "Evidence" gain what an entry shows and opens, as
-    above.
-  - The second slice gains a note that the journal is retained (not
-    live-only), plus the new coverage wording.
-  - The ADR-008 section's "Not yet on the page" is replaced on delivery.
+  - Timeline "Entries" and "Evidence": what an entry shows and opens, and the
+    labels above.
+  - Second slice: the journal is retained for admitted Sessions, with the
+    `this-instance` fallback and the new coverage and empty wording.
+  - ADR-008's "Not yet on the page" is replaced on delivery.
   - The Team panel stays unbuilt.
 - **BR-010:** no change in meaning. "Realized by" gains this ADR.
-- **ADR-004:** the eligibility table's "Ordinary history" row points here.
+- **ADR-004:** the "Ordinary history" row points here.
 
 ## Revision history
 
-- **`881eab3`** (ADR-007, first proposal): offered agent text, verdicts,
-  citations and names behind user questions E1 and E2. Failed critic QA
-  `9cb5d531`, concern `2827f221`.
-- **`b34a4d7`** (ADR-007, second proposal): withheld everything except a
-  host-status choice O. Superseded by operator purpose `79c64835`, specifier
-  reconciliation `f2f8bc8e` and the retirement of O (`efd9860d`).
-- **This document:** a retained journal and an evidence decision under the
-  accepted product purpose, with each earlier withholding reason rechecked
-  above.
+- **`881eab3`, `b34a4d7`** (earlier ADR-007 proposals): withheld most evidence
+  behind user questions or a status choice. Superseded by operator purpose
+  `79c64835`, specifier reconciliation `f2f8bc8e` and `efd9860d`.
+- **`72fe4d5`** (first revision of this document): retained source, evidence
+  classes, routes and task links. Critic QA `3c8ac860` (changes required) and
+  concern `239d3ca8` found four gaps, corrected here:
+  1. handle lifetime was treated as admission, and the witness and
+     `8ae14312` were retired; now admission and a read boundary apply on every
+     read, the fallback keeps the user's rule, and family targets need an
+     eligible journal;
+  2. references linked any two readable ends, including arbitrary attachments,
+     and flags could depend on restricted rows; now links follow typed
+     relations only, the copied-choice lineage is enforced, and there are no
+     denied-dependent flags or slots;
+  3. a FIFO handle table could evict a link's own target during traversal; now
+     handles are sealed and self-contained, with traversal bounded by the
+     journal bound;
+  4. empty, filtered and original text were not distinguished, and the
+     example's task link pointed at a QA record; now the wording is honest and
+     the example links the deciding reopening.
