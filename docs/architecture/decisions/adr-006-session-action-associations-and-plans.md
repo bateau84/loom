@@ -6,9 +6,11 @@ tags: [architecture, history, dashboard, sessions, plans]
 timestamp: 2026-12-16T00:00:00Z
 ---
 
-**Status:** Proposed, fourth revision; **ready for implementation after an
-independent Critic QA.** No user question and no further specification round
-is needed. It
+**Status:** Proposed, fourth revision. **Implemented locally** as the
+projection and routes (t2-2, independent review PASS at `45907cd`) and the
+page (t2-3); **not installed-verified** (E2E-002 is pending) and **not
+activated**. Task links (Part B) are not built. See "Implementation status".
+No user question and no further specification round is needed. It
 replaces the blocked revision `6b23336` and the earlier proposals `3ae71a6`
 and `88fa4ca` (see "Revision history"). Product basis: the user's direct
 decisions `07809f57` (Plan and task names verbatim, details expandable) and
@@ -453,6 +455,25 @@ verification" with the additions of `dddabd44` and `f2f8bc8e`:
 - only once Part B ships: a task link followed into the journal and back,
   where the report is released by that journal.
 
+## Implementation status
+
+What is built, and what is not (system facts; the review and gate record is in
+the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
+
+| Part | State |
+| --- | --- |
+| Owner module `src/session-actions.ts`, the two `EngineeringHistory` projections and the two gated routes | Built. Independently reviewed at `45907cd` (PASS `46a0bf26`). Not exercised on the installed plugin. |
+| The page: view links, Related Actions, Plan panels, task details, statuses, changed-view and unavailable states, Back and Forward across views | Built in t2-3 on top of `45907cd`. Checked locally against the real listener, owner module, projection and Store, and in a real desktop Chrome; see DS-004 "Third slice". Independent installed review (E2E-002) is pending. |
+| Closed wire on the page | The page accepts only the exact answers described under "Routes and wire". Anything else (an extra key, an unknown tie, state or kind, a repeated handle, another Session's label, a revision that is not a positive integer, a parent that is not of a higher level, a dependency outside the revision) is one plain failure and nothing is rendered. |
+| History entries | A Session entry records its view and, for a Plan entry, the Plans the reader had open with their revisions, plus how many Actions had been read. Back re-reads all of it through the same routes. A Plan or Action that moved since, or is no longer listed, is the changed view. No handle, title or text goes into an address. |
+| Task links (Part B) | Not built. Tasks show their status and last report without a link to a journal entry. |
+| Report text, evidence disclosures | Not built (M3). |
+
+Honest limits of what has been shown: the page checks use a fictional Store in
+a local run and the real Chrome smoke ran against the same fixture. Neither
+establishes the installed plugin, genuine past work or a restart of a real
+OpenCode instance; E2E-002 is where those are decided.
+
 ## Revision history
 
 - **`3ae71a6`.** Witness-only ties; shared Action handles; questions P and L.
@@ -489,20 +510,16 @@ verification" with the additions of `dddabd44` and `f2f8bc8e`:
 
 ## Changes to other documents
 
-**Applied on this branch:** BR-010, with the specifier's text from
-`f2f8bc8e` and the Plan insert and verification addition of `dddabd44`,
-their sources, and this ADR under "Realized by". General reconciles it at
-integration.
+**Applied** (on the t2-3 branch, with the page): BR-010, with the
+specifier's text from `f2f8bc8e` and the Plan insert and verification
+addition of `dddabd44`, their sources, and this ADR under "Realized by"; the
+decisions index and architecture log (this ADR); the requirements log and the
+learning-retrospectives index entry for BR-010; the Plans row of ADR-004's
+eligibility table; DS-004 "Plan · what was intended" (Related Actions, "No
+saved Plan" and "Plan unavailable", task and planning details, last report,
+"Progress isn't available for this Plan", "This view changed") with its
+"Third slice", and "Entry and access" in the design owner's wording from
+`f2f8bc8e`, with the one-instance limits kept in the slice notes.
 
-**For the integrator (shared files, not applied here):**
-
-- **Decisions index** and **architecture log:** add ADR-006; **requirements
-  log** and the learning-retrospectives index entry for BR-010.
-- **ADR-004** "What source eligibility is still needed?": Plans row points here.
-- **DS-004** "Plan · what was intended": Related Actions show title, goal,
-  state and ties; "No saved Plan" and "Plan unavailable"; task details and
-  planning details expand; last report shows kind, agent, time and revision;
-  "Progress isn't available for this Plan"; "Revision r"; "This view
-  changed" on mismatch. "Entry and access": the replacement text in
-  `f2f8bc8e` (DS owner's wording).
-- **ADR-005 §B:** only with Part B: the `entry` key, fact-key list and parser.
+**Not applied:** **ADR-005 §B**, only with Part B: the `entry` key, fact-key
+list and parser.

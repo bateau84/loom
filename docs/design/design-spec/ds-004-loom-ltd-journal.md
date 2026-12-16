@@ -3,7 +3,7 @@ type: Design Specification
 title: "DS-004 — Loom Ltd. engineering journal"
 description: "Read a Session across agents and assignments, inspect supporting evidence and compare multiple Action Plans in a local browser."
 tags: [loom, engineering-history, web, accessibility, sessions]
-timestamp: 2026-12-15T00:00:00Z
+timestamp: 2026-12-16T00:00:00Z
 ---
 
 # DS-004 — Loom Ltd. engineering journal
@@ -44,7 +44,7 @@ per-Session share or fallback public address is part of the reading journey.
 
 | Situation | What the operator sees and can do |
 | --- | --- |
-| Opening the site | Company masthead, then the Session list straight away. No sign-in, pairing or confirmation step. The page shows the project, the **Unknown working directory** group and a scope note: “Sessions from the OpenCode instance serving this page; other open instances aren’t included.” |
+| Opening the site | Company masthead, then the Session list straight away. No sign-in, pairing or confirmation step. The site identifies what participating local scope it can read. The operator can revisit current or past Sessions in that scope without pairing or publication. A fresh read finds eligible retained history; stale reading positions do not carry authorization. Show partial coverage as such. |
 | Catalog unavailable | When the OpenCode instance serving the page cannot provide Sessions, or cannot be reached, show “Catalog unavailable” with **Retry**, never an empty list. If the service is unreachable, explain how to reopen the local site. |
 | Reload, new tab or restart | Start at the Session list with a fresh read. A copied address or Back from before the reload gives no replay of the earlier view: show “This view changed” and a way to start again. |
 
@@ -166,10 +166,21 @@ specific Action link may open that Action's Plan. Do not choose arbitrarily
 or merge Plans. Distinguish an empty saved Plan (“No tasks in this revision”)
 from no visible Plan. Keep Actions without Plans independently readable.
 
+**Related Actions** shows each Action's title and goal as written, its state
+and which of the three direct ties apply (recorded activity, saved the Plan,
+current selection), then either a link to its Plan with the saved revision,
+“No saved Plan” or “Plan unavailable”. An Action's title names its Plan, and a
+saved Plan has no description of its own: the details a task offers on
+expansion are the task's own saved outcome, context, acceptance criteria and
+planned agent, roles and skills, shown only where saved.
+
 Show the intended hierarchy, task names and dependencies in reading order.
 Use **Open**, **Reported complete**, **Needs reconfirmation** and **Validity
-unknown** with the permitted reason or report. Never turn reported completion
-into verified success. A task link opens the exact related journal entry when
+unknown** with the permitted reason or report. The last report names its kind
+(completion or reopening), the agent, the recorded time and the Plan revision
+it was made against, beside the current revision. Where progress cannot be
+derived, say “Progress isn’t available for this Plan” once and still show the
+saved Plan. Never turn reported completion into verified success. A task link opens the exact related journal entry when
 established; keep the event's historical revision even if the current Plan
 differs. Show the recorded revision beside that relationship. A changed Plan
 does not rewrite history. Switching back restores the whole Session rather
@@ -303,7 +314,8 @@ behavior are otherwise unchanged.
   Family links are at least 44 px tall. At 760 px and below entries stack in one
   column, long configured IDs wrap rather than truncate, and the Session rail
   stays behind Browse Sessions.
-- **Still not built:** Plan, Related Actions, evidence disclosures, Dispatch
+- **Still not built** when this slice was reviewed: Plan and Related Actions
+  (built since; see "Third slice"), evidence disclosures, Dispatch
   prompt and Subagent return, assignments, the team panel and portraits, the
   overlap strip, working-directory grouping, child contributions shown inside the
   parent's journal, a return to an originating assignment, and several projects.
@@ -321,15 +333,84 @@ order unknown. Follow a Parent or Child Session link and return by name; read on
 earlier work, other instances or some later activity may be missing or when a view
 changed. The journal works for work with no Action.
 
-**Next, and what triggers it.** Plan view (M2) needs reader-visible Session to
-Action associations and Plans that can be read under their own authorization;
-the partial Session to Action projection already recorded belongs there. Evidence
-and assignment drill-down (M3): the source decision for the dispatch prompt and
-subagent return is made. [The assignment evidence decision (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md)
+**Next, and what triggers it.** Plan view (M2) is built locally on the Session to
+Action associations and saved Plans that [ADR-006](../../architecture/decisions/adr-006-session-action-associations-and-plans.md)
+releases (see "Third slice"); it still needs its independent installed review.
+Evidence and assignment drill-down (M3): the source decision for the dispatch
+prompt and subagent return is made. [The assignment evidence decision (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md)
 accepts "unavailable" until an eligible exact source exists (see "Assignment
 evidence on the local site (ADR-008)" below). Both are detailed only from the M1
 handback; neither is built, and acceptance on genuine planned and unplanned work
 (M4) needs the user's authorization for live activation first.
+
+## Third slice: Related Actions and Plan view (M2; built locally; not installed-reviewed; not activated)
+
+[ADR-006](../../architecture/decisions/adr-006-session-action-associations-and-plans.md)
+releases, for a Session the catalog admitted, the Actions that Session is directly
+tied to in Loom's own project Store and each Action's saved Plan, and the page
+now shows them. The routes and projection passed their independent review at
+`45907cd`. The page below is checked locally against the real listener, owner
+module, projection and Store and in a real desktop Chrome; it has not had the
+independent installed review (E2E-002) and is not activated.
+
+- **Timeline is still the default.** Opening a Session shows the journal exactly
+  as in the second slice. Nothing in it changes, and a Session whose Related
+  Actions cannot be read still shows its journal.
+- **Plan appears only when a Plan is readable.** The views **Timeline** and
+  **Plan** are links under the Session header. When no associated Plan is
+  readable, the Session shows Timeline alone: no disabled control, no empty tab.
+  A Session without any Action shows no Related Actions either. When the read of
+  Related Actions fails or is unavailable, a note says so and that this is not a
+  statement that the Session has none; it never claims there are no Plans.
+- **Related Actions** is one disclosure above both views, closed until opened.
+  Its summary counts the Actions (and says when more are available, with **Show
+  more Actions**). Each Action shows its title and goal as written, its state,
+  the ties that apply and its Plan state, as described in "Plan · what was
+  intended". The list is the Session's, not a filter: choosing a view never
+  narrows the Timeline or the list.
+- **Switching views is a destination.** Choosing Plan or Timeline adds a history
+  entry for the same Session; Back and Forward move between them and re-read
+  everything, so eligibility is checked again. The Timeline is not re-read when
+  switching to it with the link, and returns to the entry that was at the top of
+  the viewport. Back to a view puts focus on the link that left it; choosing a view by its
+  link puts focus on that view's heading; arriving by Forward or from the list
+  puts focus on the Session heading (Timeline) or the Plans heading (Plan). A child Session's
+  views are the child's own, and its named return (“Back to Session N”) leaves
+  all of them at once. Expanding a Plan or a task is not a destination.
+- **Plans by Action.** One readable Plan opens directly under the heading “Plan”.
+  Several are separate panels under “Plans by Action”, all closed, each naming
+  its Action and the saved revision; the reader opens each independently and
+  nothing is chosen, defaulted or merged. A Plan is read when its panel opens.
+  Task names, planning details and text are shown as written and as inert text.
+  An empty saved Plan says “No tasks in this revision”.
+- **Reported, never verified.** Each task shows one of Open, Reported complete,
+  Needs reconfirmation or Validity unknown, and under it the last report: who
+  reported, when Loom recorded it, and the Plan revision it was made against, with
+  “Reported by the agent, not independently checked”. A Plan whose progress
+  cannot be derived says so once and still shows its tasks.
+- **A moved Plan is the changed view.** If a Plan's saved revision or its Action's
+  title differs from what the list said, or a Plan entry's remembered revision
+  differs on Back, the page shows “This view changed” and a fresh start instead
+  of mixing revisions. A Plan that cannot be disclosed now is named in its own
+  panel without saying it has no tasks, and the rest of the Session stays usable.
+- **Keyboard and narrow widths.** Every control is a native link, button or
+  disclosure in reading order with no positive tab stop. At 320 px with doubled
+  text there is no horizontal scroll, the view links, disclosures and Plan buttons
+  stay at least 44 px high and nested tasks keep a readable width. Forced colours keep the current view marked
+  without colour alone.
+- **Still not built:** a link from a task to a journal entry (task links, ADR-006
+  Part B, a separate increment that amends the journal wire), report text,
+  evidence disclosures, Dispatch prompt and Subagent return, the team panel and
+  portraits, the overlap strip, grouping by working directory, and several
+  projects. The view links are not sticky: a reader deep in a long journal reaches
+  them by scrolling or Shift+Tab. This slice has had no assistive-technology review
+  or WCAG certification.
+
+**What a reader can do now (once activated).** Open a Session, see the Actions
+Loom's records tie to it with their goals and states, switch to Plan, open one or
+several saved Plans as written with each task's reported status and last report,
+go back to the Timeline with the whole journal and place intact, and see plainly
+when something changed or cannot be read.
 
 ## Assignment evidence on the local site (ADR-008)
 
@@ -381,8 +462,11 @@ views, other instances or directory grouping, none of which is built. That
 review is carried by the list, paging and navigation behavior only: the second
 slice above changes what opening a Session shows. The first slice delivered:
 
-- One **Current project** entry and one **Unknown working directory** group.
-  Sessions are “Session N”, numbered in the order the page first saw them.
+- One **Current project** entry and one **Unknown working directory** group,
+  with the scope note “Sessions from the OpenCode instance serving this page;
+  other open instances aren’t included.” The page serves only that one
+  instance's Sessions. Sessions are “Session N”, numbered in the order the page
+  first saw them.
   Nothing says which Session is which; no title, date, path, archive or
   parent marker is shown.
 - Selecting a Session shows its header, the scope note and “History isn’t
@@ -421,4 +505,5 @@ slice above changes what opening a Session shows. The first slice delivered:
 - [Local Session discovery boundaries (ARD-021)](../../architecture/design/ard-021-paired-local-session-discovery.md) and [ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md) — proposed boundaries and the neutral catalog slice, not a permission grant.
 - [Assignment prompt, launch receipt and return unavailable on the local site (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md) — static disposition; the fixed coverage passage is not yet on the page.
 - [Witnessed Session timeline and its §B release contract (ADR-005)](../../architecture/decisions/adr-005-live-witnessed-session-timeline.md) — what the journal may show and why.
+- [Session–Action associations and Plans by Action (ADR-006)](../../architecture/decisions/adr-006-session-action-associations-and-plans.md) — what Related Actions and the Plan view may show and why.
 - [Progressive navigation (QS-006)](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) — separate qualification, not established by the design.

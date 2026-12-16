@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-15T00:10:00Z
 ---
 
+## 2026-12-16
+
+- Updated [BR-010](requirements/learning-retrospectives/br-010-layered-engineering-history.md): the "Installed Session timeline increment" now states the operator's purpose (current and past local Sessions, goals, Plans and tasks, assignments and how work was done), carries the verbatim and expandable Plan content rule, keeps a field or value independently identified as restricted restricted when reused in a Plan or Action, and adds the past-work and controlled-source verification. Source decisions are cited in its "Derived from". This transfers the specifier's reconciliations; it does not change what has been delivered.
+
 ## 2026-12-15
 
 - Defined [controlled disposition](semantic-engineering/index.md) in semantic engineering BR-002 and OC-002 separately from report-only discovery.
