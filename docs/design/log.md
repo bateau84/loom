@@ -6,6 +6,10 @@ tags: [loom, documentation, history]
 timestamp: 2026-12-15T00:00:00Z
 ---
 
+## 2026-12-17
+
+- Corrected "Skill-load records in the supporting column" in [DS-004](design-spec/ds-004-loom-ltd-journal.md) after a targeted independent assessment: while a return is still reading the records, focus rests on a visible control and the place does not move (the heading, or an entry when the restored place has scrolled the heading away), and the wait ends if the reader moves focus, scrolls, presses a key or pointer, or navigates; an unchanged reader still lands on the exact link, or on the summary as before. It also says that the page's hold of the reading place covers the Timeline and that a Plan read while the records arrive relies on the engine's scroll anchoring. No requirement, route, wire shape or ADR rule changed.
+
 ## 2026-12-16
 
 - Corrected "Skill-load records in the supporting column" in [DS-004](design-spec/ds-004-loom-ltd-journal.md) after an independent assessment: a child's link in the records has its own identity and a return focuses it after the records are read again (the summary when it is gone or the disclosure is closed, nothing if the reader has moved on); one polite live status outside the disclosure announces reading, success and failure; leaving for the Sessions list retires the records; the evidence bullet no longer carries review status. No requirement, route, wire shape or ADR rule changed.

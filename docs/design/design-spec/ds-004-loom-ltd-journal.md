@@ -639,9 +639,12 @@ treatments are the supporting column's existing ones.
   nested beneath it in the host's order. A child's name links to its own journal and
   has an identity of its own, apart from the Child Sessions link for the same child.
   Coming back (the named return or the browser's Back) puts focus on the control that
-  was used, once the records are read again: until then focus rests on the Session
-  heading, and it moves only if it is still there (a reader who has moved on keeps
-  their place). If that link is no longer in the answer, or the reader had closed the
+  was used, once the records are read again. Until then focus rests on a control the
+  reader can see: the Session heading, or an entry when the restored reading place has
+  scrolled the heading out of view, and the place does not move for it. The wait ends,
+  and focus stays where it is, if the reader moves focus, scrolls (wheel, touch, a key
+  or a pointer or scrollbar press) or navigates meanwhile; the page's own scrolling is
+  not the reader's. If that link is no longer in the answer, or the reader had closed the
   disclosure, focus goes to the disclosure's summary, the panel they came from. That
   is the host's creation-time family. It is not a statement of which call started the
   child, and the page shows no dispatch, target agent, duration or file edit.
@@ -681,15 +684,22 @@ treatments are the supporting column's existing ones.
 - **Focus and reading place.** Reading, success and failure never move focus; the only
   focus the records give is the return to a child's link described under "Hierarchy".
   The records arrive after the Session is shown. When the reader has scrolled, the entry at the top of the
-  window stays where it was when the records change the height above it.
+  window stays where it was when the records change the height above it. That hold
+  covers the Timeline; a Plan being read when the records arrive keeps its place only
+  through the engine's own scroll anchoring (Chromium has it; an engine without it
+  moves the Plan, and the page does not yet hold a Plan task).
 - **Evidence.** Page tests over the real listener, owner, statistics projection and
   Store, with targeted breakages each caught; and runs of the real page in Chromium on
   fixture content only, at 1280 px, at 320 CSS px and at 320 CSS px with every font
   size of the stylesheet doubled, covering the states above, keyboard operation (Tab to
   a child link, Enter, the named return and the browser's Back, with the focus
-  outline), target size, computed text contrast, horizontal overflow, late and stale
-  answers, the reading place with a late answer (with and without Chromium's own scroll
-  anchoring), and the accessibility tree of the closed panel at 320 CSS px with doubled
+  outline), a deep return with the records held (focus on a visible entry, the place
+  unmoved, the exact link after an unchanged read, and no pull back after a wheel, a
+  PageDown, a scrollbar drag, a press, a Tab or a navigation), target size, computed
+  text contrast, horizontal overflow, late and stale answers, the reading place of a
+  Timeline with a late answer (with and without Chromium's own scroll anchoring), a
+  60-task Plan read with a late answer (held by the engine's anchoring only; without
+  it the task moves), and the accessibility tree of the closed panel at 320 CSS px with doubled
   text (the live status is a polite status outside the disclosure, not ignored, and its
   text follows the pending, success and failure states while focus stays put). It is
   fixture evidence: not an installed-host proof, a test with a screen reader or other
