@@ -227,6 +227,15 @@ the agent reported it. A tool call adds the tool name and the host's status
 record adds its verdict, as the agent's own, and the first 200 characters of its
 text.
 
+Beside the journal, a supporting column lists the agents the loaded entries
+name, with how many loaded entries name each, and the Related Actions of the
+Session (below about 1100 px it becomes a row above the journal). A portrait is
+shown only for a configured agent named exactly General, Coder, Reviewer,
+Debugger or Researcher; anyone else gets a plain monogram. A portrait says
+nothing about role or authority. The fixed coverage note, with its list of what
+is left out, is under **Coverage and limitations**, directly below a short
+visible line that says the records are Loom's own and can be incomplete.
+
 **Entry details** opens Loom's record of a step in place: the authored text
 exactly as recorded, its references, and links along relations Loom validated
 when it wrote the record. A record links to the observations it cites in the

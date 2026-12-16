@@ -91,6 +91,8 @@ test("the retained journal's list says the tool, host status, skill, lens and th
     expect(result).toContain("Excerpt: the start of the text, shortened")
     expect(qa).toBe("Verdict: fail · as reported by the agent" + "Boundary case at ttl=0")
     expect(tab.dom.text("announce")).toBe("Session 1. 6 entries shown.")
+    // Set apart, and named in text: a call the host says ended in error and a verdict of fail the agent reported. The rest are not.
+    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([false, true, false, false, false, true])
     // Every entry offers one native disclosure, closed, named by what it opens; no entry button exists for nothing.
     const buttons = entriesOf(tab).map((_, index) => buttonOf(tab, index))
     expect(buttons.map(button => button.getAttribute("aria-expanded"))).toEqual(Array(6).fill("false"))
@@ -350,7 +352,7 @@ test("24 the coverage note, with ADR-008's passage verbatim, is the same for eve
     claim(site, "ses_0", 0, "A")
     site.record("ses_1", "coder") // Witnessed by this instance.
     const tab = await openTab(origin)
-    const noteOf = () => tab.dom.get("journal-view").children.find(node => node.tag === "p" && node.className === "note")!.textContent
+    const noteOf = () => tab.dom.text("coverage-text")
     const notes: string[] = []
     await openSession(tab, "Session 1", 1); notes.push(noteOf())
     expect(tab.dom.visible("scope-note")).toBe(false)
