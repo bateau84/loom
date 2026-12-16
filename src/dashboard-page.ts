@@ -336,8 +336,15 @@ function savePosition() {
   // Coverage and limitations belongs to this history entry like Related Actions does: it is one <details> shared by every Session
   // destination, so what each entry had open is kept here and put back (or reset) on arrival.
   const coverage = el.limits.open === true
-  // The Plan view is read from its top; only how far down it was is kept. So is a Timeline that has no journal.
-  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage }); return }
+  // The Plan view keeps the task at the top of the viewport (and how far down it was, for a Plan with no task on screen), so a layout
+  // change above it, such as the narrow Sessions list collapsing, does not move the reader to another task. A Timeline that has no
+  // journal keeps only how far down it was.
+  if (current.pane === "plan") {
+    const boxes = planBoxes(), index = boxes.findIndex(box => box.getBoundingClientRect().bottom > 0)
+    positions.set(current.id, index < 0 ? { y: window.scrollY, related, coverage } : { y: window.scrollY, related, coverage, task: index, offset: boxes[index].getBoundingClientRect().top })
+    return
+  }
+  if (!reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage }); return }
   const items = reading.items || []
   const index = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
   const place = index < 0 ? { y: window.scrollY, related, coverage } : { y: window.scrollY, related, coverage, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
@@ -354,6 +361,14 @@ function restoreReading(saved) {
   if (index < 0) index = reading.facts.findIndex(fact => fact.at > saved.time)
   if (index < 0) index = items.length - 1
   window.scrollTo(0, Math.max(0, items[index].getBoundingClientRect().top + window.scrollY - saved.offset))
+}
+
+// The task boxes of the Plans open on screen, in reading order: what a Plan place is anchored to.
+const planBoxes = () => screen ? [...screen.panels.values()].flatMap(panel => panel.boxes) : []
+function restorePlan(saved) {
+  if (!saved) return
+  const box = saved.task !== undefined ? planBoxes()[saved.task] : undefined
+  window.scrollTo(0, box ? Math.max(0, box.getBoundingClientRect().top + window.scrollY - saved.offset) : saved.y || 0)
 }
 
 function show(name, focus) {
@@ -1280,7 +1295,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // entry had. Both are set here, before the reading position is restored, because an open note moves the journal below it.
   el.limits.open = !!kept && kept.coverage === true
   show("session", null)
-  if (extra.pane === "plan") { if (kept) window.scrollTo(0, kept.y || 0) } else restoreReading(kept)
+  if (extra.pane === "plan") restorePlan(kept); else restoreReading(kept)
   // A link's target arrives focused, in view and opened; the entries the reader had opened come back opened. Reaching that
   // destination again by Back or Forward is the same continuation: focus goes to the target when the restored reading place
   // shows it, otherwise to the entry at the top of that place, never to a heading the place has scrolled out of view.
@@ -1292,7 +1307,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // An ordinary Back or Forward (a restored place, no invoking link) with the heading scrolled out of view: focus goes to a control the
   // reader can see and the restored place does not move. Focus on an off-screen heading would be invisible.
   else if (kept && !inView(extra.pane === "plan" ? el.planHeading : el.sessionHeading) && extra.heading !== "timeline") {
-    if (extra.pane === "plan") focusVisible([...screen.panels.values()].flatMap(panel => [panel.toggle, ...[...panel.details.values()].map(details => details.children[0])]))
+    if (extra.pane === "plan") focusVisible([...screen.panels.values()].flatMap(panel => [panel.toggle, ...[...panel.details.values()].map(details => details.children[0])]).concat(planBoxes()))
     else if (reading && reading.items.length) focusInView(reading.items[Math.min(kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
     else focusVisible([])
   } else if (extra.pane === "plan") el.planHeading.focus()
@@ -1439,6 +1454,9 @@ function progressLines(progress, key) {
 
 function taskBox(node, byId, panel, position, expanded) {
   const box = make("div", "task")
+  // Focusable by script only (no tab stop), like a journal entry: a restored place can put focus on the task the reader was at.
+  box.setAttribute("tabindex", "-1")
+  panel.boxes.push(box)
   box.appendChild(make("p", "tag", NODE_KINDS.get(node.kind) + " · " + node.id))
   box.appendChild(make("p", "name text", node.title))
   if (node.progress) box.appendChild(progressLines(node.progress, "task:" + panel.action.handle + ":" + position))
@@ -1487,6 +1505,7 @@ function taskTree(plan, panel, expanded) {
 function showPlan(panel, plan, expanded = new Set()) {
   panel.region.replaceChildren()
   panel.details = new Map()
+  panel.boxes = []
   panel.region.appendChild(make("p", "note", "Revision " + plan.revision + (plan.savedBy ? " · saved by " + plan.savedBy : "")))
   if (plan.progress === "withheld") panel.region.appendChild(make("p", "note", "Progress isn't available for this Plan"))
   if (plan.nodes.length === 0) panel.region.appendChild(make("p", "notice", "No tasks in this revision"))
@@ -1519,7 +1538,7 @@ function addPanel(action, plan, expanded) {
   region.hidden = true
   section.appendChild(toggle)
   section.appendChild(region)
-  const panel = { action, section, toggle, region, open: false, loading: false, token: 0, details: new Map() }
+  const panel = { action, section, toggle, region, open: false, loading: false, token: 0, details: new Map(), boxes: [] }
   toggle.addEventListener("click", () => { void togglePanel(panel) })
   screen.panels.set(action.handle, panel)
   el.plans.appendChild(section)
@@ -1571,6 +1590,7 @@ async function togglePanel(panel) {
     panel.toggle.setAttribute("aria-expanded", "false")
     panel.region.hidden = true
     panel.region.replaceChildren()
+    panel.boxes = []
     syncSeen()
     return
   }

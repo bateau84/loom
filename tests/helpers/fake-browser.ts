@@ -130,6 +130,8 @@ export class FakeDom {
   rowHeight = 80
   readonly viewportHeight = 700
   // The Plan view's elements stack below the same header at 40 px each, in document order, while it is displayed.
+  /** Where the Plan view starts in the document: a test changes it to model layout above the Plan changing (an expanded or collapsed rail). */
+  planBase = 300
   private planNodes() { const view = this.get("plan-view"); return this.rendered(view) ? view.descendants() : [] }
   private docTop(node: FakeNode): number {
     const entries = this.get("journal").descendants().filter(candidate => candidate.tag === "li" && candidate.parent?.className === "events")
@@ -139,7 +141,7 @@ export class FakeDom {
     const index = owner ? entries.indexOf(owner) : -1
     if (index >= 0) return 400 + index * this.rowHeight
     const planned = this.planNodes().indexOf(node)
-    if (planned >= 0) return 300 + planned * 40
+    if (planned >= 0) return this.planBase + planned * 40
     return ["more", "back", "return"].includes(node.id) ? 400 + entries.length * this.rowHeight + 200 : 0
   }
   private contentHeight() {

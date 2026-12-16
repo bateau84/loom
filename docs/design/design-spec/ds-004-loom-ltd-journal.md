@@ -580,8 +580,12 @@ rule given under "Coverage" below, not a blanket rule.
   the Plan view) when that heading is on screen, which is always so at the top.
   When the restored place is deep and the heading is entirely above the viewport,
   focus goes to the journal entry at that place that is on screen (in the Plan view,
-  the first Plan button or "Task details" control that is), and to the main region
-  if nothing else shows. A named return, a link to an entry and the browser's Back
+  the first Plan button or "Task details" control that is, else the first task:
+  each task takes programmatic focus, so its ring paints on screen even when no task
+  has details), then to a heading that is on screen, and only last to the main
+  region. A Plan place is kept as the task at the top of the viewport, not as a
+  pixel count, so a change above it (the narrow Sessions list collapsing when the
+  Plan is shown again) does not move the reader to another task. A named return, a link to an entry and the browser's Back
   from a child Session are unchanged: they focus the invoking link or the target.
 - **Evidence for this correction.** Page tests over the real listener, owner and
   Store, and a comparison in Chromium 149 against the published page and the
