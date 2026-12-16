@@ -131,7 +131,9 @@ child activity is not automatically the result of a particular dispatch.
   immediate launch receipt as such, not a child's report. A stored prompt is
   not proof of the effective instructions received. A child ID, agent name,
   nearby time or matching text alone cannot attach an output to an assignment.
-  Keep repeated assignments distinct even when they reuse one child.
+  Keep repeated assignments distinct even when they reuse one child. On the
+  local site these disclosures are not offered; see "Assignment evidence on
+  the local site (ADR-008)" below.
 - **Evidence.** A named disclosure opens the selected record, observation,
   skill load, tool execution or permitted ordinary original. Include actor,
   source kind, scope, time and revision when known. Render source text as
@@ -322,11 +324,49 @@ changed. The journal works for work with no Action.
 **Next, and what triggers it.** Plan view (M2) needs reader-visible Session to
 Action associations and Plans that can be read under their own authorization;
 the partial Session to Action projection already recorded belongs there. Evidence
-and assignment drill-down (M3) needs the source decision for dispatch prompt and
-subagent return to have a named owner, and shows "Return unavailable" until an
-eligible exact source exists. Both are detailed only from the M1 handback; neither
-is built, and acceptance on genuine planned and unplanned work (M4) needs the
-user's authorization for live activation first.
+and assignment drill-down (M3): the source decision for the dispatch prompt and
+subagent return is made. [The assignment evidence decision (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md)
+accepts "unavailable" until an eligible exact source exists (see "Assignment
+evidence on the local site (ADR-008)" below). Both are detailed only from the M1
+handback; neither is built, and acceptance on genuine planned and unplanned work
+(M4) needs the user's authorization for live activation first.
+
+## Assignment evidence on the local site (ADR-008)
+
+[The assignment evidence decision (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md)
+accepts one static disposition for the **Assignments** passage above: on the
+local site, no Session shows a **Dispatch prompt**, a **Subagent return** or an
+immediate launch receipt, and no entry claims which call sent work to a child.
+The reason is source eligibility, not design preference. The exact values exist
+only in native originals that the site may not read, a stored prompt is not the
+instructions the child worked from, and the hook value Loom sees is not
+established as the receipt OpenCode recorded for the transcript's call. Family
+links (the Parent and Child Session links above) stay the only child navigation
+and state family only.
+
+What this changes in the design above:
+
+- The separate **Dispatch prompt** and **Subagent return** disclosures, the
+  "Link to a later return" and the launch-receipt label stay the intended
+  design. They are not built, and the local site is not to show them until a
+  future decision supplies an eligible exact source and the user approves what
+  that display reveals.
+- No entry gets an assignment label, control or placeholder. A label would
+  reveal which entries are dispatches.
+- The coverage note is to gain one fixed passage, identical for every Session:
+  "Dispatch prompt unavailable. Return unavailable. This site does not show
+  which call sent work to a child Session."
+
+**Not yet on the page.** The shipped Session journal does not show that
+passage. It is wording accepted for the page's next change, to be checked then
+by the local tests listed in ADR-008's Confirmation and by M3's installed
+review. Until then the current behavior is the one described under "Second
+slice" above.
+
+**Still unmet.** BR-010's "follow a native assignment into child evidence" and
+"inspect an original and return", and the assignment-to-child drill-down in M4
+as written, remain unmet. Whether M4's acceptance meaning changes is for the
+requirement owner and the user; this decision does not waive it.
 
 ## First installed slice (implemented; installed browser review passed for this slice)
 
@@ -379,5 +419,6 @@ slice above changes what opening a Session shows. The first slice delivered:
 - [Compare Plans (US-010)](../user-stories/us-010-compare-action-plans.md) · [Switch Actions (SC-010)](../scenarios/sc-010-switch-action-plans.md)
 - [Access changes and restart (SC-011)](../scenarios/sc-011-recover-journal-access.md)
 - [Local Session discovery boundaries (ARD-021)](../../architecture/design/ard-021-paired-local-session-discovery.md) and [ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md) — proposed boundaries and the neutral catalog slice, not a permission grant.
+- [Assignment prompt, launch receipt and return unavailable on the local site (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md) — static disposition; the fixed coverage passage is not yet on the page.
 - [Witnessed Session timeline and its §B release contract (ADR-005)](../../architecture/decisions/adr-005-live-witnessed-session-timeline.md) — what the journal may show and why.
 - [Progressive navigation (QS-006)](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) — separate qualification, not established by the design.

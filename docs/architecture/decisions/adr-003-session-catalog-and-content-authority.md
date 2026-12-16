@@ -104,6 +104,12 @@ values only where disclosable. Actual text needs a separately approved source
 and exact attribution for each field, not just permission to share ordinary
 records.
 
+[The assignment evidence decision (ADR-008)](adr-008-assignment-prompt-launch-and-return-sources.md) settles this
+for the dispatch prompt, the launch receipt and the return: all three are
+unavailable on the local site, no assignment binding is claimed, and the only
+coverage change is one fixed passage proposed for the page's next change (not
+yet shown). It makes no change to what this decision admits.
+
 Keep the Session–Action projection internal. `src/plugin.ts:754–766,860–930,
 1354–1363,2042–2045,2366–2382` binds native history to one root and actual
 tool caller; Plan read is Action-only. Neither admits a composed view.

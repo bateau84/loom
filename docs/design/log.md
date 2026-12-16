@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Added "Assignment evidence on the local site (ADR-008)" to [DS-004](design-spec/ds-004-loom-ltd-journal.md) and pointers in its Assignments passage, its "Next" paragraph and its references, and updated its index entry: the local site shows no Dispatch prompt, Subagent return or launch receipt and no assignment label, and the coverage note is to gain one fixed passage. The intended Assignments design is unchanged. The passage is proposed for the page's next change and is not on the shipped page. BR-010's assignment criteria and the M4 drill-down stay unmet; none is waived.
+
 - Reconciled the status of the "Second slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its index entry: it passed the independent installed review E2E-001 (`46c372b5`) at 1280 px and 320 px with doubled text and is integrated locally, not activated. Added "What a reader can do now" and the triggers for M2 (Plan view) and M3 (evidence and assignment drill-down); neither is built.
 
 - Clarified in the "Second slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) that the invoking link is focused only on a genuine return from the journal it opened; arriving from the list or by Forward, even after an earlier named return, is ordinary traversal that keeps the reader's place.
