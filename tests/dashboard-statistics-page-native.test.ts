@@ -2,7 +2,7 @@ import { test, expect, setSystemTime } from "bun:test"
 import { Observer } from "../src/context.js"
 import { CATALOG_HEADER } from "../src/dashboard-listener.js"
 import type { Actor } from "../src/model.js"
-import { FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
 
@@ -484,6 +484,101 @@ test("an ordinary browser Back restores the link in the records too, but only af
     await loaded(tab)
     expect(panel(tab).open).toBe(false)
     expect(tab.dom.active).toBe(tab.dom.get("stats-summary"))
+  }, { plans: true })
+})
+
+// A deep return (the reading place is far below the Session heading) with the records still being read. The journal has enough entries that
+// the heading is wholly above the viewport; the fake browser lays entries out at a fixed height and puts everything else at the top.
+async function deepReturn(origin: string, site: WitnessedJournal, gate: Array<() => void>, holdNext: { on: boolean }, width = 1280) {
+  const tab = await openTab(origin, held(origin, gate, () => holdNext.on), width)
+  tab.dom.rowHeight = width <= 760 ? 200 : 80
+  await openSession(tab, "Session 1")
+  await loaded(tab)
+  const deep = 400 + 25 * tab.dom.rowHeight
+  const visible = (node: FakeNode | undefined) => !!node && tab.dom.rect(node).bottom > 0 && tab.dom.rect(node).top < tab.dom.viewportHeight
+  const link = statsLink(tab, "Session 2")
+  link.focus() // (a browser focuses what is clicked; the fake's focus also scrolls to the top, so the reader goes deep after it)
+  tab.dom.window.scrollTo(0, deep)
+  expect(visible(tab.dom.get("h-session"))).toBe(false)
+  const place = tab.dom.scrollY
+  link.click()
+  await until("child", () => tab.dom.text("h-session") === "Session 2")
+  await loaded(tab)
+  holdNext.on = true
+  tab.history.back()
+  await until("back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length > 40)
+  return { tab, place, visible }
+}
+const crowd = (site: WitnessedJournal) => { for (let i = 0; i < 40; i++) site.record("ses_p", i % 2 ? "reviewer" : "coder") }
+
+test("a deep held return keeps focus on a visible entry without moving the place, then an unchanged reader lands on the exact link in the records", async () => {
+  for (const width of [1280, 320]) {
+    await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+      crowd(site); family(site)
+      const gate: Array<() => void> = [], hold = { on: false }
+      const { tab, place, visible } = await deepReturn(origin, site, gate, hold, width)
+      // While the records are read: focus is a journal entry the reader can see, the heading is far above, and the reading place is where it was.
+      expect(entriesOf(tab)).toContain(tab.dom.active!)
+      expect(visible(tab.dom.active), `${width}: interim focus visible`).toBe(true)
+      expect(tab.dom.scrollY, `${width}: interim focus did not move the place`).toBe(place)
+      expect(members(tab)).toEqual([])
+      const interim = tab.dom.active
+      // The reader has done nothing: the records arrive and focus goes to the link they used.
+      hold.on = false; release(gate)
+      await loaded(tab)
+      expect(tab.dom.active).toBe(statsLink(tab, "Session 2"))
+      expect(tab.dom.active).not.toBe(interim)
+    }, { plans: true })
+  }
+})
+
+test("deliberate input while the records are being read ends the return: no scroll, key, touch or pointer press is followed by a pull back to the link", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    crowd(site); family(site)
+    const gate: Array<() => void> = [], hold = { on: false }
+    const first = await deepReturn(origin, site, gate, hold)
+    for (const input of ["wheel", "touchstart", "keydown", "pointerdown", "mousedown"]) {
+      const { tab } = first
+      // Each round: a held return, the reader scrolls on to another place with this kind of input, the records arrive.
+      const interim = tab.dom.active
+      expect(entriesOf(tab), input).toContain(interim!)
+      tab.dom.window.dispatch(input, {})
+      tab.dom.window.scrollTo(0, 400 + 8 * tab.dom.rowHeight)
+      const moved = tab.dom.scrollY
+      hold.on = false; release(gate)
+      await loaded(tab)
+      expect(tab.dom.active, `${input}: focus stays`).toBe(interim)
+      expect(tab.dom.scrollY, `${input}: the reader's place stays`).toBe(moved)
+      // Back to a deep held return for the next kind of input: open the child again and return.
+      tab.dom.window.scrollTo(0, 400 + 25 * tab.dom.rowHeight)
+      statsLink(tab, "Session 2").click()
+      await until(`child (${input})`, () => tab.dom.text("h-session") === "Session 2")
+      await loaded(tab)
+      hold.on = true
+      tab.history.back()
+      await until(`back (${input})`, () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length > 40)
+    }
+    // The same return with no input is followed by the link: the cancellation above is the reader's, not a side effect of the dance.
+    hold.on = false; release(gate)
+    await loaded(first.tab)
+    expect(first.tab.dom.active).toBe(statsLink(first.tab, "Session 2"))
+  }, { plans: true })
+})
+
+test("navigating while the records of a return are still being read leaves focus to the new view and the old reply drops", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    crowd(site); family(site)
+    const gate: Array<() => void> = [], hold = { on: false }
+    const { tab } = await deepReturn(origin, site, gate, hold)
+    familyLink(tab, "Session 3").click()
+    await until("Session 3", () => tab.dom.text("h-session") === "Session 3")
+    hold.on = false
+    const here = tab.dom.active
+    release(gate) // Session 1's reply arrives after the reader has gone to Session 3.
+    await loaded(tab)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(tab.dom.active).toBe(here)
+    expect(own(members(tab)[0]!).slice(0, 2)).toEqual(["This Session", "Session 3"])
   }, { plans: true })
 })
 

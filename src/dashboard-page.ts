@@ -1501,10 +1501,11 @@ function retireStatistics() {
   syncDesk()
 }
 
-// A return to this Session from a child opened in the records: the Session arrived with focus on its heading, because the invoking
-// link only exists once the records are read. Once they are, focus goes to that link, but only if focus is still where the page put it
-// (a reader who moved on keeps their place). With the link gone or not on screen (a closed disclosure), it goes to the disclosure's
-// summary, the panel the reader came from.
+// A return to this Session from a child opened in the records: the Session arrives with focus on a control the reader can see (the
+// heading, or an entry when the restored place has scrolled the heading away), because the invoking link only exists once the records
+// are read. Once they are, focus goes to that link, but only if the reader has not moved on meanwhile: focus is still where the page put
+// it, and they have given no input (see the listener below; scrolling changes no focused element, so focus alone cannot tell). With the
+// link gone or not on screen (a closed disclosure), it goes to the disclosure's summary, the panel the reader came from.
 function restoreInvoker(owner) {
   const back = owner.restore
   owner.restore = undefined
@@ -2229,6 +2230,9 @@ el.more.addEventListener("click", () => { void more() })
 el.moreActions.addEventListener("click", () => { void moreRelated() })
 el.goTimeline.addEventListener("click", event => { event.preventDefault(); void switchPane("timeline", "view:timeline") })
 el.goPlan.addEventListener("click", event => { event.preventDefault(); void switchPane("plan", "view:plan") })
+// Deliberate reader input ends the wait of a return that is still reading the records, so focus is never pulled back to the link after
+// the reader has scrolled, pressed a key or pointed somewhere. The page's own scrolling is not input and does not.
+for (const type of ["wheel", "touchstart", "keydown", "pointerdown", "mousedown"]) window.addEventListener(type, () => { if (screen) screen.restore = undefined }, { capture: true, passive: true })
 el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 // The departing entry is still on screen when the browser reports a Back or Forward, so its reading position is saved first.
