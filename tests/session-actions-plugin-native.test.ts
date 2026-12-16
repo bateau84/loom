@@ -190,6 +190,44 @@ test("an agent label the registered writer accepts keeps its report valid for pr
   })
 })
 
+test("a label the writer stored keeps its exact characters in every native reader: Unicode, escapes, controls and an unpaired surrogate", async () => {
+  await withDirectory(async directory => {
+    const o = await owner(directory)
+    try {
+      // Well-formed and awkward JSON string forms a host could supply, each short enough to display and each long enough not to.
+      const labels: Record<string, string> = {
+        plain: "Équipe-😀", lone_high: "agent\ud800", lone_low: "agent\udc00", reversed: "x\udc00\ud800y",
+        quote_slash: 'a"b\\c/d', control: "a\tb\nc\u0001d", nul: "a\u0000b", separators: "a b c", empty_tail: "Z​",
+        long_unicode: "Ünï😀".repeat(80), long_lone: "é".repeat(100) + "\ud83d",
+      }
+      const action = await o.tool("action", { operation: "create", title: "Exact labels", goal: "g" }, "ses_s")
+      await o.tool("plan", { operation: "save", action_id: action.id, expected_revision: 0, nodes: Object.keys(labels).map(id => ({ id, kind: "task", title: `Task ${id}` })) }, "ses_s")
+      const written = new Map<string, { id: string; created_at: string }>()
+      for (const [id, label] of Object.entries(labels)) {
+        const ctx = await o.tool("context", { action_id: action.id, node_id: id }, `ses_w_${id}`, label)
+        written.set(id, await o.tool("record", { operation: "complete", work_ref: ctx.work_ref, statement: "done" }, `ses_w_${id}`, label))
+      }
+      // The writer's own record and the ordinary original ledger read keep each label exactly: that is the standard the readers must meet.
+      for (const [id, label] of Object.entries(labels)) {
+        const original = (await o.tool("record", { operation: "query", action_id: action.id, record_id: written.get(id)!.id }, "ses_s")).items[0]
+        expect(original.agent, id).toBe(label)
+      }
+      const progress = (await o.tool("record", { operation: "query", view: "progress", limit: 50 }, "ses_s")).items as Array<{ node_id: string; state: string; reported_by: string; reported_at: string }>
+      for (const [id, label] of Object.entries(labels)) {
+        expect(progress.find(item => item.node_id === id), id).toMatchObject({ state: "reported-complete", reported_by: label, reported_at: written.get(id)!.created_at })
+        const ctx = await o.tool("context", { action_id: action.id, node_id: id }, `ses_c_${id}`, "author")
+        expect(ctx.progress.find((item: { node_id: string }) => item.node_id === id), id).toMatchObject({ state: "reported-complete", reported_by: label })
+      }
+      // The Plan alone applies the display rule: a simple identifier of at most 64 characters, otherwise Agent. None of these is one.
+      const handle = (await o.handles("ses_s")).get("ses_s")!
+      const detail = await o.plan(handle, (await o.list(handle)).actions[0].handle)
+      expect(detail.plan.progress).toBe("shown")
+      for (const node of detail.plan.nodes as Array<{ id: string; progress: { state: string; last_report: { agent: string; recorded_at: string } } }>)
+        expect(node.progress, node.id).toMatchObject({ state: "reported-complete", last_report: { agent: "Agent", recorded_at: written.get(node.id)!.created_at } })
+    } finally { await o.close() }
+  })
+})
+
 test("the browser route and the owner's programmatic read return the same bytes, and a stopped owner answers nothing", async () => {
   await withDirectory(async directory => {
     const o = await owner(directory)

@@ -466,27 +466,29 @@ export class Collaboration {
   private deciding(action: string, node: string): DecidingReport | undefined {
     const row = this.db.prepare(`SELECT id, session_id, kind, octet_length(data) AS bytes,
         ${classifiedLedgerSQL("ledger")} AS classified, ${requiredSemanticSQL("data")} AS affected,
-        json_extract(data,'$.agent') AS agent, json_extract(data,'$.created_at') AS created_at,
+        data -> '$.agent' AS agent, data -> '$.created_at' AS created_at,
         json_type(data,'$.data.work_ref') AS ref_type,
-        CASE WHEN json_type(data,'$.data.work_ref')='object' AND length(json_extract(data,'$.data.work_ref'))<=${WORK_REF_TEXT_LIMIT}
-          THEN json_extract(data,'$.data.work_ref') END AS work_ref,
-        json_extract(data,'$.data.plan_revision') AS plan_revision
+        CASE WHEN json_type(data,'$.data.work_ref')='object' AND length(data -> '$.data.work_ref')<=${WORK_REF_TEXT_LIMIT}
+          THEN data -> '$.data.work_ref' END AS work_ref,
+        data -> '$.data.plan_revision' AS plan_revision
       FROM ledger WHERE action_id=? AND json_extract(data,'$.node_id')=? AND kind IN ('completion','reopen') ORDER BY seq DESC LIMIT 1`)
-      .get(action, node) as { id: string; session_id: string; kind: string; bytes: number; classified: number; affected: number; agent: unknown;
-        created_at: unknown; ref_type: string | null; work_ref: string | null; plan_revision: unknown } | undefined
+      .get(action, node) as { id: string; session_id: string; kind: string; bytes: number; classified: number; affected: number; agent: string | null;
+        created_at: string | null; ref_type: string | null; work_ref: string | null; plan_revision: string | null } | undefined
     if (!row) return undefined
     if (row.classified || row.affected) throw new SemanticReaderUnavailable()
     const short = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max
     if (!Number.isSafeInteger(row.bytes) || row.bytes < 0 || row.bytes > PROCESSING_LIMITS.recordChars * 3)
       throw new ProcessingLimitError("stored ledger row exceeds its byte allowance; history is unchanged")
+    // Every field is selected as its JSON token (`->`) and decoded here, the way the original ledger read decodes the
+    // whole record. SQLite's own string decoding would replace an unpaired surrogate and cut a label at a NUL.
     // The actor is the host string the registered writer stored, bounded only by the row (checked above): the writer
     // admits any such label, so readers keep it. Only the Plan view shortens it for display (EngineeringHistory.agentLabel).
-    if ((row.kind !== "completion" && row.kind !== "reopen") || typeof row.agent !== "string" || !short(row.created_at, 64))
+    const token = (text: string | null): unknown => text === null ? undefined : JSON.parse(text)
+    const agent = token(row.agent), created_at = token(row.created_at)
+    if ((row.kind !== "completion" && row.kind !== "reopen") || typeof agent !== "string" || !short(created_at, 64))
       throw new Error("Stored report is invalid or changed; history is unchanged")
-    let work_ref: unknown
-    if (row.work_ref !== null) work_ref = JSON.parse(row.work_ref)
-    return { id: uid(row.id), kind: row.kind, session_id: uid(row.session_id), agent: row.agent, created_at: row.created_at, work_ref,
-      work_ref_oversize: row.ref_type === "object" && row.work_ref === null, plan_revision: row.plan_revision }
+    return { id: uid(row.id), kind: row.kind, session_id: uid(row.session_id), agent, created_at, work_ref: token(row.work_ref),
+      work_ref_oversize: row.ref_type === "object" && row.work_ref === null, plan_revision: token(row.plan_revision) }
   }
   /** One Action-wide check, before any task is read: a classified completion or reopening anywhere in the Action refuses all of its statuses. */
   private guardReports(action: string) {
