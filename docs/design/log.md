@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Corrected the "Visual fidelity correction" section of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after independent assessment `b60c280a`: whether Coverage and limitations is open belongs to its history entry (a fresh Session starts closed; Back, Forward and a view switch restore what that entry had), and the section's blanket claim that all earlier behavior is unchanged now names that one state. No requirement or ADR wording changed.
+
 - Added "Visual fidelity correction: journal, supporting column and coverage" to [DS-004](design-spec/ds-004-loom-ltd-journal.md) and updated its index entry and the "Fourth slice" list of what was not built: the page restores the study's composition (journal with time, portrait and thread, and a supporting column of agents in loaded entries and Related Actions) and puts the unchanged ADR-007 section 5 note, with ADR-008's passage, in a Coverage and limitations disclosure beside a concise visible qualification. No requirement, route, wire shape, eligibility rule or ADR wording changed; the team selection, overlap strip, grouping and Session intent remain unbuilt.
 
 - Updated the "Fourth slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its index entry after the independent controlled installed review (E2E-003, assessment `8b81450e`): the slice passed at 1280 px and 320 CSS px with doubled text, is integrated into the local line and is not activated; the "Second slice" and the ADR-008 passage now describe the page as it is integrated. The description of what a reader sees is unchanged. Genuine-work acceptance (M4) and assistive-technology review stay open.

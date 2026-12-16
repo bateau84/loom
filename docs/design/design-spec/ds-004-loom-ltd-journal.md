@@ -524,9 +524,11 @@ The fourth slice's page read as a coverage paragraph followed by a column of
 bordered buttons. The approved study (`DESIGN.md`, `docs/design/prototypes/loom-ltd.html`)
 is an editorial journal with portraits and a thread, and a separate supporting
 column. This correction restores that composition on the same data. It changes
-no route, wire shape, eligibility rule, order, source or permission; every
+no route, wire shape, eligibility rule, order, source or permission; the
 behavior above (stale rereads, the fixed ADR-007 section 5 note with ADR-008's
 passage, Plan switching, reading position, focus, history) is as described there.
+The one state it adds, whether **Coverage and limitations** is open, follows the
+rule given under "Coverage" below, not a blanket rule.
 
 - **Layout.** Under the Session heading and its visible scope line ("Sessions from
   the OpenCode instance serving this page; other open instances aren't included.")
@@ -564,7 +566,11 @@ passage, Plan switching, reading position, focus, history) is as described there
   incomplete.") is followed directly by a native **Coverage and limitations**
   disclosure, closed until opened. It holds the one fixed ADR-007 section 5 note,
   ADR-008's passage included and unchanged, and the reading note about the time
-  zone, tied entries and observed versus reported entries. The instance-only
+  zone, tied entries and observed versus reported entries. It belongs to its
+  history entry, as Related Actions does: a Session opened fresh (from the list, a
+  family link, an entry or task link) starts closed, and browser Back, Forward and a
+  view switch by link bring back whether that entry had it open, before the reading
+  position is restored, because an open note moves the journal below it. The instance-only
   warning and, for a Session out of scope, its fixed qualification stay visible
   outside the disclosure.
 - **Evidence for this correction.** Page tests over the real listener, owner and

@@ -181,7 +181,7 @@ const el = {
   relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
   planStatus: $("plan-status"), plans: $("plans"), scopeNote: $("scope-note"),
-  columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), team: $("team"), timeLabel: $("time-label"),
+  limits: $("coverage-limits"), columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), team: $("team"), timeLabel: $("time-label"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -333,11 +333,14 @@ const positions = new Map()
 function savePosition() {
   if (!current || current.view !== "session" || !current.id || !screen || views.session[0].hidden) return
   const related = !el.related.hidden && el.related.open === true
+  // Coverage and limitations belongs to this history entry like Related Actions does: it is one <details> shared by every Session
+  // destination, so what each entry had open is kept here and put back (or reset) on arrival.
+  const coverage = el.limits.open === true
   // The Plan view is read from its top; only how far down it was is kept. So is a Timeline that has no journal.
-  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related }); return }
+  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage }); return }
   const items = reading.items || []
   const index = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
-  const place = index < 0 ? { y: window.scrollY, related } : { y: window.scrollY, related, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
+  const place = index < 0 ? { y: window.scrollY, related, coverage } : { y: window.scrollY, related, coverage, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
   positions.set(current.id, place)
   // Switching views by link makes a new entry; the journal comes back to this place when the reader returns to it.
   screen.saved = place
@@ -1273,6 +1276,9 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // invoking link (brought into view, so it is never hidden) or to the heading without moving the restored position.
   const invoker = focusKey && familyLinks.get(focusKey)
   if (kept && kept.related !== undefined && !el.related.hidden) el.related.open = kept.related
+  // A fresh arrival (no saved place) starts with Coverage and limitations closed; Back, Forward and a view switch bring back what that
+  // entry had. Both are set here, before the reading position is restored, because an open note moves the journal below it.
+  el.limits.open = !!kept && kept.coverage === true
   show("session", null)
   if (extra.pane === "plan") { if (kept) window.scrollTo(0, kept.y || 0) } else restoreReading(kept)
   // A link's target arrives focused, in view and opened; the entries the reader had opened come back opened. Reaching that

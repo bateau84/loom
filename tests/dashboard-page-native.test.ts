@@ -619,6 +619,48 @@ test("the coverage note is one closed disclosure directly after a concise visibl
   })
 })
 
+test("Coverage and limitations is each history entry's own: a fresh Session starts closed, and Back and Forward bring back what that entry had", async () => {
+  await withSite(nativeInventory(rowsOf(3)), async (origin, site) => {
+    site.record("ses_0", "reviewer"); site.record("ses_2", "coder")
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 3)
+    const limits = () => tab.dom.get("coverage-limits")
+    const toggle = () => within(limits(), "summary")!.click() // The summary's own activation: what Enter and Space do.
+    tab.open("Session 1")
+    await until("session 1", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+    toggle()
+    expect(limits().open).toBe(true)
+    // A fresh Session never inherits the open disclosure; opening and closing it there is that destination's own.
+    tab.open("Session 3")
+    await until("session 3", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+    toggle(); expect(limits().open).toBe(true)
+    toggle(); expect(limits().open).toBe(false)
+    // Back to Session 1 restores it open (it was open when left); Forward restores Session 3 closed (it was closed when left).
+    tab.history.back()
+    await until("back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(true)
+    tab.history.forward()
+    await until("forward", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+    // Left open in Session 3 and brought back, it is open there too, and Session 1 still has its own state.
+    toggle()
+    tab.history.back()
+    await until("back again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(true)
+    tab.history.forward()
+    await until("forward again", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(true)
+    // Through the list: a Session opened from it is fresh and closed, whatever the previous one had.
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 1")
+    await until("session 1 again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+  })
+})
+
 test("the page shows the owner's recorded order oldest first, keeps one date together after a clock set-back, and marks every tied entry, also across a page", async () => {
   await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
     // 70 facts written newest-first (so insertion order is the reverse of time order). Entries 46 to 53 share one

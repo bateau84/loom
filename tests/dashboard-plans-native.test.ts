@@ -95,6 +95,33 @@ test("an Action without a saved Plan is listed and says so; Plan is not offered 
   }, { plans: true })
 })
 
+test("Coverage and limitations kept open on the Timeline is still open after Plan and back by the link, and after browser Back, but not in another Session", async () => {
+  await withSite(nativeInventory([{ id: "ses_0" }, { id: "ses_1" }]), async (origin, site) => {
+    site.record("ses_0", "coder"); site.record("ses_1", "coder")
+    seedActions(site, "ses_0")
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 3)
+    const limits = () => tab.dom.get("coverage-limits")
+    within(limits(), "summary")!.click()
+    expect(limits().open).toBe(true)
+    tab.click("go-plan")
+    await until("plans", () => showingPlans(tab))
+    tab.click("go-timeline")
+    await until("timeline again", () => showingTimeline(tab) && entriesOf(tab).length === 3)
+    expect(limits().open).toBe(true)
+    tab.history.back() // Plan entry
+    await until("plan", () => showingPlans(tab))
+    tab.history.back() // The first Timeline entry
+    await until("first timeline", () => showingTimeline(tab) && entriesOf(tab).length === 3)
+    expect(limits().open).toBe(true)
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 2")
+    await until("other session", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+  }, { plans: true })
+})
+
 test("one saved Plan opens directly; several are separate collapsed panels that open independently and are never defaulted or merged", async () => {
   await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
     site.record("ses_0", "coder")
