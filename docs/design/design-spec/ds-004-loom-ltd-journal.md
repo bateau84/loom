@@ -426,10 +426,11 @@ when something changed or cannot be read.
 reads, for a Session the catalog admitted, the Session's own retained records in
 Loom's project Store, and the page now shows them. This slice changes what the
 second and third slices said about the journal; everything else in them stands.
-It has had local page tests over the real listener, owner and Store and a smoke in
-a real Chrome (keyboard, 1280 px, 320 px, and 320 px at 200% zoom). It has not
+It has had local page tests over the real listener, owner and Store, and a smoke in
+a real Chrome at 1280 px, at 320 CSS px, and at 320 CSS px with every font size of
+the page's stylesheet doubled (text size only, layout width unchanged). It has not
 had the installed review (E2E-003), an assistive-technology review or WCAG
-certification.
+certification, and the independent recheck of the corrections below is pending.
 
 - **The list.** A Session's journal now reaches back past this OpenCode process.
   Each entry still says when Loom recorded it, which configured agent acted, and
@@ -453,10 +454,18 @@ certification.
   tool finish to its start and back. Following one is a destination with a named
   return ("Back to the QA entry", or "Back to the Answer entry in Session 1" when
   it crosses Sessions). The target opens focused and expanded, reached by reading
-  the journal from its first page. The return, Back and Forward read everything
-  again and bring back the reading position, the focus on the invoking link and
-  the entries that were open. A target that is no longer there is "This view
-  changed".
+  the journal from its first page for as long as it holds fewer than its bound of
+  100,000 facts, however short the pages. The return, Back and Forward read
+  everything again and bring back the reading position, the focus on the invoking
+  link and every entry that was open, however many; Forward to a destination a
+  link led to keeps the reader's place and puts focus on the target when the place
+  shows it, otherwise on an entry that is on screen, never on a heading that has
+  scrolled away. A target that is no longer there is "This view changed".
+- **Redisplay is a fresh read.** Choosing Timeline from Plan, like Back and Forward,
+  reads the journal and every opened entry again before anything is shown: an
+  answer whose question has become restricted since is withheld on redisplay, and a
+  row that is gone is "This view changed". A failed read names itself and leaves
+  the reader on the Plan.
 - **Plan.** A task's last report is a link to the exact entry that decided the
   task's status, in the reporting Session's journal, with the report's own agent,
   time and Plan revision as its text, and the named return "Back to the Plan".
@@ -464,8 +473,12 @@ certification.
 - **A Session that has left this site's scope** (moved or deleted) shows only what
   this OpenCode instance itself recorded for it: kind, time and agent, no entry
   details, and the fixed line "Showing only what this OpenCode instance itself
-  recorded for this Session." It never says why. A page read from the other scope
-  is "This view changed".
+  recorded for this Session." It never says why. Whether a Session is still in
+  scope is decided again on every read, so a Session that moved after the page
+  first showed it takes this form on the next read; if this instance witnessed
+  nothing for it, there is no fallback and the page says "History isn't available
+  for this Session right now". A page read from the other scope is "This view
+  changed".
 - **Notes.** The coverage note is the one fixed text of ADR-007 section 5, with
   ADR-008's passage ("Dispatch prompt unavailable. Return unavailable. This site
   does not show which call sent work to a child Session.") verbatim, identical for
@@ -475,7 +488,10 @@ certification.
   isolated block that wraps at any character, so markup, `javascript:` text and
   direction controls stay text and the page does not scroll sideways at 320 px.
   Controls are native buttons and links in reading order, with no positive tab
-  stops.
+  stops. Up to 2,000 entries can stay open at once, because each is remembered by
+  its handle in the history entry; the 2,001st is not opened and the page says
+  why. Coming back reads the opened entries again a few at a time, the one that
+  holds the invoking link and the ones nearest the reading place first.
 - **Still not built:** a link along a citation to another Session's record
   (ADR-007 "Cross-Session citations"), a tool's input or result, the dispatch
   prompt and subagent return (ADR-008), the team panel and portraits, the overlap
@@ -503,14 +519,15 @@ What this changes in the design above:
   that display reveals.
 - No entry gets an assignment label, control or placeholder. A label would
   reveal which entries are dispatches.
-- The coverage note is to gain one fixed passage, identical for every Session:
+- The coverage note carries one fixed passage, identical for every Session:
   "Dispatch prompt unavailable. Return unavailable. This site does not show
   which call sent work to a child Session."
 
-**On the page since the fourth slice (below).** The coverage note now carries
-that passage verbatim, identical for every Session. It is built and checked
-locally on the t3-5 candidate, not integrated and not yet checked by M3's
-installed review (E2E-003).
+**State of that passage.** The page of the t3-5 candidate (branch
+`t3-5-page-wire-e3d57090`, see the fourth slice) carries it verbatim, identical
+for every Session, and local page tests show that. That candidate awaits its
+independent recheck, local integration and M3's installed review (E2E-003); the
+page installed so far does not show the passage.
 
 **Still unmet.** BR-010's "follow a native assignment into child evidence" and
 "inspect an original and return", and the assignment-to-child drill-down in M4

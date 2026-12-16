@@ -17,10 +17,12 @@ persistence, configuration or runtime change.
 
 **Current implemented behavior.** No assignment label, Dispatch prompt or
 Subagent return disclosure exists, and none is planned. The page's fixed coverage
-passage below is on the t3-5 candidate (ADR-007 section 5), verbatim and
-identical for every Session; that candidate is not integrated or installed, and
-the page installed so far does not show it. The unmet promises under "What
-stays unmet" stay unmet.
+passage below is carried by the page of the t3-5 candidate (branch
+`t3-5-page-wire-e3d57090`; ADR-007 section 5), verbatim and identical for every
+Session, and that page's local tests show it. The candidate awaits its
+independent recheck, local integration and M3's installed review; the page
+installed so far does not show the passage, and no installed conformance is
+claimed. The unmet promises under "What stays unmet" stay unmet.
 
 **Acceptance record.** The targeted critic reconciliation of this revision
 passed (QA `0a892887-7295-4a39-8b5b-8da94624c6ac`, same-session reassessment of
@@ -69,8 +71,8 @@ holds any of them exactly, attributably and eligibly for this site:
 Parent and Child Session links (ADR-005 B1) remain the only child navigation.
 They state family only, never which call sent work to the child.
 
-**Common coverage note (accepted wording; on the t3-5 candidate, not yet on an installed page).** When the page
-next changes, its coverage note gains one fixed passage, identical for every
+**Common coverage note (accepted wording; carried by the t3-5 candidate's page, not yet on an installed page).**
+The page's coverage note has one fixed passage, identical for every
 Session and independent of any Session's contents:
 "Dispatch prompt unavailable. Return unavailable. This site does not show which
 call sent work to a child Session." No entry carries an assignment label,
@@ -233,8 +235,8 @@ instructions, delivery, completion or a return.
   visible in neutral form.
 - **Negative:** the assignment part of BR-010's increment and of M4 cannot pass
   as written.
-- **Neutral:** no runtime change. The only page change is the fixed sentence in
-  the coverage note, when the page next changes.
+- **Neutral:** no runtime change. The only page change this decision asks for is
+  the fixed sentence in the coverage note, which the t3-5 candidate's page carries.
 
 **Reconsider if** OpenCode provides an immutable, reader-scoped receipt for a
 transcript call or adds a call ID to subagent reports, or the user changes the
@@ -247,7 +249,10 @@ described above.
 The targeted critic reconciliation required before acceptance is recorded in
 the status section above.
 
-When the page next changes (not yet done), local tests show:
+The page of the t3-5 candidate is checked locally (`tests/dashboard-entries-native.test.ts`
+case 24 for the passage; the closed-wire cases for the page accepting no assignment
+key; the family-link tests in `tests/dashboard-page-native.test.ts`). The response-byte
+checks belong to the reviewed t3-4 owner tests. The conditions are:
 
 - No response byte holds prompt, return, description, recipient, child-by-call
   or native call data.
@@ -256,8 +261,9 @@ When the page next changes (not yet done), local tests show:
 - No entry carries an assignment label, control or placeholder.
 - B1 family links behave as accepted.
 
-Installed proof of this negative outcome belongs to M3's end-to-end review.
-This document claims no implemented conformance.
+Installed proof of this negative outcome belongs to M3's end-to-end review
+(E2E-003). This document claims no installed conformance; the local tests above
+are of the candidate, which is not yet integrated.
 
 ## Changes to other documents
 
