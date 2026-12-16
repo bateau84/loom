@@ -33,8 +33,32 @@ function bulk(o: RetainedOwner, session: string, count: number, prefix = session
   }
   o.db.exec("COMMIT")
 }
+/** A row from literal JSON text, for what an object cannot express: a member written twice. */
+function rawJSON(o: RetainedOwner, session: string, kind: string, json: string, id: string) {
+  o.db.query("INSERT INTO ledger(id,session_id,kind,data) VALUES(?,?,?,?)").run(id, session, kind, json)
+  return id
+}
+/** A claim written as JSON text with one member repeated: SQLite reads the first occurrence, JSON.parse the last. */
+function repeated(o: RetainedOwner, session: string, member: string, time: number) {
+  const id = randomUUID()
+  const record = { agent: "coder", created_at: iso(time), data: claimData("repeated"), id, kind: "claim", session_id: session }
+  let json = JSON.stringify(record)
+  switch (member) {
+    case "session_id": json = json.slice(0, -1) + ',"session_id":"ses_other"}'; break
+    case "kind": json = json.slice(0, -1) + ',"kind":"result"}'; break
+    case "id": json = json.slice(0, -1) + ',"id":"another-id"}'; break
+    case "agent": json = json.slice(0, -1) + ',"agent":"system"}'; break
+    case "created_at": json = json.slice(0, -1) + `,"created_at":"2026-12-10 12:00:00"}`; break
+    case "data.statement": json = json.replace('"statement":"repeated"', '"statement":"repeated","statement":5'); break
+    default: throw new Error("unknown member " + member)
+  }
+  return rawJSON(o, session, "claim", json, id)
+}
+const REPEATED = ["session_id", "kind", "id", "agent", "created_at", "data.statement"]
 /** One row of each way a row is NOT a journal fact, for `session`. */
 function excluded(o: RetainedOwner, session: string, time: number) {
+  rawRow(o, { session, kind: "qa", at: iso(time), data: { ...claimData("cites a non-text id"), verdict: "fail", evidence_ids: ["ok", 7] } })
+  for (const member of REPEATED) repeated(o, session, member, time)
   rawRow(o, { session, kind: "claim", at: iso(time), data: { ...claimData("classified"), semantic_v1: {} } })
   rawRow(o, { session, kind: "claim", agent: "system", at: iso(time), data: claimData("system's") })
   rawRow(o, { session, kind: "claim", at: iso(time), data: { ...claimData("unreadable"), statement: 7 } })
@@ -46,7 +70,7 @@ test("1 the bound counts journal facts only: a journal at the cap with excluded 
   const cap = ENGINEERING_HISTORY_LIMITS.records
   await withOwner([{ id: "ses_p" }, { id: "ses_cap", parentID: "ses_p" }], async o => {
     bulk(o, "ses_cap", cap)
-    excluded(o, "ses_cap", 5) // Five rows of the journal's kinds that are not facts: 100,005 candidates, exactly 100,000 facts.
+    excluded(o, "ses_cap", 5) // Rows of the journal's kinds that are not facts: candidates beyond the cap, exactly 100,000 facts.
     rawRow(o, { session: "ses_p", kind: "claim", at: iso(0), data: claimData("parent's") })
     const first = await o.parse("ses_cap")
     expect([first.scope, first.facts.length, typeof first.continuation]).toEqual(["retained", 50, "string"])
@@ -239,5 +263,77 @@ test("3 a page and its family links come from one snapshot: a connection that co
     // The next read sees the new state, as every later read does.
     expect(await o.answer("ses_p")).toBe(UNAVAILABLE_BODY)
     expect(await o.answer("ses_c")).toBe(UNAVAILABLE_BODY)
+  })
+})
+
+/** The Store never writes these: rows with a field of the wrong element type, or a member written twice. A neighbour that is readable stays. */
+test("1 evidence_ids must be text and no member may be repeated: such rows are not facts, so they neither show nor take budget, and never take a healthy neighbour with them", async () => {
+  await withOwner([{ id: "ses_a" }, { id: "ses_other" }], async o => {
+    at(iso(0), () => o.store.record(actor("ses_a", "coder"), undefined, { kind: "claim", statement: "healthy neighbour" }))
+    const baseline = await o.answer("ses_a")
+    const otherBaseline = await o.answer("ses_other")
+    for (const evidence of [["ok", 7], [null], [["x"]], [{ id: "x" }]]) rawRow(o, { session: "ses_a", kind: "result", at: iso(5), data: claimData("bad evidence", { evidence_ids: evidence }) })
+    expect(await o.answer("ses_a")).toBe(baseline)
+    for (const member of REPEATED) {
+      repeated(o, "ses_a", member, 6)
+      expect(await o.answer("ses_a"), `a repeated ${member}`).toBe(baseline) // Absent-row parity: byte for byte the Store without it.
+      expect(await o.answer("ses_other"), `a repeated ${member} (other Session)`).toBe(otherBaseline)
+    }
+    // Repeated members nested in what an entry reads are the same: a choice, a work scope.
+    const question = randomUUID()
+    rawJSON(o, "ses_a", "question", JSON.stringify({ agent: "architect", created_at: iso(7), data: { question: "Q?", blocking: false, choices: [{ answer: "x", id: "a" }, { answer: "y", id: "b" }] }, id: question, kind: "question", session_id: "ses_a" })
+      .replace('"id":"a"', '"id":"a","id":5'), question)
+    expect(await o.answer("ses_a")).toBe(baseline)
+    expect(o.inventory.reports).toEqual([]) // Never a failed read: the rule omits the row; the journal does not fail.
+    // The control: the same row without the repeat is a fact.
+    rawRow(o, { session: "ses_a", kind: "result", at: iso(5), data: claimData("good evidence", { evidence_ids: ["ok"] }) })
+    expect((await o.parse("ses_a")).facts.map((fact: { excerpt: string }) => fact.excerpt)).toEqual(["healthy neighbour", "good evidence"])
+  })
+})
+
+test("1 a pairing candidate with a repeated member is not a fact: it cannot suppress, or take part in, a start and finish link", async () => {
+  await withOwner([{ id: "ses_a" }], async o => {
+    const event = { sessionID: "ses_a", agent: "coder", messageID: "message-1", id: "call-1", tool: "bash", input: { command: "x" } }
+    const started = at(iso(0), () => o.observer.before(event as never))!
+    const finished = at(iso(1), () => o.observer.after({ ...event, status: "completed", result: { content: "r" } } as never, true))!
+    const linked = async () => {
+      const facts = (await o.walk("ses_a")).facts
+      return [(await o.open("ses_a", facts.find(f => f.kind === "tool-started")!.entry)).entry.finish !== null, (await o.open("ses_a", facts.find(f => f.kind === "tool-finished")!.entry)).entry.start !== null]
+    }
+    const copy = (row: { data: Record<string, unknown> }, time: number, patch: (json: string) => string) => {
+      const id = randomUUID()
+      rawJSON(o, "ses_a", "observation", patch(JSON.stringify({ agent: "coder", created_at: iso(time), data: row.data, id, kind: "observation", session_id: "ses_a" })), id)
+    }
+    expect(await linked()).toEqual([true, true])
+    copy(started, 50, json => json.slice(0, -1) + ',"session_id":"ses_other"}') // A second start under the same key, but not a fact.
+    copy(finished, 51, json => json.slice(0, -1) + ',"agent":"system"}')
+    expect(await linked()).toEqual([true, true])
+  })
+})
+
+test("3 the question pre-read needs an admitted classification in its own snapshot, and reads two scalars rather than a body", async () => {
+  await withOwner([{ id: "ses_q" }, { id: "ses_s" }], async o => {
+    askAndAnswer(o, "ses_q", "ses_s")
+    const entry = (await o.parse("ses_s")).facts[0].entry as string
+    const history = o.store.engineeringHistory
+    const answer = o.db.query("SELECT id,seq FROM ledger WHERE kind='answer'").get() as { id: string; seq: number }
+    const input = { session_id: "ses_s", boundary: history.ledgerBoundary(), record_id: answer.id, seq: answer.seq }
+    // Metadata only: what is executed to find the question's Session never selects a row's body.
+    const statements: string[] = []
+    const prepare = o.db.prepare.bind(o.db)
+    o.db.prepare = ((sql: string) => { statements.push(sql); return prepare(sql) }) as typeof o.db.prepare
+    try { expect(history.answerQuestionSession(input)).toBe("ses_q") } finally { o.db.prepare = prepare as typeof o.db.prepare }
+    expect(statements.length).toBeGreaterThan(0)
+    for (const sql of statements) expect(sql, "no body hydration").not.toMatch(/SELECT\s+(?:[a-z_,]+,)?data\b/i)
+    // Without an admitted classification a clean row cannot be told from a restricted one: nothing is read and no Session is selected,
+    // so the entry route makes no admission read for it (only the requested Session's own), and fails closed.
+    o.db.exec("CREATE TABLE schema_generation_probe(x)")
+    statements.length = 0
+    o.db.prepare = ((sql: string) => { statements.push(sql); return prepare(sql) }) as typeof o.db.prepare
+    try { expect(history.answerQuestionSession(input)).toBeUndefined() } finally { o.db.prepare = prepare as typeof o.db.prepare }
+    expect(statements.filter(sql => /FROM ledger/i.test(sql) && /question_id/.test(sql))).toEqual([])
+    o.inventory.reads.length = 0
+    expect(await o.entry("ses_s", entry)).toBe(UNAVAILABLE_BODY)
+    expect(o.inventory.reads).toEqual(["ses_s"])
   })
 })

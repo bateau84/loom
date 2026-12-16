@@ -619,7 +619,9 @@ export class EngineeringHistory {
   /**
    * Owner-only, synchronous and read-only (ADR-007 section 4): the exact roster of deciding reports the Plan answer shows, with the
    * distinct Sessions to read admission for (none beyond the cutoff, or when progress is withheld). The positions are counted from the
-   * visible answer first. Undefined when no answer could be built. Pass its `key` back to `sessionPlan`, which refuses a different roster.
+   * visible answer first. A roster is always a roster, even an empty one (`key` ""): no reports, or progress withheld, is a stable fact about the
+   * answer. UNDEFINED means it could not be established (a failed read, or the Action is not tied), which binds nothing: no answer may be
+   * released on it. Pass its `key` back to `sessionPlan`, which refuses a different roster.
    */
   planRoster(input: { session_id: string; action_id: string }): PlanRoster | undefined {
     const session = uid(input.session_id, "session_id"), actionID = uid(input.action_id, "action_id")

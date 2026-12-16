@@ -56,12 +56,25 @@ const KINDS_SQL = JOURNAL_RECORD_KINDS.map(kind => `'${kind}'`).join(",")
 const text = (path: string) => `json_type(data,'$.data.${path}')='text'`
 // Every field a list fact or an entry reads is checked here, so an entry that is listed can always be opened and a malformed row is
 // simply not a fact. (`IS NULL` / `IS NOT`: a missing path is NULL, and a NULL comparison would otherwise pass a violation.)
+// (`json_array_length` is a scalar over the row's cached parse; `json_each` parses again. The Store writes `[]` almost always, so that is checked first.)
 const textArray = (path: string) => `(json_type(data,'$.data.${path}') IS NULL OR (json_type(data,'$.data.${path}')='array'
-  AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.data.${path}') WHERE type<>'text')))`
-const evidenceIDs = `(json_type(data,'$.data.evidence_ids') IS NULL OR (json_type(data,'$.data.evidence_ids')='array' AND json_array_length(data,'$.data.evidence_ids')<=100))`
+  AND (json_array_length(data,'$.data.${path}')=0 OR NOT EXISTS (SELECT 1 FROM json_each(data,'$.data.${path}') WHERE type<>'text'))))`
+const evidenceIDs = `(json_type(data,'$.data.evidence_ids') IS NULL OR (json_type(data,'$.data.evidence_ids')='array' AND json_array_length(data,'$.data.evidence_ids')<=100
+  AND (json_array_length(data,'$.data.evidence_ids')=0 OR NOT EXISTS (SELECT 1 FROM json_each(data,'$.data.evidence_ids') WHERE type<>'text'))))`
 const choicesShape = `(json_type(data,'$.data.choices') IS NULL OR (json_type(data,'$.data.choices')='array' AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.data.choices') AS c
   WHERE c.type<>'object' OR json_type(c.value,'$.id') IS NOT 'text' OR json_type(c.value,'$.answer') IS NOT 'text')))`
 const recipientShape = `(json_type(data,'$.data.recipient') IS NOT 'object' OR json_extract(data,'$.data.recipient.kind') IN ('agent','role','dispatcher','user'))`
+/**
+ * The row decodes the same way everywhere. SQLite resolves a repeated object member to its FIRST occurrence and JSON.parse to its LAST, so a
+ * document with one is read two ways: SQL would select it by one identity or shape and the decoder would then see another. The Store writes
+ * canonical JSON and never repeats a member, so such a row is not a fact. This is required wherever SQL judges a member and JS then reads
+ * it: the record's own members and `data` for every row, and for a question also what lies inside `choices` and `recipient`, whose shape
+ * SQL checks. (What JS alone reads, such as a work scope, has no second reader to disagree with.)
+ */
+const repeatedAt = (path: string) => `EXISTS (SELECT 1 FROM json_each(data${path}) GROUP BY key HAVING count(*)>1)`
+const uniqueMembers = `NOT ${repeatedAt("")} AND NOT ${repeatedAt(",'$.data'")}`
+const uniqueQuestionMembers = `NOT EXISTS (SELECT 1 FROM json_tree(data,'$.data.choices') WHERE parent IS NOT NULL AND typeof(key)='text' GROUP BY parent, key HAVING count(*)>1)
+  AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.data.recipient') GROUP BY key HAVING count(*)>1)`
 /** The Store's one recorded-time form: UTC with milliseconds, a real instant. The same rule as `journalTime` below, on the SQL side. */
 const canonicalSQL = `strftime('%Y-%m-%dT%H:%M:%fZ', json_extract(data,'$.created_at'))=json_extract(data,'$.created_at')`
 /**
@@ -74,7 +87,8 @@ const factRule = (extra = "1") => `kind IN (${KINDS_SQL})
   AND typeof(data)='text' AND octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} AND octet_length(id)<=${ENTRY_RECORD_ID_BYTES}
   AND NOT ${classifiedLedgerSQL("ledger")}
   AND CASE WHEN json_valid(data) THEN (
-    json_type(data,'$.id')='text' AND json_extract(data,'$.id')=id
+    ${uniqueMembers}
+    AND json_type(data,'$.id')='text' AND json_extract(data,'$.id')=id
     AND json_type(data,'$.session_id')='text' AND json_extract(data,'$.session_id')=session_id
     AND json_type(data,'$.kind')='text' AND json_extract(data,'$.kind')=kind
     AND json_type(data,'$.agent')='text' AND json_extract(data,'$.agent')<>'system'
@@ -91,7 +105,7 @@ const factRule = (extra = "1") => `kind IN (${KINDS_SQL})
         AND ${textArray("artifact_refs")} AND ${evidenceIDs}
       WHEN kind='completion' THEN ${text("statement")} AND ${textArray("artifact_refs")}
       WHEN kind='reopen' THEN ${text("statement")}
-      WHEN kind='question' THEN ${text("question")} AND ${textArray("context_attachments")} AND ${choicesShape} AND ${recipientShape}
+      WHEN kind='question' THEN ${text("question")} AND ${textArray("context_attachments")} AND ${choicesShape} AND ${recipientShape} AND ${uniqueQuestionMembers}
       WHEN kind='answer' THEN ${text("answer")} AND ${textArray("context_attachments")}
       ELSE 0 END
     AND (${extra})) ELSE 0 END`
@@ -311,17 +325,22 @@ export class RetainedJournal {
 
   /**
    * Only for an `answer`: the Session of the one question row its own `question_id` names, before the caller's native admission read.
-   * Both rows are facts by the one rule (so a classified, unreadable or malformed question gives nothing and costs no probe, exactly
-   * like a missing one). A question is older than its answer, so `boundary` bounds both. No selection among candidates exists.
+   * Classification must be admitted in this snapshot first: without it a clean row cannot be told from a restricted one, so nothing is
+   * read and no Session is selected. Only two scalars are read, never a body: the answer's `question_id` (by the one rule, so a
+   * classified, unreadable or malformed answer gives nothing) and the question's Session (by the same rule, so a classified, unreadable or
+   * malformed question costs no probe, exactly like a missing one). A question is older than its answer, so `boundary` bounds both.
    */
   answerQuestionSession(input: { session_id: string; boundary: number; record_id: string; seq: number }): string | undefined {
     try {
       return withOwnerSnapshots([this.db], () => {
+        if (!classificationAdmitted(this.db)) return undefined
         const session = uid(input.session_id, "session_id")
-        const answer = this.row(session, input.boundary, "kind='answer' AND id=? AND seq=?", uid(input.record_id, "record_id"), input.seq)
-        if (typeof answer?.data.question_id !== "string") return undefined
+        const answer = this.db.prepare(`SELECT json_extract(data,'$.data.question_id') AS question_id FROM ledger
+          WHERE ${factWhere("kind='answer' AND id=? AND seq=? AND json_type(data,'$.data.question_id')='text' AND length(json_extract(data,'$.data.question_id'))<=120")}`)
+          .get(session, input.boundary, uid(input.record_id, "record_id"), input.seq) as { question_id: unknown } | undefined
+        if (typeof answer?.question_id !== "string") return undefined
         const question = this.db.prepare(`SELECT session_id FROM ledger WHERE seq<=? AND id=? AND ${factRule("kind='question'")}`)
-          .get(input.boundary, answer.data.question_id) as { session_id: unknown } | undefined
+          .get(input.boundary, answer.question_id) as { session_id: unknown } | undefined
         return typeof question?.session_id === "string" ? question.session_id : undefined
       })
     } catch { return undefined }

@@ -166,14 +166,19 @@ test("19 a task link is by record identity: the deciding reopening, never a QA o
 // reads are bound to the roster). The released answer is built from the roster that was probed, or the reads are redone; never a mix.
 type Built = Awaited<ReturnType<typeof build>>
 /** The Plan route over the same Store, with a hook that runs after each preflight, and a second Store connection to change things from. */
-function interleaved(s: Built, onRoster: (call: number, other: Store) => void) {
+function interleaved(s: Built, onRoster: (call: number, other: Store) => void, preflight?: (call: number, real: () => ReturnType<Store["engineeringHistory"]["planRoster"]>) => ReturnType<Store["engineeringHistory"]["planRoster"]>) {
   const db = new Database(s.f.file), other = new Store(sqliteConnection(db))
   const history = s.o.store.engineeringHistory
   let calls = 0
   const actions = createSessionActions({ handles: s.o.inventory.handles, entries: s.o.inventory.entries, get: s.o.inventory.read, isLocal: s.o.inventory.isLocal,
     signal: s.o.inventory.signal, report: () => {},
     history: { sessionActions: input => history.sessionActions(input), sessionPlan: input => history.sessionPlan(input), ledgerBoundary: () => history.ledgerBoundary(),
-      planRoster: input => { const roster = history.planRoster(input); onRoster(++calls, other); return roster } } })
+      planRoster: input => {
+        const call = ++calls
+        const roster = preflight ? preflight(call, () => history.planRoster(input)) : history.planRoster(input)
+        onRoster(call, other)
+        return roster
+      } } })
   const session = s.o.handle("ses_s").handle
   const action = JSON.parse(actions.list(session)).actions[0].handle as string
   return {
@@ -260,3 +265,35 @@ test("4 a roster that settles is read once, and one that never settles is the si
     expect(answer.reads.length).toBeLessThanOrEqual(PLAN_ROSTER_ATTEMPTS * 2) // Each attempt probes its own two reporters at most.
   } finally { run.close(); s.close() }
 }, 60000)
+
+test("4 a preflight that cannot establish a roster binds nothing: it is read again, and never released as a Plan whose links are silently missing", async () => {
+  // A transient failure that recovers: undefined once, then the real roster; and one that throws once.
+  for (const failure of ["undefined", "throw"] as const) {
+    const s = await build(["ses_r0", "ses_r1"])
+    const run = interleaved(s, () => {}, (call, real) => { if (call === 1) { if (failure === "throw") throw new Error("temporary read failure"); return undefined } return real() })
+    try {
+      const answer = await run.read()
+      expect([failure, run.prefights(), linked(answer.plan)]).toEqual([failure, 2, ["t0", "t1"]]) // Probed and linked, exactly as if it had not failed.
+    } finally { run.close(); s.close() }
+  }
+  // A preflight that keeps failing is the unavailable answer, not a Plan without links (the eligible reports are all there).
+  const s = await build(["ses_r0", "ses_r1"])
+  const control = await interleaved(s, () => {}).read()
+  expect(linked(control.plan)).toEqual(["t0", "t1"])
+  const never = interleaved(s, () => {}, () => undefined)
+  try {
+    const answer = await never.read()
+    expect(answer.text).toBe(UNAVAILABLE_BODY)
+    expect([never.prefights(), answer.reads]).toEqual([PLAN_ROSTER_ATTEMPTS, []])
+  } finally { never.close(); s.close() }
+})
+
+test("4 an empty roster is a roster: a Plan with no deciding report at all is a successful answer from one preflight and no native read", async () => {
+  const s = await build([], { extraTasks: 3 })
+  const run = interleaved(s, () => {})
+  try {
+    const answer = await run.read()
+    expect(answer.plan.nodes).toHaveLength(3)
+    expect([run.prefights(), linked(answer.plan), answer.reads, JSON.parse(answer.text).plan.progress]).toEqual([1, [], [], "shown"])
+  } finally { run.close(); s.close() }
+})

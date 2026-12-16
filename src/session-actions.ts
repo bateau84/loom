@@ -121,43 +121,46 @@ export function createSessionActions(deps: {
     plan: async (handle, action, send) => {
       // Native admission reads run before the block, one per distinct reporting Session of ONE visible roster of deciding reports, each
       // after that Session's own boundary read. The positions are counted from the Plan answer itself first: beyond the cutoff nothing is
-      // probed. The block then accepts only an answer built from that same roster. If the roster moved while the reads were in flight
-      // it is read again, never released as a mix of probed and unprobed positions; a roster that keeps moving is the unavailable answer.
+      // probed. The block then accepts only an answer built from that same roster. A roster is required: one that could not be
+      // established binds nothing, and an answer built without it would be a Plan with its links silently missing. So a failed preflight is
+      // read again like a moved roster, never released as a mix of probed and unprobed positions; a roster that keeps moving, or never
+      // establishes, is the unavailable answer. (A stable empty or over-the-cutoff roster IS a roster: it releases a Plan with no links.)
       let body = UNAVAILABLE_BODY
       for (let attempt = 0; attempt < PLAN_ROSTER_ATTEMPTS; attempt++) {
+        const self = session(handle)
+        const target = self && typeof action === "string" ? byHandle.get(action) : undefined
+        // The Action handle is accepted only with the Session handle it was issued for.
+        if (!self || !target || target.native !== self.native) break
         const boundaries = new Map<string, number>()
         let roster: PlanRoster | undefined
         try {
-          const self = session(handle)
-          const target = self && typeof action === "string" ? byHandle.get(action) : undefined
-          if (self && target && target.native === self.native) {
-            roster = deps.history.planRoster({ session_id: self.native, action_id: target.action })
-            const reads = (roster?.sessions ?? []).map(id => ({ id, boundary: deps.history.ledgerBoundary() }))
-            for (const read of await Promise.all(reads.map(async read => (await admit(read.id)).admitted ? read : undefined)))
-              if (read) boundaries.set(read.id, read.boundary)
-          }
-        } catch { roster = undefined; boundaries.clear() }
+          roster = deps.history.planRoster({ session_id: self.native, action_id: target.action })
+          const reads = (roster?.sessions ?? []).map(id => ({ id, boundary: deps.history.ledgerBoundary() }))
+          for (const read of await Promise.all(reads.map(async read => (await admit(read.id)).admitted ? read : undefined)))
+            if (read) boundaries.set(read.id, read.boundary)
+        } catch { roster = undefined }
+        if (!roster) continue
+        const bound = roster
         let drifted = false
         body = guarded(() => {
-          const self = session(handle)
-          const target = self && typeof action === "string" ? byHandle.get(action) : undefined
-          // The Action handle is accepted only with the Session handle it was issued for.
-          if (!self || !target || target.native !== self.native) return UNAVAILABLE_BODY
-          const read = deps.history.sessionPlan({ session_id: self.native, action_id: target.action, ...(roster ? { probed: { roster: roster.key, boundaries } } : {}) })
+          const now = session(handle)
+          if (!now || now.native !== self.native) return UNAVAILABLE_BODY
+          const read = deps.history.sessionPlan({ session_id: self.native, action_id: target.action, probed: { roster: bound.key, boundaries } })
           if (read.status === "unavailable" && read.reason === "drift") { drifted = true; return UNAVAILABLE_BODY }
           if (read.status !== "available") return UNAVAILABLE_BODY
           return JSON.stringify({
-            session: { handle: self.entry.handle, label: self.entry.label },
+            session: { handle: now.entry.handle, label: now.entry.label },
             action: { handle: action, title: read.action.title },
             // Only `last_report` gains a key. A position the owner did not link, or whose handles cannot be issued, stays exactly as read.
-            plan: releasedPlan(read.plan, read.task_links, target => {
-              const reporter = deps.handles.issue(target.session_id)
-              const entry = deps.entries.seal({ session: target.session_id, seq: target.seq, record_id: target.record_id, sha256: target.sha256 })
+            plan: releasedPlan(read.plan, read.task_links, linked => {
+              const reporter = deps.handles.issue(linked.session_id)
+              const entry = deps.entries.seal({ session: linked.session_id, seq: linked.seq, record_id: linked.record_id, sha256: linked.sha256 })
               return reporter && entry !== undefined ? { session: reporter.handle, entry } : undefined
             }),
           })
         })
         if (!drifted) break
+        body = UNAVAILABLE_BODY
       }
       try { send(body) } catch { /* The connection is gone; there is nothing left to hand over. */ }
     },

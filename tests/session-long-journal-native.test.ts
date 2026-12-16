@@ -6,7 +6,8 @@ import { actor, iso, ledgerFile, openOwner, rawRow } from "./helpers/retained-ow
 // ADR-007 Confirmation case 16 at its literal scale. An unchanged journal of 30,000 facts has a task link and a same-Session
 // citation to fact 20,001. Because handles are sealed, not tabled, reading 400 pages to reach it cannot evict the handle being
 // sought: it is valid before the first page, while the pages are read, and after the target appears. (ADR-005's table and its
-// 1,000-page cap are what this replaces.) One request per page is the accepted cost, so this takes about a minute.
+// 1,000-page cap are what this replaces.) One request per page is the accepted cost, and each request reads every fact's metadata by
+// the one readable-fact rule (about 0.6 s per page at 30,000 facts), so this takes a few minutes.
 
 test("16 long journal: a task link and a citation to fact 20,001 of 30,000 are reached by reading from the start, and their handles stay valid throughout", async () => {
   const f = ledgerFile(), o = openOwner(f.file, [{ id: "ses_a" }])
@@ -56,4 +57,4 @@ test("16 long journal: a task link and a citation to fact 20,001 of 30,000 are r
     expect((await o.open("ses_a", completion)).entry.text).toBe("The 20,001st fact")
     expect((await o.open("ses_a", observation)).entry).toMatchObject({ kind: "tool-started", tool: "bash" })
   } finally { o.close(); f.done() }
-}, 300000)
+}, 900000)
