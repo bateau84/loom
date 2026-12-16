@@ -238,12 +238,14 @@ that limited scope honestly. For genuine installed checks, compare the visible
 account with the corresponding permitted structured history and originals.
 Neither a fictional example nor an entirely withheld history proves success.
 
-## Second slice: Session journal (implemented locally; independent and installed review pending)
+## Second slice: Session journal (M1; installed review passed; integrated locally, not activated)
 
 [ADR-005](../../architecture/decisions/adr-005-live-witnessed-session-timeline.md)
-§B releases a closed journal per Session and the page now shows it. This is
-implemented in a local commit and **not yet reviewed independently or installed**;
-nothing here is installed-browser evidence. It replaces the first slice's
+§B releases a closed journal per Session and the page now shows it. It passed the
+independent installed review E2E-001 (assessment `46c372b5`, candidate `4dd1c93`)
+at 1280 px and at 320 px with doubled text, on real OpenCode 2.5.1 and Chromium
+149, within the limits in the ADR's "Implementation status (§B)"; it is in the
+local integration line and **not activated**. It replaces the first slice's
 "History isn't available for this Session yet" panel for a Session that has a
 journal. The first slice's list, paging, Back and Forward and narrow-width
 behavior are otherwise unchanged.
@@ -306,6 +308,25 @@ behavior are otherwise unchanged.
   The Session list's own scroll position is not restored (focus on its link
   reveals it). This slice has had no assistive-technology review or WCAG
   certification.
+
+**What a reader can do now (once activated).** Open the local site, choose a
+Session of the serving OpenCode instance, and read a dated, oldest-first journal of
+the activity that instance recorded and could verify for it: what kind of step it
+was, when Loom recorded it, which configured agent did it, and whether Loom
+observed it or the agent reported it, with equal recorded times marked as relative
+order unknown. Follow a Parent or Child Session link and return by name; read on
+50 entries at a time; leave and come back to the same place; and see plainly when
+earlier work, other instances or some later activity may be missing or when a view
+changed. The journal works for work with no Action.
+
+**Next, and what triggers it.** Plan view (M2) needs reader-visible Session to
+Action associations and Plans that can be read under their own authorization;
+the partial Session to Action projection already recorded belongs there. Evidence
+and assignment drill-down (M3) needs the source decision for dispatch prompt and
+subagent return to have a named owner, and shows "Return unavailable" until an
+eligible exact source exists. Both are detailed only from the M1 handback; neither
+is built, and acceptance on genuine planned and unplanned work (M4) needs the
+user's authorization for live activation first.
 
 ## First installed slice (implemented; installed browser review passed for this slice)
 

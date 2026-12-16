@@ -11,15 +11,16 @@ timestamp: 2026-12-15T00:00:00Z
 installed review of the default selector, not released** (see "Implementation status"; no HTTP route, no
 browser output). **Eligibility after a Session moves or changes: decided by the
 user** (answer `8ae14312`, see "Eligibility after the Session moves or
-changes"). **Release contract on the local site (§B): accepted; implemented
-locally (not pushed, not installed); independent review and installed
-confirmation pending.** The user approved the actor label (answer `d5148b03`,
-choice A1) and Parent/Child Session links (answer `6f9cb905`, choice B1); see
-"Release contract (§B)" and "Implementation status (§B)". No installed Loom
-serves the route until that implementation passes its independent review and
-installed confirmation and is integrated by General. The installed Session
-timeline milestone of Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`
-stays **open** until then. Base: `ea5818b125b09c05024ae79683f3d2b17fcd2c1b`. Loom source
+changes"). **Release contract on the local site (§B): accepted; implemented;
+passed the independent installed review E2E-001 (`46c372b5`) at runtime
+`f99d6ab`; integrated into the local integration line only (not pushed, not
+activated).** The user approved the actor label (answer `d5148b03`, choice A1) and
+Parent/Child Session links (answer `6f9cb905`, choice B1); see "Release contract
+(§B)" and "Implementation status (§B)". No installed Loom serves the route until
+General activates it. M1 of Timeline Action
+`e3d57090-6332-4e77-9edf-b81ef452a3a5` delivers this first journal only; the
+Action's other outcomes (Plan view, evidence drill-down, acceptance on genuine
+work) stay **open**. Base: `ea5818b125b09c05024ae79683f3d2b17fcd2c1b`. Loom source
 cited at `bf51efcd368b532de45c929ec9d9b7f6d39d4687` (runtime code unchanged in
 `ea5818b`); OpenCode source at v2.5.1 `d98c6c183c72d0f9aa66108721b2a27c04936df2`.
 Earlier versions (`32d9d50`, `d502758`) released content without a positive
@@ -42,8 +43,9 @@ neutral Parent/Child Session links taken from OpenCode's creation-time parent
 field, between journals that are each independently eligible. Every
 dependency is either immutable or checked synchronously in the block that hands
 the bytes to the response. The exact contract is "Release contract (§B)"; it is
-accepted and implemented locally (corrected after the first independent
-review; see "Implementation status (§B)"), and not yet installed-confirmed.
+accepted and implemented (corrected after three independent reviews) and
+passed installed confirmation E2E-001 within the limits recorded in
+"Implementation status (§B)"; it is integrated locally and not activated.
 Pairing stays withdrawn (`a47d738d`) and
 source scope is not relaxed.
 
@@ -57,10 +59,11 @@ not approve any field, child relation, source grant or HTTP release.
 ## Satisfies
 
 - [BR-010: installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
-  **not yet satisfied.** "Release contract (§B)" defines the attributed
-  chronology with child navigation; it is implemented locally and awaits
-  independent review and installed confirmation, which are what satisfy the
-  installed increment.
+  **the first journal of the increment is delivered and installed-reviewed, the
+  increment as a whole is not satisfied.** "Release contract (§B)" defines the
+  attributed chronology with child navigation; it passed E2E-001 (`46c372b5`).
+  Plan view, evidence drill-down and genuine-work acceptance (M2 to M4 of the
+  Timeline Action) remain.
 - [BR-011: local startup](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md):
   the ADR-004 listener is unchanged; §B adds one route behind the same gate.
 - [OC-003: disclosure](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
@@ -260,9 +263,9 @@ Nothing is pushed or activated beyond a local integration line.
   selector, other providers or content shapes beyond one text part, and it is not
   a fence for any release. It does not show that an unexercised internal write
   site is excluded.
-- **Still open:** the independent review and installed confirmation of
-  "Release contract (§B)", which is implemented locally (see "Implementation
-  status (§B)"). Everything in this section's commits stays private to the owner.
+- **Still open at the time of these commits:** the independent review and installed
+  confirmation of "Release contract (§B)", since done (see "Implementation status
+  (§B)"). Everything in this section's commits stays private to the owner.
   The release-time validity of a Session's admission is settled by the rule in the
   next section, not by a host capability. This implementation is not the Session
   timeline milestone and not a pass for it.
@@ -334,12 +337,10 @@ a timeline release must not use them as its authority.
 ## Release contract (§B)
 
 **Standing.** Accepted (user answers `d5148b03`, A1, and `6f9cb905`, B1, over
-proposal `6925ce65`); implemented locally, see "Implementation status (§B)". It
-adds disclosure classes for this view only. It adds no capture, no persistence,
-no Store schema change and no change to witness admission. No installed Loom
-serves it until the implementation passes "Confirmation of §B" (local proof
-recorded below; independent review and installed confirmation pending) and
-General integrates it.
+proposal `6925ce65`); implemented and installed-reviewed (E2E-001 `46c372b5`), see
+"Implementation status (§B)". It adds disclosure classes for this view only. It
+adds no capture, no persistence, no Store schema change and no change to witness
+admission. No installed Loom serves it until General activates it.
 
 **What a reader sees.** For one Session reached by a catalog handle: its
 neutral label, an ordered list of facts (fixed kind, recorded time and agent),
@@ -485,9 +486,33 @@ the full response bytes contain no tool or skill names, text, IDs or verdicts.
 Implemented in one local runtime commit, `596dbcf3bd010519b1a519857b9efb5e2a58c806`
 (tree `2c75ac7a06a6c1d23971365438b127d0608c86b9`), on branch
 `t1-3-session-journal-secB-e3d57090` over this ADR's docs-only revision
-`78f6b36`. Not pushed, installed or activated. The independent review and the
-installed confirmation are **pending and not claimed**; this is not the Session
-timeline milestone.
+`78f6b36`. Corrected afterwards by the later commits named below; the reviewed
+and integrated candidate is `4dd1c93b8a0f2c8574c488a04b99fae0330b849b` (tree
+`18886632d6ec494956f495360b81dc28d2757ea8`, runtime `f99d6ab`), which passed the
+independent installed review E2E-001 (assessment `46c372b5`). It is in the local
+integration line only: not pushed, not activated. M1 is the first journal, not the
+whole Session timeline of the Action.
+
+**What E2E-001 established, and its limits (assessment `46c372b5`).** On the
+ordinary file-installed package with real OpenCode 2.5.1 (binary SHA-256
+`68a16c6e…e025b`, embedded Bun 1.4.4), real Chromium 149 on Node 24.15.0, an isolated
+HOME and XDG, private PID and network namespaces, the model provider alone
+substituted and no inserted rows or fabricated host events: a native parent and a
+real subagent child with an actual skill load and 105 genuine session-only claims
+(109 parent facts in pages 50, 50, 9; 3 child facts; no Action) matched, in kind,
+time, actor, order and wire, a read-only ledger oracle and the programmatic
+projection; both Parent and Child links matched native `parentID`; at 1280 and 320
+CSS px with doubled computed text (body 32 px, event time 26 px) the keyboard
+journey, ordinary Back and Forward at a deep entry, the named return with the
+invoking link focused and in view, a second deep entry, and a Forward into the
+child all behaved as DS-004 requires; the same-origin gate, no-store, no CORS and
+the single unavailable answer held; ledger, focus, Action, Plan and native
+metadata and permissions were unchanged. Earlier passes carried forward for
+unchanged code: attribution, host gate, fork, move, deletion, restart, missingness
+and target eligibility. **Not shown:** assistive-technology or WCAG certification,
+larger capacity or latency, other hosts or providers, a custom selector or a move
+in flight, a second serving instance's journal, anything after activation, and the
+Action's other milestones.
 
 - **Where:** `EngineeringHistory.sessionTimeline` (`src/engineering-history.ts`)
   returns each event's agent label read from the bytes it just verified, and
@@ -646,6 +671,25 @@ timeline milestone.
   named return or the browser's Back). Arriving from the Sessions list or by a
   Forward is ordinary: the reading position decides and focus goes to the heading.
   Page-only; the owner's wire, projection and eligibility are unchanged.
+- **Repository gate at the reviewed candidate `4dd1c93` (t1-5).** Run on a genuine
+  detached checkout of that exact commit (tree `18886632…`, clean) with the locked
+  dependencies (identical `bun.lock`, `@opencode/plugin` 2.4.2, TypeScript 7.0.2),
+  real Node 24.15.0 and Bun 1.4.5, private PID and network namespaces, a read-only
+  root, an isolated HOME and XDG and a private 512 MiB tmpfs `TMPDIR`: `bun run
+  typecheck` exit 0; `bun run test:core` 438 pass, 0 fail; `bun build server.ts
+  --target=bun --external @opencode/plugin` bundled 84 modules; `bun run
+  test:native --timeout 60000 --shard=N/4` for N = 1 to 4, each exit 0 with 528,
+  354, 386 and 343 passing and 0 failing tests (1,611) over 37, 37, 36 and 36
+  files. File coverage: the `test:native` globs expand to 146 files and Bun's
+  shard inventory (a no-match probe on each shard) reports 37, 37, 36 and 36 files
+  running, 146 in all, so no declared file is omitted. Lanes ran two at a time and
+  none was retried; the one nested `bun test` that `learning-shutdown-native`
+  starts for itself is not a fifth lane. The docs commit that follows changes only
+  documents, so this gate is reused for the integrated tree. Not run: the pinned CI
+  toolchain (Bun 1.4.2, Node 22). OKF `-validate-docs -require-profile` passes with
+  0 findings over 199 files; the graph-inclusive run reports only the five
+  dangling targets of the baseline (three in ARD-020, two in the native-review
+  qualification).
 - **Evidence (local, at the exact runtime `596dbcf`; superseded for the corrected
   surfaces by the focused evidence of `873b188` recorded in the Timeline Action):** the repository gate ran in
   a genuine detached checkout with the locked dependencies (identical `bun.lock`,
@@ -686,8 +730,8 @@ implementation and proof:
 | --- | --- | --- |
 | Approved vocabulary for actor identity, with its authoritative source | Authority decision | **Settled**: configured agent ID from the witnessed row (A1, `d5148b03`). Tool and skill names stay unapproved and excluded |
 | Positive basis for releasing the native parent-to-child relation | Authority decision | **Settled** for family links only (B1, `6f9cb905`). A host-verified binding from a dispatch call to its child still does not exist (`5368e0c1`, `3b0c250e`) and is not claimed |
-| Implementation of §B and its local confirmation | Implementation | Coder (**done locally**, see "Implementation status (§B)"); independent review pending |
-| Installed confirmation of §B | Evidence | Reviewer, on OpenCode 2.5.1 |
+| Implementation of §B and its local confirmation | Implementation | Coder (**done**, see "Implementation status (§B)"); reviewed independently |
+| Installed confirmation of §B | Evidence | Reviewer, on OpenCode 2.5.1: **passed** (E2E-001 `46c372b5`, candidate `4dd1c93`), within the limits stated in "Implementation status (§B)" |
 | Validity of the Session's admission through the synchronous release handoff | Authority decision | **Settled** by the user's occurrence-bound rule (`8ae14312`); see "Eligibility after the Session moves or changes". No host capability is needed |
 | Installed per-route A → B → A proof of the occurrence binding | Evidence | Reviewer: **passed** for the default selector and idle moves (`4d954227`); a custom selector and a move in flight remain unshown |
 
