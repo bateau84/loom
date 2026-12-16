@@ -27,3 +27,5 @@
 - [Semantic engineering knowledge (ARD-019)](ard-019-semantic-engineering-knowledge.md) — A01 architecture candidate for review.
 
 - [Managed scratch and work (ARD-020)](ard-020-managed-workspaces.md) — Explicit directory lifetimes, ownership, native permission and recoverable cleanup.
+
+- [Draft: automatic managed workspace recovery (ARD-021)](ard-021-automatic-workspace-recovery.md) — Linux-first transparent capture, retained revisions and on-demand recovery; implementation and policy qualification pending.
