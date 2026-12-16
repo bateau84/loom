@@ -1,6 +1,7 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { nativeInventoryPage } from "./native-inventory.js"
 import { createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
+import { createSessionActions } from "./session-actions.js"
 import { createSessionJournal } from "./session-journal.js"
 import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
 import { preparePageRecording } from "./semantic-domain.js"
@@ -2693,6 +2694,14 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
       report: message => warn(message),
     })
+    // Session–Action associations and saved Plans (ADR-006): the project Store's own ties, read through the
+    // owner's EngineeringHistory. No host read, witness or native permission is involved.
+    const dashboardActions = createSessionActions({
+      signal: lifetime.signal,
+      handles: dashboardHandles,
+      history: store.engineeringHistory,
+      report: message => warn(message),
+    })
     return Object.assign(async () => {
       startupDispatch = "deny"
       lifetime.abort()
@@ -2702,7 +2711,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       // must finish closing both databases before stopped-state backup can begin.
       try { learningDatabase?.close(true) } finally { database.close(true) }
       await disposeStartupGuard()
-    }, { captureCompanion, dashboardCatalog, dashboardJournal, sessionWitness: witness })
+    }, { captureCompanion, dashboardCatalog, dashboardJournal, dashboardActions, sessionWitness: witness })
     } catch (error) {
       startupDispatch = "deny"
       startupDenial = "LOOM_MODEL_ROUTING_STARTUP_FAILED: plugin initialization failed; native dispatch blocked"

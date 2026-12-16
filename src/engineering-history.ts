@@ -2,7 +2,7 @@ import { classificationAdmitted, classifiedLedgerSQL, requireLegacyLedger, Seman
 import { sameIncarnationFiles, type AdmittedRow, type WitnessIncarnation } from "./session-witness.js"
 import { createHash } from "node:crypto"
 import { checkedRef, workReference, type WorkRef } from "./collaboration.js"
-import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type PlanNode, type RecordKind } from "./model.js"
+import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type Action, type Plan, type PlanNode, type RecordKind } from "./model.js"
 import { RECORD_KINDS, savedObservationWorkScope, type SQL, type Store } from "./store.js"
 import { EngineeringConnections, type EngineeringHistoryOwners, type EngineeringHistoryConnections } from "./engineering-trajectories.js"
 
@@ -352,6 +352,54 @@ export const SESSION_TIMELINE_LIMITS = Object.freeze({ page: 50, verifyChunk: 50
 const canonicalTime = (value: unknown): value is string =>
   typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 
+/** ADR-006 Session–Action associations and Plans. The reason is for the owner's diagnostics; no reader sees it. */
+export type SessionActionTie = "activity" | "plan-save" | "selection"
+const SESSION_ACTION_TIES: readonly SessionActionTie[] = ["activity", "plan-save", "selection"]
+export const SESSION_ACTIONS_LIMITS = Object.freeze({ page: 50, tied: 2000 })
+export type SessionActionPlanState = { state: "saved"; revision: number } | { state: "none" } | { state: "unavailable" }
+/** `action_id` and `created_at` stay inside the owner; a reader sees a handle and the order. */
+export type SessionActionSummary = Readonly<{ action_id: string; title: string; goal: string; state: Action["state"]; created_at: string
+  ties: readonly SessionActionTie[]; plan: SessionActionPlanState }>
+export type SessionActionsPosition = Readonly<{ created_at: string; action_id: string }>
+export type SessionActionsUnavailable = "classified" | "untied" | "limit" | "read-error"
+export type SessionActionList = { status: "available"; actions: SessionActionSummary[]; next_after: SessionActionsPosition | null }
+  | { status: "unavailable"; reason: SessionActionsUnavailable }
+/** One task's reported status and its last report. `revision` is the Plan revision that report was made against,
+ * not the current one: a completion's `work_ref.plan_revision`, a reopening's own `data.plan_revision`. */
+export type SessionTaskProgress = Readonly<{ state: "open" | "reported-complete" | "needs-reconfirmation" | "validity-unknown"; reason?: string
+  last_report?: Readonly<{ kind: "completion" | "reopen"; revision?: number; agent: string; recorded_at?: string }> }>
+export type SessionPlanNode = Readonly<PlanNode & { progress?: SessionTaskProgress }>
+/** `progress: "withheld"` means a status input is independently restricted; then no node has a `progress` key. */
+export type SessionPlan = { state: "none" } | { state: "unavailable" }
+  | { state: "saved"; revision: number; saved_by?: string; progress: "shown" | "withheld"; nodes: SessionPlanNode[] }
+export type SessionPlanRead = { status: "available"; action: { action_id: string; title: string }; plan: SessionPlan }
+  | { status: "unavailable"; reason: SessionActionsUnavailable }
+
+class SessionActionsGap extends Error {
+  constructor(readonly reason: SessionActionsUnavailable | "row") { super(`Session Action read unavailable: ${reason}`) }
+}
+const sessionActionsFailure = (error: unknown): { status: "unavailable"; reason: SessionActionsUnavailable } => ({ status: "unavailable",
+  reason: error instanceof SessionActionsGap ? error.reason === "row" ? "read-error" : error.reason
+    : error instanceof SemanticReaderUnavailable ? "classified" : error instanceof ProcessingLimitError ? "limit" : "read-error" })
+const PLAN_STRING_KEYS = ["parent", "outcome", "context", "agent"] as const
+const PLAN_LIST_KEYS = ["depends_on", "criteria", "roles", "skills"] as const
+/** A stored task, key by key and in the order the Plan tool documents them. Saved text is copied verbatim; an absent
+ * key stays absent. A stored node that is not the shape the Plan tool saved is corruption, never silently trimmed. */
+function planNodeView(node: unknown): PlanNode {
+  if (!object(node) || typeof node.id !== "string" || typeof node.title !== "string"
+    || (node.kind !== "phase" && node.kind !== "wave" && node.kind !== "task" && node.kind !== "subtask")) throw new SessionActionsGap("row")
+  const view: Record<string, unknown> = { id: node.id, kind: node.kind, title: node.title }
+  for (const key of ["parent", "depends_on", "outcome", "context", "criteria", "agent", "roles", "skills"] as const) {
+    const value = node[key]
+    if (value === undefined) continue
+    const ok = (PLAN_STRING_KEYS as readonly string[]).includes(key) ? typeof value === "string"
+      : (PLAN_LIST_KEYS as readonly string[]).includes(key) && Array.isArray(value) && value.every(item => typeof item === "string")
+    if (!ok) throw new SessionActionsGap("row")
+    view[key] = value
+  }
+  return view as PlanNode
+}
+
 class SessionTimelineGap extends Error {
   constructor(readonly reason: SessionTimelineUnavailable) { super(`Session timeline unavailable: ${reason}`) }
 }
@@ -476,6 +524,168 @@ export class EngineeringHistory {
     const last = ordered[end - 1]
     return { status: "available", events: ordered.slice(start, end),
       next_after: end < ordered.length && last ? { recorded_at: last.recorded_at, seq: last.seq, consumed: consumedBy(end) } : null }
+  }
+
+  /**
+   * Owner-only, synchronous and read-only (ADR-006): the Actions one Session is
+   * directly tied to in Loom's own project Store, oldest-created first. It reads
+   * no host data and no witness, so past work, planning-only Sessions and a
+   * restarted owner are covered. Ties come only from rows that are not
+   * semantically classified: this filters, it does not call `requireLegacyLedger`
+   * (which throws for a whole scope), so an Action whose only ties are excluded
+   * rows is absent, not a reason to refuse the rest. Nothing authored is read
+   * except each Action's own title, goal and state; no report or record text.
+   */
+  sessionActions(input: { session_id: string; after?: SessionActionsPosition; limit?: number }): SessionActionList {
+    const session = uid(input.session_id, "session_id"), after = input.after, limit = input.limit ?? SESSION_ACTIONS_LIMITS.page
+    if (after !== undefined && (!object(after) || !canonicalTime(after.created_at) || typeof after.action_id !== "string")) throw new Error("Invalid Action position")
+    if (!integer(limit) || limit < 1 || limit > SESSION_ACTIONS_LIMITS.page) throw new Error(`Action limit must be 1-${SESSION_ACTIONS_LIMITS.page}`)
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        // The list cannot tell an activity tie from a restricted one without an admitted classification.
+        if (!classificationAdmitted(this.db)) throw new SessionActionsGap("classified")
+        const ties = this.sessionTies(session, undefined, true)
+        const known: Array<{ action: Action; ties: Set<SessionActionTie> }> = []
+        for (const [id, kinds] of ties) {
+          if (!this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(id)) continue
+          const action = this.store.action(id)
+          if (!canonicalTime(action.created_at)) throw new SessionActionsGap("read-error")
+          known.push({ action, ties: kinds })
+        }
+        known.sort((a, b) => a.action.created_at < b.action.created_at ? -1 : a.action.created_at > b.action.created_at ? 1 : a.action.id < b.action.id ? -1 : a.action.id > b.action.id ? 1 : 0)
+        // A continuation resumes after the last Action it returned; the set is read fresh, never remembered.
+        const resume = after === undefined ? 0 : known.findIndex(item => item.action.created_at > after.created_at
+          || (item.action.created_at === after.created_at && item.action.id > after.action_id))
+        const from = resume < 0 ? known.length : resume
+        const page = known.slice(from, from + limit)
+        const last = page.at(-1)
+        return { status: "available", actions: page.map(item => ({
+          action_id: item.action.id, title: item.action.title, goal: item.action.goal, state: item.action.state, created_at: item.action.created_at,
+          ties: SESSION_ACTION_TIES.filter(tie => item.ties.has(tie)), plan: this.planState(item.action.id) })),
+          next_after: from + limit < known.length && last ? { created_at: last.action.created_at, action_id: last.action.id } : null }
+      })
+    } catch (error) { return sessionActionsFailure(error) }
+  }
+
+  /**
+   * Owner-only, synchronous and read-only (ADR-006): one tied Action's current
+   * saved Plan exactly as stored (names, hierarchy, dependencies and saved
+   * details) with each task's reported status from the existing
+   * `Collaboration.progress` derivation, all from one snapshot, so a revision and
+   * its statuses are never mixed. The Session must be tied to the Action in the
+   * same snapshot. Report text, record IDs and ledger positions are never read
+   * into the result. If a completion or reopen report of this Action is
+   * independently restricted, no status can be vouched for: the Plan is returned
+   * with `progress: "withheld"` and no task carries a `progress` key.
+   */
+  sessionPlan(input: { session_id: string; action_id: string }): SessionPlanRead {
+    const session = uid(input.session_id, "session_id"), actionID = uid(input.action_id, "action_id")
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        const admitted = classificationAdmitted(this.db)
+        if (!this.sessionTies(session, actionID, admitted).has(actionID) || !this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(actionID))
+          throw new SessionActionsGap("untied")
+        const action = this.store.action(actionID)
+        return { status: "available", action: { action_id: action.id, title: action.title }, plan: this.planView(action, admitted) }
+      })
+    } catch (error) { return sessionActionsFailure(error) }
+  }
+
+  /** Every Action `session` is tied to, or only `only`, with the kinds of tie. Call inside a snapshot.
+   * `admitted` is `classificationAdmitted`, checked without revalidating the whole ledger (another reader's
+   * revalidation re-admits it). The `plan-save` and `selection` ties never read the ledger and do not need it. */
+  private sessionTies(session: string, only: string | undefined, admitted: boolean): Map<string, Set<SessionActionTie>> {
+    const ties = new Map<string, Set<SessionActionTie>>()
+    const add = (id: unknown, tie: SessionActionTie) => {
+      if (typeof id !== "string") throw new SessionActionsGap("read-error")
+      let kinds = ties.get(id)
+      if (!kinds) {
+        if (ties.size >= SESSION_ACTIONS_LIMITS.tied) throw new SessionActionsGap("limit")
+        ties.set(id, kinds = new Set())
+      }
+      kinds.add(tie)
+    }
+    const filter = only === undefined ? "" : " AND action_id=?", params = only === undefined ? [session] : [session, only]
+    // A classified row is not an association and is not read: the NOT EXISTS keeps its body out of the driver.
+    // Without an admitted classification a clean row cannot be told from a restricted one: no activity tie then.
+    if (admitted) for (const row of this.db.prepare(`SELECT DISTINCT action_id FROM ledger WHERE session_id=? AND action_id IS NOT NULL${filter}
+      AND NOT (${classifiedLedgerSQL("ledger")})`).all(...params) as { action_id: unknown }[]) add(row.action_id, "activity")
+    // Plan revisions are immutable rows whose `saved_by.session_id` the plugin wrote from the native tool context.
+    for (const row of this.db.prepare(`SELECT DISTINCT action_id FROM plans
+      WHERE (CASE WHEN json_valid(data) THEN json_extract(data,'$.saved_by.session_id') END)=?${filter}`).all(...params) as { action_id: unknown }[])
+      add(row.action_id, "plan-save")
+    // Current selection only: a cleared or changed selection is no longer a tie.
+    const focus = this.store.selected(session)
+    if (focus && (only === undefined || focus.action_id === only)) add(focus.action_id, "selection")
+    return ties
+  }
+
+  /** The existence and revision of an Action's current Plan, without reading its nodes. */
+  private planState(actionID: string): SessionActionPlanState {
+    const row = this.db.prepare("SELECT revision, octet_length(data) AS bytes FROM plans WHERE action_id=? ORDER BY revision DESC LIMIT 1").get(actionID) as
+      { revision: unknown; bytes: unknown } | undefined
+    if (!row) return { state: "none" }
+    return integer(row.revision) && row.revision >= 1 && integer(row.bytes) && row.bytes <= PROCESSING_LIMITS.storedPlanChars * 3
+      ? { state: "saved", revision: row.revision } : { state: "unavailable" }
+  }
+
+  private planView(action: Action, classificationOK: boolean): SessionPlan {
+    let plan: Plan
+    try { plan = this.store.plan(action.id) } catch (error) {
+      if (error instanceof ProcessingLimitError) return { state: "unavailable" }
+      throw error
+    }
+    if (plan.revision === 0) return { state: "none" }
+    let nodes: PlanNode[]
+    try {
+      if (!integer(plan.revision) || !Array.isArray(plan.nodes) || plan.nodes.length > 300) throw new SessionActionsGap("row")
+      nodes = plan.nodes.map(planNodeView)
+    } catch (error) {
+      if (error instanceof SessionActionsGap) return { state: "unavailable" }
+      throw error
+    }
+    const progress = classificationOK ? this.taskProgress(action, plan) : undefined
+    const saver = plan.saved_by && typeof plan.saved_by === "object" ? agentLabel((plan.saved_by as { agent?: unknown }).agent) : undefined
+    return { state: "saved", revision: plan.revision, ...(saver === undefined ? {} : { saved_by: saver }), progress: progress ? "shown" : "withheld",
+      nodes: nodes.map(node => { const status = progress?.get(node.id); return status ? { ...node, progress: status } : node }) }
+  }
+
+  /**
+   * Reuses `Collaboration.progressSnapshot` in the pages of 50 that `loom_record
+   * progress` serves, so a state means exactly what that tool reports. A
+   * reopening stores the revision it was made against (`data.plan_revision`),
+   * not a work reference, and leaves the task open; a completion's revision is
+   * the one its work reference recorded. Undefined when a status input is
+   * independently restricted (a classified completion or reopening of this
+   * Action) or beyond the processing bounds: no status is then computed from
+   * part of its inputs, and the Plan is still returned without any.
+   */
+  private taskProgress(action: Action, plan: Plan): Map<string, SessionTaskProgress> | undefined {
+    type Item = { node_id: string; state: SessionTaskProgress["state"]; reason?: unknown; report_id?: string; reported_by?: unknown; reported_at?: unknown; work_ref?: { plan_revision?: unknown } }
+    const items: Item[] = []
+    try {
+      for (let offset = 0; offset < plan.nodes.length; offset += 50)
+        items.push(...this.store.collaboration.progressSnapshot(action, plan, undefined, offset, 50).items as Item[])
+    } catch (error) {
+      if (error instanceof SemanticReaderUnavailable || error instanceof ProcessingLimitError) return undefined
+      throw error
+    }
+    const ids = items.flatMap(item => item.report_id ? [item.report_id] : [])
+    const stored = new Map<string, { kind: string; revision: unknown }>()
+    if (ids.length) for (const row of this.db.prepare(`SELECT id, kind, CASE WHEN octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} THEN json_extract(data,'$.data.plan_revision') END AS revision
+      FROM ledger WHERE id IN (${ids.map(() => "?").join(",")}) AND NOT (${classifiedLedgerSQL("ledger")})`).all(...ids) as { id: string; kind: string; revision: unknown }[])
+      stored.set(row.id, row)
+    const view = new Map<string, SessionTaskProgress>()
+    for (const item of items) {
+      const report = item.report_id === undefined ? undefined : stored.get(item.report_id)
+      if (item.report_id !== undefined && report?.kind !== "completion" && report?.kind !== "reopen") return undefined
+      const revision = report?.kind === "reopen" ? report.revision : item.work_ref?.plan_revision
+      view.set(item.node_id, { state: item.state, ...(typeof item.reason === "string" ? { reason: item.reason } : {}),
+        ...(report ? { last_report: { kind: report.kind === "reopen" ? "reopen" : "completion",
+          ...(integer(revision) && revision >= 1 ? { revision } : {}),
+          agent: agentLabel(item.reported_by), ...(canonicalTime(item.reported_at) ? { recorded_at: item.reported_at } : {}) } } : {}) })
+    }
+    return view
   }
 
   /** Metadata-only original-evidence closure for an objective seed. Objective

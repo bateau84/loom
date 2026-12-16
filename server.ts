@@ -3,6 +3,7 @@ import core from "./src/plugin.js"
 import { loomSkill } from "./src/skill.js"
 import { registerReviewCompanions, type CompanionReceipt } from "./src/review-companions.js"
 import { startDashboardListener } from "./src/dashboard-listener.js"
+import type { SessionActions } from "./src/session-actions.js"
 import type { SessionCatalog } from "./src/session-catalog.js"
 import type { SessionJournal } from "./src/session-journal.js"
 
@@ -28,11 +29,11 @@ export default Plugin.define({
       // A core that failed startup has none; it must not take the port from a
       // healthy instance to show an empty "unavailable" site.
       const owner = cleanup && typeof cleanup === "function"
-        ? (cleanup as typeof cleanup & { dashboardCatalog?: SessionCatalog; dashboardJournal?: SessionJournal })
+        ? (cleanup as typeof cleanup & { dashboardCatalog?: SessionCatalog; dashboardJournal?: SessionJournal; dashboardActions?: SessionActions })
         : undefined
       const catalog = owner?.dashboardCatalog
       if (!catalog) throw new Error("this instance has no Session catalog")
-      dashboard = await startDashboardListener(port, { catalog, journal: owner?.dashboardJournal })
+      dashboard = await startDashboardListener(port, { catalog, journal: owner?.dashboardJournal, actions: owner?.dashboardActions })
     } catch (error) {
       warnOptional("dashboard listener unavailable", error)
     }
