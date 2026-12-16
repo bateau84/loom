@@ -518,14 +518,16 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(taskNames(tab)).toEqual(["Beta task", "Beta two"])
       expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1, []]])
 
-      // Leg 4: Plan → Timeline by link. The Timeline is read again (all three pages), and it is the same 109 entries, the same entry at the top, focus on the heading.
+      // Leg 4: Plan → Timeline by link. The Timeline is read again (all three pages), and it is the same 109 entries, the same entry at the top, and focus on an entry that is on screen (the heading is far above it).
       tab.click("go-timeline")
       await until("timeline", () => showingTimeline(tab))
       expect(tab.history.index).toBe(3)
       expect(entriesOf(tab)).toHaveLength(109)
       expect(topEntry()).toBe(anchor)
       expect(stamp(topEntry())).toBe(anchorTime)
-      expect(tab.active()).toBe("h-timeline")
+      expect(entriesOf(tab)).toContain(tab.dom.active!)
+      expect(inView(tab.dom.active!)).toBe(true)
+      expect(topEntry()).toBe(anchor) // Focus did not move the place.
       expect(tab.dom.visible("more")).toBe(false)
       expect(posted(tab, "/catalog/session/timeline")).toHaveLength(timelineReads + 3)
 

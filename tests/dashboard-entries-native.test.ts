@@ -839,3 +839,50 @@ test("a journal is read on while it holds fewer facts than its bound, not for a 
     await until("changed", () => tab.dom.views()[0] === "changed")
   })
 })
+
+for (const width of [1280, 320]) {
+  test(`choosing Timeline returns to the entry the reader was deep in, through a Plan, a task's report and browser Back, with focus on something on screen (${width} px)`, async () => {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      journey(site)
+      const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
+      site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
+      at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
+      const tab = await openTab(origin, undefined, width)
+      await openSession(tab, "Session 1", 49)
+      // The entry at the top of the viewport, and how far into it: what the reader is reading.
+      const reading = () => { const at0 = entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0); return { index: at0, top: tab.dom.rect(entriesOf(tab)[at0]!).top } }
+      tab.dom.scrollTo(1800)
+      const anchor = reading()
+      expect(anchor.index).toBeGreaterThan(10) // Deep: the Timeline's heading is far above the screen.
+      const backOnTimeline = async (label: string) => {
+        await until(label, () => tab.dom.visible("timeline-pane") && !tab.dom.visible("plan-view") && entriesOf(tab).length === 49)
+        expect(reading(), label).toEqual(anchor)
+        expect(tab.dom.active, label).not.toBe(tab.dom.get("h-timeline"))
+        expect(tab.dom.active, label).not.toBe(tab.dom.get("h-session"))
+        expect(focusShown(tab), label + " focus on screen").toBe(true)
+      }
+      // Timeline -> Plan -> the task's report -> browser Back to the Plan -> Timeline.
+      tab.click("go-plan")
+      await until("plan", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
+      anchorsIn(tab.dom.get("plans"))[0]!.click()
+      await until("report", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the Plan" && tab.dom.visible("timeline-pane"))
+      tab.history.back()
+      await until("plan again", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
+      expect(tab.dom.active).toBe(anchorsIn(tab.dom.get("plans"))[0]) // The task's own link, as before.
+      const timeline = timelinePosts(tab).length
+      tab.click("go-timeline")
+      await backOnTimeline("after the report")
+      expect(timelinePosts(tab).length - timeline).toBe(1) // Read again, not replayed.
+      // Straight Plan -> Timeline, with no detour: the same place, and focus no longer on a heading the place has left behind.
+      tab.click("go-plan")
+      await until("plan once more", () => tab.dom.visible("plan-view"))
+      tab.click("go-timeline")
+      await backOnTimeline("direct")
+      // Browser Back to that Plan entry and Forward to this Timeline are ordinary traversal and keep their own behavior.
+      tab.history.back()
+      await until("plan by Back", () => tab.dom.visible("plan-view"))
+      tab.click("go-timeline")
+      await backOnTimeline("again after Back")
+    }, { plans: true })
+  })
+}

@@ -239,7 +239,8 @@ let busy = false
 let reading = null   // the Session journal on screen: { target, facts, continuation, loading }
 let familyLinks = new Map()  // controls a history entry can name as the one that opened it: family links, view links, Action links
 // The Session on screen: its Related Actions read, the view showing, and the Plan panels of this view.
-// { target, pane: "timeline" | "plan", related: { status: "ok" | "down", text, actions, continuation, loading }, panels, saved: the reading place the Timeline was left at }
+// { target, pane: "timeline" | "plan", related: { status: "ok" | "down", text, actions, continuation, loading }, panels, saved: the reading place the Timeline was left at,
+// which a Plan view restored from history gets back from the entry it was switched from }
 let screen = null
 
 function say(text) {
@@ -1130,7 +1131,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   el.parent.replaceChildren()
   el.children.replaceChildren()
   reading = null
-  screen = { target, pane: extra.pane, related: extra.related, panels: new Map(), saved: undefined }
+  screen = { target, pane: extra.pane, related: extra.related, panels: new Map(), saved: extra.saved }
   if (page.unavailable) {
     el.family.hidden = true
     el.journalView.hidden = true
@@ -1184,7 +1185,11 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   else if (arrived >= 0) reading.items[arrived].focus()
   else if (place >= 0) focusInView(reading.items[place])
   else if (extra.pane === "plan") el.planHeading.focus()
-  else if (extra.heading === "timeline") el.timelineHeading.focus({ preventScroll: true })
+  else if (extra.heading === "timeline" && reading && reading.items.length && !inView(el.timelineHeading)) {
+    // Choosing Timeline puts the reader back at the entry they were reading, which can be far below its heading: focus then goes
+    // to that entry, on screen, and the place is not moved.
+    focusInView(reading.items[Math.min(kept && kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
+  } else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
   say(target.label + ". " + (extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
     : page.facts.length === 0 ? "No records to show for this Session."
@@ -1194,11 +1199,13 @@ function enterSession(target, via, page, focusKey, kept, extra) {
 }
 
 const inView = node => { const box = node.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
-// Focus on a control the reader can see without moving the reading place: the one asked for when it is on screen, else the first
-// entry that starts on screen, else the first that shows at all.
+const starts = node => { const top = node.getBoundingClientRect().top; return top >= 0 && top < window.innerHeight }
+// Focus on a control the reader can see, without moving the reading place: the one asked for when it starts on screen, else the
+// first entry that starts on screen, else the asked-for one if any of it shows (an entry taller than the screen), else the first
+// that shows at all.
 function focusInView(preferred) {
   const items = reading.items
-  const node = inView(preferred) ? preferred : items.find(item => { const top = item.getBoundingClientRect().top; return top >= 0 && top < window.innerHeight }) || items.find(inView)
+  const node = starts(preferred) ? preferred : items.find(starts) || (inView(preferred) ? preferred : items.find(inView))
   if (node) node.focus({ preventScroll: true }); else el.sessionHeading.focus({ preventScroll: true })
 }
 
@@ -1760,7 +1767,10 @@ async function restore(state) {
   if (opened.changed) { changed(); return }
   if (opened.network) { problem("down", noAnswer(opened.network)); return }
   if (opened.down) { problem("down", opened.down); return }
-  enterSession(target, state.via || null, page, focusKey, kept, { pane: state.pane, related, plans, expanded, opened: opened.opened, arrive: state.arrived || undefined })
+  // The Plan view is a different place from the Timeline it was reached from. Where the reader was reading that Timeline stays with
+  // the history entry it was left as (the one this view was switched from), so it comes back when Timeline is chosen again.
+  const saved = state.pane === "plan" ? positions.get(state.switchedFrom) : undefined
+  enterSession(target, state.via || null, page, focusKey, kept, { pane: state.pane, related, plans, expanded, opened: opened.opened, arrive: state.arrived || undefined, saved })
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history
