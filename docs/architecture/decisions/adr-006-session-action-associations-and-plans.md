@@ -1,515 +1,508 @@
 ---
 type: Architectural Decision
 title: ADR-006 — Show witnessed Session–Action associations and Plans by Action on the local site
-description: Which Session–Action ties count, which Action and Plan fields may reach the local host, the synchronous release block, the owner seam, routes and wire for Plan view (M2), and the disposition of the earlier partial projection.
+description: Which Session–Action ties count, when Action and Plan content has an affirmative basis, Session-scoped handles, the exact dependencies of a task status, the actual release boundary, routes and wire for Plan view (M2), the gaps at the integrated base and the answerable options.
 tags: [architecture, history, dashboard, sessions, plans, disclosure]
 timestamp: 2026-12-16T00:00:00Z
 ---
 
-**Status:** Proposed; **not accepted and grants nothing.** The architect has
-decided which ties count, the owner, the release block, the routes and the
-handling of the earlier partial work. Two disclosure choices belong to the
-user and are unanswered: how Actions and tasks are named (question P) and
-whether Plan state from elsewhere in the project may be shown (question L);
-both were prepared in Timeline Action result
-`0ff32479-97ac-4fe1-900a-a835cc0c38b7`. The contract becomes accepted only
-after both answers are recorded and this document is updated to the chosen
-options, as ADR-005 §B was. Base: Loom `30a2004e155ff9e5884d6a2c2b8035e44d672b34`;
+**Status:** Proposed, second revision; **not accepted and grants nothing.**
+It corrects the first proposal (`3ae71a6`) after the independent QA
+`819c166c` (concern `14029c6f`, verdict fail); see "Revision history". The
+architect has settled which ties count, the handles, the exact dependencies
+of a status, the release boundary and the wire. At the integrated base no
+Action or Plan field has an affirmative basis, so **Plan view cannot be
+released on today's sources** (see "Gaps at the integrated base"). Three
+questions for the user (A, S and T below) replace questions P and L of
+result `0ff32479`, which are withdrawn; General reconciles them with the
+critic before asking. Base: Loom `30a2004e155ff9e5884d6a2c2b8035e44d672b34`;
 all `src/` line references are at that commit.
 
 # Show witnessed Session–Action associations and Plans by Action on the local site
 
 ## Decision
 
-A Session shows an Action under **Related Actions** only when this serving
-Loom instance itself witnessed and can still verify a journal fact of that
-Session that was recorded under that Action. That is the same evidence that
-already makes the fact visible in the Session's journal (ADR-005), read from
-the same verified row bytes. The current selection and the saver of a Plan
-are shared, unwitnessed state; neither creates an association. An association
-the instance cannot prove is left out without any trace, and the Timeline
-stays exactly as it is.
+The local site shows a Session–Action association, an Action or Plan field,
+or a task status only when it has an **affirmative basis**: either this
+serving Loom instance witnessed the write that produced it at this Location,
+or the user has granted that class of source. Nothing is borrowed from shared
+state the instance did not witness, and where no basis exists the page uses
+an honest neutral form ("Action 1", "No visible Plan") rather than a guess.
 
-For each shown Action the site offers its current Plan as a read-only
-document: hierarchy, task kinds, dependencies, the Plan revision and the
-DS-004 status words. Whether the Action and its tasks appear with their
-written titles or with neutral names (P), and whether a Plan saved or a task
-reported complete somewhere else in the project may be shown (L), are the
-user's choices. Everything else is fixed below.
+Concretely:
 
-Two new routes behind the ADR-004 gate serve the page and any local program
-alike. Each answer is built and handed to the response in one synchronous
-block with no host read, the same rule as the journal. The asynchronous
-authorization callback of the earlier partial projection is retired; its
-progress refactor is kept.
+1. **Ties.** A Session is associated with an Action only through a write this
+   instance witnessed for that Session: a journal fact recorded under the
+   Action (available today), or the Session saving the Action's Plan or
+   selecting the Action here (needs the witness extension W, not built). The
+   shared current selection and the Plan's recorded saver are never used.
+2. **Handles.** Action handles and "Action N" labels are scoped to one
+   Session. No identifier tells the reader that two Sessions share an Action.
+3. **Statuses.** A task status is released only when every input that decides
+   it is eligible: the Action's current title and goal, the whole current Plan
+   revision, and the latest completion or reopening report for that task from
+   any Session. Otherwise the Plan's statuses are withheld as a unit.
+4. **Titles.** A written title is shown only when its write has an affirmative
+   basis under the user's source choice (S) **and** the user approves written
+   titles (T). Otherwise the neutral name is shown.
+5. **Release boundary.** Eligibility is decided from the witness, which only
+   this owner writes, and from row bytes whose SHA-256 the owner compares in
+   the same synchronous block that serializes **those same bytes** and hands
+   them to the response. A writer in another process can make the answer stale
+   after that point but cannot make an ineligible source eligible. The answer
+   claims to be consistent as read, not current at the moment of sending.
 
-**Example.** Session 4 has 120 witnessed facts. Thirty of them were recorded
-while Action X was selected and five are results the agent recorded for
-Action Y. A planner in another worktree of the same project saved Action Z's
-Plan while Session 4 had Z selected, but Session 4 recorded nothing under Z.
-The reader opens Session 4 and sees Related Actions "Action 1" (X) and
-"Action 2" (Y), and a **Plan** view offering both Plans, collapsed, each with
-its revision. Z does not appear, and nothing on the page shows that it was
-left out. With P1 the panels also carry X's and Y's titles; with P2 they do
-not. With L2, Y's Plan would show only if this instance had witnessed its
-current revision being saved here.
-
-**Price.** Ties that are real but unwitnessed are not shown: a Session that
-only selected an Action, or only saved its Plan, or worked before this
-instance started, has no association here. Under L1 the Plan itself is
-project state, not a fact bound to this Location; under L2 most Plans vanish
-after a restart. No task links to a journal entry yet.
+**Example.** Session 4 recorded thirty facts while Action X was selected. In
+another worktree of the project, Session 9 saved X's Plan and reported task 2
+complete; earlier, before this Loom instance started, X was created. Session 4
+shows Related Actions "Action 1". With today's sources, nothing about X's Plan
+has a basis here, so the page shows Timeline and the entry "Action 1 · No
+visible Plan" (if the user answers A1). With W built and S1 chosen, the Plan
+would still not show, because it was saved elsewhere. With S2 chosen, the Plan
+shows with neutral task names, or written names with T1, and task 2's status.
 
 ## Satisfies
 
 - [BR-010: installed Session timeline increment](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md),
-  Plan view paragraphs and **Specification choice** (lines 77–95): direct
-  ties only, never titles or proximity; every reader-visible association kept,
-  including Actions without a visible Plan; separately authorized Plans chosen
-  by Action, never defaulted or merged; Timeline unchanged by the choice;
-  current intent shown separately from a report's recorded revision; no
-  protected association through switch availability, labels or counts; no
-  claim that no Plan exists when availability is unknown. **Not satisfied
-  until P and L are answered and the result is implemented and installed-reviewed
-  (E2E-002).** Task-to-journal-entry links are not delivered (see "Task links").
+  Plan view and **Specification choice** (lines 77–95): direct ties only;
+  every reader-visible association kept; separately authorized Plans by
+  Action, never defaulted or merged; Timeline unchanged; current intent shown
+  apart from a report's revision; no protected association through
+  availability, labels or counts; no claim that no Plan exists.
+  **Not satisfied:** Plan view needs answers S and T and, for S1, the witness
+  extension W; Plan-save and selection ties need W; DS-004 task names need T1.
+  See "Gaps at the integrated base".
 - [BR-011: local startup](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md):
   two read-only routes behind the unchanged gate.
 - [OC-003: disclosure](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
-  no new capture, retention or export; a contributor that cannot be read
-  withholds the dependent Plan as a unit; field classes released only as the
-  user chooses in P and L.
+  no persistent capture, retention or export; a contributor without a basis
+  withholds its dependent view as a unit; no access is justified by default.
 - Authority on the Timeline Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`:
-  user clarifications `5ed61997` (Timeline and Plan views of the same Session)
-  and `ea24432b` (several Actions and Plans, none chosen or merged), local-host
-  audience `a47d738d`, automatic eligible history `cbbab647` (a product policy,
-  not a grant over every source), occurrence-bound eligibility `8ae14312` as
-  scoped by `3910cd8b`, journal classes A1 `d5148b03` and B1 `6f9cb905`.
+  `5ed61997` and `ea24432b` (Timeline and Plan views; several Actions and
+  Plans, none chosen or merged), `a47d738d` (local-host audience), `cbbab647`
+  (automatic eligible history, not a grant over every source), `8ae14312` as
+  scoped by `3910cd8b` (occurrence-bound continuation of journal facts only),
+  A1 `d5148b03` and B1 `6f9cb905` (journal classes only).
 
 ## Depends on
 
 - [ADR-005 — witnessed Session timeline and its release contract](adr-005-live-witnessed-session-timeline.md):
-  occurrence binding, the committed-writer witness, `sessionTimeline`
-  verification and the hold-through-send rule. Its §B wire is unchanged.
+  occurrence binding, the committed-writer witness and `sessionTimeline`
+  verification. Its §B wire and `releasedFact` are unchanged.
 - [ADR-004 — neutral Session catalog without pairing](adr-004-local-host-session-catalog-without-pairing.md):
   the gate, limits, shared Session handle table and single unavailable answer.
 
-## Problem
+## What the integrated source supplies
 
-Plan view needs two things the journal did not: an edge from a Session to an
-Action, and Action and Plan content. Neither is a journal fact, and several
-of the candidate sources are not bound to the Location that serves the page.
-
-What the source at `30a2004` shows:
-
-| Candidate source | Where it lives | Witnessed? | Bound to this Location? |
+| Source | Where | Witnessed at `30a2004`? | Attribution |
 | --- | --- | --- | --- |
-| Ledger row of Session S with `action_id` A | `ledger`, one per project Store. `insertLedger` hashes the encoded record, which includes `action_id`, `session_id` and `agent` (`src/store.ts:528–534`) | Yes, when written inside `witness.bound` for S (`src/session-witness.ts:89–100`): record add, ask, answer, complete, reopen (`src/plugin.ts:2179,2189,2294,2339,2352`), tool hooks (`:2511,2533`), companions (`:2655`) | Yes, by ADR-005 occurrence binding |
-| Current selection | `focus`, one mutable row per Session ID, overwritten without history (`src/store.ts:140,404–420`) | No: `loom_context` writes it outside any binding (`src/plugin.ts:2080–2096`) and the witness observes ledger INSERTs only (`src/store.ts:536–550`) | No: every Location's instance writes the same row |
-| Plan saver | `plans.data.saved_by`, caller-supplied actor (`src/store.ts:245–257`) | No: `loom_plan save` is not bound (`src/plugin.ts:2075–2079`) and writes no ledger row | No |
-| Action title, goal, state | `actions`, mutable (`src/store.ts:225–235`; `src/model.ts:4`) | No | No: Actions belong to the project Store, not a Location |
-| Plan revision and nodes | `plans`, one row per revision; node fields `src/model.ts:3`, at most 300 nodes, titles 1–500 characters (`src/model.ts:98–138`) | No | No |
-| Task status | Derived from the latest `completion` or `reopen` row of the Action for that node, **from any Session** (`src/collaboration.ts:448–470`) | Only if that row happens to be witnessed | Only then |
+| Ledger row of Session S with `action_id` A | `ledger`; the hashed record includes `action_id` and `session_id` (`src/store.ts:528–534`) | Yes, inside `witness.bound` for S: record add, ask, answer, complete, reopen (`src/plugin.ts:2179,2189,2294,2339,2352`), non-Loom tool hooks (`:2511,2533`), companions (`:2655`) | Occurrence-bound (ADR-005) |
+| Loom's own tool calls (`loom_action`, `loom_plan`, `loom_context`) | — | **No observation at all**: the hooks return early for Loom tools (`src/plugin.ts:2506,2521`) | — |
+| Current selection | `focus`, one row per Session ID, overwritten in place (`src/store.ts:140,404–420`); written by `loom_context` (`src/plugin.ts:2080–2096`, `src/context.ts:37`) and `loom_action create` (`src/store.ts:214–220`) | No | None: any Location's instance writes the same row |
+| Plan revision and saver | `plans`, one immutable row per revision; `saved_by` is the caller's actor (`src/store.ts:245–257`); written by `loom_plan save` (`src/plugin.ts:2077`) | No | Caller-supplied Session and agent, no Location |
+| Action title, goal, state | `actions`, updated in place (`src/store.ts:214–235`) | No | **None**: the Action record has no writer field (`src/model.ts:4`) |
+| Task status | Latest `completion` or `reopen` row of the Action for the task, from any Session (`src/collaboration.ts:448–470`), compared with the work reference of the current Action and Plan (`:110–138`) | Only when that row happens to be witnessed | Per row |
 
-Tool-start observations take their `action_id` from the selection, read inside
-the same write transaction (`src/store.ts:426–451`); a finish copies its
-start's (`:481–517`). So a witnessed observation already records "this call
-ran here while this Session had Action A selected". Plan reads today are
-Action-only and open to every Loom tool caller in the project
-(`src/plugin.ts:2075–2077`), which is why ADR-003 required a composed view
-to be separately authorized rather than borrowed from a Session read.
-
-## Decision drivers
-
-1. Accepted occurrence binding: a fact is shown where it was recorded, by the
-   instance that witnessed it, and never borrowed from another Location
-   (`8ae14312`, `3910cd8b`).
-2. BR-010: direct ties only; keep every reader-visible association; never
-   leak a protected association through availability, labels or counts.
-3. A field class not already approved goes to the user (as A1 and B1 did);
-   the architect does not infer a grant from a requirement that something be
-   shown "when readable".
-4. Every release dependency is immutable or checked synchronously in the
-   block that hands the bytes to the response (ADR-005 "Hold through send").
-5. Least new machinery: reuse the witness, `sessionTimeline` verification,
-   the Session handle table, the gate and `progress` semantics.
+The work-reference hash a status compares against covers the Action's title
+and goal and the full contracts of the task, its ancestors, its transitive
+dependencies and its contained descendants (`src/collaboration.ts:110–138`).
+So an Action title edit made anywhere changes a status without any Plan or
+report change.
 
 ## Which ties count
 
-| Tie | Witnessed | Origin-bound | Disposition |
-| --- | --- | --- | --- |
-| **Witnessed Action-scoped fact**: an admitted row of Session S that `sessionTimeline` verifies **and releases as a journal fact**, whose verified bytes carry `action_id` A | Yes | Yes | **Eligible** under occurrence binding and `cbbab647`, subject to question P for how A is named. Covers authored activity (claims, results, concerns, assessments, QA, completion reports, reopenings, questions, answers recorded under A) and observed activity (tool, skill and lens facts captured while A was selected). |
-| Witnessed row of a kind the journal does not release (other observation phases, legacy kinds) | Yes | Yes | **Not a tie.** Every association must rest on a fact the reader can see in the journal. |
-| Current selection alone | No | No | **Withheld.** Shared mutable state; a selection set at another Location is indistinguishable from one set here. A Session that selected A and then ran any captured tool call has a witnessed fact for A. |
-| Plan save attributed to S | No | No | **Withheld.** Caller-supplied, shared, unwitnessed. Extending the witness to Plan saves is deferred (see "Reconsider if"). |
-| Unwitnessed ledger row (another Location, before this instance started, another process, past the 50,000-row witness bound) | No | No | **Withheld**, never counted. |
-| Shared title, proximity in time, a child relation, a matching Plan node name | — | — | **Never a tie** (BR-010). |
-
-An **unwitnessed tie is treated as absent from this site**: it produces no
-entry, label number, count, placeholder, disabled control or wording, and the
-Timeline is unaffected. The page never says that a Session has no Action or
-no Plan; it shows Timeline alone (DS-004 "Plan · what was intended").
-
-What an association states: "this Session recorded verified activity here
-under this Action". It does not state that the Session executed, completed or
-was assigned the Action or any task (BR-001, BR-002), nor that the selection
-was made at this Location: the selection row is shared, so a Session moved
-from B can carry a selection made at B into a fact witnessed here. The fact
-itself remains true where it was recorded.
-
-A row whose `action_id` is missing, not a valid identifier, or names an Action
-absent from the snapshot gives no association; the fact itself stays in the
-journal. A Session whose journal is unavailable (changed, deleted or
-classified row, replaced Store, invalidated or disposed witness) has no
-associations either: both routes answer unavailable.
-
-## Which Action and Plan fields may reach the local host
-
-| Field | Class | Disposition |
+| Tie | Basis | Disposition |
 | --- | --- | --- |
-| Action handle (random, at least 128 bits, owner generation) and label "Action N" (numbered at first issue, stable for the owner generation, shared by every Session that shows that Action) | Neutral identity of an eligible association | **Needs answer P** (both P1 and P2 include it). Discloses that two Sessions worked on the same Action. |
-| Action title as written | Authored text | **Needs answers P1 and L1.** Under L2 the title is not witnessed, so the Action keeps its neutral label. |
-| Action goal, state, revision, creation time | Authored text or mutable metadata | **Withheld.** Not required by BR-010 or DS-004. |
-| Plan revision (integer) | Plan metadata | **Needs answer L** (L1: current revision; L2: only a witnessed revision). |
-| Node position `ref` (0-based index in the revision), node kind, parent `ref`, dependency `ref`s | Structure | **Needs answer L.** Authored node IDs are never released. |
-| Node title as written | Authored text | **Needs answers P1 and L.** Under P2 the page derives "Task 3" from kind and position. |
-| Node outcome, context, criteria, roles, skills, agent | Authored text | **Withheld.** |
-| Plan saver (`saved_by`) | Session and agent identity | **Withheld.** |
-| Status: `open`, `reported-complete`, `needs-reconfirmation`, `validity-unknown`, from `progressAt` in the same snapshot | Derived from other Sessions' reports | **Needs answer L.** |
-| Status reason: `changed-since-report` (work reference no longer matches the current Plan), `processing-limit` | Fixed vocabulary | **Needs answer L.** |
-| `reported_revision`: the Plan revision of the latest report's work reference, for `reported-complete` and `needs-reconfirmation` | Derived | **Needs answer L.** Lets the page show current intent separately from the revision a report was made against. |
-| Report text, report author, reporting Session, report time, record IDs, ledger positions | Authored text, identity | **Withheld.** |
-| Task-to-journal-entry link | Cross-Session edge to a fact | **Not delivered in M2** (see "Task links"). |
+| **Witnessed journal fact under A**: an admitted row of S that `sessionTimeline` verifies and releases as a fact, whose verified bytes carry `action_id` A | Witness, today | **Eligible with answer A1.** Covers recorded reports and observed non-Loom tool, skill and lens activity while A was selected. |
+| **Witnessed Plan save**: S saved a revision of A's Plan here, observed by W | Witness extension W | **Eligible with answers A1 and W built.** Means authorship of that revision, not execution (BR-010). Today: **gap**. |
+| **Witnessed selection**: S selected A here (`loom_context` or `loom_action create`), observed by W | Witness extension W | **Eligible with answers A1 and W built.** States that S selected A here at that time; no claim that A is still selected. Today: **gap**. |
+| Current selection read from `focus`, Plan `saved_by`, any unwitnessed ledger row | None | **Never used**, never counted. |
+| Shared title, proximity, child relation, matching node name | None | **Never a tie** (BR-010). |
 
-## Questions for the user (route through General)
+An absent or unwitnessed tie produces no entry, label number, count, control
+or wording, and the Timeline is unchanged. The page never says a Session has
+no Action or no Plan.
 
-Prepared in `0ff32479`. Ask them separately, as A1 and B1 were. Neither
-answer may be inferred from BR-010, DS-004 or `cbbab647`.
+**Correction to the first proposal.** It said a Session that selected an
+Action would almost always also have a witnessed fact for it. Loom's own tools
+are not observed, so a Session that only selects, plans and saves through Loom
+tools has no witnessed fact unless it records a report. Plan-save-only and
+selection-only Sessions are exactly the cases BR-010 names, and today they
+show no association.
 
-**P — "What may the local site show about an Action this Session worked on,
-and its Plan?"**
+## Handles are scoped to one Session
 
-- **P1 Names as written.** The Action's title and each task's title exactly as
-  written, as inert text, with task kind, hierarchy, dependencies, Plan
-  revision and the status words Open, Reported complete, Needs reconfirmation
-  and Validity unknown (with a fixed reason and, for a report, the Plan
-  revision it was made against). Nothing else from the Action or Plan.
-- **P2 Neutral names.** The same structure, revision and statuses, with
-  "Action 1" and "Task 3" instead of written titles.
+- The owner issues an Action handle per (owner generation, Session handle,
+  Action): random, at least 128 bits, accepted only together with its own
+  Session handle. The same Action reached from two Sessions has two unrelated
+  handles.
+- Labels are numbered per Session: "Action 1", "Action 2", in the recorded
+  order of each Action's first tie in that Session.
+- Consequence: no identifier links Sessions. Content still can: identical
+  written titles, or an identical Plan structure and revision, let a reader
+  infer that two Sessions worked on the same Action. That inference is part of
+  what answers S and T release and is stated in those questions.
 
-Consequences: P1 meets DS-004 ("task names") and makes Actions recognisable;
-it releases authored free text (titles can carry conversation or dispatch
-wording) to any local program on this host (`a47d738d`). P2 releases no
-authored text, but a reader cannot tell what a task is. Both show that two
-Sessions worked on the same Action. Declining both leaves the association
-list and Plan view unbuilt. **Blocks:** acceptance of this ADR; the fields and
-wire of t2-2; the page content of t2-3; E2E-002.
+## Exact dependencies of a task status
 
-**L — "When this Session worked on an Action here, may the site show that
-Action's current Plan even if it was saved, or a task was reported complete,
-somewhere else?"**
+For task n of Action A, the released status depends on exactly:
 
-- **L1 Project Plan.** Yes. Show the current Plan and its statuses whenever
-  the Session has a witnessed association with the Action, even if the Plan
-  was saved, or a task reported complete, in another worktree or Location of
-  the same project, or before this Loom instance started. A status shows only
-  the fixed word, never who reported it, where or when.
-- **L2 Only what this instance saw.** Show a Plan only if this Loom instance
-  itself witnessed its current revision being saved at this Location while
-  running, and witnessed every report that decides a task's status; otherwise
-  withhold that Action's Plan as a unit (the association still shows, with
-  its neutral label).
+1. **Action row** A: its current title and goal (whole current row).
+2. **Plan row**: the whole current (highest) revision of A's Plan; the task's
+   ancestors, transitive dependencies and contained descendants are all inside
+   it.
+3. **Latest report**: the highest-`seq` `completion` or `reopen` row of A for
+   n, from any Session, **and** the fact that no later one exists.
 
-Consequences: L1 shows Action-scoped Loom state that every Loom tool caller
-in the project can already read, but which is not bound to this Location the
-way journal facts are. L2 keeps strict occurrence binding, needs a new
-witness of Plan saves, and after any restart shows most Plans only once they
-are saved again here; a Plan with any report from elsewhere never shows. The
-genuine multi-Plan proof of BR-010 then needs Plans saved during the serving
-instance's life. **Blocks:** acceptance; t2-2's owner read path (L2 adds the
-witness extension below); the E2E-002 setup.
+All three are read in one owner snapshot. Each must have a basis under answer
+S. If any input of any task in the Plan lacks one, **every status of that Plan
+is withheld** and the page says "Task status isn't shown here" for the whole
+Plan. Withholding all statuses, never one, keeps an unwitnessed report from
+being located; the single bit that statuses are absent is the dependent-view
+withholding DS-004 prescribes ("A denied contributor withholds its dependent
+view"). No status word is ever computed from a subset of the inputs, so no
+false "Open" or "Reported complete" is possible.
+
+Released status words and reasons when the inputs qualify: `open`,
+`reported-complete`, `needs-reconfirmation` (reason `changed-since-report`),
+`validity-unknown` (reason `processing-limit`), and `reported_revision` (the
+Plan revision of the report's work reference). A status input that cannot be
+read (classified, legacy-affected) withholds the statuses the same way.
+
+## Affirmative basis for Action and Plan content
+
+| Content | Basis needed | Today |
+| --- | --- | --- |
+| Plan structure (revision, kinds, hierarchy, dependencies by position) | Under S1: the current revision was saved here, witnessed by W. Under S2: the user's grant. | **Gap** under S1 (no W); available under S2 |
+| Statuses | All inputs above qualify under S | **Gap** under S1; available under S2 |
+| Action title as written | The current Action row's value was written here, witnessed by W (S1), or the grant (S2); **and** answer T1 | **Gap**: no witness and the row has no writer at all |
+| Task title as written | The current Plan revision was saved here (S1) or the grant (S2); **and** answer T1 | **Gap** under S1 |
+| Action goal, state, revision, creation time; task outcome, context, criteria, roles, skills, agent; `saved_by`; report text, author, Session, time; authored node IDs; record IDs; ledger positions | — | **Withheld** under every answer |
+
+**Neutral fallback.** Without a basis for a title, the page shows "Action 1"
+or "Task 3" (kind and position) and the note "Titles aren't shown here". It
+never derives a name from a prompt, path or node ID (DS-004 "Project and
+Session navigation", item 2). Neutral names do not meet DS-004's "task
+names"; that requirement stays unresolved under T2.
+
+**Safe content.** A witnessed write proves where and by whom a title was
+written, not that its text is free of copied prompt or transcript wording.
+Releasing written titles is therefore a disclosure choice for the user (T),
+never implied by provenance.
+
+## Release boundary
+
+What is actually enforced, per answer:
+
+- **Eligibility** is decided only from (a) the witness, an in-memory structure
+  only this owner writes, and (b) row bytes the owner reads and compares, by
+  SHA-256, with what the witness recorded (S1), or with nothing (S2, where the
+  grant covers any value). The comparison, the derivation and the
+  serialization use **one read of the bytes**, and the serialized bytes are
+  handed to the response in the same synchronous turn. Nothing in this
+  process can interleave; a writer in another process can commit afterwards,
+  which makes the answer stale but cannot change what was eligible or insert
+  unread bytes into it.
+- **Freshness is not claimed.** The response is one consistent snapshot. The
+  wire carries the Plan revision; the page labels the Plan "Revision r, as
+  read at HH:MM". A change after the read appears on the next read, and a
+  revision mismatch between the list and the Plan shows "This view changed".
+- **Why no write-lock fence.** Holding SQLite's write lock (`BEGIN IMMEDIATE`)
+  from read to send would make "current at send" true, but the Store
+  connection waits up to 2 s for a busy lock (`src/store.ts:130`), blocking
+  the plugin's single event loop, and while held it stalls every Loom writer,
+  including capture hooks. No accepted requirement needs currentness at the
+  instant of sending once the answer is labelled as read, and the local-host
+  audience can already read the Store directly (ADR-004), so a race discloses
+  nothing new to it. Rejected.
+- **Continuation after a move.** Under S1, eligibility of a witnessed Plan
+  save, selection or Action write must outlive a move of the writing Session,
+  as journal facts do; `8ae14312` covers journal facts only (`3910cd8b`).
+  Answer A1 and S1 therefore include that continuation. Without it the owner
+  would need the writer's current Location, an asynchronous host read that
+  cannot hold through send.
+
+## Gaps at the integrated base
+
+| Gap | Impact | What would close it | Owner |
+| --- | --- | --- | --- |
+| No witness of Loom's own Plan saves, selections or Action writes | No Plan-save-only or selection-only association (BR-010 examples); under S1 no Plan, status or title ever qualifies | Witness extension W (below): design only, not coded | Architect (design, here); General (scope of t2-2) |
+| Action rows carry no writer | No title has provenance under S1 until W observes a later write of that Action | W; an Action created before the instance started qualifies only after a witnessed update | Same |
+| No approval of written titles | Neutral names only; DS-004 task names unmet | Answer T1 | User through General |
+| No approval of associations or Plan content | Nothing in this ADR can be released | Answers A and S | User through General |
+| Task-to-journal-entry links | DS-004 links "when established"; none is established in M2 | Entry identities, likely with evidence drill-down (M3) | Later decision |
+
+**Witness extension W (design only).** Run `loom_action create/update`,
+`loom_plan save` and the selection write of `loom_context` inside
+`witness.bound(toolContext.sessionID, …)`. The Store reports each write
+(table, key, SHA-256 of the encoded row) to the same observer, which applies
+the existing commit, read-back and invalidation rules. Release compares the
+current row's bytes with a witnessed hash. No persistent capture; nothing
+survives a restart.
+
+## Questions for the user (route through General after reconciliation)
+
+They replace P and L of `0ff32479`. Ask them separately. None may be inferred
+from BR-010, DS-004 or `cbbab647`.
+
+**A — "May a Session's page list the Actions this Loom instance saw that
+Session work on here?"**
+
+- **A1 Yes, neutrally.** Entries "Action 1", "Action 2", numbered per Session,
+  for Actions the Session recorded activity under here, and (once W exists)
+  whose Plan it saved or which it selected here. They stay listed for the life
+  of the serving instance even after the Session moves, like journal facts.
+- **A2 No.** No Related Actions and no Plan view; Timeline only.
+
+Useful today with A1 alone: Related Actions from journal activity, each "No
+visible Plan". **Blocks:** everything else in this ADR.
+
+**S — "Where may a Plan shown on this site come from?"**
+
+- **S1 Only what this instance recorded here.** A Plan shows when its current
+  revision was saved here while this instance runs; statuses show when the
+  Action's current title and goal, the Plan and every deciding report were
+  recorded here; such writes stay eligible here after the writer moves.
+  Requires W. Reduced: after a restart, and for Actions created or planned
+  before it or elsewhere, nothing shows until rewritten here; long-running
+  Actions rarely show statuses.
+- **S2 The project's Plans, for an Action this Session is listed under.** The
+  current Plan and statuses are read from the project Store whoever wrote
+  them, in any worktree or Location of the project and before this instance
+  started. This is a project-wide source grant without contributor provenance:
+  text written elsewhere, including wording an agent copied from a prompt,
+  can reach any local program on this host. Statuses show only words, never
+  who, where or when. Does not need W for the Plan itself.
+- **S3 No Plans.** Related Actions only (with A1); BR-010 Plan view stays
+  unresolved.
+
+**Blocks:** Plan view (t2-2 read path, t2-3 page), E2E-002 setup. S1 also
+blocks on W being scheduled.
+
+**T — "How are Actions and tasks named in Plan view?"**
+
+- **T1 As written,** but only where S gives that title a basis (with S1, a
+  title written here; with S2, any title of the project). Shown as inert text.
+- **T2 Neutral** ("Action 1", "Task 3") everywhere; DS-004 task names unmet.
+
+Consequence of T1: authored text up to 500 characters reaches local
+programs, and identical titles reveal that two Sessions share an Action.
+**Blocks:** the `title` keys of the wire and the page's naming.
 
 ## Owner, seam and programmatic read
 
-- **Owner:** the core setup closure in `src/plugin.ts`, as for the catalog
-  and journal. A new owner module, `src/session-actions.ts`
-  (`createSessionActions`), holds the Action handle table and the list
-  continuations and owns the ordering rule. It receives the shared Session
-  handle table (`createSessionHandles`, `src/session-catalog.ts`), the
-  witness, the Store's `EngineeringHistory` and the lifetime signal. The core
-  cleanup carries it as `dashboardActions`; `server.ts` passes it to
-  `startDashboardListener`.
-- **Projection:** `EngineeringHistory` gains two owner-only, synchronous,
-  read-only methods sharing one verifier with `sessionTimeline`:
-  `sessionAssociations` (verified Action IDs of one Session in first-fact
-  order) and `sessionPlan` (one association's Action and current Plan with
-  statuses). Both verify the incarnation and **every** admitted row of the
-  Session exactly as `sessionTimeline` does and read the Action, Plan and
-  status rows inside the same `withOwnerSnapshots` snapshot. Statuses come from
-  `Collaboration.progressSnapshot` (ported from the earlier partial work), so
-  they equal `loom_record` progress for the same snapshot. The verified event
-  gains an internal `action_id`; `releasedFact` and the §B wire do not change.
-- **Release functions:** `releasedAssociation` and `releasedPlan` are the one
-  projection from owner result to wire, used by the routes and their tests,
-  as `releasedFact` is for the journal.
-- **Programmatic read:** the same two routes on the loopback listener. Local
-  programs, agents included, may read them (`a47d738d`). No Loom tool, MCP
-  operation or public `EngineeringHistory` read is added (answer `67933f32`;
+- **Owner:** the core setup closure in `src/plugin.ts`. New module
+  `src/session-actions.ts` (`createSessionActions`) holds the Session-scoped
+  Action handle table and list continuations and owns the release block. It
+  receives the shared Session handle table, the witness, the Store's
+  `EngineeringHistory` and the lifetime signal; `server.ts` passes it to the
+  listener as for the journal.
+- **Projection:** owner-only, synchronous `EngineeringHistory` methods
+  `sessionAssociations` and `sessionPlan`, sharing the verifier of
+  `sessionTimeline` (the verified event gains an internal `action_id`;
+  `releasedFact` and the §B wire do not change). Statuses come from
+  `Collaboration.progressSnapshot` (from the earlier partial work), so they
+  equal Loom's own progress for the same snapshot. `releasedAssociation` and
+  `releasedPlan` are the single projection to the wire.
+- **Programmatic read:** the same loopback routes, readable by local programs
+  (`a47d738d`). No Loom tool, MCP operation or public history read (`67933f32`;
   ADR-003).
-- **Not used:** native permission checks, `permission.assert`, a borrowed
-  Session or agent, the catalog's `select`, and any host read. The routes need
-  no host-version gate because they read nothing from the host.
+- **Not used:** native permission checks, a borrowed Session or agent, the
+  catalog's `select`, any host read.
 
 ## Routes and wire
 
-Both routes: `POST`, JSON body at most 1 KiB, behind the ADR-004 gate and
-limits. Every unavailability is the catalog's `{"status":"unavailable"}`,
-byte for byte; forged, stale, foreign and failed requests cannot be told
-apart. A malformed body that passed the gate gets an empty 400.
+Both: `POST`, JSON body at most 1 KiB, ADR-004 gate and limits; every
+unavailability is `{"status":"unavailable"}` byte for byte, so forged, stale,
+foreign and failed requests are indistinguishable; a malformed body that
+passed the gate gets an empty 400.
 
-**`POST /catalog/session/actions`** with `{ "handle": string, "continuation"?: string }`:
+**`POST /catalog/session/actions`** `{ "handle": string, "continuation"?: string }`:
 
 ```json
 {
   "session": { "handle": "…", "label": "Session 4" },
   "actions": [
-    { "handle": "…", "label": "Action 1", "title": "Fix cache expiry", "plan_revision": 3 },
-    { "handle": "…", "label": "Action 2", "title": "Regression coverage", "plan_revision": null }
+    { "handle": "…", "label": "Action 1", "plan_revision": 3 },
+    { "handle": "…", "label": "Action 2", "plan_revision": null }
   ],
   "continuation": null
 }
 ```
 
-- At most 50 associations per page, in the recorded order of each Action's
-  first witnessed fact (then `seq`). `title` is present only under P1 with L1.
-  `plan_revision` is the current revision when a Plan is releasable under L,
-  otherwise `null` ("No visible Plan"; never "no Plan exists"). An empty saved
-  Plan has a revision.
-- The continuation is an opaque 64-hex token bound to the owner, the Session
-  and the associations already returned (their identity, as the journal's
-  `consumed`); if those changed, the answer is unavailable and the page shows
-  "This view changed". At most 64 are remembered.
-- Handles are issued inside the release block only for associations that
-  just verified. If one cannot be issued (table full, 2000 entries), the whole
-  answer is unavailable, so that no association is silently dropped.
+At most 50 per page in first-tie order. `title` appears only with T1 and a
+basis. `plan_revision` is set only when the Plan qualifies under S, otherwise
+`null` ("No visible Plan"). The continuation is an opaque 64-hex token bound
+to the owner, the Session and the identity of the associations already
+returned; a changed range is unavailable ("This view changed"). If a needed
+handle cannot be issued (table full), the whole answer is unavailable, so no
+association is dropped silently.
 
-**`POST /catalog/session/plan`** with `{ "handle": string, "action": string }`:
+**`POST /catalog/session/plan`** `{ "handle": string, "action": string }`:
 
 ```json
 {
   "session": { "handle": "…", "label": "Session 4" },
-  "action": { "handle": "…", "label": "Action 1", "title": "Fix cache expiry" },
+  "action": { "handle": "…", "label": "Action 1" },
   "plan": {
     "revision": 3,
+    "statuses": true,
     "nodes": [
-      { "ref": 0, "kind": "phase", "title": "Correct expiry", "parent": null, "depends_on": [], "status": "open" },
-      { "ref": 1, "kind": "task", "title": "Reproduce", "parent": 0, "depends_on": [], "status": "reported-complete", "reported_revision": 3 },
-      { "ref": 2, "kind": "task", "title": "Fix", "parent": 0, "depends_on": [1], "status": "needs-reconfirmation", "reason": "changed-since-report", "reported_revision": 2 }
+      { "ref": 0, "kind": "phase", "parent": null, "depends_on": [], "status": "open" },
+      { "ref": 1, "kind": "task", "parent": 0, "depends_on": [], "status": "needs-reconfirmation", "reason": "changed-since-report", "reported_revision": 2 }
     ]
   }
 }
 ```
 
-- The Action handle must belong to an association of **this** Session, proved
-  again in this request; a handle reached through another Session is
-  unavailable here. `plan` is `null` when no Plan is releasable;
-  `nodes: []` is an empty saved Plan ("No tasks in this revision").
-- The whole Plan is one response, in Plan order: at most 300 nodes with
-  titles of at most 500 characters (`src/model.ts:99,110`), so no node paging
-  and no cross-revision splicing. `title` keys are absent under P2.
-- Node keys are exactly `ref`, `kind`, `title` (P1), `parent`, `depends_on`,
-  `status`, and when applicable `reason` and `reported_revision`.
+The Action handle must be one issued for this Session and its tie is proved
+again in the request. `plan` is `null` without a qualifying Plan; `nodes: []`
+is an empty saved Plan. `statuses: false` means the Plan's statuses are
+withheld; then no node carries `status`, `reason` or `reported_revision`.
+`title` keys appear only with T1 and a basis. The whole Plan (at most 300
+nodes, `src/model.ts:99`) is one response; no node paging.
 
-**Page rules that follow from the wire** (DS-004 remains the presentation
-authority): offer **Plan** only when at least one association has a
-`plan_revision`; one Plan opens directly, several appear as collapsed
-**Plans by Action** panels with no default; if a Plan response's revision
-differs from the panel's announced revision, show "This view changed" and
-read the list again rather than mixing revisions; switching back to Timeline
-restores the whole Session.
+## Release block
 
-## Release checks and hold through send
+One synchronous block, no `await`, callback, timer or host read:
 
-There is no asynchronous step. Each request is one synchronous block with no
-`await`, callback or timer:
+1. Owner live and witness active; otherwise unavailable.
+2. Resolve the Session handle and the Action handle or continuation in the
+   owner's maps; otherwise unavailable.
+3. One owner snapshot: verify the incarnation and every admitted row of the
+   Session (as `sessionTimeline`); derive its ties; for the request read the
+   Action row, the current Plan row and the latest reports once; under S1
+   compare their SHA-256 with the witness; derive statuses from those same
+   bytes.
+4. Issue handles, serialize from those bytes, hand to the response.
 
-1. Owner `live()` and witness `active`; otherwise unavailable.
-2. Resolve the Session handle, and the Action handle or continuation, through
-   the owner's maps; otherwise unavailable.
-3. In one owner snapshot: verify the incarnation and every admitted row of
-   the Session (as `sessionTimeline`); collect the Action IDs of released
-   facts; for the requested page or Action read the Action row, the current
-   Plan and the status rows. A failure of the Session's verification, or of a
-   requested Action not among its associations, is unavailable.
-4. Apply L. A status-deciding report or Plan row that cannot be read
-   (classified, legacy-affected, over a processing bound other than the one
-   `validity-unknown` already names) withholds that Action's Plan as a unit:
-   `plan_revision: null`, `plan: null`.
-5. Issue handles for the verified associations, serialize and hand the bytes
-   to the response write.
-
-Mutable state (Action title, Plan revision, reports) is read once, in that
-snapshot, and sent in the same turn, so every response is a consistent state
-that was current when sent. A later change produces a different next answer;
-nothing is spliced across responses. Any exception in the block gives
-unavailable.
-
-**Contributors from other Locations.** Under L1 a status may come from a
-report recorded at another Location or before this instance started; it is
-released only as the fixed word, reason and revision, never its author,
-Session or time. Under L2 the owner additionally requires the current Plan
-revision and every status-deciding report to be witnessed and verified
-(next section); one that is not withholds the Plan as a unit, never just the
-one status.
-
-**Only if L2 is chosen: Plan-save witness.** Wrap `store.savePlan` at
-`src/plugin.ts:2077` in `witness.bound`; the Store reports a Plan INSERT
-(Action, revision, SHA-256 of the encoded Plan) to the same observer, admitted
-by the same commit, read-back and invalidation rules as ledger rows, and
-verified by hash at release. Status-deciding reports must be admitted ledger
-rows of any Session. Nothing survives a restart.
-
-## Task links
-
-DS-004 links a task to "the exact related journal entry when established".
-M2 establishes none: a status can rest on another Session's report, and the
-journal wire has no entry identity to link to. The page shows the status and
-its reason without a link. A future decision on entry identities (likely with
-evidence drill-down, M3) can add one; no task is ever placed over journal
-facts by matching current Plan nodes (BR-002).
+Any exception gives unavailable.
 
 ## Disposition of the earlier partial projection
 
-The partial Session–Action projection in workspace
-`b3cbc9f1-dd1c-4648-aac3-bee3bc378142` (uncommitted on `d85d320`; result
-`ab037a6a`, status `d8e98a24`) was written before occurrence binding existed.
+The partial projection in workspace `b3cbc9f1-dd1c-4648-aac3-bee3bc378142`
+(uncommitted on `d85d320`; result `ab037a6a`, status `d8e98a24`) **stays
+preserved**; this ADR does not ask for its removal.
 
-| Part | Disposition | Reason |
-| --- | --- | --- |
-| `Collaboration.progressSnapshot` (caller owns the read snapshot) | **Port** into t2-2. `progress` is unchanged between `d85d320` and `30a2004` (`src/collaboration.ts:471–481`). | Lets the owner compute statuses inside its own snapshot with existing semantics. |
-| `EngineeringHistory.sessionAction` with an `async authorize` callback | **Do not port.** | Each `await` lets mutable state change before the bytes are sent, so it cannot meet hold-through-send; it has no production implementer; its ties (current `focus`, any `ledger` row for the pair, `plans.saved_by`) are unwitnessed; its version digest covers whole Action and Plan contents that the wire must not depend on. |
-| Tests for absent versus empty Plans, stale paging, and progress equal to `collaboration.progress` after completion and replanning | **Reuse the cases**, rewritten against the witnessed owner. | They express BR-010 and DS-004 behavior independent of the callback. |
-| Callback, denied-callback and "final membership after last authorization" tests | **Drop.** | They test the retired seam. |
-| Edits to BR-010, BR-011, indexes and logs | **Do not reuse.** | Stale; the accepted texts at `30a2004` supersede them. |
+| Part | Disposition |
+| --- | --- |
+| `Collaboration.progressSnapshot` (caller owns the snapshot) | **Port** when t2-2 starts; `progress` is unchanged between `d85d320` and `30a2004` (`src/collaboration.ts:471–481`). |
+| `sessionAction` with an `async authorize` callback | **Not adopted.** No implementer exists under local trust; its awaits cannot meet the release block; its ties (current `focus`, any ledger row for the pair, `saved_by`) have no basis. |
+| Tests for absent versus empty Plans, stale paging, progress equality | **Reuse the cases** against the witnessed owner. |
+| Callback and denied-callback tests; its BR-010, BR-011, index and log edits | **Not reused**; the edits are stale. |
 
 Concerns `1d43ec88`, `6aeef5cb` and `1e1e4193` asked for a production
-consumer carrying native caller context. Under the local-host audience
-(`a47d738d`) the site inherits no OpenCode identity or permission, and the
-owner never asserts native permission (ADR-004 "Caller, owner and seam"), so
-there is no native caller to supply. The authority they sought is replaced,
-not waived: witness eligibility (ADR-005) plus the user's answers to P and L,
-checked synchronously by the owner. They are **retired under local trust once
-this ADR is accepted**; until then they stay open. The earlier architecture
-proposal `b98a138d` is superseded on ties (selection and Plan saver no longer
-count) and kept on "no historical rebinding" and "status from
-`collaboration.progress` only". The workspace may be removed by its owner
-after t2-2 has ported `progressSnapshot`.
+consumer with native caller context. Under `a47d738d` the site inherits no
+OpenCode identity and the owner asserts no native permission (ADR-004), so
+there is no such caller; the authority they sought is replaced by the witness
+and the user's answers, checked by the owner. They are retired when this ADR
+is accepted and stay open until then. Proposal `b98a138d` is superseded on
+ties and kept on "no historical rebinding" and "status from
+`collaboration.progress`".
 
 ## Options considered
 
-1. **Witnessed journal facts as the only tie; Plan content by user choice
-   (chosen).** Reuses the witness and verifier; every association is backed by
-   a visible journal fact; the remaining disclosure is decided by the user.
-2. **Also count current selection and Plan saves (proposal `b98a138d`, partial
-   `ab037a6a`).** More associations, but both are shared, mutable and
-   unwitnessed; at a multi-Location project they would show another Location's
-   activity here, which `3910cd8b` excludes.
-3. **Witness selection and Plan saves too.** Adds two observer ports on
-   non-ledger tables now, for ties that almost always also produce a witnessed
-   fact. Deferred until evidence shows readers miss them.
-4. **Embed associations in the journal response.** Changes the accepted §B
-   wire (exactly five keys) for every Session. Rejected.
-5. **Keep the async authorize callback.** No implementer exists under local
-   trust, and it cannot hold through send. Rejected.
-6. **Neutral names only, no question.** Would be the architect deciding a
-   disclosure class; offered to the user as P2 instead.
+1. **Affirmative basis only, with neutral fallback and user-chosen sources
+   (chosen).** Every released item has a witness or a grant; nothing derived
+   from a subset of inputs.
+2. **Count current selection and Plan `saved_by` (first architecture proposal
+   `b98a138d`, partial `ab037a6a`).** Shared, unattributed state; borrows
+   another Location's activity. Rejected.
+3. **Release Plans and titles because Plan reads are Action-wide inside Loom
+   (first revision's L1 as framed).** No contributor provenance; offered to
+   the user only as the explicit grant S2.
+4. **Status from witnessed reports only, ignoring Action edits (first
+   revision's L2).** A remote title or goal edit flips the true status; would
+   release false words. Replaced by the exact dependencies.
+5. **Cross-Session stable Action handles.** Releases an unapproved
+   cross-Session relation. Replaced by Session-scoped handles.
+6. **Write-lock fence through send.** See "Release boundary". Rejected.
+7. **Embed associations in the journal response.** Changes the accepted §B
+   wire. Rejected.
 
 ## Consequences
 
-- **Positive:** no new capture, persistence or Store schema under L1; Plan
-  view rests on the same proven witness and synchronous release as the
-  journal; one owner and wire for the page and local programs; the earlier
-  blockers are resolved by an authority that exists.
-- **Negative:** real but unwitnessed ties are invisible, including a planner
-  Session that never recorded activity under its Action; every request
-  re-verifies the whole Session (bounded by the 50,000-row witness bound and
-  the stored-byte bound); Action handles reveal shared Actions across
-  Sessions; under L1 Plan content is not Location-bound; under L2 a new
-  observer port and sparse Plans; no task-to-entry links.
-- **Neutral:** ADR-004's catalog and gate and ADR-005's journal are unchanged.
+- **Positive:** no released item lacks a basis; no false status word; no
+  identifier links Sessions; the release claim matches what is enforced.
+- **Negative:** today only neutral Related Actions from journal activity can
+  be offered; Plan view needs S and T and, under S1, W; under S1 Plans and
+  statuses are sparse; under S2 project text without provenance reaches local
+  programs; every request re-verifies the whole Session.
+- **Neutral:** ADR-004's catalog and ADR-005's journal are unchanged.
 
-**Reconsider if** the user's answers differ from both offered options;
-installed review on genuine work shows associations readers need that only a
-selection or Plan save establishes (then witness those writes); OpenCode adds
-location to hook events or a synchronous current-location guarantee; a
-multi-user deployment changes the audience; or M3 introduces journal entry
-identities (then add task links).
+**Reconsider if** the user rejects all offered options; W proves infeasible
+for a route; OpenCode adds location to hook events or a synchronous
+current-location guarantee; the deployment becomes multi-user; or M3 adds
+journal entry identities (then task links).
 
 ## Confirmation
 
-**Local, with real Store instances, the real witness, owner, listener and
-page script (owner: coder; independent review afterwards):**
+Local, with real Store instances, the real witness, owner, listener and page
+(owner: coder; independent review afterwards). Expected outcomes depend on
+the answers; each case names its condition.
 
-1. *Another Location sharing the Store:* a second Store object writes records
-   under A for Session S and for S2; neither creates an association at this
-   owner, and S2 has no handle. After a move A → B, rows written at B add
-   nothing here.
-2. *Plan saved from another Location or before start:* under L1 the Plan shows
-   with statuses only (no saver, reporter, Session or time in any byte); under
-   L2 it is withheld as a unit while the association stays.
-3. *Unwitnessed selection as the only tie:* the actions answer is byte-identical
-   to that of a Session with no Action at all; no Plan view is offered.
-4. *Action without a Plan:* listed with `plan_revision: null`; the plan route
-   returns `plan: null`.
-5. *Empty saved Plan:* a revision and `nodes: []`.
-6. *Plan revision changed between reads:* a revision saved between the list
-   and the plan request gives a self-consistent plan response at the new
-   revision with recomputed statuses; a list continuation across a changed
-   association range is unavailable.
-7. *Restart:* old Session and Action handles and continuations are
-   unavailable; no association appears until new witnessed activity.
-8. *Forged, stale or foreign Action handle:* including a valid handle reached
-   through another Session; the same unavailable bytes.
-9. *Several Actions:* all are listed in first-fact order; the plan route needs
-   an explicit Action; nothing is defaulted or merged.
-10. *No leak through availability, labels or counts:* Action label numbers are
-    consumed only by eligible associations; a Session whose only tie is
-    unwitnessed, or whose report rows are unreadable, differs in no byte,
-    label or Plan control from one without that tie or Plan.
-11. *Verification failures:* a changed, deleted or classified row of the
-    Session, a replaced database, or an invalidated or disposed witness makes
-    both routes unavailable.
-12. *Statuses* equal `loom_record` progress for the same snapshot after
-    completion, reopening and replanning; `reported_revision` equals the
-    report's work-reference revision.
-13. *Hold through send:* a probe shows nothing yields between verification and
-    the hand-over; the response key sets are exactly the ones above; no
-    authored node ID, goal, outcome, context, criteria, role, skill, agent,
-    record ID or ledger position appears in any byte.
+1. *Another Location sharing the Store:* a second Store object writes
+   reports under A for S and saves A's Plan; no association, title or status
+   comes from those writes. Under S1 the Plan is not shown; under S2 it is,
+   with no writer in any byte.
+2. *Plan-save-only Session:* with W, an association; without W, none, and its
+   answer is byte-identical to a Session with no tie.
+3. *Unwitnessed current selection as the only tie:* no association, byte-identical
+   to no tie, no Plan control.
+4. *Remote Action title or goal edit with no Plan or report change:* under S1
+   the statuses are withheld as a unit; under S2 they are recomputed; a status
+   is never computed from a subset.
+5. *Report from an unwitnessed Session:* under S1 statuses withheld for the
+   whole Plan, the same bytes whichever task it concerns.
+6. *Action without a Plan; empty saved Plan:* `plan_revision: null`; revision
+   with `nodes: []`.
+7. *Revision changed between reads:* each answer is self-consistent; the page
+   shows "This view changed" on a mismatch; no splice.
+8. *Restart:* all handles and continuations unavailable; nothing backfilled.
+9. *Handles:* an Action handle used with another Session's handle, forged or
+   stale, gives the same unavailable bytes; the same Action in two Sessions
+   gets unrelated handles and per-Session labels.
+10. *Several Actions:* all listed, none defaulted; the Plan route needs an
+    explicit Action.
+11. *Neutral fallback:* without T1 or a basis, no `title` key appears in any
+    byte and the page says "Titles aren't shown here".
+12. *Release block:* a probe shows nothing yields between the hash comparison
+    and the hand-over; the serialized title equals the bytes that matched the
+    witness; key sets exactly as above; no withheld field in any byte.
 
-**Installed (E2E-002; owner: reviewer; genuine work, a stub cannot qualify):**
-BR-010 "Increment verification": in one genuine Session with several Actions
-and several visible Plans, choose each Plan by Action and switch back to the
-same complete Timeline by keyboard; an unplanned Session shows Timeline alone;
-compare the page with the programmatic route and with Loom's own Plan and
-progress reads; controlled cases add an unwitnessed tie, a changed revision
-and a withheld Plan.
+Installed (E2E-002; owner: reviewer; genuine work): the BR-010 "Increment
+verification" as far as the accepted answers permit, plus the cases above
+that need a second Location or a restart.
+
+## Revision history
+
+- **First proposal, `3ae71a6`.** Ties from witnessed journal facts only; Action
+  handles shared across Sessions; questions P (titles or neutral) and L
+  (project Plan or only what this instance saw) in result `0ff32479`.
+- **Independent QA `819c166c` (fail), concern `14029c6f`.** Five findings,
+  all accepted and resolved here: (1) titles and contributors lacked an
+  affirmative basis: now required, with a neutral fallback and the gap stated;
+  (2) shared Action handles linked Sessions: now Session-scoped; (3) L2 let a
+  remote Action edit flip a status: the exact dependencies now include the
+  Action row and statuses are withheld as a unit; (4) Plan-save-only and
+  selection ties were ignored, and Loom tools leave no observation: now
+  recognised when witnessed, with the missing witness stated as a gap; (5) a
+  read savepoint and the absence of `await` were presented as a fence: the
+  enforced boundary is now stated, freshness is not claimed, and a write-lock
+  fence is rejected with reasons.
 
 ## Changes to other documents (apply at integration, after acceptance)
 
-Not applied here. The integrator applies them with the answers' wording:
+Not applied here; the integrator applies them with the answers' wording.
 
-- **Decisions index:** add "Show witnessed Session–Action associations and
-  Plans by Action on the local site (ADR-006)" with its status.
-- **Architecture log:** one entry for this decision.
-- **ADR-004** "What source eligibility is still needed?": split "Plans" out of
-  the last row into its own row pointing here, with the accepted P and L.
-- **DS-004** "Plan · what was intended": Related Actions use "Action N" (with
-  titles under P1); "No visible Plan" for `plan_revision: null`; status
-  reasons are the fixed vocabulary; no task-to-entry link in M2; a revision
-  mismatch is "This view changed". "Second slice" and "Next" paragraphs: Plan
-  view is specified here, pending implementation.
-- **BR-010:** requirement text unchanged. Add this ADR under "Realized by".
-  The **Specification choice** is realized with witnessed activity as the only
-  recognized tie; selection and Plan save are not recognized under occurrence
-  binding (a realization note, not a change of meaning).
-- **ADR-005:** no change; §B wire and `releasedFact` stay as they are.
+- **Decisions index** and **architecture log:** add ADR-006 with its status.
+- **ADR-004** "What source eligibility is still needed?": give Plans their own
+  row pointing here.
+- **DS-004** "Plan · what was intended": per-Session "Action N"; "No visible
+  Plan"; "Titles aren't shown here"; "Task status isn't shown here" for
+  withheld statuses; "Revision r, as read at HH:MM"; no task-to-entry link in
+  M2; "This view changed" on a revision mismatch.
+- **BR-010:** text unchanged; add this ADR under "Realized by". Plan-save and
+  selection ties are recognised only when witnessed (realization note).
+- **ADR-005:** no change; if W is built, its "Bound routes" table gains the
+  three Loom writes, recorded with that implementation.
