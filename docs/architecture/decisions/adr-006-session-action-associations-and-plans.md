@@ -8,7 +8,8 @@ timestamp: 2026-12-16T00:00:00Z
 
 **Status:** Proposed, fourth revision. **Implemented locally** as the
 projection and routes (t2-2, independent review PASS at `45907cd`) and the
-page (t2-3); **not installed-verified** (E2E-002 is pending) and **not
+page (t2-3); **not installed-verified** (an installed review of an earlier revision
+found two page defects, now corrected; a targeted recheck is pending) and **not
 activated**. Task links (Part B) are not built. See "Implementation status".
 No user question and no further specification round is needed. It
 replaces the blocked revision `6b23336` and the earlier proposals `3ae71a6`
@@ -58,8 +59,14 @@ completion reports (evidence drill-down, M3).
   ledger activity, attributable Plan save); every association kept, including
   Actions without a Plan; Plans separate by Action, never defaulted or merged;
   existing names and saved details verbatim and expandable; current intent
-  shown apart from a report's revision; Timeline unchanged. **Satisfied on
-  implementation and E2E-002**, within the limits below.
+  shown apart from a report's revision; Timeline unchanged. This decision
+  covers that Plan view and is **implemented** as described under
+  "Implementation status". It does **not** claim BR-010 satisfied: the installed
+  Plan view is a controlled installed review (E2E-002), and BR-010's genuine-work
+  verification (an operator-selected past Session, genuine multi-Action and
+  unplanned work, original drill-down) is the parent acceptance at M4, which
+  neither this decision nor E2E-002 replaces. Task links (Part B) stay separate.
+  The verdicts and evidence are recorded in the Loom Action, not here.
 - [BR-011: local startup](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md):
   two read-only routes behind the unchanged gate.
 - [OC-003: disclosure](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
@@ -437,23 +444,34 @@ exact fact; a report the journal does not release gives no `entry`; matching
 by time, agent or kind never produces one; the amended parser accepts the
 fourth key and rejects any other.
 
-Installed (E2E-002; owner: reviewer; ordinary installed plugin, desktop
-browser, genuine work; fixture data cannot qualify): BR-010 "Increment
+Installed, controlled (E2E-002; owner: reviewer; ordinary installed plugin,
+desktop browser, a scripted local model provider and the registered Loom tools,
+no live data). It can establish the installed Plan view for BR-010 "Increment
 verification" with the additions of `dddabd44` and `f2f8bc8e`:
 
-- a genuine past Session produced before the serving instance started, read
-  fresh after a restart, showing its real goal, saved Plan, tasks and revision;
-- a genuine Session with two independently expandable Plans;
+- two independently expandable Plans in one Session, with each Plan's expanded
+  task details restored by Back and Forward only while its revision is the one
+  read;
 - a planning-only Session and an unplanned Session with no Plan control
   (SC-008);
 - an earlier report against a changed revision (SC-010);
 - names with punctuation and case and a task without details, compared with
   `loom_plan` read and `loom_record` progress;
+- a retained Store read fresh after a restart, with report times labelled as when
+  Loom recorded them;
 - a denied or out-of-scope contributor whose ineligibility the supported
   sources establish (a classified status row), withheld on first read and on
-  redisplay after the change, with the Timeline and other Plans intact;
-- only once Part B ships: a task link followed into the journal and back,
-  where the report is released by that journal.
+  redisplay after the change, with the Timeline and other Plans intact.
+
+Genuine work (BR-010's parent acceptance at M4, operator-selected; fixture and
+scripted data cannot qualify): a genuine past Session produced before the
+serving instance started, read fresh after a restart, showing its real goal,
+saved Plan, tasks and revision; a genuine Session with two independently
+expandable Plans; genuine unplanned work; and the work trail to permitted
+originals, with return.
+
+Only once Part B ships: a task link followed into the journal and back, where
+the report is released by that journal.
 
 ## Implementation status
 
@@ -463,16 +481,18 @@ the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
 | Part | State |
 | --- | --- |
 | Owner module `src/session-actions.ts`, the two `EngineeringHistory` projections and the two gated routes | Built. Independently reviewed at `45907cd` (PASS `46a0bf26`). Not exercised on the installed plugin. |
-| The page: view links, Related Actions, Plan panels, task details, statuses, changed-view and unavailable states, Back and Forward across views | Built in t2-3 on top of `45907cd`. Checked locally against the real listener, owner module, projection and Store, and in a real desktop Chrome; see DS-004 "Third slice". Independent installed review (E2E-002) is pending. |
+| The page: view links, Related Actions, Plan panels, task details, statuses, changed-view and unavailable states, Back and Forward across views | Built in t2-3 on top of `45907cd`. Checked locally against the real listener, owner module, projection and Store, and in a real desktop Chrome; see DS-004 "Third slice". An independent installed review of an earlier revision found two page defects (expanded task details lost on Back, and a report time labelled as recorded by the serving instance); both are corrected, and a targeted installed recheck is pending. |
 | Closed wire on the page | The page accepts only the exact answers described under "Routes and wire". Anything else (an extra key, an unknown tie, state or kind, a repeated handle, another Session's label, a revision that is not a positive integer, a parent that is not of a higher level, a dependency outside the revision) is one plain failure and nothing is rendered. |
-| History entries | A Session entry records its view and, for a Plan entry, the Plans the reader had open with their revisions, plus how many Actions had been read. Back re-reads all of it through the same routes. A Plan or Action that moved since, or is no longer listed, is the changed view. No handle, title or text goes into an address. |
+| History entries | A Session entry records its view and, for a Plan entry, the Plans the reader had open with their revisions and which of their task details were expanded (as positions in that revision, never text), plus how many Actions had been read. Back re-reads all of it through the same routes and opens the remembered details only in a Plan whose revision is the one read. A Plan or Action that moved since, or is no longer listed, is the changed view and nothing of the old Plan is shown. No handle, title or text goes into an address. |
+| Report times | The Plan view says "Times are when Loom recorded each report". A report retained from an earlier process is shown under that wording; the Timeline's own wording about this OpenCode instance stays on the journal. |
 | Task links (Part B) | Not built. Tasks show their status and last report without a link to a journal entry. |
 | Report text, evidence disclosures | Not built (M3). |
 
 Honest limits of what has been shown: the page checks use a fictional Store in
 a local run and the real Chrome smoke ran against the same fixture. Neither
 establishes the installed plugin, genuine past work or a restart of a real
-OpenCode instance; E2E-002 is where those are decided.
+OpenCode instance. The installed review (E2E-002) is a controlled run; genuine
+past work is the parent acceptance at M4.
 
 ## Revision history
 

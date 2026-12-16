@@ -343,15 +343,17 @@ evidence on the local site (ADR-008)" below). Both are detailed only from the M1
 handback; neither is built, and acceptance on genuine planned and unplanned work
 (M4) needs the user's authorization for live activation first.
 
-## Third slice: Related Actions and Plan view (M2; built locally; not installed-reviewed; not activated)
+## Third slice: Related Actions and Plan view (M2; built locally; no passed installed review yet; not activated)
 
 [ADR-006](../../architecture/decisions/adr-006-session-action-associations-and-plans.md)
 releases, for a Session the catalog admitted, the Actions that Session is directly
 tied to in Loom's own project Store and each Action's saved Plan, and the page
 now shows them. The routes and projection passed their independent review at
 `45907cd`. The page below is checked locally against the real listener, owner
-module, projection and Store and in a real desktop Chrome; it has not had the
-independent installed review (E2E-002) and is not activated.
+module, projection and Store and in a real desktop Chrome. An independent
+installed review of an earlier revision found two defects, corrected here (see
+"Switching views" and "Reported, never verified"); it has not yet passed that
+review (E2E-002) and is not activated.
 
 - **Timeline is still the default.** Opening a Session shows the journal exactly
   as in the second slice. Nothing in it changes, and a Session whose Related
@@ -374,7 +376,10 @@ independent installed review (E2E-002) and is not activated.
   switching to it with the link, and returns to the entry that was at the top of
   the viewport. Back to a view puts focus on the link that left it; choosing a view by its
   link puts focus on that view's heading; arriving by Forward or from the list
-  puts focus on the Session heading (Timeline) or the Plans heading (Plan). A child Session's
+  puts focus on the Session heading (Timeline) or the Plans heading (Plan).
+  The task details the reader had expanded in each open Plan come back with the
+  panels, for the same revision only: the Plan is read again, and a Plan that
+  moved or cannot be read is the changed view with none of it shown. A child Session's
   views are the child's own, and its named return (“Back to Session N”) leaves
   all of them at once. Expanding a Plan or a task is not a destination.
 - **Plans by Action.** One readable Plan opens directly under the heading “Plan”.
@@ -385,7 +390,9 @@ independent installed review (E2E-002) and is not activated.
   An empty saved Plan says “No tasks in this revision”.
 - **Reported, never verified.** Each task shows one of Open, Reported complete,
   Needs reconfirmation or Validity unknown, and under it the last report: who
-  reported, when Loom recorded it, and the Plan revision it was made against, with
+  reported, when Loom recorded it (a report retained from an earlier process is
+  not labelled as recorded by this instance; the Timeline keeps its own wording
+  about this instance), and the Plan revision it was made against, with
   “Reported by the agent, not independently checked”. A Plan whose progress
   cannot be derived says so once and still shows its tasks.
 - **A moved Plan is the changed view.** If a Plan's saved revision or its Action's

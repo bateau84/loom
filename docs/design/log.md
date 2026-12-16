@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Updated the "Third slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the installed review of the Plan view: the expanded task details of each open Plan come back on Back and Forward for the same revision only, report times are labelled as recorded by Loom (the Timeline keeps its instance wording), and the slice status says it has not yet passed the installed review. Updated the index entry.
+
 - Added "Third slice: Related Actions and Plan view" to [DS-004](design-spec/ds-004-loom-ltd-journal.md): what the page now shows and does for Plans and what is not built, and that it is checked locally but not installed-reviewed or activated. "Plan · what was intended" gained the concrete Related Actions, task detail and last-report content that [ADR-006](../architecture/decisions/adr-006-session-action-associations-and-plans.md) releases. "Entry and access" now uses the design owner's scope wording (a participating local scope, fresh reads of retained history, partial coverage shown as such); the one-instance scope note moved to the first-slice notes. Updated the index entry.
 
 - Added "Assignment evidence on the local site (ADR-008)" to [DS-004](design-spec/ds-004-loom-ltd-journal.md) and pointers in its Assignments passage, its "Next" paragraph and its references, and updated its index entry: the local site shows no Dispatch prompt, Subagent return or launch receipt and no assignment label, and the coverage note is to gain one fixed passage. The intended Assignments design is unchanged. The passage is proposed for the page's next change and is not on the shipped page. BR-010's assignment criteria and the M4 drill-down stay unmet; none is waived.
