@@ -201,11 +201,14 @@ function validState(state) {
     typeof state.label === "string" && LABEL.test(state.label) && !!state.list &&
     (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) && Number.isInteger(state.loaded) && state.loaded >= 0 && state.loaded <= MAX_LISTED
 }
-// The Plans a Plan entry had open: two-part [Action handle, revision] entries. They say which panels to open again and which
-// revision the reader had read, so a revision that moved is the changed view rather than a splice.
+// The Plans a Plan entry had open: [Action handle, revision, task positions] entries. They say which panels to open again,
+// which revision the reader had read and which task details were expanded in it, so a revision that moved is the changed
+// view rather than a splice. A task position is the task's place in that revision (a number, never text), meaningful
+// only for that revision and applied only after the revision is read again and found to be the same.
 function validSeen(seen) {
-  return Array.isArray(seen) && seen.length <= MAX_ACTIONS && seen.every(open => Array.isArray(open) && open.length === 2 &&
-    typeof open[0] === "string" && HANDLE.test(open[0]) && Number.isInteger(open[1]) && open[1] >= 1)
+  return Array.isArray(seen) && seen.length <= MAX_ACTIONS && seen.every(open => Array.isArray(open) && open.length === 3 &&
+    typeof open[0] === "string" && HANDLE.test(open[0]) && Number.isInteger(open[1]) && open[1] >= 1 &&
+    Array.isArray(open[2]) && open[2].length <= MAX_NODES && open[2].every(at => Number.isInteger(at) && at >= 0 && at < MAX_NODES))
 }
 function position(state) { return state.view === "session" ? state.list : state }
 // How far into a Session's journal the reader had read when this history entry was left: the recorded time of the
@@ -716,7 +719,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   setRail(false)
   renderRelated()
   renderViews()
-  if (extra.pane === "plan") renderPlans(extra.plans || new Map())
+  if (extra.pane === "plan") renderPlans(extra.plans || new Map(), extra.expanded)
   applyPane()
   // Reading position and focus are separate. The view is shown, the position is restored, then focus goes to the
   // invoking link (brought into view, so it is never hidden) or to the heading without moving the restored position.
@@ -829,7 +832,7 @@ function progressLines(progress) {
   return box
 }
 
-function taskBox(node, byId) {
+function taskBox(node, byId, panel, position, expanded) {
   const box = make("div", "task")
   box.appendChild(make("p", "tag", NODE_KINDS.get(node.kind) + " · " + node.id))
   box.appendChild(make("p", "name text", node.title))
@@ -844,13 +847,18 @@ function taskBox(node, byId) {
     const details = make("details")
     details.appendChild(make("summary", "", "Task details"))
     for (const part of fields) details.appendChild(part)
+    // Expanding a task is not a destination, but Back brings it back: the entry keeps which ones are open.
+    if (expanded.has(position)) details.open = true
+    panel.details.set(position, details)
+    details.addEventListener("toggle", syncSeen)
     box.appendChild(details)
   }
   return box
 }
 
-function taskTree(plan) {
+function taskTree(plan, panel, expanded) {
   const byId = new Map(plan.nodes.map(node => [node.id, node]))
+  const positions = new Map(plan.nodes.map((node, index) => [node.id, index]))
   const children = new Map(), top = []
   for (const node of plan.nodes) {
     if (node.parent === undefined) top.push(node)
@@ -860,7 +868,7 @@ function taskTree(plan) {
     const list = make("ol")
     for (const node of nodes) {
       const item = make("li")
-      item.appendChild(taskBox(node, byId))
+      item.appendChild(taskBox(node, byId, panel, positions.get(node.id), expanded))
       if (children.has(node.id)) item.appendChild(build(children.get(node.id)))
       list.appendChild(item)
     }
@@ -871,22 +879,25 @@ function taskTree(plan) {
   return root
 }
 
-function showPlan(panel, plan) {
+function showPlan(panel, plan, expanded = new Set()) {
   panel.region.replaceChildren()
+  panel.details = new Map()
   panel.region.appendChild(make("p", "note", "Revision " + plan.revision + (plan.savedBy ? " · saved by " + plan.savedBy : "")))
   if (plan.progress === "withheld") panel.region.appendChild(make("p", "note", "Progress isn't available for this Plan"))
   if (plan.nodes.length === 0) panel.region.appendChild(make("p", "notice", "No tasks in this revision"))
-  else panel.region.appendChild(taskTree(plan))
+  else panel.region.appendChild(taskTree(plan, panel, expanded))
 }
 
-// The Plans the reader has open on this entry, as [Action handle, revision]: what Back reads again and checks.
+// The Plans the reader has open on this entry, with their revision and expanded task details: what Back reads again
+// and checks. Only positions are kept; the text is always read again.
 function syncSeen() {
   if (!screen || screen.pane !== "plan" || !validState(current)) return
-  current = { ...current, seen: [...screen.panels.values()].filter(panel => panel.open && !panel.loading).map(panel => [panel.action.handle, panel.action.plan.revision]) }
+  current = { ...current, seen: [...screen.panels.values()].filter(panel => panel.open && !panel.loading).map(panel =>
+    [panel.action.handle, panel.action.plan.revision, [...(panel.details || [])].filter(([, details]) => details.open).map(([position]) => position)]) }
   history.replaceState(current, "")
 }
 
-function addPanel(action, plan) {
+function addPanel(action, plan, expanded) {
   const index = screen.panels.size
   const section = make("section", "job")
   section.setAttribute("aria-labelledby", "pt-" + index)
@@ -903,22 +914,22 @@ function addPanel(action, plan) {
   region.hidden = true
   section.appendChild(toggle)
   section.appendChild(region)
-  const panel = { action, section, toggle, region, open: false, loading: false, token: 0 }
+  const panel = { action, section, toggle, region, open: false, loading: false, token: 0, details: new Map() }
   toggle.addEventListener("click", () => { void togglePanel(panel) })
   screen.panels.set(action.handle, panel)
   el.plans.appendChild(section)
-  if (plan) { panel.open = true; toggle.setAttribute("aria-expanded", "true"); region.hidden = false; showPlan(panel, plan) }
+  if (plan) { panel.open = true; toggle.setAttribute("aria-expanded", "true"); region.hidden = false; showPlan(panel, plan, expanded) }
   return panel
 }
 
-function renderPlans(plans) {
+function renderPlans(plans, expanded = new Map()) {
   el.plans.replaceChildren()
   el.planStatus.hidden = true
   screen.panels = new Map()
   const list = readable(screen.related)
   el.planHeading.textContent = list.length === 1 ? "Plan" : "Plans by Action"
-  el.planTime.textContent = "Times are when this OpenCode instance recorded each report, shown in your time zone (" + zone + ")."
-  for (const action of list) addPanel(action, plans.get(action.handle))
+  el.planTime.textContent = "Times are when Loom recorded each report, shown in your time zone (" + zone + ")."
+  for (const action of list) addPanel(action, plans.get(action.handle), expanded.get(action.handle) || new Set())
 }
 
 // One Plan, read fresh for an Action the list offered. It is shown only if it is that Action's saved revision as the
@@ -1040,7 +1051,7 @@ async function switchPane(pane, key, only) {
   const opened = new Map(open.map((action, index) => [action.handle, fetched[index].plan]))
   savePosition()
   history.replaceState({ ...current, focus: key }, "")
-  current = viewEntry("plan", open.map(action => [action.handle, action.plan.revision]))
+  current = viewEntry("plan", open.map(action => [action.handle, action.plan.revision, []]))
   history.pushState(current, "")
   screen.related = related
   screen.pane = "plan"
@@ -1205,7 +1216,7 @@ async function restore(state) {
   if (mine !== nav) return
   if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   if (related.status === "changed") { changed(); return }
-  const plans = new Map()
+  const plans = new Map(), expanded = new Map()
   if (state.pane === "plan") {
     const offered = new Map(readable(related).map(action => [action.handle, action]))
     if (offered.size === 0 || state.seen.some(([name, revision]) => !offered.has(name) || offered.get(name).plan.revision !== revision)) { changed(); return }
@@ -1213,9 +1224,11 @@ async function restore(state) {
     if (mine !== nav) return
     const failure = fetched.find(outcome => !outcome.plan)
     if (failure) { if (failure.failure === "network") problem("down", noAnswer(failure.result)); else if (failure.failure === "bad") problem("down", "Loom gave an unexpected answer (status " + failure.result.status + ")."); else changed(); return }
-    state.seen.forEach(([name], index) => plans.set(name, fetched[index].plan))
+    // Each Plan is the same revision the reader had open, read again. Only then are the task details they had expanded
+    // opened again, and only in tasks that are there to open.
+    state.seen.forEach(([name, , details], index) => { plans.set(name, fetched[index].plan); expanded.set(name, new Set(details)) })
   }
-  enterSession(target, state.via || null, page, returning ? state.focus : "", positions.get(state.id), { pane: state.pane, related, plans })
+  enterSession(target, state.via || null, page, returning ? state.focus : "", positions.get(state.id), { pane: state.pane, related, plans, expanded })
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history

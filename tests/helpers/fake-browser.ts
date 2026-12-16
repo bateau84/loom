@@ -67,7 +67,12 @@ export class FakeNode extends Events {
     if (!this.dom.rendered(this)) return
     this.dispatch("click", { preventDefault() {} })
     // The default action of a <summary> is to toggle the disclosure it heads.
-    if (this.tag === "summary" && this.parent?.tag === "details") this.parent.open = !this.parent.open
+    if (this.tag === "summary" && this.parent?.tag === "details") {
+      const details = this.parent
+      details.open = !details.open
+      // A browser fires `toggle` on the <details> (asynchronously) after its state changed.
+      setTimeout(() => details.dispatch("toggle"), 0)
+    }
   }
   descendants(): FakeNode[] { return this.children.flatMap(child => [child, ...child.descendants()]) }
   strings() { return [this.tag === "#text" ? this.text : this.text, ...this.attributes.values()] }

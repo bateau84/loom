@@ -165,7 +165,7 @@ test("one saved Plan opens directly; several are separate collapsed panels that 
     expect(tab.dom.text("h-plan")).toBe("Plan")
     expect(toggles(tab).map(item => item.getAttribute("aria-expanded"))).toEqual(["true"])
     expect(planPosts(tab)).toHaveLength(1)
-    expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1]])
+    expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1, []]])
   }, { plans: true })
 })
 
@@ -258,7 +258,7 @@ test("a Plan revised since the list was read is the changed view, never a splice
     await until("opened", () => taskNames(tab).includes("Second revision task"))
     expect(tab.dom.text("plans")).toContain("Revision 2")
     // The entry remembers which revision the reader had open. After the Plan moved on, Back to it is the changed view.
-    expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 2]])
+    expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 2, []]])
     tab.click("go-timeline"); await until("timeline", () => showingTimeline(tab))
     site.store.savePlan(moving.id, 2, [node("t", "Third revision task")], actor("ses_0"))
     tab.history.back()
@@ -515,7 +515,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(tab.dom.active).toBe(toggles(tab)[1])
       toggles(tab)[0]!.click()
       expect(taskNames(tab)).toEqual(["Beta task", "Beta two"])
-      expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1]])
+      expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1, []]])
 
       // Leg 4: Plan → Timeline by link. The same 109 entries, the same entry at the top, nothing re-read, focus on the heading.
       tab.click("go-timeline")
@@ -614,5 +614,131 @@ test("the Timeline is the same whether or not Plans are served: Plan view adds n
     })()
     expect(kinds).toEqual(bare)
     expect(kinds).toHaveLength(3)
+  }, { plans: true })
+})
+
+// E2E-002 correction (concerns b28bf92b, 82f5f3d1): Back and Forward bring back the task details the reader had
+// expanded, per Plan revision, within the restored panels, but only after the revision is read again and found to be
+// the same. Positions are kept, never text, and nothing is replayed for a revision that moved or can no longer be read.
+const detailsOf = (tab: Tab) => tab.dom.get("plans").children.map(panel => panel.descendants().filter(item => item.tag === "details").map(item => item.open))
+const openPanels = (tab: Tab) => toggles(tab).map(item => item.getAttribute("aria-expanded") === "true")
+const tick = () => new Promise(resolve => setTimeout(resolve, 5))
+const openDetail = async (tab: Tab, panel: number, nth: number) => {
+  const details = tab.dom.get("plans").children[panel]!.descendants().filter(item => item.tag === "details")[nth]!
+  within(details, "summary")!.click()
+  await until("toggle observed", () => JSON.stringify(state(tab).seen).includes("[") && details.open)
+  await tick(); await tick()
+}
+const TASK_TEXT = ["ALPHA-THREE-OUTCOME", "BETA-TWO-CONTEXT", "ALPHA-ONE-OUTCOME"]
+
+function seedTwoPlans(site: WitnessedJournal) {
+  const a = at("2026-12-10T10:00:00.000Z", () => site.store.create("Alpha plan", "goal A", actor("ses_0")))
+  site.store.savePlan(a.id, 0, [node("a1", "Alpha one", { outcome: "ALPHA-ONE-OUTCOME" }), node("a2", "Alpha two"), node("a3", "Alpha three", { outcome: "ALPHA-THREE-OUTCOME", criteria: ["c"] })], actor("ses_0"))
+  const b = at("2026-12-10T11:00:00.000Z", () => site.store.create("Beta plan", "goal B", actor("ses_0")))
+  site.store.savePlan(b.id, 0, [node("b1", "Beta one"), node("b2", "Beta two", { context: "BETA-TWO-CONTEXT" })], actor("ses_0"))
+  return { a, b }
+}
+
+for (const width of [1280, 320]) {
+  test(`Back and Forward restore the expanded task details of each open Plan, only for the revision still eligible (${width} px)`, async () => {
+    await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_0", "reviewer")
+      const { a } = seedTwoPlans(site)
+      let planUnavailable = false
+      const tab = await openTab(origin, path => planUnavailable && path === "/catalog/session/plan" ? UNAVAILABLE() : undefined, width)
+      await openSession(tab, "Session 1", 50)
+      tab.click("go-plan"); await until("plans", () => showingPlans(tab) && toggles(tab).length === 2)
+      toggles(tab)[0]!.focus(); toggles(tab)[0]!.click(); await until("A", () => taskNames(tab).length === 3)
+      toggles(tab)[1]!.focus(); toggles(tab)[1]!.click(); await until("B", () => taskNames(tab).length === 5)
+      // Expand Alpha three (not Alpha one) and Beta two: positions 2 and 1 of their revisions.
+      await openDetail(tab, 0, 1); await openDetail(tab, 1, 0)
+      expect(detailsOf(tab)).toEqual([[false, true], [true]])
+      expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1, [2]], [expect.stringMatching(/^[a-f0-9]{64}$/), 1, [1]]])
+      expect(JSON.stringify(tab.history.entries)).not.toMatch(/ALPHA|BETA|Alpha|Beta/) // Positions only; no text or title is kept.
+
+      // Leg 1: Plan → Timeline (link) → Back. Both panels, the same details, and focus on the link that left the Plan view.
+      tab.click("go-timeline"); await until("timeline", () => showingTimeline(tab))
+      tab.history.back()
+      await until("plan entry", () => showingPlans(tab) && taskNames(tab).length === 5)
+      expect(openPanels(tab)).toEqual([true, true])
+      expect(detailsOf(tab)).toEqual([[false, true], [true]])
+      expect(tab.dom.active).toBe(tab.dom.get("go-timeline"))
+      expect(state(tab).seen.map((entry: any[]) => entry[2])).toEqual([[2], [1]])
+
+      // Leg 2: Back to the Timeline entry and Forward again: ordinary traversal, same panels, same details, heading focus.
+      tab.history.back(); await until("timeline entry", () => showingTimeline(tab) && entriesOf(tab).length === 50)
+      tab.history.forward(); await until("forward", () => showingPlans(tab) && taskNames(tab).length === 5)
+      expect(detailsOf(tab)).toEqual([[false, true], [true]])
+      expect(tab.active()).toBe("h-plan")
+
+      // Leg 3: collapsing a task and a panel is remembered too: nothing is reopened that the reader had closed.
+      within(tab.dom.get("plans").children[1]!.descendants().find(item => item.tag === "details")!, "summary")!.click()
+      await tick(); await tick()
+      toggles(tab)[0]!.focus(); toggles(tab)[0]!.click()
+      await tick(); await tick()
+      expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1, []]])
+      tab.click("go-timeline"); await until("timeline 2", () => showingTimeline(tab))
+      tab.history.back(); await until("plan 2", () => showingPlans(tab) && taskNames(tab).length === 2)
+      expect(openPanels(tab)).toEqual([false, true])
+      expect(detailsOf(tab)[1]).toEqual([false])
+      // Re-open Alpha and its Alpha three details for the invalidation legs.
+      toggles(tab)[0]!.focus(); toggles(tab)[0]!.click(); await until("A again", () => taskNames(tab).length === 5)
+      await openDetail(tab, 0, 1)
+      expect(detailsOf(tab)).toEqual([[false, true], [false]])
+
+      // Leg 4: Alpha is revised while the reader is away. The revision they had open is gone: the changed view, and not a
+      // word of either Plan or its details is shown again, however the old entry is reached.
+      tab.click("go-timeline"); await until("timeline 3", () => showingTimeline(tab))
+      site.store.savePlan(a.id, 1, [node("a1", "Alpha one revised", { outcome: "ALPHA-NEW-OUTCOME" }), node("a2", "Alpha two"), node("a3", "Alpha three", { outcome: "ALPHA-THREE-OUTCOME" })], actor("ses_0"))
+      tab.history.back()
+      await until("changed", () => tab.dom.views()[0] === "changed")
+      expect(tab.dom.text("h-changed")).toBe("This view changed")
+      expect(tab.active()).toBe("h-changed")
+      const shown = tab.dom.all().join("\n")
+      for (const text of [...TASK_TEXT, "ALPHA-NEW-OUTCOME", "Alpha", "Beta"]) expect(shown).not.toContain(text)
+      expect(tab.dom.get("plans").children).toHaveLength(0)
+      tab.click("restart"); await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 1)
+
+      // Leg 5: only the Plans that were open decide. With just Beta open, Alpha's revision moving does not touch Beta's
+      // restored panel and details; a Plan that cannot be read at all on Back is the changed view with nothing replayed.
+      tab.open("Session 1"); await until("session", () => tab.dom.views()[0] === "session")
+      tab.click("go-plan"); await until("plans", () => showingPlans(tab) && toggles(tab).length === 2)
+      toggles(tab)[1]!.focus(); toggles(tab)[1]!.click(); await until("B", () => taskNames(tab).length === 2)
+      await openDetail(tab, 1, 0)
+      tab.click("go-timeline"); await until("timeline 4", () => showingTimeline(tab))
+      site.store.savePlan(a.id, 2, [node("a1", "Alpha again")], actor("ses_0"))
+      tab.history.back()
+      await until("beta restored", () => showingPlans(tab) && taskNames(tab).length === 2)
+      expect(taskNames(tab)).toEqual(["Beta one", "Beta two"])
+      expect(openPanels(tab)).toEqual([false, true])
+      expect(detailsOf(tab)[1]).toEqual([true])
+      expect(tab.dom.text("plans")).toContain("BETA-TWO-CONTEXT")
+      expect(tab.dom.text("plans")).not.toMatch(/ALPHA|Alpha (one|two|three|again)/) // Alpha is only a closed panel named by its Action.
+      tab.click("go-timeline"); await until("timeline 5", () => showingTimeline(tab))
+      planUnavailable = true
+      tab.history.back()
+      await until("unavailable is changed", () => tab.dom.views()[0] === "changed")
+      expect(tab.dom.all().join("\n")).not.toMatch(/BETA|Beta|Alpha/)
+    }, { plans: true })
+  })
+}
+
+test("report times are labelled as when Loom recorded them, not when this OpenCode instance did; the live Timeline keeps its own wording", async () => {
+  await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
+    site.record("ses_0", "coder")
+    // A report recorded long before this serving instance started (a retained report from another process).
+    const action = at("2025-01-02T03:04:05.000Z", () => site.store.create("Retained", "g", actor("ses_0")))
+    site.store.savePlan(action.id, 0, [node("t", "Old work")], actor("ses_0"))
+    at("2025-01-02T03:10:00.000Z", () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(action, site.store.plan(action.id), "t"), statement: "done" }))
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 1)
+    expect(tab.dom.text("reading-note")).toContain("Times are when this OpenCode instance recorded each entry")
+    expect(tab.dom.text("view-session")).toContain("Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing.")
+    tab.click("go-plan"); await until("plan", () => showingPlans(tab) && taskNames(tab).length === 1)
+    const note = tab.dom.text("plan-time")
+    expect(note).toMatch(/^Times are when Loom recorded each report, shown in your time zone \(.+\)\.$/)
+    expect(note).not.toMatch(/OpenCode|instance/)
+    expect(tab.dom.text("plans")).toMatch(/Completion reported by coder, recorded .*2025/)
+    expect(tab.dom.text("plan-view")).not.toMatch(/this OpenCode instance/)
   }, { plans: true })
 })
