@@ -406,9 +406,9 @@ limits in the ADR's "Implementation status". It is not activated.
   text there is no horizontal scroll, the view links, disclosures and Plan buttons
   stay at least 44 px high and nested tasks keep a readable width. Forced colours keep the current view marked
   without colour alone.
-- **Still not built:** a link from a task to a journal entry (task links, ADR-006
-  Part B, a separate increment that amends the journal wire), report text,
-  evidence disclosures, Dispatch prompt and Subagent return, the team panel and
+- **Still not built when this slice was reviewed:** a link from a task to a journal
+  entry (built since, see "Fourth slice"), report text, evidence disclosures
+  (built since), Dispatch prompt and Subagent return, the team panel and
   portraits, the overlap strip, grouping by working directory, and several
   projects. The view links are not sticky: a reader deep in a long journal reaches
   them by scrolling or Shift+Tab. This slice has had no assistive-technology review
@@ -419,6 +419,67 @@ Loom's records tie to it with their goals and states, switch to Plan, open one o
 several saved Plans as written with each task's reported status and last report,
 go back to the Timeline with the whole journal and place intact, and see plainly
 when something changed or cannot be read.
+
+## Fourth slice: retained journal, entry evidence and task links (M3; built locally on the t3-5 candidate, not integrated, not installed, not activated)
+
+[ADR-007](../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md)
+reads, for a Session the catalog admitted, the Session's own retained records in
+Loom's project Store, and the page now shows them. This slice changes what the
+second and third slices said about the journal; everything else in them stands.
+It has had local page tests over the real listener, owner and Store and a smoke in
+a real Chrome (keyboard, 1280 px, 320 px, and 320 px at 200% zoom). It has not
+had the installed review (E2E-003), an assistive-technology review or WCAG
+certification.
+
+- **The list.** A Session's journal now reaches back past this OpenCode process.
+  Each entry still says when Loom recorded it, which configured agent acted, and
+  whether Loom observed the step or the agent reported it. A tool call adds the
+  tool and "Host status: completed" or "Host status: error"; a skill load or
+  review lens adds which one; an agent's record adds its verdict (as the agent's
+  own) and the first 200 characters of its text, marked as an excerpt when cut.
+  An answer to a multi-choice question never shows an excerpt.
+- **Entry details.** Every entry has one **Entry details** button, a native
+  disclosure: it keeps focus, adds no history entry and shows Loom's own record in
+  place, labelled "Loom's record of this step (some stored fields are not shown)".
+  Authored text is shown whole, exactly as recorded, and is never an original.
+  Tool inputs, results and error text, skill text and every fingerprint are not
+  shown; the detail says that Loom kept only a fingerprint and not the content. A
+  reported completion is called the agent's own report, never verification, and a
+  call's host status is called the host's status for the call, never the task's
+  success.
+- **Links.** A detail links only along relations Loom validated when it wrote the
+  record: a record to the observations it cites in the same Session ("Only cited
+  records from this Session are linked here."), an answer to its question, a
+  tool finish to its start and back. Following one is a destination with a named
+  return ("Back to the QA entry", or "Back to the Answer entry in Session 1" when
+  it crosses Sessions). The target opens focused and expanded, reached by reading
+  the journal from its first page. The return, Back and Forward read everything
+  again and bring back the reading position, the focus on the invoking link and
+  the entries that were open. A target that is no longer there is "This view
+  changed".
+- **Plan.** A task's last report is a link to the exact entry that decided the
+  task's status, in the reporting Session's journal, with the report's own agent,
+  time and Plan revision as its text, and the named return "Back to the Plan".
+  There is no link where the owner could not establish one, and no placeholder.
+- **A Session that has left this site's scope** (moved or deleted) shows only what
+  this OpenCode instance itself recorded for it: kind, time and agent, no entry
+  details, and the fixed line "Showing only what this OpenCode instance itself
+  recorded for this Session." It never says why. A page read from the other scope
+  is "This view changed".
+- **Notes.** The coverage note is the one fixed text of ADR-007 section 5, with
+  ADR-008's passage ("Dispatch prompt unavailable. Return unavailable. This site
+  does not show which call sent work to a child Session.") verbatim, identical for
+  every Session. A Session with no record Loom can show says "Loom has no records
+  it can show for this Session" and never that nothing happened.
+- **Text and widths.** Every recorded or authored value is set as text only, in an
+  isolated block that wraps at any character, so markup, `javascript:` text and
+  direction controls stay text and the page does not scroll sideways at 320 px.
+  Controls are native buttons and links in reading order, with no positive tab
+  stops.
+- **Still not built:** a link along a citation to another Session's record
+  (ADR-007 "Cross-Session citations"), a tool's input or result, the dispatch
+  prompt and subagent return (ADR-008), the team panel and portraits, the overlap
+  strip, grouping by working directory, and several projects.
 
 ## Assignment evidence on the local site (ADR-008)
 
@@ -446,11 +507,10 @@ What this changes in the design above:
   "Dispatch prompt unavailable. Return unavailable. This site does not show
   which call sent work to a child Session."
 
-**Not yet on the page.** The shipped Session journal does not show that
-passage. It is wording accepted for the page's next change, to be checked then
-by the local tests listed in ADR-008's Confirmation and by M3's installed
-review. Until then the current behavior is the one described under "Second
-slice" above.
+**On the page since the fourth slice (below).** The coverage note now carries
+that passage verbatim, identical for every Session. It is built and checked
+locally on the t3-5 candidate, not integrated and not yet checked by M3's
+installed review (E2E-003).
 
 **Still unmet.** BR-010's "follow a native assignment into child evidence" and
 "inspect an original and return", and the assignment-to-child drill-down in M4
@@ -511,7 +571,8 @@ slice above changes what opening a Session shows. The first slice delivered:
 - [Compare Plans (US-010)](../user-stories/us-010-compare-action-plans.md) · [Switch Actions (SC-010)](../scenarios/sc-010-switch-action-plans.md)
 - [Access changes and restart (SC-011)](../scenarios/sc-011-recover-journal-access.md)
 - [Local Session discovery boundaries (ARD-021)](../../architecture/design/ard-021-paired-local-session-discovery.md) and [ADR-004](../../architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md) — proposed boundaries and the neutral catalog slice, not a permission grant.
-- [Assignment prompt, launch receipt and return unavailable on the local site (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md) — static disposition; the fixed coverage passage is not yet on the page.
+- [Assignment prompt, launch receipt and return unavailable on the local site (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md) — static disposition; the fixed coverage passage is on the page from the fourth slice.
+- [Retained Session journal and entry evidence (ADR-007)](../../architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md) — what the fourth slice shows and why.
 - [Witnessed Session timeline and its §B release contract (ADR-005)](../../architecture/decisions/adr-005-live-witnessed-session-timeline.md) — what the journal may show and why.
 - [Session–Action associations and Plans by Action (ADR-006)](../../architecture/decisions/adr-006-session-action-associations-and-plans.md) — what Related Actions and the Plan view may show and why.
 - [Progressive navigation (QS-006)](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md) — separate qualification, not established by the design.

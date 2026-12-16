@@ -15,11 +15,12 @@ authorization. The outcome is within existing authority and needed no user
 answer. **No user choice is offered.** Static decision: no code, capture,
 persistence, configuration or runtime change.
 
-**Current implemented behavior.** None of this is built. The shipped local
-page has no assignment label, no Dispatch prompt or Subagent return disclosure,
-and does not show the fixed coverage passage below; that passage is wording
-proposed for the page's next change. The unmet promises under "What stays
-unmet" stay unmet.
+**Current implemented behavior.** No assignment label, Dispatch prompt or
+Subagent return disclosure exists, and none is planned. The page's fixed coverage
+passage below is on the t3-5 candidate (ADR-007 section 5), verbatim and
+identical for every Session; that candidate is not integrated or installed, and
+the page installed so far does not show it. The unmet promises under "What
+stays unmet" stay unmet.
 
 **Acceptance record.** The targeted critic reconciliation of this revision
 passed (QA `0a892887-7295-4a39-8b5b-8da94624c6ac`, same-session reassessment of
@@ -68,7 +69,7 @@ holds any of them exactly, attributably and eligibly for this site:
 Parent and Child Session links (ADR-005 B1) remain the only child navigation.
 They state family only, never which call sent work to the child.
 
-**Common coverage note (proposed wording; not yet on the page).** When the page
+**Common coverage note (accepted wording; on the t3-5 candidate, not yet on an installed page).** When the page
 next changes, its coverage note gains one fixed passage, identical for every
 Session and independent of any Session's contents:
 "Dispatch prompt unavailable. Return unavailable. This site does not show which
