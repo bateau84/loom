@@ -335,7 +335,7 @@ changed. The journal works for work with no Action.
 
 **Next, and what triggers it.** Plan view (M2) is built locally on the Session to
 Action associations and saved Plans that [ADR-006](../../architecture/decisions/adr-006-session-action-associations-and-plans.md)
-releases (see "Third slice"); it still needs its independent installed review.
+releases (see "Third slice").
 Evidence and assignment drill-down (M3): the source decision for the dispatch
 prompt and subagent return is made. [The assignment evidence decision (ADR-008)](../../architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md)
 accepts "unavailable" until an eligible exact source exists (see "Assignment
@@ -343,17 +343,18 @@ evidence on the local site (ADR-008)" below). Both are detailed only from the M1
 handback; neither is built, and acceptance on genuine planned and unplanned work
 (M4) needs the user's authorization for live activation first.
 
-## Third slice: Related Actions and Plan view (M2; built locally; no passed installed review yet; not activated)
+## Third slice: Related Actions and Plan view (M2; installed review passed; not activated)
 
 [ADR-006](../../architecture/decisions/adr-006-session-action-associations-and-plans.md)
 releases, for a Session the catalog admitted, the Actions that Session is directly
 tied to in Loom's own project Store and each Action's saved Plan, and the page
 now shows them. The routes and projection passed their independent review at
 `45907cd`. The page below is checked locally against the real listener, owner
-module, projection and Store and in a real desktop Chrome. An independent
-installed review of an earlier revision found two defects, corrected here (see
-"Switching views" and "Reported, never verified"); it has not yet passed that
-review (E2E-002) and is not activated.
+module, projection and Store and in a real desktop Chrome. It passed the
+independent controlled installed review E2E-002 (assessment `f0eddd16`, candidate
+`8a19251`) on ordinary OpenCode 2.5.1 and Chromium 149 at 1280 px and at 320 px
+with doubled text, with a scripted model provider and no live data, within the
+limits in the ADR's "Implementation status". It is not activated.
 
 - **Timeline is still the default.** Opening a Session shows the journal exactly
   as in the second slice. Nothing in it changes, and a Session whose Related

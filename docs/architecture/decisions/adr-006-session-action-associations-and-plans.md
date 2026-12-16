@@ -8,9 +8,8 @@ timestamp: 2026-12-16T00:00:00Z
 
 **Status:** Proposed, fourth revision. **Implemented locally** as the
 projection and routes (t2-2, independent review PASS at `45907cd`) and the
-page (t2-3); **not installed-verified** (an installed review of an earlier revision
-found two page defects, now corrected; a targeted recheck is pending) and **not
-activated**. Task links (Part B) are not built. See "Implementation status".
+page (t2-3). The page passed the independent controlled installed review
+(E2E-002, assessment `f0eddd16`, at `8a19251`); it is **not activated**. Task links (Part B) are not built. See "Implementation status".
 No user question and no further specification round is needed. It
 replaces the blocked revision `6b23336` and the earlier proposals `3ae71a6`
 and `88fa4ca` (see "Revision history"). Product basis: the user's direct
@@ -481,18 +480,19 @@ the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
 | Part | State |
 | --- | --- |
 | Owner module `src/session-actions.ts`, the two `EngineeringHistory` projections and the two gated routes | Built. Independently reviewed at `45907cd` (PASS `46a0bf26`). Not exercised on the installed plugin. |
-| The page: view links, Related Actions, Plan panels, task details, statuses, changed-view and unavailable states, Back and Forward across views | Built in t2-3 on top of `45907cd`. Checked locally against the real listener, owner module, projection and Store, and in a real desktop Chrome; see DS-004 "Third slice". An independent installed review of an earlier revision found two page defects (expanded task details lost on Back, and a report time labelled as recorded by the serving instance); both are corrected, and a targeted installed recheck is pending. |
+| The page: view links, Related Actions, Plan panels, task details, statuses, changed-view and unavailable states, Back and Forward across views | Built in t2-3 on top of `45907cd`. Passed the independent controlled installed review (E2E-002, assessment `f0eddd16`, evidence `4b87696a`) at `8a19251`; see DS-004 "Third slice". Not activated. |
 | Closed wire on the page | The page accepts only the exact answers described under "Routes and wire". Anything else (an extra key, an unknown tie, state or kind, a repeated handle, another Session's label, a revision that is not a positive integer, a parent that is not of a higher level, a dependency outside the revision) is one plain failure and nothing is rendered. |
 | History entries | A Session entry records its view and, for a Plan entry, the Plans the reader had open with their revisions and which of their task details were expanded (as positions in that revision, never text), plus how many Actions had been read. Back re-reads all of it through the same routes and opens the remembered details only in a Plan whose revision is the one read. A Plan or Action that moved since, or is no longer listed, is the changed view and nothing of the old Plan is shown. No handle, title or text goes into an address. |
 | Report times | The Plan view says "Times are when Loom recorded each report". A report retained from an earlier process is shown under that wording; the Timeline's own wording about this OpenCode instance stays on the journal. |
 | Task links (Part B) | Not built. Tasks show their status and last report without a link to a journal entry. |
 | Report text, evidence disclosures | Not built (M3). |
 
-Honest limits of what has been shown: the page checks use a fictional Store in
-a local run and the real Chrome smoke ran against the same fixture. Neither
-establishes the installed plugin, genuine past work or a restart of a real
-OpenCode instance. The installed review (E2E-002) is a controlled run; genuine
-past work is the parent acceptance at M4.
+Honest limits of what has been shown: the installed review (E2E-002) was a
+controlled run (ordinary installed plugin, desktop Chromium at 1280 and 320 CSS
+px with doubled text, a scripted local model provider, registered Loom tools, no
+live data). It does not establish genuine past work or a restart of a real
+operator's OpenCode instance (BR-010's parent acceptance at M4), task links
+(Part B), assistive-technology review or activation.
 
 ## Revision history
 

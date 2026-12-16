@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Reconciled the "Third slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its index entry after the independent controlled installed review (E2E-002, assessment `f0eddd16`): the slice passed at 1280 px and 320 px with doubled text and is not activated; the "Next" paragraph no longer says the review is outstanding.
+
 - Updated the "Third slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the installed review of the Plan view: the expanded task details of each open Plan come back on Back and Forward for the same revision only, report times are labelled as recorded by Loom (the Timeline keeps its instance wording), and the slice status says it has not yet passed the installed review. Updated the index entry.
 
 - Added "Third slice: Related Actions and Plan view" to [DS-004](design-spec/ds-004-loom-ltd-journal.md): what the page now shows and does for Plans and what is not built, and that it is checked locally but not installed-reviewed or activated. "Plan · what was intended" gained the concrete Related Actions, task detail and last-report content that [ADR-006](../architecture/decisions/adr-006-session-action-associations-and-plans.md) releases. "Entry and access" now uses the design owner's scope wording (a participating local scope, fresh reads of retained history, partial coverage shown as such); the one-instance scope note moved to the first-slice notes. Updated the index entry.
