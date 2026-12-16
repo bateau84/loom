@@ -3,289 +3,12 @@ import { createHash } from "node:crypto"
 import { createServer } from "node:net"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import type { SessionTimelinePosition } from "../src/engineering-history.js"
+import { entriesOf, FakeDom, FakeHistory, FakeNode, freePort, hex, json, linksIn, openTab, rowsOf, until, withinNode as within, withSite, type Intercept, type Sent, type Tab } from "./helpers/fake-browser.js"
 import { hostile, nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
 import { witnessedJournal, type WitnessedJournal } from "./helpers/witnessed-journal.js"
 
-// These tests serve the real page from the real listener, backed by the real
-// catalog over a fake native inventory, and run the page's own inline script
-// against it. Only the browser is simulated: a small DOM built from the served
-// markup (it refuses focus on hidden elements, as browsers do) and a history
-// that fires popstate. The real-browser check is separate (installed review).
-
-type Handler = (event: any) => void
-class Events {
-  private handlers = new Map<string, Handler[]>()
-  addEventListener(type: string, handler: Handler) { this.handlers.set(type, [...(this.handlers.get(type) ?? []), handler]) }
-  dispatch(type: string, event: object = {}) { for (const handler of this.handlers.get(type) ?? []) handler({ type, ...event }) }
-}
-
-class FakeNode extends Events {
-  readonly attributes = new Map<string, string>()
-  children: FakeNode[] = []
-  parent?: FakeNode
-  text = ""
-  constructor(readonly tag: string, private dom: FakeDom) { super() }
-  get id() { return this.attributes.get("id") ?? "" }
-  get hidden() { return this.attributes.has("hidden") }
-  set hidden(value: boolean) { if (value) this.attributes.set("hidden", ""); else this.attributes.delete("hidden") }
-  get className() { return this.attributes.get("class") ?? "" }
-  set className(value: string) { this.attributes.set("class", value) }
-  set href(value: string) { this.attributes.set("href", value) }
-  get href() { return this.attributes.get("href") ?? "" }
-  get classList() {
-    const node = this
-    return {
-      toggle(name: string, force?: boolean) {
-        const names = node.className.split(/\s+/).filter(Boolean)
-        const has = names.includes(name)
-        const want = force ?? !has
-        node.className = (want ? [...new Set([...names, name])] : names.filter(value => value !== name)).join(" ")
-        return want
-      },
-      add(name: string) { const names = node.className.split(/\s+/).filter(Boolean); node.className = [...new Set([...names, name])].join(" ") },
-      contains(name: string) { return node.className.split(/\s+/).includes(name) },
-    }
-  }
-  get textContent(): string { return this.tag === "#text" ? this.text : this.text + this.children.map(child => child.textContent).join("") }
-  set textContent(value: string) { this.children = []; this.text = String(value) }
-  setAttribute(name: string, value: string) { this.attributes.set(name, String(value)) }
-  getAttribute(name: string) { return this.attributes.get(name) ?? null }
-  removeAttribute(name: string) { this.attributes.delete(name) }
-  appendChild(child: FakeNode) { child.parent = this; this.children.push(child); return child }
-  replaceChildren(...nodes: FakeNode[]) { this.children = []; this.text = ""; for (const node of nodes) this.appendChild(node) }
-  // Like a browser, focusing brings the element into view unless told not to; geometry is the fake's simple model.
-  focus(options?: { preventScroll?: boolean }) {
-    if (!this.dom.rendered(this)) return
-    this.dom.active = this
-    if (!options?.preventScroll) this.dom.reveal(this)
-  }
-  getBoundingClientRect() { return this.dom.rect(this) }
-  contains(other: FakeNode | undefined): boolean { return !!other && (other === this || this.contains(other.parent)) }
-  click() { if (this.dom.rendered(this)) this.dispatch("click", { preventDefault() {} }) }
-  descendants(): FakeNode[] { return this.children.flatMap(child => [child, ...child.descendants()]) }
-  strings() { return [this.tag === "#text" ? this.text : this.text, ...this.attributes.values()] }
-}
-
-// The page's own stylesheet decides what is visible, so the fake reads it:
-// `display` declarations of simple selectors (tag, .class, #id, descendant
-// combinator), including rules inside @media (max-width) blocks that apply at
-// the viewport width. Later rules win; specificity, pseudo-classes and other
-// properties are not modelled, so a selector this does not understand is
-// ignored rather than guessed. A hidden Session link must not take focus.
-type DisplayRule = { selector: string[][]; display: string }
-function displayRules(css: string, viewport: number): DisplayRule[] {
-  const rules: DisplayRule[] = []
-  const walk = (text: string) => {
-    let rest = text
-    while (rest.trim()) {
-      const open = rest.indexOf("{")
-      const header = rest.slice(0, open).trim()
-      let depth = 0, close = open
-      for (let i = open; i < rest.length; i++) {
-        if (rest[i] === "{") depth++
-        else if (rest[i] === "}" && --depth === 0) { close = i; break }
-      }
-      const inner = rest.slice(open + 1, close)
-      rest = rest.slice(close + 1)
-      if (header.startsWith("@media")) {
-        const width = /\(max-width:(\d+)px\)/.exec(header)
-        if (width && viewport <= Number(width[1])) walk(inner)
-        continue
-      }
-      const display = /(?:^|;)display:([a-z-]+)/.exec(inner)?.[1]
-      if (!display) continue
-      for (const selector of header.split(",")) {
-        if (/[:\[>+~*]/.test(selector)) continue
-        rules.push({ selector: selector.trim().split(/\s+/).map(part => part.match(/[.#]?[a-zA-Z0-9_-]+/g) ?? []), display })
-      }
-    }
-  }
-  walk(css)
-  return rules
-}
-
-class FakeDom {
-  readonly byId = new Map<string, FakeNode>()
-  readonly root: FakeNode
-  readonly rules: DisplayRule[]
-  active: FakeNode | undefined
-  title = ""
-  readonly document: Events & { getElementById(id: string): FakeNode | null; createElement(tag: string): FakeNode; title: string; visibilityState: string; activeElement: FakeNode | null }
-  readonly window: Events & { scrollY: number; scrollTo(x: number, y: number): void }
-  // A minimal layout so viewport continuity can be tested apart from focus: journal entries stack below a 400 px
-  // header at `rowHeight` each; the later-activity and way-back controls sit below them; everything else is at the top.
-  scrollY = 0
-  rowHeight = 80
-  readonly viewportHeight = 700
-  private docTop(node: FakeNode): number {
-    const entries = this.get("journal").descendants().filter(candidate => candidate.tag === "li")
-    const index = entries.indexOf(node)
-    if (index >= 0) return 400 + index * this.rowHeight
-    return ["more", "back", "return"].includes(node.id) ? 400 + entries.length * this.rowHeight + 200 : 0
-  }
-  private contentHeight() { return 400 + this.get("journal").descendants().filter(node => node.tag === "li").length * this.rowHeight + 400 }
-  rect(node: FakeNode) { const top = this.docTop(node) - this.scrollY; return { top, bottom: top + (node.tag === "li" ? this.rowHeight : 40) } }
-  /** What a browser does for focus(): scroll only when the element is out of view. */
-  reveal(node: FakeNode) { const top = this.docTop(node) - this.scrollY; if (top < 0 || top > this.viewportHeight - 40) this.scrollY = this.docTop(node) }
-  scrollTo(y: number) { this.scrollY = Math.max(0, Math.min(y, Math.max(0, this.contentHeight() - this.viewportHeight))) }
-  constructor(html: string, viewport = 1280) {
-    this.root = new FakeNode("#root", this)
-    this.rules = displayRules(/<style>([\s\S]*?)<\/style>/.exec(html)![1]!.replace(/\n/g, ""), viewport)
-    const markup = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<script>[\s\S]*?<\/script>/, "")
-    const stack: FakeNode[] = [this.root]
-    const voidTags = new Set(["meta", "br", "hr", "img", "link", "input", "path"])
-    for (const [, close, tag, attributes, selfClose, text] of markup.matchAll(/<!doctype[^>]*>|<(\/?)([a-zA-Z0-9]+)([^>]*?)(\/?)>|([^<]+)/gi)) {
-      if (text !== undefined) {
-        if (text.trim()) { const node = new FakeNode("#text", this); node.text = text; stack.at(-1)!.appendChild(node) }
-        continue
-      }
-      if (!tag) continue
-      const name = tag.toLowerCase()
-      if (close) {
-        while (stack.length > 1 && stack.pop()!.tag !== name);
-        continue
-      }
-      const node = new FakeNode(name, this)
-      for (const [, key, value] of attributes!.matchAll(/([a-zA-Z-]+)(?:="([^"]*)")?/g)) node.attributes.set(key!, value ?? "")
-      if (name === "noscript") node.hidden = true
-      stack.at(-1)!.appendChild(node)
-      if (node.id) this.byId.set(node.id, node)
-      if (!selfClose && !voidTags.has(name)) stack.push(node)
-    }
-    const dom = this
-    const events = new Events()
-    this.document = Object.defineProperties(events, {
-      getElementById: { value: (id: string) => this.byId.get(id) ?? null },
-      createElement: { value: (tag: string) => new FakeNode(tag, dom) },
-      title: { get: () => dom.title, set: (value: string) => { dom.title = value } },
-      visibilityState: { get: () => "visible" },
-      activeElement: { get: () => dom.active ?? null },
-    }) as FakeDom["document"]
-    this.window = Object.defineProperties(new Events(), {
-      scrollY: { get: () => dom.scrollY },
-      scrollTo: { value: (_x: number, y: number) => dom.scrollTo(y) },
-    }) as FakeDom["window"]
-  }
-  get(id: string) {
-    const node = this.byId.get(id)
-    if (!node) throw new Error(`no element ${id}`)
-    return node
-  }
-  private matches(node: FakeNode, selector: string[][]): boolean {
-    const compound = (target: FakeNode, parts: string[]) => parts.every(part =>
-      part[0] === "." ? target.className.split(/\s+/).includes(part.slice(1)) : part[0] === "#" ? target.id === part.slice(1) : target.tag === part)
-    let at: FakeNode | undefined = node
-    for (let i = selector.length - 1; i >= 0; i--) {
-      if (i === selector.length - 1) { if (!compound(at!, selector[i]!)) return false; at = at!.parent; continue }
-      while (at && !compound(at, selector[i]!)) at = at.parent
-      if (!at) return false
-      at = at.parent
-    }
-    return true
-  }
-  /** Not rendered when hidden, or when the stylesheet's last matching rule says display:none, for it or an ancestor. */
-  rendered(node: FakeNode | undefined): boolean {
-    if (!node) return false
-    if (node.tag === "#root") return true
-    if (node.hidden) return false
-    const matching = this.rules.filter(rule => this.matches(node, rule.selector))
-    if (matching.at(-1)?.display === "none") return false
-    return this.rendered(node.parent)
-  }
-  views() { return ["list", "session", "changed", "unavailable"].filter(name => this.rendered(this.get(name === "unavailable" ? "view-unavailable" : `view-${name}`))) }
-  text(id: string) { return this.get(id).textContent }
-  links() { return this.get("sessions").descendants().filter(node => node.tag === "a") }
-  labels() { return this.links().map(node => node.textContent) }
-  visible(id: string) { return this.rendered(this.get(id)) }
-  all() { return [...this.root.descendants()].flatMap(node => node.strings()).concat(this.title) }
-}
-
-class FakeHistory {
-  entries: unknown[] = [null]
-  index = 0
-  scrollRestoration = "auto"
-  constructor(private window: Events) {}
-  get state() { return this.entries[this.index] }
-  pushState(state: unknown, _title: string, url?: unknown) {
-    if (url !== undefined) throw new Error("the page must never change its address")
-    this.entries = [...this.entries.slice(0, this.index + 1), structuredClone(state)]
-    this.index++
-  }
-  replaceState(state: unknown, _title: string, url?: unknown) {
-    if (url !== undefined) throw new Error("the page must never change its address")
-    this.entries[this.index] = structuredClone(state)
-  }
-  go(delta: number) {
-    const target = this.index + delta
-    if (target < 0 || target >= this.entries.length) return
-    this.index = target
-    setTimeout(() => this.window.dispatch("popstate", { state: this.state }), 0)
-  }
-  back() { this.go(-1) }
-  forward() { this.go(1) }
-}
-
-type Sent = { path: string; headers: Record<string, string>; body: string; init: RequestInit }
-
-async function freePort() {
-  const probe = createServer()
-  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const port = (probe.address() as { port: number }).port
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()))
-  return port
-}
-
-async function until(label: string, ready: () => boolean) {
-  for (let attempt = 0; attempt < 600; attempt++) {
-    if (ready()) return
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
-  throw new Error(`timed out waiting for ${label}`)
-}
-
-type Intercept = (path: string, body: string) => Promise<Response> | Response | void
-
-// Opens the site the way a tab would: GET the root, then run its inline script.
-// Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
-async function openTab(origin: string, intercept?: Intercept, viewport = 1280) {
-  const page = await fetch(`${origin}/`)
-  expect(page.status).toBe(200)
-  const html = await page.text()
-  const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!
-  const dom = new FakeDom(html, viewport)
-  const history = new FakeHistory(dom.window)
-  const sent: Sent[] = []
-  let fail = false
-  const tabFetch = (path: string, init: RequestInit & { headers: Record<string, string> }) => {
-    const body = String(init.body ?? "")
-    sent.push({ path, headers: { ...init.headers }, body, init })
-    if (fail) return Promise.reject(new TypeError("Failed to fetch"))
-    const injected = intercept?.(path, body)
-    if (injected) return Promise.resolve(injected)
-    return fetch(`${origin}${path}`, { ...init, headers: { ...init.headers, Origin: origin } })
-  }
-  new Function("document", "window", "location", "history", "fetch", "AbortController", "setTimeout", "clearTimeout", "crypto", script)(
-    dom.document, dom.window, { origin }, history, tabFetch, AbortController, setTimeout, clearTimeout, crypto)
-  return {
-    html, script, dom, history, sent,
-    count: (path: string) => sent.filter(request => request.path === path).length,
-    active: () => dom.active?.id || dom.active?.textContent,
-    click: (id: string) => dom.get(id).click(),
-    open: (label: string) => dom.links().find(node => node.textContent === label)!.click(),
-    setNetwork: (up: boolean) => { fail = !up },
-  }
-}
-
-const rowsOf = (count: number, extra: Partial<NativeRow> = {}): NativeRow[] => Array.from({ length: count }, (_, i) => ({ id: `ses_${i}`, ...extra }))
-
-// The site serves the real catalog and the real Session journal over a real Store and witness;
-// `site` writes facts the way the plugin's hooks do and holds the family reads.
-async function withSite<T>(inventory: ReturnType<typeof nativeInventory> | undefined, body: (origin: string, site: WitnessedJournal) => Promise<T>, options: { familyQualified?: boolean } = {}) {
-  const port = await freePort()
-  const site = inventory ? witnessedJournal(inventory, options) : undefined
-  const listener = await startDashboardListener(port, { catalog: inventory?.catalog, journal: site?.journal })
-  try { return await body(`http://127.0.0.1:${port}`, site as WitnessedJournal) } finally { await listener?.close(); inventory?.dispose(); site?.close() }
-}
+// The simulated browser (a small DOM built from the served markup, a history that fires popstate, and the real
+// listener over a real catalog, Store and witness) lives in helpers/fake-browser.ts, shared with the Plan view tests.
 
 test("the served page is inert, self-contained and allowed only by exact content hashes", async () => {
   await withSite(nativeInventory(rowsOf(2)), async origin => {
@@ -305,7 +28,7 @@ test("the served page is inert, self-contained and allowed only by exact content
     expect(markup).not.toMatch(/\son[a-z]+=|\ssrc=|\sstyle=|javascript:|https?:\/\/(?!www\.w3\.org)/i)
     // Server text can only become text; nothing is stored beyond history.state, and the address never changes.
     expect(script).not.toMatch(/localStorage|sessionStorage|indexedDB|document\.cookie|caches\b|location\.(hash|search|href|assign|replace)|innerHTML|insertAdjacentHTML|outerHTML|eval\(|new Function|WebSocket|EventSource|sendBeacon|postMessage|console\.|Authorization|Bearer/)
-    expect([...new Set([...script.matchAll(/history\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(["back", "pushState", "replaceState", "scrollRestoration", "state"])
+    expect([...new Set([...script.matchAll(/history\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(["back", "go", "pushState", "replaceState", "scrollRestoration", "state"])
     for (const call of script.matchAll(/history\.(?:push|replace)State\(([^)]*)\)/g)) expect(call[1]!.split(",").pop()!.trim()).toBe('""')
     expect(html.toLowerCase()).not.toContain("pair")
     const tab = await openTab(origin)
@@ -318,10 +41,12 @@ test("every control is a native button or link in reading order, with no web app
     const html = await (await fetch(`${origin}/`)).text()
     const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
     const buttons = [...markup.matchAll(/<button\b[^>]*>/g)].map(([tag]) => ({ id: /\bid="([^"]*)"/.exec(tag)![1], type: /\btype="([^"]*)"/.exec(tag)?.[1] }))
-    expect(buttons).toEqual(["browse", "prev", "next", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
-    expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "return", "back"])
+    expect(buttons).toEqual(["browse", "prev", "next", "more-actions", "more", "restart", "retry-unavailable"].map(id => ({ id, type: "button" })))
+    expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "go-timeline", "go-plan", "return", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
-    expect(markup).not.toMatch(/<(input|select|textarea|form|details)\b|\brole="(?!status")/)
+    expect(markup).not.toMatch(/<(input|select|textarea|form)\b|\brole="(?!status")/)
+    // The one native disclosure in the markup is Related Actions; Plan panels and task details are built by the page.
+    expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["related"])
     expect(markup.indexOf('id="skip"')).toBeLessThan(markup.indexOf("<header>"))
     expect(markup).toContain('aria-label="Project and Sessions"')
   })
@@ -764,13 +489,7 @@ test("the catalog headers are the only route to data: the page never calls the l
 })
 
 // ADR-005 section B on the page: the journal of one Session, read through the real route.
-type Tab = Awaited<ReturnType<typeof openTab>>
-const hex = (c: string) => c.repeat(64)
-const json = (body: unknown, status = 200) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
-const entriesOf = (tab: Tab) => tab.dom.get("journal").descendants().filter(node => node.tag === "li")
 const headingsOf = (tab: Tab) => tab.dom.get("journal").children.filter(node => node.tag === "h2").map(node => node.textContent)
-const within = (node: FakeNode, tag: string, cls = "") => node.descendants().find(child => child.tag === tag && (!cls || child.className === cls))
-const linksIn = (tab: Tab, id: "parent" | "children") => tab.dom.get(id).descendants().filter(node => node.tag === "a")
 const ownTime = (iso: string) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(iso))
 const dayOf = (iso: string) => new Intl.DateTimeFormat(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" }).format(new Date(iso))
 /** A crafted answer for the Session the page asked about (the page's own wire checks are under test). */

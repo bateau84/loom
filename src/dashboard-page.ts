@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto"
 
-// The local Session catalog and journal page (ADR-004, ADR-005 section B, DS-004,
-// DESIGN.md). It is served by `dashboard-listener.ts` and reads only that
-// listener's catalog and timeline routes. It shows neutral "Session N" labels,
-// the closed facts of one Session (fixed kind, recorded time, configured agent ID),
-// its Parent and Child Session links and honest limits; no title, path, record ID,
-// tool or skill name, text or Action ever reaches it. Every label, handle and
-// agent is set with textContent and never interpreted as markup. Navigation state
-// lives in history.state; the address stays "/" and carries no handle.
+// The local Session catalog, journal and Plan page (ADR-004, ADR-005 section B,
+// ADR-006, DS-004, DESIGN.md). It is served by `dashboard-listener.ts` and reads
+// only that listener's catalog, timeline, actions and plan routes. It shows neutral
+// "Session N" labels, the closed facts of one Session (fixed kind, recorded time,
+// configured agent ID), its Parent and Child Session links, the Actions Loom's
+// records tie to that Session and each one's saved Plan as written, and honest
+// limits. No path, record ID, tool or skill name, report text or native ID ever
+// reaches it. Every label, name, handle and agent is set with textContent and never
+// interpreted as markup. Navigation state lives in history.state (including the
+// view: Timeline or Plan); the address stays "/" and carries no handle.
 
 const style = String.raw`
 *{box-sizing:border-box}
@@ -65,6 +67,32 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .events li.tie{border-left:3px solid #b35425;padding-left:10px}
 .events .tie.qual{color:#973b17}
 .more{margin:14px 0 0}
+.views{display:flex;flex-wrap:wrap;gap:0 26px;border-bottom:1px solid #bcc7c5;margin:18px 0 22px}
+.views a{display:inline-block;min-height:44px;padding:10px 2px;text-decoration:none;font-weight:650;color:#506269;border-bottom:3px solid transparent}
+.views a[aria-current]{border-bottom-color:#146454;color:#146454;text-decoration:underline;text-decoration-thickness:2px}
+h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
+.text{white-space:pre-wrap}
+.related{margin:0 0 20px;border:1px solid #c6cec6;background:#f0f2eb;padding:0 16px}
+.related summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:#146454;font-weight:650}
+.related li{padding:12px 0;border-top:1px solid #d8dcd4}
+.related .name{font-weight:700}
+.related p{margin:2px 0}
+.related a{display:inline-block;min-height:44px;padding:10px 0}
+.job{border:1px solid #c6cec6;border-top:3px solid #316960;background:#fffef9;padding:16px 20px;margin:16px 0}
+.job h3{font:normal 22px/1.25 Georgia,serif;margin:4px 0 6px}
+.job .region{margin-top:12px}
+.tasks,.tasks ol{list-style:none;margin:0;padding:0}
+.tasks ol{margin-left:12px;padding-left:12px;border-left:2px solid #d8dcd4}
+.task{padding:10px 0;border-top:1px solid #e3e6df}
+.task .name{font-weight:700}
+.task p{margin:3px 0}
+.tag{font:700 12px ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:#3c6262}
+.status{display:inline-block;font:700 12px ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;padding:2px 8px;border:1px solid #728988;background:#eff0e9;color:#2f4a50}
+.status.reconfirm{border-color:#b35425;background:#faeee2;color:#973b17}
+.task details{margin:4px 0 0}
+.task summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:#146454;font-weight:650}
+.task .field{padding-left:14px;border-left:3px solid #728988;margin:6px 0}
+.task .field ul{padding-left:18px;list-style:disc}
 @media(max-width:1100px){.shell{grid-template-columns:220px minmax(0,1fr)}}
 @media(max-width:760px){
 .descriptor{display:none}.logo{font-size:24px}.logo svg{width:29px}
@@ -75,8 +103,9 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .rail-body{margin-top:12px}
 main{padding:22px 16px}.paper{padding:16px}
 .events li{grid-template-columns:minmax(0,1fr)}
+.job{padding:14px}.tasks ol{margin-left:2px;padding-left:8px}
 }
-@media(forced-colors:active){button{border:2px solid ButtonText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}}
+@media(forced-colors:active){button{border:2px solid ButtonText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
 `
 
 const script = String.raw`
@@ -91,6 +120,10 @@ const el = {
   openStatus: $("open-status"), family: $("family"), parentRow: $("parent-row"), parent: $("parent"),
   childrenRow: $("children-row"), children: $("children"), journalView: $("journal-view"), reading: $("reading-note"),
   journal: $("journal"), empty: $("journal-empty"), more: $("more"), noHistory: $("journal-unavailable"), ret: $("return"),
+  views: $("views"), goTimeline: $("go-timeline"), goPlan: $("go-plan"), related: $("related"), relatedSummary: $("related-summary"),
+  relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
+  timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
+  planStatus: $("plan-status"), plans: $("plans"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -121,6 +154,20 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-d
 const zone = (() => { try { return new Intl.DateTimeFormat().resolvedOptions().timeZone || "your time zone" } catch (error) { return "your time zone" } })()
 const reopen = "Reopen " + location.origin + "/ from this computer while Loom is running."
 
+// The closed Plan wire (ADR-006). A Plan saves no name or description of its own: its name is the Action's title.
+const MAX_ACTIONS = 50
+const MAX_LISTED = 2000   // the owner remembers at most this many Action handles for one page lifetime
+const MAX_NODES = 300
+const NODE_ID = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$/
+const STATES = ["active", "paused", "completed", "cancelled"]
+const TIES = new Map([["activity", "recorded activity"], ["plan-save", "saved the Plan"], ["selection", "current selection"]])
+const NODE_KINDS = new Map([["phase", "Phase"], ["wave", "Wave"], ["task", "Task"], ["subtask", "Subtask"]])
+// A report is the agent's own: none of these states says a task was verified.
+const PROGRESS = new Map([["open", "Open"], ["reported-complete", "Reported complete"],
+  ["needs-reconfirmation", "Needs reconfirmation"], ["validity-unknown", "Validity unknown"]])
+const REASONS = new Map([["processing-limit", "processing limit"], ["node-not-in-current-plan", "task not in the current Plan"]])
+const stamp = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+
 const epoch = (() => {
   const bytes = new Uint8Array(8)
   crypto.getRandomValues(bytes)
@@ -133,7 +180,10 @@ let links = new Map()
 let selected = ""
 let busy = false
 let reading = null   // the Session journal on screen: { target, facts, continuation, loading }
-let familyLinks = new Map()
+let familyLinks = new Map()  // controls a history entry can name as the one that opened it: family links, view links, Action links
+// The Session on screen: its Related Actions read, the view showing, and the Plan panels of this view.
+// { target, pane: "timeline" | "plan", related: { status: "ok" | "down", text, actions, continuation, loading }, panels, saved: the reading place the Timeline was left at }
+let screen = null
 
 function say(text) {
   el.announce.textContent = ""
@@ -148,7 +198,14 @@ function validState(state) {
   if (!state || state.app !== "loom-catalog" || state.epoch !== epoch || typeof state.n !== "number") return false
   if (state.view === "list") return true
   return state.view === "session" && typeof state.handle === "string" && HANDLE.test(state.handle) &&
-    typeof state.label === "string" && LABEL.test(state.label) && !!state.list
+    typeof state.label === "string" && LABEL.test(state.label) && !!state.list &&
+    (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) && Number.isInteger(state.loaded) && state.loaded >= 0 && state.loaded <= MAX_LISTED
+}
+// The Plans a Plan entry had open: two-part [Action handle, revision] entries. They say which panels to open again and which
+// revision the reader had read, so a revision that moved is the changed view rather than a splice.
+function validSeen(seen) {
+  return Array.isArray(seen) && seen.length <= MAX_ACTIONS && seen.every(open => Array.isArray(open) && open.length === 2 &&
+    typeof open[0] === "string" && HANDLE.test(open[0]) && Number.isInteger(open[1]) && open[1] >= 1)
 }
 function position(state) { return state.view === "session" ? state.list : state }
 // How far into a Session's journal the reader had read when this history entry was left: the recorded time of the
@@ -169,10 +226,16 @@ const MAX_PAGES = 1000
 // An entry, not a pixel count, so it still means something if the layout changed; separate from where focus goes.
 const positions = new Map()
 function savePosition() {
-  if (!current || current.view !== "session" || !current.id || !reading || views.session[0].hidden || el.journalView.hidden) return
+  if (!current || current.view !== "session" || !current.id || !screen || views.session[0].hidden) return
+  const related = !el.related.hidden && el.related.open === true
+  // The Plan view is read from its top; only how far down it was is kept. So is a Timeline that has no journal.
+  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related }); return }
   const items = reading.items || []
   const index = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
-  positions.set(current.id, index < 0 ? { y: window.scrollY } : { y: window.scrollY, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top })
+  const place = index < 0 ? { y: window.scrollY, related } : { y: window.scrollY, related, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
+  positions.set(current.id, place)
+  // Switching views by link makes a new entry; the journal comes back to this place when the reader returns to it.
+  screen.saved = place
 }
 // After the journal is on screen again: bring the same entry back to the same place; if it is gone, the nearest later one.
 function restoreReading(saved) {
@@ -187,7 +250,8 @@ function restoreReading(saved) {
 
 function show(name, focus) {
   for (const key of Object.keys(views)) views[key][0].hidden = key !== name
-  document.title = (name === "session" ? el.sessionHeading.textContent : views[name][2]) + " · Loom Ltd."
+  const plan = name === "session" && !!screen && screen.pane === "plan"
+  document.title = (name === "session" ? el.sessionHeading.textContent + (plan ? " · Plan" : "") : views[name][2]) + " · Loom Ltd."
   if (focus) focus.focus()
 }
 
@@ -267,6 +331,110 @@ function readJournal(result) {
   return { session: data.session, parent: data.parent, children: data.children, facts, continuation: data.continuation }
 }
 
+const isObject = value => !!value && typeof value === "object" && !Array.isArray(value)
+const keysOf = value => Object.keys(value).sort().join()
+const textOf = (value, max) => typeof value === "string" && value.length <= max
+const listOf = (value, max, each) => Array.isArray(value) && value.length <= max && value.every(each)
+const unavailableAnswer = data => data.status === "unavailable" && keysOf(data) === "status"
+
+// The exact Actions answer of ADR-006, or null for anything else. Order is the owner's: oldest-created Action first.
+function readActions(result) {
+  const data = result.data
+  if (result.status !== 200 || !isObject(data)) return null
+  if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
+  if (keysOf(data) !== "actions,continuation,session" || !isLink(data.session)) return null
+  if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
+  if (!Array.isArray(data.actions) || data.actions.length > MAX_ACTIONS) return null
+  const actions = [], seen = new Set()
+  for (const item of data.actions) {
+    if (!isObject(item) || keysOf(item) !== "goal,handle,plan,state,ties,title") return null
+    if (typeof item.handle !== "string" || !HANDLE.test(item.handle) || seen.has(item.handle)) return null
+    if (!textOf(item.title, 4000) || !textOf(item.goal, 100000) || !STATES.includes(item.state)) return null
+    // Which ties apply, in the owner's fixed order; an Action is only listed because at least one does.
+    if (!Array.isArray(item.ties) || item.ties.length < 1 || item.ties.length > TIES.size) return null
+    const order = [...TIES.keys()]
+    if (!item.ties.every((tie, index) => order.includes(tie) && (index === 0 || order.indexOf(tie) > order.indexOf(item.ties[index - 1])))) return null
+    const plan = item.plan
+    if (!isObject(plan)) return null
+    if (plan.state === "saved") {
+      if (keysOf(plan) !== "revision,state" || !Number.isInteger(plan.revision) || plan.revision < 1 || plan.revision > 1000000000) return null
+    } else if ((plan.state !== "none" && plan.state !== "unavailable") || keysOf(plan) !== "state") return null
+    seen.add(item.handle)
+    actions.push({ handle: item.handle, title: item.title, goal: item.goal, state: item.state, ties: item.ties,
+      plan: plan.state === "saved" ? { state: "saved", revision: plan.revision } : { state: plan.state } })
+  }
+  return { session: data.session, actions, continuation: data.continuation }
+}
+
+function readProgress(value) {
+  if (!isObject(value) || !PROGRESS.has(value.state) || !Object.keys(value).every(key => ["state", "reason", "last_report"].includes(key))) return null
+  if (value.reason !== undefined && !REASONS.has(value.reason)) return null
+  const progress = { state: value.state, reason: value.reason }
+  const report = value.last_report
+  if (report !== undefined) {
+    if (!isObject(report) || !Object.keys(report).every(key => ["kind", "revision", "agent", "recorded_at"].includes(key))) return null
+    if ((report.kind !== "completion" && report.kind !== "reopen") || typeof report.agent !== "string" || !AGENT.test(report.agent)) return null
+    if (report.revision !== undefined && !(Number.isInteger(report.revision) && report.revision >= 1 && report.revision <= 1000000000)) return null
+    if (report.recorded_at !== undefined && !(typeof report.recorded_at === "string" && WHEN.test(report.recorded_at) && !Number.isNaN(Date.parse(report.recorded_at)))) return null
+    progress.report = { kind: report.kind, revision: report.revision, agent: report.agent, at: report.recorded_at }
+  }
+  return progress
+}
+
+// One task of a saved Plan, key by key. Optional keys appear only when saved and are never replaced.
+function readNode(raw, shown) {
+  const keys = ["id", "kind", "title", "parent", "depends_on", "outcome", "context", "criteria", "agent", "roles", "skills", "progress"]
+  if (!isObject(raw) || !Object.keys(raw).every(key => keys.includes(key))) return null
+  if (typeof raw.id !== "string" || !NODE_ID.test(raw.id) || !NODE_KINDS.has(raw.kind) || typeof raw.title !== "string" || raw.title.length < 1 || raw.title.length > 500) return null
+  if (raw.parent !== undefined && !(typeof raw.parent === "string" && NODE_ID.test(raw.parent))) return null
+  for (const key of ["outcome", "context", "agent"]) if (raw[key] !== undefined && !textOf(raw[key], 8000)) return null
+  const each = item => textOf(item, 2000)
+  for (const key of ["criteria", "roles", "skills"]) if (raw[key] !== undefined && !listOf(raw[key], 50, each)) return null
+  if (raw.depends_on !== undefined && !listOf(raw.depends_on, 50, item => typeof item === "string" && NODE_ID.test(item))) return null
+  const node = { id: raw.id, kind: raw.kind, title: raw.title }
+  for (const key of ["parent", "depends_on", "outcome", "context", "criteria", "agent", "roles", "skills"]) if (raw[key] !== undefined) node[key] = raw[key]
+  if (raw.progress !== undefined) {
+    if (!shown) return null
+    node.progress = readProgress(raw.progress)
+    if (!node.progress) return null
+  }
+  return node
+}
+
+// The exact Plan answer of ADR-006 for one Action, or null for anything else.
+function readPlan(result) {
+  const data = result.data
+  if (result.status !== 200 || !isObject(data)) return null
+  if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
+  if (keysOf(data) !== "action,plan,session" || !isLink(data.session)) return null
+  if (!isObject(data.action) || keysOf(data.action) !== "handle,title" || typeof data.action.handle !== "string" || !HANDLE.test(data.action.handle) || !textOf(data.action.title, 4000)) return null
+  const plan = data.plan
+  if (!isObject(plan)) return null
+  const answer = { session: data.session, action: data.action }
+  if (plan.state === "none" || plan.state === "unavailable") return keysOf(plan) === "state" ? { ...answer, state: plan.state } : null
+  const wanted = plan.saved_by === undefined ? "nodes,progress,revision,state" : "nodes,progress,revision,saved_by,state"
+  if (plan.state !== "saved" || keysOf(plan) !== wanted || !Number.isInteger(plan.revision) || plan.revision < 1 || plan.revision > 1000000000) return null
+  if (plan.saved_by !== undefined && !(typeof plan.saved_by === "string" && AGENT.test(plan.saved_by))) return null
+  if ((plan.progress !== "shown" && plan.progress !== "withheld") || !Array.isArray(plan.nodes) || plan.nodes.length > MAX_NODES) return null
+  const nodes = [], ids = new Set()
+  for (const raw of plan.nodes) {
+    const node = readNode(raw, plan.progress === "shown")
+    if (!node || ids.has(node.id)) return null
+    ids.add(node.id)
+    nodes.push(node)
+  }
+  // The saved structure is complete or it is not shown: every parent and dependency is a task of this revision and a
+  // parent is always of a higher level (phase, wave, task, subtask), as the Plan tool saves it. That also makes every
+  // task reachable from a top-level one, so nothing is dropped from the reading order and nesting stays four deep.
+  const level = new Map([...NODE_KINDS.keys()].map((kind, index) => [kind, index]))
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  for (const node of nodes) {
+    const parent = node.parent === undefined ? undefined : byId.get(node.parent)
+    if ((node.parent !== undefined && (!parent || level.get(parent.kind) >= level.get(node.kind))) || (node.depends_on || []).some(id => !ids.has(id))) return null
+  }
+  return { ...answer, state: "saved", revision: plan.revision, savedBy: plan.saved_by, progress: plan.progress, nodes }
+}
+
 // A named problem state. The old rail is cleared: stale Sessions must not sit
 // beside a message that says the view can't be trusted.
 function problem(name, text) {
@@ -275,10 +443,13 @@ function problem(name, text) {
   selected = ""
   // The Session on screen is no longer trusted either: nothing of it stays in the page.
   reading = null
+  screen = null
   familyLinks = new Map()
   el.journal.replaceChildren()
   el.parent.replaceChildren()
   el.children.replaceChildren()
+  el.relatedList.replaceChildren()
+  el.plans.replaceChildren()
   renderRows()
   el.prev.hidden = true
   el.next.hidden = true
@@ -370,7 +541,9 @@ async function openJournal(target, via, key) {
   const base = position(current)
   const mine = ++nav
   say("Opening " + target.label + "…")
-  const result = await post("/catalog/session/timeline", { handle: target.handle })
+  // The Actions come with the journal so the views are decided before anything is shown; the journal never waits on
+  // them being available, and a failed Actions read only says so (the Timeline stays usable).
+  const [found, result] = await Promise.all([post("/catalog/session/actions", { handle: target.handle }), post("/catalog/session/timeline", { handle: target.handle })])
   if (mine !== nav) return
   if (result.status === 0) {
     const text = "Couldn't open " + target.label + ". " + noAnswer(result)
@@ -389,6 +562,8 @@ async function openJournal(target, via, key) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
     return
   }
+  const related = relatedOf(found, target)
+  if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   // The departing entry remembers which control opened this Session (focus), and this Session entry remembers
   // which entry opened it (openedFrom). Only a traversal from this entry back to that one is a return that puts focus
   // on the invoking control; any other way into the departing entry (from the list, a Forward) is ordinary. Where the
@@ -399,9 +574,9 @@ async function openJournal(target, via, key) {
   // whether the browser's own Back already reaches the list.
   current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: target.handle, label: target.label,
     from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
-    ...(page.unavailable ? {} : markOf(page.facts)) }
+    pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, ...(page.unavailable ? {} : markOf(page.facts)) }
   history.pushState(current, "")
-  enterSession(target, via, page, "")
+  enterSession(target, via, page, "", undefined, { pane: "timeline", related })
 }
 
 function familyLink(link, key, via) {
@@ -468,7 +643,35 @@ function renderFacts(from) {
   return focus
 }
 
-function enterSession(target, via, page, focusKey, saved) {
+// What the Actions route said, as the Session screen holds it. Unavailable and unreachable are the one quiet note:
+// they never say the Session has no Actions or Plans. Null is an answer that is not the closed wire.
+function relatedOf(found, target) {
+  if (found.status === 0) return { status: "down", text: "Related Actions and Plans couldn't be read. " + noAnswer(found), actions: [], continuation: null }
+  const answer = readActions(found)
+  if (!answer) return null
+  if (answer.unavailable) return { status: "down", text: "Related Actions and Plans aren't available for this Session right now. That is not a statement that it has none.", actions: [], continuation: null }
+  if (answer.session.handle !== target.handle || answer.session.label !== target.label) return null
+  return { status: "ok", text: "", actions: answer.actions, continuation: answer.continuation, loading: false }
+}
+// The Actions read again as far as the reader had read them: the first page, then continuations until the count Actions are
+// covered or the list ends. A later page that is not the same Session's, or repeats a handle, is the changed view.
+async function readRelated(target, count) {
+  let found = await post("/catalog/session/actions", { handle: target.handle })
+  let related = relatedOf(found, target)
+  for (let pages = 1; related && related.status === "ok" && related.actions.length < count && related.continuation !== null && pages < MAX_LISTED / MAX_ACTIONS; pages++) {
+    found = await post("/catalog/session/actions", { handle: target.handle, continuation: related.continuation })
+    if (found.status === 0) return { related: relatedOf(found, target), found }
+    const next = readActions(found)
+    if (!next) return { related: null, found }
+    const known = new Set(related.actions.map(action => action.handle))
+    if (next.unavailable || next.session.handle !== target.handle || next.session.label !== target.label || next.actions.some(action => known.has(action.handle))) return { related: { status: "changed" }, found }
+    related = { ...related, actions: related.actions.concat(next.actions), continuation: next.continuation }
+  }
+  return { related, found }
+}
+const readable = related => related.actions.filter(action => action.plan.state === "saved")
+
+function enterSession(target, via, page, focusKey, kept, extra) {
   selected = target.handle
   for (const [handle, link] of links) {
     link.className = handle === selected ? "sel" : ""
@@ -480,6 +683,7 @@ function enterSession(target, via, page, focusKey, saved) {
   el.parent.replaceChildren()
   el.children.replaceChildren()
   reading = null
+  screen = { target, pane: extra.pane, related: extra.related, panels: new Map(), saved: undefined }
   if (page.unavailable) {
     el.family.hidden = true
     el.journalView.hidden = true
@@ -510,16 +714,392 @@ function enterSession(target, via, page, focusKey, saved) {
   el.ret.hidden = !via
   if (via) el.ret.textContent = "Back to " + via.label
   setRail(false)
+  renderRelated()
+  renderViews()
+  if (extra.pane === "plan") renderPlans(extra.plans || new Map())
+  applyPane()
   // Reading position and focus are separate. The view is shown, the position is restored, then focus goes to the
   // invoking link (brought into view, so it is never hidden) or to the heading without moving the restored position.
   const invoker = focusKey && familyLinks.get(focusKey)
+  if (kept && kept.related !== undefined && !el.related.hidden) el.related.open = kept.related
   show("session", null)
-  restoreReading(saved)
-  if (invoker) invoker.focus()
-  else el.sessionHeading.focus(saved ? { preventScroll: true } : undefined)
-  say(target.label + ". " + (page.unavailable ? "History isn't available for this Session right now."
+  if (extra.pane === "plan") { if (kept) window.scrollTo(0, kept.y || 0) } else restoreReading(kept)
+  if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }) }
+  else if (extra.pane === "plan") el.planHeading.focus()
+  else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
+  say(target.label + ". " + (extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
     : page.facts.length === 0 ? "No verified activity to show."
     : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
+}
+
+function make(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
+// Related Actions (ADR-006): every Action Loom's records tie to this Session, in the owner's order, with its title,
+// goal and state as written. An Action without a saved Plan stays listed and says so; nothing is implied from a
+// Plan that is not shown. The list is in both views: it is the Session's, not a filter of the Timeline.
+function relatedItem(action, index) {
+  const item = make("li")
+  item.setAttribute("tabindex", "-1")
+  const name = make("p", "name text", action.title)
+  name.setAttribute("id", "rt-" + index)
+  item.appendChild(name)
+  item.appendChild(make("p", "note text", "Goal: " + action.goal))
+  item.appendChild(make("p", "note", "State: " + action.state + " · Tied to this Session by: " + action.ties.map(tie => TIES.get(tie)).join(", ")))
+  if (action.plan.state === "saved") {
+    const link = make("a", "", "View Plan · Revision " + action.plan.revision)
+    link.setAttribute("id", "rl-" + index)
+    link.setAttribute("aria-labelledby", "rl-" + index + " rt-" + index)
+    link.href = "/"
+    link.addEventListener("click", event => { event.preventDefault(); void openAction(action.handle) })
+    familyLinks.set("action:" + action.handle, link)
+    item.appendChild(link)
+  } else item.appendChild(make("p", "note", action.plan.state === "none" ? "No saved Plan" : "Plan unavailable"))
+  return item
+}
+
+function renderRelated() {
+  const related = screen.related
+  el.relatedNote.hidden = related.status !== "down"
+  el.relatedNote.textContent = related.status === "down" ? related.text : ""
+  const shown = related.status === "ok" && related.actions.length > 0
+  el.related.hidden = !shown
+  el.relatedList.replaceChildren()
+  el.moreActions.hidden = !shown || related.continuation === null
+  el.moreActions.setAttribute("aria-disabled", "false")
+  if (!shown) return
+  const count = related.actions.length
+  el.relatedSummary.textContent = "Related Actions · " + (count === 1 ? "1 Action" : count + " Actions") + (related.continuation === null ? "" : " shown")
+  related.actions.forEach((action, index) => el.relatedList.appendChild(relatedItem(action, index)))
+}
+
+// Plan is offered only when at least one associated Plan is readable; otherwise Timeline stands alone, with no
+// disabled control, empty tab or prompt (SC-008).
+function renderViews() {
+  const plans = screen.related.status === "ok" && readable(screen.related).length > 0
+  el.views.hidden = !plans
+  familyLinks.set("view:timeline", el.goTimeline)
+  familyLinks.set("view:plan", el.goPlan)
+  for (const [link, pane] of [[el.goTimeline, "timeline"], [el.goPlan, "plan"]]) {
+    if (screen.pane === pane) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current")
+  }
+}
+
+function applyPane() {
+  const plan = screen.pane === "plan"
+  el.timelinePane.hidden = plan
+  el.planView.hidden = !plan
+}
+
+const planAnnouncement = () => {
+  const count = readable(screen.related).length
+  return (count === 1 ? "Plan. 1 Plan." : "Plans by Action. " + count + " Plans.")
+}
+
+// A Plan as saved, in reading order: the hierarchy, every task's name and dependencies verbatim, each task's reported
+// status and its saved details on expansion. Nothing here says a task was verified; a status is what an agent reported.
+function field(label, body) {
+  const box = make("div", "field")
+  box.appendChild(make("p", "tag", label))
+  if (typeof body === "string") box.appendChild(make("p", "text", body))
+  else {
+    const list = make("ul")
+    for (const entry of body) list.appendChild(make("li", "text", entry))
+    box.appendChild(list)
+  }
+  return box
+}
+
+function progressLines(progress) {
+  const box = make("div")
+  const line = make("p")
+  line.appendChild(make("span", progress.state === "needs-reconfirmation" || progress.state === "validity-unknown" ? "status reconfirm" : "status", PROGRESS.get(progress.state)))
+  if (progress.reason) line.appendChild(make("span", "note", " · Reason: " + REASONS.get(progress.reason)))
+  box.appendChild(line)
+  const report = progress.report
+  if (report) {
+    box.appendChild(make("p", "note", (report.kind === "completion" ? "Completion" : "Reopening") + " reported by " + report.agent +
+      (report.at ? ", recorded " + stamp.format(new Date(report.at)) : "") + (report.revision ? ", against Plan revision " + report.revision : "")))
+    box.appendChild(make("p", "note", "Reported by the agent, not independently checked"))
+  }
+  return box
+}
+
+function taskBox(node, byId) {
+  const box = make("div", "task")
+  box.appendChild(make("p", "tag", NODE_KINDS.get(node.kind) + " · " + node.id))
+  box.appendChild(make("p", "name text", node.title))
+  if (node.progress) box.appendChild(progressLines(node.progress))
+  if (node.depends_on && node.depends_on.length) box.appendChild(make("p", "note text", "Depends on: " + node.depends_on.map(id => byId.get(id).title + " (" + id + ")").join("; ")))
+  const fields = []
+  for (const [key, label] of [["outcome", "Outcome"], ["context", "Context"]]) if (node[key]) fields.push(field(label, node[key]))
+  for (const [key, label] of [["criteria", "Acceptance criteria"]]) if (node[key] && node[key].length) fields.push(field(label, node[key]))
+  if (node.agent) fields.push(field("Planned agent", node.agent))
+  for (const [key, label] of [["roles", "Planned roles"], ["skills", "Planned skills"]]) if (node[key] && node[key].length) fields.push(field(label, node[key]))
+  if (fields.length) {
+    const details = make("details")
+    details.appendChild(make("summary", "", "Task details"))
+    for (const part of fields) details.appendChild(part)
+    box.appendChild(details)
+  }
+  return box
+}
+
+function taskTree(plan) {
+  const byId = new Map(plan.nodes.map(node => [node.id, node]))
+  const children = new Map(), top = []
+  for (const node of plan.nodes) {
+    if (node.parent === undefined) top.push(node)
+    else children.set(node.parent, (children.get(node.parent) || []).concat(node))
+  }
+  const build = nodes => {
+    const list = make("ol")
+    for (const node of nodes) {
+      const item = make("li")
+      item.appendChild(taskBox(node, byId))
+      if (children.has(node.id)) item.appendChild(build(children.get(node.id)))
+      list.appendChild(item)
+    }
+    return list
+  }
+  const root = build(top)
+  root.className = "tasks"
+  return root
+}
+
+function showPlan(panel, plan) {
+  panel.region.replaceChildren()
+  panel.region.appendChild(make("p", "note", "Revision " + plan.revision + (plan.savedBy ? " · saved by " + plan.savedBy : "")))
+  if (plan.progress === "withheld") panel.region.appendChild(make("p", "note", "Progress isn't available for this Plan"))
+  if (plan.nodes.length === 0) panel.region.appendChild(make("p", "notice", "No tasks in this revision"))
+  else panel.region.appendChild(taskTree(plan))
+}
+
+// The Plans the reader has open on this entry, as [Action handle, revision]: what Back reads again and checks.
+function syncSeen() {
+  if (!screen || screen.pane !== "plan" || !validState(current)) return
+  current = { ...current, seen: [...screen.panels.values()].filter(panel => panel.open && !panel.loading).map(panel => [panel.action.handle, panel.action.plan.revision]) }
+  history.replaceState(current, "")
+}
+
+function addPanel(action, plan) {
+  const index = screen.panels.size
+  const section = make("section", "job")
+  section.setAttribute("aria-labelledby", "pt-" + index)
+  section.appendChild(make("p", "tag", "Plan · Revision " + action.plan.revision))
+  const title = make("h3", "text", action.title)
+  title.setAttribute("id", "pt-" + index)
+  section.appendChild(title)
+  const toggle = make("button", "quiet", "View plan · Revision " + action.plan.revision)
+  toggle.setAttribute("type", "button")
+  toggle.setAttribute("aria-expanded", "false")
+  toggle.setAttribute("aria-controls", "pb-" + index)
+  const region = make("div", "region")
+  region.setAttribute("id", "pb-" + index)
+  region.hidden = true
+  section.appendChild(toggle)
+  section.appendChild(region)
+  const panel = { action, section, toggle, region, open: false, loading: false, token: 0 }
+  toggle.addEventListener("click", () => { void togglePanel(panel) })
+  screen.panels.set(action.handle, panel)
+  el.plans.appendChild(section)
+  if (plan) { panel.open = true; toggle.setAttribute("aria-expanded", "true"); region.hidden = false; showPlan(panel, plan) }
+  return panel
+}
+
+function renderPlans(plans) {
+  el.plans.replaceChildren()
+  el.planStatus.hidden = true
+  screen.panels = new Map()
+  const list = readable(screen.related)
+  el.planHeading.textContent = list.length === 1 ? "Plan" : "Plans by Action"
+  el.planTime.textContent = "Times are when this OpenCode instance recorded each report, shown in your time zone (" + zone + ")."
+  for (const action of list) addPanel(action, plans.get(action.handle))
+}
+
+// One Plan, read fresh for an Action the list offered. It is shown only if it is that Action's saved revision as the
+// list said: a Plan revised or renamed since, or no longer saved, is a different view and is never spliced in.
+async function fetchPlan(target, action) {
+  const result = await post("/catalog/session/plan", { handle: target.handle, action: action.handle })
+  if (result.status === 0) return { failure: "network", result }
+  const answer = readPlan(result)
+  if (!answer) return { failure: "bad", result }
+  if (answer.unavailable) return { failure: "unavailable", result }
+  if (answer.session.handle !== target.handle || answer.session.label !== target.label || answer.action.handle !== action.handle) return { failure: "bad", result }
+  if (answer.state === "unavailable") return { failure: "unavailable", result }
+  if (answer.state !== "saved" || answer.revision !== action.plan.revision || answer.action.title !== action.title) return { failure: "changed", result }
+  return { plan: answer }
+}
+
+// What a failed Plan read says, and where the reader stands afterwards. Returns true when the page was replaced.
+function planFailed(outcome, name, notice) {
+  if (outcome.failure === "bad") { problem("down", "Loom gave an unexpected answer (status " + outcome.result.status + ")."); return true }
+  if (outcome.failure === "changed") { changed(); return true }
+  notice.textContent = outcome.failure === "network" ? "Couldn't open " + name + ". " + noAnswer(outcome.result)
+    : name + " isn't available right now. That is not a statement that it has no tasks."
+  notice.hidden = false
+  say(notice.textContent)
+  return false
+}
+
+async function togglePanel(panel) {
+  if (!screen || screen.pane !== "plan") return
+  if (panel.open) {
+    panel.token++
+    panel.open = false
+    panel.loading = false
+    panel.toggle.setAttribute("aria-expanded", "false")
+    panel.region.hidden = true
+    panel.region.replaceChildren()
+    syncSeen()
+    return
+  }
+  const mine = ++panel.token, owner = screen, gen = nav
+  panel.open = true
+  panel.loading = true
+  panel.toggle.setAttribute("aria-expanded", "true")
+  panel.region.hidden = false
+  panel.region.setAttribute("aria-busy", "true")
+  panel.region.replaceChildren(make("p", "note", "Loading Plan…"))
+  el.planStatus.hidden = true
+  say("Loading Plan…")
+  const outcome = await fetchPlan(owner.target, panel.action)
+  if (gen !== nav || screen !== owner || panel.token !== mine) return
+  panel.loading = false
+  panel.region.removeAttribute("aria-busy")
+  if (outcome.plan) {
+    showPlan(panel, outcome.plan)
+    syncSeen()
+    say("Plan opened. Revision " + outcome.plan.revision + ", " + (outcome.plan.nodes.length === 0 ? "no tasks." : outcome.plan.nodes.length === 1 ? "1 task." : outcome.plan.nodes.length + " tasks."))
+    return
+  }
+  panel.open = false
+  panel.toggle.setAttribute("aria-expanded", "false")
+  panel.region.hidden = true
+  panel.region.replaceChildren()
+  if (planFailed(outcome, "this Plan", el.planStatus)) return
+  panel.toggle.focus()
+}
+
+// A Plan view or Timeline view is a retraceable destination (DS-004): a new history entry on the same Session. The
+// entry before it is the one it was reached from, so Back returns there with the invoking control focused, and a
+// named return leaves the whole run of views at once.
+function viewEntry(pane, seen) {
+  return { ...current, n: current.n + 1, from: "session", focus: "", id: ++ids, switchedFrom: current.id, hops: (current.hops || 0) + 1, pane, seen, loaded: screen.related.actions.length }
+}
+
+async function switchPane(pane, key, only) {
+  if (busy || !validState(current) || current.view !== "session" || !screen || screen.pane === pane) return
+  const mine = ++nav
+  const owner = screen, target = screen.target
+  if (pane === "timeline") {
+    // The Session is already here whole; leaving the Plan view loses nothing and re-reads nothing.
+    savePosition()
+    history.replaceState({ ...current, focus: key }, "")
+    current = viewEntry("timeline", [])
+    history.pushState(current, "")
+    el.openStatus.hidden = true
+    screen.pane = "timeline"
+    renderViews()
+    applyPane()
+    show("session", null)
+    if (screen.saved) restoreReading(screen.saved); else window.scrollTo(0, 0)
+    el.timelineHeading.focus({ preventScroll: true })
+    say(target.label + ". Timeline.")
+    return
+  }
+  say("Opening Plans…")
+  const { related, found } = await readRelated(target, owner.related.actions.length)
+  if (mine !== nav || screen !== owner) return
+  if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
+  if (related.status === "changed") { changed(); return }
+  if (found.status === 0) {
+    el.openStatus.textContent = "Couldn't open Plans. " + noAnswer(found)
+    el.openStatus.hidden = false
+    say(el.openStatus.textContent)
+    const link = familyLinks.get(key); if (link) link.focus()
+    return
+  }
+  const plans = readable(related)
+  // Plan was offered, and is not any more: that is the changed view, never an empty Plan.
+  if (related.status !== "ok" || plans.length === 0 || (only && !plans.some(action => action.handle === only))) { changed(); return }
+  // One Plan opens directly; several stay collapsed, except the one an Action link named.
+  const open = only ? plans.filter(action => action.handle === only) : plans.length === 1 ? plans : []
+  const fetched = await Promise.all(open.map(action => fetchPlan(target, action)))
+  if (mine !== nav || screen !== owner) return
+  const failure = fetched.find(outcome => !outcome.plan)
+  if (failure) {
+    if (!planFailed(failure, "the Plan", el.openStatus)) { const link = familyLinks.get(key); if (link) link.focus() }
+    return
+  }
+  el.openStatus.hidden = true
+  const opened = new Map(open.map((action, index) => [action.handle, fetched[index].plan]))
+  savePosition()
+  history.replaceState({ ...current, focus: key }, "")
+  current = viewEntry("plan", open.map(action => [action.handle, action.plan.revision]))
+  history.pushState(current, "")
+  screen.related = related
+  screen.pane = "plan"
+  familyLinks = new Map([...familyLinks].filter(([name]) => !name.startsWith("action:")))
+  renderRelated()
+  renderViews()
+  renderPlans(opened)
+  applyPane()
+  show("session", null)
+  const panel = only && screen.panels.get(only)
+  if (panel) panel.toggle.focus(); else el.planHeading.focus()
+  say(target.label + ". " + planAnnouncement())
+}
+
+// A Related Actions link: open that Action's Plan, as a new view when the Timeline is showing, in place when the
+// Plan view already is. Neither chooses a Plan for the reader or hides the others.
+async function openAction(handle) {
+  if (!screen) return
+  if (screen.pane === "timeline") { await switchPane("plan", "action:" + handle, handle); return }
+  const panel = screen.panels.get(handle)
+  if (!panel) return
+  if (!panel.open) await togglePanel(panel)
+  panel.toggle.focus()
+}
+
+async function moreRelated() {
+  const owner = screen
+  if (!owner || owner.related.status !== "ok" || owner.related.loading || owner.related.continuation === null || !validState(current)) return
+  const related = owner.related, gen = nav
+  related.loading = true
+  el.moreActions.setAttribute("aria-disabled", "true")
+  say("Loading more Actions…")
+  const found = await post("/catalog/session/actions", { handle: owner.target.handle, continuation: related.continuation })
+  if (gen !== nav || screen !== owner) return
+  related.loading = false
+  el.moreActions.setAttribute("aria-disabled", "false")
+  if (found.status === 0) {
+    el.openStatus.textContent = "Couldn't load more Actions. " + noAnswer(found); el.openStatus.hidden = false
+    say(el.openStatus.textContent)
+    el.moreActions.focus()
+    return
+  }
+  const answer = readActions(found)
+  if (!answer) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
+  const known = new Set(related.actions.map(action => action.handle))
+  if (answer.unavailable || answer.session.handle !== owner.target.handle || answer.session.label !== owner.target.label || answer.actions.some(action => known.has(action.handle))) { changed(); return }
+  el.openStatus.hidden = true
+  const before = related.actions.length
+  related.actions = related.actions.concat(answer.actions)
+  related.continuation = answer.continuation
+  current = { ...current, loaded: related.actions.length }
+  history.replaceState(current, "")
+  familyLinks = new Map([...familyLinks].filter(([name]) => !name.startsWith("action:")))
+  renderRelated()
+  renderViews()
+  if (owner.pane === "plan") for (const action of answer.actions) if (action.plan.state === "saved") addPanel(action, undefined)
+  const items = [...el.relatedList.children]
+  if (items[before]) items[before].focus(); else el.moreActions.focus()
+  say(answer.actions.length === 1 ? "1 more Action added." : answer.actions.length + " more Actions added.")
 }
 
 async function more() {
@@ -592,7 +1172,8 @@ async function restore(state) {
   // Navigation intent: this is a RETURN (the invoking control is focused) only when the entry being left is the one this
   // entry opened. Arriving from the Sessions list or by a Forward is ordinary: the reading position decides, not focus.
   const departing = current
-  const returning = !!departing && departing.view === "session" && !!state.id && departing.openedFrom === state.id
+  // A view change is a return the same way: leaving a view for the entry that opened it puts focus on the view link.
+  const returning = !!departing && departing.view === "session" && !!state.id && (departing.openedFrom === state.id || departing.switchedFrom === state.id)
   current = state
   const base = position(state)
   const handle = state.view === "session" ? state.handle : ""
@@ -617,7 +1198,24 @@ async function restore(state) {
     if (!sameSession(next) || (last && next.facts.length && next.facts[0].at < last.at)) { changed(); return }
     page = { ...page, facts: page.facts.concat(next.facts), continuation: next.continuation }
   }
-  enterSession({ handle, label: state.label }, state.via || null, page, returning ? state.focus : "", positions.get(state.id))
+  // The Session's Actions are read again too. A Plan view comes back only if every Plan the reader had open is still
+  // listed at the revision they read, and each is read again; otherwise it is the changed view, not a different Plan.
+  const target = { handle, label: state.label }
+  const { related, found } = await readRelated(target, state.loaded)
+  if (mine !== nav) return
+  if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
+  if (related.status === "changed") { changed(); return }
+  const plans = new Map()
+  if (state.pane === "plan") {
+    const offered = new Map(readable(related).map(action => [action.handle, action]))
+    if (offered.size === 0 || state.seen.some(([name, revision]) => !offered.has(name) || offered.get(name).plan.revision !== revision)) { changed(); return }
+    const fetched = await Promise.all(state.seen.map(([name]) => fetchPlan(target, offered.get(name))))
+    if (mine !== nav) return
+    const failure = fetched.find(outcome => !outcome.plan)
+    if (failure) { if (failure.failure === "network") problem("down", noAnswer(failure.result)); else if (failure.failure === "bad") problem("down", "Loom gave an unexpected answer (status " + failure.result.status + ")."); else changed(); return }
+    state.seen.forEach(([name], index) => plans.set(name, fetched[index].plan))
+  }
+  enterSession(target, state.via || null, page, returning ? state.focus : "", positions.get(state.id), { pane: state.pane, related, plans })
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history
@@ -644,8 +1242,12 @@ el.retryDown.addEventListener("click", () => { void restart() })
 el.restart.addEventListener("click", () => { void restart() })
 el.back.addEventListener("click", event => { event.preventDefault(); void goBack() })
 // Only offered when this Session was opened from another one, whose entry is the previous destination.
-el.ret.addEventListener("click", event => { event.preventDefault(); if (validState(current) && current.view === "session" && current.via) history.back() })
+// The named return leaves every view of this Session at once: the Session it came from is just before the first of them.
+el.ret.addEventListener("click", event => { event.preventDefault(); if (validState(current) && current.view === "session" && current.via) history.go(-1 - (current.hops || 0)) })
 el.more.addEventListener("click", () => { void more() })
+el.moreActions.addEventListener("click", () => { void moreRelated() })
+el.goTimeline.addEventListener("click", event => { event.preventDefault(); void switchPane("timeline", "view:timeline") })
+el.goPlan.addEventListener("click", event => { event.preventDefault(); void switchPane("plan", "view:plan") })
 el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 // The departing entry is still on screen when the browser reports a Back or Forward, so its reading position is saved first.
@@ -665,6 +1267,9 @@ const mark = `<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="none" stro
 const scope = "Sessions from the OpenCode instance serving this page; other open instances aren't included."
 // ADR-005 section B: the one fixed coverage note, identical for every Session.
 const coverage = "Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing."
+// ADR-006: Actions and saved Plans come from Loom's own records for this Session, not from the witnessed journal.
+const actionsNote = "Actions Loom's records tie directly to this Session. An Action's state is a label recorded for it, not proof of delivery."
+const planNote = "Intended work, as saved. Completion reports are not independent verification."
 
 const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <header>
@@ -701,6 +1306,16 @@ const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <div id="parent-row" hidden><p>Parent Session</p><ul id="parent"></ul></div>
 <div id="children-row" hidden><p>Child Sessions</p><ul id="children"></ul></div>
 </nav>
+<nav id="views" class="views" aria-label="Session views" hidden><a href="/" id="go-timeline">Timeline</a><a href="/" id="go-plan">Plan</a></nav>
+<p id="related-note" class="notice" hidden></p>
+<details id="related" class="related" hidden>
+<summary id="related-summary"></summary>
+<p class="note">${actionsNote}</p>
+<ul id="related-list"></ul>
+<p class="more"><button type="button" class="quiet" id="more-actions" aria-disabled="false" hidden>Show more Actions</button></p>
+</details>
+<div id="timeline-pane">
+<h2 class="view" id="h-timeline" tabindex="-1">Timeline</h2>
 <div id="journal-view" hidden>
 <p class="note">${coverage}</p>
 <p class="note" id="reading-note"></p>
@@ -709,6 +1324,14 @@ const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <p class="more"><button type="button" class="quiet" id="more" aria-disabled="false" hidden>Show later activity</button></p>
 </div>
 <div class="paper" id="journal-unavailable" hidden><h2 class="doc">History isn't available for this Session right now</h2><p>Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p></div>
+</div>
+<div id="plan-view" hidden>
+<h2 class="view" id="h-plan" tabindex="-1"></h2>
+<p class="note">${planNote}</p>
+<p class="note" id="plan-time"></p>
+<p id="plan-status" class="notice warn" role="status" hidden></p>
+<div id="plans"></div>
+</div>
 <div class="actions"><a href="/" id="return" hidden></a><a href="/" id="back">Back to Sessions</a></div>
 </section>
 <section id="view-changed" aria-labelledby="h-changed" hidden>
