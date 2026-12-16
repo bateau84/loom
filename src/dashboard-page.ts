@@ -203,7 +203,7 @@ const el = {
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
   planStatus: $("plan-status"), plans: $("plans"), scopeNote: $("scope-note"),
   limits: $("coverage-limits"), columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), team: $("team"), timeLabel: $("time-label"),
-  stats: $("stats"), statsSummary: $("stats-summary"), statsStatus: $("stats-status"), statsBody: $("stats-body"), statsMembers: $("stats-members"), statsChildren: $("stats-children"),
+  statsLive: $("stats-live"), stats: $("stats"), statsSummary: $("stats-summary"), statsStatus: $("stats-status"), statsBody: $("stats-body"), statsMembers: $("stats-members"), statsChildren: $("stats-children"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -381,6 +381,7 @@ function restoreReading(saved) {
 }
 
 function show(name, focus) {
+  if (name !== "session") retireStatistics()
   for (const key of Object.keys(views)) views[key][0].hidden = key !== name
   const plan = name === "session" && !!screen && screen.pane === "plan"
   document.title = (name === "session" ? el.sessionHeading.textContent + (plan ? " · Plan" : "") : views[name][2]) + " · Loom Ltd."
@@ -687,8 +688,6 @@ function problem(name, text) {
   el.children.replaceChildren()
   el.relatedList.replaceChildren()
   el.team.replaceChildren()
-  el.statsMembers.replaceChildren()
-  el.stats.hidden = true
   el.plans.replaceChildren()
   renderRows()
   el.prev.hidden = true
@@ -1364,15 +1363,17 @@ function groupItem(group) {
   return item
 }
 
-// A child links to its own journal like the Child Sessions links do (the same key, so a return focuses that link): it is the host's
+// A child links to its own journal like the Child Sessions links do, with a key of its own so a return focuses this link: it is the host's
 // family, never a claim about which call created it.
 function childLink(session) {
   const anchor = make("a", "", session.label)
   anchor.href = "/"
+  // Its own identity, not the Child Sessions link's: a return focuses the control that was used, and the two controls are far apart.
   anchor.addEventListener("click", event => {
     event.preventDefault()
-    if (screen) void openJournal(session, { handle: screen.target.handle, label: screen.target.label }, "child:" + session.handle)
+    if (screen) void openJournal(session, { handle: screen.target.handle, label: screen.target.label }, "stat:" + session.handle)
   })
+  familyLinks.set("stat:" + session.handle, anchor)
   return anchor
 }
 
@@ -1417,18 +1418,33 @@ function renderStatistics(kept) {
   paintStatistics(screen)
 }
 
+// The one live status of the records: always rendered and outside the disclosure, so a read that finishes while the disclosure is
+// closed is still announced, and never focused. The text is set again from empty so the same words are announced again.
+function announceStatistics(text) {
+  el.statsLive.textContent = ""
+  el.statsLive.textContent = text
+}
+
 // Paints one Session's records; only the Session on screen is ever painted (loadStatistics drops an answer for any other).
 function paintStatistics(owner) {
   const state = owner.stats
   el.statsMembers.replaceChildren()
   el.statsBody.hidden = state.phase !== "ok"
   el.statsChildren.hidden = true
-  if (state.phase === "reading") { el.statsStatus.textContent = "Reading skill-load records…"; el.statsSummary.textContent = "Skill-load records · reading"; syncDesk(); return }
-  if (state.phase === "down") { el.statsStatus.textContent = state.text; el.statsSummary.textContent = "Skill-load records · " + state.short; syncDesk(); return }
+  if (state.phase === "reading") {
+    el.statsStatus.textContent = "Reading skill-load records…"; el.statsSummary.textContent = "Skill-load records · reading"
+    announceStatistics("Reading skill-load records…"); syncDesk(); return
+  }
+  if (state.phase === "down") {
+    el.statsStatus.textContent = state.text; el.statsSummary.textContent = "Skill-load records · " + state.short
+    announceStatistics(state.text); syncDesk(); return
+  }
   const [selected, ...children] = state.members
-  el.statsStatus.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). It does not update while this page is open; open the Session again to read it again."
-  el.statsSummary.textContent = "Skill-load records · " + (selected.loads === null ? "not counted" : plural(selected.loads, "load", "loads") + " in this Session") +
+  const headline = (selected.loads === null ? "not counted" : plural(selected.loads, "load", "loads") + " in this Session") +
     (children.length ? " · " + plural(children.length, "child Session", "child Sessions") : "")
+  el.statsStatus.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). It does not update while this page is open; open the Session again to read it again."
+  el.statsSummary.textContent = "Skill-load records · " + headline
+  announceStatistics("Skill-load records: " + headline + ".")
   const top = memberItem(selected)
   if (children.length > 0) {
     const kids = make("ul", "kids")
@@ -1443,8 +1459,9 @@ function paintStatistics(owner) {
 
 async function loadStatistics(owner) {
   const result = await post("/catalog/session/statistics", { handle: owner.target.handle })
-  // An answer for a Session that is no longer on screen is dropped; so is one for the same Session entered again (a later read owns the panel).
-  if (screen !== owner) return
+  // An answer for a Session that is no longer on screen is dropped, whether another Session replaced it or the reader went back to the
+  // list (retired); so is one for the same Session entered again (a later read owns the panel).
+  if (screen !== owner || owner.retired) return
   const read = result.status === 0 ? undefined : readStatistics(result, owner.target)
   // The summary says why too: with the disclosure closed it is all the reader sees.
   const down = (short, text) => ({ phase: "down", short, text })
@@ -1455,6 +1472,31 @@ async function loadStatistics(owner) {
       : { phase: "ok", read: new Date(), childrenRead: read.childrenRead, members: read.members }
     paintStatistics(owner)
   })
+  restoreInvoker(owner)
+}
+
+// Leaving the Session view for the list or another view ends the records' work: nothing of them stays in the page and an answer still
+// outstanding is dropped by loadStatistics.
+function retireStatistics() {
+  if (screen) screen.retired = true
+  el.statsMembers.replaceChildren()
+  el.statsBody.hidden = true
+  el.stats.hidden = true
+  el.statsLive.textContent = ""
+  syncDesk()
+}
+
+// A return to this Session from a child opened in the records: the Session arrived with focus on its heading, because the invoking
+// link only exists once the records are read. Once they are, focus goes to that link, but only if focus is still where the page put it
+// (a reader who moved on keeps their place). With the link gone or not on screen (a closed disclosure), it goes to the disclosure's
+// summary, the panel the reader came from.
+function restoreInvoker(owner) {
+  const back = owner.restore
+  owner.restore = undefined
+  if (!back || screen !== owner || owner.retired || document.activeElement !== back.resting) return
+  const link = familyLinks.get(back.key)
+  if (link) link.focus()
+  if (document.activeElement === back.resting) el.statsSummary.focus()
 }
 
 function enterSession(target, via, page, focusKey, kept, extra) {
@@ -1539,6 +1581,8 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     : page.facts.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.facts[arrived].kind)[0] + " entry."
     : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
+  // The invoking link of a return from a child opened in the records is not there yet; see restoreInvoker.
+  screen.restore = focusKey && focusKey.startsWith("stat:") ? { key: focusKey, resting: document.activeElement } : undefined
   void loadStatistics(screen)
   if (reading) pump(reading)
 }
@@ -2226,6 +2270,7 @@ ${sprite}
 </nav>
 <main id="main" tabindex="-1">
 <p id="announce" class="sr" role="status"></p>
+<p id="stats-live" class="sr" role="status"></p>
 <noscript><p class="notice warn">The Session list needs JavaScript. Turn it on for this page, then reload.</p></noscript>
 <section id="view-list" aria-labelledby="h-list">
 <p class="label">Local only · read-only</p>
@@ -2261,7 +2306,7 @@ ${sprite}
 </details>
 <details id="stats" class="stats" hidden>
 <summary id="stats-summary">Skill-load records</summary>
-<p class="note" id="stats-status" role="status">Reading skill-load records…</p>
+<p class="note" id="stats-status">Reading skill-load records…</p>
 <div id="stats-body" hidden>
 <p class="note">${statsNoteLoads}</p>
 <p class="note">${statsNoteWork}</p>

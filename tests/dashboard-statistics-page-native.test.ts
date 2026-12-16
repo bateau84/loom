@@ -219,9 +219,10 @@ test("unavailable, unreachable and malformed answers show one plain status with 
     unusable("a child that is not a child", body => { body.members[1].relation = "selected"; return body }, /unexpected answer/),
     unusable("an agent that is not a name", body => { body.members[0].groups[0].agent = "<img src=x onerror=alert(1)>"; return body }, /unexpected answer/),
   ]
-  for (const variant of variants) {
-    await withSite(nativeInventory(SESSIONS), async (origin, site) => {
-      family(site)
+  // One site serves every case (the answers differ per tab), so each variant stays its own case without paying for its own Store and listener.
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    for (const variant of variants) {
       const tab = await openTab(origin, mutate(origin, STATISTICS, variant.change))
       await openSession(tab, "Session 1")
       await until(`${variant.label}: status`, () => tab.dom.text("stats-status") !== "Reading skill-load records…")
@@ -230,32 +231,29 @@ test("unavailable, unreachable and malformed answers show one plain status with 
       expect(tab.dom.visible("stats-body"), variant.label).toBe(false)
       expect(members(tab), variant.label).toEqual([])
       expect(tab.dom.text("stats-summary"), variant.label).toBe("Skill-load records · unexpected answer")
+      expect(tab.dom.text("stats-live"), variant.label).toBe(tab.dom.text("stats-status"))
       // The journal is untouched: this is not the changed view.
       expect(tab.dom.views(), variant.label).toEqual(["session"])
       expect(tab.dom.visible("journal-view"), variant.label).toBe(true)
-    }, { plans: true })
-  }
-  // Unavailable is the owner's own answer: a Session that is not admitted has no records, whatever this instance witnessed.
-  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
-    family(site)
-    const tab = await openTab(origin, (path) => path === STATISTICS ? json({ status: "unavailable" }) : undefined)
-    await openSession(tab, "Session 1")
-    await until("unavailable", () => tab.dom.text("stats-status") !== "Reading skill-load records…")
-    expect(tab.dom.text("stats-status")).toBe("Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
-    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · not available")
-    expect(tab.dom.visible("stats-body")).toBe(false)
-    expect(tab.dom.visible("journal-view")).toBe(true)
-  }, { plans: true })
-  // Unreachable: a named failure, the journal still shown.
-  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
-    family(site)
-    const tab = await openTab(origin, path => path === STATISTICS ? Promise.reject(new TypeError("Failed to fetch")) : undefined)
-    await openSession(tab, "Session 1")
-    await until("unreachable", () => tab.dom.text("stats-status") !== "Reading skill-load records…")
-    expect(tab.dom.text("stats-status")).toMatch(/^Skill-load records couldn't be read\. Loom's local site couldn't be reached\./)
-    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · couldn't be read")
-    expect(members(tab)).toEqual([])
-    expect(tab.dom.views()).toEqual(["session"])
+    }
+    // Unavailable is the owner's own answer: a Session that is not admitted has no records, whatever this instance witnessed.
+    const unavailable = await openTab(origin, (path) => path === STATISTICS ? json({ status: "unavailable" }) : undefined)
+    await openSession(unavailable, "Session 1")
+    await until("unavailable", () => unavailable.dom.text("stats-status") !== "Reading skill-load records…")
+    expect(unavailable.dom.text("stats-status")).toBe("Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
+    expect(unavailable.dom.text("stats-summary")).toBe("Skill-load records · not available")
+    expect(unavailable.dom.text("stats-live")).toBe(unavailable.dom.text("stats-status"))
+    expect(unavailable.dom.visible("stats-body")).toBe(false)
+    expect(unavailable.dom.visible("journal-view")).toBe(true)
+    // Unreachable: a named failure, the journal still shown.
+    const unreachable = await openTab(origin, path => path === STATISTICS ? Promise.reject(new TypeError("Failed to fetch")) : undefined)
+    await openSession(unreachable, "Session 1")
+    await until("unreachable", () => unreachable.dom.text("stats-status") !== "Reading skill-load records…")
+    expect(unreachable.dom.text("stats-status")).toMatch(/^Skill-load records couldn't be read\. Loom's local site couldn't be reached\./)
+    expect(unreachable.dom.text("stats-summary")).toBe("Skill-load records · couldn't be read")
+    expect(unreachable.dom.text("stats-live")).toBe(unreachable.dom.text("stats-status"))
+    expect(members(unreachable)).toEqual([])
+    expect(unreachable.dom.views()).toEqual(["session"])
   }, { plans: true })
 })
 
@@ -287,6 +285,29 @@ test("an answer for a Session that is no longer on screen is dropped, and the pa
     expect(members(tab).map(textOf)).toEqual(shown)
     expect(tab.dom.text("h-session")).toBe("Session 3")
     expect(tab.dom.text("stats-body")).not.toContain("systematic-debugging")
+  }, { plans: true })
+})
+
+test("a reply for the Session the reader left through a family link, with no list in between, is dropped by the owner fence", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const gate: Array<() => void> = []
+    let first = true
+    const tab = await openTab(origin, held(origin, gate, () => first ? !(first = false) : false))
+    await openSession(tab, "Session 1")
+    await until("first read held", () => gate.length === 1)
+    // Session 2 is entered from Session 1's Child Sessions link; its own read is answered at once.
+    familyLink(tab, "Session 2").focus()
+    familyLink(tab, "Session 2").click()
+    await until("Session 2", () => tab.dom.text("h-session") === "Session 2")
+    await loaded(tab)
+    const shown = members(tab).map(textOf)
+    expect(shown.length).toBe(1)
+    release(gate) // Session 1's answer arrives now.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(members(tab).map(textOf)).toEqual(shown)
+    expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 2", "Skill loads recorded: 1"])
+    expect(tab.dom.text("stats-live")).toBe("Skill-load records: 1 load in this Session.")
   }, { plans: true })
 })
 
@@ -342,27 +363,208 @@ test("the records arrive without moving focus or what was focused, and the page 
   }, { plans: true })
 })
 
-test("a child in the records opens its own journal like the Child Sessions links do, and the way back returns to that family link", async () => {
+const held = (origin: string, gate: Array<() => void>, only?: () => boolean): Intercept => (path, body) => {
+  if (path !== STATISTICS || (only && !only())) return
+  return new Promise<Response>(resolve => gate.push(() => resolve(fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body }))))
+}
+const release = (gate: Array<() => void>) => gate.splice(0).forEach(open => open())
+const statsLink = (tab: Tab, label: string) => tab.dom.get("stats-members").descendants().find(node => node.tag === "a" && node.textContent === label)!
+const familyLink = (tab: Tab, label: string) => tab.dom.get("children").descendants().find(node => node.tag === "a" && node.textContent === label)!
+
+test("a child in the records opens its own journal, and the way back returns to the link in the records, not to the Child Sessions link", async () => {
   await withSite(nativeInventory(SESSIONS), async (origin, site) => {
     family(site)
     const tab = await openTab(origin)
     await openSession(tab, "Session 1")
     await loaded(tab)
-    const link = members(tab)[1]!.descendants().find(node => node.tag === "a")!
-    expect(link.textContent).toBe("Session 2")
+    const link = statsLink(tab, "Session 2")
     expect(members(tab)[0]!.children[1]!.descendants().some(node => node.tag === "a")).toBe(false) // The selected Session is not a link to itself.
+    expect(link).not.toBe(familyLink(tab, "Session 2"))
+    link.focus()
     link.click()
     await until("child journal", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("journal-view"))
-    expect(tab.dom.visible("return")).toBe(true)
     expect(tab.dom.text("return")).toBe("Back to Session 1")
+    // The history entry we left names the control that was used, and it is not the Child Sessions link's name.
+    const left = tab.history.entries[tab.history.index - 1] as Record<string, any>
+    expect(left.focus).toMatch(/^stat:[a-f0-9]{64}$/)
     await loaded(tab)
     expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 2", "Skill loads recorded: 1"])
     expect(tab.dom.text("stats-children")).toBe("No direct child Session is counted here.")
     tab.click("return")
     await until("returned", () => tab.dom.text("h-session") === "Session 1")
     await loaded(tab)
-    // The named return focuses the family link that opened it: the same link the Child Sessions list holds for that child.
-    expect(tab.dom.active).toBe(tab.dom.get("children").descendants().find(node => node.tag === "a" && node.textContent === "Session 2"))
+    // The panel's own link is focused, the one the reader used, below the breakdowns; the Child Sessions link is not.
+    expect(tab.dom.active).toBe(statsLink(tab, "Session 2"))
+    expect(tab.dom.active).not.toBe(familyLink(tab, "Session 2"))
+    expect(panel(tab).open).toBe(true)
+    // The Child Sessions link is still its own control with its own return.
+    familyLink(tab, "Session 3").focus()
+    familyLink(tab, "Session 3").click()
+    await until("Session 3", () => tab.dom.text("h-session") === "Session 3")
+    tab.history.back()
+    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await loaded(tab)
+    expect(tab.dom.active).toBe(familyLink(tab, "Session 3"))
+  }, { plans: true })
+})
+
+test("an ordinary browser Back restores the link in the records too, but only after the fresh read and only if the reader has not moved on", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const gate: Array<() => void> = []
+    let hold = false
+    const tab = await openTab(origin, held(origin, gate, () => hold))
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    const open = async () => {
+      statsLink(tab, "Session 3").focus()
+      statsLink(tab, "Session 3").click()
+      await until("child", () => tab.dom.text("h-session") === "Session 3")
+      await loaded(tab)
+    }
+    // 1. Held read: focus waits on the Session heading, then goes to the link when the records arrive.
+    await open()
+    hold = true
+    tab.history.back()
+    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    expect(tab.active()).toBe("h-session")
+    expect(members(tab)).toEqual([])
+    release(gate)
+    await loaded(tab)
+    expect(tab.dom.active).toBe(statsLink(tab, "Session 3"))
+    // 2. The reader moves on before the answer: focus stays where they put it.
+    hold = false
+    await open()
+    hold = true
+    tab.history.back()
+    await until("back again", () => tab.dom.text("h-session") === "Session 1")
+    const moved = tab.dom.get("stats-summary")
+    moved.focus()
+    release(gate)
+    await loaded(tab)
+    expect(tab.dom.active).toBe(moved)
+  }, { plans: true })
+  // The link is no longer in the fresh answer: focus goes to the panel the reader came from, which is visible, not left on a heading.
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    let drop = false
+    const tab = await openTab(origin, (path, body) => !drop ? undefined : mutate(origin, STATISTICS, answer => { answer.members.splice(2, 1); return answer })(path, body))
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    statsLink(tab, "Session 3").focus()
+    statsLink(tab, "Session 3").click()
+    await until("child", () => tab.dom.text("h-session") === "Session 3")
+    await loaded(tab)
+    drop = true
+    tab.history.back()
+    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await loaded(tab)
+    expect(members(tab).length).toBe(3)
+    expect(tab.dom.active).toBe(tab.dom.get("stats-summary"))
+  }, { plans: true })
+  // The reader closed the disclosure before leaving, so the link is not on screen when they return: focus goes to its summary.
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    statsLink(tab, "Session 3").focus()
+    statsLink(tab, "Session 3").click()
+    await until("child", () => tab.dom.text("h-session") === "Session 3")
+    tab.history.back()
+    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await loaded(tab)
+    expect(tab.dom.active).toBe(statsLink(tab, "Session 3"))
+    panel(tab).open = false // This history entry now has the records closed; going forward and back brings that back.
+    tab.history.forward()
+    await until("forward", () => tab.dom.text("h-session") === "Session 3")
+    await loaded(tab)
+    tab.history.back()
+    await until("back again", () => tab.dom.text("h-session") === "Session 1")
+    await loaded(tab)
+    expect(panel(tab).open).toBe(false)
+    expect(tab.dom.active).toBe(tab.dom.get("stats-summary"))
+  }, { plans: true })
+})
+
+test("a closed or open disclosure gets one live status outside it for reading, success and failure, and nothing here moves focus", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const html = await (await fetch(`${origin}/`)).text()
+    const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
+    // One polite status for the records, in the page's main area and not inside the disclosure; the status line in the body is not live.
+    expect(/<details\b[^>]*id="stats"[\s\S]*?<\/details>/.exec(markup)![0]).not.toMatch(/role="status"|stats-live/)
+    expect(markup).toMatch(/<p id="stats-live" class="sr" role="status"><\/p>/)
+    const gate: Array<() => void> = []
+    const tab = await openTab(origin, held(origin, gate))
+    await until("list", () => tab.dom.labels().length > 0)
+    const live = tab.dom.get("stats-live")
+    expect(live.textContent).toBe("")
+    const writes: string[] = []
+    const native = Object.getOwnPropertyDescriptor(FakeNode.prototype, "textContent")!
+    Object.defineProperty(live, "textContent", { get: () => native.get!.call(live), set: (value: string) => { writes.push(value); native.set!.call(live, value) }, configurable: true })
+    tab.open("Session 1")
+    await until("session", () => tab.dom.text("h-session") === "Session 1" && tab.dom.visible("journal-view"))
+    // Pending: announced when the Session arrives, with the disclosure closed (a reader's disclosure state decides nothing here).
+    panel(tab).open = false
+    expect(live.textContent).toBe("Reading skill-load records…")
+    expect(tab.active()).toBe("h-session")
+    release(gate)
+    await loaded(tab)
+    expect(live.textContent).toBe("Skill-load records: 5 loads in this Session · 3 child Sessions.")
+    expect(tab.dom.rendered(live)).toBe(true)
+    expect(tab.active()).toBe("h-session")
+    // Each update is set from empty, so the same words are announced again for the same Session.
+    expect(writes).toEqual(["", "Reading skill-load records…", "", "Skill-load records: 5 loads in this Session · 3 child Sessions."])
+  }, { plans: true })
+  // Failure while closed: the same live status says why, and the summary agrees.
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin, path => path === STATISTICS ? json({ status: "unavailable" }) : undefined)
+    await openSession(tab, "Session 1")
+    panel(tab).open = false
+    await until("unavailable", () => tab.dom.text("stats-live") !== "Reading skill-load records…")
+    expect(tab.dom.text("stats-live")).toBe("Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
+    expect(tab.active()).toBe("h-session")
+  }, { plans: true })
+})
+
+test("leaving for the Sessions list retires the records: a reply still outstanding paints nothing, and nothing of the Session stays", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const gate: Array<() => void> = []
+    const tab = await openTab(origin, held(origin, gate))
+    await openSession(tab, "Session 1")
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · reading")
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 4)
+    // Retired the moment the list is shown: no panel, no live text, no member.
+    expect(tab.dom.visible("stats")).toBe(false)
+    expect(tab.dom.text("stats-live")).toBe("")
+    release(gate)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(panel(tab).hidden).toBe(true)
+    expect(tab.dom.get("stats-body").hidden).toBe(true)
+    expect(members(tab)).toEqual([])
+    expect(tab.dom.text("stats-live")).toBe("")
+    expect(panel(tab).textContent).not.toContain("systematic-debugging") // (The hidden journal still holds its own entries; the records hold nothing.)
+    // The same Session opened again is read afresh and shows its own answer once.
+    tab.open("Session 1")
+    await until("held", () => tab.dom.views()[0] === "session" && gate.length === 1)
+    release(gate)
+    await loaded(tab)
+    expect(members(tab).length).toBe(4)
+    // Browser Back to the list while a read is outstanding is the same: a later reply is dropped.
+    tab.click("back")
+    await until("list again", () => tab.dom.views()[0] === "list")
+    tab.open("Session 1")
+    await until("open", () => tab.dom.views()[0] === "session" && gate.length === 1) // (the heading still says Session 1 from before)
+    tab.history.back()
+    await until("list by history", () => tab.dom.views()[0] === "list")
+    release(gate)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(members(tab)).toEqual([])
+    expect(panel(tab).hidden).toBe(true)
   }, { plans: true })
 })
 
