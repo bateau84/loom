@@ -144,6 +144,9 @@ export function createEntryHandles(signal: AbortSignal): EntryHandles {
       if (!keys || typeof handle !== "string" || handle.length < 40 || handle.length > ENTRY_HANDLE_CHARS || !/^[A-Za-z0-9_-]+$/.test(handle)) return undefined
       try {
         const raw = Buffer.from(handle, "base64url")
+        // One text per sealed handle: Node's decoder ignores stray trailing bits, so a handle that does not re-encode to itself is a
+        // different text for the same bytes, and is refused like any other altered one.
+        if (raw.toString("base64url") !== handle) return undefined
         const nonce = raw.subarray(0, 12), body = raw.subarray(12, raw.length - 16)
         const decipher = createDecipheriv("aes-256-gcm", keys.seal, nonce)
         decipher.setAAD(SEAL_AAD)

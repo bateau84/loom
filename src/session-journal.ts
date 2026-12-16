@@ -54,7 +54,7 @@ export function createSessionJournal(deps: {
   handles: SessionHandles
   entries: EntryHandles
   witness: SessionWitness
-  history: Pick<EngineeringHistory, "ledgerBoundary" | "sessionJournal" | "sessionEntry" | "answerQuestionSession" | "journalEligible">
+  history: Pick<EngineeringHistory, "ledgerBoundary" | "sessionJournal" | "sessionEntry" | "answerQuestionSession">
   /** One native Session read (`ctx.session.get`). */
   get(sessionID: string): Promise<Record<string, unknown>>
   /** The native direct children of one Session in this project and directory (`ctx.session.list` with `parentID`), at most 50. */
@@ -138,7 +138,11 @@ export function createSessionJournal(deps: {
     const family = continuation === undefined && read.family?.scope === scope ? read.family : undefined
     if (scope === "retained") {
       const boundary = read.boundary!
-      const page = deps.history.sessionJournal({ session_id: native, boundary, ...(after ? { after: after as JournalPosition } : {}), limit: JOURNAL_PAGE_LIMIT })
+      // The family targets' eligibility is asked of the SAME owner snapshot that reads this page (`page.family`): reading it afterwards would let
+      // another connection commit in between. Each target was admitted in this request (`family`); only an eligible one is linked.
+      const named = family ? [...(family.parent === undefined ? [] : [family.parent]), ...family.children] : []
+      const page = deps.history.sessionJournal({ session_id: native, boundary, ...(after ? { after: after as JournalPosition } : {}), limit: JOURNAL_PAGE_LIMIT,
+        ...(named.length ? { family: named } : {}) })
       if (page.status !== "available") return UNAVAILABLE_BODY
       const facts = []
       for (const fact of page.facts) {
@@ -146,9 +150,9 @@ export function createSessionJournal(deps: {
         if (entry === undefined) return UNAVAILABLE_BODY
         facts.push(releasedRetainedFact(fact, entry))
       }
-      // A link needs the target's own journal eligible in this same block (classification admitted, within its row bound) and its
-      // admission, which `family` carries from this request. Otherwise it is left out without a trace.
-      const link = (id: string): Link | undefined => deps.history.journalEligible({ session_id: id, boundary }) ? label(id) : undefined
+      // A link needs the target's own journal eligible (classification admitted, within its row bound) and its admission, which `family`
+      // carries from this request. Otherwise it is left out without a trace.
+      const link = (id: string): Link | undefined => page.family.includes(id) ? label(id) : undefined
       let parent: Link | null = null
       const children: Link[] = []
       if (family) {
@@ -225,7 +229,7 @@ export function createSessionJournal(deps: {
         if (native !== undefined && content && deps.handles.live()) {
           // 1. The read boundary and, only for an answer, the one Session its own `question_id` names. No selection exists.
           const boundary = deps.history.ledgerBoundary()
-          const asked = deps.history.answerQuestionSession({ session_id: native, record_id: content.record_id, seq: content.seq })
+          const asked = deps.history.answerQuestionSession({ session_id: native, boundary, record_id: content.record_id, seq: content.seq })
           // 2. Admission of the Session and, when the question's Session differs, of that one. At most two native reads, none for citations.
           const own = await admit(native)
           read = { boundary, admitted: own.admitted }

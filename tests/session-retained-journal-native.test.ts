@@ -663,7 +663,7 @@ test("23 wire: the key set of every kind in the list and in the detail is exactl
     for (const [index, fact] of read.facts.entries()) {
       const target = await o.entry("ses_a", body.facts[index].entry)
       const direct = history.sessionEntry({ session_id: "ses_a", boundary, record_id: fact.record_id, seq: fact.seq, sha256: fact.sha256,
-        ...(fact.kind === "answer" ? { question: { session_id: history.answerQuestionSession({ session_id: "ses_a", record_id: fact.record_id, seq: fact.seq }) ?? "ses_a", boundary, admitted: true } } : {}) })
+        ...(fact.kind === "answer" ? { question: { session_id: history.answerQuestionSession({ session_id: "ses_a", boundary, record_id: fact.record_id, seq: fact.seq }) ?? "ses_a", boundary, admitted: true } } : {}) })
       if (direct.status !== "available") throw new Error("unavailable")
       const link = (t: JournalTarget) => ({ session: t.session_id === "ses_a" ? null : o.inventory.handles.issue(t.session_id)!.handle, entry: seal(t, t.session_id), kind: t.kind, recorded_at: t.recorded_at })
       expect(JSON.parse(target).entry).toEqual(JSON.parse(JSON.stringify(releasedEntry(direct.entry, link))))

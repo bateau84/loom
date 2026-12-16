@@ -1,6 +1,10 @@
 import { test, expect } from "bun:test"
 import { workReference } from "../src/collaboration.js"
+import { Database } from "bun:sqlite"
 import { TASK_LINK_POSITIONS } from "../src/retained-journal.js"
+import { createSessionActions, PLAN_ROSTER_ATTEMPTS } from "../src/session-actions.js"
+import { sqliteConnection } from "../src/sqlite-connection.js"
+import { Store } from "../src/store.js"
 import type { NativeRow } from "./helpers/fake-native-inventory.js"
 import { actor, at, iso, ledgerFile, openOwner, withoutHandles, UNAVAILABLE_BODY, type RetainedOwner } from "./helpers/retained-owner.js"
 
@@ -13,10 +17,10 @@ import { actor, at, iso, ledgerFile, openOwner, withoutHandles, UNAVAILABLE_BODY
  * `extraTasks` further tasks with no report, and `denied` Sessions that live in another worktree. Every report has the same agent
  * and the time `iso(i)`, so two builds differ only in who reported.
  */
-async function build(reporters: string[], options: { extraTasks?: number; denied?: string[] } = {}) {
+async function build(reporters: string[], options: { extraTasks?: number; denied?: string[]; spare?: string[] } = {}) {
   const denied = new Set(options.denied ?? [])
   const names = [...new Set(reporters)]
-  const rows: NativeRow[] = [{ id: "ses_s" }, ...names.filter(name => name !== "ses_s").map(id => ({ id, ...(denied.has(id) ? { local: false } : {}) }))]
+  const rows: NativeRow[] = [{ id: "ses_s" }, ...[...new Set([...names, ...(options.spare ?? [])])].filter(name => name !== "ses_s").map(id => ({ id, ...(denied.has(id) ? { local: false } : {}) }))]
   const f = ledgerFile(), o = openOwner(f.file, rows)
   await o.listed()
   const action = o.store.create("Ship the cache", "g", actor("ses_s"))
@@ -155,3 +159,104 @@ test("19 a task link is by record identity: the deciding reopening, never a QA o
     expect(away).toEqual({ kind: "reopen", revision: report.revision, agent: "reviewer", recorded_at: iso(50) })
   } finally { s.close() }
 })
+
+
+// ADR-007 section 4 and assessment d59f3033: a probe is for ONE visible roster of deciding reports. Another connection to the same
+// Store changes that roster while the admission reads are in flight (here, between the preflight and the reads: the point at which the
+// reads are bound to the roster). The released answer is built from the roster that was probed, or the reads are redone; never a mix.
+type Built = Awaited<ReturnType<typeof build>>
+/** The Plan route over the same Store, with a hook that runs after each preflight, and a second Store connection to change things from. */
+function interleaved(s: Built, onRoster: (call: number, other: Store) => void) {
+  const db = new Database(s.f.file), other = new Store(sqliteConnection(db))
+  const history = s.o.store.engineeringHistory
+  let calls = 0
+  const actions = createSessionActions({ handles: s.o.inventory.handles, entries: s.o.inventory.entries, get: s.o.inventory.read, isLocal: s.o.inventory.isLocal,
+    signal: s.o.inventory.signal, report: () => {},
+    history: { sessionActions: input => history.sessionActions(input), sessionPlan: input => history.sessionPlan(input), ledgerBoundary: () => history.ledgerBoundary(),
+      planRoster: input => { const roster = history.planRoster(input); onRoster(++calls, other); return roster } } })
+  const session = s.o.handle("ses_s").handle
+  const action = JSON.parse(actions.list(session)).actions[0].handle as string
+  return {
+    other, prefights: () => calls,
+    read: async () => {
+      s.o.inventory.reads.length = 0
+      const sent: string[] = []
+      await actions.plan(session, action, json => sent.push(json))
+      return { text: sent[0]!, plan: (JSON.parse(sent[0]!).plan ?? {}) as { nodes: Array<{ id: string; progress?: { last_report?: Record<string, any> } }> }, reads: [...s.o.inventory.reads] }
+    },
+    close: () => db.close(true),
+  }
+}
+const completeBy = (store: Store, actionID: string, session: string, node: string, statement: string) =>
+  store.collaboration.complete(actor(session, "coder"), { work_ref: workReference(store.action(actionID), store.plan(actionID), node), statement })
+
+test("4 a roster over the cutoff that shrinks to 50 while nothing was probed is read again and linked, not released unlinked", async () => {
+  const s = await build(sessions(51))
+  const run = interleaved(s, (call, other) => {
+    if (call !== 1) return
+    other.savePlan(s.action.id, 1, other.plan(s.action.id).nodes.slice(0, 50), actor("ses_s", "planner")) // t50 is gone: 50 positions.
+  })
+  try {
+    const answer = await run.read()
+    expect(run.prefights()).toBe(2) // The roster moved once; the second read of it is the one released.
+    expect(answer.plan.nodes).toHaveLength(50)
+    expect(linked(answer.plan)).toEqual(Array.from({ length: 50 }, (_, i) => `t${i}`))
+    expect(answer.reads).toHaveLength(50) // One admission per distinct reporter, of the roster released: none for the superseded 51.
+  } finally { run.close(); s.close() }
+}, 60000)
+
+test("4 a roster under the cutoff that grows to 51 during the reads is read again, and the answer over the cutoff has no link anywhere and equals the stable one", async () => {
+  const s = await build(sessions(50), { spare: ["ses_r50"] })
+  const run = interleaved(s, (call, other) => {
+    if (call !== 1) return
+    other.savePlan(s.action.id, 1, [...other.plan(s.action.id).nodes, { id: "t50", kind: "task", title: "Task 50" }], actor("ses_s", "planner"))
+    completeBy(other, s.action.id, "ses_r50", "t50", "report 50")
+  })
+  try {
+    const answer = await run.read()
+    expect(run.prefights()).toBe(2)
+    expect(answer.plan.nodes).toHaveLength(51)
+    expect(linked(answer.plan)).toEqual([]) // Never links on a roster of 51, and never a mix of probed and unprobed positions.
+    // The 50 reads were issued while that roster was the visible one and cannot be taken back; the released roster (51) is over the
+    // cutoff, so nothing further is probed for it and no answer is built from those reads.
+    expect(answer.reads).toHaveLength(50)
+    // Equal to what the same Plan answers once it has settled.
+    const settled = await run.read()
+    expect(run.prefights()).toBe(3)
+    expect(settled.text).toBe(answer.text)
+  } finally { run.close(); s.close() }
+}, 60000)
+
+test("4 a new deciding report from an admitted Session during the reads is probed and linked: the answer is never some positions probed and the new one not", async () => {
+  const s = await build(["ses_r0", "ses_r1", "ses_r2"], { spare: ["ses_r9"] })
+  const run = interleaved(s, (call, other) => {
+    if (call === 1) other.collaboration.reopen(actor("ses_r9", "reviewer"), { action_id: s.action.id, node_id: "t1" }, "Reopened by a Session nobody had probed")
+  })
+  try {
+    const answer = await run.read()
+    expect(run.prefights()).toBe(2)
+    expect(linked(answer.plan)).toEqual(["t0", "t1", "t2"])
+    const report = answer.plan.nodes[1]!.progress!.last_report!
+    expect([report.kind, report.agent, report.entry.session]).toEqual(["reopen", "reviewer", s.o.handle("ses_r9").handle])
+    expect((await s.o.open("ses_r9", report.entry.entry)).entry).toMatchObject({ kind: "reopened", text: "Reopened by a Session nobody had probed" })
+    // First the roster that moved (its three reporters, read before the change could be seen), then the one released.
+    expect(answer.reads.slice().sort()).toEqual(["ses_r0", "ses_r0", "ses_r1", "ses_r2", "ses_r2", "ses_r9"])
+  } finally { run.close(); s.close() }
+}, 60000)
+
+test("4 a roster that settles is read once, and one that never settles is the single unavailable answer after a bounded number of reads", async () => {
+  const stable = await build(["ses_r0", "ses_r1"], { spare: ["ses_r9"] })
+  const calm = interleaved(stable, () => {})
+  try {
+    const answer = await calm.read()
+    expect([calm.prefights(), linked(answer.plan), answer.reads.length]).toEqual([1, ["t0", "t1"], 2])
+  } finally { calm.close(); stable.close() }
+  const s = await build(["ses_r0", "ses_r1"], { spare: ["ses_r9"] })
+  const run = interleaved(s, (_call, other) => { other.collaboration.reopen(actor("ses_r9", "reviewer"), { action_id: s.action.id, node_id: "t1" }, "Again " + Math.random()) })
+  try {
+    const answer = await run.read()
+    expect(answer.text).toBe(UNAVAILABLE_BODY)
+    expect(run.prefights()).toBe(PLAN_ROSTER_ATTEMPTS)
+    expect(answer.reads.length).toBeLessThanOrEqual(PLAN_ROSTER_ATTEMPTS * 2) // Each attempt probes its own two reporters at most.
+  } finally { run.close(); s.close() }
+}, 60000)

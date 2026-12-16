@@ -6,7 +6,7 @@ import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, u
 import { RECORD_KINDS, savedObservationWorkScope, type SQL, type Store } from "./store.js"
 import { EngineeringConnections, type EngineeringHistoryOwners, type EngineeringHistoryConnections } from "./engineering-trajectories.js"
 import { agentLabel, canonicalTime, FALLBACK_AGENT_LABEL } from "./record-labels.js"
-import { RetainedJournal, type EntryRead, type JournalPage, type JournalPosition, type JournalTarget, type QuestionAdmission, type TaskReport } from "./retained-journal.js"
+import { RetainedJournal, type EntryRead, type JournalPage, type JournalPosition, type JournalTarget, type PlanRoster, type QuestionAdmission, type TaskReport } from "./retained-journal.js"
 
 export type EngineeringHistoryScope = { action_id: string } | { session_id: string } | { objective_id: string }
 export type EngineeringHistoryOwnerBoundary = { objective_links: number | null; review_requests: number; review_relationships: number }
@@ -357,7 +357,8 @@ export type SessionActionPlanState = { state: "saved"; revision: number } | { st
 export type SessionActionSummary = Readonly<{ action_id: string; title: string; goal: string; state: Action["state"]; created_at: string
   ties: readonly SessionActionTie[]; plan: SessionActionPlanState }>
 export type SessionActionsPosition = Readonly<{ created_at: string; action_id: string }>
-export type SessionActionsUnavailable = "classified" | "untied" | "limit" | "read-error"
+/** "drift": the deciding reports the caller read admission for are no longer the ones this Plan answer shows (ADR-007 section 4). */
+export type SessionActionsUnavailable = "classified" | "untied" | "limit" | "read-error" | "drift"
 export type SessionActionList = { status: "available"; actions: SessionActionSummary[]; next_after: SessionActionsPosition | null }
   | { status: "unavailable"; reason: SessionActionsUnavailable }
 /** One task's reported status and its last report. `revision` is the Plan revision that report was made against,
@@ -438,13 +439,13 @@ export class EngineeringHistory {
    * `boundary`. It does not admit the Session: the caller read admission after taking `boundary` and passes the result on
    * by calling this only for an admitted Session. See `RetainedJournal.page`.
    */
-  sessionJournal(input: { session_id: string; boundary: number; after?: JournalPosition; limit?: number }): JournalPage { return this.retained.page(input) }
+  sessionJournal(input: { session_id: string; boundary: number; after?: JournalPosition; limit?: number; family?: readonly string[] }): JournalPage { return this.retained.page(input) }
   /** Owner-only (ADR-007): one fact's detail, re-checked against the same row bytes the entry handle named. */
   sessionEntry(input: { session_id: string; boundary: number; record_id: string; seq: number; sha256: string; question?: QuestionAdmission }): EntryRead {
     return this.retained.entry(input)
   }
   /** Owner-only (ADR-007): the Session of the one question an answer names, for the caller's admission read. */
-  answerQuestionSession(input: { session_id: string; record_id: string; seq: number }): string | undefined { return this.retained.answerQuestionSession(input) }
+  answerQuestionSession(input: { session_id: string; boundary: number; record_id: string; seq: number }): string | undefined { return this.retained.answerQuestionSession(input) }
   /** Owner-only (ADR-007): whether a Session's retained journal is eligible (classification admitted, within its row bound). */
   journalEligible(input: { session_id: string; boundary: number }): boolean { return this.retained.eligible(input.session_id, input.boundary) }
 
@@ -596,7 +597,7 @@ export class EngineeringHistory {
    * independently restricted, no status can be vouched for: the Plan is returned
    * with `progress: "withheld"` and no task carries a `progress` key.
    */
-  sessionPlan(input: { session_id: string; action_id: string; reporters?: ReadonlyMap<string, number> }): SessionPlanRead {
+  sessionPlan(input: { session_id: string; action_id: string; probed?: { roster: string; boundaries: ReadonlyMap<string, number> } }): SessionPlanRead {
     const session = uid(input.session_id, "session_id"), actionID = uid(input.action_id, "action_id")
     try {
       return withOwnerSnapshots([this.db], () => {
@@ -605,28 +606,30 @@ export class EngineeringHistory {
           throw new SessionActionsGap("untied")
         const action = this.store.action(actionID)
         const { plan, positions } = this.planView(action, admitted)
-        // ADR-007 section 4: every position is considered, or none beyond the cutoff. The caller supplies the reporters whose
-        // admission it read before this block; a position whose reporter it did not read simply has no link.
+        // ADR-007 section 4: every position is considered, or none beyond the cutoff. The caller read admission for ONE visible roster of
+        // deciding reports, each Session after its own boundary. Only an answer built from that same roster may be released: a roster
+        // that moved while those reads were in flight is `drift`, never an answer with some positions probed and others not.
+        if (input.probed && RetainedJournal.roster(positions).key !== input.probed.roster) throw new SessionActionsGap("drift")
         return { status: "available", action: { action_id: action.id, title: action.title }, plan,
-          task_links: input.reporters ? this.retained.taskTargets(positions, input.reporters) : new Map() }
+          task_links: input.probed ? this.retained.taskTargets(positions, input.probed.boundaries) : new Map() }
       })
     } catch (error) { return sessionActionsFailure(error) }
   }
 
   /**
-   * Owner-only, synchronous and read-only (ADR-007 section 4): the distinct Sessions that reported the deciding report of
-   * each task position the Plan answer shows, for the caller's admission reads, or none when the positions are beyond the
-   * cutoff or progress is withheld. The positions are counted from the visible answer first; this list is for efficiency.
+   * Owner-only, synchronous and read-only (ADR-007 section 4): the exact roster of deciding reports the Plan answer shows, with the
+   * distinct Sessions to read admission for (none beyond the cutoff, or when progress is withheld). The positions are counted from the
+   * visible answer first. Undefined when no answer could be built. Pass its `key` back to `sessionPlan`, which refuses a different roster.
    */
-  planReporters(input: { session_id: string; action_id: string }): string[] {
+  planRoster(input: { session_id: string; action_id: string }): PlanRoster | undefined {
     const session = uid(input.session_id, "session_id"), actionID = uid(input.action_id, "action_id")
     try {
       return withOwnerSnapshots([this.db], () => {
         const admitted = classificationAdmitted(this.db)
-        if (!this.sessionTies(session, actionID, admitted).has(actionID) || !this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(actionID)) return []
-        return RetainedJournal.reporterSessions(this.planView(this.store.action(actionID), admitted).positions)
+        if (!this.sessionTies(session, actionID, admitted).has(actionID) || !this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(actionID)) return undefined
+        return RetainedJournal.roster(this.planView(this.store.action(actionID), admitted).positions)
       })
-    } catch { return [] }
+    } catch { return undefined }
   }
 
   /** Every Action `session` is tied to, or only `only`, with the kinds of tie. Call inside a snapshot.

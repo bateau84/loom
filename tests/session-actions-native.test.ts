@@ -488,7 +488,7 @@ test("the gated routes serve exactly the owner's bytes, which are exactly the pr
       const planText = await planRoute.text()
       expect(planText).toBe((await s.planBody(handle, wire.actions[0].handle)))
       const history = s.store.engineeringHistory
-      const read = history.sessionPlan({ session_id: "ses_s", action_id: a.id, reporters: new Map([["ses_s", history.ledgerBoundary()]]) })
+      const read = history.sessionPlan({ session_id: "ses_s", action_id: a.id, probed: { roster: history.planRoster({ session_id: "ses_s", action_id: a.id })!.key, boundaries: new Map([["ses_s", history.ledgerBoundary()]]) } })
       if (read.status !== "available") throw new Error("unavailable")
       // The programmatic read and the route are one projection through one released shape.
       const issue = (target: JournalTarget) => {
@@ -551,7 +551,7 @@ test("nothing in a read yields between the Store read and the hand-over, and an 
     const broken = createSessionActions({ handles: s.inventory.handles, entries: s.inventory.entries, get: s.inventory.read, isLocal: s.inventory.isLocal,
       signal: s.inventory.signal, report: m => s.inventory.reports.push(m),
       history: { sessionActions: () => { throw new TypeError("native detail ses_secret /home/x") }, sessionPlan: () => { throw new Error("x") },
-        planReporters: () => [], ledgerBoundary: () => 0 } })
+        planRoster: () => undefined, ledgerBoundary: () => 0 } })
     expect(broken.list(s.handle("ses_s"))).toBe(UNAVAILABLE_BODY)
     expect(s.inventory.reports).toEqual(["Dashboard Session Actions failed (TypeError)"])
   })

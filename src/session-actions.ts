@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import type { EngineeringHistory, SessionActionsPosition } from "./engineering-history.js"
-import { releasedPlan } from "./retained-journal.js"
+import { releasedPlan, type PlanRoster } from "./retained-journal.js"
 import { createSessionAdmission, type EntryHandles, type SessionHandles } from "./session-catalog.js"
 import { UNAVAILABLE_BODY } from "./session-journal.js"
 
@@ -24,6 +24,8 @@ import { UNAVAILABLE_BODY } from "./session-journal.js"
 // every request re-derives the tie and re-reads the Store, so a restriction
 // that appears later withholds the next answer.
 
+/** Times the Plan route re-reads a deciding-report roster that moved while its admission reads were in flight, before answering unavailable. */
+export const PLAN_ROSTER_ATTEMPTS = 3
 /** Action handles one owner will remember. A full table makes the read unavailable; it never evicts. */
 export const ACTION_HANDLE_BOUND = 2000
 /** Continuations are revisitable (Previous/Back); the oldest one is forgotten first. */
@@ -44,7 +46,7 @@ const token = () => randomBytes(32).toString("hex")
 
 export function createSessionActions(deps: {
   handles: SessionHandles
-  history: Pick<EngineeringHistory, "sessionActions" | "sessionPlan" | "planReporters" | "ledgerBoundary">
+  history: Pick<EngineeringHistory, "sessionActions" | "sessionPlan" | "planRoster" | "ledgerBoundary">
   /** The owner's one entry codec; the journal and the Plan route share it. */
   entries: EntryHandles
   /** One native Session read, and the scope check, for the reporting Sessions' admission (ADR-007). */
@@ -117,37 +119,46 @@ export function createSessionActions(deps: {
       })
     }),
     plan: async (handle, action, send) => {
-      // Native admission reads run before the block, one per distinct reporting Session, each after that Session's own boundary read.
-      // The positions are counted from the Plan answer itself first: beyond the cutoff nothing is probed.
-      const reporters = new Map<string, number>()
-      try {
-        const self = session(handle)
-        const target = self && typeof action === "string" ? byHandle.get(action) : undefined
-        if (self && target && target.native === self.native) {
-          const reads = deps.history.planReporters({ session_id: self.native, action_id: target.action })
-            .map(id => ({ id, boundary: deps.history.ledgerBoundary() }))
-          for (const read of await Promise.all(reads.map(async read => (await admit(read.id)).admitted ? read : undefined)))
-            if (read) reporters.set(read.id, read.boundary)
-        }
-      } catch { reporters.clear() }
-      const body = guarded(() => {
-        const self = session(handle)
-        const target = self && typeof action === "string" ? byHandle.get(action) : undefined
-        // The Action handle is accepted only with the Session handle it was issued for.
-        if (!self || !target || target.native !== self.native) return UNAVAILABLE_BODY
-        const read = deps.history.sessionPlan({ session_id: self.native, action_id: target.action, reporters })
-        if (read.status !== "available") return UNAVAILABLE_BODY
-        return JSON.stringify({
-          session: { handle: self.entry.handle, label: self.entry.label },
-          action: { handle: action, title: read.action.title },
-          // Only `last_report` gains a key. A position the owner did not link, or whose handles cannot be issued, stays exactly as read.
-          plan: releasedPlan(read.plan, read.task_links, target => {
-            const reporter = deps.handles.issue(target.session_id)
-            const entry = deps.entries.seal({ session: target.session_id, seq: target.seq, record_id: target.record_id, sha256: target.sha256 })
-            return reporter && entry !== undefined ? { session: reporter.handle, entry } : undefined
-          }),
+      // Native admission reads run before the block, one per distinct reporting Session of ONE visible roster of deciding reports, each
+      // after that Session's own boundary read. The positions are counted from the Plan answer itself first: beyond the cutoff nothing is
+      // probed. The block then accepts only an answer built from that same roster. If the roster moved while the reads were in flight
+      // it is read again, never released as a mix of probed and unprobed positions; a roster that keeps moving is the unavailable answer.
+      let body = UNAVAILABLE_BODY
+      for (let attempt = 0; attempt < PLAN_ROSTER_ATTEMPTS; attempt++) {
+        const boundaries = new Map<string, number>()
+        let roster: PlanRoster | undefined
+        try {
+          const self = session(handle)
+          const target = self && typeof action === "string" ? byHandle.get(action) : undefined
+          if (self && target && target.native === self.native) {
+            roster = deps.history.planRoster({ session_id: self.native, action_id: target.action })
+            const reads = (roster?.sessions ?? []).map(id => ({ id, boundary: deps.history.ledgerBoundary() }))
+            for (const read of await Promise.all(reads.map(async read => (await admit(read.id)).admitted ? read : undefined)))
+              if (read) boundaries.set(read.id, read.boundary)
+          }
+        } catch { roster = undefined; boundaries.clear() }
+        let drifted = false
+        body = guarded(() => {
+          const self = session(handle)
+          const target = self && typeof action === "string" ? byHandle.get(action) : undefined
+          // The Action handle is accepted only with the Session handle it was issued for.
+          if (!self || !target || target.native !== self.native) return UNAVAILABLE_BODY
+          const read = deps.history.sessionPlan({ session_id: self.native, action_id: target.action, ...(roster ? { probed: { roster: roster.key, boundaries } } : {}) })
+          if (read.status === "unavailable" && read.reason === "drift") { drifted = true; return UNAVAILABLE_BODY }
+          if (read.status !== "available") return UNAVAILABLE_BODY
+          return JSON.stringify({
+            session: { handle: self.entry.handle, label: self.entry.label },
+            action: { handle: action, title: read.action.title },
+            // Only `last_report` gains a key. A position the owner did not link, or whose handles cannot be issued, stays exactly as read.
+            plan: releasedPlan(read.plan, read.task_links, target => {
+              const reporter = deps.handles.issue(target.session_id)
+              const entry = deps.entries.seal({ session: target.session_id, seq: target.seq, record_id: target.record_id, sha256: target.sha256 })
+              return reporter && entry !== undefined ? { session: reporter.handle, entry } : undefined
+            }),
+          })
         })
-      })
+        if (!drifted) break
+      }
       try { send(body) } catch { /* The connection is gone; there is nothing left to hand over. */ }
     },
   }
