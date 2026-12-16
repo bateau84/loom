@@ -150,7 +150,8 @@ test("one saved Plan opens directly; several are separate collapsed panels that 
     for (const part of ["Outcome", "TTL is honoured\nsecond line", "Context", "See ticket #12 <script>x</script>", "Acceptance criteria", "Planned agent", "coder", "Planned roles", "implementation", "Planned skills", "golang-testing"]) expect(saved).toContain(part)
     // Another reader's view, not this one's: no Action ID, no goal prose copied into a Plan, no report text.
     const everything = tab.dom.all().join("\n")
-    for (const leaked of ["REPORT-TEXT-SECRET", a.id, b.id, "ses_0"]) expect(everything).not.toContain(leaked)
+    for (const leaked of [a.id, b.id, "ses_0"]) expect(everything).not.toContain(leaked)
+    expect(tab.dom.text("plan-view")).not.toContain("REPORT-TEXT-SECRET") // The Timeline lists the agents' own text; a Plan never copies it.
     expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|REPORT-TEXT|Fix cache/)
     // A single readable Plan is opened directly and says "Plan".
   }, { plans: true })
@@ -384,27 +385,6 @@ for (const [name, mutate] of hostile) {
     }, { plans: true })
   })
 }
-
-// SEAM, deleted by t3-5 with helpers/shipped-page-wire.ts. ADR-007 section 4 adds `last_report.entry` to a linked task. The page shipped in
-// src/dashboard-page.ts accepts only `kind, revision, agent, recorded_at` there, so the real answer is one plain failure with nothing rendered.
-test("SEAM: the shipped page cannot read a Plan answer whose reported task links to its journal entry (ADR-007 section 4); not to be served until t3-5", async () => {
-  await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
-    site.record("ses_0", "coder")
-    const action = site.store.create("Linked report", "g", actor("ses_0"))
-    site.store.savePlan(action.id, 0, [node("w", "Work")], actor("ses_0"))
-    at("2026-12-10T10:30:00.000Z", () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(action, site.store.plan(action.id), "w"), statement: "done" }))
-    const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 2)
-    const post = async (path: string, body: object) => (await fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Catalog": "1" }, body: JSON.stringify(body) })).json() as Promise<any>
-    const handle = (await post("/catalog/sessions", {})).rows[0].handle as string
-    const actions = await post("/catalog/session/actions", { handle })
-    const wire = await post("/catalog/session/plan", { handle, action: actions.actions[0].handle }) as { plan: { nodes: Array<{ progress: { last_report: Record<string, unknown> } }> } }
-    expect(Object.keys(wire.plan.nodes[0]!.progress.last_report)).toEqual(["kind", "revision", "agent", "recorded_at", "entry"])
-    tab.click("go-plan"); await until("failed", () => tab.dom.views()[0] === "unavailable")
-    expect(tab.dom.text("down-text")).toBe("Loom gave an unexpected answer (status 200).")
-    expect(tab.dom.get("plans").children).toHaveLength(0)
-  }, { plans: true, extendedWire: "plans" })
-})
 
 test("the page accepts only the exact Actions answer: extra keys, unknown ties and states, repeated handles and a foreign Session are one plain failure", async () => {
   const good = (handle: string) => ({ session: { handle, label: "Session 1" }, continuation: null,
@@ -744,7 +724,7 @@ for (const width of [1280, 320]) {
   })
 }
 
-test("report times are labelled as when Loom recorded them, not when this OpenCode instance did; the live Timeline keeps its own wording", async () => {
+test("journal and report times are both labelled as when Loom recorded them, never when this OpenCode instance did or when the work ran", async () => {
   await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
     site.record("ses_0", "coder")
     // A report recorded long before this serving instance started (a retained report from another process).
@@ -753,8 +733,9 @@ test("report times are labelled as when Loom recorded them, not when this OpenCo
     at("2025-01-02T03:10:00.000Z", () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(action, site.store.plan(action.id), "t"), statement: "done" }))
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 2) // The recorded fact and the retained report.
-    expect(tab.dom.text("reading-note")).toContain("Times are when this OpenCode instance recorded each entry")
-    expect(tab.dom.text("view-session")).toContain("Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing.")
+    expect(tab.dom.text("reading-note")).toContain("Times are when Loom recorded each entry")
+    expect(tab.dom.text("reading-note")).toContain("They are not when the work ran")
+    expect(tab.dom.text("reading-note")).not.toMatch(/this OpenCode instance/)
     tab.click("go-plan"); await until("plan", () => showingPlans(tab) && taskNames(tab).length === 1)
     const note = tab.dom.text("plan-time")
     expect(note).toMatch(/^Times are when Loom recorded each report, shown in your time zone \(.+\)\.$/)

@@ -96,8 +96,8 @@ test("selecting a Session opens its journal in one request, with an honest empty
     expect(tab.dom.text("h-session")).toBe("Session 3")
     expect(tab.dom.title).toBe("Session 3 · Loom Ltd.")
     expect(tab.active()).toBe("h-session")
-    expect(tab.dom.text("view-session")).toContain("No verified activity to show")
-    expect(tab.dom.text("view-session")).toContain("Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing.")
+    expect(tab.dom.text("view-session")).toContain("Loom has no records it can show for this Session")
+    expect(tab.dom.text("view-session")).toContain(COVERAGE_NOTE)
     expect(tab.dom.text("view-session")).toContain("other open instances aren't included")
     expect(tab.sent.at(-1)!.path).toBe("/catalog/session/timeline")
     expect(tab.count("/catalog/session")).toBe(0) // The journal route is the only request; the catalog's select is not its authority.
@@ -492,32 +492,22 @@ test("the catalog headers are the only route to data: the page never calls the l
 const headingsOf = (tab: Tab) => tab.dom.get("journal").children.filter(node => node.tag === "h2").map(node => node.textContent)
 const ownTime = (iso: string) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(iso))
 const dayOf = (iso: string) => new Intl.DateTimeFormat(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" }).format(new Date(iso))
-/** A crafted answer for the Session the page asked about (the page's own wire checks are under test). */
+// ADR-007 section 5's fixed coverage note, whose last three sentences are ADR-008's passage, as the decision words them.
+const COVERAGE_NOTE = "Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, " +
+  "oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
+  "records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " +
+  "Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session."
+
+/**
+ * A crafted answer for the Session the page asked about (the page's own wire checks are under test). It is the fallback form
+ * (`scope: "this-instance"`, facts of exactly kind, recorded time and agent), which a Session this instance no longer
+ * serves really gets; the retained form is covered by the composed tests over the real owner.
+ */
 const crafted = (label: string, extra: Record<string, unknown> | ((request: { handle: string; continuation?: string }) => Record<string, unknown>)): Intercept => (path, body) => {
   if (path !== "/catalog/session/timeline") return
   const request = JSON.parse(body) as { handle: string; continuation?: string }
-  return json({ session: { handle: request.handle, label }, parent: null, children: [], facts: [], continuation: null, ...(typeof extra === "function" ? extra(request) : extra) })
+  return json({ session: { handle: request.handle, label }, scope: "this-instance", parent: null, children: [], facts: [], continuation: null, ...(typeof extra === "function" ? extra(request) : extra) })
 }
-
-// SEAM, deleted by t3-5 together with helpers/shipped-page-wire.ts. ADR-007 extends the journal and Plan wires; the page shipped in
-// src/dashboard-page.ts accepts only ADR-005 section B's exact keys, so it shows its one unavailable view for the real, extended
-// answer. The backend must not be integrated into a build that serves this page. Every other page test here reads the owner's real
-// answers through the adapter that removes the ADR-007 keys, so this is the one place the two are shown not to meet.
-test("SEAM: the shipped page cannot read ADR-007's extended wire; the backend is not to be served with it until the new page lands (t3-5)", async () => {
-  await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
-    site.record("ses_0", "coder")
-    const handle = ((await (await fetch(`${origin}/catalog/sessions`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: "{}" })).json()) as { rows: Array<{ handle: string }> }).rows[0]!.handle
-    const wire = JSON.parse(await site.answer(handle))
-    expect(Object.keys(wire)).toContain("scope") // The key the shipped parser does not know.
-    expect(Object.keys(wire.facts[0])).toEqual(["kind", "recorded_at", "agent", "entry", "excerpt", "truncated"])
-    const tab = await openTab(origin)
-    await until("list", () => tab.dom.labels().length === 1)
-    tab.open("Session 1")
-    await until("the page gives up on the answer", () => tab.dom.views()[0] === "unavailable")
-    expect(tab.dom.text("view-unavailable")).toContain("Loom gave an unexpected answer (status 200)")
-    expect(entriesOf(tab)).toEqual([])
-  }, { extendedWire: true })
-})
 
 test("a Session's journal lists entries in recorded order with the configured agent, how each was known and a named time zone", async () => {
   await withSite(nativeInventory(rowsOf(2)), async (origin, site) => {
@@ -530,7 +520,7 @@ test("a Session's journal lists entries in recorded order with the configured ag
     expect([tab.dom.visible("journal-view"), tab.dom.visible("journal-empty"), tab.dom.visible("journal-unavailable"), tab.dom.visible("family")]).toEqual([true, false, false, false])
     const items = entriesOf(tab)
     expect(items.map(item => within(item, "span", "kind")!.textContent)).toEqual(["Claim", "Result", "Concern"])
-    expect(items.map(item => /· (reviewer|coder\.2)Reported by the agent, not independently checked$/.test(item.textContent))).toEqual([true, true, true])
+    expect(items.map(item => /· (reviewer|coder\.2)FACT-TEXT-SECRETReported by the agent, not independently checkedEntry details$/.test(item.textContent))).toEqual([true, true, true])
     expect(items.map(item => item.textContent.includes("coder.2"))).toEqual([false, true, false])
     for (const item of items) {
       const time = within(item, "time")!
@@ -539,11 +529,12 @@ test("a Session's journal lists entries in recorded order with the configured ag
     }
     expect(headingsOf(tab)).toEqual([dayOf(within(items[0]!, "time")!.getAttribute("datetime")!)])
     expect(tab.dom.text("reading-note")).toContain(new Intl.DateTimeFormat().resolvedOptions().timeZone)
-    expect(tab.dom.text("reading-note")).toContain("when this OpenCode instance recorded each entry")
-    expect(tab.dom.text("view-session")).toContain("Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing.")
-    // No record ID, authored text, ledger position or native ID reaches any node of the page.
+    expect(tab.dom.text("reading-note")).toContain("Times are when Loom recorded each entry")
+    expect(tab.dom.text("view-session")).toContain(COVERAGE_NOTE)
+    // The retained journal lists the start of each agent's text. No record ID, ledger position or native ID reaches any node of the page.
     const text = tab.dom.all().join("\n")
-    for (const leaked of ["FACT-TEXT-SECRET", "ses_0", "ses_1", "record_id", "host_status"]) expect(text).not.toContain(leaked)
+    expect(text).toContain("FACT-TEXT-SECRET")
+    for (const leaked of ["ses_0", "ses_1", "record_id", "host_status"]) expect(text).not.toContain(leaked)
     expect(tab.dom.text("announce")).toBe("Session 1. 3 entries shown.")
     expect(tab.dom.title).toBe("Session 1 · Loom Ltd.")
   })
@@ -978,11 +969,11 @@ test("a Session with nothing verified says so without claiming that nothing happ
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("empty", () => tab.dom.visible("journal-empty"))
-    expect(tab.dom.text("journal-empty")).toContain("No verified activity to show")
+    expect(tab.dom.text("journal-empty")).toContain("Loom has no records it can show for this Session")
     expect(tab.dom.text("journal-empty")).toContain("That is not a statement that nothing happened here")
     expect(entriesOf(tab)).toEqual([])
     expect(tab.dom.visible("more")).toBe(false)
-    expect(tab.dom.text("announce")).toBe("Session 1. No verified activity to show.")
+    expect(tab.dom.text("announce")).toBe("Session 1. No records to show for this Session.")
   })
 })
 
@@ -1095,7 +1086,7 @@ test("every control in the journal is a native link or button in reading order, 
     await until("journal", () => entriesOf(tab).length === 50)
     const session = tab.dom.get("view-session")
     const controls = session.descendants().filter(node => node.tag === "a" || node.tag === "button").filter(node => tab.dom.rendered(node))
-    expect(controls.map(node => node.tag + ":" + (node.id || node.textContent))).toEqual(["a:Session 2", "a:Session 3", "button:more", "a:back"])
+    expect(controls.map(node => node.tag + ":" + (node.id || node.textContent))).toEqual(["a:Session 2", "a:Session 3", ...Array.from({ length: 50 }, (_, i) => `button:eb-${i}`), "button:more", "a:back"])
     for (const control of controls) {
       expect(control.getAttribute("tabindex")).toBeNull()
       expect(control.getAttribute("role")).toBeNull()
@@ -1252,7 +1243,7 @@ test("at 320 px the journal, its family links and long agent names stay in the o
     expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
     // The stylesheet itself: one column for entries, wrapping long names, no horizontal page scroll.
     const style = /<style>([\s\S]*?)<\/style>/.exec(tab.html)![1]!
-    expect(style).toMatch(/@media\(max-width:760px\)\{[^@]*\.events li\{grid-template-columns:minmax\(0,1fr\)\}/)
+    expect(style).toMatch(/@media\(max-width:760px\)\{[^@]*\.events>li\{grid-template-columns:minmax\(0,1fr\)\}/)
     expect(style).toMatch(/main\{[^}]*overflow-wrap:anywhere/)
     expect(style).not.toMatch(/overflow-x/)
     expect(style).toMatch(/\.family a\{[^}]*min-height:44px/)

@@ -1,0 +1,577 @@
+import { test, expect, setSystemTime } from "bun:test"
+import { workReference } from "../src/collaboration.js"
+import { Observer } from "../src/context.js"
+import { CATALOG_HEADER } from "../src/dashboard-listener.js"
+import type { Actor } from "../src/model.js"
+import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { nativeInventory } from "./helpers/fake-native-inventory.js"
+import { rawRow } from "./helpers/retained-owner.js"
+import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
+
+// ADR-007 on the page (t3-5): the real page script, the real listener, the real Session journal and entry owner, the real Plan
+// route and the real handle codec over a real Store and ledger. Only the native Session reads and the browser are simulated.
+// Rows are written through the Store's own operations (or raw, for what the Store never writes). Numbers name the ADR's
+// "Confirmation" cases. Every case that mutates an answer starts from the owner's real answer and changes one thing.
+
+const actor = (session: string, agent = "coder"): Actor => ({ session_id: session, agent })
+const iso = (seconds: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + seconds * 1000).toISOString()
+const at = <T>(time: string, work: () => T): T => { setSystemTime(new Date(time)); try { return work() } finally { setSystemTime() } }
+const observers = new WeakMap<object, Observer>()
+/** One tool call through the real observer, started at `time` and finished a second later. */
+function call(site: WitnessedJournal, session: string, agent: string, id: string, tool = "bash", time = 0, status: "completed" | "error" = "completed") {
+  if (!observers.has(site)) observers.set(site, new Observer(site.store))
+  const observer = observers.get(site)!
+  const event = { sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } }
+  const started = at(iso(time), () => observer.before(event as never))
+  const finished = at(iso(time + 1), () => observer.after({ ...event, status, ...(status === "completed" ? { result: { content: "RESULT-SECRET" } } : { error: { message: "ERROR-SECRET" } }) } as never, true))
+  return { started: started!, finished: finished! }
+}
+const claim = (site: WitnessedJournal, session: string, time: number, statement: string, agent = "coder", kind: "claim" | "result" | "concern" = "claim") =>
+  at(iso(time), () => site.store.record(actor(session, agent), undefined, { kind, statement }))
+const classify = (site: WitnessedJournal, id: string) => site.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(id)
+
+/** `fillers` claims, then one tool call and a QA that cites the call's finish, all in `ses_0`. */
+function journey(site: WitnessedJournal, fillers = 45) {
+  for (let i = 0; i < fillers; i++) claim(site, "ses_0", i, `Filler ${i}`)
+  const pair = call(site, "ses_0", "coder", "c1", "bash", 100, "error")
+  const qa = at(iso(110), () => site.store.record(actor("ses_0", "reviewer"), undefined,
+    { kind: "qa", statement: "Boundary case at ttl=0 is not handled", verdict: "fail", artifact_refs: ["tests/cache.test.ts"], evidence_ids: [pair.finished.id] }))
+  return { pair, qa }
+}
+
+const sessions = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `ses_${i}` }))
+const state = (tab: Tab) => tab.history.state as Record<string, any>
+const detailOf = (tab: Tab, index: number) => within(entriesOf(tab)[index]!, "div", "detail")!
+const buttonOf = (tab: Tab, index: number) => within(entriesOf(tab)[index]!, "button")!
+const kindsOf = (tab: Tab) => entriesOf(tab).map(item => within(item, "span", "kind")!.textContent)
+const anchorsIn = (node: FakeNode) => node.descendants().filter(item => item.tag === "a")
+const entryPosts = (tab: Tab) => tab.sent.filter(request => request.path === "/catalog/session/entry")
+const timelinePosts = (tab: Tab) => tab.sent.filter(request => request.path === "/catalog/session/timeline")
+
+async function openSession(tab: Tab, label: string, count: number) {
+  await until("list", () => tab.dom.labels().length > 0)
+  tab.open(label)
+  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label && (count < 0 || entriesOf(tab).length === count))
+}
+/** Opens the entry at `index` with its disclosure button and waits for its detail. */
+async function openEntry(tab: Tab, index: number) {
+  buttonOf(tab, index).focus() // A browser focuses a button it is clicked on; the simulated one does not.
+  buttonOf(tab, index).click()
+  await until(`entry ${index}`, () => buttonOf(tab, index).getAttribute("aria-expanded") === "true" && !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null)
+}
+const post = async (origin: string, path: string, body: object) =>
+  (await fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(body) })).json() as Promise<any>
+/** The owner's real answer for a route, changed by `change`; any other route is left alone. */
+const mutate = (origin: string, route: string, change: (body: any) => any): Intercept => (path, body) => {
+  if (path !== route) return
+  return fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body })
+    .then(async real => json(change(await real.json())))
+}
+const plainFailure = (tab: Tab) => {
+  expect(tab.dom.views()).toEqual(["unavailable"])
+  expect(tab.dom.text("down-text")).toBe("Loom gave an unexpected answer (status 200).")
+}
+
+test("the retained journal's list says the tool, host status, skill, lens and the start of each agent's text, and opens each entry in place with focus kept on its button", async () => {
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    const pair = call(site, "ses_0", "coder", "c1", "bash", 0, "error")
+    at(iso(10), () => site.store.observe(actor("ses_0", "coder"), undefined, { phase: "skill-load-result", skill_id: "systematic-debugging", registered_content_present: true }))
+    at(iso(11), () => site.store.observe(actor("ses_0", "reviewer"), undefined, { phase: "companion-load-result", skill_id: "software-engineering", lens: "qa" }))
+    const long = "Result: " + "word ".repeat(80)
+    claim(site, "ses_0", 12, long, "coder", "result")
+    at(iso(20), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "Boundary case at ttl=0", verdict: "fail", artifact_refs: ["tests/cache.test.ts", "<b>x</b>"], evidence_ids: [pair.finished.id] }))
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 6)
+    expect(kindsOf(tab)).toEqual(["Tool started", "Tool finished", "Skill loaded", "Review lens loaded", "Result", "QA"])
+    const [started, finished, skill, lens, result, qa] = entriesOf(tab).map(item => within(item, "div", "what")!.textContent)
+    expect([started, finished, skill, lens]).toEqual(["Tool: bash", "Tool: bash · Host status: error", "Skill requested: systematic-debugging", "Lens: QA · Skill: software-engineering"])
+    // A text of more than 200 code points is marked as an excerpt; the QA's verdict is the agent's own.
+    expect(result).toContain(long.slice(0, 200))
+    expect(result).not.toContain(long.slice(0, 210))
+    expect(result).toContain("Excerpt: the start of the text, shortened")
+    expect(qa).toBe("Verdict: fail · as reported by the agent" + "Boundary case at ttl=0")
+    expect(tab.dom.text("announce")).toBe("Session 1. 6 entries shown.")
+    // Every entry offers one native disclosure, closed, named by what it opens; no entry button exists for nothing.
+    const buttons = entriesOf(tab).map((_, index) => buttonOf(tab, index))
+    expect(buttons.map(button => button.getAttribute("aria-expanded"))).toEqual(Array(6).fill("false"))
+    expect(buttons.map(button => button.textContent)).toEqual(Array(6).fill("Entry details"))
+    expect(buttons.map(button => button.getAttribute("aria-labelledby"))).toEqual(buttons.map(button => `${button.id} ek-${button.id.slice(3)}`))
+    expect(entriesOf(tab).map((_, index) => detailOf(tab, index).hidden)).toEqual(Array(6).fill(true))
+    const before = tab.history.index
+    // Open the QA entry: an inline disclosure, no history entry, focus kept on its own button.
+    await openEntry(tab, 5)
+    expect(tab.history.index).toBe(before)
+    expect(tab.dom.active).toBe(buttonOf(tab, 5))
+    const detail = detailOf(tab, 5)
+    const text = detail.textContent
+    expect(text).toContain("Loom's record of this step (some stored fields are not shown)")
+    expect(text).toContain("Text as recorded")
+    expect(text).toContain("Boundary case at ttl=0")
+    expect(text).toContain("Verdict: fail · the agent's own verdict, not verified")
+    expect(text).toContain("References, unverified (shown as text, never opened)")
+    expect(within(detail, "li", "text")!.textContent).toBe("tests/cache.test.ts")
+    expect(text).toContain("Only cited records from this Session are linked here.")
+    expect(anchorsIn(detail).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
+    expect(text).not.toMatch(/INPUT-SECRET|RESULT-SECRET|ERROR-SECRET/)
+    expect(state(tab).open).toHaveLength(1)
+    expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|Boundary/) // Handles only: no text and no native ID in history.
+    // The tool's own entries: the host status, the fixed pairing wording and the fingerprint wording, never a fingerprint or content.
+    await openEntry(tab, 1)
+    const finishedText = detailOf(tab, 1).textContent
+    expect(finishedText).toContain("Host status: error")
+    expect(finishedText).toContain("It says nothing about whether a task or an assignment succeeded.")
+    expect(finishedText).toContain("Loom matched this to its start when it recorded it.")
+    expect(finishedText).toContain("Loom kept a fingerprint of the input and of the result (or error), not their content.")
+    expect(anchorsIn(detailOf(tab, 1)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool started"])
+    await openEntry(tab, 0)
+    expect(detailOf(tab, 0).textContent).toContain("Loom kept a fingerprint of the input, not the input.")
+    expect(anchorsIn(detailOf(tab, 0)).map(link => link.textContent.split(" · ")[0])).toEqual(["Tool finished"])
+    await openEntry(tab, 2)
+    expect(detailOf(tab, 2).textContent).toContain("Included the installed skill text when Loom checked.")
+    expect(detailOf(tab, 2).textContent).toContain("Loom kept a fingerprint of the returned content, not the content.")
+    await openEntry(tab, 3)
+    expect(detailOf(tab, 3).textContent).toContain("Loom kept a fingerprint of the lens content, not the content.")
+    expect(state(tab).open).toHaveLength(5)
+    // Closing is the same button, and forgets the entry in history state.
+    buttonOf(tab, 5).click()
+    expect(buttonOf(tab, 5).getAttribute("aria-expanded")).toBe("false")
+    expect(detailOf(tab, 5).hidden).toBe(true)
+    expect(state(tab).open).toHaveLength(4)
+    expect(tab.history.index).toBe(before)
+    const everything = tab.dom.all().join("\n")
+    for (const leaked of ["ses_0", "ses_1", "record_id", "INPUT-SECRET", "RESULT-SECRET", "ERROR-SECRET", "sha256"]) expect(everything).not.toContain(leaked)
+  })
+})
+
+test("13 hostile and oversized text in every shown field is only ever text: no markup, link target or address, whole in the detail, bidirectionally isolated, wrapping at any character", async () => {
+  const hostileText = `<img src=x onerror=alert(1)> <a href="javascript:alert(1)">go</a> javascript:alert(1) ‮evil⁦⁩ NUL:\u0000 C0:\u0001\u001b[31m</script>`
+  const huge = "x".repeat(120000) // Longer than the Store's own write limit for a statement (16,000): a row from elsewhere, within the read bound.
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    claim(site, "ses_0", 0, hostileText)
+    rawRow({ db: site.db }, { session: "ses_0", kind: "result", at: iso(1), data: { statement: huge, evidence_ids: [], artifact_refs: [] } })
+    // A tool and a skill whose IDs are whatever the host called them: arbitrary text, up to the record bound.
+    const tool = call(site, "ses_0", "coder", "c1", hostileText + huge.slice(0, 5000), 2)
+    rawRow({ db: site.db }, { session: "ses_0", kind: "observation", at: iso(5), data: { phase: "skill-load-result", skill_id: hostileText } })
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 5)
+    for (let index = 0; index < 5; index++) await openEntry(tab, index)
+    // The list: authored text only as an excerpt of 200 code points; a tool or skill ID verbatim in a bdi.
+    const listed = entriesOf(tab).map(item => within(item, "div", "what")!)
+    expect(within(listed[0]!, "p", "text")!.textContent).toBe([...hostileText].slice(0, 200).join(""))
+    expect(within(listed[1]!, "p", "text")!.textContent).toBe("x".repeat(200))
+    expect(within(listed[2]!, "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
+    expect(within(listed[4]!, "bdi")!.textContent).toBe(hostileText)
+    // The detail: the whole text, never cut or normalized, in an isolated block.
+    expect(within(detailOf(tab, 0), "p", "text")!.textContent).toBe(hostileText)
+    const whole = within(detailOf(tab, 1), "p", "text")!
+    expect(whole.textContent).toBe(huge)
+    expect(whole.getAttribute("dir")).toBe("auto")
+    expect(within(detailOf(tab, 2), "bdi")!.textContent).toBe(hostileText + huge.slice(0, 5000))
+    // Nothing in the page is markup, a script, an image or an address made of the text.
+    const nodes = tab.dom.root.descendants()
+    expect(nodes.filter(node => ["img", "script", "iframe", "object", "embed", "form", "input"].includes(node.tag))).toEqual([])
+    expect(nodes.filter(node => node.tag === "a").every(node => ["/", "#main"].includes(node.getAttribute("href")!))).toBe(true) // "#main" is the skip link.
+    for (const node of nodes) for (const [name, value] of node.attributes) {
+      expect(value, name).not.toMatch(/javascript:|onerror/)
+      expect(name.startsWith("on")).toBe(false)
+    }
+    // Wrapping at any character, with no horizontal scroll: the stylesheet makes every text block and the page break anywhere.
+    const style = /<style>([\s\S]*?)<\/style>/.exec(tab.html)![1]!
+    expect(style).toMatch(/\.text\{[^}]*overflow-wrap:anywhere/)
+    expect(style).toMatch(/\.text\{[^}]*white-space:pre-wrap/)
+    expect(style).toMatch(/\.text\{[^}]*unicode-bidi:isolate/)
+    expect(style).toMatch(/bdi\{unicode-bidi:isolate\}/)
+    expect(style).toMatch(/main\{[^}]*overflow-wrap:anywhere/)
+    expect(style).not.toMatch(/overflow-x/)
+    expect(tool.finished.id).toBeTruthy()
+  })
+})
+
+for (const width of [1280, 320]) {
+  test(`22 navigation: citing entry, cited entry, named return, Back, Forward restore the reading position, focus and opened entries (${width} px)`, async () => {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      journey(site)
+      const tab = await openTab(origin, undefined, width)
+      await openSession(tab, "Session 1", 48)
+      expect(kindsOf(tab).slice(-3)).toEqual(["Tool started", "Tool finished", "QA"])
+      if (width === 320) expect(tab.dom.rendered(tab.dom.links()[0])).toBe(false) // The rail is behind Browse Sessions.
+      // The reader is at the end of the journal with the QA entry opened.
+      tab.dom.scrollTo(3960)
+      await openEntry(tab, 47)
+      expect(state(tab).open).toHaveLength(1)
+      const place = tab.dom.scrollY
+      const link = anchorsIn(detailOf(tab, 47))[0]!
+      const posts = entryPosts(tab).length
+      link.click()
+      // A destination: a new history entry, the target in the same Session journal, opened, focused and announced, with a named return.
+      await until("destination", () => tab.dom.visible("return") && entryPosts(tab).length === posts + 1)
+      expect(tab.history.index).toBe(2)
+      expect(tab.dom.text("return")).toBe("Back to the QA entry")
+      expect(tab.dom.text("h-session")).toBe("Session 1")
+      expect(tab.dom.active).toBe(entriesOf(tab)[46])
+      expect(tab.dom.text("announce")).toBe("Session 1. Opened the Tool finished entry.")
+      await until("target opened", () => !detailOf(tab, 46).hidden && detailOf(tab, 46).getAttribute("aria-busy") === null)
+      expect(detailOf(tab, 46).textContent).toContain("Host status: error")
+      expect(buttonOf(tab, 46).getAttribute("aria-expanded")).toBe("true")
+      expect(detailOf(tab, 47).hidden).toBe(true) // The citing entry is another destination's: not carried over.
+      expect(state(tab)).toMatchObject({ view: "session", from: "session", via: { name: "the QA entry", label: "Session 1" } })
+      expect(state(tab).open).toHaveLength(1)
+      expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|Boundary/)
+      // The named return re-reads the journal and the opened entry, and puts the reader back where they were, focus on the link.
+      const reads = { timeline: timelinePosts(tab).length, entry: entryPosts(tab).length }
+      tab.click("return")
+      await until("returned", () => tab.history.index === 1 && !detailOf(tab, 47).hidden && detailOf(tab, 47).getAttribute("aria-busy") === null)
+      expect(timelinePosts(tab).length).toBeGreaterThan(reads.timeline)
+      expect(entryPosts(tab).length).toBe(reads.entry + 1) // Every return re-reads: the one entry that was opened.
+      expect(buttonOf(tab, 47).getAttribute("aria-expanded")).toBe("true")
+      expect(detailOf(tab, 47).textContent).toContain("Boundary case at ttl=0 is not handled")
+      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 47))[0])
+      expect(tab.dom.text("announce")).toMatch(/^Session 1\. /)
+      expect(tab.dom.scrollY).toBe(place)
+      expect(tab.dom.visible("return")).toBe(false)
+      // Ordinary Back to the list and Forward again: the same entry is opened and the same place read, focus on the heading.
+      tab.history.back()
+      await until("list", () => tab.dom.views()[0] === "list" && tab.history.index === 0)
+      tab.history.forward()
+      await until("forward", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && !detailOf(tab, 47).hidden && detailOf(tab, 47).getAttribute("aria-busy") === null)
+      expect(buttonOf(tab, 47).getAttribute("aria-expanded")).toBe("true")
+      expect(tab.dom.text("announce")).toMatch(/^Session 1\. /)
+      expect(tab.dom.active).toBe(tab.dom.get("h-session"))
+      // Forward to the destination: its target opened again, read again.
+      tab.history.forward()
+      await until("destination again", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && !detailOf(tab, 46).hidden && detailOf(tab, 46).getAttribute("aria-busy") === null)
+      expect(detailOf(tab, 46).textContent).toContain("Host status: error")
+      expect(tab.dom.text("return")).toBe("Back to the QA entry")
+    })
+  })
+}
+
+test("a link to an entry of another Session follows the answer to its question: the label is learned, the return is named, and a restricted question withholds the copied choice", async () => {
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
+      answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
+    at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" }))
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 1)
+    expect(kindsOf(tab)).toEqual(["Answer"])
+    expect(within(entriesOf(tab)[0]!, "div", "what")!.children).toHaveLength(0) // The list never carries a copied choice's text.
+    await openEntry(tab, 0)
+    const text = detailOf(tab, 0).textContent
+    expect(text).toContain("TTL-LABEL")
+    expect(text).toContain("Reason")
+    expect(text).toContain("TTL fits our clock")
+    const link = anchorsIn(detailOf(tab, 0))[0]!
+    expect(link.textContent.split(" · ")[0]).toBe("Question")
+    link.click()
+    await until("question", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("return"))
+    expect(tab.dom.text("return")).toBe("Back to the Answer entry in Session 1")
+    expect(kindsOf(tab)).toEqual(["Question"])
+    expect(tab.dom.active).toBe(entriesOf(tab)[0])
+    await until("question opened", () => !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
+    const asked = detailOf(tab, 0).textContent
+    expect(asked).toContain("Which cache policy?")
+    expect(asked).toContain("lru: LRU-LABEL")
+    expect(asked).toContain("Blocking: no")
+    expect(asked).toContain("Asked of: a Session")
+    tab.click("return")
+    await until("back", () => tab.dom.text("h-session") === "Session 1" && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
+    expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 0))[0])
+    // The question is restricted afterwards: the next time the answer opens, the copied choice and the link are gone and the wording is fixed.
+    classify(site, question.id)
+    buttonOf(tab, 0).click(); buttonOf(tab, 0).click() // Close, then open again: a fresh read.
+    await until("reopened", () => !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
+    const withheld = detailOf(tab, 0).textContent
+    expect(withheld).toContain("The chosen option is shown with its question.")
+    expect(withheld).not.toContain("TTL-LABEL")
+    expect(withheld).toContain("TTL fits our clock") // The answerer's own reason stays.
+    expect(anchorsIn(detailOf(tab, 0))).toEqual([])
+    expect(tab.dom.all().join("\n")).not.toMatch(/TTL-LABEL|LRU-LABEL/) // Neither label is on the page any more.
+  })
+})
+
+test("19 a task's deciding report opens its exact entry in the reporting Session's journal, reached through its pages, with a named return to the Plan task", async () => {
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    // The Plan is Session 1's. Task t1 was reported by Session 2, after 120 other records (three pages); t2 by Session 1 itself.
+    for (let i = 0; i < 120; i++) claim(site, "ses_1", i, `Filler ${i}`)
+    const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
+    site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }, { id: "t2", kind: "task", title: "Fix" }, { id: "t3", kind: "task", title: "Unreported" }], actor("ses_0", "planner"))
+    const plan = site.store.plan(action.id)
+    at(iso(200), () => site.store.collaboration.complete(actor("ses_1", "coder"), { work_ref: workReference(site.store.action(action.id), plan, "t1"), statement: "Repro done by Session 2" }))
+    at(iso(205), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), plan, "t2"), statement: "Fix done" }))
+    at(iso(210), () => site.store.collaboration.reopen(actor("ses_0", "reviewer"), { action_id: action.id, node_id: "t2" }, "Fix does not hold"))
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 2)
+    tab.click("go-plan")
+    await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "a"))
+    const taskLinks = anchorsIn(tab.dom.get("plans"))
+    expect(taskLinks.map(link => link.textContent.replace(/, recorded .*?(?=, against|$)/, ""))).toEqual(["Completion reported by coder, against Plan revision 1", "Reopening reported by reviewer, against Plan revision 1"])
+    expect(tab.dom.get("plans").textContent).toContain("Unreported")
+    // The unreported task has no report and so no link; every report line still says it is the agent's own.
+    expect(tab.dom.get("plans").textContent.match(/Reported by the agent, not independently checked/g)).toHaveLength(2)
+    // t2: the reopening decides the task; Session 1's own journal holds it. A same-Session destination, named "the Plan".
+    const second = taskLinks[1]!
+    second.click()
+    await until("t2 destination", () => tab.dom.visible("return") && tab.dom.visible("timeline-pane"))
+    expect(tab.dom.text("return")).toBe("Back to the Plan")
+    expect(tab.dom.text("h-session")).toBe("Session 1")
+    expect(kindsOf(tab)).toContain("Reopened")
+    await until("t2 opened", () => [...entriesOf(tab)].some((_, i) => !detailOf(tab, i).hidden && detailOf(tab, i).getAttribute("aria-busy") === null))
+    const reopened = entriesOf(tab).findIndex((_, i) => !detailOf(tab, i).hidden)
+    expect(kindsOf(tab)[reopened]).toBe("Reopened")
+    expect(detailOf(tab, reopened).textContent).toContain("Fix does not hold")
+    expect(detailOf(tab, reopened).textContent).toContain("Work: Fix cache expiry › Fix (t2)")
+    expect(tab.dom.active).toBe(entriesOf(tab)[reopened])
+    tab.click("return")
+    await until("plan again", () => tab.dom.visible("plan-view") && tab.history.index === 2 && anchorsIn(tab.dom.get("plans")).length === 2)
+    expect(tab.dom.active).toBe(anchorsIn(tab.dom.get("plans"))[1]) // The task's own link, focused, in the same panel.
+    // t1: reported by Session 2, whose journal is three pages long; reading to the report takes every page, then the entry.
+    const timeline = timelinePosts(tab).length
+    anchorsIn(tab.dom.get("plans"))[0]!.click()
+    await until("t1 destination", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("return") && entriesOf(tab).length === 121)
+    expect(tab.dom.text("return")).toBe("Back to the Plan in Session 1")
+    expect(timelinePosts(tab).length - timeline).toBe(3) // The first page and two continuations, no more.
+    expect(kindsOf(tab).at(-1)).toBe("Completion reported")
+    expect(tab.dom.active).toBe(entriesOf(tab).at(-1))
+    await until("t1 opened", () => !detailOf(tab, 120).hidden && detailOf(tab, 120).getAttribute("aria-busy") === null)
+    expect(detailOf(tab, 120).textContent).toContain("Repro done by Session 2")
+    expect(detailOf(tab, 120).textContent).toContain("A completion report is the agent's own. It is not verification.")
+    // Back, via the browser, returns to the Plan with its task link focused; Forward brings the destination back, read again.
+    tab.history.back()
+    await until("plan from browser", () => tab.dom.visible("plan-view") && tab.dom.text("h-session") === "Session 1" && anchorsIn(tab.dom.get("plans")).length === 2)
+    expect(tab.dom.active).toBe(anchorsIn(tab.dom.get("plans"))[0])
+    tab.history.forward()
+    await until("destination again", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 121 && !detailOf(tab, 120).hidden)
+  }, { plans: true })
+})
+
+test("24 the coverage note, with ADR-008's passage verbatim, is the same for every Session, and a Session that is no longer in scope adds only the fixed qualification", async () => {
+  const inventory = nativeInventory(sessions(3))
+  await withSite(inventory, async (origin, site) => {
+    claim(site, "ses_0", 0, "A")
+    site.record("ses_1", "coder") // Witnessed by this instance.
+    const tab = await openTab(origin)
+    const noteOf = () => tab.dom.get("journal-view").children.find(node => node.tag === "p" && node.className === "note")!.textContent
+    const notes: string[] = []
+    await openSession(tab, "Session 1", 1); notes.push(noteOf())
+    expect(tab.dom.visible("scope-note")).toBe(false)
+    tab.click("back"); await until("list", () => tab.dom.views()[0] === "list")
+    // Session 3 has no record: the same note, and the empty panel that says Loom has nothing it can show (never that nothing happened).
+    tab.open("Session 3"); await until("empty", () => tab.dom.visible("journal-empty"))
+    notes.push(noteOf())
+    tab.click("back"); await until("list again", () => tab.dom.views()[0] === "list")
+    // Session 2 has moved to another worktree: only what this instance itself witnessed, with the fixed qualification and no entry controls.
+    inventory.state.rows[1]!.local = false
+    tab.open("Session 2"); await until("session 2", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    notes.push(noteOf())
+    expect(tab.dom.visible("scope-note")).toBe(true)
+    expect(new Set(notes).size).toBe(1)
+    expect(notes[0]).toContain("Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session.")
+    expect(notes[0]).toBe("Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session.")
+    expect(tab.dom.text("view-session")).not.toMatch(/OpenCode instance recorded and could verify/)
+  })
+})
+
+test("2, 5 a Session that has left this site's scope shows the fallback: only what this instance witnessed, the fixed qualification, no entry controls; a continuation from the other scope is the changed view", async () => {
+  const moved = async (body: (tab: Tab, inventory: ReturnType<typeof nativeInventory>) => Promise<void>) => {
+    const inventory = nativeInventory(sessions(1))
+    await withSite(inventory, async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_0", "coder")
+      await body(await openTab(origin), inventory)
+    })
+  }
+  const away = (inventory: ReturnType<typeof nativeInventory>, local: boolean) => { inventory.state.rows[0]!.local = local }
+  // Admitted: the retained journal, with entry controls and no qualification. It moves away after its first page was read:
+  // the next page, asked for the retained journal, is the changed view.
+  await moved(async (tab, inventory) => {
+    await openSession(tab, "Session 1", 50)
+    expect(tab.dom.visible("scope-note")).toBe(false)
+    expect(entriesOf(tab).map((_, index) => buttonOf(tab, index) !== undefined)).toEqual(Array(50).fill(true))
+    away(inventory, false)
+    tab.click("more")
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
+  })
+  // The page's list still names it; opening it now is the fallback: the witnessed facts (kind, time, agent), qualified without a reason.
+  await moved(async (tab, inventory) => {
+    await until("list", () => tab.dom.labels().length === 1)
+    away(inventory, false)
+    tab.open("Session 1")
+    await until("fallback", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 50)
+    expect(tab.dom.visible("scope-note")).toBe(true)
+    expect(tab.dom.text("scope-note")).toBe("Showing only what this OpenCode instance itself recorded for this Session.")
+    expect(tab.dom.text("scope-note")).not.toMatch(/moved|delet|elsewhere|worktree|fail/i)
+    expect(entriesOf(tab).every(item => within(item, "button") === undefined && within(item, "div", "what") === undefined)).toBe(true)
+    expect(tab.dom.visible("related")).toBe(false)
+    // Its continuation stays in the fallback and reads the rest of the witnessed facts.
+    tab.click("more")
+    await until("rest", () => entriesOf(tab).length === 60)
+    expect(tab.dom.visible("scope-note")).toBe(true)
+  })
+  // The other way: a fallback continuation, once the Session is admitted again, is refused: the changed view.
+  await moved(async (tab, inventory) => {
+    await until("list", () => tab.dom.labels().length === 1)
+    away(inventory, false)
+    tab.open("Session 1")
+    await until("fallback", () => tab.dom.visible("scope-note") && entriesOf(tab).length === 50)
+    away(inventory, true)
+    tab.click("more")
+    await until("changed", () => tab.dom.views()[0] === "changed")
+  })
+})
+
+test("14 an entry whose row changed since the list is the changed view on open; a failed read leaves the entry closed with a named failure and the button focused", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    const first = claim(site, "ses_0", 0, "First")
+    claim(site, "ses_0", 1, "Second")
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 2)
+    // A failed read: nothing opens, nothing is claimed about the entry, the button keeps focus, and a second try works.
+    tab.setNetwork(false)
+    buttonOf(tab, 1).click()
+    await until("failure", () => tab.dom.visible("open-status"))
+    expect(tab.dom.text("open-status")).toMatch(/^Couldn't open this entry\. /)
+    expect(buttonOf(tab, 1).getAttribute("aria-expanded")).toBe("false")
+    expect(detailOf(tab, 1).hidden).toBe(true)
+    expect(tab.dom.active).toBe(buttonOf(tab, 1))
+    expect(state(tab).open).toEqual([])
+    tab.setNetwork(true)
+    await openEntry(tab, 1)
+    expect(detailOf(tab, 1).textContent).toContain("Second")
+    // The row behind the other entry is removed after the list: opening it is the changed view, not a guess.
+    site.db.query("DELETE FROM ledger WHERE id=?").run(first.id)
+    buttonOf(tab, 0).click()
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(tab.dom.title).toBe("This view changed · Loom Ltd.")
+    expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
+    expect(tab.dom.get("journal").children).toHaveLength(0)
+    tab.click("restart")
+    await until("fresh", () => tab.dom.views()[0] === "list")
+    tab.open("Session 1")
+    await until("one entry", () => entriesOf(tab).length === 1)
+  })
+})
+
+test("opened entries survive appended pages without being read again, and the list appends after them", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let i = 0; i < 60; i++) claim(site, "ses_0", i, `Fact ${i}`)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 50)
+    await openEntry(tab, 3)
+    const reads = entryPosts(tab).length
+    tab.click("more")
+    await until("appended", () => entriesOf(tab).length === 60)
+    expect(entryPosts(tab).length).toBe(reads)
+    expect(buttonOf(tab, 3).getAttribute("aria-expanded")).toBe("true")
+    expect(detailOf(tab, 3).textContent).toContain("Fact 3")
+    expect(state(tab).open).toHaveLength(1)
+    expect(tab.dom.active).toBe(entriesOf(tab)[50])
+  })
+})
+
+test("the page accepts only the exact retained journal and entry wire: every extra, missing, mistyped or contradictory key is one plain failure with nothing rendered", async () => {
+  const cases: Array<[string, (body: any) => void]> = [
+    ["an unknown scope", body => { body.scope = "elsewhere" }],
+    ["a missing scope", body => { delete body.scope }],
+    ["a retained fact without its entry handle", body => { delete body.facts[0].entry }],
+    ["a retained fact with an extra key", body => { body.facts[0].record_id = "x" }],
+    ["a handle that is not an entry handle", body => { body.facts[0].entry = "ses_0" }],
+    ["the same entry handle twice", body => { body.facts[1].entry = body.facts[0].entry }],
+    ["a tool fact with a status of no kind", body => { body.facts[1].status = "failed" }],
+    ["a claim with a verdict key", body => { body.facts[2].verdict = "pass" }],
+    ["a claim without its excerpt", body => { delete body.facts[2].excerpt }],
+    ["a claim with no excerpt at all", body => { body.facts[2].excerpt = null }],
+    ["an excerpt of more than 200 code points", body => { body.facts[2].excerpt = "x".repeat(201) }],
+    ["a truncated flag that is not a flag", body => { body.facts[2].truncated = "no" }],
+    ["a QA verdict of no kind", body => { body.facts[3].verdict = "maybe" }],
+    ["a fact of this instance's own record that carries an entry", body => { body.scope = "this-instance" }],
+    ["a fact of an unknown kind", body => { body.facts[0].kind = "dispatch" }],
+    ["an agent that is not a configured ID", body => { body.facts[2].agent = "<b>x</b>" }],
+  ]
+  for (const [name, change] of cases) {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
+      claim(site, "ses_0", 5, "Claim text")
+      at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
+      const tab = await openTab(origin, mutate(origin, "/catalog/session/timeline", body => { change(body); return body }))
+      await until("list", () => tab.dom.labels().length === 1)
+      tab.open("Session 1")
+      await until(name, () => tab.dom.views()[0] === "unavailable")
+      expect(tab.dom.text("down-text"), name).toBe("Loom gave an unexpected answer (status 200).")
+      expect(entriesOf(tab), name).toEqual([])
+    })
+  }
+  // The nearby permitted case: the same journal, unchanged.
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    call(site, "ses_0", "coder", "c1", "bash", 0)
+    claim(site, "ses_0", 5, "Claim text")
+    const tab = await openTab(origin, mutate(origin, "/catalog/session/timeline", body => body))
+    await openSession(tab, "Session 1", 3)
+  })
+})
+
+test("the page accepts only the exact entry detail: every extra, missing, mistyped or contradictory key is one plain failure with the detail not rendered", async () => {
+  // The index of the entry the case opens: 0 tool started, 1 tool finished, 2 claim, 3 QA.
+  const cases: Array<[string, number, (body: any) => void]> = [
+    ["an extra key in the detail", 3, body => { body.entry.record_id = "x" }],
+    ["an extra top-level key", 3, body => { body.extra = 1 }],
+    ["a detail of another kind than the list said", 3, body => { body.entry.kind = "claim" }],
+    ["a detail of another agent than the list said", 3, body => { body.entry.agent = "someone" }],
+    ["a QA without its links key", 3, body => { delete body.entry.links }],
+    ["a QA without text", 3, body => { body.entry.text = null }],
+    ["a work with an extra key", 3, body => { body.entry.work = { action: "A", task: null, task_title: null, revision: null, extra: 1 } }],
+    ["a cited record that names another Session", 3, body => { body.entry.links[0].session = "a".repeat(64) }],
+    ["a cited record that is not an observation", 3, body => { body.entry.links[0].kind = "claim" }],
+    ["a cited record with a handle of no shape", 3, body => { body.entry.links[0].entry = "x" }],
+    ["a finish matched with a reason it was not", 1, body => { body.entry.unmatched = "missing-start" }],
+    ["an unmatched finish that still links its start", 1, body => { body.entry.matched = false; body.entry.unmatched = "missing-start" }],
+    ["a start that links a record that is not a finish", 0, body => { body.entry.finish = { session: null, entry: "a".repeat(60), kind: "claim", recorded_at: "2026-12-10T12:00:00.000Z" } }],
+    ["a host status of no kind", 1, body => { body.entry.status = "ok" }],
+    ["text where a flag belongs", 0, body => { body.entry.capture_gap = "no" }],
+  ]
+  for (const [name, index, change] of cases) {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
+      claim(site, "ses_0", 5, "Claim text")
+      at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
+      const tab = await openTab(origin, mutate(origin, "/catalog/session/entry", body => { change(body); return body }))
+      await openSession(tab, "Session 1", 4)
+      buttonOf(tab, index).click()
+      await until(name, () => tab.dom.views()[0] === "unavailable")
+      expect(tab.dom.text("down-text"), name).toBe("Loom gave an unexpected answer (status 200).")
+      expect(tab.dom.get("journal").children, name).toHaveLength(0)
+      expect(tab.dom.all().join("\n"), name).not.toContain("QA text")
+    })
+  }
+  // The nearby permitted case: the same entry, unchanged, opens.
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
+    at(iso(6), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "QA text", verdict: "fail", evidence_ids: [pair.finished.id] }))
+    const tab = await openTab(origin, mutate(origin, "/catalog/session/entry", body => body))
+    await openSession(tab, "Session 1", 3)
+    await openEntry(tab, 2)
+    expect(detailOf(tab, 2).textContent).toContain("QA text")
+  })
+})
+
+test("a Plan answer's last_report accepts only an entry of exactly a Session handle and an entry handle", async () => {
+  const cases: Array<[string, (entry: any) => any]> = [
+    ["an extra key", entry => ({ ...entry, extra: 1 })],
+    ["no entry handle", entry => ({ session: entry.session })],
+    ["a Session that is not a handle", entry => ({ ...entry, session: "Session 1" })],
+    ["an entry that is not a handle", entry => ({ ...entry, entry: "x" })],
+    ["a non-object", () => "link"],
+  ]
+  for (const [name, change] of cases) {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      const action = site.store.create("Linked report", "g", actor("ses_0"))
+      site.store.savePlan(action.id, 0, [{ id: "w", kind: "task", title: "Work" }], actor("ses_0"))
+      at(iso(1), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "w"), statement: "done" }))
+      const tab = await openTab(origin, mutate(origin, "/catalog/session/plan", body => { const report = body.plan.nodes[0].progress.last_report; report.entry = change(report.entry); return body }))
+      await openSession(tab, "Session 1", 1)
+      tab.click("go-plan")
+      await until(name, () => tab.dom.views()[0] === "unavailable")
+      expect(tab.dom.text("down-text"), name).toBe("Loom gave an unexpected answer (status 200).")
+      expect(tab.dom.get("plans").children, name).toHaveLength(0)
+    }, { plans: true })
+  }
+})

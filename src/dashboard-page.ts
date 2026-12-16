@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto"
 
 // The local Session catalog, journal and Plan page (ADR-004, ADR-005 section B,
-// ADR-006, DS-004, DESIGN.md). It is served by `dashboard-listener.ts` and reads
-// only that listener's catalog, timeline, actions and plan routes. It shows neutral
-// "Session N" labels, the closed facts of one Session (fixed kind, recorded time,
-// configured agent ID), its Parent and Child Session links, the Actions Loom's
-// records tie to that Session and each one's saved Plan as written, and honest
-// limits. No path, record ID, tool or skill name, report text or native ID ever
-// reaches it. Every label, name, handle and agent is set with textContent and never
-// interpreted as markup. Navigation state lives in history.state (including the
-// view: Timeline or Plan); the address stays "/" and carries no handle.
+// ADR-006, ADR-007, ADR-008, DS-004, DESIGN.md). It is served by `dashboard-listener.ts`
+// and reads only that listener's catalog, timeline, entry, actions and plan routes. It
+// shows neutral "Session N" labels, the closed facts of one Session (kind, recorded time,
+// configured agent ID and, for a Session whose retained journal is read, the tool, skill
+// or lens, the host status and the start of the agent's record), each entry's own detail
+// opened in place, the typed same-Session links of an entry, a task's link to the entry
+// that decided its status, its Parent and Child Session links, the Actions Loom's records
+// tie to that Session and each one's saved Plan as written, and honest limits. No record
+// ID, ledger position, native ID, tool input or output, or fingerprint value ever reaches
+// it. Every label, name, handle, agent and every piece of authored text is set with
+// textContent and never interpreted as markup, a link target or an address. Navigation
+// state lives in history.state (the view, Timeline or Plan, and the entries opened by
+// their entry handles); the address stays "/" and carries no handle.
 
 const style = String.raw`
 *{box-sizing:border-box}
@@ -60,18 +64,29 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .family a{display:inline-block;min-height:44px;padding:9px 14px;border:1px solid #c6cec6;background:#fffef9}
 .day{font:normal 22px/1.25 Georgia,serif;margin:26px 0 6px;padding-top:12px;border-top:3px solid #142f3c}
 .events{margin:0 0 8px;padding:0;list-style:none}
-.events li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:2px 14px;padding:12px 4px;border-bottom:1px solid #d8dcd4}
+.events>li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:2px 14px;padding:12px 4px;border-bottom:1px solid #d8dcd4}
 .events time{font:13px ui-monospace,monospace;color:#53656b;padding-top:3px}
 .events .kind{font:700 12px ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
 .events .qual{display:block;color:#53656b;font-size:13px}
-.events li.tie{border-left:3px solid #b35425;padding-left:10px}
+.events>li.tie{border-left:3px solid #b35425;padding-left:10px}
 .events .tie.qual{color:#973b17}
+.events>li>div{min-width:0}
+.what{margin:4px 0}
+.what p{margin:2px 0}
+.disclose{margin:6px 0 0}
+.detail{margin:8px 0 4px;padding:10px 14px;background:#eff0e9;border-left:3px solid #728988}
+.detail p{margin:6px 0}
+.detail ul{padding-left:18px;list-style:disc;margin:4px 0}
+.detail li{padding:2px 0}
+.detail a{display:inline-block;min-height:44px;padding:10px 0}
+.detail .tag{margin-top:10px}
+bdi{unicode-bidi:isolate}
 .more{margin:14px 0 0}
 .views{display:flex;flex-wrap:wrap;gap:0 26px;border-bottom:1px solid #bcc7c5;margin:18px 0 22px}
 .views a{display:inline-block;min-height:44px;padding:10px 2px;text-decoration:none;font-weight:650;color:#506269;border-bottom:3px solid transparent}
 .views a[aria-current]{border-bottom-color:#146454;color:#146454;text-decoration:underline;text-decoration-thickness:2px}
 h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
-.text{white-space:pre-wrap}
+.text{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate}
 .related{margin:0 0 20px;border:1px solid #c6cec6;background:#f0f2eb;padding:0 16px}
 .related summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:#146454;font-weight:650}
 .related li{padding:12px 0;border-top:1px solid #d8dcd4}
@@ -86,6 +101,7 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .task{padding:10px 0;border-top:1px solid #e3e6df}
 .task .name{font-weight:700}
 .task p{margin:3px 0}
+.task p a{display:inline-block;min-height:44px;padding:10px 0}
 .tag{font:700 12px ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:#3c6262}
 .status{display:inline-block;font:700 12px ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;padding:2px 8px;border:1px solid #728988;background:#eff0e9;color:#2f4a50}
 .status.reconfirm{border-color:#b35425;background:#faeee2;color:#973b17}
@@ -102,7 +118,7 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .rail.collapsed .rail-body{display:none}
 .rail-body{margin-top:12px}
 main{padding:22px 16px}.paper{padding:16px}
-.events li{grid-template-columns:minmax(0,1fr)}
+.events>li{grid-template-columns:minmax(0,1fr)}
 .job{padding:14px}.tasks ol{margin-left:2px;padding-left:8px}
 }
 @media(forced-colors:active){button{border:2px solid ButtonText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
@@ -123,7 +139,7 @@ const el = {
   views: $("views"), goTimeline: $("go-timeline"), goPlan: $("go-plan"), related: $("related"), relatedSummary: $("related-summary"),
   relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
-  planStatus: $("plan-status"), plans: $("plans"),
+  planStatus: $("plan-status"), plans: $("plans"), scopeNote: $("scope-note"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -148,6 +164,40 @@ const KINDS = new Map([
   ["assessment", ["Assessment", "reported"]], ["qa", ["QA", "reported"]],
   ["completion-reported", ["Completion reported", "reported"]], ["reopened", ["Reopened", "reported"]],
   ["question", ["Question", "reported"]], ["answer", ["Answer", "reported"]],
+])
+// The closed wire of a retained journal (ADR-007 "Journal route" and "Entry route"). An entry handle is sealed text of at most 256
+// base64url characters; a record is at most 131,072 characters, so no authored or recorded field is longer than that.
+const ENTRY = /^[A-Za-z0-9_-]{40,256}$/
+const CHOICE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
+const MAX_TEXT = 131072
+const MAX_LIST = 1000
+const MAX_OPEN = 100      // entries a history entry remembers as opened; more can be opened, only the latest are brought back
+const EXCERPT = 200       // code points of an authored record's text in the list
+const VERDICTS = ["pass", "fail", "inconclusive"]
+const LENSES = new Map([["assessment", "Assessment"], ["qa", "QA"]])
+const RECIPIENTS = ["agent", "role", "dispatcher", "user", "session", "manual"]
+const UNMATCHED = new Map([["capture-gap", "Loom's capture had a gap before the call started"],
+  ["ambiguous-host-call", "more than one call could have been its start"], ["missing-start", "Loom had no start for it"],
+  ["already-finished-host-call", "that call had already finished"], ["observer-restarted", "Loom's observer restarted in between"],
+  ["actor-mismatch", "the start belonged to another agent"], ["input-mismatch", "the start's input differed"], ["other", "another reason"]])
+const CONTENT_CHECKS = new Map([["included", "Included the installed skill text when Loom checked"],
+  ["not-included", "Did not include the installed skill text when Loom checked"], ["not-checked", "Loom did not check the installed skill text"]])
+const OBSERVATIONS = ["tool-started", "tool-finished", "skill-loaded", "review-lens-loaded"]
+// The keys each kind adds to the list fact and to the entry detail (ADR-007 tables), besides the keys every one has.
+const FACT_FIELDS = new Map([
+  ["tool-started", ["tool"]], ["tool-finished", ["tool", "status"]], ["skill-loaded", ["skill"]], ["review-lens-loaded", ["lens", "skill"]],
+  ["claim", ["excerpt", "truncated"]], ["result", ["excerpt", "truncated"]], ["concern", ["excerpt", "truncated"]],
+  ["completion-reported", ["excerpt", "truncated"]], ["reopened", ["excerpt", "truncated"]], ["question", ["excerpt", "truncated"]],
+  ["assessment", ["verdict", "excerpt", "truncated"]], ["qa", ["verdict", "excerpt", "truncated"]], ["answer", ["excerpt", "truncated"]],
+])
+const ENTRY_FIELDS = new Map([
+  ["claim", ["text", "references", "links"]], ["result", ["text", "references", "links"]], ["concern", ["text", "references", "links"]],
+  ["assessment", ["text", "references", "links", "verdict"]], ["qa", ["text", "references", "links", "verdict"]],
+  ["completion-reported", ["text", "references"]], ["reopened", ["text"]],
+  ["question", ["text", "context", "choices", "blocking", "recipient", "attachments"]],
+  ["answer", ["text", "reason", "question", "attachments"]],
+  ["tool-started", ["tool", "capture_gap", "finish"]], ["tool-finished", ["tool", "status", "matched", "start", "unmatched"]],
+  ["skill-loaded", ["skill", "content_check"]], ["review-lens-loaded", ["lens", "skill"]],
 ])
 const day = new Intl.DateTimeFormat(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" })
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
@@ -199,7 +249,8 @@ function validState(state) {
   if (state.view === "list") return true
   return state.view === "session" && typeof state.handle === "string" && HANDLE.test(state.handle) &&
     typeof state.label === "string" && LABEL.test(state.label) && !!state.list &&
-    (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) && Number.isInteger(state.loaded) && state.loaded >= 0 && state.loaded <= MAX_LISTED
+    (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) && Number.isInteger(state.loaded) && state.loaded >= 0 && state.loaded <= MAX_LISTED &&
+    Array.isArray(state.open) && state.open.length <= MAX_OPEN && state.open.every(entry => typeof entry === "string" && ENTRY.test(entry))
 }
 // The Plans a Plan entry had open: [Action handle, revision, task positions] entries. They say which panels to open again,
 // which revision the reader had read and which task details were expanded in it, so a revision that moved is the changed
@@ -222,7 +273,8 @@ const lastTime = facts => facts.length ? facts[facts.length - 1].at : ""
 const countAt = (facts, at) => facts.reduce((count, fact) => count + (fact.at === at ? 1 : 0), 0)
 const markOf = facts => ({ through: lastTime(facts), ties: Math.max(1, countAt(facts, lastTime(facts))) })
 const covered = (facts, horizon, ties) => { const last = lastTime(facts); return last > horizon || (last === horizon && countAt(facts, horizon) >= ties) }
-const MAX_PAGES = 1000
+// Reading a journal again to bring a range or a link's target back stops after the journal bound, 100,000 facts at 50 a page (ADR-007).
+const MAX_PAGES = 2000
 
 // Where the reader was in a journal when a history entry was left: the entry at the top of the viewport (its place in
 // the list, its recorded time and its offset), kept in memory for this page's life and keyed by the entry's own id.
@@ -311,34 +363,134 @@ function readPage(result) {
 const isLink = value => !!value && typeof value === "object" && Object.keys(value).sort().join() === "handle,label" &&
   typeof value.handle === "string" && HANDLE.test(value.handle) && typeof value.label === "string" && LABEL.test(value.label)
 
-// The exact timeline answer of ADR-005 section B, or null for anything else. The
-// answer for every kind of unavailability carries no other field.
-function readJournal(result) {
-  const data = result.data
-  if (result.status !== 200 || !data || typeof data !== "object" || Array.isArray(data)) return null
-  if (data.status === "unavailable") return { unavailable: true }
-  if (Object.keys(data).sort().join() !== "children,continuation,facts,parent,session") return null
-  if (!isLink(data.session) || !(data.parent === null || isLink(data.parent))) return null
-  if (!Array.isArray(data.children) || data.children.length > MAX_CHILDREN || !data.children.every(isLink)) return null
-  if (!Array.isArray(data.facts) || data.facts.length > MAX_FACTS) return null
-  if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
-  const facts = []
-  for (const fact of data.facts) {
-    if (!fact || typeof fact !== "object" || Object.keys(fact).sort().join() !== "agent,kind,recorded_at") return null
-    if (typeof fact.kind !== "string" || !KINDS.has(fact.kind) || typeof fact.agent !== "string" || !AGENT.test(fact.agent) ||
-        typeof fact.recorded_at !== "string" || !WHEN.test(fact.recorded_at) || Number.isNaN(Date.parse(fact.recorded_at))) return null
-    // Oldest recorded time first: a list that goes backwards would split dates and contradict the tie notes.
-    if (facts.length && facts[facts.length - 1].at > fact.recorded_at) return null
-    facts.push({ kind: fact.kind, agent: fact.agent, at: fact.recorded_at })
-  }
-  return { session: data.session, parent: data.parent, children: data.children, facts, continuation: data.continuation }
-}
-
 const isObject = value => !!value && typeof value === "object" && !Array.isArray(value)
 const keysOf = value => Object.keys(value).sort().join()
 const textOf = (value, max) => typeof value === "string" && value.length <= max
 const listOf = (value, max, each) => Array.isArray(value) && value.length <= max && value.every(each)
 const unavailableAnswer = data => data.status === "unavailable" && keysOf(data) === "status"
+const keysAre = (value, names) => isObject(value) && keysOf(value) === names.slice().sort().join()
+const codePoints = value => { let count = 0; for (const point of value) count++; return count }
+const isTime = value => typeof value === "string" && WHEN.test(value) && !Number.isNaN(Date.parse(value))
+
+// One fact of the journal answer, key by key (ADR-007 "Journal route"), or null for anything else. A fact of a retained
+// journal carries its entry handle and the keys of its kind and no other; a fact of this instance's own record
+// (the fallback) is exactly kind, recorded time and agent. Authored text is only an excerpt of at most 200 code points.
+function readFact(fact, scope) {
+  if (!isObject(fact) || typeof fact.kind !== "string" || !KINDS.has(fact.kind) || typeof fact.agent !== "string" || !AGENT.test(fact.agent) || !isTime(fact.recorded_at)) return null
+  const read = { kind: fact.kind, agent: fact.agent, at: fact.recorded_at }
+  if (scope === "this-instance") return keysAre(fact, ["agent", "kind", "recorded_at"]) ? read : null
+  const own = FACT_FIELDS.get(fact.kind)
+  if (!keysAre(fact, ["agent", "kind", "recorded_at", "entry"].concat(own)) || typeof fact.entry !== "string" || !ENTRY.test(fact.entry)) return null
+  read.entry = fact.entry
+  for (const key of own) {
+    const value = fact[key]
+    if (key === "tool" || key === "skill") { if (!textOf(value, MAX_TEXT)) return null }
+    else if (key === "status") { if (value !== "completed" && value !== "error") return null }
+    else if (key === "lens") { if (!LENSES.has(value)) return null }
+    else if (key === "verdict") { if (!VERDICTS.includes(value)) return null }
+    else if (key === "truncated") { if (typeof value !== "boolean") return null }
+    else if (key === "excerpt") {
+      // Only an answer's excerpt can be absent: a selected choice is shown with its question, never in the list.
+      if (!(value === null ? fact.kind === "answer" && fact.truncated === false : textOf(value, EXCERPT * 2) && codePoints(value) <= EXCERPT)) return null
+    }
+    read[key] = value
+  }
+  return read
+}
+
+// The exact timeline answer of ADR-005 section B and ADR-007, or null for anything else. The answer for every kind of
+// unavailability carries no other field.
+function readJournal(result) {
+  const data = result.data
+  if (result.status !== 200 || !data || typeof data !== "object" || Array.isArray(data)) return null
+  if (data.status === "unavailable") return keysAre(data, ["status"]) ? { unavailable: true } : null
+  if (Object.keys(data).sort().join() !== "children,continuation,facts,parent,scope,session") return null
+  if (data.scope !== "retained" && data.scope !== "this-instance") return null
+  if (!isLink(data.session) || !(data.parent === null || isLink(data.parent))) return null
+  if (!Array.isArray(data.children) || data.children.length > MAX_CHILDREN || !data.children.every(isLink)) return null
+  if (!Array.isArray(data.facts) || data.facts.length > MAX_FACTS) return null
+  if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
+  const facts = [], handles = new Set()
+  for (const raw of data.facts) {
+    const fact = readFact(raw, data.scope)
+    if (!fact) return null
+    // Oldest recorded time first: a list that goes backwards would split dates and contradict the tie notes.
+    if (facts.length && facts[facts.length - 1].at > fact.at) return null
+    // One handle names one row: a repeat would be the same entry twice.
+    if (fact.entry !== undefined) { if (handles.has(fact.entry)) return null; handles.add(fact.entry) }
+    facts.push(fact)
+  }
+  return { session: data.session, scope: data.scope, parent: data.parent, children: data.children, facts, continuation: data.continuation }
+}
+
+// A link of an entry (ADR-007 "Entry route"): the sealed handle of its target, which Session handle (null: this one), the
+// kind it must be and when Loom recorded it. Nothing else.
+function readLink(value, kinds, same) {
+  if (!keysAre(value, ["session", "entry", "kind", "recorded_at"])) return null
+  if (!(value.session === null || (!same && typeof value.session === "string" && HANDLE.test(value.session)))) return null
+  if (typeof value.entry !== "string" || !ENTRY.test(value.entry) || !kinds.includes(value.kind) || !isTime(value.recorded_at)) return null
+  return { session: value.session, entry: value.entry, kind: value.kind, at: value.recorded_at }
+}
+const readLinks = (value, kinds, same) => {
+  if (!Array.isArray(value) || value.length > 100) return null
+  const links = value.map(item => readLink(item, kinds, same))
+  return links.every(Boolean) ? links : null
+}
+const readStrings = value => listOf(value, MAX_LIST, item => textOf(item, MAX_TEXT)) ? value : null
+
+// The detail of one entry: Loom's record of the step with the keys of its kind (ADR-007 tables), or null for anything else.
+function readDetail(raw) {
+  if (!isObject(raw) || typeof raw.kind !== "string" || !ENTRY_FIELDS.has(raw.kind)) return null
+  const kind = raw.kind, own = ENTRY_FIELDS.get(kind)
+  if (!keysAre(raw, ["kind", "recorded_at", "agent", "work"].concat(own)) || !isTime(raw.recorded_at) || typeof raw.agent !== "string" || !AGENT.test(raw.agent)) return null
+  const detail = { kind, at: raw.recorded_at, agent: raw.agent, work: null }
+  if (raw.work !== null) {
+    const work = raw.work
+    if (!keysAre(work, ["action", "task", "task_title", "revision"]) || !textOf(work.action, 4000) || !(work.task === null || (typeof work.task === "string" && NODE_ID.test(work.task))) ||
+        !(work.task_title === null || textOf(work.task_title, 500)) || !(work.revision === null || (Number.isInteger(work.revision) && work.revision >= 1 && work.revision <= 1000000000))) return null
+    detail.work = { action: work.action, task: work.task, title: work.task_title, revision: work.revision }
+  }
+  for (const key of own) {
+    const value = raw[key]
+    if (key === "text") { if (!(textOf(value, MAX_TEXT) || (kind === "answer" && value === null))) return null; detail.text = value }
+    else if (key === "references" || key === "attachments") { const list = readStrings(value); if (!list) return null; detail[key] = list }
+    else if (key === "links") { const list = readLinks(value, OBSERVATIONS, true); if (!list) return null; detail.links = list }
+    else if (key === "verdict") { if (!VERDICTS.includes(value)) return null; detail.verdict = value }
+    else if (key === "context") { if (!(value === null || textOf(value, MAX_TEXT))) return null; detail.context = value }
+    else if (key === "reason") { if (!(value === null || textOf(value, MAX_TEXT))) return null; detail.reason = value }
+    else if (key === "blocking" || key === "capture_gap" || key === "matched") { if (typeof value !== "boolean") return null; detail[key] = value }
+    else if (key === "choices") {
+      if (!listOf(value, 100, item => keysAre(item, ["id", "label"]) && typeof item.id === "string" && CHOICE_ID.test(item.id) && textOf(item.label, MAX_TEXT))) return null
+      detail.choices = value.map(item => ({ id: item.id, label: item.label }))
+    } else if (key === "recipient") {
+      if (!keysAre(value, ["kind", "agent"]) || !RECIPIENTS.includes(value.kind)) return null
+      // Only a configured agent, role or manual recipient is named; a dispatcher, user or Session is never given a name.
+      if (!(["agent", "role", "manual"].includes(value.kind) ? typeof value.agent === "string" && AGENT.test(value.agent) : value.agent === null)) return null
+      detail.recipient = { kind: value.kind, agent: value.agent }
+    } else if (key === "question") {
+      if (value !== null) { const link = readLink(value, ["question"], false); if (!link) return null; detail.question = link } else detail.question = null
+    } else if (key === "start" || key === "finish") {
+      if (value !== null) { const link = readLink(value, [key === "start" ? "tool-started" : "tool-finished"], true); if (!link) return null; detail[key] = link } else detail[key] = null
+    } else if (key === "tool" || key === "skill") { if (!textOf(value, MAX_TEXT)) return null; detail[key] = value }
+    else if (key === "status") { if (value !== "completed" && value !== "error") return null; detail.status = value }
+    else if (key === "lens") { if (!LENSES.has(value)) return null; detail.lens = value }
+    else if (key === "content_check") { if (!CONTENT_CHECKS.has(value)) return null; detail.content_check = value }
+    else if (key === "unmatched") { if (!(value === null || UNMATCHED.has(value))) return null; detail.unmatched = value }
+  }
+  // What Loom concluded when it recorded a finish: matched has no reason, unmatched has exactly one.
+  if (kind === "tool-finished" && (detail.matched ? detail.unmatched !== null : detail.unmatched === null || detail.start !== null)) return null
+  return detail
+}
+
+// The exact entry answer: the Session it was asked of and the entry, or the one unavailable answer.
+function readEntry(result) {
+  const data = result.data
+  if (result.status !== 200 || !isObject(data)) return null
+  if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
+  if (keysOf(data) !== "entry,session" || !isLink(data.session)) return null
+  const entry = readDetail(data.entry)
+  return entry ? { session: data.session, entry } : null
+}
 
 // The exact Actions answer of ADR-006, or null for anything else. Order is the owner's: oldest-created Action first.
 function readActions(result) {
@@ -375,11 +527,16 @@ function readProgress(value) {
   const progress = { state: value.state, reason: value.reason }
   const report = value.last_report
   if (report !== undefined) {
-    if (!isObject(report) || !Object.keys(report).every(key => ["kind", "revision", "agent", "recorded_at"].includes(key))) return null
+    if (!isObject(report) || !Object.keys(report).every(key => ["kind", "revision", "agent", "recorded_at", "entry"].includes(key))) return null
     if ((report.kind !== "completion" && report.kind !== "reopen") || typeof report.agent !== "string" || !AGENT.test(report.agent)) return null
     if (report.revision !== undefined && !(Number.isInteger(report.revision) && report.revision >= 1 && report.revision <= 1000000000)) return null
     if (report.recorded_at !== undefined && !(typeof report.recorded_at === "string" && WHEN.test(report.recorded_at) && !Number.isNaN(Date.parse(report.recorded_at)))) return null
-    progress.report = { kind: report.kind, revision: report.revision, agent: report.agent, at: report.recorded_at }
+    // The report's own journal entry (ADR-007 section 4), present only when the owner could establish it: the reporting
+    // Session's handle and the entry's sealed handle, nothing else.
+    if (report.entry !== undefined && !(keysAre(report.entry, ["session", "entry"]) && typeof report.entry.session === "string" && HANDLE.test(report.entry.session) &&
+        typeof report.entry.entry === "string" && ENTRY.test(report.entry.entry))) return null
+    progress.report = { kind: report.kind, revision: report.revision, agent: report.agent, at: report.recorded_at,
+      entry: report.entry === undefined ? undefined : { session: report.entry.session, entry: report.entry.entry } }
   }
   return progress
 }
@@ -538,18 +695,20 @@ async function loadList(state, focus, move) {
 // One request opens a Session: its journal is read for the handle the owner issued,
 // never through the catalog's select, so a Session that has since changed in
 // OpenCode keeps the facts this instance recorded for it.
-// "key" names the control that opened it (a family link), so Back can focus it again.
-async function openJournal(target, via, key) {
+// "key" names the control that opened it (a family link, an entry link or a task link), so Back can focus it again. "entry" is
+// the sealed handle of the entry a link names: the journal is read from its first page until that entry is on screen, and the
+// entry arrives opened and focused. "target.label" is null when only the Session's handle is known (a link into another Session).
+async function openJournal(target, via, key, entry) {
   if (busy || !validState(current)) return
   const base = position(current)
   const mine = ++nav
-  say("Opening " + target.label + "…")
+  say(target.label ? "Opening " + target.label + "…" : "Opening the linked entry…")
   // The Actions come with the journal so the views are decided before anything is shown; the journal never waits on
   // them being available, and a failed Actions read only says so (the Timeline stays usable).
   const [found, result] = await Promise.all([post("/catalog/session/actions", { handle: target.handle }), post("/catalog/session/timeline", { handle: target.handle })])
   if (mine !== nav) return
   if (result.status === 0) {
-    const text = "Couldn't open " + target.label + ". " + noAnswer(result)
+    const text = (target.label ? "Couldn't open " + target.label + ". " : "Couldn't open the linked entry. ") + noAnswer(result)
     if (current.view === "list") {
       show("list"); el.status.hidden = false; el.status.className = "notice warn"; el.status.textContent = text
       const link = links.get(target.handle); if (link) link.focus()
@@ -560,12 +719,21 @@ async function openJournal(target, via, key) {
     say(text)
     return
   }
-  const page = readJournal(result)
-  if (!page || (!page.unavailable && (page.session.handle !== target.handle || page.session.label !== target.label))) {
+  let page = readJournal(result)
+  if (!page || (!page.unavailable && (page.session.handle !== target.handle || (target.label !== null && page.session.label !== target.label)))) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
     return
   }
-  const related = relatedOf(found, target)
+  if (entry) {
+    // A link names one row of a retained journal. The journal that cannot show it any more is the changed view, never a guess.
+    if (page.unavailable || page.scope !== "retained") { changed(); return }
+    const reached = await readThrough({ handle: target.handle, label: page.session.label }, page, reading => reading.facts.some(fact => fact.entry === entry), mine)
+    if (reached === "gone") return
+    if (reached === "changed") { changed(); return }
+    page = reached
+  }
+  const at = page.unavailable ? target : { handle: target.handle, label: page.session.label }
+  const related = relatedOf(found, at)
   if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   // The departing entry remembers which control opened this Session (focus), and this Session entry remembers
   // which entry opened it (openedFrom). Only a traversal from this entry back to that one is a return that puts focus
@@ -575,11 +743,30 @@ async function openJournal(target, via, key) {
   history.replaceState({ ...current, focus: current.view === "list" ? target.handle : key }, "")
   // "from" says what the previous history entry is, so Back to Sessions knows
   // whether the browser's own Back already reaches the list.
-  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: target.handle, label: target.label,
+  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: at.handle, label: at.label,
     from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
-    pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, ...(page.unavailable ? {} : markOf(page.facts)) }
+    pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, open: entry ? [entry] : [], ...(page.unavailable ? {} : markOf(page.facts)) }
   history.pushState(current, "")
-  enterSession(target, via, page, "", undefined, { pane: "timeline", related })
+  enterSession(at, via, page, "", undefined, { pane: "timeline", related, opened: new Map(entry ? [[entry, null]] : []), arrive: entry })
+}
+
+// Reads a journal on from "first", a page at a time, until "done(page)" holds, and returns that page (every page read so
+// far). It returns "changed" when the journal ends first, is another Session's or the other scope's, goes back in time, repeats
+// an entry, or is longer than the traversal limit; "gone" when the reader has moved on meanwhile (ADR-007 "Reachability of a link target").
+async function readThrough(target, first, done, mine) {
+  let page = first
+  const seen = new Set(page.facts.map(fact => fact.entry).filter(Boolean))
+  for (let read = 1; !done(page); read++) {
+    if (page.continuation === null || read >= MAX_PAGES) return "changed"
+    const next = readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: page.continuation }))
+    if (mine !== nav) return "gone"
+    const last = page.facts[page.facts.length - 1]
+    if (!next || next.unavailable || next.session.handle !== target.handle || next.session.label !== target.label || next.scope !== page.scope ||
+        (last && next.facts.length && next.facts[0].at < last.at) || next.facts.some(fact => fact.entry !== undefined && seen.has(fact.entry))) return "changed"
+    for (const fact of next.facts) if (fact.entry !== undefined) seen.add(fact.entry)
+    page = { ...page, facts: page.facts.concat(next.facts), continuation: next.continuation }
+  }
+  return page
 }
 
 function familyLink(link, key, via) {
@@ -591,9 +778,48 @@ function familyLink(link, key, via) {
   return anchor
 }
 
+// A link to a journal entry, from an entry's detail or a task's report: a destination, so a new history entry with a named
+// return. A link with no Session names an entry of the Session on screen.
+function entryLink(text, link, key, name) {
+  const anchor = make("a", "", text)
+  anchor.href = "/"
+  anchor.addEventListener("click", event => {
+    event.preventDefault()
+    if (!screen) return
+    const here = screen.target
+    const handle = link.session === null ? here.handle : link.session
+    void openJournal({ handle, label: handle === here.handle ? here.label : null }, { handle: here.handle, label: here.label, name }, key, link.entry)
+  })
+  familyLinks.set(key, anchor)
+  return anchor
+}
+
+const linkText = link => KINDS.get(link.kind)[0] + " · " + stamp.format(new Date(link.at))
+const inline = (parent, label, value) => { parent.appendChild(make("span", "", label)); parent.appendChild(make("bdi", "", value)); return parent }
+
+// What the list says of one entry beyond its kind and agent, from the closed keys of its kind: the tool, skill or lens, the
+// host's status, the agent's verdict and the start of its text. Text is marked as an excerpt when it was cut.
+function summaryOf(fact) {
+  const box = make("div", "what")
+  switch (fact.kind) {
+    case "tool-started": box.appendChild(inline(make("p"), "Tool: ", fact.tool)); break
+    case "tool-finished": { const line = inline(make("p"), "Tool: ", fact.tool); line.appendChild(make("span", "", " · Host status: " + fact.status)); box.appendChild(line); break }
+    case "skill-loaded": box.appendChild(inline(make("p"), "Skill requested: ", fact.skill)); break
+    case "review-lens-loaded": box.appendChild(inline(make("p"), "Lens: " + LENSES.get(fact.lens) + " · Skill: ", fact.skill)); break
+    default:
+      if (fact.verdict) box.appendChild(make("p", "", "Verdict: " + fact.verdict + " · as reported by the agent"))
+      if (fact.excerpt) {
+        box.appendChild(make("p", "text", fact.excerpt))
+        if (fact.truncated) box.appendChild(make("p", "qual", "Excerpt: the start of the text, shortened. Open the entry for the whole text."))
+      }
+  }
+  return box
+}
+
 function renderFacts(from) {
   el.journal.replaceChildren()
   reading.items = []
+  reading.nodes = new Map()
   let list = null, last = ""
   let focus = null
   reading.facts.forEach((fact, index) => {
@@ -618,13 +844,16 @@ function renderFacts(from) {
     const body = document.createElement("div")
     const kind = document.createElement("span")
     kind.className = "kind"
+    kind.setAttribute("id", "ek-" + index)
     kind.textContent = name
     const by = document.createElement("span")
     by.textContent = " · " + fact.agent
     const note = document.createElement("span")
     note.className = "qual"
     note.textContent = basis === "observed" ? "Observed by Loom" : "Reported by the agent, not independently checked"
-    body.appendChild(kind); body.appendChild(by); body.appendChild(note)
+    body.appendChild(kind); body.appendChild(by)
+    if (fact.entry !== undefined) body.appendChild(summaryOf(fact))
+    body.appendChild(note)
     // Equal recorded times are never separated by the server except inside one group longer than a page, so a
     // neighbour with the same time (before or after, even across an appended page) is the whole test.
     const neighbours = [reading.facts[index - 1], reading.facts[index + 1]]
@@ -635,15 +864,195 @@ function renderFacts(from) {
       body.appendChild(tie)
       item.className = "tie"
     }
+    if (fact.entry !== undefined) {
+      // Opening an entry is an inline disclosure, not a destination: a native button that keeps focus, and no history entry.
+      const button = make("button", "quiet disclose", "Entry details")
+      button.setAttribute("type", "button")
+      button.setAttribute("id", "eb-" + index)
+      button.setAttribute("aria-labelledby", "eb-" + index + " ek-" + index)
+      button.setAttribute("aria-expanded", "false")
+      button.setAttribute("aria-controls", "en-" + index)
+      const region = make("div", "detail")
+      region.setAttribute("id", "en-" + index)
+      region.hidden = true
+      button.addEventListener("click", () => { toggleEntry(fact.entry) })
+      body.appendChild(button); body.appendChild(region)
+      reading.nodes.set(fact.entry, { button, region, index })
+    }
     item.appendChild(time); item.appendChild(body)
     list.appendChild(item)
     reading.items.push(item)
     if (index === from) focus = item
   })
+  for (const handle of reading.opened.keys()) paintEntry(handle)
   el.empty.hidden = reading.facts.length > 0
   el.more.hidden = reading.continuation === null
   el.more.setAttribute("aria-disabled", "false")
   return focus
+}
+
+// The entries opened on screen, by entry handle: remembered in the history entry so Back brings them back (read again).
+function syncOpen() {
+  if (!reading || !validState(current) || current.view !== "session") return
+  current = { ...current, open: [...reading.opened.keys()].slice(-MAX_OPEN) }
+  history.replaceState(current, "")
+}
+
+function toggleEntry(handle) {
+  if (!reading || !reading.nodes.has(handle) || !validState(current)) return
+  if (reading.opened.has(handle)) {
+    reading.opened.delete(handle)
+    paintEntry(handle)
+    syncOpen()
+    say("Entry closed.")
+    return
+  }
+  reading.opened.set(handle, null)
+  paintEntry(handle)
+  syncOpen()
+  void loadEntry(handle)
+}
+
+// One entry's disclosure: closed, loading or its detail. Nothing here is kept but the detail the reader asked for.
+function paintEntry(handle) {
+  const node = reading && reading.nodes.get(handle)
+  if (!node) return
+  const open = reading.opened.has(handle), detail = reading.opened.get(handle)
+  node.button.setAttribute("aria-expanded", String(open))
+  node.region.hidden = !open
+  node.region.replaceChildren()
+  node.region.removeAttribute("aria-busy")
+  if (!open) return
+  if (!detail) { node.region.setAttribute("aria-busy", "true"); node.region.appendChild(make("p", "note", "Loading entry…")); return }
+  fillEntry(node.region, handle, detail)
+}
+
+async function fetchEntry(target, handle, fact) {
+  const result = await post("/catalog/session/entry", { handle: target.handle, entry: handle })
+  if (result.status === 0) return { failure: "network", result }
+  const answer = readEntry(result)
+  if (!answer) return { failure: "bad", result }
+  if (answer.unavailable) return { failure: "unavailable", result }
+  // It is the answer for the entry that was asked, as the list showed it: the same Session, kind, agent and recorded time.
+  if (answer.session.handle !== target.handle || answer.session.label !== target.label || !fact || answer.entry.kind !== fact.kind || answer.entry.agent !== fact.agent || answer.entry.at !== fact.at) return { failure: "bad", result }
+  return { detail: answer.entry }
+}
+
+const factOf = handle => reading.facts.find(fact => fact.entry === handle)
+
+// "arriving" is the entry a link brought the reader to: its Session was announced already, so this adds no announcement.
+async function loadEntry(handle, arriving) {
+  const owner = reading
+  if (!owner || owner.opened.get(handle) !== null) return
+  if (!arriving) say("Loading entry…")
+  const outcome = await fetchEntry(owner.target, handle, factOf(handle))
+  // The reader may have closed it, or moved to another Session or journal, meanwhile.
+  if (reading !== owner || !owner.opened.has(handle) || owner.opened.get(handle) !== null) return
+  if (outcome.detail) {
+    owner.opened.set(handle, outcome.detail)
+    el.openStatus.hidden = true
+    paintEntry(handle)
+    if (!arriving) say("Entry opened.")
+    return
+  }
+  if (outcome.failure === "bad") { problem("down", "Loom gave an unexpected answer (status " + outcome.result.status + ")."); return }
+  // A row removed, rewritten or reclassified since the list is no longer the journal that was read.
+  if (outcome.failure === "unavailable") { changed(); return }
+  owner.opened.delete(handle)
+  paintEntry(handle)
+  syncOpen()
+  el.openStatus.textContent = "Couldn't open this entry. " + noAnswer(outcome.result)
+  el.openStatus.hidden = false
+  say(el.openStatus.textContent)
+  const node = owner.nodes.get(handle)
+  if (node) node.button.focus()
+}
+
+const RECIPIENT_TEXT = { dispatcher: "the dispatcher", user: "the user", session: "a Session" }
+// What an opened entry shows (ADR-007 "What an opened entry is, and is not"): Loom's own record of the step, never an original.
+// Authored text is exactly as recorded and complete; everything Loom supplied is a fixed label. Every value is text only.
+function fillEntry(region, handle, detail) {
+  const part = (label, body) => { region.appendChild(make("p", "tag", label)); if (body !== undefined) region.appendChild(make("p", "text", body)) }
+  const listPart = (label, items) => {
+    if (!items.length) return
+    region.appendChild(make("p", "tag", label))
+    const list = make("ul")
+    for (const item of items) list.appendChild(make("li", "text", item))
+    region.appendChild(list)
+  }
+  const note = text => region.appendChild(make("p", "note", text))
+  const name = "the " + KINDS.get(detail.kind)[0] + " entry"
+  const link = (label, target) => {
+    const line = make("p")
+    line.appendChild(make("span", "", label))
+    line.appendChild(entryLink(linkText(target), target, "entry:" + handle + ">" + target.entry, name))
+    region.appendChild(line)
+  }
+  note("Loom's record of this step (some stored fields are not shown)")
+  if (detail.work) {
+    const work = detail.work
+    region.appendChild(make("p", "text", "Work: " + work.action + (work.task ? " › " + (work.title ? work.title + " (" + work.task + ")" : work.task) : "") + (work.revision ? " · Plan revision " + work.revision : "")))
+  }
+  switch (detail.kind) {
+    case "claim": case "result": case "concern": case "assessment": case "qa": case "completion-reported": case "reopened":
+      part("Text as recorded", detail.text)
+      if (detail.verdict) region.appendChild(make("p", "", "Verdict: " + detail.verdict + " · the agent's own verdict, not verified"))
+      if (detail.kind === "completion-reported") note("A completion report is the agent's own. It is not verification.")
+      if (detail.references) listPart("References, unverified (shown as text, never opened)", detail.references)
+      if (detail.links) {
+        if (detail.links.length) {
+          region.appendChild(make("p", "tag", "Cited records from this Session"))
+          const list = make("ul")
+          detail.links.forEach(target => {
+            const item = make("li")
+            item.appendChild(entryLink(linkText(target), target, "entry:" + handle + ">" + target.entry, name))
+            list.appendChild(item)
+          })
+          region.appendChild(list)
+        }
+        note("Only cited records from this Session are linked here.")
+      }
+      break
+    case "question":
+      part("Question as recorded", detail.text)
+      if (detail.context) part("Context", detail.context)
+      listPart("Choices", detail.choices.map(choice => choice.id + ": " + choice.label))
+      region.appendChild(make("p", "", "Blocking: " + (detail.blocking ? "yes" : "no")))
+      region.appendChild(make("p", "text", "Asked of: " + (detail.recipient.agent !== null ? detail.recipient.kind + " " + detail.recipient.agent : RECIPIENT_TEXT[detail.recipient.kind])))
+      listPart("Attached references, not resolved", detail.attachments)
+      break
+    case "answer":
+      if (detail.text === null) note("The chosen option is shown with its question.")
+      else part("Answer as recorded", detail.text)
+      if (detail.reason !== null) part("Reason", detail.reason)
+      if (detail.question) link("The question this answers: ", detail.question)
+      listPart("Attached references, not resolved", detail.attachments)
+      break
+    case "tool-started":
+      region.appendChild(inline(make("p"), "Tool: ", detail.tool))
+      if (detail.capture_gap) note("Loom's capture had a gap before this call.")
+      note("Loom kept a fingerprint of the input, not the input. The input, the result and any error text are not kept.")
+      if (detail.finish) link("Its finish: ", detail.finish)
+      break
+    case "tool-finished":
+      region.appendChild(inline(make("p"), "Tool: ", detail.tool))
+      region.appendChild(make("p", "", "Host status: " + detail.status))
+      note("This is the host's status for the call. It says nothing about whether a task or an assignment succeeded.")
+      note(detail.matched ? "Loom matched this to its start when it recorded it."
+        : "Loom did not match this to a start when it recorded it" + (detail.unmatched ? " (" + UNMATCHED.get(detail.unmatched) + ")" : "") + ".")
+      note("Loom kept a fingerprint of the input and of the result (or error), not their content. The input, the result and any error text are not kept.")
+      if (detail.start) link("Its start: ", detail.start)
+      break
+    case "skill-loaded":
+      region.appendChild(inline(make("p"), "Skill requested: ", detail.skill))
+      note(CONTENT_CHECKS.get(detail.content_check) + ".")
+      note("Loom kept a fingerprint of the returned content, not the content. A load is not proof that the skill was applied.")
+      break
+    case "review-lens-loaded":
+      region.appendChild(inline(make("p"), "Lens: " + LENSES.get(detail.lens) + " · Skill: ", detail.skill))
+      note("Loom kept a fingerprint of the lens content, not the content.")
+      break
+  }
 }
 
 // What the Actions route said, as the Session screen holds it. Unavailable and unreachable are the one quiet note:
@@ -694,8 +1103,12 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   } else {
     el.noHistory.hidden = true
     el.journalView.hidden = false
-    reading = { target, facts: page.facts, continuation: page.continuation, loading: false }
-    el.reading.textContent = "Times are when this OpenCode instance recorded each entry, shown in your time zone (" + zone + "), oldest first. " +
+    // "opened" is the entries on screen opened, by entry handle: the detail when it is read, null while it is still to be read.
+    reading = { target, scope: page.scope, facts: page.facts, continuation: page.continuation, loading: false, opened: extra.opened || new Map(),
+      nodes: new Map(), handles: new Set(page.facts.map(fact => fact.entry).filter(Boolean)) }
+    // A Session no longer in this site's scope keeps only what this instance itself recorded, and says so without saying why.
+    el.scopeNote.hidden = page.scope !== "this-instance"
+    el.reading.textContent = "Times are when Loom recorded each entry, shown in your time zone (" + zone + "), oldest first. They are not when the work ran. " +
       "Entries with the same recorded time are marked: their relative order is unknown. " +
       "Observed entries are recorded by Loom when a tool or skill runs; reported entries are written by the agent. The name is the configured agent that ran the step."
     const here = { handle: target.handle, label: target.label }
@@ -715,7 +1128,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     renderFacts(-1)
   }
   el.ret.hidden = !via
-  if (via) el.ret.textContent = "Back to " + via.label
+  if (via) el.ret.textContent = "Back to " + (via.name && via.handle === target.handle ? via.name : via.name ? via.name + " in " + via.label : via.label)
   setRail(false)
   renderRelated()
   renderViews()
@@ -727,17 +1140,24 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   if (kept && kept.related !== undefined && !el.related.hidden) el.related.open = kept.related
   show("session", null)
   if (extra.pane === "plan") { if (kept) window.scrollTo(0, kept.y || 0) } else restoreReading(kept)
+  // A link's target arrives focused, in view and opened; the entries the reader had opened come back opened.
+  const arrived = extra.arrive && !invoker && !kept && reading ? reading.facts.findIndex(fact => fact.entry === extra.arrive) : -1
   if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }) }
+  else if (arrived >= 0) reading.items[arrived].focus()
   else if (extra.pane === "plan") el.planHeading.focus()
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
   say(target.label + ". " + (extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
-    : page.facts.length === 0 ? "No verified activity to show."
+    : page.facts.length === 0 ? "No records to show for this Session."
+    : arrived >= 0 ? "Opened the " + KINDS.get(reading.facts[arrived].kind)[0] + " entry."
     : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
+  if (reading) for (const [handle, detail] of reading.opened) if (detail === null) void loadEntry(handle, handle === extra.arrive)
 }
 
 function make(tag, className, text) {
   const node = document.createElement(tag)
   if (className) node.className = className
+  // Text written by an agent or recorded from the host is isolated from its surroundings, whatever direction it runs in.
+  if (className && className.split(" ").includes("text")) node.setAttribute("dir", "auto")
   if (text !== undefined) node.textContent = text
   return node
 }
@@ -817,7 +1237,8 @@ function field(label, body) {
   return box
 }
 
-function progressLines(progress) {
+// "key" names the task's link to its report's entry, so a return can focus it again.
+function progressLines(progress, key) {
   const box = make("div")
   const line = make("p")
   line.appendChild(make("span", progress.state === "needs-reconfirmation" || progress.state === "validity-unknown" ? "status reconfirm" : "status", PROGRESS.get(progress.state)))
@@ -825,8 +1246,15 @@ function progressLines(progress) {
   box.appendChild(line)
   const report = progress.report
   if (report) {
-    box.appendChild(make("p", "note", (report.kind === "completion" ? "Completion" : "Reopening") + " reported by " + report.agent +
-      (report.at ? ", recorded " + stamp.format(new Date(report.at)) : "") + (report.revision ? ", against Plan revision " + report.revision : "")))
+    const text = (report.kind === "completion" ? "Completion" : "Reopening") + " reported by " + report.agent +
+      (report.at ? ", recorded " + stamp.format(new Date(report.at)) : "") + (report.revision ? ", against Plan revision " + report.revision : "")
+    // The report that decides the task's status opens its own journal entry, where the owner could establish it (ADR-007 section 4).
+    if (report.entry) {
+      const entry = make("p", "note")
+      const open = entryLink(text, { session: report.entry.session, entry: report.entry.entry }, key, "the Plan")
+      entry.appendChild(open)
+      box.appendChild(entry)
+    } else box.appendChild(make("p", "note", text))
     box.appendChild(make("p", "note", "Reported by the agent, not independently checked"))
   }
   return box
@@ -836,7 +1264,7 @@ function taskBox(node, byId, panel, position, expanded) {
   const box = make("div", "task")
   box.appendChild(make("p", "tag", NODE_KINDS.get(node.kind) + " · " + node.id))
   box.appendChild(make("p", "name text", node.title))
-  if (node.progress) box.appendChild(progressLines(node.progress))
+  if (node.progress) box.appendChild(progressLines(node.progress, "task:" + panel.action.handle + ":" + position))
   if (node.depends_on && node.depends_on.length) box.appendChild(make("p", "note text", "Depends on: " + node.depends_on.map(id => byId.get(id).title + " (" + id + ")").join("; ")))
   const fields = []
   for (const [key, label] of [["outcome", "Outcome"], ["context", "Context"]]) if (node[key]) fields.push(field(label, node[key]))
@@ -1132,12 +1560,14 @@ async function more() {
   }
   const page = readJournal(result)
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
-  if (page.unavailable || page.session.handle !== target.handle || page.session.label !== target.label) { changed(); return }
-  // Later pages continue the same oldest-first sequence; one that starts earlier than what is shown cannot be spliced in.
+  if (page.unavailable || page.session.handle !== target.handle || page.session.label !== target.label || page.scope !== reading.scope) { changed(); return }
+  // Later pages continue the same oldest-first sequence; one that starts earlier than what is shown, or names an entry already
+  // shown, cannot be spliced in.
   const shown = reading.facts[reading.facts.length - 1]
-  if (shown && page.facts.length && page.facts[0].at < shown.at) { changed(); return }
+  if ((shown && page.facts.length && page.facts[0].at < shown.at) || page.facts.some(fact => fact.entry !== undefined && reading.handles.has(fact.entry))) { changed(); return }
   el.openStatus.hidden = true
   const start = reading.facts.length
+  for (const fact of page.facts) if (fact.entry !== undefined) reading.handles.add(fact.entry)
   reading.facts = reading.facts.concat(page.facts)
   reading.continuation = page.continuation
   // Remember how far this destination has been read, so Back or a named return can bring the same range back.
@@ -1201,14 +1631,10 @@ async function restore(state) {
   // every continuation is also checked by the owner against what this read has consumed, so nothing is skipped or
   // spliced. A range that cannot be reached again (the journal ends before it) is the changed view.
   const horizon = horizonOf(state), ties = tiesOf(state)
-  for (let read = 1; horizon && !covered(page.facts, horizon, ties); read++) {
-    if (page.continuation === null || read >= MAX_PAGES) { changed(); return }
-    const next = readJournal(await post("/catalog/session/timeline", { handle, continuation: page.continuation }))
-    if (mine !== nav) return
-    const last = page.facts[page.facts.length - 1]
-    if (!sameSession(next) || (last && next.facts.length && next.facts[0].at < last.at)) { changed(); return }
-    page = { ...page, facts: page.facts.concat(next.facts), continuation: next.continuation }
-  }
+  const reached = await readThrough({ handle, label: state.label }, page, read => !horizon || covered(read.facts, horizon, ties), mine)
+  if (reached === "gone") return
+  if (reached === "changed") { changed(); return }
+  page = reached
   // The Session's Actions are read again too. A Plan view comes back only if every Plan the reader had open is still
   // listed at the revision they read, and each is read again; otherwise it is the changed view, not a different Plan.
   const target = { handle, label: state.label }
@@ -1228,7 +1654,21 @@ async function restore(state) {
     // opened again, and only in tasks that are there to open.
     state.seen.forEach(([name, , details], index) => { plans.set(name, fetched[index].plan); expanded.set(name, new Set(details)) })
   }
-  enterSession(target, state.via || null, page, returning ? state.focus : "", positions.get(state.id), { pane: state.pane, related, plans, expanded })
+  // The entries the reader had opened come back opened, each read again: a row that is gone from what was read, or that the owner
+  // no longer opens, is the changed view rather than a different entry.
+  const wanted = state.open
+  if (wanted.some(entry => !page.facts.some(fact => fact.entry === entry))) { changed(); return }
+  const details = await Promise.all(wanted.map(entry => fetchEntry(target, entry, page.facts.find(fact => fact.entry === entry))))
+  if (mine !== nav) return
+  const missing = details.find(outcome => !outcome.detail)
+  if (missing) {
+    if (missing.failure === "network") problem("down", noAnswer(missing.result))
+    else if (missing.failure === "bad") problem("down", "Loom gave an unexpected answer (status " + missing.result.status + ").")
+    else changed()
+    return
+  }
+  const opened = new Map(wanted.map((entry, index) => [entry, details[index].detail]))
+  enterSession(target, state.via || null, page, returning ? state.focus : "", positions.get(state.id), { pane: state.pane, related, plans, expanded, opened })
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history
@@ -1278,8 +1718,14 @@ void loadList(current, "", false)
 const mark = `<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="none" stroke="#a8d6bc" stroke-width="5" d="M4 4v21q0 10 10 10h21M13 4v19q0 3 4 3h18M22 4v13h13"/><path fill="none" stroke="#edaf77" stroke-width="5" d="M4 9h21q7 0 7 8v19M22 23v13M13 29v7"/></svg>`
 
 const scope = "Sessions from the OpenCode instance serving this page; other open instances aren't included."
-// ADR-005 section B: the one fixed coverage note, identical for every Session.
-const coverage = "Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing."
+// ADR-007 section 5: the one fixed coverage note, identical for every Session. Its last three sentences are ADR-008's accepted passage,
+// verbatim: the site shows no dispatch prompt, no subagent return and no assignment binding.
+const coverage = "Shows what Loom recorded for this Session in this project: tool calls, skill and review-lens loads, and the agents' own records, " +
+  "oldest first, at the times Loom recorded them. It does not say where each step ran. Loom's records can be incomplete: work it did not record, " +
+  "records removed later, records it cannot read and some kinds of Loom records are not shown, and tool inputs, results and skill text are not kept. " +
+  "Dispatch prompt unavailable. Return unavailable. This site does not show which call sent work to a child Session."
+// ADR-007: for a Session that is no longer in this site's scope, only what this instance itself recorded is shown. No reason is named.
+const fallback = "Showing only what this OpenCode instance itself recorded for this Session."
 // ADR-006: Actions and saved Plans come from Loom's own records for this Session, not from the witnessed journal.
 const actionsNote = "Actions Loom's records tie directly to this Session. An Action's state is a label recorded for it, not proof of delivery."
 const planNote = "Intended work, as saved. Completion reports are not independent verification."
@@ -1331,9 +1777,10 @@ const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <h2 class="view" id="h-timeline" tabindex="-1">Timeline</h2>
 <div id="journal-view" hidden>
 <p class="note">${coverage}</p>
+<p class="notice" id="scope-note" hidden>${fallback}</p>
 <p class="note" id="reading-note"></p>
 <div id="journal"></div>
-<div class="paper" id="journal-empty" hidden><h2 class="doc">No verified activity to show</h2><p>This OpenCode instance has no activity it could verify for this Session. That is not a statement that nothing happened here.</p></div>
+<div class="paper" id="journal-empty" hidden><h2 class="doc">No records to show</h2><p>Loom has no records it can show for this Session. That is not a statement that nothing happened here.</p></div>
 <p class="more"><button type="button" class="quiet" id="more" aria-disabled="false" hidden>Show later activity</button></p>
 </div>
 <div class="paper" id="journal-unavailable" hidden><h2 class="doc">History isn't available for this Session right now</h2><p>Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p></div>
