@@ -6,7 +6,7 @@ import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, u
 import { RECORD_KINDS, savedObservationWorkScope, type SQL, type Store } from "./store.js"
 import { EngineeringConnections, type EngineeringHistoryOwners, type EngineeringHistoryConnections } from "./engineering-trajectories.js"
 import { agentLabel, canonicalTime, FALLBACK_AGENT_LABEL } from "./record-labels.js"
-import { RetainedJournal, type EntryRead, type JournalPage, type JournalPosition, type JournalTarget, type PlanRoster, type QuestionAdmission, type TaskReport } from "./retained-journal.js"
+import { RetainedJournal, type EntryRead, type JournalPage, type JournalPosition, type JournalTarget, type PlanRoster, type QuestionAdmission, type SkillStatisticsRead, type TaskReport } from "./retained-journal.js"
 
 export type EngineeringHistoryScope = { action_id: string } | { session_id: string } | { objective_id: string }
 export type EngineeringHistoryOwnerBoundary = { objective_links: number | null; review_requests: number; review_relationships: number }
@@ -446,6 +446,12 @@ export class EngineeringHistory {
   }
   /** Owner-only (ADR-007): the Session of the one question an answer names, for the caller's admission read. */
   answerQuestionSession(input: { session_id: string; boundary: number; record_id: string; seq: number }): string | undefined { return this.retained.answerQuestionSession(input) }
+  /**
+   * Owner-only (ARS-020): recorded tool-call and skill-load counts of the selected Session and its candidate direct child Sessions,
+   * in one snapshot at `boundary`. Like `sessionJournal` it does not admit anything: the caller read admission after taking `boundary`.
+   * See `RetainedJournal.skillStatistics`.
+   */
+  sessionSkillStatistics(input: { members: readonly string[]; boundary: number }): SkillStatisticsRead { return this.retained.skillStatistics(input) }
   /** Owner-only (ADR-007): whether a Session's retained journal is eligible (classification admitted, within its row bound). */
   journalEligible(input: { session_id: string; boundary: number }): boolean { return this.retained.eligible(input.session_id, input.boundary) }
 

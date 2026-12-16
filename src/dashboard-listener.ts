@@ -5,16 +5,17 @@ import type { SessionCatalog } from "./session-catalog.js"
 import { UNAVAILABLE_BODY, type SessionJournal } from "./session-journal.js"
 
 // One exclusive IPv4 loopback listener on the configured port (BR-011, ADR-004).
-// It serves one inert page and six read-only data routes backed by the neutral
-// Session catalog, the Session journal and one entry's detail (ADR-005 section B,
-// ADR-007) and the Session's Actions and saved Plans (ADR-006) of the plugin
+// It serves one inert page and seven read-only data routes backed by the neutral
+// Session catalog, the Session journal, one entry's detail and the Session's
+// recorded skill-load statistics (ADR-005 section B, ADR-007, ARS-020) and the
+// Session's Actions and saved Plans (ADR-006) of the plugin
 // instance that won the bind.
 // There is no pairing, credential, CORS, redirect or write route; every request
 // that is not a same-origin page script request gets an empty 404.
 
 const MAX_BODY = 1024
 export const CATALOG_HEADER = "x-loom-catalog"
-const ROUTES = ["/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan"]
+const ROUTES = ["/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics"]
 
 export async function startDashboardListener(port: number, options?: { catalog?: SessionCatalog; journal?: SessionJournal; actions?: SessionActions }): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Dashboard port must be an integer from 1 to 65535")
@@ -98,6 +99,12 @@ export async function startDashboardListener(port: number, options?: { catalog?:
         // As for the timeline: the owner verifies and serializes in one synchronous block and hands over the final bytes.
         if (!options?.journal) { replyJSON(UNAVAILABLE_BODY); return }
         await options.journal.entry(handle, entry, replyJSON)
+        return
+      }
+      if (route === "/catalog/session/statistics") {
+        // As for the timeline: the owner verifies and serializes in one synchronous block and hands over the final bytes.
+        if (!options?.journal) { replyJSON(UNAVAILABLE_BODY); return }
+        await options.journal.statistics(handle, replyJSON)
         return
       }
       if (route === "/catalog/session/actions") {

@@ -149,7 +149,7 @@ const idle: SessionCatalog = { live: () => true, page: async () => "unavailable"
 
 test("the timeline route obeys the same gate as the catalog routes and reaches the journal only with the exact, well-formed request", async () => {
   const calls: Array<[string, string | undefined]> = []
-  const journal: SessionJournal = { respond: async (handle, continuation, send) => { calls.push([handle, continuation]); send('{"spaced":  "bytes" }') }, entry: async (_handle, _entry, send) => send("{}") }
+  const journal: SessionJournal = { respond: async (handle, continuation, send) => { calls.push([handle, continuation]); send('{"spaced":  "bytes" }') }, entry: async (_handle, _entry, send) => send("{}"), statistics: async (_handle, send) => send("{}") }
   const handle = "a".repeat(64), continuation = "b".repeat(64)
   await withListener(idle, async (origin, port) => {
     const rejected = async (label: string, response: Promise<{ status: number; text: unknown }>) => {
@@ -198,7 +198,7 @@ test("the timeline route obeys the same gate as the catalog routes and reaches t
 test("the entry route obeys the same gate, takes exactly a Session handle and an entry handle in at most 1 KiB, and hands the owner's bytes over verbatim (ADR-007)", async () => {
   const entry = "/catalog/session/entry"
   const calls: Array<[string, string]> = []
-  const journal: SessionJournal = { respond: async (_handle, _continuation, send) => send("{}"),
+  const journal: SessionJournal = { respond: async (_handle, _continuation, send) => send("{}"), statistics: async (_handle, send) => send("{}"),
     entry: async (handle, requested, send) => { calls.push([handle, requested]); send('{"spaced":  "bytes" }') } }
   const handle = "a".repeat(64), opaque = "E".repeat(256)
   await withListener(idle, async (origin, port) => {
@@ -236,6 +236,51 @@ test("the entry route obeys the same gate, takes exactly a Session handle and an
   expect(calls).toHaveLength(1)
 })
 
+test("S10 the statistics route obeys the same gate, takes exactly a Session handle in at most 1 KiB, and hands the owner's bytes over verbatim (ARS-020)", async () => {
+  const statistics = "/catalog/session/statistics"
+  const calls: string[] = []
+  const journal: SessionJournal = { respond: async (_handle, _continuation, send) => send("{}"), entry: async (_handle, _entry, send) => send("{}"),
+    statistics: async (handle, send) => { calls.push(handle); send('{"spaced":  "bytes" }') } }
+  const handle = "a".repeat(64)
+  await withListener(idle, async (origin, port) => {
+    const rejected = async (label: string, response: Promise<{ status: number; text: unknown }>) => {
+      const result = await response
+      const text = typeof result.text === "function" ? await (result as Response).text() : result.text
+      expect({ label, status: result.status, text }).toEqual({ label, status: 404, text: "" })
+    }
+    const body = { handle }
+    await rejected("foreign origin", post(origin, statistics, body, same("http://evil.example")))
+    const noOrigin = same(origin); delete (noOrigin as Record<string, string>).Origin
+    await rejected("no origin", post(origin, statistics, body, noOrigin))
+    const noHeader = same(origin); delete (noHeader as Record<string, string>)[CATALOG_HEADER]
+    await rejected("no custom header", post(origin, statistics, body, noHeader))
+    await rejected("text/plain", post(origin, statistics, body, same(origin, { "Content-Type": "text/plain" })))
+    await rejected("GET", fetch(`${origin}${statistics}`, { headers: same(origin) }))
+    for (const near of [statistics + "/", statistics + "s", statistics + "?x=1", "/catalog/session/Statistics", "/catalog/statistics"]) await rejected("near-miss route " + near, post(origin, near, body))
+    await rejected("oversize body", post(origin, statistics, JSON.stringify({ handle, extra: "a".repeat(1100) })))
+    await rejected("wrong Host (rebinding)", raw(port, statistics, "POST", ["Host", `rebind.example:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1"], JSON.stringify(body)))
+    await rejected("declared oversize", raw(port, statistics, "POST", ["Host", `127.0.0.1:${port}`, "Origin", origin, "Content-Type", "application/json", CATALOG_HEADER, "1", "Content-Length", "99999"], "{}"))
+    // Last of the raw requests: its declared length is never read, so the connection is not reused.
+    expect(calls).toEqual([])
+    // A request that is not an object with a Session handle string is a client error, never data, and never reaches the journal.
+    for (const malformed of ["not json", "[]", "7", "null", "{}", JSON.stringify({ handle: 7 }), JSON.stringify({ handle: null }), JSON.stringify({ handle: [handle] }), JSON.stringify({ continuation: handle })])
+      expect({ malformed, status: (await post(origin, statistics, malformed)).status }).toEqual({ malformed, status: 400 })
+    expect(calls).toEqual([])
+    const answer = await post(origin, statistics, body)
+    expect([answer.status, answer.headers.get("content-type"), answer.headers.get("cache-control")]).toEqual([200, "application/json", "no-store"])
+    expect(await answer.text()).toBe('{"spaced":  "bytes" }')
+    expect(await (await post(origin, statistics, { handle, extra: "ignored" })).text()).toBe('{"spaced":  "bytes" }')
+    expect(calls).toEqual([handle, handle])
+  }, journal)
+  // Without a journal, with a catalog whose owner ended, or with no catalog: the one unavailable answer, and the journal is not asked.
+  const answers: string[] = []
+  await withListener(idle, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) })
+  await withListener({ ...idle, live: () => false }, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) }, journal)
+  await withListener(undefined, async origin => { answers.push(await (await post(origin, statistics, { handle })).text()) }, journal)
+  expect([...new Set(answers)]).toEqual(['{"status":"unavailable"}'])
+  expect(calls).toHaveLength(2)
+})
+
 test("the timeline route answers the one unavailable answer without a journal, with a failed or disposed owner and for a journal that cannot answer", async () => {
   const unavailable = '{"status":"unavailable"}'
   const handle = "c".repeat(64)
@@ -244,7 +289,8 @@ test("the timeline route answers the one unavailable answer without a journal, w
   await withListener(idle, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) })
   // No catalog (a setup that failed): even a journal is never asked.
   let asked = 0
-  const counting: SessionJournal = { respond: async (_handle, _continuation, send) => { asked++; send("{}") }, entry: async (_handle, _entry, send) => { asked++; send("{}") } }
+  const counting: SessionJournal = { respond: async (_handle, _continuation, send) => { asked++; send("{}") }, entry: async (_handle, _entry, send) => { asked++; send("{}") },
+    statistics: async (_handle, send) => { asked++; send("{}") } }
   await withListener(undefined, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) }, counting)
   // A catalog whose owner ended.
   await withListener({ ...idle, live: () => false }, async origin => { answers.push(await (await post(origin, timeline, { handle })).text()) }, counting)

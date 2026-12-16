@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import type { EngineeringHistory, SessionTimelinePosition } from "./engineering-history.js"
 import { releasedFact, SESSION_TIMELINE_LIMITS } from "./engineering-history.js"
-import { releasedEntry, releasedRetainedFact, type JournalPosition, type JournalTarget, type WireLink } from "./retained-journal.js"
+import { releasedEntry, releasedRetainedFact, releasedSkillStatistics, type JournalPosition, type JournalTarget, type WireLink } from "./retained-journal.js"
 import { createSessionAdmission, type EntryHandles, type SessionHandles } from "./session-catalog.js"
 import type { SessionWitness } from "./session-witness.js"
 
@@ -42,6 +42,11 @@ export interface SessionJournal {
   respond(handle: string, continuation: string | undefined, send: (json: string) => void): Promise<void>
   /** Answers one entry's detail for an entry handle this Session's retained journal issued. Same hand-over rule. */
   entry(handle: string, entry: string, send: (json: string) => void): Promise<void>
+  /**
+   * Answers the recorded skill-load statistics of one admitted Session and its eligible direct native children (ARS-020). Same
+   * hand-over rule. A Session that is not admitted gets the unavailable answer, never a witnessed-rows fallback.
+   */
+  statistics(handle: string, send: (json: string) => void): Promise<void>
 }
 
 type Link = { handle: string; label: string }
@@ -54,7 +59,7 @@ export function createSessionJournal(deps: {
   handles: SessionHandles
   entries: EntryHandles
   witness: SessionWitness
-  history: Pick<EngineeringHistory, "ledgerBoundary" | "sessionJournal" | "sessionEntry" | "answerQuestionSession">
+  history: Pick<EngineeringHistory, "ledgerBoundary" | "sessionJournal" | "sessionEntry" | "answerQuestionSession" | "sessionSkillStatistics">
   /** One native Session read (`ctx.session.get`). */
   get(sessionID: string): Promise<Record<string, unknown>>
   /** The native direct children of one Session in this project and directory (`ctx.session.list` with `parentID`), at most 50. */
@@ -100,9 +105,7 @@ export function createSessionJournal(deps: {
 
   // Retained family reads (ADR-007 "Family links", B1): a parent or child counts only when it is admitted in THIS request,
   // is no fork and is local. Whether the native child list is complete on the qualified host is unverified: no completeness is claimed.
-  const readRetainedFamily = async (native: string, session: Record<string, unknown>): Promise<Family> => {
-    const parentID = parentOfRecord(native, session)
-    const parent = parentID !== undefined && (await admit(parentID)).admitted ? parentID : undefined
+  const readRetainedChildren = async (native: string): Promise<string[]> => {
     const children: string[] = []
     try {
       for (const row of (await deps.children(native)).slice(0, 50)) {
@@ -111,7 +114,12 @@ export function createSessionJournal(deps: {
           && !children.includes(child.id) && await deps.isLocal(child)) children.push(child.id)
       }
     } catch { /* A failed read omits only the links it would have made. */ }
-    return { scope: "retained", parent, children }
+    return children
+  }
+  const readRetainedFamily = async (native: string, session: Record<string, unknown>): Promise<Family> => {
+    const parentID = parentOfRecord(native, session)
+    const parent = parentID !== undefined && (await admit(parentID)).admitted ? parentID : undefined
+    return { scope: "retained", parent, children: await readRetainedChildren(native) }
   }
 
   const label = (id: string): Link | undefined => {
@@ -198,6 +206,36 @@ export function createSessionJournal(deps: {
   }
 
   return {
+    async statistics(handle, send) {
+      let read: { boundary: number; admitted: boolean; children: string[] } | undefined
+      try {
+        const native = deps.handles.nativeOf(handle)
+        if (native !== undefined && deps.handles.live()) {
+          // 1. The read boundary, before the asynchronous admission read. 2. Admission now; the direct children only on the qualified host.
+          // A Session that is not admitted has no statistics, even if this instance witnessed rows for it: counts never fall back.
+          const boundary = deps.history.ledgerBoundary()
+          const admission = await admit(native)
+          read = { boundary, admitted: admission.admitted, children: admission.admitted && deps.familyQualified ? await readRetainedChildren(native) : [] }
+        }
+      } catch (error) {
+        if (deps.handles.live()) deps.report(`Dashboard Session journal failed (${error instanceof Error ? error.name : "error"})`)
+        read = undefined
+      }
+      finish(send, () => {
+        if (!deps.handles.live() || !read?.admitted) return UNAVAILABLE_BODY
+        const native = deps.handles.nativeOf(handle)
+        const self = native === undefined ? undefined : deps.handles.entry(native)
+        if (native === undefined || !self) return UNAVAILABLE_BODY
+        // A child that cannot be given a handle never enters the read, so it cannot use any of the budget either.
+        const children = read.children.flatMap(id => { const issued = label(id); return issued ? [{ id, issued }] : [] })
+        const answer = deps.history.sessionSkillStatistics({ members: [native, ...children.map(child => child.id)], boundary: read.boundary })
+        if (answer.status !== "available") return UNAVAILABLE_BODY
+        const handleOf = new Map(children.map(child => [child.id, child.issued]))
+        return JSON.stringify({ session: { handle: self.handle, label: self.label }, children_read: deps.familyQualified,
+          members: answer.members.map(member => releasedSkillStatistics(member, handleOf.get(member.session_id) ?? self)) })
+      })
+    },
+
     async respond(handle, continuation, send) {
       let read: { boundary: number | undefined; admitted: boolean; family: Family | undefined } = { boundary: undefined, admitted: false, family: undefined }
       try {

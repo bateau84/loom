@@ -48,6 +48,18 @@ export type TaskReport = Readonly<{ record_id: string; session_id: string; kind:
 /** The deciding-report roster of a Plan answer: its comparable key, and the distinct Sessions whose admission is to be read for it. */
 export type PlanRoster = Readonly<{ key: string; sessions: string[] }>
 
+/** The Action and task a skill-loaded row was recorded under, as the entry route shows them (title and task ID only). */
+export type SkillWork = Readonly<{ action: string; task: string | null }>
+/** `action_id` is the internal identity that keeps two Actions with one title apart. It orders groups and is never sent. */
+export type SkillGroup = { skill: string; agent: string; work: SkillWork | null; action_id: string | null; count: number;
+  content_check: { included: number; not_included: number; not_checked: number } }
+export type SkillStatisticsMember =
+  | { session_id: string; relation: "selected" | "child"; counted: true; tool_calls_recorded: number; skill_tool_calls: { completed: number; error: number };
+      /** Null only when the Session has no tool-finished and no skill-loaded fact: never counted is not zero loads. */
+      skill_loads: number | null; groups: SkillGroup[] }
+  | { session_id: string; relation: "child"; counted: false }
+export type SkillStatisticsRead = { status: "available"; members: SkillStatisticsMember[] } | { status: "unavailable"; reason: JournalUnavailable }
+
 /** Task positions with a `last_report` beyond which no task link is offered (ADR-007 section 4). */
 export const TASK_LINK_POSITIONS = 50
 
@@ -246,6 +258,90 @@ export class RetainedJournal {
     } catch (error) { return failure(error) }
   }
 
+  /**
+   * Recorded tool and skill-load counts (ARS-020) for the selected Session and its candidate direct child Sessions, all at or before
+   * `boundary` and in ONE snapshot. `members` is the selected Session first, then the children in the order the caller named them.
+   *
+   * Every count is a count of facts by the one rule above, so a classified, `system`, unreadable or malformed row is in no count and
+   * cannot be told from an absent one. The selected Session must be eligible, or nothing is answered. A child whose own journal is
+   * not eligible is left out with no trace. The remaining children share one budget of `limits.rows` counted facts (tool-finished and
+   * skill-loaded); the first child that would exceed it, and every later one, is returned as not counted. The budget is decided from
+   * visible facts only, so a hidden row can change nothing.
+   */
+  skillStatistics(input: { members: readonly string[]; boundary: number }): SkillStatisticsRead {
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        const ids = input.members.map(id => uid(id, "session_id"))
+        if (ids.length === 0) throw new Error("A statistics read needs the selected Session")
+        this.requireEligible(ids[0]!, input.boundary)
+        const titles = new Map<string, string | null>()
+        const members: SkillStatisticsMember[] = []
+        let used = 0, exhausted = false
+        for (const [index, session] of ids.entries()) {
+          const relation = index === 0 ? "selected" : "child"
+          if (index > 0) { try { this.requireEligible(session, input.boundary) } catch { continue } }
+          const tally = exhausted ? undefined : this.tally(session, input.boundary)
+          if (index > 0 && (!tally || used + tally.counted > this.limits.rows)) { exhausted = true; members.push({ session_id: session, relation: "child", counted: false }); continue }
+          used += tally!.counted
+          members.push({ session_id: session, relation, counted: true, tool_calls_recorded: tally!.tools, skill_tool_calls: tally!.skillCalls,
+            skill_loads: tally!.tools === 0 && tally!.loads === 0 ? null : tally!.loads, groups: tally!.loads === 0 ? [] : this.skillGroups(session, input.boundary, titles) })
+        }
+        return { status: "available", members }
+      })
+    } catch (error) { return failure(error) }
+  }
+
+  /** The counts of one Session's tool-finished and skill-loaded facts. Call inside the caller's snapshot. */
+  private tally(session: string, boundary: number) {
+    const rows = this.db.prepare(`SELECT json_extract(data,'$.data.phase') AS phase, json_extract(data,'$.data.status') AS status,
+      coalesce(json_extract(data,'$.data.tool')='skill',0) AS skill, count(*) AS n FROM ledger
+      WHERE ${factWhere("kind='observation' AND json_extract(data,'$.data.phase') IN ('finished','skill-load-result')")} GROUP BY 1,2,3`)
+      .all(session, boundary) as { phase: unknown; status: unknown; skill: unknown; n: unknown }[]
+    const tally = { tools: 0, loads: 0, skillCalls: { completed: 0, error: 0 }, counted: 0 }
+    for (const row of rows) {
+      if (!integer(row.n)) throw new JournalGap("row")
+      if (row.phase === "skill-load-result") tally.loads += row.n
+      else if (row.phase === "finished" && (row.status === "completed" || row.status === "error")) {
+        tally.tools += row.n
+        if (row.skill === 1) tally.skillCalls[row.status] += row.n
+      } else throw new JournalGap("row")
+      tally.counted += row.n
+    }
+    return tally
+  }
+
+  /**
+   * One Session's skill-loaded facts grouped by skill, shown agent label and the work recorded on the row. Work is the entry route's
+   * own derivation (Action title and task ID); a row whose Action is not shown has no work, whatever Action it named. The order is
+   * fixed here so the same facts always give the same bytes. Call inside the caller's snapshot.
+   */
+  private skillGroups(session: string, boundary: number, titles: Map<string, string | null>): SkillGroup[] {
+    const rows = this.db.prepare(`SELECT json_extract(data,'$.data.skill_id') AS skill, json_extract(data,'$.agent') AS agent, action_id,
+      CASE WHEN json_type(data,'$.node_id')='text' THEN json_extract(data,'$.node_id') END AS node,
+      coalesce(json_type(data,'$.data.registered_content_present'),'') AS present, count(*) AS n FROM ledger
+      WHERE ${factWhere("kind='observation' AND json_extract(data,'$.data.phase')='skill-load-result'")} GROUP BY 1,2,3,4,5`)
+      .all(session, boundary) as { skill: unknown; agent: unknown; action_id: unknown; node: unknown; present: unknown; n: unknown }[]
+    const groups = new Map<string, SkillGroup>()
+    for (const row of rows) {
+      if (typeof row.skill !== "string" || typeof row.agent !== "string" || !integer(row.n) || typeof row.present !== "string"
+        || (row.action_id !== null && typeof row.action_id !== "string") || (row.node !== null && typeof row.node !== "string")) throw new JournalGap("row")
+      const actionID = row.action_id as string | null
+      if (actionID !== null && !titles.has(actionID)) titles.set(actionID, this.actionTitle(actionID))
+      const title = actionID === null ? null : titles.get(actionID) ?? null
+      const work = title === null ? null : { action: title, task: row.node as string | null }
+      const agent = agentLabel(row.agent)
+      const key = JSON.stringify([row.skill, agent, work === null ? null : [actionID, work.task]])
+      const group = groups.get(key) ?? { skill: row.skill, agent, work, action_id: work === null ? null : actionID, count: 0, content_check: { included: 0, not_included: 0, not_checked: 0 } }
+      group.count += row.n
+      group.content_check[row.present === "true" ? "included" : row.present === "false" ? "not_included" : "not_checked"] += row.n
+      groups.set(key, group)
+    }
+    const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+    return [...groups.values()].sort((a, b) => order(a.skill, b.skill) || order(a.agent, b.agent) || (a.work === null ? 1 : 0) - (b.work === null ? 1 : 0)
+      || (a.work && b.work ? order(a.work.action, b.work.action) || order(a.action_id!, b.action_id!) || (a.work.task === null ? 0 : 1) - (b.work.task === null ? 0 : 1)
+        || order(a.work.task ?? "", b.work.task ?? "") : 0))
+  }
+
   /** Every fact of the Session at or before `boundary`, ordered; only small metadata crosses the driver. */
   private scan(session: string, boundary: number): Meta[] {
     const rows = this.db.prepare(`SELECT seq,id,kind,octet_length(data) AS bytes,json_extract(data,'$.created_at') AS created_at,data -> '$.agent' AS agent,
@@ -346,21 +442,27 @@ export class RetainedJournal {
     } catch { return undefined }
   }
 
-  private work(row: Row): EntryWork | null {
-    if (row.action_id === null) return null
+  /** The title of a recorded Action, or null when the Action is missing or unreadable. The one place a row's Action becomes shown work. */
+  private actionTitle(actionID: string | null): string | null {
+    if (actionID === null) return null
     try {
-      if (!this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(row.action_id)) return null
-      const action = this.store.action(row.action_id)
-      const ref = row.row_kind === "completion" ? (object(row.data.work_ref) ? row.data.work_ref.plan_revision : undefined)
-        : row.row_kind === "reopen" ? row.data.plan_revision
-          : row.kind === "tool-started" && object(row.data.work_scope) && object(row.data.work_scope.work_ref) ? row.data.work_scope.work_ref.plan_revision : undefined
-      const revision = integer(ref) && ref >= 1 ? ref : null
-      let title: string | null = null
-      if (revision !== null && row.node_id !== null) {
-        try { title = this.store.plan(row.action_id, revision).nodes.find(node => node.id === row.node_id)?.title ?? null } catch { title = null }
-      }
-      return { action: action.title, task: row.node_id, task_title: title, revision }
+      if (!this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(actionID)) return null
+      return this.store.action(actionID).title
     } catch { return null }
+  }
+
+  private work(row: Row): EntryWork | null {
+    const action = this.actionTitle(row.action_id)
+    if (action === null) return null
+    const ref = row.row_kind === "completion" ? (object(row.data.work_ref) ? row.data.work_ref.plan_revision : undefined)
+      : row.row_kind === "reopen" ? row.data.plan_revision
+        : row.kind === "tool-started" && object(row.data.work_scope) && object(row.data.work_scope.work_ref) ? row.data.work_scope.work_ref.plan_revision : undefined
+    const revision = integer(ref) && ref >= 1 ? ref : null
+    let title: string | null = null
+    if (revision !== null && row.node_id !== null) {
+      try { title = this.store.plan(row.action_id!, revision).nodes.find(node => node.id === row.node_id)?.title ?? null } catch { title = null }
+    }
+    return { action, task: row.node_id, task_title: title, revision }
   }
 
   private strings(value: unknown): string[] {
@@ -540,6 +642,14 @@ export type LinkIssuer = (target: JournalTarget) => WireLink | undefined
 /** The retained list fact: `kind`, `recorded_at`, `agent`, `entry`, then the per-kind keys. */
 export const releasedRetainedFact = (fact: JournalFact, entry: string) =>
   ({ kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent, entry, ...fact.fields })
+
+/** One statistics member as sent: a closed key set, with the Session as its issued handle and label and no internal identity. */
+export const releasedSkillStatistics = (member: SkillStatisticsMember, session: { handle: string; label: string }) => member.counted
+  ? { session, relation: member.relation, counted: true as const, tool_calls_recorded: member.tool_calls_recorded,
+    skill_tool_calls: { completed: member.skill_tool_calls.completed, error: member.skill_tool_calls.error }, skill_loads: member.skill_loads,
+    groups: member.groups.map(group => ({ skill: group.skill, agent: group.agent, work: group.work && { action: group.work.action, task: group.work.task },
+      count: group.count, content_check: { included: group.content_check.included, not_included: group.content_check.not_included, not_checked: group.content_check.not_checked } })) }
+  : { session, relation: member.relation, counted: false as const }
 
 const LINK_SLOTS = new Set(["start", "finish", "question"])
 /** The entry detail: `kind`, `recorded_at`, `agent`, `work`, then the per-kind keys with their links issued or null. */

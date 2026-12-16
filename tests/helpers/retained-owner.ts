@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Observer } from "../../src/context.js"
+import { RetainedJournal } from "../../src/retained-journal.js"
 import type { Actor } from "../../src/model.js"
 import { createSessionActions, type SessionActions } from "../../src/session-actions.js"
 import { createSessionJournal, UNAVAILABLE_BODY, type SessionJournal } from "../../src/session-journal.js"
@@ -25,13 +26,18 @@ export const at = <T>(time: string, write: () => T): T => { setSystemTime(new Da
 
 export type RetainedOwner = ReturnType<typeof openOwner>
 
-export function openOwner(file: string, rows: NativeRow[], options: { familyQualified?: boolean } = {}) {
+/** `rows` shrinks the journal's row bound (the owner's injected `limits.rows`), so a bound can be crossed without writing 100,000 rows. */
+export function openOwner(file: string, rows: NativeRow[], options: { familyQualified?: boolean; rows?: number } = {}) {
   const db = new Database(file)
-  const store = new Store(sqliteConnection(db))
+  const connection = sqliteConnection(db) // The one connection the Store and a shrunk journal share: classification is admitted per connection.
+  const store = new Store(connection)
   const witness = SessionWitness.start(store)
   const inventory = nativeInventory(rows)
+  const retained = options.rows === undefined ? undefined : new RetainedJournal(store, connection, { rows: options.rows, page: 50 })
+  const history = retained === undefined ? store.engineeringHistory : { ledgerBoundary: () => retained.ledgerBoundary(), sessionJournal: retained.page.bind(retained),
+    sessionEntry: retained.entry.bind(retained), answerQuestionSession: retained.answerQuestionSession.bind(retained), sessionSkillStatistics: retained.skillStatistics.bind(retained) }
   const journal: SessionJournal = createSessionJournal({
-    handles: inventory.handles, entries: inventory.entries, witness, history: store.engineeringHistory, get: inventory.read,
+    handles: inventory.handles, entries: inventory.entries, witness, history, get: inventory.read,
     children: inventory.children, isLocal: inventory.isLocal, signal: inventory.signal, familyQualified: options.familyQualified ?? true,
     report: message => inventory.reports.push(message),
   })
@@ -68,6 +74,9 @@ export function openOwner(file: string, rows: NativeRow[], options: { familyQual
     /** The entry route's exact bytes for an entry handle of a Session. */
     entry: (id: string, entry: string) => send(out => journal.entry(handle(id).handle, entry, out)),
     open: async (id: string, entry: string) => JSON.parse(await send(out => journal.entry(handle(id).handle, entry, out))),
+    /** The statistics route's exact bytes for a Session. */
+    statistics: (id: string) => send(out => journal.statistics(handle(id).handle, out)),
+    stats: async (id: string) => JSON.parse(await send(out => journal.statistics(handle(id).handle, out))),
     /** The Plan route's exact bytes. */
     plan: (id: string, action: string) => send(out => actions.plan(handle(id).handle, action, out)),
     /** Every page of one Session's journal, first to last. */
