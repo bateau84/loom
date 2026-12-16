@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto"
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { nativeInventoryPage } from "./native-inventory.js"
 
 // The neutral Session catalog of ONE live plugin instance (ADR-004).
@@ -64,6 +64,98 @@ export function createSessionHandles(signal: AbortSignal): SessionHandles {
     },
     nativeOf: handle => typeof handle === "string" ? byHandle.get(handle) : undefined,
     entry: nativeID => byNative.get(nativeID),
+  }
+}
+
+/** The longest entry handle the owner issues (ADR-007 "Entry handles"). A row that cannot be sealed within it has no handle. */
+export const ENTRY_HANDLE_CHARS = 256
+export type EntryContent = { session: string; seq: number; record_id: string; sha256: string }
+/**
+ * The owner's one codec for entry handles (ADR-007): self-contained and authenticated, so no table entry exists that
+ * traversal or eviction could remove, and a handle never reveals a sequence, record ID or count. It seals
+ * `{ session, seq, record_id, sha256 }` with AES-256-GCM under a key made at start and kept in memory. The nonce is an HMAC of the
+ * content under a second key, so one row with one set of stored bytes always has one handle for the owner's life. `sha256` is the
+ * digest of the row's stored bytes when issued, so a row that changed has a different content and its old handle fails.
+ * The Session is bound by a keyed tag, not stored: a handle opens only together with the Session it was sealed for.
+ * A new owner has new keys, so every old handle fails; so does every handle once the owner's lifetime ends.
+ */
+export interface EntryHandles {
+  /** The sealed text, or undefined once the owner ended or when the content does not fit `ENTRY_HANDLE_CHARS`. */
+  seal(content: EntryContent): string | undefined
+  /** The content sealed for exactly this `session`, or undefined for anything else: forged, altered, foreign, another Session's, ended. */
+  open(handle: unknown, session: string): Omit<EntryContent, "session"> | undefined
+}
+
+const SEAL_VERSION = 1
+const SEAL_AAD = Buffer.from("loom-entry-handle/v1")
+/**
+ * The longest record ID (UTF-8 bytes) an entry handle can carry within `ENTRY_HANDLE_CHARS`: 192 bytes of base64url, less the nonce (12),
+ * the tag (16), and the version, sequence, digest and Session tag (1 + 8 + 32 + 16). The Store writes UUIDs (36); a row with a longer
+ * ID is not a journal fact, like any other unreadable row, so every fact has a handle.
+ */
+export const ENTRY_RECORD_ID_BYTES = Math.floor(ENTRY_HANDLE_CHARS * 3 / 4) - (12 + 16 + 1 + 8 + 32 + 16)
+
+/**
+ * Whether a native Session is in this site's scope NOW (ADR-007 "Admission"): the host returns it, it is the Session asked for, and it is
+ * local (same project, same workspace, this owner's directory). A handle only names a Session; this is the check, made on every read.
+ * It is not a fence: the host offers no synchronous current-location read. A read error is "not admitted" and keeps no reason.
+ */
+export function createSessionAdmission(deps: {
+  get(sessionID: string): Promise<Record<string, unknown>>
+  isLocal(session: Record<string, unknown>): Promise<boolean>
+  signal: AbortSignal
+}): (sessionID: string) => Promise<{ admitted: boolean; session?: Record<string, unknown> }> {
+  return async sessionID => {
+    try {
+      const session = await deps.get(sessionID)
+      deps.signal.throwIfAborted()
+      // `session` is the record the host returned for exactly this Session, admitted or not: the caller may read its family
+      // relations from it instead of reading it again. It never decides admission.
+      if (session.id !== sessionID) return { admitted: false }
+      if (!await deps.isLocal(session)) return { admitted: false, session }
+      deps.signal.throwIfAborted()
+      return { admitted: true, session }
+    } catch {
+      return { admitted: false } // Moved, deleted and unreadable look the same.
+    }
+  }
+}
+
+export function createEntryHandles(signal: AbortSignal): EntryHandles {
+  let keys: { seal: Buffer; mac: Buffer } | undefined = { seal: randomBytes(32), mac: randomBytes(32) }
+  const forget = () => { keys?.seal.fill(0); keys?.mac.fill(0); keys = undefined }
+  if (signal.aborted) forget()
+  else signal.addEventListener("abort", forget, { once: true })
+  const tag = (mac: Buffer, session: string) => createHmac("sha256", mac).update("session\0").update(session, "utf8").digest().subarray(0, 16)
+  return {
+    seal(content) {
+      if (!keys || !Number.isSafeInteger(content.seq) || content.seq < 0 || !/^[a-f0-9]{64}$/.test(content.sha256)) return undefined
+      const record = Buffer.from(content.record_id, "utf8")
+      const seq = Buffer.alloc(8)
+      seq.writeBigUInt64BE(BigInt(content.seq))
+      const plain = Buffer.concat([Buffer.from([SEAL_VERSION]), seq, Buffer.from(content.sha256, "hex"), tag(keys.mac, content.session), record])
+      const nonce = createHmac("sha256", keys.mac).update("nonce\0").update(plain).digest().subarray(0, 12)
+      const cipher = createCipheriv("aes-256-gcm", keys.seal, nonce)
+      cipher.setAAD(SEAL_AAD)
+      const sealed = Buffer.concat([nonce, cipher.update(plain), cipher.final(), cipher.getAuthTag()]).toString("base64url")
+      return sealed.length <= ENTRY_HANDLE_CHARS ? sealed : undefined
+    },
+    open(handle, session) {
+      if (!keys || typeof handle !== "string" || handle.length < 40 || handle.length > ENTRY_HANDLE_CHARS || !/^[A-Za-z0-9_-]+$/.test(handle)) return undefined
+      try {
+        const raw = Buffer.from(handle, "base64url")
+        const nonce = raw.subarray(0, 12), body = raw.subarray(12, raw.length - 16)
+        const decipher = createDecipheriv("aes-256-gcm", keys.seal, nonce)
+        decipher.setAAD(SEAL_AAD)
+        decipher.setAuthTag(raw.subarray(raw.length - 16))
+        const plain = Buffer.concat([decipher.update(body), decipher.final()])
+        if (plain.length < 1 + 8 + 32 + 16 + 1 || plain[0] !== SEAL_VERSION) return undefined
+        if (!timingSafeEqual(plain.subarray(41, 57), tag(keys.mac, session))) return undefined
+        const seq = plain.readBigUInt64BE(1)
+        if (seq > BigInt(Number.MAX_SAFE_INTEGER)) return undefined
+        return { seq: Number(seq), sha256: plain.subarray(9, 41).toString("hex"), record_id: plain.subarray(57).toString("utf8") }
+      } catch { return undefined }
+    },
   }
 }
 

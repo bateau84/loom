@@ -1,4 +1,4 @@
-import { createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "../../src/session-catalog.js"
+import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "../../src/session-catalog.js"
 
 export type NativeRow = { id: string; title?: string; parentID?: string; fork?: boolean; archived?: boolean; local?: boolean }
 
@@ -14,12 +14,15 @@ export type NativeRow = { id: string; title?: string; parentID?: string; fork?: 
 export function nativeInventory(rows: NativeRow[]) {
   // `gate` holds list reads. `readGate` holds the journal's family reads only (`read`), and `readFails` fails them.
   const state = { rows, fail: false, gate: undefined as Promise<void> | undefined, getFails: new Set<string>(),
-    readGate: undefined as Promise<void> | undefined, readFails: new Set<string>() }
+    readGate: undefined as Promise<void> | undefined, readFails: new Set<string>(), listFails: new Set<string>() }
   const requests: Array<string | undefined> = []
   const reads: string[] = []
+  /** Parents whose native child list was read, one entry per read. */
+  const listed: string[] = []
   const reports: string[] = []
   const abort = new AbortController()
   const handles = createSessionHandles(abort.signal)
+  const entries = createEntryHandles(abort.signal)
   const toNative = (row: NativeRow) => ({
     id: row.id, title: row.title, parentID: row.parentID,
     ...(row.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
@@ -37,6 +40,15 @@ export function nativeInventory(rows: NativeRow[]) {
     if (state.readFails.has(id)) throw new Error("read failed")
     return get(id)
   }
+  /** The journal's native child list (`ctx.session.list` with `parentID`): counted, and the rows as the host lists them. */
+  const children = async (parentID: string) => {
+    listed.push(parentID)
+    await state.readGate
+    if (state.listFails.has(parentID)) throw new Error("list failed")
+    return state.rows.filter(row => row.parentID === parentID).slice(0, 50).map(toNative)
+  }
+  /** Stands in for the plugin's real-path membership check; the core owner tests exercise that separately. */
+  const isLocal = async (session: Record<string, unknown>) => session.local === true
   const catalog = createSessionCatalog({
     signal: abort.signal,
     handles,
@@ -49,10 +61,10 @@ export function nativeInventory(rows: NativeRow[]) {
       return { data, next: data.length ? `c${start + data.length}` : null }
     },
     get,
-    isLocal: async session => session.local === true,
+    isLocal,
     report: message => reports.push(message),
   })
-  return { catalog, handles, read, state, requests, reads, reports, signal: abort.signal, dispose: () => abort.abort() }
+  return { catalog, handles, entries, read, children, isLocal, state, requests, reads, listed, reports, signal: abort.signal, dispose: () => abort.abort() }
 }
 
 export const hostile = {

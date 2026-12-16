@@ -100,7 +100,7 @@ test("one saved Plan opens directly; several are separate collapsed panels that 
     site.record("ses_0", "coder")
     const { a, b } = seedActions(site, "ses_0")
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 1)
+    await openSession(tab, "Session 1", 3) // The recorded fact and the two reports the seed wrote: all of them are the Session's retained facts (ADR-007).
     expect(tab.dom.visible("views")).toBe(true)
     expect(tab.dom.get("go-timeline").getAttribute("aria-current")).toBe("page")
     expect(tab.dom.get("go-plan").getAttribute("aria-current")).toBeNull()
@@ -181,7 +181,7 @@ test("an empty saved Plan reads \"No tasks in this revision\"; reported completi
     // The Plan is then revised: the old report keeps the revision it was made against.
     site.store.savePlan(work.id, 1, [node("w", "The work", { outcome: "now different" }), node("o", "Open one")], actor("ses_0"))
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 1)
+    await openSession(tab, "Session 1", 2) // The recorded fact and the completion report: both are retained facts (ADR-007).
     tab.click("go-plan")
     await until("two panels", () => showingPlans(tab) && toggles(tab).length === 2)
     toggles(tab)[0]!.click(); toggles(tab)[1]!.click()
@@ -385,6 +385,27 @@ for (const [name, mutate] of hostile) {
   })
 }
 
+// SEAM, deleted by t3-5 with helpers/shipped-page-wire.ts. ADR-007 section 4 adds `last_report.entry` to a linked task. The page shipped in
+// src/dashboard-page.ts accepts only `kind, revision, agent, recorded_at` there, so the real answer is one plain failure with nothing rendered.
+test("SEAM: the shipped page cannot read a Plan answer whose reported task links to its journal entry (ADR-007 section 4); not to be served until t3-5", async () => {
+  await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
+    site.record("ses_0", "coder")
+    const action = site.store.create("Linked report", "g", actor("ses_0"))
+    site.store.savePlan(action.id, 0, [node("w", "Work")], actor("ses_0"))
+    at("2026-12-10T10:30:00.000Z", () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(action, site.store.plan(action.id), "w"), statement: "done" }))
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 2)
+    const post = async (path: string, body: object) => (await fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Loom-Catalog": "1" }, body: JSON.stringify(body) })).json() as Promise<any>
+    const handle = (await post("/catalog/sessions", {})).rows[0].handle as string
+    const actions = await post("/catalog/session/actions", { handle })
+    const wire = await post("/catalog/session/plan", { handle, action: actions.actions[0].handle }) as { plan: { nodes: Array<{ progress: { last_report: Record<string, unknown> } }> } }
+    expect(Object.keys(wire.plan.nodes[0]!.progress.last_report)).toEqual(["kind", "revision", "agent", "recorded_at", "entry"])
+    tab.click("go-plan"); await until("failed", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("down-text")).toBe("Loom gave an unexpected answer (status 200).")
+    expect(tab.dom.get("plans").children).toHaveLength(0)
+  }, { plans: true, extendedWire: "plans" })
+})
+
 test("the page accepts only the exact Actions answer: extra keys, unknown ties and states, repeated handles and a foreign Session are one plain failure", async () => {
   const good = (handle: string) => ({ session: { handle, label: "Session 1" }, continuation: null,
     actions: [{ handle: hex("a"), title: "T", goal: "G", state: "active", ties: ["activity"], plan: { state: "none" } }] })
@@ -426,7 +447,7 @@ test("Show more Actions appends the next page, focuses its first Action and keep
       if (i === 51) site.store.savePlan(action.id, 0, [node("t", "Late task")], actor("ses_0"))
     }
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 1)
+    await openSession(tab, "Session 1", -1) // 53 retained facts (ADR-007); the first page ends before a tie group of equal recorded times, so its size is not fixed.
     expect(tab.dom.text("related-summary")).toBe("Related Actions · 50 Actions shown")
     expect(tab.dom.visible("views")).toBe(false) // The one Plan is on the next page: not offered until it is known, and not denied.
     within(tab.dom.get("related"), "summary")!.click()
@@ -448,7 +469,7 @@ test("every new control is a native link, button or summary with a name, a state
     site.record("ses_0", "coder")
     seedActions(site, "ses_0")
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 1)
+    await openSession(tab, "Session 1", 3)
     tab.click("go-plan"); await until("plans", () => showingPlans(tab) && toggles(tab).length === 2)
     toggles(tab)[0]!.click(); await until("opened", () => taskNames(tab).length === 3)
     for (const item of tab.dom.root.descendants()) {
@@ -478,7 +499,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
   test(`a composed journey through views, Back and Forward, a child's views and its named return keeps the whole Session, focus and place (${width} px)`, async () => {
     const rows: NativeRow[] = [{ id: "ses_0" }, { id: "ses_1", parentID: "ses_0" }]
     await withSite(nativeInventory(rows), async (origin, site) => {
-      for (let i = 0; i < 109; i++) site.record("ses_0", "reviewer")
+      for (let i = 0; i < 107; i++) site.record("ses_0", "reviewer") // With the seed's two reports (retained facts of the same agent): 109.
       site.record("ses_1", "debugger")
       const { a, b } = seedActions(site, "ses_0")
       const child = site.store.create("Child work", "g", actor("ses_1"))
@@ -605,15 +626,15 @@ test("the Timeline is the same whether or not Plans are served: Plan view adds n
     for (let i = 0; i < 3; i++) site.record("ses_0", "reviewer")
     seedActions(site, "ses_0")
     const withActions = await openTab(origin)
-    await openSession(withActions, "Session 1", 3)
+    await openSession(withActions, "Session 1", 5) // Three recorded facts and the seed's two reports.
     const kinds = entriesOf(withActions).map(item => item.textContent)
     const bare = await (async () => {
       const tab = await openTab(origin, path => path === "/catalog/session/actions" ? UNAVAILABLE() : undefined)
-      await openSession(tab, "Session 1", 3)
+      await openSession(tab, "Session 1", 5)
       return entriesOf(tab).map(item => item.textContent)
     })()
     expect(kinds).toEqual(bare)
-    expect(kinds).toHaveLength(3)
+    expect(kinds).toHaveLength(5)
   }, { plans: true })
 })
 
@@ -731,7 +752,7 @@ test("report times are labelled as when Loom recorded them, not when this OpenCo
     site.store.savePlan(action.id, 0, [node("t", "Old work")], actor("ses_0"))
     at("2025-01-02T03:10:00.000Z", () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(action, site.store.plan(action.id), "t"), statement: "done" }))
     const tab = await openTab(origin)
-    await openSession(tab, "Session 1", 1)
+    await openSession(tab, "Session 1", 2) // The recorded fact and the retained report.
     expect(tab.dom.text("reading-note")).toContain("Times are when this OpenCode instance recorded each entry")
     expect(tab.dom.text("view-session")).toContain("Shows only activity this OpenCode instance recorded and could verify. Earlier work, other instances and some later activity may be missing.")
     tab.click("go-plan"); await until("plan", () => showingPlans(tab) && taskNames(tab).length === 1)

@@ -1,6 +1,6 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { nativeInventoryPage } from "./native-inventory.js"
-import { createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
+import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
 import { createSessionActions } from "./session-actions.js"
 import { createSessionJournal } from "./session-journal.js"
 import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
@@ -2668,6 +2668,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     // are admitted and other locations or workspaces are not. No permission
     // assertion, Session/agent identity or Store access is involved.
     const dashboardHandles = createSessionHandles(lifetime.signal)
+    // One codec for entry handles (ADR-007): sealed under keys made now, so a restart invalidates every old handle.
+    const dashboardEntries = createEntryHandles(lifetime.signal)
     const dashboardCatalog = createSessionCatalog({
       signal: lifetime.signal,
       handles: dashboardHandles,
@@ -2682,24 +2684,35 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       isLocal: sessionIsLocal,
       report: message => warn(message),
     })
-    // The Session journal (ADR-005 section B): closed, verified facts of the
-    // witness for a handle this catalog issued, plus Parent/Child links read
-    // from native creation-time parents. Those links are source-qualified for
+    // The Session journal (ADR-007): for a handle this catalog issued, the Session's own retained rows in the project Store,
+    // with admission (get + sessionIsLocal) checked on EVERY read. A Session that is no longer admitted keeps only the facts
+    // this instance's witness verified (ADR-005 section B, user rule 8ae14312). Parent/Child links are source-qualified for
     // the exact qualified host only; any other reported version withholds them.
     const dashboardJournal = createSessionJournal({
       signal: lifetime.signal,
       handles: dashboardHandles,
+      entries: dashboardEntries,
       witness,
+      history: store.engineeringHistory,
       familyQualified: ctx.app?.version === QUALIFIED_OPENCODE_HOST,
       get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
+      children: async sessionID => {
+        const native = payload(await ctx.session.list({ project: ctx.location.project.id, directory, parentID: sessionID, limit: 50 }))
+        if (!Array.isArray(native.data) || native.data.length > 50) throw new Error("Native child Session list is not bounded")
+        return native.data
+      },
+      isLocal: sessionIsLocal,
       report: message => warn(message),
     })
-    // Session–Action associations and saved Plans (ADR-006): the project Store's own ties, read through the
-    // owner's EngineeringHistory. No host read, witness or native permission is involved.
+    // Session–Action associations and saved Plans (ADR-006): the project Store's own ties, read through the owner's
+    // EngineeringHistory. The Plan route also reads the admission of the Sessions that reported its tasks (ADR-007 section 4).
     const dashboardActions = createSessionActions({
       signal: lifetime.signal,
       handles: dashboardHandles,
+      entries: dashboardEntries,
       history: store.engineeringHistory,
+      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
+      isLocal: sessionIsLocal,
       report: message => warn(message),
     })
     return Object.assign(async () => {

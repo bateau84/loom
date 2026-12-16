@@ -53,6 +53,8 @@ const withDirectory = async <T>(body: (directory: string) => Promise<T>) => {
   const directory = await mkdtemp(join(tmpdir(), "loom-actions-plugin-"))
   try { return await body(directory) } finally { await rm(directory, { recursive: true, force: true }) }
 }
+/** A task's report link: the reporter's Session handle and a sealed entry handle (ADR-007 section 4). */
+const LINK = { session: expect.stringMatching(/^[a-f0-9]{64}$/), entry: expect.stringMatching(/^[A-Za-z0-9_-]{40,256}$/) }
 const nodes = [
   { id: "m1", kind: "phase", title: "Milestone: Fix (v2) & CASE" },
   { id: "work", kind: "task", title: "Worker — «quoted»", parent: "m1", outcome: "Outcome text", criteria: ["Observable"], skills: ["golang-testing"] },
@@ -116,13 +118,13 @@ test("complete at r1, reopen at r2, save r3: the task stays open and the reopeni
       const rows = await o.handles("ses_s")
       const handle = (await o.list(rows.get("ses_s")!)).actions[0].handle
       const task = async () => (await o.plan(rows.get("ses_s")!, handle)).plan.nodes.find((n: { id: string }) => n.id === "work").progress
-      expect(await task()).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent: "author", recorded_at: completion.created_at } })
+      expect(await task()).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent: "author", recorded_at: completion.created_at, entry: LINK } })
       await o.tool("plan", { operation: "save", action_id: action.id, expected_revision: 1, nodes: nodes.map(n => n.id === "plain" ? { ...n, title: "Plain task r2" } : n) }, "ses_s")
       const reopening = await o.tool("record", { operation: "reopen", statement: "REOPEN-TEXT-SECRET" }, "ses_s", "investigator")
       await o.tool("plan", { operation: "save", action_id: action.id, expected_revision: 2, nodes: nodes.map(n => n.id === "plain" ? { ...n, title: "Plain task r3" } : n) }, "ses_s")
       const after = await o.plan(rows.get("ses_s")!, handle)
       expect(after.plan.revision).toBe(3)
-      expect(await task()).toEqual({ state: "open", last_report: { kind: "reopen", revision: 2, agent: "investigator", recorded_at: reopening.created_at } })
+      expect(await task()).toEqual({ state: "open", last_report: { kind: "reopen", revision: 2, agent: "investigator", recorded_at: reopening.created_at, entry: LINK } })
       // The same state loom_record progress reports, and no report text.
       const progress = (await o.tool("record", { operation: "query", view: "progress" }, "ses_s")).items.find((p: { node_id: string }) => p.node_id === "work")
       expect(progress.state).toBe("open")
@@ -183,7 +185,7 @@ test("an agent label the registered writer accepts keeps its report valid for pr
       const shown = Object.fromEntries(detail.plan.nodes.map((n: { id: string; progress: { state: string; last_report: { agent: string; recorded_at: string; kind: string; revision: number } } }) => [n.id, n.progress]))
       const display = { control: "coder", a1: labels.a1, past: "Agent", l200: "Agent", l201: "Agent", long: "Agent" }
       for (const [id, agent] of Object.entries(display)) {
-        expect(shown[id], id).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent, recorded_at: completed.get(id)!.created_at } })
+        expect(shown[id], id).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent, recorded_at: completed.get(id)!.created_at, entry: LINK } })
       }
       expect(JSON.stringify(detail)).not.toContain(labels.long)
     } finally { await o.close() }
@@ -239,7 +241,7 @@ test("the browser route and the owner's programmatic read return the same bytes,
       const route = (await o.post("/catalog/session/actions", { handle })).text
       expect(route).toBe(o.cleanup.dashboardActions.list(handle))
       const action0 = JSON.parse(route).actions[0].handle
-      expect((await o.post("/catalog/session/plan", { handle, action: action0 })).text).toBe(o.cleanup.dashboardActions.plan(handle, action0))
+      expect((await o.post("/catalog/session/plan", { handle, action: action0 })).text).toBe(await new Promise<string>(resolve => void o.cleanup.dashboardActions.plan(handle, action0, resolve)))
       // Only the core stops, as the host does; the listener stays up to show what it answers.
       await o.f.cleanup()
       expect(await o.post("/catalog/session/actions", { handle })).toEqual({ status: 200, text: UNAVAILABLE_BODY })

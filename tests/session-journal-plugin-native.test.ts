@@ -10,7 +10,7 @@ import type { SessionCatalog } from "../src/session-catalog.js"
 import type { SessionWitness } from "../src/session-witness.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
-// ADR-005 section B through the REAL core setup closure, the REAL listener and
+// ADR-005 section B and ADR-007 through the REAL core setup closure, the REAL listener and
 // the REAL hooks and Loom tools a host drives. Only the host's native Session
 // API is a fixture. Programmatic and browser readers see the same projection.
 
@@ -59,7 +59,7 @@ async function owner(hostVersion = "2.5.1") {
   return { f, handles, post, local, call, list, facts, close: async () => { await listener?.close(); await f.close() } }
 }
 
-test("the browser sees exactly the owner's own projection, with the configured agent per fact and nothing else", async () => {
+test("the browser sees the Session's retained facts: what the owner's witness projects, plus the tool, skill and authored text, and nothing native", async () => {
   const o = await owner()
   try {
     const rows = await o.list("ses_main")
@@ -71,19 +71,58 @@ test("the browser sees exactly the owner's own projection, with the configured a
     const answer = await o.post("/catalog/session/timeline", { handle: handle.handle })
     expect(answer.status).toBe(200)
     const body = JSON.parse(answer.text)
-    expect(Object.keys(body)).toEqual(["session", "parent", "children", "facts", "continuation"])
+    expect(Object.keys(body)).toEqual(["session", "scope", "parent", "children", "facts", "continuation"])
+    expect(body.scope).toBe("retained")
     expect(body.session).toEqual(handle)
     expect(body.facts.map((fact: { kind: string; agent: string }) => [fact.kind, fact.agent])).toEqual([
       ["tool-started", "author"], ["tool-finished", "author"], ["tool-started", "investigator"], ["tool-finished", "investigator"],
       ["tool-started", "investigator"], ["tool-finished", "investigator"], ["skill-loaded", "investigator"], ["claim", "author"]])
-    // The same fixed facts come from the owner's programmatic projection: one projection, two readers.
-    expect(body.facts).toEqual(o.facts("ses_main"))
-    for (const fact of body.facts) expect(Object.keys(fact)).toEqual(["kind", "recorded_at", "agent"])
-    for (const secret of ["TOOL-NAME-SECRET", "TOOL-INPUT-SECRET", "TOOL-OUTPUT-SECRET", "OUTCOME-SECRET", "CLAIM-TEXT-SECRET", "alpha", "Alpha body", "shell", "completed", "ses_main", "tool-help", o.f.directory, "record_id", "seq", "\"id\""])
+    // The owner's witness and the retained journal name the same facts, in the same order.
+    expect(body.facts.map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent }))).toEqual(o.facts("ses_main"))
+    expect(body.facts.map((fact: object) => Object.keys(fact))).toEqual([
+      ["kind", "recorded_at", "agent", "entry", "tool"], ["kind", "recorded_at", "agent", "entry", "tool", "status"],
+      ["kind", "recorded_at", "agent", "entry", "tool"], ["kind", "recorded_at", "agent", "entry", "tool", "status"],
+      ["kind", "recorded_at", "agent", "entry", "tool"], ["kind", "recorded_at", "agent", "entry", "tool", "status"],
+      ["kind", "recorded_at", "agent", "entry", "skill"], ["kind", "recorded_at", "agent", "entry", "excerpt", "truncated"]])
+    expect(body.facts[3]).toMatchObject({ tool: "TOOL-NAME-SECRET", status: "error" })
+    expect(body.facts[6]).toMatchObject({ skill: "alpha" })
+    expect(body.facts[7]).toMatchObject({ excerpt: "CLAIM-TEXT-SECRET", truncated: false })
+    // Never a tool input, output or error text, skill text, a digest, a native identifier or a path.
+    for (const secret of ["TOOL-INPUT-SECRET", "TOOL-OUTPUT-SECRET", "OUTCOME-SECRET", "Alpha body", "ses_main", "tool-help", o.f.directory, "record_id", "seq", "\"id\"", "digest", "sha256"])
       expect(answer.text).not.toContain(secret)
     // Programmatic and browser readers also agree after more activity.
     await o.call("ses_main", "author", "c4")
-    expect(JSON.parse((await o.post("/catalog/session/timeline", { handle: handle.handle })).text).facts).toEqual(o.facts("ses_main"))
+    const later = JSON.parse((await o.post("/catalog/session/timeline", { handle: handle.handle })).text)
+    expect(later.facts.map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent }))).toEqual(o.facts("ses_main"))
+  } finally { await o.close() }
+})
+
+test("an entry opens through the real plugin: the host's status for the call, its paired start, the skill content check and the agent's own text, never an input, output or native text", async () => {
+  const o = await owner()
+  try {
+    const rows = await o.list("ses_main")
+    const session = rows.get("ses_main")!.handle
+    await o.call("ses_main", "investigator", "c1", "TOOL-NAME", { query: "TOOL-INPUT-SECRET" }, "error")
+    await o.call("ses_main", "investigator", "c2", "skill", { id: "alpha" })
+    await o.f.invoke("record", { operation: "add", kind: "claim", statement: "CLAIM-TEXT" }, "ses_main", "author")
+    const body = JSON.parse((await o.post("/catalog/session/timeline", { handle: session })).text)
+    const open = async (index: number) => JSON.parse((await o.post("/catalog/session/entry", { handle: session, entry: body.facts[index].entry })).text)
+    const failed = await open(1)
+    expect(Object.keys(failed)).toEqual(["session", "entry"])
+    expect(failed.entry).toMatchObject({ kind: "tool-finished", agent: "investigator", tool: "TOOL-NAME", status: "error", matched: true, unmatched: null, work: null })
+    expect(failed.entry.start).toMatchObject({ session: null, kind: "tool-started" })
+    expect((await open(0)).entry).toMatchObject({ kind: "tool-started", tool: "TOOL-NAME", capture_gap: false, finish: { kind: "tool-finished" } })
+    // The skill's own loader call and the receipt Loom recorded for it, including whether the installed text was in the result.
+    const kinds = body.facts.map((fact: { kind: string }) => fact.kind)
+    expect(kinds).toEqual(["tool-started", "tool-finished", "tool-started", "tool-finished", "skill-loaded", "claim"])
+    expect((await open(4)).entry).toMatchObject({ kind: "skill-loaded", skill: "alpha", content_check: "included" })
+    expect((await open(5)).entry).toMatchObject({ kind: "claim", agent: "author", text: "CLAIM-TEXT", references: [], links: [] })
+    for (const index of [0, 1, 4, 5]) for (const secret of ["TOOL-INPUT-SECRET", "OUTCOME-SECRET", "TOOL-OUTPUT-SECRET", "Alpha body", "ses_main", o.f.directory, "record_id", "digest"])
+      expect(JSON.stringify(await open(index))).not.toContain(secret)
+    // The entry is accepted only with its own Session's handle, and a forged one is the one unavailable answer.
+    const other = (await o.list("ses_main", "ses_other")).get("ses_other")!.handle
+    expect((await o.post("/catalog/session/entry", { handle: other, entry: body.facts[0].entry })).text).toBe('{"status":"unavailable"}')
+    expect((await o.post("/catalog/session/entry", { handle: session, entry: "A".repeat(80) })).text).toBe('{"status":"unavailable"}')
   } finally { await o.close() }
 })
 
@@ -120,7 +159,8 @@ test("a host other than the exact qualified one reads no family and releases no 
       o.f.sessionReads.length = 0
       const parent = JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get("ses_parent")!.handle })).text)
       const child = JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get("ses_child")!.handle })).text)
-      expect({ hostVersion, reads: o.f.sessionReads, children: parent.children, parent: child.parent, facts: parent.facts.length }).toEqual({ hostVersion, reads: [], children: [], parent: null, facts: 2 })
+      // Only each requested Session's own admission read (made on every host): no family read, no link.
+      expect({ hostVersion, reads: o.f.sessionReads, children: parent.children, parent: child.parent, facts: parent.facts.length }).toEqual({ hostVersion, reads: ["ses_parent", "ses_child"], children: [], parent: null, facts: 2 })
     } finally { await o.close() }
   }
   // Positive control on the qualified host: the same fixture reads and links.
@@ -135,13 +175,14 @@ test("a host other than the exact qualified one reads no family and releases no 
   } finally { await o.close() }
 })
 
-test("after the Session moves, the facts and links this instance recorded stay; the catalog's own check refuses it", async () => {
+test("after the Session moves, only the facts and links this instance itself recorded stay (the user's occurrence rule); the catalog's own check refuses it", async () => {
   const o = await owner("2.5.1")
   try {
     o.f.sessions.set("ses_child", o.local("ses_child", { parentID: "ses_parent" }))
     const rows = await o.list("ses_parent", "ses_child")
     await o.call("ses_parent", "author", "c1"); await o.call("ses_child", "investigator", "c2")
     const before = JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get("ses_parent")!.handle })).text)
+    expect(before.scope).toBe("retained")
     // The child moves to another Location and is renamed; the parent is deleted.
     o.f.sessions.set("ses_child", o.local("ses_child", { parentID: "ses_parent", title: "renamed", location: { directory: `${o.f.directory}-elsewhere` } }))
     o.f.sessions.set("ses_parent", new Error("Session not found"))
@@ -149,10 +190,14 @@ test("after the Session moves, the facts and links this instance recorded stay; 
     expect(await o.handles.dashboardCatalog.select(rows.get("ses_parent")!.handle)).toBe("unavailable")
     const child = JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get("ses_child")!.handle })).text)
     const parent = JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get("ses_parent")!.handle })).text)
+    // Neither is admitted now, and both were witnessed: exactly the witnessed facts, with kind, recorded time and agent only.
+    expect([child.scope, parent.scope]).toEqual(["this-instance", "this-instance"])
     expect(child.facts).toHaveLength(2)
     expect(child.parent).toEqual(rows.get("ses_parent")!) // Existence of the parent is not a dependency of the link.
-    expect(parent.facts).toEqual(before.facts)
+    expect(parent.facts).toEqual(before.facts.map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent })))
     expect(parent.children).toEqual([rows.get("ses_child")!])
+    // The one qualification names no reason, and nothing about the move or the deletion is in the answer.
+    expect(JSON.stringify([child, parent])).not.toMatch(/moved|delet|elsewhere|renamed|entry/)
     // Activity the moved Session does in its new Location is that Location's, never added here.
     expect(o.facts("ses_child")).toHaveLength(2)
   } finally { await o.close() }

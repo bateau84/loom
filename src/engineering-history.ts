@@ -5,6 +5,8 @@ import { checkedRef, workReference, type Collaboration, type WorkRef } from "./c
 import { canonical, ProcessingBudget, ProcessingLimitError, PROCESSING_LIMITS, uid, type Action, type Plan, type PlanNode, type RecordKind } from "./model.js"
 import { RECORD_KINDS, savedObservationWorkScope, type SQL, type Store } from "./store.js"
 import { EngineeringConnections, type EngineeringHistoryOwners, type EngineeringHistoryConnections } from "./engineering-trajectories.js"
+import { agentLabel, canonicalTime, FALLBACK_AGENT_LABEL } from "./record-labels.js"
+import { RetainedJournal, type EntryRead, type JournalPage, type JournalPosition, type JournalTarget, type QuestionAdmission, type TaskReport } from "./retained-journal.js"
 
 export type EngineeringHistoryScope = { action_id: string } | { session_id: string } | { objective_id: string }
 export type EngineeringHistoryOwnerBoundary = { objective_links: number | null; review_requests: number; review_relationships: number }
@@ -339,18 +341,12 @@ export type SessionTimelinePosition = Readonly<{ recorded_at: string; seq: numbe
 /** What a reader may see of one fact: no record ID, ledger sequence or host status. */
 export type SessionFact = Readonly<{ kind: SessionTimelineKind; recorded_at: string; agent: string }>
 export const releasedFact = (event: SessionTimelineEvent): SessionFact => ({ kind: event.kind, recorded_at: event.recorded_at, agent: event.agent })
-/** Shown when the stored agent string is not a plain configured-ID shape. No trimming, case folding or normalization. */
-export const FALLBACK_AGENT_LABEL = "Agent"
-const RELEASABLE_AGENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-export const agentLabel = (stored: unknown): string => typeof stored === "string" && RELEASABLE_AGENT.test(stored) ? stored : FALLBACK_AGENT_LABEL
+export { agentLabel, FALLBACK_AGENT_LABEL }
 /** "revised": work was committed into, or changed the tie qualification of, the range a continuation had already read. */
 export type SessionTimelineUnavailable = "invalidated" | "disposed" | "incarnation" | "row" | "classified" | "limit" | "read-error" | "revised"
 export type SessionTimeline = { status: "available"; events: SessionTimelineEvent[]; next_after: SessionTimelinePosition | null }
   | { status: "unavailable"; reason: SessionTimelineUnavailable }
 export const SESSION_TIMELINE_LIMITS = Object.freeze({ page: 50, verifyChunk: 50 })
-/** The one ISO-8601 form the Store writes (UTC, milliseconds), so recorded times compare as strings. */
-const canonicalTime = (value: unknown): value is string =>
-  typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 
 /** ADR-006 Session–Action associations and Plans. The reason is for the owner's diagnostics; no reader sees it. */
 export type SessionActionTie = "activity" | "plan-save" | "selection"
@@ -372,7 +368,9 @@ export type SessionPlanNode = Readonly<PlanNode & { progress?: SessionTaskProgre
 /** `progress: "withheld"` means a status input is independently restricted; then no node has a `progress` key. */
 export type SessionPlan = { state: "none" } | { state: "unavailable" }
   | { state: "saved"; revision: number; saved_by?: string; progress: "shown" | "withheld"; nodes: SessionPlanNode[] }
-export type SessionPlanRead = { status: "available"; action: { action_id: string; title: string }; plan: SessionPlan }
+/** `task_links`: for each task position (node ID) whose deciding report is a fact of an eligible, admitted retained journal,
+ * the row an entry handle may name (ADR-007 section 4). Owner-only: the owner module seals it, and no reader sees the target. */
+export type SessionPlanRead = { status: "available"; action: { action_id: string; title: string }; plan: SessionPlan; task_links: ReadonlyMap<string, JournalTarget> }
   | { status: "unavailable"; reason: SessionActionsUnavailable }
 
 class SessionActionsGap extends Error {
@@ -428,7 +426,27 @@ export class HistoryContributorRequired extends Error {
  * authorize scope and all contributing Sessions before calling read, and recheck
  * that same resource union before disclosure. This class is not an authority. */
 export class EngineeringHistory {
-  constructor(private store: Store, private db: SQL) {}
+  private readonly retained: RetainedJournal
+  constructor(private store: Store, private db: SQL) {
+    this.retained = new RetainedJournal(store, db, { rows: ENGINEERING_HISTORY_LIMITS.records, page: SESSION_TIMELINE_LIMITS.page })
+  }
+
+  /** The Store's largest ledger sequence: the read boundary a retained read takes BEFORE its asynchronous admission read (ADR-007). */
+  ledgerBoundary(): number { return this.retained.ledgerBoundary() }
+  /**
+   * Owner-only, synchronous and read-only (ADR-007): one ordered page of a Session's own retained facts at or before
+   * `boundary`. It does not admit the Session: the caller read admission after taking `boundary` and passes the result on
+   * by calling this only for an admitted Session. See `RetainedJournal.page`.
+   */
+  sessionJournal(input: { session_id: string; boundary: number; after?: JournalPosition; limit?: number }): JournalPage { return this.retained.page(input) }
+  /** Owner-only (ADR-007): one fact's detail, re-checked against the same row bytes the entry handle named. */
+  sessionEntry(input: { session_id: string; boundary: number; record_id: string; seq: number; sha256: string; question?: QuestionAdmission }): EntryRead {
+    return this.retained.entry(input)
+  }
+  /** Owner-only (ADR-007): the Session of the one question an answer names, for the caller's admission read. */
+  answerQuestionSession(input: { session_id: string; record_id: string; seq: number }): string | undefined { return this.retained.answerQuestionSession(input) }
+  /** Owner-only (ADR-007): whether a Session's retained journal is eligible (classification admitted, within its row bound). */
+  journalEligible(input: { session_id: string; boundary: number }): boolean { return this.retained.eligible(input.session_id, input.boundary) }
 
   /**
    * Owner-only, synchronous and read-only (ADR-005). `admitted` is one Session's
@@ -578,7 +596,7 @@ export class EngineeringHistory {
    * independently restricted, no status can be vouched for: the Plan is returned
    * with `progress: "withheld"` and no task carries a `progress` key.
    */
-  sessionPlan(input: { session_id: string; action_id: string }): SessionPlanRead {
+  sessionPlan(input: { session_id: string; action_id: string; reporters?: ReadonlyMap<string, number> }): SessionPlanRead {
     const session = uid(input.session_id, "session_id"), actionID = uid(input.action_id, "action_id")
     try {
       return withOwnerSnapshots([this.db], () => {
@@ -586,9 +604,29 @@ export class EngineeringHistory {
         if (!this.sessionTies(session, actionID, admitted).has(actionID) || !this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(actionID))
           throw new SessionActionsGap("untied")
         const action = this.store.action(actionID)
-        return { status: "available", action: { action_id: action.id, title: action.title }, plan: this.planView(action, admitted) }
+        const { plan, positions } = this.planView(action, admitted)
+        // ADR-007 section 4: every position is considered, or none beyond the cutoff. The caller supplies the reporters whose
+        // admission it read before this block; a position whose reporter it did not read simply has no link.
+        return { status: "available", action: { action_id: action.id, title: action.title }, plan,
+          task_links: input.reporters ? this.retained.taskTargets(positions, input.reporters) : new Map() }
       })
     } catch (error) { return sessionActionsFailure(error) }
+  }
+
+  /**
+   * Owner-only, synchronous and read-only (ADR-007 section 4): the distinct Sessions that reported the deciding report of
+   * each task position the Plan answer shows, for the caller's admission reads, or none when the positions are beyond the
+   * cutoff or progress is withheld. The positions are counted from the visible answer first; this list is for efficiency.
+   */
+  planReporters(input: { session_id: string; action_id: string }): string[] {
+    const session = uid(input.session_id, "session_id"), actionID = uid(input.action_id, "action_id")
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        const admitted = classificationAdmitted(this.db)
+        if (!this.sessionTies(session, actionID, admitted).has(actionID) || !this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(actionID)) return []
+        return RetainedJournal.reporterSessions(this.planView(this.store.action(actionID), admitted).positions)
+      })
+    } catch { return [] }
   }
 
   /** Every Action `session` is tied to, or only `only`, with the kinds of tie. Call inside a snapshot.
@@ -642,9 +680,10 @@ export class EngineeringHistory {
     return typeof text?.data === "string" && text.data.length <= limit ? saved : { state: "unavailable" }
   }
 
-  private planView(action: Action, classificationOK: boolean): SessionPlan {
+  private planView(action: Action, classificationOK: boolean): { plan: SessionPlan; positions: Map<string, TaskReport> } {
+    const none = new Map<string, TaskReport>()
     const readable = this.currentPlan(action.id)
-    if (readable.state !== "saved") return readable
+    if (readable.state !== "saved") return { plan: readable, positions: none }
     const plan = this.store.plan(action.id)
     if (plan.revision !== readable.revision) throw new SessionActionsGap("row")
     let nodes: PlanNode[]
@@ -652,13 +691,13 @@ export class EngineeringHistory {
       if (!integer(plan.revision) || !Array.isArray(plan.nodes) || plan.nodes.length > 300) throw new SessionActionsGap("row")
       nodes = plan.nodes.map(planNodeView)
     } catch (error) {
-      if (error instanceof SessionActionsGap) return { state: "unavailable" }
+      if (error instanceof SessionActionsGap) return { plan: { state: "unavailable" }, positions: none }
       throw error
     }
-    const progress = classificationOK ? this.taskProgress(action, plan) : undefined
+    const derived = classificationOK ? this.taskProgress(action, plan) : undefined
     const saver = plan.saved_by && typeof plan.saved_by === "object" ? agentLabel((plan.saved_by as { agent?: unknown }).agent) : undefined
-    return { state: "saved", revision: plan.revision, ...(saver === undefined ? {} : { saved_by: saver }), progress: progress ? "shown" : "withheld",
-      nodes: nodes.map(node => { const status = progress?.get(node.id); return status ? { ...node, progress: status } : node }) }
+    return { positions: derived?.reports ?? none, plan: { state: "saved", revision: plan.revision, ...(saver === undefined ? {} : { saved_by: saver }), progress: derived ? "shown" : "withheld",
+      nodes: nodes.map(node => { const status = derived?.view.get(node.id); return status ? { ...node, progress: status } : node }) } }
   }
 
   /**
@@ -673,20 +712,22 @@ export class EngineeringHistory {
    * independently restricted or beyond the processing bounds: no status is then
    * computed from part of its inputs, and the Plan is still returned without any.
    */
-  private taskProgress(action: Action, plan: Plan): Map<string, SessionTaskProgress> | undefined {
+  private taskProgress(action: Action, plan: Plan): { view: Map<string, SessionTaskProgress>; reports: Map<string, TaskReport> } | undefined {
     let derived: ReturnType<Collaboration["planProgress"]>
     try { derived = this.store.collaboration.planProgress(action, plan) } catch (error) {
       if (error instanceof SemanticReaderUnavailable || error instanceof ProcessingLimitError) return undefined
       throw error
     }
-    const view = new Map<string, SessionTaskProgress>()
+    const view = new Map<string, SessionTaskProgress>(), reports = new Map<string, TaskReport>()
     for (const { item, report } of derived) {
+      // The deciding row's own identity, kept for ADR-007 task links; it is never part of the answer.
+      if (report) reports.set(item.node_id, { record_id: report.id, session_id: report.session_id, kind: report.kind })
       const wanted = report?.kind === "reopen" ? report.plan_revision : (report?.work_ref as { plan_revision?: unknown } | undefined)?.plan_revision
       view.set(item.node_id, { state: item.state, ...(item.reason ? { reason: item.reason } : {}),
         ...(report ? { last_report: { kind: report.kind, ...(integer(wanted) && wanted >= 1 ? { revision: wanted } : {}),
           agent: agentLabel(report.agent), ...(canonicalTime(report.created_at) ? { recorded_at: report.created_at } : {}) } } : {}) })
     }
-    return view
+    return { view, reports }
   }
 
   /** Metadata-only original-evidence closure for an objective seed. Objective

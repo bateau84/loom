@@ -1,0 +1,499 @@
+import { createHash } from "node:crypto"
+import { classificationAdmitted, classifiedLedgerSQL, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
+import { PROCESSING_LIMITS, ProcessingLimitError, uid, type RecordKind } from "./model.js"
+import { agentLabel, canonicalTime } from "./record-labels.js"
+import { ENTRY_RECORD_ID_BYTES } from "./session-catalog.js"
+import type { SQL, Store } from "./store.js"
+import type { SessionPlan, SessionPlanNode, SessionTimelineKind } from "./engineering-history.js"
+
+// The retained Session journal projection (ADR-007).
+//
+// Owner-only, synchronous and read-only. It reads one Session's own rows in the
+// project's Loom Store, up to a read boundary `M` the caller took BEFORE its
+// asynchronous admission read, and releases closed facts and one entry's detail.
+// It reads no host data, writes nothing and backfills nothing. Admission (that the
+// Session is in this site's scope NOW) is the caller's: it is passed in, never
+// assumed. A row is a journal fact only by the one rule in `FACT_WHERE`, so the
+// list, an entry, a link target and a task link can never disagree about it.
+//
+// Nothing here is sent as it is. `releasedRetainedFact` and `releasedEntry` are
+// the only functions that turn these results into wire objects, and they never
+// carry a record ID, ledger position, digest, native identifier or count.
+
+/** A position in recorded order. `consumed` identifies the whole range already read (see `page`). */
+export type JournalPosition = Readonly<{ recorded_at: string; seq: number; consumed: string }>
+export type JournalUnavailable = "classified" | "limit" | "row" | "revised" | "read-error"
+/** The per-kind list keys, in wire order. Text only; never a count, digest or identifier. */
+export type JournalFields = Readonly<Record<string, string | boolean | null>>
+export type JournalFact = Readonly<{
+  record_id: string; seq: number; sha256: string; kind: SessionTimelineKind; recorded_at: string; agent: string; fields: JournalFields
+}>
+export type JournalPage = { status: "available"; facts: JournalFact[]; next_after: JournalPosition | null }
+  | { status: "unavailable"; reason: JournalUnavailable }
+/** One row a link may name. It becomes a sealed handle in the owner's release block and is sent as nothing else. */
+export type JournalTarget = Readonly<{ session_id: string; record_id: string; seq: number; sha256: string; kind: SessionTimelineKind; recorded_at: string }>
+export type EntryWork = Readonly<{ action: string; task: string | null; task_title: string | null; revision: number | null }>
+/** `body` holds the per-kind keys in wire order. `start`, `finish` and `question` hold a target or null; `links` an array of targets. */
+export type EntryDetail = Readonly<{
+  kind: SessionTimelineKind; recorded_at: string; agent: string; work: EntryWork | null; body: Readonly<Record<string, unknown>>
+}>
+export type EntryRead = { status: "available"; entry: EntryDetail } | { status: "unavailable"; reason: JournalUnavailable }
+/** What the caller learned about the one Session an answer's question belongs to, read before the release block. */
+export type QuestionAdmission = Readonly<{ session_id: string; boundary: number; admitted: boolean }>
+/** A task's deciding report as the Plan derivation named it: record identity, never time, agent, kind or text. */
+export type TaskReport = Readonly<{ record_id: string; session_id: string; kind: "completion" | "reopen" }>
+
+/** Task positions with a `last_report` beyond which no task link is offered (ADR-007 section 4). */
+export const TASK_LINK_POSITIONS = 50
+
+const JOURNAL_RECORD_KINDS = ["observation", "claim", "result", "concern", "assessment", "qa", "completion", "reopen", "question", "answer"] as const
+const KINDS_SQL = JOURNAL_RECORD_KINDS.map(kind => `'${kind}'`).join(",")
+const text = (path: string) => `json_type(data,'$.data.${path}')='text'`
+/**
+ * The ONE rule for "a journal fact of Session ?1 at or before boundary ?2" (ADR-007 "Whose rows"). `extra` narrows it
+ * further and runs inside the same guard. Everything JSON-shaped sits inside a CASE that is only entered for valid JSON:
+ * SQLite does not promise to evaluate separate AND terms in order, and a malformed stored row must not raise.
+ * A classified row fails here, in SQL, so its body never crosses the driver.
+ */
+const factWhere = (extra = "1") => `session_id=? AND seq<=? AND kind IN (${KINDS_SQL})
+  AND typeof(data)='text' AND octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} AND octet_length(id)<=${ENTRY_RECORD_ID_BYTES}
+  AND NOT ${classifiedLedgerSQL("ledger")}
+  AND CASE WHEN json_valid(data) THEN (
+    json_type(data,'$.id')='text' AND json_extract(data,'$.id')=id
+    AND json_type(data,'$.session_id')='text' AND json_extract(data,'$.session_id')=session_id
+    AND json_type(data,'$.kind')='text' AND json_extract(data,'$.kind')=kind
+    AND json_type(data,'$.agent')='text' AND json_extract(data,'$.agent')<>'system'
+    AND json_type(data,'$.created_at')='text'
+    AND CASE
+      WHEN kind='observation' THEN CASE json_extract(data,'$.data.phase')
+        WHEN 'started' THEN ${text("tool")}
+        WHEN 'finished' THEN ${text("tool")} AND json_extract(data,'$.data.status') IN ('completed','error')
+        WHEN 'skill-load-result' THEN ${text("skill_id")}
+        WHEN 'companion-load-result' THEN ${text("skill_id")} AND json_extract(data,'$.data.lens') IN ('assessment','qa')
+        ELSE 0 END
+      WHEN kind IN ('claim','result','concern','completion','reopen') THEN ${text("statement")}
+      WHEN kind IN ('assessment','qa') THEN ${text("statement")} AND json_extract(data,'$.data.verdict') IN ('pass','fail','inconclusive')
+      WHEN kind='question' THEN ${text("question")}
+      WHEN kind='answer' THEN ${text("answer")}
+      ELSE 0 END
+    AND (${extra})) ELSE 0 END`
+
+const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
+const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
+const hash = (stored: string) => createHash("sha256").update(stored, "utf8").digest("hex")
+
+class JournalGap extends Error {
+  constructor(readonly reason: JournalUnavailable) { super(`Session journal unavailable: ${reason}`) }
+}
+const failure = (error: unknown): { status: "unavailable"; reason: JournalUnavailable } => ({ status: "unavailable",
+  reason: error instanceof JournalGap ? error.reason : error instanceof SemanticReaderUnavailable ? "classified"
+    : error instanceof ProcessingLimitError ? "limit" : "read-error" })
+
+function factKind(kind: RecordKind, phase: unknown, status: unknown): SessionTimelineKind {
+  if (kind === "observation") {
+    if (phase === "started") return "tool-started"
+    if (phase === "finished" && (status === "completed" || status === "error")) return "tool-finished"
+    if (phase === "skill-load-result") return "skill-loaded"
+    if (phase === "companion-load-result") return "review-lens-loaded"
+    throw new JournalGap("row")
+  }
+  switch (kind) {
+    case "claim": case "result": case "concern": case "assessment": case "qa": case "question": case "answer": return kind
+    case "completion": return "completion-reported"
+    case "reopen": return "reopened"
+    default: throw new JournalGap("row")
+  }
+}
+
+const EXCERPT_CODE_POINTS = 200
+/** The first 200 Unicode code points, and whether the text was cut. */
+export function excerptOf(value: string): { excerpt: string; truncated: boolean } {
+  let count = 0, end = 0
+  for (const point of value) {
+    if (count === EXCERPT_CODE_POINTS) return { excerpt: value.slice(0, end), truncated: true }
+    count++; end += point.length
+  }
+  return { excerpt: value, truncated: false }
+}
+/** An answer that carries a copied choice, or a "cannot select": its list entry never carries text, so the list cannot depend on its question. */
+const choiceAnswer = (data: Record<string, unknown>) => typeof data.choice_id === "string" || data.status !== undefined
+
+function listFields(kind: SessionTimelineKind, data: Record<string, unknown>): JournalFields {
+  switch (kind) {
+    case "tool-started": return { tool: data.tool as string }
+    case "tool-finished": return { tool: data.tool as string, status: data.status as string }
+    case "skill-loaded": return { skill: data.skill_id as string }
+    case "review-lens-loaded": return { lens: data.lens as string, skill: data.skill_id as string }
+    case "assessment": case "qa": return { verdict: data.verdict as string, ...excerptOf(data.statement as string) }
+    case "question": return excerptOf(data.question as string)
+    case "answer": return choiceAnswer(data) ? { excerpt: null, truncated: false } : excerptOf(data.answer as string)
+    default: return excerptOf(data.statement as string)
+  }
+}
+
+type Meta = { seq: number; id: string; kind: SessionTimelineKind; recorded_at: string; agent: string; bytes: number; tied: boolean }
+/** A fact row read whole (one lookup by identity). The caller has the same rule's guarantees. */
+type Row = { seq: number; id: string; row_kind: RecordKind; kind: SessionTimelineKind; recorded_at: string; agent: string;
+  action_id: string | null; node_id: string | null; sha256: string; record: Record<string, unknown>; data: Record<string, unknown> }
+
+const UNMATCHED_CODES = new Set(["capture-gap", "ambiguous-host-call", "missing-start", "already-finished-host-call", "observer-restarted", "actor-mismatch", "input-mismatch"])
+const PAIRED_FIELDS = ["correlation_key", "observer_epoch", "input_digest", "tool", "message_id", "call_id"] as const
+
+export class RetainedJournal {
+  constructor(private store: Store, private db: SQL, private limits: { rows: number; page: number }) {}
+
+  /** The Store's largest ledger sequence. A plain read: nothing is held or released. */
+  ledgerBoundary(): number {
+    const row = this.db.prepare("SELECT COALESCE(MAX(seq),0) AS seq FROM ledger").get() as { seq: unknown }
+    if (!integer(row.seq)) throw new Error("Ledger boundary unavailable")
+    return row.seq
+  }
+
+  /** Classification admitted and the journal within its row bound: the whole of "an eligible journal". */
+  eligible(session: string, boundary: number): boolean {
+    try { return withOwnerSnapshots([this.db], () => { this.requireEligible(uid(session, "session_id"), boundary); return true }) } catch { return false }
+  }
+
+  private requireEligible(session: string, boundary: number) {
+    if (!integer(boundary)) throw new Error("Invalid journal boundary")
+    // Without an admitted classification a clean row cannot be told from a restricted one. No whole-ledger revalidation runs here.
+    if (!classificationAdmitted(this.db)) throw new JournalGap("classified")
+    const counted = this.db.prepare(`SELECT count(*) AS n FROM ledger WHERE session_id=? AND seq<=? AND kind IN (${KINDS_SQL})`).get(session, boundary) as { n: unknown }
+    if (!integer(counted.n)) throw new JournalGap("read-error")
+    if (counted.n > this.limits.rows) throw new ProcessingLimitError("Session journal exceeds its row bound")
+  }
+
+  /**
+   * One ordered page of the Session's retained facts, oldest recorded time first, then `seq` (a stable place inside a tie,
+   * not an order claim). A page never ends inside a tie group unless the group alone is longer than a page. A
+   * continuation is honoured only while the range it already read is unchanged, tie qualifications included.
+   */
+  page(input: { session_id: string; boundary: number; after?: JournalPosition; limit?: number }): JournalPage {
+    const session = uid(input.session_id, "session_id"), after = input.after, limit = input.limit ?? this.limits.page
+    if (after !== undefined && (!object(after) || !canonicalTime(after.recorded_at) || !integer(after.seq) || !sha(after.consumed))) throw new Error("Invalid journal position")
+    if (!integer(limit) || limit < 1 || limit > this.limits.page) throw new Error(`Journal limit must be 1-${this.limits.page}`)
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        this.requireEligible(session, input.boundary)
+        const ordered = this.scan(session, input.boundary)
+        const consumedBy = (count: number) => hash(JSON.stringify(ordered.slice(0, count).map(meta =>
+          [meta.seq, meta.recorded_at, meta.tied, meta.id, meta.kind, meta.agent, meta.bytes])))
+        let start = 0
+        if (after !== undefined) {
+          const index = ordered.findIndex(meta => meta.recorded_at > after.recorded_at || (meta.recorded_at === after.recorded_at && meta.seq > after.seq))
+          start = index < 0 ? ordered.length : index
+          if (consumedBy(start) !== after.consumed) throw new JournalGap("revised")
+        }
+        let end = Math.min(start + limit, ordered.length)
+        if (end < ordered.length && ordered[end - 1]!.recorded_at === ordered[end]!.recorded_at) {
+          let earlier = end
+          while (earlier > start && ordered[earlier - 1]!.recorded_at === ordered[end]!.recorded_at) earlier--
+          if (earlier > start) end = earlier
+        }
+        const window = ordered.slice(start, end), last = window.at(-1)
+        const bodies = this.bodies(session, input.boundary, window)
+        return { status: "available", facts: window.map(meta => bodies.get(meta.seq)!),
+          next_after: end < ordered.length && last ? { recorded_at: last.recorded_at, seq: last.seq, consumed: consumedBy(end) } : null }
+      })
+    } catch (error) { return failure(error) }
+  }
+
+  /** Every fact of the Session at or before `boundary`, ordered; only small metadata crosses the driver. */
+  private scan(session: string, boundary: number): Meta[] {
+    const rows = this.db.prepare(`SELECT seq,id,kind,octet_length(data) AS bytes,json_extract(data,'$.created_at') AS created_at,data -> '$.agent' AS agent,
+      CASE WHEN kind='observation' THEN json_extract(data,'$.data.phase') END AS phase,
+      CASE WHEN kind='observation' THEN json_extract(data,'$.data.status') END AS status
+      FROM ledger WHERE ${factWhere()} ORDER BY seq`).all(session, boundary) as
+      { seq: number; id: string; kind: RecordKind; bytes: number; created_at: unknown; agent: string; phase: unknown; status: unknown }[]
+    const metas: Meta[] = []
+    for (const row of rows) {
+      // A recorded time that is not the Store's one form is an unreadable row: left out, with no flag or count.
+      if (!canonicalTime(row.created_at) || !integer(row.seq) || !integer(row.bytes)) continue
+      const stored: unknown = JSON.parse(row.agent)
+      if (typeof stored !== "string") continue
+      metas.push({ seq: row.seq, id: row.id, kind: factKind(row.kind, row.phase, row.status), recorded_at: row.created_at, agent: stored, bytes: row.bytes, tied: false })
+    }
+    metas.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : a.recorded_at > b.recorded_at ? 1 : a.seq - b.seq)
+    return metas.map((meta, index) => ({ ...meta, tied: metas[index - 1]?.recorded_at === meta.recorded_at || metas[index + 1]?.recorded_at === meta.recorded_at }))
+  }
+
+  private bodies(session: string, boundary: number, window: Meta[]): Map<number, JournalFact> {
+    const out = new Map<number, JournalFact>()
+    if (!window.length) return out
+    const rows = this.db.prepare(`SELECT seq,id,kind,data,octet_length(data) AS bytes FROM ledger
+      WHERE ${factWhere("seq IN (SELECT value FROM json_each(?))")}`).all(session, boundary, JSON.stringify(window.map(meta => meta.seq))) as
+      { seq: number; id: string; kind: RecordKind; data: string; bytes: number }[]
+    const bySeq = new Map(rows.map(row => [row.seq, row]))
+    for (const meta of window) {
+      const row = bySeq.get(meta.seq)
+      // One snapshot: the same row cannot have changed since the scan.
+      if (!row || row.id !== meta.id || row.bytes !== meta.bytes) throw new JournalGap("row")
+      const record = JSON.parse(row.data) as Record<string, unknown>, data = record.data as Record<string, unknown>
+      out.set(meta.seq, { record_id: meta.id, seq: meta.seq, sha256: hash(row.data), kind: meta.kind, recorded_at: meta.recorded_at,
+        agent: agentLabel(record.agent), fields: listFields(meta.kind, data) })
+    }
+    return out
+  }
+
+  /** One fact of the Session by identity, read whole, or undefined when the rule does not hold for it. */
+  private row(session: string, boundary: number, extra: string, ...params: unknown[]): Row | undefined {
+    const found = this.db.prepare(`SELECT seq,id,kind,action_id,data FROM ledger WHERE ${factWhere(extra)}`).get(session, boundary, ...params) as
+      { seq: number; id: string; kind: RecordKind; action_id: string | null; data: string } | undefined
+    if (!found) return undefined
+    const record = JSON.parse(found.data) as Record<string, unknown>, data = record.data
+    if (!object(data) || !canonicalTime(record.created_at) || typeof record.agent !== "string") return undefined
+    const phase = data.phase, status = data.status
+    return { seq: found.seq, id: found.id, row_kind: found.kind, kind: factKind(found.kind, phase, status), recorded_at: record.created_at, agent: record.agent,
+      action_id: typeof found.action_id === "string" ? found.action_id : null, node_id: typeof record.node_id === "string" ? record.node_id : null,
+      sha256: hash(found.data), record, data }
+  }
+  private target(session: string, row: Row): JournalTarget {
+    return { session_id: session, record_id: row.id, seq: row.seq, sha256: row.sha256, kind: row.kind, recorded_at: row.recorded_at }
+  }
+
+  /**
+   * The detail of one entry, from the row the handle named. The row must still be a journal fact of the same Session with the
+   * same `seq`, `id` and stored bytes. Every link is decided in this snapshot: nothing is remembered from the list.
+   */
+  entry(input: { session_id: string; boundary: number; record_id: string; seq: number; sha256: string; question?: QuestionAdmission }): EntryRead {
+    const session = uid(input.session_id, "session_id")
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        this.requireEligible(session, input.boundary)
+        if (!integer(input.seq) || !sha(input.sha256)) throw new JournalGap("row")
+        const row = this.row(session, input.boundary, "id=? AND seq=?", uid(input.record_id, "record_id"), input.seq)
+        if (!row || row.sha256 !== input.sha256) throw new JournalGap("row")
+        return { status: "available", entry: { kind: row.kind, recorded_at: row.recorded_at, agent: agentLabel(row.record.agent), work: this.work(row),
+          body: this.body(session, input.boundary, row, input.question) } }
+      })
+    } catch (error) { return failure(error) }
+  }
+
+  /**
+   * Only for an `answer`: the Session of the one question row its own `question_id` names, before the caller's native
+   * admission read. A classified question is excluded in SQL, so it gives nothing. No selection among candidates exists.
+   */
+  answerQuestionSession(input: { session_id: string; record_id: string; seq: number }): string | undefined {
+    try {
+      return withOwnerSnapshots([this.db], () => {
+        const answer = this.db.prepare(`SELECT CASE WHEN json_valid(data) AND json_type(data,'$.data.question_id')='text' THEN json_extract(data,'$.data.question_id') END AS question_id
+          FROM ledger WHERE session_id=? AND id=? AND seq=? AND kind='answer' AND typeof(data)='text'
+          AND octet_length(data)<=${PROCESSING_LIMITS.recordChars * 3} AND NOT ${classifiedLedgerSQL("ledger")}`)
+          .get(uid(input.session_id, "session_id"), uid(input.record_id, "record_id"), input.seq) as { question_id: unknown } | undefined
+        if (typeof answer?.question_id !== "string") return undefined
+        const question = this.db.prepare(`SELECT session_id FROM ledger WHERE id=? AND kind='question' AND NOT ${classifiedLedgerSQL("ledger")}`)
+          .get(answer.question_id) as { session_id: unknown } | undefined
+        return typeof question?.session_id === "string" ? question.session_id : undefined
+      })
+    } catch { return undefined }
+  }
+
+  private work(row: Row): EntryWork | null {
+    if (row.action_id === null) return null
+    try {
+      if (!this.db.prepare("SELECT 1 FROM actions WHERE id=?").get(row.action_id)) return null
+      const action = this.store.action(row.action_id)
+      const ref = row.row_kind === "completion" ? (object(row.data.work_ref) ? row.data.work_ref.plan_revision : undefined)
+        : row.row_kind === "reopen" ? row.data.plan_revision
+          : row.kind === "tool-started" && object(row.data.work_scope) && object(row.data.work_scope.work_ref) ? row.data.work_scope.work_ref.plan_revision : undefined
+      const revision = integer(ref) && ref >= 1 ? ref : null
+      let title: string | null = null
+      if (revision !== null && row.node_id !== null) {
+        try { title = this.store.plan(row.action_id, revision).nodes.find(node => node.id === row.node_id)?.title ?? null } catch { title = null }
+      }
+      return { action: action.title, task: row.node_id, task_title: title, revision }
+    } catch { return null }
+  }
+
+  private strings(value: unknown): string[] {
+    if (value === undefined) return []
+    if (!Array.isArray(value) || value.some(item => typeof item !== "string")) throw new JournalGap("row")
+    return value as string[]
+  }
+
+  private body(session: string, boundary: number, row: Row, question: QuestionAdmission | undefined): Record<string, unknown> {
+    const data = row.data
+    switch (row.kind) {
+      case "claim": case "result": case "concern": case "assessment": case "qa":
+        return { text: data.statement, ...(row.kind === "assessment" || row.kind === "qa" ? { verdict: data.verdict } : {}),
+          references: this.strings(data.artifact_refs), links: this.citations(session, boundary, row) }
+      case "completion-reported": return { text: data.statement, references: this.strings(data.artifact_refs) }
+      case "reopened": return { text: data.statement }
+      case "question": return { text: data.question, context: typeof data.context === "string" ? data.context : null, choices: this.choices(data),
+        blocking: data.blocking === true, recipient: this.recipient(data), attachments: this.strings(data.context_attachments) }
+      case "answer": return this.answer(session, boundary, row, question)
+      case "tool-started": return { tool: data.tool, capture_gap: data.capture_gap === true, finish: this.finishOf(session, boundary, row) }
+      case "tool-finished": {
+        const matched = data.attribution === "captured-at-start"
+        const code = typeof data.attribution === "string" ? data.attribution.split(";")[0]!.trim() : ""
+        return { tool: data.tool, status: data.status, matched, start: this.startOf(session, boundary, row),
+          unmatched: matched ? null : UNMATCHED_CODES.has(code) ? code : "other" }
+      }
+      case "skill-loaded": return { skill: data.skill_id, content_check: data.registered_content_present === true ? "included"
+        : data.registered_content_present === false ? "not-included" : "not-checked" }
+      case "review-lens-loaded": return { lens: data.lens, skill: data.skill_id }
+    }
+  }
+
+  private choices(data: Record<string, unknown>): Array<{ id: string; label: string }> {
+    if (data.choices === undefined) return []
+    if (!Array.isArray(data.choices)) throw new JournalGap("row")
+    return data.choices.map(choice => {
+      if (!object(choice) || typeof choice.id !== "string" || typeof choice.answer !== "string") throw new JournalGap("row")
+      return { id: choice.id, label: choice.answer }
+    })
+  }
+
+  private recipient(data: Record<string, unknown>): { kind: string; agent: string | null } {
+    const recipient = data.recipient
+    if (object(recipient)) {
+      const kind = recipient.kind
+      if (kind !== "agent" && kind !== "role" && kind !== "dispatcher" && kind !== "user") throw new JournalGap("row")
+      return { kind, agent: kind === "agent" || kind === "role" ? agentLabel(recipient.id) : null }
+    }
+    const manual = data.to_agent ?? data.respondent
+    if (typeof manual === "string") return { kind: "manual", agent: agentLabel(manual) }
+    return { kind: "session", agent: null }
+  }
+
+  /** Cited observations of the SAME Session, in stored order, never from another Session and never by any native read. */
+  private citations(session: string, boundary: number, row: Row): JournalTarget[] {
+    const cited = row.data.evidence_ids
+    if (cited === undefined) return []
+    if (!Array.isArray(cited) || cited.length > 100) throw new JournalGap("row")
+    const links: JournalTarget[] = [], seen = new Set<string>()
+    for (const id of cited) {
+      if (typeof id !== "string" || seen.has(id) || id.length > 120) continue
+      seen.add(id)
+      // A record under an Action cites that Action's observations; a Session-only record cites unscoped ones (`IS` matches NULL).
+      const target = this.row(session, boundary, "kind='observation' AND id=? AND action_id IS ?", id, row.action_id)
+      if (target) links.push(this.target(session, target))
+    }
+    return links
+  }
+
+  private answer(session: string, boundary: number, row: Row, question: QuestionAdmission | undefined): Record<string, unknown> {
+    const data = row.data
+    const asked = typeof data.question_id === "string" ? this.linkedQuestion(session, boundary, row, data.question_id, question) : undefined
+    const selection = typeof data.choice_id === "string"
+    let shown: string | null = data.answer as string
+    if (selection) {
+      // A selected choice is the question's own label copied verbatim. It is shown only while that question links, here and now.
+      const choice = asked?.choices.find(candidate => candidate.id === data.choice_id)
+      shown = asked && choice && choice.label === data.answer ? data.answer as string : null
+    }
+    return { text: shown, reason: typeof data.reason === "string" ? data.reason : null, question: asked?.target ?? null,
+      attachments: this.strings(data.context_attachments) }
+  }
+
+  /** The answer's question, only when it is an unclassified journal fact of an admitted, eligible Session in this snapshot. */
+  private linkedQuestion(session: string, boundary: number, answer: Row, questionID: string, admission: QuestionAdmission | undefined):
+    { target: JournalTarget; choices: Array<{ id: string; label: string }> } | undefined {
+    if (!admission || !admission.admitted) return undefined
+    const other = admission.session_id
+    if (other !== session) {
+      try { this.requireEligible(other, admission.boundary) } catch { return undefined }
+    }
+    const found = this.row(other, other === session ? boundary : admission.boundary, "kind='question' AND id=? AND action_id IS ?", questionID, answer.action_id)
+    if (!found) return undefined
+    return { target: this.target(other, found), choices: this.choices(found.data) }
+  }
+
+  /**
+   * The pairing predicate (ADR-007 "Evidence links"), the same for both directions. It is decided from the start and finish
+   * rows alone plus two uniqueness counts over this Session's facts, so a hidden row cannot be told from an absent one.
+   */
+  private paired(session: string, boundary: number, start: Row, finish: Row): boolean {
+    if (start.row_kind !== "observation" || finish.row_kind !== "observation" || start.kind !== "tool-started" || finish.kind !== "tool-finished") return false
+    if (start.seq >= finish.seq) return false
+    if (finish.data.attribution !== "captured-at-start" || finish.data.start_id !== start.id) return false
+    if (start.record.agent !== finish.record.agent) return false
+    for (const field of PAIRED_FIELDS) if (typeof start.data[field] !== "string" || start.data[field] !== finish.data[field]) return false
+    if (start.data.capture_gap === true) return false
+    const key = start.data.correlation_key as string
+    const starts = this.db.prepare(`SELECT count(*) AS n FROM ledger WHERE ${factWhere(`kind='observation' AND json_extract(data,'$.data.phase')='started' AND json_extract(data,'$.data.correlation_key')=?`)}`)
+      .get(session, boundary, key) as { n: number }
+    const finishes = this.db.prepare(`SELECT count(*) AS n FROM ledger WHERE ${factWhere(`kind='observation' AND json_extract(data,'$.data.phase')='finished' AND json_extract(data,'$.data.start_id')=? AND json_extract(data,'$.data.attribution')='captured-at-start'`)}`)
+      .get(session, boundary, start.id) as { n: number }
+    return starts.n === 1 && finishes.n === 1
+  }
+
+  private startOf(session: string, boundary: number, finish: Row): JournalTarget | null {
+    if (typeof finish.data.start_id !== "string") return null
+    const start = this.row(session, boundary, "kind='observation' AND id=?", finish.data.start_id)
+    return start && this.paired(session, boundary, start, finish) ? this.target(session, start) : null
+  }
+
+  private finishOf(session: string, boundary: number, start: Row): JournalTarget | null {
+    const found = this.db.prepare(`SELECT id FROM ledger WHERE ${factWhere(`kind='observation' AND json_extract(data,'$.data.phase')='finished' AND json_extract(data,'$.data.start_id')=? AND json_extract(data,'$.data.attribution')='captured-at-start'`)} LIMIT 2`)
+      .all(session, boundary, start.id) as { id: string }[]
+    if (found.length !== 1) return null
+    const finish = this.row(session, boundary, "kind='observation' AND id=?", found[0]!.id)
+    return finish && this.paired(session, boundary, start, finish) ? this.target(session, finish) : null
+  }
+
+  /**
+   * ADR-007 section 4. `positions` are the Plan's task positions that carry a `last_report`, named by the deciding row's
+   * record identity. The cutoff counts those visible positions BEFORE any reporting Session is looked at, so which
+   * reporters are denied can change no other position. `reporters` maps a Session whose admission was read before the
+   * caller's release block to the boundary read before that admission. Call inside the caller's snapshot.
+   */
+  taskTargets(positions: ReadonlyMap<string, TaskReport>, reporters: ReadonlyMap<string, number>): Map<string, JournalTarget> {
+    const targets = new Map<string, JournalTarget>()
+    if (positions.size === 0 || positions.size > TASK_LINK_POSITIONS) return targets
+    const eligible = new Map<string, boolean>()
+    for (const [node, report] of positions) {
+      const boundary = reporters.get(report.session_id)
+      if (boundary === undefined) continue
+      let ok = eligible.get(report.session_id)
+      if (ok === undefined) {
+        try { this.requireEligible(report.session_id, boundary); ok = true } catch { ok = false }
+        eligible.set(report.session_id, ok)
+      }
+      if (!ok) continue
+      const row = this.row(report.session_id, boundary, "kind=? AND id=?", report.kind, report.record_id)
+      if (row) targets.set(node, this.target(report.session_id, row))
+    }
+    return targets
+  }
+
+  /** The distinct Sessions of the deciding reports, or none beyond the cutoff. For efficiency only: it never changes which positions are considered. */
+  static reporterSessions(positions: ReadonlyMap<string, TaskReport>): string[] {
+    return positions.size > TASK_LINK_POSITIONS ? [] : [...new Set([...positions.values()].map(report => report.session_id))]
+  }
+}
+
+/** A sealed handle for a target: the owner's codec and handle table are the caller's. `session` is null for the requested Session. */
+export type WireLink = { session: string | null; entry: string; kind: SessionTimelineKind; recorded_at: string }
+export type LinkIssuer = (target: JournalTarget) => WireLink | undefined
+
+/** The retained list fact: `kind`, `recorded_at`, `agent`, `entry`, then the per-kind keys. */
+export const releasedRetainedFact = (fact: JournalFact, entry: string) =>
+  ({ kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent, entry, ...fact.fields })
+
+const LINK_SLOTS = new Set(["start", "finish", "question"])
+/** The entry detail: `kind`, `recorded_at`, `agent`, `work`, then the per-kind keys with their links issued or null. */
+export function releasedEntry(detail: EntryDetail, link: LinkIssuer): Record<string, unknown> {
+  const body: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(detail.body)) {
+    body[key] = key === "links" ? (value as JournalTarget[]).flatMap(target => link(target) ?? [])
+      : LINK_SLOTS.has(key) ? (value ? link(value as JournalTarget) ?? null : null) : value
+  }
+  return { kind: detail.kind, recorded_at: detail.recorded_at, agent: detail.agent, work: detail.work, ...body }
+}
+
+/** The Session handle and entry handle of one task's deciding report. */
+export type TaskLinkIssuer = (target: JournalTarget) => { session: string; entry: string } | undefined
+/**
+ * The saved Plan with each linked task's `last_report.entry: { session, entry }` (ADR-007 section 4). Nothing else changes: a
+ * position without a link, without a `last_report` or whose handles cannot be issued is returned exactly as the projection read it.
+ */
+export function releasedPlan(plan: SessionPlan, links: ReadonlyMap<string, JournalTarget>, issue: TaskLinkIssuer): SessionPlan | Omit<SessionPlan, "nodes"> & { nodes: unknown[] } {
+  if (plan.state !== "saved" || links.size === 0) return plan
+  return { ...plan, nodes: plan.nodes.map((node: SessionPlanNode) => {
+    const target = links.get(node.id), report = node.progress?.last_report
+    const entry = target && report ? issue(target) : undefined
+    return entry && report ? { ...node, progress: { ...node.progress, last_report: { ...report, entry } } } : node
+  }) }
+}

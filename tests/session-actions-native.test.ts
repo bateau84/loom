@@ -8,6 +8,7 @@ import { workReference } from "../src/collaboration.js"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import { SESSION_ACTIONS_LIMITS } from "../src/engineering-history.js"
 import { ACTION_HANDLE_BOUND, ACTIONS_CONTINUATION_BOUND, createSessionActions, type SessionActions } from "../src/session-actions.js"
+import { releasedPlan, type JournalTarget } from "../src/retained-journal.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
 import { SemanticReaderUnavailable } from "../src/semantic-reader.js"
 import { sqliteConnection } from "../src/sqlite-connection.js"
@@ -25,13 +26,22 @@ const UNAVAILABLE = JSON.parse(UNAVAILABLE_BODY)
 const actor = (session: string, agent = "planner"): Actor => ({ session_id: session, agent })
 const KEYS = { session: ["handle", "label"], action: ["handle", "title", "goal", "state", "ties", "plan"] }
 
+/** The Plan route's exact bytes for any owner: `send` is called once, in the synchronous turn that built them. */
+const planBodyOf = async (actions: SessionActions, handle: unknown, action: unknown): Promise<string> => {
+  const sent: string[] = []
+  await actions.plan(handle, action, json => sent.push(json))
+  if (sent.length !== 1) throw new Error(`plan sent ${sent.length} answers`)
+  return sent[0]!
+}
+
 type Site = ReturnType<typeof open>
 /** One owner generation over a real ledger file: catalog handles for `sessions`, the owner module and its projection. */
 function open(file: string, sessions: string[]) {
   const db = new Database(file)
   const store = new Store(sqliteConnection(db))
   const inventory = nativeInventory(sessions.map(id => ({ id })))
-  const actions = createSessionActions({ handles: inventory.handles, history: store.engineeringHistory, signal: inventory.signal, report: m => inventory.reports.push(m) })
+  const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal,
+    signal: inventory.signal, report: m => inventory.reports.push(m) })
   const handles = new Map<string, string>()
   const ready = inventory.catalog.page().then(page => {
     if (page === "unavailable") throw new Error("catalog unavailable")
@@ -39,8 +49,9 @@ function open(file: string, sessions: string[]) {
   })
   const handle = (id: string) => handles.get(id)!
   const list = (id: string, continuation?: string) => JSON.parse(actions.list(handle(id), continuation))
-  const plan = (id: string, action: string) => JSON.parse(actions.plan(handle(id), action))
-  return { db, store, inventory, actions, ready, handle, list, plan, close() { inventory.dispose(); db.close(true) } }
+  const planBody = (h: unknown, action: unknown) => planBodyOf(actions, h, action)
+  const plan = async (id: string, action: string) => JSON.parse(await planBody(handle(id), action))
+  return { db, store, inventory, actions, ready, handle, list, plan, planBody, close() { inventory.dispose(); db.close(true) } }
 }
 async function withSite<T>(sessions: string[], body: (s: Site, file: string) => Promise<T> | T) {
   const dir = mkdtempSync(join(tmpdir(), "loom-actions-"))
@@ -57,10 +68,13 @@ const classify = (s: Site, recordID: string) =>
 const tables = (s: Site) => JSON.stringify(["actions", "plans", "focus", "ledger", "ledger_semantic_classification"].map(table =>
   s.db.query(`SELECT * FROM ${table} ORDER BY rowid`).all()))
 /** The same wire without the handles, for comparing readers that issue their own. */
-const withoutHandles = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (key, v) => key === "handle" || key === "continuation" ? undefined : v))
+const withoutHandles = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (key, v) =>
+  key === "handle" || key === "continuation" || (key === "entry" && v && typeof v === "object") ? undefined : v))
+/** A task's report link: the reporter's Session handle and a sealed entry handle, never a record ID or position. */
+const LINK = { session: expect.stringMatching(/^[a-f0-9]{64}$/), entry: expect.stringMatching(/^[A-Za-z0-9_-]{40,256}$/) }
 
 test("a Session that only created an Action and saved its Plan is listed with those ties, and the Plan reads exactly as saved", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const action = s.store.create("Fix cache: expiry (v2) <b>& CASE", "Make the TTL honest.", actor("ses_s"))
     const nodes = [node("m1", "Milestone — ÆØÅ \"quoted\"", { kind: "phase" }),
       node("fix", "Correct TTL (v2)", { parent: "m1", depends_on: [], outcome: "TTL is honoured", context: "See ticket #12", criteria: ["a", "b"], agent: "coder", roles: ["implementation"], skills: ["golang-testing"] }),
@@ -72,7 +86,7 @@ test("a Session that only created an Action and saved its Plan is listed with th
     expect(list.actions).toHaveLength(1)
     expect(Object.keys(list.actions[0])).toEqual(KEYS.action)
     expect(list.actions[0]).toMatchObject({ title: action.title, goal: action.goal, state: "active", ties: ["plan-save", "selection"], plan: { state: "saved", revision: 1 } })
-    const read = s.plan("ses_s", list.actions[0].handle)
+    const read = (await s.plan("ses_s", list.actions[0].handle))
     expect(Object.keys(read)).toEqual(["session", "action", "plan"])
     expect(read.action).toEqual({ handle: list.actions[0].handle, title: action.title })
     expect(Object.keys(read.plan)).toEqual(["state", "revision", "saved_by", "progress", "nodes"])
@@ -86,7 +100,7 @@ test("a Session that only created an Action and saved its Plan is listed with th
 })
 
 test("several Actions in one Session are separate entries with their own handles and Plans, never defaulted or merged", async () => {
-  await withSite(["ses_s", "ses_t"], s => {
+  await withSite(["ses_s", "ses_t"], async s => {
     const a = at("2026-12-10T10:00:00.000Z", () => s.store.create("Fix cache expiry", "goal A", actor("ses_s")))
     const b = at("2026-12-10T11:00:00.000Z", () => s.store.create("Regression coverage", "goal B", actor("ses_t")))
     const c = at("2026-12-10T12:00:00.000Z", () => s.store.create("No plan yet", "goal C", actor("ses_t")))
@@ -101,9 +115,9 @@ test("several Actions in one Session are separate entries with their own handles
       ["No plan yet", ["activity"], { state: "none" }]])
     const handles = list.actions.map((x: { handle: string }) => x.handle)
     expect(new Set(handles).size).toBe(3)
-    expect(s.plan("ses_s", handles[0]).plan.nodes.map((n: PlanNode) => n.title)).toEqual(["Alpha task"])
-    expect(s.plan("ses_s", handles[1]).plan.nodes.map((n: PlanNode) => n.title)).toEqual(["Beta task", "Beta two"])
-    expect(s.plan("ses_s", handles[1]).plan.saved_by).toBe("other")
+    expect((await s.plan("ses_s", handles[0])).plan.nodes.map((n: PlanNode) => n.title)).toEqual(["Alpha task"])
+    expect((await s.plan("ses_s", handles[1])).plan.nodes.map((n: PlanNode) => n.title)).toEqual(["Beta task", "Beta two"])
+    expect((await s.plan("ses_s", handles[1])).plan.saved_by).toBe("other")
     // Handles are stable for the pair, and another Session's handle for the same Action is a different one.
     expect(s.list("ses_s").actions.map((x: { handle: string }) => x.handle)).toEqual(handles)
     const other = s.list("ses_t").actions.find((x: { title: string }) => x.title === "Regression coverage").handle
@@ -112,45 +126,46 @@ test("several Actions in one Session are separate entries with their own handles
 })
 
 test("a Session is never tied by another Session's work, and no Action handle crosses Sessions", async () => {
-  await withSite(["ses_s", "ses_t"], s => {
+  await withSite(["ses_s", "ses_t"], async s => {
     const a = s.store.create("Shared", "goal", actor("ses_t"))
     s.store.savePlan(a.id, 0, [node("t1", "Task")], actor("ses_t"))
     claim(s, "ses_t", a.id)
     // ses_s did nothing under the Action: no list entry, and its own list is the empty one.
     expect(s.list("ses_s")).toMatchObject({ actions: [], continuation: null })
     const theirs = s.list("ses_t").actions[0].handle
-    expect(s.plan("ses_t", theirs).plan.state).toBe("saved")
-    expect(s.plan("ses_s", theirs)).toEqual(UNAVAILABLE)
+    expect((await s.plan("ses_t", theirs)).plan.state).toBe("saved")
+    expect((await s.plan("ses_s", theirs))).toEqual(UNAVAILABLE)
     // Even once ses_s IS tied to the same Action, a handle issued to ses_t is not accepted with ses_s's handle.
     claim(s, "ses_s", a.id)
-    expect(s.plan("ses_s", theirs)).toEqual(UNAVAILABLE)
+    expect((await s.plan("ses_s", theirs))).toEqual(UNAVAILABLE)
     const mine = s.list("ses_s").actions[0].handle
     expect(mine).not.toBe(theirs)
-    expect(s.plan("ses_s", mine).plan.state).toBe("saved")
-    expect(s.plan("ses_t", mine)).toEqual(UNAVAILABLE)
+    expect((await s.plan("ses_s", mine)).plan.state).toBe("saved")
+    expect((await s.plan("ses_t", mine))).toEqual(UNAVAILABLE)
   })
 })
 
 test("forged, stale, malformed and Session-only handles all give the one unavailable answer", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("A", "goal", actor("ses_s"))
     const real = s.list("ses_s").actions[0].handle
     const forged = "f".repeat(64)
     for (const body of [s.actions.list(forged), s.actions.list(undefined), s.actions.list(5), s.actions.list(s.handle("ses_s"), "f".repeat(64)),
-      s.actions.list(s.handle("ses_s"), 7), s.actions.plan(forged, real), s.actions.plan(s.handle("ses_s"), forged), s.actions.plan(s.handle("ses_s"), 5),
-      s.actions.plan(s.handle("ses_s"), s.handle("ses_s")), s.actions.plan(real, real)]) expect(body).toBe(UNAVAILABLE_BODY)
+      s.actions.list(s.handle("ses_s"), 7), (await s.planBody(forged, real)), (await s.planBody(s.handle("ses_s"), forged)), (await s.planBody(s.handle("ses_s"), 5)),
+      (await s.planBody(s.handle("ses_s"), s.handle("ses_s"))), (await s.planBody(real, real))]) expect(body).toBe(UNAVAILABLE_BODY)
     // An Action ID is never a route input.
-    expect(s.actions.plan(s.handle("ses_s"), a.id)).toBe(UNAVAILABLE_BODY)
+    expect((await s.planBody(s.handle("ses_s"), a.id))).toBe(UNAVAILABLE_BODY)
     // A handle of an earlier owner generation names nothing in the next one.
-    const next = createSessionActions({ handles: s.inventory.handles, history: s.store.engineeringHistory, signal: new AbortController().signal, report: () => {} })
-    expect(next.plan(s.handle("ses_s"), real)).toBe(UNAVAILABLE_BODY)
+    const next = createSessionActions({ handles: s.inventory.handles, entries: s.inventory.entries, history: s.store.engineeringHistory, get: s.inventory.read,
+      isLocal: s.inventory.isLocal, signal: new AbortController().signal, report: () => {} })
+    expect(await planBodyOf(next, s.handle("ses_s"), real)).toBe(UNAVAILABLE_BODY)
     expect(JSON.parse(next.list(s.handle("ses_s"))).actions[0].handle).not.toBe(real)
     expect(s.inventory.reports).toEqual([])
   })
 })
 
 test("no saved Plan, an empty saved Plan, an unreadable Plan and a Plan with details are four different answers", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const none = s.store.create("None", "g", actor("ses_s"))
     const empty = s.store.create("Empty", "g", actor("ses_s"))
     const huge = s.store.create("Huge", "g", actor("ses_s"))
@@ -164,21 +179,21 @@ test("no saved Plan, an empty saved Plan, an unreadable Plan and a Plan with det
     expect(by.None.plan).toEqual({ state: "none" })
     expect(by.Empty.plan).toEqual({ state: "saved", revision: 1 })
     expect(by.Huge.plan).toEqual({ state: "unavailable" })
-    expect(s.plan("ses_s", by.None.handle).plan).toEqual({ state: "none" })
-    expect(s.plan("ses_s", by.Empty.plan && by.Empty.handle).plan).toEqual({ state: "saved", revision: 1, progress: "shown", saved_by: "planner", nodes: [] })
-    expect(s.plan("ses_s", by.Huge.handle).plan).toEqual({ state: "unavailable" })
+    expect((await s.plan("ses_s", by.None.handle)).plan).toEqual({ state: "none" })
+    expect((await s.plan("ses_s", by.Empty.plan && by.Empty.handle)).plan).toEqual({ state: "saved", revision: 1, progress: "shown", saved_by: "planner", nodes: [] })
+    expect((await s.plan("ses_s", by.Huge.handle)).plan).toEqual({ state: "unavailable" })
     expect(none.id).toBeTruthy()
   })
 })
 
 test("a Plan answer is one revision with its own statuses; a later save is a different, self-consistent answer", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("Revised", "g", actor("ses_s"))
     s.store.savePlan(a.id, 0, [node("w", "Old name")], actor("ses_s"))
     const list = s.list("ses_s")
     expect(list.actions[0].plan).toEqual({ state: "saved", revision: 1 })
     s.store.savePlan(a.id, 1, [node("w", "New name", { criteria: ["only in r2"] })], actor("ses_s", "second"))
-    const read = s.plan("ses_s", list.actions[0].handle)
+    const read = (await s.plan("ses_s", list.actions[0].handle))
     expect(read.plan).toMatchObject({ revision: 2, saved_by: "second" })
     expect(read.plan.nodes).toEqual([{ id: "w", kind: "task", title: "New name", criteria: ["only in r2"], progress: { state: "open" } }])
     expect(s.list("ses_s").actions[0].plan).toEqual({ state: "saved", revision: 2 })
@@ -186,7 +201,7 @@ test("a Plan answer is one revision with its own statuses; a later save is a dif
 })
 
 test("a task's state equals loom_record progress; a reopening keeps its own revision and the task stays open after a later save", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("Progress", "g", actor("ses_s"))
     const many = Array.from({ length: 60 }, (_, i) => node(`n${i}`, `Task ${i}`))
     s.store.savePlan(a.id, 0, many, actor("ses_s"))
@@ -200,7 +215,7 @@ test("a task's state equals loom_record progress; a reopening keeps its own revi
     s.store.savePlan(a.id, 1, many.map(n => n.id === "n1" ? { ...n, criteria: ["changed"] } : n), actor("ses_s"))  // r2: n1 changes
     const reopened = at("2026-12-10T11:00:00.000Z", () => s.store.collaboration.reopen(actor("ses_s", "reviewer"), { action_id: a.id, node_id: "n3" }, "REPORT-TEXT-SECRET"))
     s.store.savePlan(a.id, 2, many.map(n => n.id === "n1" ? { ...n, criteria: ["changed"] } : n.id === "n9" ? { ...n, title: "Task 9 renamed" } : n), actor("ses_s"))  // r3
-    const read = s.plan("ses_s", s.list("ses_s").actions[0].handle)
+    const read = (await s.plan("ses_s", s.list("ses_s").actions[0].handle))
     expect(read.plan.revision).toBe(3)
     const wire = new Map<string, { state: string; reason?: string; last_report?: Record<string, unknown> }>(read.plan.nodes.map((n: { id: string; progress: never }) => [n.id, n.progress]))
     // Existing progress, page by page as loom_record serves it: same states, node for node.
@@ -208,18 +223,18 @@ test("a task's state equals loom_record progress; a reopening keeps its own revi
     expect(expected).toHaveLength(60)
     for (const item of expected) expect(wire.get(item.node_id)!.state, item.node_id).toBe(item.state)
     // Completion: its work reference's revision (1), not the current one; changed content needs reconfirmation.
-    expect(wire.get("n1")).toEqual({ state: "needs-reconfirmation", last_report: { kind: "completion", revision: 1, agent: "coder", recorded_at: first.created_at } })
+    expect(wire.get("n1")).toEqual({ state: "needs-reconfirmation", last_report: { kind: "completion", revision: 1, agent: "coder", recorded_at: first.created_at, entry: LINK } })
     // Complete r1, reopen r2, save r3: open, with the reopening attributed to r2.
-    expect(wire.get("n3")).toEqual({ state: "open", last_report: { kind: "reopen", revision: 2, agent: "reviewer", recorded_at: reopened.created_at } })
+    expect(wire.get("n3")).toEqual({ state: "open", last_report: { kind: "reopen", revision: 2, agent: "reviewer", recorded_at: reopened.created_at, entry: LINK } })
     expect(toReopen.created_at).not.toBe(reopened.created_at)
-    expect(wire.get("n55")).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent: "Agent", recorded_at: stale.created_at } })
+    expect(wire.get("n55")).toEqual({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent: "Agent", recorded_at: stale.created_at, entry: LINK } })
     expect(wire.get("n0")).toEqual({ state: "open" })
     expect(JSON.stringify(read)).not.toContain("REPORT-TEXT-SECRET")
   })
 })
 
 test("selection is current focus only: clearing or moving it changes the tie on the next read", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("First", "g", actor("ses_s"))
     const b = at("2026-12-10T12:00:00.000Z", () => s.store.create("Second", "g", actor("ses_t")))
     expect(s.list("ses_s").actions.map((x: { title: string; ties: string[] }) => [x.title, x.ties])).toEqual([["First", ["selection"]]])
@@ -235,7 +250,8 @@ test("a row that is only independently restricted creates no tie and no hint, an
   const dir = mkdtempSync(join(tmpdir(), "loom-actions-"))
   const inventory = nativeInventory([{ id: "ses_s" }])
   const j = witnessedJournal(inventory)
-  const actions = createSessionActions({ handles: inventory.handles, history: j.store.engineeringHistory, signal: inventory.signal, report: m => inventory.reports.push(m) })
+  const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: j.store.engineeringHistory, get: inventory.read,
+    isLocal: inventory.isLocal, signal: inventory.signal, report: m => inventory.reports.push(m) })
   const s = { db: j.db, store: j.store } as unknown as Site
   try {
     const page = await inventory.catalog.page(); if (page === "unavailable") throw new Error("catalog unavailable")
@@ -258,7 +274,6 @@ test("a row that is only independently restricted creates no tie and no hint, an
     expect(list().actions.map((x: { title: string; ties: string[] }) => [x.title, x.ties])).toEqual([
       ["Clean Action", ["activity", "plan-save"].filter(t => t === "activity")], ["Mixed Action", ["activity"]]])
     expect(JSON.stringify(list())).not.toContain("Restricted-only")
-    expect(await j.answer(handle)).toBe(timeline) // The Timeline of a Session with an excluded unwitnessed row is unaffected.
     // A second tie for the same Action stands on its own: plan-save alone, with no hint of the restricted rows.
     j.store.savePlan(restricted.id, 0, [node("r", "Restricted-action task")], actor("ses_s", "planner"))
     expect(list().actions.find((x: { title: string }) => x.title === "Restricted-only Action").ties).toEqual(["plan-save"])
@@ -266,25 +281,27 @@ test("a row that is only independently restricted creates no tie and no hint, an
     classify(s, r3.id)
     j.db.query("DELETE FROM plans WHERE action_id=?").run(restricted.id)
     expect(actions.list(handle)).toBe(before)
+    // The Timeline keeps no trace of a classified row: with all three excluded it is byte for byte what it was before they were written.
+    expect(await j.answer(handle)).toBe(timeline)
   } finally { j.close(); inventory.dispose(); rmSync(dir, { recursive: true, force: true }) }
 })
 
 test("a restricted report withholds that Plan's progress only; its text, the other Plans and redisplay follow", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = at("2026-12-10T10:00:00.000Z", () => s.store.create("Has restricted report", "g", actor("ses_s")))
     const b = at("2026-12-10T11:00:00.000Z", () => s.store.create("Unaffected", "g", actor("ses_s")))
     for (const x of [a, b]) s.store.savePlan(x.id, 0, [node("w", "Worker task", { outcome: "Plan text stays" })], actor("ses_s"))
     const report = (x: Action) => s.store.collaboration.complete(actor("ses_s", "coder"), { work_ref: workReference(x, s.store.plan(x.id), "w"), statement: "REPORT-TEXT-SECRET" })
     const ra = report(a); report(b)
     const handles = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string; handle: string }) => [x.title, x.handle]))
-    expect(s.plan("ses_s", handles["Has restricted report"]).plan.progress).toBe("shown")
+    expect((await s.plan("ses_s", handles["Has restricted report"])).plan.progress).toBe("shown")
     classify(s, ra.id)
     expect(() => s.store.collaboration.progress(a.id)).toThrow(SemanticReaderUnavailable) // loom_record refuses the whole Action
     // Same handles, fresh read: the restriction applies on redisplay.
-    const withheld = s.plan("ses_s", handles["Has restricted report"])
+    const withheld = (await s.plan("ses_s", handles["Has restricted report"]))
     expect(withheld.plan).toEqual({ state: "saved", revision: 1, saved_by: "planner", progress: "withheld",
       nodes: [{ id: "w", kind: "task", title: "Worker task", outcome: "Plan text stays" }] })
-    const other = s.plan("ses_s", handles.Unaffected).plan
+    const other = (await s.plan("ses_s", handles.Unaffected)).plan
     expect(other.progress).toBe("shown")
     expect(other.nodes[0].progress).toMatchObject({ state: "reported-complete", last_report: { kind: "completion", revision: 1, agent: "coder" } })
     // The list never depended on that row (a completion carries an Action id: it is a tie only through unclassified rows).
@@ -294,7 +311,7 @@ test("a restricted report withholds that Plan's progress only; its text, the oth
 })
 
 test("until the classification is admitted again the list answers unavailable and a Plan answers with progress withheld, with no revalidation", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("Selected", "g", actor("ses_s"))
     s.store.savePlan(a.id, 0, [node("w", "Task")], actor("ses_s"))
     const b = s.store.create("Activity only", "g", actor("ses_o"))
@@ -303,22 +320,22 @@ test("until the classification is admitted again the list answers unavailable an
     const handles = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string; handle: string }) => [x.title, x.handle]))
     s.db.exec("CREATE TABLE schema_generation_probe(x)") // Any schema change moves PRAGMA schema_version.
     expect(s.actions.list(s.handle("ses_s"))).toBe(UNAVAILABLE_BODY)
-    expect(s.plan("ses_s", handles.Selected).plan).toMatchObject({ state: "saved", progress: "withheld", nodes: [{ title: "Task" }] })
-    expect(s.plan("ses_s", handles.Selected).plan.nodes[0]).not.toHaveProperty("progress")
+    expect((await s.plan("ses_s", handles.Selected)).plan).toMatchObject({ state: "saved", progress: "withheld", nodes: [{ title: "Task" }] })
+    expect((await s.plan("ses_s", handles.Selected)).plan.nodes[0]).not.toHaveProperty("progress")
     // An activity tie cannot be told from a restricted one now, so it is not offered; nothing here re-admitted the ledger.
-    expect(s.actions.plan(s.handle("ses_s"), handles["Activity only"])).toBe(UNAVAILABLE_BODY)
+    expect((await s.planBody(s.handle("ses_s"), handles["Activity only"]))).toBe(UNAVAILABLE_BODY)
     expect(s.actions.list(s.handle("ses_s"))).toBe(UNAVAILABLE_BODY)
   })
 })
 
 test("reads change nothing: no Action, Plan, selection, ledger or classification row moves", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("Read only", "g", actor("ses_s"))
     s.store.savePlan(a.id, 0, [node("w", "Task")], actor("ses_s"))
     claim(s, "ses_s", a.id)
     const before = tables(s)
     const list = s.list("ses_s")
-    s.plan("ses_s", list.actions[0].handle); s.plan("ses_s", "f".repeat(64)); s.actions.list("nope")
+    await s.plan("ses_s", list.actions[0].handle); await s.plan("ses_s", "f".repeat(64)); s.actions.list("nope")
     expect(tables(s)).toBe(before)
     expect(s.store.selected("ses_s")).toEqual({ action_id: a.id })
     expect(s.db.query("PRAGMA schema_version").get()).toEqual(s.db.query("PRAGMA schema_version").get())
@@ -333,7 +350,7 @@ test("hostile saved text is data: it round-trips as stored and no identifier, re
     const rec = claim(s, "ses_NATIVE_do_not_leak", a.id, "REPORT-TEXT-SECRET")
     const listText = s.actions.list(s.handle("ses_NATIVE_do_not_leak"))
     const list = JSON.parse(listText)
-    const planText = s.actions.plan(s.handle("ses_NATIVE_do_not_leak"), list.actions[0].handle)
+    const planText = (await s.planBody(s.handle("ses_NATIVE_do_not_leak"), list.actions[0].handle))
     const read = JSON.parse(planText)
     // Exactly what the Store holds, whatever the storage did to the lone surrogate: the owner adds and removes nothing.
     expect(list.actions[0].title).toBe(s.store.action(a.id).title)
@@ -349,7 +366,7 @@ test("hostile saved text is data: it round-trips as stored and no identifier, re
 })
 
 test("Actions are listed oldest first, equal times by ID, in pages of 50 whose continuation is bound to its Session and position", async () => {
-  await withSite(["ses_s", "ses_t"], s => {
+  await withSite(["ses_s", "ses_t"], async s => {
     const total = SESSION_ACTIONS_LIMITS.page + 7
     const ids: string[] = []
     for (let i = 0; i < total; i++) {
@@ -390,26 +407,26 @@ test("a Store of earlier work and a restarted owner show the same Actions and Pl
     first.store.savePlan(a.id, 0, [node("w", "Persisted task", { outcome: "kept" })], actor("ses_s"))
     first.store.collaboration.complete(actor("ses_s", "coder"), { work_ref: workReference(a, first.store.plan(a.id), "w"), statement: "done" })
     const before = first.list("ses_s")
-    const beforePlan = first.plan("ses_s", before.actions[0].handle)
+    const beforePlan = (await first.plan("ses_s", before.actions[0].handle))
     first.close()
     // Stopped owner: nothing is answered, and the old handles are gone with it.
     expect(first.actions.list(first.handle("ses_s"))).toBe(UNAVAILABLE_BODY)
-    expect(first.actions.plan(first.handle("ses_s"), before.actions[0].handle)).toBe(UNAVAILABLE_BODY)
+    expect((await first.planBody(first.handle("ses_s"), before.actions[0].handle))).toBe(UNAVAILABLE_BODY)
     const second = open(file, ["ses_s"])
     await second.ready
     try {
       const after = second.list("ses_s")
       expect(withoutHandles(after)).toEqual(withoutHandles(before))
       expect(after.actions[0].handle).not.toBe(before.actions[0].handle)
-      expect(second.plan("ses_s", before.actions[0].handle)).toEqual(UNAVAILABLE)
-      expect(withoutHandles(second.plan("ses_s", after.actions[0].handle))).toEqual(withoutHandles(beforePlan))
+      expect((await second.plan("ses_s", before.actions[0].handle))).toEqual(UNAVAILABLE)
+      expect(withoutHandles((await second.plan("ses_s", after.actions[0].handle)))).toEqual(withoutHandles(beforePlan))
       expect(second.store.selected("ses_s")).toEqual({ action_id: a.id })
     } finally { second.close() }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test("the handle and tie bounds fail the read loudly instead of returning a partial list", async () => {
-  await withSite(["ses_big", "ses_other"], s => {
+  await withSite(["ses_big", "ses_other"], async s => {
     // 2000 Actions, each with one claim by ses_big. Only the COUNT matters here, so the rows are written in one
     // transaction in exactly the shape Store.create and Store.record write (thousands of single Store writes take
     // seconds); every behavioural test above uses the Store's own operations.
@@ -469,10 +486,17 @@ test("the gated routes serve exactly the owner's bytes, which are exactly the pr
       expect(wire.actions.map(({ handle: _h, ...rest }: { handle: string }) => rest)).toEqual(projected.actions.map(x => ({ title: x.title, goal: x.goal, state: x.state, ties: x.ties, plan: x.plan })))
       const planRoute = await post("/catalog/session/plan", { handle, action: wire.actions[0].handle })
       const planText = await planRoute.text()
-      expect(planText).toBe(s.actions.plan(handle, wire.actions[0].handle))
-      const read = s.store.engineeringHistory.sessionPlan({ session_id: "ses_s", action_id: a.id })
+      expect(planText).toBe((await s.planBody(handle, wire.actions[0].handle)))
+      const history = s.store.engineeringHistory
+      const read = history.sessionPlan({ session_id: "ses_s", action_id: a.id, reporters: new Map([["ses_s", history.ledgerBoundary()]]) })
       if (read.status !== "available") throw new Error("unavailable")
-      expect(JSON.parse(planText).plan).toEqual(JSON.parse(JSON.stringify(read.plan)))
+      // The programmatic read and the route are one projection through one released shape.
+      const issue = (target: JournalTarget) => {
+        const reporter = s.inventory.handles.issue(target.session_id)
+        const entry = s.inventory.entries.seal({ session: target.session_id, seq: target.seq, record_id: target.record_id, sha256: target.sha256 })
+        return reporter && entry !== undefined ? { session: reporter.handle, entry } : undefined
+      }
+      expect(JSON.parse(planText).plan).toEqual(JSON.parse(JSON.stringify(releasedPlan(read.plan, read.task_links, issue))))
       expect(JSON.parse(planText).action.title).toBe(read.action.title)
       // The gate is the existing one: missing header, wrong Origin, GET and a bad body.
       expect((await post("/catalog/session/actions", { handle }, { Origin: origin, "Content-Type": "application/json" })).status).toBe(404)
@@ -517,22 +541,24 @@ test("a listener without the Actions owner, or whose owner ended, answers only t
 })
 
 test("nothing in a read yields between the Store read and the hand-over, and an unexpected failure is one fixed report", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("Sync", "g", actor("ses_s"))
     s.store.savePlan(a.id, 0, [node("w", "Task")], actor("ses_s"))
     // The owner API is synchronous: it returns the final bytes, never a promise that could interleave a write.
     const out = s.actions.list(s.handle("ses_s"))
     expect(typeof out).toBe("string")
-    expect(typeof s.actions.plan(s.handle("ses_s"), JSON.parse(out).actions[0].handle)).toBe("string")
-    const broken = createSessionActions({ handles: s.inventory.handles, signal: s.inventory.signal, report: m => s.inventory.reports.push(m),
-      history: { sessionActions: () => { throw new TypeError("native detail ses_secret /home/x") }, sessionPlan: () => { throw new Error("x") } } })
+    expect(typeof (await s.planBody(s.handle("ses_s"), JSON.parse(out).actions[0].handle))).toBe("string")
+    const broken = createSessionActions({ handles: s.inventory.handles, entries: s.inventory.entries, get: s.inventory.read, isLocal: s.inventory.isLocal,
+      signal: s.inventory.signal, report: m => s.inventory.reports.push(m),
+      history: { sessionActions: () => { throw new TypeError("native detail ses_secret /home/x") }, sessionPlan: () => { throw new Error("x") },
+        planReporters: () => [], ledgerBoundary: () => 0 } })
     expect(broken.list(s.handle("ses_s"))).toBe(UNAVAILABLE_BODY)
     expect(s.inventory.reports).toEqual(["Dashboard Session Actions failed (TypeError)"])
   })
 })
 
 test("valid long reports by another Session neither exhaust a read allowance nor lose any status, and no report prose is read", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const a = s.store.create("Long reports", "g", actor("ses_s"))
     const nodes = Array.from({ length: 40 }, (_, i) => node(`n${i}`, `Task ${i}`))
     s.store.savePlan(a.id, 0, nodes, actor("ses_s"))
@@ -546,7 +572,7 @@ test("valid long reports by another Session neither exhaust a read allowance nor
     const hydrate = s.store.hydrateLedger.bind(s.store)
     let hydrated = 0
     ;(s.store as unknown as { hydrateLedger: unknown }).hydrateLedger = (...args: Parameters<typeof hydrate>) => { hydrated++; return hydrate(...args) }
-    const read = s.plan("ses_s", handle)
+    const read = (await s.plan("ses_s", handle))
     ;(s.store as unknown as { hydrateLedger: unknown }).hydrateLedger = hydrate
     expect(hydrated).toBe(0)
     expect(read.plan.progress).toBe("shown")
@@ -559,7 +585,7 @@ test("valid long reports by another Session neither exhaust a read allowance nor
     expect(JSON.stringify(read)).not.toMatch(/LONG-REPORT-PROSE|artifact-/)
     // Classification stays fail-closed: one classified completion withholds every status of this Action, whatever the sizes.
     classify(s, reports[7]!.id)
-    const withheld = s.plan("ses_s", handle).plan
+    const withheld = (await s.plan("ses_s", handle)).plan
     expect(withheld.progress).toBe("withheld")
     expect(withheld.nodes).toHaveLength(40)
     expect(withheld.nodes.some((n: object) => "progress" in n)).toBe(false)
@@ -567,7 +593,7 @@ test("valid long reports by another Session neither exhaust a read allowance nor
 })
 
 test("a Plan is saved in the list exactly when its detail can open: ASCII at and past the limit, valid Unicode and the astral case in between", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const LIMIT = 524_288
     const padded = (units: number) => {
       const base = JSON.stringify({ revision: 1, nodes: [], pad: "" }).length
@@ -593,20 +619,20 @@ test("a Plan is saved in the list exactly when its detail can open: ASCII at and
     const empty = s.store.create("empty saved", "g", actor("ses_s")); claim(s, "ses_s", empty.id); s.store.savePlan(empty.id, 0, [], actor("ses_s"))
     const by = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string }) => [x.title, x]))
     for (const [title, , expected] of cases) {
-      const detail = s.plan("ses_s", by[title].handle).plan
+      const detail = (await s.plan("ses_s", by[title].handle)).plan
       expect([title, by[title].plan.state, detail.state]).toEqual([title, expected, expected])
     }
     // The readable Unicode revision opens with every node and its text intact; the saved empty Plan is saved in both.
-    const readable = s.plan("ses_s", by["valid unicode over the byte limit, under the unit limit"].handle).plan
+    const readable = (await s.plan("ses_s", by["valid unicode over the byte limit, under the unit limit"].handle)).plan
     expect(readable.nodes).toHaveLength(40)
     expect(readable.nodes[0].outcome).toBe("€".repeat(7500))
     expect(by["empty saved"].plan).toEqual({ state: "saved", revision: 1 })
-    expect(s.plan("ses_s", by["empty saved"].handle).plan).toMatchObject({ state: "saved", revision: 1, nodes: [] })
+    expect((await s.plan("ses_s", by["empty saved"].handle)).plan).toMatchObject({ state: "saved", revision: 1, nodes: [] })
   })
 })
 
 test("an empty saved Plan is governed by the Action's restricted reports before any task is read", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const withReport = s.store.create("Earlier work", "g", actor("ses_s"))
     const clean = s.store.create("Always empty", "g", actor("ses_s")); claim(s, "ses_s", withReport.id)
     s.store.savePlan(withReport.id, 0, [node("w", "Earlier task")], actor("ses_s"))
@@ -614,16 +640,16 @@ test("an empty saved Plan is governed by the Action's restricted reports before 
     s.store.savePlan(withReport.id, 1, [], actor("ses_s")) // r2 has no tasks: the earlier report belongs to a task that is gone
     s.store.savePlan(clean.id, 0, [], actor("ses_s"))
     const handles = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string; handle: string }) => [x.title, x.handle]))
-    expect(s.plan("ses_s", handles["Earlier work"]).plan).toEqual({ state: "saved", revision: 2, saved_by: "planner", progress: "shown", nodes: [] })
-    expect(s.plan("ses_s", handles["Always empty"]).plan.progress).toBe("shown")
+    expect((await s.plan("ses_s", handles["Earlier work"])).plan).toEqual({ state: "saved", revision: 2, saved_by: "planner", progress: "shown", nodes: [] })
+    expect((await s.plan("ses_s", handles["Always empty"])).plan.progress).toBe("shown")
     classify(s, report.id)
-    expect(s.plan("ses_s", handles["Earlier work"]).plan).toEqual({ state: "saved", revision: 2, saved_by: "planner", progress: "withheld", nodes: [] })
-    expect(s.plan("ses_s", handles["Always empty"]).plan.progress).toBe("shown") // Another Action's Plan is independent.
+    expect((await s.plan("ses_s", handles["Earlier work"])).plan).toEqual({ state: "saved", revision: 2, saved_by: "planner", progress: "withheld", nodes: [] })
+    expect((await s.plan("ses_s", handles["Always empty"])).plan.progress).toBe("shown") // Another Action's Plan is independent.
   })
 })
 
 test("a handle the list genuinely issued is refused once its only tie is gone, whatever kind of tie it was", async () => {
-  await withSite(["ses_s"], s => {
+  await withSite(["ses_s"], async s => {
     const selected = s.store.create("Selection only", "g", actor("ses_s"))
     s.store.savePlan(selected.id, 0, [node("w", "Task")], actor("ses_o"))
     const active = at("2026-12-10T12:00:00.000Z", () => s.store.create("Activity only", "g", actor("ses_o")))
@@ -633,14 +659,14 @@ test("a handle the list genuinely issued is refused once its only tie is gone, w
     const issued = Object.fromEntries(s.list("ses_s").actions.map((x: { title: string; handle: string; ties: string[] }) => [x.title, x]))
     expect(issued["Selection only"].ties).toEqual(["selection"])
     expect(issued["Activity only"].ties).toEqual(["activity"])
-    for (const title of ["Selection only", "Activity only"]) expect(s.plan("ses_s", issued[title].handle).plan.state, title).toBe("saved") // controls
+    for (const title of ["Selection only", "Activity only"]) expect((await s.plan("ses_s", issued[title].handle)).plan.state, title).toBe("saved") // controls
     s.store.select("ses_s", undefined)
-    expect(s.actions.plan(s.handle("ses_s"), issued["Selection only"].handle)).toBe(UNAVAILABLE_BODY)
+    expect((await s.planBody(s.handle("ses_s"), issued["Selection only"].handle))).toBe(UNAVAILABLE_BODY)
     classify(s, row.id)
-    expect(s.actions.plan(s.handle("ses_s"), issued["Activity only"].handle)).toBe(UNAVAILABLE_BODY)
+    expect((await s.planBody(s.handle("ses_s"), issued["Activity only"].handle))).toBe(UNAVAILABLE_BODY)
     expect(s.list("ses_s")).toMatchObject({ actions: [], continuation: null })
     // The same handles work again as soon as a tie exists again: nothing was remembered as ineligible.
     s.store.select("ses_s", { action_id: selected.id })
-    expect(s.plan("ses_s", issued["Selection only"].handle).plan.state).toBe("saved")
+    expect((await s.plan("ses_s", issued["Selection only"].handle)).plan.state).toBe("saved")
   })
 })

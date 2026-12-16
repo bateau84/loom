@@ -23,7 +23,8 @@ export function witnessedJournal(inventory: ReturnType<typeof nativeInventory>, 
   const store = new Store(sqliteConnection(db))
   const witness = SessionWitness.start(store)
   const journal: SessionJournal = createSessionJournal({
-    handles: inventory.handles, witness, get: options.get ?? inventory.read, signal: inventory.signal,
+    handles: inventory.handles, entries: inventory.entries, witness, history: store.engineeringHistory, get: options.get ?? inventory.read,
+    children: inventory.children, isLocal: inventory.isLocal, signal: inventory.signal,
     familyQualified: options.familyQualified ?? true, report: message => inventory.reports.push(message),
   })
   const sent: string[] = []

@@ -3,6 +3,7 @@ import { createServer } from "node:net"
 import { startDashboardListener } from "../../src/dashboard-listener.js"
 import { createSessionActions } from "../../src/session-actions.js"
 import { nativeInventory, type NativeRow } from "./fake-native-inventory.js"
+import { shippedPageActions, shippedPageJournal } from "./shipped-page-wire.js"
 import { witnessedJournal, type WitnessedJournal } from "./witnessed-journal.js"
 
 // These tests serve the real page from the real listener, backed by the real
@@ -301,14 +302,21 @@ export const rowsOf = (count: number, extra: Partial<NativeRow> = {}): NativeRow
 
 // The site serves the real catalog and the real Session journal over a real Store and witness;
 // `site` writes facts the way the plugin's hooks do and holds the family reads.
-export async function withSite<T>(inventory: ReturnType<typeof nativeInventory> | undefined, body: (origin: string, site: WitnessedJournal) => Promise<T>, options: { familyQualified?: boolean; plans?: boolean } = {}) {
+export async function withSite<T>(inventory: ReturnType<typeof nativeInventory> | undefined, body: (origin: string, site: WitnessedJournal) => Promise<T>, options: { familyQualified?: boolean; plans?: boolean; extendedWire?: boolean | "plans" } = {}) {
   const port = await freePort()
   const site = inventory ? witnessedJournal(inventory, options) : undefined
   // `plans` serves the Actions and saved Plans of the same real Store through the real owner module and projection (ADR-006).
   const actions = options.plans && inventory && site
-    ? createSessionActions({ handles: inventory.handles, history: site.store.engineeringHistory, signal: inventory.signal, report: message => inventory.reports.push(message) })
+    ? createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: site.store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal,
+      signal: inventory.signal, report: message => inventory.reports.push(message) })
     : undefined
-  const listener = await startDashboardListener(port, { catalog: inventory?.catalog, journal: site?.journal, actions })
+  // The shipped page reads ADR-005/006's wire only (see helpers/shipped-page-wire.ts); t3-5 replaces this seam.
+  // `extendedWire: true` serves ADR-007's journal and Plan wires; `"plans"` serves only its Plan wire.
+  const listener = await startDashboardListener(port, {
+    catalog: inventory?.catalog,
+    journal: site && (options.extendedWire === true ? site.journal : shippedPageJournal(site.journal)),
+    actions: actions && (options.extendedWire ? actions : shippedPageActions(actions)),
+  })
   try { return await body(`http://127.0.0.1:${port}`, site as WitnessedJournal) } finally { await listener?.close(); inventory?.dispose(); site?.close() }
 }
 

@@ -499,6 +499,26 @@ const crafted = (label: string, extra: Record<string, unknown> | ((request: { ha
   return json({ session: { handle: request.handle, label }, parent: null, children: [], facts: [], continuation: null, ...(typeof extra === "function" ? extra(request) : extra) })
 }
 
+// SEAM, deleted by t3-5 together with helpers/shipped-page-wire.ts. ADR-007 extends the journal and Plan wires; the page shipped in
+// src/dashboard-page.ts accepts only ADR-005 section B's exact keys, so it shows its one unavailable view for the real, extended
+// answer. The backend must not be integrated into a build that serves this page. Every other page test here reads the owner's real
+// answers through the adapter that removes the ADR-007 keys, so this is the one place the two are shown not to meet.
+test("SEAM: the shipped page cannot read ADR-007's extended wire; the backend is not to be served with it until the new page lands (t3-5)", async () => {
+  await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
+    site.record("ses_0", "coder")
+    const handle = ((await (await fetch(`${origin}/catalog/sessions`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: "{}" })).json()) as { rows: Array<{ handle: string }> }).rows[0]!.handle
+    const wire = JSON.parse(await site.answer(handle))
+    expect(Object.keys(wire)).toContain("scope") // The key the shipped parser does not know.
+    expect(Object.keys(wire.facts[0])).toEqual(["kind", "recorded_at", "agent", "entry", "excerpt", "truncated"])
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("the page gives up on the answer", () => tab.dom.views()[0] === "unavailable")
+    expect(tab.dom.text("view-unavailable")).toContain("Loom gave an unexpected answer (status 200)")
+    expect(entriesOf(tab)).toEqual([])
+  }, { extendedWire: true })
+})
+
 test("a Session's journal lists entries in recorded order with the configured agent, how each was known and a named time zone", async () => {
   await withSite(nativeInventory(rowsOf(2)), async (origin, site) => {
     site.record("ses_0", "reviewer"); site.record("ses_0", "coder.2", "result"); site.record("ses_0", "reviewer", "concern")
@@ -654,11 +674,12 @@ test("a named return restores what was read plus work committed meanwhile, in pl
     expect(architect[0]!.className).toBe("tie")
     expect(entriesOf(tab).filter(item => within(item, "time")!.getAttribute("datetime") === secs(20)).every(item => item.className === "tie")).toBe(true)
     await until("focus on the invoking link", () => tab.dom.active === linksIn(tab, "children")[0])
-    // 3. When the journal no longer verifies (a recorded row of it changed) there is nothing safe to restore.
+    // 3. When the journal can no longer be read there is nothing safe to restore. (ADR-007: a row that changed into something unreadable
+    //    is simply left out of the list, so a tampered row no longer makes the whole journal unavailable. What still does is a
+    //    classification that is not admitted for the current schema.)
     linksIn(tab, "children")[0]!.click()
     await until("child", () => tab.dom.text("h-session") === "Session 2")
-    const row = site.db.query("SELECT id FROM ledger WHERE session_id='ses_0' ORDER BY seq LIMIT 1").get() as { id: string }
-    site.db.query("UPDATE ledger SET data=replace(data,'claim','claiM') WHERE id=?").run(row.id)
+    site.db.exec("CREATE TABLE schema_generation_probe(x)")
     tab.click("return")
     await until("changed view", () => tab.dom.views()[0] === "changed")
     expect(entriesOf(tab)).toEqual([])
@@ -1037,25 +1058,27 @@ test("Parent and Child links open that Session's own journal with a named return
 })
 
 test("a family link may open a Session the list does not show, which the rail does not mark and from which the way back is still safe", async () => {
-  await withSite(nativeInventory([{ id: "ses_0", parentID: "ses_elsewhere" }]), async (origin, site) => {
+  // The parent is a local Session the catalog list does not reach on its first page (ADR-007: a linked Session must be admitted in the same request).
+  const fillers = Array.from({ length: 55 }, (_, i): NativeRow => ({ id: `ses_f${i}` }))
+  await withSite(nativeInventory([{ id: "ses_0", parentID: "ses_elsewhere" }, ...fillers, { id: "ses_elsewhere" }]), async (origin, site) => {
     site.record("ses_0", "coder"); site.record("ses_elsewhere", "architect")
     const tab = await openTab(origin)
-    await until("list", () => tab.dom.labels().length === 1)
+    await until("list", () => tab.dom.labels().length === 50)
+    expect(tab.dom.labels()).not.toContain("Session 57")
     tab.open("Session 1")
     await until("journal", () => entriesOf(tab).length === 1)
-    expect(linksIn(tab, "parent").map(link => link.textContent)).toEqual(["Session 2"])
+    expect(linksIn(tab, "parent").map(link => link.textContent)).toEqual(["Session 51"])
     linksIn(tab, "parent")[0]!.click()
-    await until("outside the list", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    await until("outside the list", () => tab.dom.text("h-session") === "Session 51" && entriesOf(tab).length === 1)
     expect(entriesOf(tab)[0]!.textContent).toContain("architect")
-    expect(tab.dom.labels()).toEqual(["Session 1"])
-    expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null])
+    expect(tab.dom.links().map(link => link.getAttribute("aria-current")).every(current => current === null)).toBe(true) // The rail marks nothing.
     expect(linksIn(tab, "children").map(link => link.textContent)).toEqual(["Session 1"])
     // With no link for it in the list, Back to Sessions lands on the list heading rather than failing.
     tab.click("back")
     await until("list heading", () => tab.dom.views()[0] === "list" && tab.active() === "h-list")
     // Browser Back and Forward re-read the Session that is not in the list.
     tab.history.back()
-    await until("back to it", () => tab.dom.text("h-session") === "Session 2")
+    await until("back to it", () => tab.dom.text("h-session") === "Session 51")
     tab.history.back()
     await until("back to child", () => tab.dom.text("h-session") === "Session 1")
   })
