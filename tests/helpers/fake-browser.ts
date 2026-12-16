@@ -123,7 +123,7 @@ export class FakeDom {
   active: FakeNode | undefined
   title = ""
   readonly document: Events & { getElementById(id: string): FakeNode | null; createElement(tag: string): FakeNode; title: string; visibilityState: string; activeElement: FakeNode | null }
-  readonly window: Events & { scrollY: number; scrollTo(x: number, y: number): void }
+  readonly window: Events & { scrollY: number; innerHeight: number; scrollTo(x: number, y: number): void }
   // A minimal layout so viewport continuity can be tested apart from focus: journal entries stack below a 400 px
   // header at `rowHeight` each; the later-activity and way-back controls sit below them; everything else is at the top.
   scrollY = 0
@@ -148,7 +148,7 @@ export class FakeDom {
   }
   rect(node: FakeNode) { const top = this.docTop(node) - this.scrollY; return { top, bottom: top + (node.tag === "li" ? this.rowHeight : 40) } }
   /** What a browser does for focus(): scroll only when the element is out of view. */
-  reveal(node: FakeNode) { const top = this.docTop(node) - this.scrollY; if (top < 0 || top > this.viewportHeight - 40) this.scrollY = this.docTop(node) }
+  reveal(node: FakeNode) { const top = this.docTop(node) - this.scrollY; if (top < 0 || top > this.viewportHeight - 40) this.scrollTo(this.docTop(node)) }
   scrollTo(y: number) { this.scrollY = Math.max(0, Math.min(y, Math.max(0, this.contentHeight() - this.viewportHeight))) }
   constructor(html: string, viewport = 1280) {
     this.root = new FakeNode("#root", this)
@@ -185,6 +185,7 @@ export class FakeDom {
     }) as FakeDom["document"]
     this.window = Object.defineProperties(new Events(), {
       scrollY: { get: () => dom.scrollY },
+      innerHeight: { get: () => dom.viewportHeight },
       scrollTo: { value: (_x: number, y: number) => dom.scrollTo(y) },
     }) as FakeDom["window"]
   }
@@ -271,11 +272,11 @@ export type Intercept = (path: string, body: string) => Promise<Response> | Resp
 
 // Opens the site the way a tab would: GET the root, then run its inline script.
 // Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
-export async function openTab(origin: string, intercept?: Intercept, viewport = 1280) {
+export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script) {
   const page = await fetch(`${origin}/`)
   expect(page.status).toBe(200)
   const html = await page.text()
-  const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!
+  const script = transform(/<script>([\s\S]*)<\/script>/.exec(html)![1]!)
   const dom = new FakeDom(html, viewport)
   const history = new FakeHistory(dom.window)
   const sent: Sent[] = []

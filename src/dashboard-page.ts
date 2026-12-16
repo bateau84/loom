@@ -171,7 +171,14 @@ const ENTRY = /^[A-Za-z0-9_-]{40,256}$/
 const CHOICE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
 const MAX_TEXT = 131072
 const MAX_LIST = 1000
-const MAX_OPEN = 100      // entries a history entry remembers as opened; more can be opened, only the latest are brought back
+// Entries that can stay opened at once. Each is remembered by its handle (at most 256 characters) in the history entry, so this
+// is the history-state budget (about half a MiB), not a reading limit. Opening one more says so and opens nothing; nothing is
+// ever remembered in part. Coming back reads them again at most POOL at a time.
+const MAX_OPEN = 2000
+const POOL = 4
+const EAGER = 24          // opened entries read before a destination is shown: the one holding the invoking link, then the nearest to the reading place
+// A journal has at most 100,000 facts (ADR-007). It is read on while its facts are fewer than this, however many pages that takes.
+const MAX_JOURNAL = 100000
 const EXCERPT = 200       // code points of an authored record's text in the list
 const VERDICTS = ["pass", "fail", "inconclusive"]
 const LENSES = new Map([["assessment", "Assessment"], ["qa", "QA"]])
@@ -250,7 +257,8 @@ function validState(state) {
   return state.view === "session" && typeof state.handle === "string" && HANDLE.test(state.handle) &&
     typeof state.label === "string" && LABEL.test(state.label) && !!state.list &&
     (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) && Number.isInteger(state.loaded) && state.loaded >= 0 && state.loaded <= MAX_LISTED &&
-    Array.isArray(state.open) && state.open.length <= MAX_OPEN && state.open.every(entry => typeof entry === "string" && ENTRY.test(entry))
+    Array.isArray(state.open) && state.open.length <= MAX_OPEN && state.open.every(entry => typeof entry === "string" && ENTRY.test(entry)) &&
+    typeof state.arrived === "string" && (state.arrived === "" || ENTRY.test(state.arrived))
 }
 // The Plans a Plan entry had open: [Action handle, revision, task positions] entries. They say which panels to open again,
 // which revision the reader had read and which task details were expanded in it, so a revision that moved is the changed
@@ -268,13 +276,12 @@ function position(state) { return state.view === "session" ? state.list : state 
 // alone cannot say whether the reader had read all of it. Returning re-reads until the time is passed, or reached
 // with at least that many entries of it.
 const horizonOf = state => typeof state.through === "string" && WHEN.test(state.through) ? state.through : ""
-const tiesOf = state => Number.isInteger(state.ties) && state.ties >= 1 && state.ties <= 50000 ? state.ties : 1
+const tiesOf = state => Number.isInteger(state.ties) && state.ties >= 1 && state.ties <= MAX_JOURNAL ? state.ties : 1
 const lastTime = facts => facts.length ? facts[facts.length - 1].at : ""
-const countAt = (facts, at) => facts.reduce((count, fact) => count + (fact.at === at ? 1 : 0), 0)
-const markOf = facts => ({ through: lastTime(facts), ties: Math.max(1, countAt(facts, lastTime(facts))) })
-const covered = (facts, horizon, ties) => { const last = lastTime(facts); return last > horizon || (last === horizon && countAt(facts, horizon) >= ties) }
-// Reading a journal again to bring a range or a link's target back stops after the journal bound, 100,000 facts at 50 a page (ADR-007).
-const MAX_PAGES = 2000
+// Facts are oldest first, so the ones that share the last recorded time are the last ones: counting them stops at the first that does not.
+const tiedAtEnd = facts => { let count = 0; for (let i = facts.length - 1; i >= 0 && facts[i].at === facts[facts.length - 1].at; i--) count++; return count }
+const markOf = facts => ({ through: lastTime(facts), ties: Math.max(1, tiedAtEnd(facts)) })
+const covered = (facts, horizon, ties) => { const last = lastTime(facts); return last > horizon || (last === horizon && tiedAtEnd(facts) >= ties) }
 
 // Where the reader was in a journal when a history entry was left: the entry at the top of the viewport (its place in
 // the list, its recorded time and its offset), kept in memory for this page's life and keyed by the entry's own id.
@@ -727,7 +734,7 @@ async function openJournal(target, via, key, entry) {
   if (entry) {
     // A link names one row of a retained journal. The journal that cannot show it any more is the changed view, never a guess.
     if (page.unavailable || page.scope !== "retained") { changed(); return }
-    const reached = await readThrough({ handle: target.handle, label: page.session.label }, page, reading => reading.facts.some(fact => fact.entry === entry), mine)
+    const reached = await readThrough({ handle: target.handle, label: page.session.label }, page, (_, added) => added.some(fact => fact.entry === entry), mine)
     if (reached === "gone") return
     if (reached === "changed") { changed(); return }
     page = reached
@@ -745,26 +752,33 @@ async function openJournal(target, via, key, entry) {
   // whether the browser's own Back already reaches the list.
   current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: at.handle, label: at.label,
     from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
-    pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, open: entry ? [entry] : [], ...(page.unavailable ? {} : markOf(page.facts)) }
+    pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, open: entry ? [entry] : [], arrived: entry || "", ...(page.unavailable ? {} : markOf(page.facts)) }
   history.pushState(current, "")
   enterSession(at, via, page, "", undefined, { pane: "timeline", related, opened: new Map(entry ? [[entry, null]] : []), arrive: entry })
 }
 
-// Reads a journal on from "first", a page at a time, until "done(page)" holds, and returns that page (every page read so
-// far). It returns "changed" when the journal ends first, is another Session's or the other scope's, goes back in time, repeats
-// an entry, or is longer than the traversal limit; "gone" when the reader has moved on meanwhile (ADR-007 "Reachability of a link target").
+// Reads a journal on from "first", a page at a time, until "done(page, added)" holds (added: the facts the last page brought),
+// and returns that page (every page read so far). The bound is the journal's own, 100,000 facts (ADR-007 "Reachability of a link target"), not a number of pages: a
+// page can be short, because the owner never ends one inside a group of equal recorded times, and every page before the end
+// has at least one fact, so this ends. It returns "changed" when the journal ends first, holds that many facts without
+// reaching the point, is another Session's or the other scope's, goes back in time, repeats an entry or gives an empty page
+// that is not the last; "gone" when the reader has moved on meanwhile.
 async function readThrough(target, first, done, mine) {
-  let page = first
-  const seen = new Set(page.facts.map(fact => fact.entry).filter(Boolean))
-  for (let read = 1; !done(page); read++) {
-    if (page.continuation === null || read >= MAX_PAGES) return "changed"
+  const facts = first.facts.slice()
+  let page = { ...first, facts }
+  const seen = new Set(facts.map(fact => fact.entry).filter(Boolean))
+  let added = first.facts
+  while (!done(page, added)) {
+    if (page.continuation === null || facts.length >= MAX_JOURNAL) return "changed"
     const next = readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: page.continuation }))
     if (mine !== nav) return "gone"
-    const last = page.facts[page.facts.length - 1]
+    const last = facts[facts.length - 1]
     if (!next || next.unavailable || next.session.handle !== target.handle || next.session.label !== target.label || next.scope !== page.scope ||
-        (last && next.facts.length && next.facts[0].at < last.at) || next.facts.some(fact => fact.entry !== undefined && seen.has(fact.entry))) return "changed"
-    for (const fact of next.facts) if (fact.entry !== undefined) seen.add(fact.entry)
-    page = { ...page, facts: page.facts.concat(next.facts), continuation: next.continuation }
+        (next.facts.length === 0 && next.continuation !== null) || (last && next.facts.length && next.facts[0].at < last.at) ||
+        next.facts.some(fact => fact.entry !== undefined && seen.has(fact.entry))) return "changed"
+    for (const fact of next.facts) { facts.push(fact); if (fact.entry !== undefined) seen.add(fact.entry) }
+    added = next.facts
+    page = { ...page, continuation: next.continuation }
   }
   return page
 }
@@ -894,7 +908,7 @@ function renderFacts(from) {
 // The entries opened on screen, by entry handle: remembered in the history entry so Back brings them back (read again).
 function syncOpen() {
   if (!reading || !validState(current) || current.view !== "session") return
-  current = { ...current, open: [...reading.opened.keys()].slice(-MAX_OPEN) }
+  current = { ...current, open: [...reading.opened.keys()] }
   history.replaceState(current, "")
 }
 
@@ -907,10 +921,17 @@ function toggleEntry(handle) {
     say("Entry closed.")
     return
   }
+  // Every opened entry is remembered by its handle, so one more than can be remembered is not opened, and says why.
+  if (reading.opened.size >= MAX_OPEN) {
+    el.openStatus.textContent = "Too many entries are open to keep them for Back and Forward. Close one to open another."
+    el.openStatus.hidden = false
+    say(el.openStatus.textContent)
+    return
+  }
   reading.opened.set(handle, null)
   paintEntry(handle)
   syncOpen()
-  void loadEntry(handle)
+  void loadEntry(handle, false)
 }
 
 // One entry's disclosure: closed, loading or its detail. Nothing here is kept but the detail the reader asked for.
@@ -938,34 +959,48 @@ async function fetchEntry(target, handle, fact) {
   return { detail: answer.entry }
 }
 
-const factOf = handle => reading.facts.find(fact => fact.entry === handle)
-
-// "arriving" is the entry a link brought the reader to: its Session was announced already, so this adds no announcement.
-async function loadEntry(handle, arriving) {
-  const owner = reading
-  if (!owner || owner.opened.get(handle) !== null) return
-  if (!arriving) say("Loading entry…")
-  const outcome = await fetchEntry(owner.target, handle, factOf(handle))
-  // The reader may have closed it, or moved to another Session or journal, meanwhile.
-  if (reading !== owner || !owner.opened.has(handle) || owner.opened.get(handle) !== null) return
-  if (outcome.detail) {
-    owner.opened.set(handle, outcome.detail)
-    el.openStatus.hidden = true
-    paintEntry(handle)
-    if (!arriving) say("Entry opened.")
-    return
+// Reads the entries that are opened and not read yet, at most POOL at a time: the ones a destination brought back beyond those it
+// waited for. Each is one request, and no more are asked for than the reader opened.
+function pump(owner) {
+  if (reading !== owner) return
+  for (const [handle, detail] of owner.opened) {
+    if (owner.pending.size >= POOL) return
+    if (detail === null && !owner.pending.has(handle)) void loadEntry(handle, true)
   }
-  if (outcome.failure === "bad") { problem("down", "Loom gave an unexpected answer (status " + outcome.result.status + ")."); return }
-  // A row removed, rewritten or reclassified since the list is no longer the journal that was read.
-  if (outcome.failure === "unavailable") { changed(); return }
-  owner.opened.delete(handle)
-  paintEntry(handle)
-  syncOpen()
-  el.openStatus.textContent = "Couldn't open this entry. " + noAnswer(outcome.result)
-  el.openStatus.hidden = false
-  say(el.openStatus.textContent)
-  const node = owner.nodes.get(handle)
-  if (node) node.button.focus()
+}
+
+// "quiet" is a read nobody just asked for (a link's target, or an entry brought back): it announces nothing and keeps focus.
+async function loadEntry(handle, quiet) {
+  const owner = reading
+  if (!owner || owner.opened.get(handle) !== null || owner.pending.has(handle)) return
+  owner.pending.add(handle)
+  try {
+    if (!quiet) say("Loading entry…")
+    const outcome = await fetchEntry(owner.target, handle, owner.byEntry.get(handle))
+    // The reader may have closed it, or moved to another Session or journal, meanwhile.
+    if (reading !== owner || !owner.opened.has(handle) || owner.opened.get(handle) !== null) return
+    if (outcome.detail) {
+      owner.opened.set(handle, outcome.detail)
+      el.openStatus.hidden = true
+      paintEntry(handle)
+      if (!quiet) say("Entry opened.")
+      return
+    }
+    if (outcome.failure === "bad") { problem("down", "Loom gave an unexpected answer (status " + outcome.result.status + ")."); return }
+    // A row removed, rewritten or reclassified since the list is no longer the journal that was read.
+    if (outcome.failure === "unavailable") { changed(); return }
+    owner.opened.delete(handle)
+    paintEntry(handle)
+    syncOpen()
+    el.openStatus.textContent = "Couldn't open this entry. " + noAnswer(outcome.result)
+    el.openStatus.hidden = false
+    say(el.openStatus.textContent)
+    const node = owner.nodes.get(handle)
+    if (node && !quiet) node.button.focus()
+  } finally {
+    owner.pending.delete(handle)
+    pump(owner)
+  }
 }
 
 const RECIPIENT_TEXT = { dispatcher: "the dispatcher", user: "the user", session: "a Session" }
@@ -1105,7 +1140,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     el.journalView.hidden = false
     // "opened" is the entries on screen opened, by entry handle: the detail when it is read, null while it is still to be read.
     reading = { target, scope: page.scope, facts: page.facts, continuation: page.continuation, loading: false, opened: extra.opened || new Map(),
-      nodes: new Map(), handles: new Set(page.facts.map(fact => fact.entry).filter(Boolean)) }
+      nodes: new Map(), pending: new Set(), byEntry: new Map(page.facts.filter(fact => fact.entry !== undefined).map(fact => [fact.entry, fact])) }
     // A Session no longer in this site's scope keeps only what this instance itself recorded, and says so without saying why.
     el.scopeNote.hidden = page.scope !== "this-instance"
     el.reading.textContent = "Times are when Loom recorded each entry, shown in your time zone (" + zone + "), oldest first. They are not when the work ran. " +
@@ -1140,17 +1175,31 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   if (kept && kept.related !== undefined && !el.related.hidden) el.related.open = kept.related
   show("session", null)
   if (extra.pane === "plan") { if (kept) window.scrollTo(0, kept.y || 0) } else restoreReading(kept)
-  // A link's target arrives focused, in view and opened; the entries the reader had opened come back opened.
-  const arrived = extra.arrive && !invoker && !kept && reading ? reading.facts.findIndex(fact => fact.entry === extra.arrive) : -1
+  // A link's target arrives focused, in view and opened; the entries the reader had opened come back opened. Reaching that
+  // destination again by Back or Forward is the same continuation: focus goes to the target when the restored reading place
+  // shows it, otherwise to the entry at the top of that place, never to a heading the place has scrolled out of view.
+  const place = extra.arrive && !invoker && reading && extra.pane === "timeline" ? reading.facts.findIndex(fact => fact.entry === extra.arrive) : -1
+  const arrived = place >= 0 && !kept ? place : -1
   if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }) }
   else if (arrived >= 0) reading.items[arrived].focus()
+  else if (place >= 0) focusInView(reading.items[place])
   else if (extra.pane === "plan") el.planHeading.focus()
+  else if (extra.heading === "timeline") el.timelineHeading.focus({ preventScroll: true })
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
-  say(target.label + ". " + (extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
+  say(target.label + ". " + (extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
     : page.facts.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.facts[arrived].kind)[0] + " entry."
     : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
-  if (reading) for (const [handle, detail] of reading.opened) if (detail === null) void loadEntry(handle, handle === extra.arrive)
+  if (reading) pump(reading)
+}
+
+const inView = node => { const box = node.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
+// Focus on a control the reader can see without moving the reading place: the one asked for when it is on screen, else the first
+// entry that starts on screen, else the first that shows at all.
+function focusInView(preferred) {
+  const items = reading.items
+  const node = inView(preferred) ? preferred : items.find(item => { const top = item.getBoundingClientRect().top; return top >= 0 && top < window.innerHeight }) || items.find(inView)
+  if (node) node.focus({ preventScroll: true }); else el.sessionHeading.focus({ preventScroll: true })
 }
 
 function make(tag, className, text) {
@@ -1424,11 +1473,58 @@ async function togglePanel(panel) {
   panel.toggle.focus()
 }
 
+// The Session read again as far as the reader had read it, which is how every view of it is redisplayed (DS-004: eligibility is
+// rechecked before anything is shown again): the journal from its first page until the last recorded time the reader had reached is
+// covered with all the entries that share it, and the Actions as far as they had been loaded. Work committed into that range
+// meanwhile appears in place; a range that cannot be reached again is the changed view. Returns { page, related } or exactly one of
+// { gone }, { changed }, { network: the failed answer } and { down: the text to say }. "noJournal": the reader's view had no
+// journal, so a journal that is still unavailable is not a change.
+async function rereadSession(target, state, mine, noJournal) {
+  const answer = await post("/catalog/session/timeline", { handle: target.handle })
+  const first = readJournal(answer)
+  if (mine !== nav) return { gone: true }
+  if (answer.status === 0) return { network: answer }
+  let page = first
+  if (!first || (first.unavailable ? !noJournal : first.session.handle !== target.handle || first.session.label !== target.label)) return { changed: true }
+  if (!first.unavailable) {
+    const horizon = horizonOf(state), ties = tiesOf(state)
+    page = await readThrough(target, first, read => !horizon || covered(read.facts, horizon, ties), mine)
+    if (page === "gone") return { gone: true }
+    if (page === "changed") return { changed: true }
+  }
+  const { related, found } = await readRelated(target, state.loaded)
+  if (mine !== nav) return { gone: true }
+  if (!related) return { down: "Loom gave an unexpected answer (status " + found.status + ")." }
+  if (related.status === "changed") return { changed: true }
+  return { page, related }
+}
+
+// The entries the reader had opened, read again, which is how they are redisplayed. Those the reader needs first are read before
+// the view is shown: the one holding the invoking link ("focusKey" names it), then the ones nearest the reading place ("near", an
+// index into the facts), at most EAGER in all, POOL at a time. The rest are shown opened and read afterwards the same way (pump).
+// Every one is a single request, and none is dropped: a handle the journal read does not hold is the changed view. Returns
+// { opened: a Map of handle to detail, null where it is still to be read } or one of { gone }, { changed }, { network }, { down }.
+async function readOpened(target, page, wanted, near, focusKey, mine) {
+  const place = new Map(page.unavailable ? [] : page.facts.map((fact, index) => [fact.entry, index]))
+  if (wanted.some(entry => !place.has(entry))) return { changed: true }
+  const holder = focusKey && focusKey.startsWith("entry:") ? focusKey.slice(6, focusKey.indexOf(">")) : ""
+  const eager = wanted.filter(entry => entry === holder).concat(wanted.filter(entry => entry !== holder)
+    .sort((a, b) => Math.abs(place.get(a) - near) - Math.abs(place.get(b) - near))).slice(0, EAGER)
+  const read = new Map()
+  let next = 0
+  const worker = async () => { while (next < eager.length) { const entry = eager[next++]; read.set(entry, await fetchEntry(target, entry, page.facts[place.get(entry)])) } }
+  await Promise.all(Array.from({ length: Math.min(POOL, eager.length) }, worker))
+  if (mine !== nav) return { gone: true }
+  const missing = [...read.values()].find(outcome => !outcome.detail)
+  if (missing) return missing.failure === "network" ? { network: missing.result } : missing.failure === "bad" ? { down: "Loom gave an unexpected answer (status " + missing.result.status + ")." } : { changed: true }
+  return { opened: new Map(wanted.map(entry => [entry, read.has(entry) ? read.get(entry).detail : null])) }
+}
+
 // A Plan view or Timeline view is a retraceable destination (DS-004): a new history entry on the same Session. The
 // entry before it is the one it was reached from, so Back returns there with the invoking control focused, and a
 // named return leaves the whole run of views at once.
 function viewEntry(pane, seen) {
-  return { ...current, n: current.n + 1, from: "session", focus: "", id: ++ids, switchedFrom: current.id, hops: (current.hops || 0) + 1, pane, seen, loaded: screen.related.actions.length }
+  return { ...current, n: current.n + 1, from: "session", focus: "", id: ++ids, switchedFrom: current.id, hops: (current.hops || 0) + 1, pane, seen, loaded: screen.related.actions.length, arrived: "" }
 }
 
 async function switchPane(pane, key, only) {
@@ -1436,19 +1532,28 @@ async function switchPane(pane, key, only) {
   const mine = ++nav
   const owner = screen, target = screen.target
   if (pane === "timeline") {
-    // The Session is already here whole; leaving the Plan view loses nothing and re-reads nothing.
+    // The Timeline is read again, never shown from what was on screen before the Plan: what the reader had read and opened is
+    // redisplayed only if it is still eligible, and is otherwise the changed view.
+    say("Opening Timeline…")
+    const saved = screen.saved
+    const refuse = (text, link) => { el.openStatus.textContent = text; el.openStatus.hidden = false; say(text); const anchor = familyLinks.get(link); if (anchor) anchor.focus() }
+    const read = await rereadSession(target, current, mine, !reading)
+    if (mine !== nav || screen !== owner || read.gone) return
+    if (read.changed) { changed(); return }
+    if (read.down) { problem("down", read.down); return }
+    if (read.network) { refuse("Couldn't open the Timeline. " + noAnswer(read.network), key); return }
+    const opened = await readOpened(target, read.page, current.open, saved && saved.index !== undefined ? saved.index : 0, "", mine)
+    if (mine !== nav || screen !== owner || opened.gone) return
+    if (opened.changed) { changed(); return }
+    if (opened.down) { problem("down", opened.down); return }
+    if (opened.network) { refuse("Couldn't open the Timeline. " + noAnswer(opened.network), key); return }
     savePosition()
     history.replaceState({ ...current, focus: key }, "")
+    screen.related = read.related
     current = viewEntry("timeline", [])
     history.pushState(current, "")
     el.openStatus.hidden = true
-    screen.pane = "timeline"
-    renderViews()
-    applyPane()
-    show("session", null)
-    if (screen.saved) restoreReading(screen.saved); else window.scrollTo(0, 0)
-    el.timelineHeading.focus({ preventScroll: true })
-    say(target.label + ". Timeline.")
+    enterSession(target, current.via || null, read.page, "", saved, { pane: "timeline", related: read.related, opened: opened.opened, heading: "timeline" })
     return
   }
   say("Opening Plans…")
@@ -1564,10 +1669,10 @@ async function more() {
   // Later pages continue the same oldest-first sequence; one that starts earlier than what is shown, or names an entry already
   // shown, cannot be spliced in.
   const shown = reading.facts[reading.facts.length - 1]
-  if ((shown && page.facts.length && page.facts[0].at < shown.at) || page.facts.some(fact => fact.entry !== undefined && reading.handles.has(fact.entry))) { changed(); return }
+  if ((shown && page.facts.length && page.facts[0].at < shown.at) || page.facts.some(fact => fact.entry !== undefined && reading.byEntry.has(fact.entry))) { changed(); return }
   el.openStatus.hidden = true
   const start = reading.facts.length
-  for (const fact of page.facts) if (fact.entry !== undefined) reading.handles.add(fact.entry)
+  for (const fact of page.facts) if (fact.entry !== undefined) reading.byEntry.set(fact.entry, fact)
   reading.facts = reading.facts.concat(page.facts)
   reading.continuation = page.continuation
   // Remember how far this destination has been read, so Back or a named return can bring the same range back.
@@ -1622,26 +1727,19 @@ async function restore(state) {
   const ok = await loadList(listState(state.n, base.cont, base.trail, state.focus), handle ? "" : state.focus, true)
   if (!ok || !handle) return
   const mine = ++nav
-  const sameSession = page => !!page && !page.unavailable && page.session.handle === handle && page.session.label === state.label
-  let page = readJournal(await post("/catalog/session/timeline", { handle }))
-  if (mine !== nav) return
-  if (!sameSession(page)) { changed(); return }
-  // Bring back the range the reader had read here: re-read pages until the last time they had reached is covered
-  // again. It is a fresh read, so work committed into that range meanwhile appears in place with its ties marked;
-  // every continuation is also checked by the owner against what this read has consumed, so nothing is skipped or
-  // spliced. A range that cannot be reached again (the journal ends before it) is the changed view.
-  const horizon = horizonOf(state), ties = tiesOf(state)
-  const reached = await readThrough({ handle, label: state.label }, page, read => !horizon || covered(read.facts, horizon, ties), mine)
-  if (reached === "gone") return
-  if (reached === "changed") { changed(); return }
-  page = reached
-  // The Session's Actions are read again too. A Plan view comes back only if every Plan the reader had open is still
-  // listed at the revision they read, and each is read again; otherwise it is the changed view, not a different Plan.
   const target = { handle, label: state.label }
-  const { related, found } = await readRelated(target, state.loaded)
-  if (mine !== nav) return
-  if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
-  if (related.status === "changed") { changed(); return }
+  const kept = positions.get(state.id)
+  // Bring back the range the reader had read here, and the Actions: the whole Session is read again, so work committed meanwhile
+  // appears in place with its ties marked, and every continuation is also checked by the owner against what this read has
+  // consumed, so nothing is skipped or spliced. A range that cannot be reached again is the changed view.
+  const read = await rereadSession(target, state, mine, false)
+  if (read.gone) return
+  if (read.network) { changed(); return }
+  if (read.changed) { changed(); return }
+  if (read.down) { problem("down", read.down); return }
+  const { page, related } = read
+  // A Plan view comes back only if every Plan the reader had open is still listed at the revision they read, and each is read
+  // again; otherwise it is the changed view, not a different Plan.
   const plans = new Map(), expanded = new Map()
   if (state.pane === "plan") {
     const offered = new Map(readable(related).map(action => [action.handle, action]))
@@ -1656,19 +1754,13 @@ async function restore(state) {
   }
   // The entries the reader had opened come back opened, each read again: a row that is gone from what was read, or that the owner
   // no longer opens, is the changed view rather than a different entry.
-  const wanted = state.open
-  if (wanted.some(entry => !page.facts.some(fact => fact.entry === entry))) { changed(); return }
-  const details = await Promise.all(wanted.map(entry => fetchEntry(target, entry, page.facts.find(fact => fact.entry === entry))))
-  if (mine !== nav) return
-  const missing = details.find(outcome => !outcome.detail)
-  if (missing) {
-    if (missing.failure === "network") problem("down", noAnswer(missing.result))
-    else if (missing.failure === "bad") problem("down", "Loom gave an unexpected answer (status " + missing.result.status + ").")
-    else changed()
-    return
-  }
-  const opened = new Map(wanted.map((entry, index) => [entry, details[index].detail]))
-  enterSession(target, state.via || null, page, returning ? state.focus : "", positions.get(state.id), { pane: state.pane, related, plans, expanded, opened })
+  const focusKey = returning ? state.focus : ""
+  const opened = await readOpened(target, page, state.open, kept && kept.index !== undefined ? kept.index : 0, focusKey, mine)
+  if (opened.gone) return
+  if (opened.changed) { changed(); return }
+  if (opened.network) { problem("down", noAnswer(opened.network)); return }
+  if (opened.down) { problem("down", opened.down); return }
+  enterSession(target, state.via || null, page, focusKey, kept, { pane: state.pane, related, plans, expanded, opened: opened.opened, arrive: state.arrived || undefined })
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history

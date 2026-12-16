@@ -518,7 +518,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(taskNames(tab)).toEqual(["Beta task", "Beta two"])
       expect(state(tab).seen).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), 1, []]])
 
-      // Leg 4: Plan → Timeline by link. The same 109 entries, the same entry at the top, nothing re-read, focus on the heading.
+      // Leg 4: Plan → Timeline by link. The Timeline is read again (all three pages), and it is the same 109 entries, the same entry at the top, focus on the heading.
       tab.click("go-timeline")
       await until("timeline", () => showingTimeline(tab))
       expect(tab.history.index).toBe(3)
@@ -527,7 +527,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(stamp(topEntry())).toBe(anchorTime)
       expect(tab.active()).toBe("h-timeline")
       expect(tab.dom.visible("more")).toBe(false)
-      expect(posted(tab, "/catalog/session/timeline")).toHaveLength(timelineReads)
+      expect(posted(tab, "/catalog/session/timeline")).toHaveLength(timelineReads + 3)
 
       // Leg 5: browser Back to the Plan entry: re-read, the Plan that was open is open again, the other still closed, and
       // focus is on the link that was used to leave it.

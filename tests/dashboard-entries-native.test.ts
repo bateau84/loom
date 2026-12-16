@@ -575,3 +575,267 @@ test("a Plan answer's last_report accepts only an entry of exactly a Session han
     }, { plans: true })
   }
 })
+
+// ---- t3-5 correction: four confirmed defects of the first candidate (assessment 3313a522) ---------------------------------------------
+
+/** True when the focused control can be seen: it starts inside the viewport. */
+const focusShown = (tab: Tab) => {
+  const active = tab.dom.active
+  if (!active) return false
+  const box = tab.dom.rect(active)
+  return box.top >= 0 && box.top < tab.dom.viewportHeight
+}
+/** A passthrough that counts the requests to one route and the most that were ever in flight at once. */
+const counting = (origin: string, route: string) => {
+  const seen = { total: 0, flying: 0, most: 0 }
+  const intercept: Intercept = (path, body) => {
+    if (path !== route) return
+    seen.total++; seen.most = Math.max(seen.most, ++seen.flying)
+    return fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body })
+      .then(real => real.text()).then(text => { seen.flying--; return json(text) })
+  }
+  return { seen, intercept }
+}
+
+for (const width of [1280, 320]) {
+  test(`Forward to a destination reached by an entry link or a task link lands on a visible control with the reading place intact (${width} px)`, async () => {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      journey(site)
+      const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
+      site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
+      at(iso(120), () => site.store.collaboration.complete(actor("ses_0", "coder"), { work_ref: workReference(site.store.action(action.id), site.store.plan(action.id), "t1"), statement: "Repro done" }))
+      const tab = await openTab(origin, undefined, width)
+      await openSession(tab, "Session 1", 49)
+      const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
+      // Leg 1: the citation. Destination, then browser Back to the citing entry, then Forward to the destination again.
+      tab.dom.scrollTo(3900)
+      await openEntry(tab, 47)
+      anchorsIn(detailOf(tab, 47))[0]!.click()
+      await until("destination", () => tab.history.index === 2 && tab.dom.visible("return") && settled(46))
+      expect(tab.dom.active).toBe(entriesOf(tab)[46])
+      const left = tab.dom.scrollY
+      tab.history.back()
+      await until("citing entry", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && settled(47))
+      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 47))[0]) // Back is a return: the invoking link.
+      tab.history.forward()
+      await until("forward", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && settled(46))
+      // The destination is a continuation of the link: its target has the focus, on screen, and the reader's place did not move.
+      expect(tab.dom.active).toBe(entriesOf(tab)[46])
+      expect(tab.dom.active).not.toBe(tab.dom.get("h-session"))
+      expect(focusShown(tab)).toBe(true)
+      expect(tab.dom.scrollY).toBe(left)
+      expect(tab.dom.text("return")).toBe("Back to the QA entry")
+      // The reader scrolls away from the target and leaves: Forward keeps that place and puts focus on an entry that is on screen.
+      tab.dom.scrollTo(0)
+      tab.history.back()
+      await until("citing entry again", () => tab.history.index === 1 && settled(47))
+      tab.history.forward()
+      await until("forward again", () => tab.history.index === 2 && tab.dom.views()[0] === "session" && settled(46))
+      expect(tab.dom.scrollY).toBe(0)
+      expect(tab.dom.active).not.toBe(tab.dom.get("h-session"))
+      expect(entriesOf(tab)).toContain(tab.dom.active!)
+      expect(focusShown(tab)).toBe(true)
+      // Leg 2: the task link on the same Session. Plan, the task's report, Back to the Plan, Forward to the report.
+      tab.history.back()
+      await until("session", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && settled(47))
+      tab.click("go-plan")
+      await until("plan", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
+      anchorsIn(tab.dom.get("plans"))[0]!.click()
+      await until("report", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the Plan" && settled(48))
+      expect(tab.dom.active).toBe(entriesOf(tab)[48])
+      const reportPlace = tab.dom.scrollY
+      tab.history.back()
+      await until("plan again", () => tab.dom.visible("plan-view") && anchorsIn(tab.dom.get("plans")).length === 1)
+      expect(tab.dom.active).toBe(anchorsIn(tab.dom.get("plans"))[0])
+      tab.history.forward()
+      await until("report again", () => tab.dom.visible("timeline-pane") && tab.dom.text("return") === "Back to the Plan" && settled(48))
+      expect(tab.dom.active).toBe(entriesOf(tab)[48])
+      expect(focusShown(tab)).toBe(true)
+      expect(tab.dom.scrollY).toBe(reportPlace)
+    }, { plans: true })
+  })
+}
+
+test("Plan to Timeline reads the Session and its opened entries again: an answer whose question was restricted meanwhile is withheld, a removed row is the changed view, and a failed read keeps the Plan", async () => {
+  const seed = (site: WitnessedJournal) => {
+    const question = at(iso(0), () => site.store.collaboration.ask(actor("ses_1", "architect"), undefined, { question: "Which cache policy?", session_id: "ses_0", blocking: false,
+      answer_type: "multi-choice", choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: "ses_0" }))
+    const answer = at(iso(1), () => site.store.collaboration.answer(actor("ses_0", "coder"), { question_id: question.id, choice_id: "ttl", reason: "TTL fits our clock" })).record
+    const action = site.store.create("Fix cache expiry", "g", actor("ses_0"))
+    site.store.savePlan(action.id, 0, [{ id: "t1", kind: "task", title: "Repro" }], actor("ses_0", "planner"))
+    return { question, answer }
+  }
+  const reads = (tab: Tab) => ({ timeline: timelinePosts(tab).length, entry: entryPosts(tab).length, actions: tab.sent.filter(request => request.path === "/catalog/session/actions").length })
+  // The question is restricted while the reader looks at the Plan.
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    const { question } = seed(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 1)
+    await openEntry(tab, 0)
+    expect(detailOf(tab, 0).textContent).toContain("TTL-LABEL")
+    tab.click("go-plan")
+    await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "button"))
+    classify(site, question.id)
+    const before = reads(tab)
+    tab.click("go-timeline")
+    await until("timeline", () => tab.dom.visible("timeline-pane") && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
+    const after = reads(tab)
+    expect([after.timeline - before.timeline, after.entry - before.entry, after.actions - before.actions]).toEqual([1, 1, 1])
+    expect(detailOf(tab, 0).textContent).toContain("The chosen option is shown with its question.")
+    expect(tab.dom.all().join("\n")).not.toContain("TTL-LABEL")
+    expect(buttonOf(tab, 0).getAttribute("aria-expanded")).toBe("true") // Still open: it was redisplayed, not dropped.
+    expect(state(tab).open).toHaveLength(1)
+    expect(tab.history.index).toBe(3)
+    expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+  }, { plans: true })
+  // The row behind the open entry is gone: the Timeline cannot be redisplayed as it was.
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    const { answer } = seed(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 1)
+    await openEntry(tab, 0)
+    tab.click("go-plan")
+    await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "button"))
+    site.db.query("DELETE FROM ledger WHERE id=?").run(answer.id)
+    tab.click("go-timeline")
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(tab.dom.get("journal").children).toHaveLength(0)
+  }, { plans: true })
+  // A failed read says so and leaves the reader on the Plan with the link focused; trying again works.
+  await withSite(nativeInventory(sessions(2)), async (origin, site) => {
+    seed(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 1)
+    await openEntry(tab, 0)
+    tab.click("go-plan")
+    await until("plan", () => tab.dom.visible("plan-view") && tab.dom.get("plans").descendants().some(node => node.tag === "button"))
+    tab.setNetwork(false)
+    tab.dom.get("go-timeline").focus()
+    tab.click("go-timeline")
+    await until("failure", () => tab.dom.visible("open-status"))
+    expect(tab.dom.text("open-status")).toMatch(/^Couldn't open the Timeline\. /)
+    expect(tab.dom.visible("plan-view")).toBe(true)
+    expect(tab.dom.active).toBe(tab.dom.get("go-timeline"))
+    expect(tab.history.index).toBe(2)
+    tab.setNetwork(true)
+    tab.click("go-timeline")
+    await until("timeline", () => tab.dom.visible("timeline-pane") && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
+    expect(tab.dom.visible("open-status")).toBe(false)
+  }, { plans: true })
+})
+
+for (const width of [1280, 320]) {
+  test(`every opened entry comes back on the return, the invoking disclosure included, read again a few at a time and never more than once each (${width} px)`, async () => {
+    await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+      // 120 facts. The call and the QA that cites it are the oldest; the QA's disclosure holds the link the reader follows.
+      const pair = call(site, "ses_0", "coder", "c1", "bash", 0)
+      at(iso(2), () => site.store.record(actor("ses_0", "reviewer"), undefined, { kind: "qa", statement: "Boundary case", verdict: "fail", evidence_ids: [pair.finished.id] }))
+      for (let i = 0; i < 117; i++) claim(site, "ses_0", 10 + i, `Filler ${i}`)
+      const counted = counting(origin, "/catalog/session/entry")
+      const tab = await openTab(origin, counted.intercept, width)
+      await openSession(tab, "Session 1", 50)
+      tab.click("more"); await until("second page", () => entriesOf(tab).length === 100)
+      tab.click("more"); await until("third page", () => entriesOf(tab).length === 120)
+      const settled = (index: number) => !detailOf(tab, index).hidden && detailOf(tab, index).getAttribute("aria-busy") === null
+      // The reader opens every entry: more than the 100 the first candidate remembered.
+      for (let index = 0; index < 120; index++) await openEntry(tab, index)
+      expect(state(tab).open).toHaveLength(120)
+      expect(counted.seen.total).toBe(120)
+      const opened = counted.seen.total
+      anchorsIn(detailOf(tab, 2))[0]!.click() // The citation held by the oldest of the QA entry's disclosures.
+      await until("destination", () => tab.dom.visible("return") && tab.dom.text("return") === "Back to the QA entry")
+      await until("target", () => settled(1))
+      counted.seen.most = 0
+      const beforeReturn = counted.seen.total
+      tab.click("return")
+      await until("returned", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && entriesOf(tab).length === 120)
+      // The invoking control is there and focused as soon as the Session is shown, whatever has been read of the rest.
+      expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 2))[0])
+      expect(settled(2)).toBe(true)
+      await until("all opened again", () => entriesOf(tab).every((_, index) => settled(index)))
+      expect(state(tab).open).toHaveLength(120)
+      // Read again once each and at most four at a time: 120 entries opened by the reader need 120 reads to come back, not more.
+      expect(counted.seen.total - beforeReturn - 1 /* the destination's own target */ + 1).toBe(120)
+      expect(counted.seen.most).toBeLessThanOrEqual(4)
+      expect(opened).toBe(120)
+      // And again by Back and Forward.
+      tab.history.back(); await until("list", () => tab.dom.views()[0] === "list")
+      tab.history.forward(); await until("again", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 120 && entriesOf(tab).every((_, index) => settled(index)))
+      expect(state(tab).open).toHaveLength(120)
+    })
+  }, 60000)
+}
+
+test("an entry beyond the number that can be remembered is not opened, and says so", async () => {
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let i = 0; i < 6; i++) claim(site, "ses_0", i, `Fact ${i}`)
+    // The page's own script, with only the number of entries it can remember lowered so that the limit can be reached.
+    const tab = await openTab(origin, undefined, 1280, script => { const lowered = script.replace("const MAX_OPEN = 2000", "const MAX_OPEN = 3"); expect(lowered).not.toBe(script); return lowered })
+    await openSession(tab, "Session 1", 6)
+    for (let index = 0; index < 3; index++) await openEntry(tab, index)
+    buttonOf(tab, 3).focus(); buttonOf(tab, 3).click()
+    expect(tab.dom.text("open-status")).toBe("Too many entries are open to keep them for Back and Forward. Close one to open another.")
+    expect(tab.dom.visible("open-status")).toBe(true)
+    expect(buttonOf(tab, 3).getAttribute("aria-expanded")).toBe("false")
+    expect(detailOf(tab, 3).hidden).toBe(true)
+    expect(state(tab).open).toHaveLength(3)
+    expect(tab.dom.active).toBe(buttonOf(tab, 3))
+    buttonOf(tab, 0).click() // Closing one makes room.
+    await openEntry(tab, 3)
+    expect(state(tab).open).toHaveLength(3)
+  })
+})
+
+/** A journal as the owner's wire allows it, served by the page's route in pages of one fact: `count` claims a minute apart. */
+const synthetic = (origin: string, count: number, options: { emptyAt?: number } = {}): Intercept => (path, body) => {
+  if (path !== "/catalog/session/timeline") return
+  const request = JSON.parse(body) as { handle: string; continuation?: string }
+  const at0 = request.continuation === undefined ? 0 : Number.parseInt(request.continuation, 16)
+  const fact = (i: number) => ({ kind: "claim", recorded_at: new Date(Date.UTC(2026, 11, 1) + i * 60000).toISOString(), agent: "coder",
+    entry: `Q${String(i).padStart(44, "0")}`, excerpt: `Fact ${i}`, truncated: false })
+  const empty = options.emptyAt === at0
+  const next = at0 + 1
+  return json({ session: { handle: request.handle, label: "Session 1" }, scope: "retained", parent: null, children: [], facts: empty ? [] : [fact(at0)],
+    continuation: next < count ? next.toString(16).padStart(64, "0") : null })
+}
+const reopen = async (tab: Tab, patch: Record<string, unknown>) => {
+  // The history entry of the Session as the page left it, with the reading mark it kept changed; then the browser goes away and comes back.
+  const at1 = tab.history.index
+  tab.history.entries[at1] = { ...(tab.history.entries[at1] as object), ...patch }
+  tab.history.back(); await until("list", () => tab.dom.views()[0] === "list")
+  tab.history.forward()
+}
+
+test("a journal is read on while it holds fewer facts than its bound, not for a number of pages, and a range of equal times is restored whole up to that bound", async () => {
+  // 2,100 pages of one fact: more pages than the first candidate would read, far fewer facts than the bound of 100,000.
+  const last = new Date(Date.UTC(2026, 11, 1) + 2099 * 60000).toISOString()
+  await withSite(nativeInventory(sessions(1)), async origin => {
+    const tab = await openTab(origin, synthetic(origin, 2100))
+    await openSession(tab, "Session 1", 1)
+    await reopen(tab, { through: last, ties: 1 })
+    await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 2100)
+    expect(timelinePosts(tab).length).toBeGreaterThanOrEqual(2100)
+    expect(tab.dom.views()).toEqual(["session"])
+  }, { })
+  // A page with no fact that is not the last cannot make progress: the changed view, in finite time.
+  await withSite(nativeInventory(sessions(1)), async origin => {
+    const tab = await openTab(origin, synthetic(origin, 50, { emptyAt: 7 }))
+    await openSession(tab, "Session 1", 1)
+    await reopen(tab, { through: new Date(Date.UTC(2026, 11, 1) + 40 * 60000).toISOString(), ties: 1 })
+    await until("changed", () => tab.dom.views()[0] === "changed")
+    expect(timelinePosts(tab).length).toBeLessThan(20)
+  })
+  // Equal times: the reader had read 3 entries that share one recorded time, as the state keeps them. A state that says more than the
+  // journal has (here 60,000, above the 50,000 the first candidate honoured) is a range that cannot be reached again, not one entry.
+  await withSite(nativeInventory(sessions(1)), async (origin, site) => {
+    for (let i = 0; i < 3; i++) claim(site, "ses_0", 0, `Same time ${i}`)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1", 3)
+    const through = (tab.history.state as { through: string }).through
+    expect((tab.history.state as { ties: number }).ties).toBe(3)
+    await reopen(tab, { through, ties: 3 })
+    await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 3)
+    await reopen(tab, { through, ties: 60000 })
+    await until("changed", () => tab.dom.views()[0] === "changed")
+  })
+})
