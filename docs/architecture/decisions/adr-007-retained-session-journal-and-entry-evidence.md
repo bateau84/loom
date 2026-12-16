@@ -6,7 +6,7 @@ tags: [architecture, history, dashboard, sessions, evidence, journal]
 timestamp: 2026-12-16T00:00:00Z
 ---
 
-**Status:** Proposed, second revision. A focused critic reconciliation is still
+**Status:** Proposed, third revision. A focused critic reconciliation is still
 to come before acceptance and implementation. This decision raises no user
 question. Every class below is eligible under existing authority or withheld
 at a named real boundary, and the user's rule `8ae14312` is kept in its exact
@@ -20,8 +20,9 @@ ADR-005, ADR-008 and the t3-2 research (`5939a3f6`). The SDK's
 types that `@opencode/plugin` 2.4.2 uses. Nothing was observed on an installed
 host.
 
-This revision corrects `72fe4d5` (blob `b11e8d27`) after critic QA `3c8ac860`
-and concern `239d3ca8` (see "Revision history"). It replaces the two
+This revision corrects `2f22194` (blob `5f4a2b1b`) after critic QA `05a5e639`
+and concern `2015ff05`, which followed QA `3c8ac860` and concern `239d3ca8` on
+`72fe4d5` (see "Revision history"). It replaces the two
 unintegrated ADR-007 proposals `881eab3` and `b34a4d7`.
 
 # Build the Session journal from Loom's retained records and open the evidence behind each entry
@@ -47,7 +48,8 @@ any verdict. Opening an entry, in place, shows:
 
 - the record's full authored text, verdict and references, as Loom stored them;
 - links along the record's typed relations: a record to the observations it
-  cites, an answer to its question, a tool finish to its start;
+  cites in the same Session, an answer to its question, a tool finish to its
+  start;
 - the Action and task the work belonged to.
 
 Following a link and coming back returns the reader to the same entry. In Plan
@@ -70,11 +72,12 @@ the local site and chooses Session 12. The journal, oldest first, shows:
 - "12:21 · reviewer · Reopened · ttl=0 still fails"
 
 Opening the QA entry shows the reviewer's full text, "Verdict: fail", work "Fix
-cache expiry › repro", and a link to the bash call it cited. The page adds
-"Only cited records this site can open are linked." The reader follows the
-link. The bash entry says it finished with host status "error", that Loom
-matched it to its start at 12:01, and that Loom kept only fingerprints of its
-input and result. "Back to the QA entry" returns to the QA entry with its
+cache expiry › repro", and a link to the bash call it cited, which is in this
+Session. The page adds "Only cited records from this Session are linked here."
+The reader follows the link. The bash entry says it finished with host status
+"error", that Loom matched it to its start when it recorded it, with a link to
+the start at 12:01, and that Loom kept only fingerprints of its input and
+result. "Back to the QA entry" returns to the QA entry with its
 details still open. In Plan view, task "repro" shows "Reopened by reviewer at
 12:21 (revision 3)" as a link to the **Reopened** entry: that report decides the
 task's status, not the QA record.
@@ -305,7 +308,7 @@ Session. The last column rechecks proposal `b34a4d7`'s reason.
 | **Authored records** (claim, result, concern, assessment, QA, completion, reopening) | Statement | Detail: the authored text exactly as stored, labelled "Text as recorded". List: the first 200 code points, labelled as an excerpt when cut. | `src/store.ts:577,600`; `src/collaboration.ts:248,257` | "Prose may restate excluded material" is **retired as a withholding reason** under ADR-006 "Independent exclusions" and `fbf8137b`. Ordinary text with no independently identified restriction is shown as written; arbitrary pastes are not detected or certified. Known restrictions are enforced (see "Known restricted lineage"). |
 | | Verdict | Shown as the agent's verdict | `src/store.ts:580,600` | Retired: the agent's own reported field, never shown as verified |
 | | Artifact references | Shown as inert text, "unverified reference"; never a link, fetched or opened | `src/store.ts:581–582,600` | Retired: authored text |
-| | Cited observations (`evidence_ids`) | Typed links (see "Evidence links") | `src/store.ts:555–572,594–598` | Edge rule kept, now typed |
+| | Cited observations (`evidence_ids`) | Typed links within the same Session; cross-Session citations not linked in this increment (see "Evidence links") | `src/store.ts:555–572,594–598` | Edge rule kept, now typed |
 | | Work (Action and task) | Action title (current, as in Plan view) and task node ID. Task title and revision only where the row records a revision. | row `action_id`, `node_id`; completion `work_ref`; reopen `plan_revision`; started `work_scope` (`src/collaboration.ts:248,257`; `src/store.ts:430–450`) | The row itself is the ADR-006 `activity` tie |
 | | `work_goal`, `previous_report_id`, stored `verification` | Not sent: superseded, internal, or replaced by the page's label | `src/collaboration.ts:249,257`; `src/store.ts:600` | — |
 | **Questions and answers** | Question text, context, choice labels, blocking | Shown (the asker's own text) | `src/collaboration.ts:307–309,66–84` | Retired, as for statements |
@@ -316,8 +319,8 @@ Session. The last column rechecks proposal `b34a4d7`'s reason.
 | | `context_attachments` | Shown as inert strings, "attached references, not resolved"; never links | `src/collaboration.ts:44–48,277,354` | Not a typed relation: the strings are not validated as records at write |
 | **Tool calls** | Tool ID | Shown verbatim | host `event.tool`, `src/context.ts:334,346` | "No name authority" retired: the host's tool name at occurrence, and the operator's purpose (`79c64835`, `f2f8bc8e`) |
 | | Host status | "Host status: completed" or "Host status: error", never task or assignment success | `src/context.ts:349` | O retired (`efd9860d`) |
-| | Matched to its start | From the finish row's own stored `attribution` | `src/store.ts:514–516` | — |
-| | Start and finish links | Typed links (see "Evidence links") | `src/store.ts:481–517` | Same-Session by construction (`src/store.ts:485–486`) |
+| | Matched to its start | From the finish row's own stored `attribution`: what Loom concluded when it recorded the finish, not a current link | `src/store.ts:514–516` | — |
+| | Start and finish links | Only when the full pairing predicate holds in the final snapshot (see "Evidence links") | `src/store.ts:481–517`; `src/context.ts:305` | Same-Session by construction (`src/store.ts:485–486`) |
 | | Capture gap at start | "Loom's capture had a gap before this call" | `src/context.ts:336` | — |
 | | Input, result and error text | **Withheld: not retained.** Digests only, error digested (`src/context.ts:335,348`; `src/plugin.ts:2531–2533`); native-only; raw originals excluded. | — | Real gap plus accepted exclusion |
 | | Fingerprint values | **Withheld** | `src/context.ts:335,348` | Real boundary: a digest of a raw native input is a guessing oracle for content the site may not show (`cbbab647`), and it has no reading value without the content (BR-005) |
@@ -335,28 +338,83 @@ Session. The last column rechecks proposal `b34a4d7`'s reason.
 A link exists only along a **typed relation that Loom validated at write**, and
 only when the same rule holds again on this read:
 
-| Relation | Validated at write | Checked again on every read |
+| Relation | Validated at write | Checked again on every read, in the final snapshot |
 | --- | --- | --- |
-| Record → cited observation (`evidence_ids`) | The target is an existing observation. A record under an Action may cite any observation of that Action. A Session-only record may cite only unscoped observations of its own Session (`src/store.ts:555–572`). | The target row is a journal fact, kind `observation`. If the citing row has an `action_id`, the target's `action_id` equals it. If not, the target has no `action_id` and the same `session_id`. |
-| Answer → question (`question_id`) | The question exists and its scope is admitted (`src/collaboration.ts:220–225`). The answer takes the question's `action_id` and `node_id` (`src/collaboration.ts:388`). | The target row is a journal fact of kind `question` with that `id` and the same `action_id`. |
-| Finish → start (`start_id`, `attribution: captured-at-start`) | Same Session, same agent, same input digest (`src/store.ts:481–517`). | The target row is a journal fact of kind `observation`, phase `started`, the same Session, with that `id`. |
-| Start → finish | The reverse of the above. | The finished row with `start_id` equal to this row and `captured-at-start` is a journal fact. |
+| Record → cited observation (`evidence_ids`) | The target is an existing observation. A record under an Action may cite any observation of that Action. A Session-only record may cite only unscoped observations of its own Session (`src/store.ts:555–572`). | **Same Session only in this increment** (see "Cross-Session citations"). The target row is a journal fact of the **same Session**, kind `observation`. If the citing row has an `action_id`, the target's `action_id` equals it. If not, the target has no `action_id`. |
+| Answer → question (`question_id`) | The question exists and its scope is admitted (`src/collaboration.ts:220–225`). The answer takes the question's `action_id` and `node_id` (`src/collaboration.ts:388`). | The target row is a journal fact of kind `question` with that `id` and the same `action_id`. Exactly one candidate exists, named by the answer row itself (see "Release blocks"). |
+| Finish ↔ start (tool call) | Loom's pairing rule (`src/store.ts:481–517`). | The **pairing predicate** below, the same for both directions. |
 
 A target **is a journal fact** when it satisfies every rule of "Whose rows",
-including `seq ≤` its Session's read boundary. Its Session must be admitted in
-this request: the same Session, or another Session whose admission was read
-before the block. Its journal must be within the 100,000-row bound.
+including `seq ≤` its Session's read boundary, in an admitted Session whose
+journal is within the 100,000-row bound.
 
-**No denied-dependent hints under bounded reads.** Candidate targets are
-selected in SQL with classified rows already excluded. Only then are their
-Sessions counted against the 8-Session budget per entry request, so a
-restricted target never takes a slot or changes which other links appear. A
-target that fails any rule is simply not linked, whatever the reason:
-restricted, removed, out of scope, not an entry, over budget or over bound.
-There is no flag, count or reason. Every authored detail carries the same fixed
-sentence: "Only cited records this site can open are linked." A finish whose
-own attribution says it was matched shows "Matched to its start" whether or not
-the start can be linked.
+**Pairing predicate (tool start and finish).** Loom paired a finish F with a
+start S at write only when all of these held for the same Session:
+
+- exactly one start existed with F's correlation key;
+- no finish existed for it yet;
+- the observer epoch was the same;
+- the start had no capture gap;
+- the start's Session and agent equalled the finishing call's;
+- the input digests were equal.
+
+The correlation key is a digest of Session, message, call and tool,
+`src/context.ts:305`. Loom then stored `start_id` and `attribution:
+"captured-at-start"` (`src/store.ts:485–497,514–516`). A link between F and S,
+in **either** direction, is shown only when **all** of the following hold in
+the final snapshot:
+
+1. F and S are both journal facts of the same admitted Session.
+2. S is an `observation` with phase `started`, F one with phase `finished`, and
+   `S.seq < F.seq`.
+3. `F.data.attribution === "captured-at-start"` and `F.data.start_id === S.id`.
+4. `S.agent === F.agent` (the row-level `agent`).
+5. These stored fields are equal in S and F: `correlation_key`,
+   `observer_epoch`, `input_digest`, `tool`, `message_id`, `call_id`.
+6. `S.data.capture_gap` is not `true`.
+7. In the same Session, S is the only started row with that `correlation_key`,
+   and F is the only finished row whose `start_id` is S's ID and whose
+   attribution is `captured-at-start`.
+
+The predicate is evaluated once per pair and used for both F's `start` link and
+S's `finish` link, so the two directions always agree. A start rewritten under
+the same ID (same `seq`) with a different agent, input digest or any field in
+5 fails it, and both links disappear.
+
+**Historical report versus current link.** `matched` on F is F's **own stored
+attribution**: what Loom concluded when it recorded the finish. The page words
+it "Loom matched this to its start when it recorded it". `start` (on F) and
+`finish` (on S) are links that hold **now**. When `matched` is `true` but the
+predicate fails (the start is removed, rewritten, restricted, unreadable or
+ambiguous), the detail has `matched: true` and `start: null`, with identical
+bytes whatever the cause. No reason is given.
+
+**Cross-Session citations: not navigable in this increment.** A record under
+an Action may cite an observation recorded in another Session. Linking it would
+need that Session's admission, a native read. The citing record may name up to
+100 observations (`src/store.ts:579`), across many Sessions. Any bounded
+selection of which Sessions to probe could depend on a hidden target: one cited
+Session out of scope, or a cited row classified during the reads, changes which
+of the others get probed. So the entry route makes **no** native read for
+citations, and links only same-Session citations, decided in the final
+snapshot. The detail's bytes for a record are then identical whatever the
+state of any cited row in another Session: admitted or not, present or
+removed, classified or not. Every authored detail carries the same fixed
+sentence: "Only cited records from this Session are linked here."
+
+*Impact:* a reviewer's QA citing a coder's tool call in another Session shows
+the QA text and its same-Session links only. The reader reaches the coder's
+Session from the Session list or a family link, but not by following the
+citation. No accepted acceptance criterion names cross-Session citation
+navigation. BR-010's work trail to a permitted tool call and its evidence (M4)
+can be shown within one Session. *Required to add it later:* a probe set fixed
+by the citing record alone, independent of every target's state. One example is
+probing every distinct cited Session (at most 100) with no selection; it would
+have its own cost decision.
+
+**No denied-dependent hints.** No answer carries a flag, count, reason or slot
+that depends on a target's state. A target that fails any rule is simply not
+linked.
 
 ### Known restricted lineage
 
@@ -545,7 +603,10 @@ recorded, each `null` when absent. Per kind:
 
 A **link** is `{ "session": <Session handle> | null, "entry": <entry handle>,
 "kind": …, "recorded_at": … }`, with `session` `null` for the same Session.
-`links` lists cited observations in their stored order. `unmatched` takes the
+`links` lists the record's linkable **same-Session** cited observations in
+their stored order; `session` is then always `null`. The `question` link of an
+answer may carry another Session's handle. `start` and `finish` are present only
+when the pairing predicate holds. `unmatched` takes the
 code before the first `;` of the stored attribution; an unknown code is
 `other`.
 
@@ -570,15 +631,18 @@ links.
 
 **Entry route:**
 
-1. Boundary M and a synchronous pre-read of the candidate link targets'
-   Sessions (classified targets excluded in SQL).
-2. Asynchronously: admission of S, and of at most 8 other target Sessions
-   (with their own boundaries read first).
+1. Boundary M, and, only for an `answer`, a synchronous pre-read of its own
+   `question_id` row's Session (classified rows excluded in SQL). That is at
+   most one candidate, named by the answer row itself, with no selection.
+2. Asynchronously: admission of S, and, when the question's Session Q differs
+   from S, admission of Q (with Q's boundary read first). At most two native
+   reads. No native read is made for citations.
 3. One synchronous block:
    - owner live; both handles resolve and match;
    - S admitted;
    - `sessionEntry` in one snapshot;
-   - link and copied-choice checks;
+   - same-Session citation links, the pairing predicate, and the question link
+     and copied-choice checks, all in this final snapshot;
    - serialize, and hand to the response.
 
 Any failure gives the single unavailable answer, and a malformed body gives an
@@ -622,10 +686,25 @@ handle>, "entry": <entry handle> }` exactly when:
    its record identity in the Plan route's snapshot. Matching by time, agent,
    kind or text is never used.
 2. Its Session R is S, or R's admission was read before the block, with R's
-   boundary read first (at most 50 reporting Sessions per Plan answer).
+   boundary read first.
 3. In the block, the row is a journal fact of R's eligible retained journal
    (every rule above, within bound).
 4. The handles are issued from the shared Session table and the entry codec.
+
+**Probe set, fixed by the visible answer.** The Sessions probed are **all**
+distinct Sessions of the Plan's deciding rows, with no selection. That set does
+not depend on hidden state:
+
+- If any `completion` or `reopen` row of the Action is classified, Loom's
+  progress derivation fails and ADR-006 withholds the whole Plan's progress, so
+  no deciding row and no task link exists.
+- When progress is shown, every deciding row is unclassified, and its agent and
+  time are already in the answer as `last_report`.
+
+If the set has more than 50 Sessions, the answer carries **no** task links at
+all, rather than a selection. That rule depends only on the deciding rows the
+answer already shows. A failed or refused admission read omits only that
+Session's links.
 
 Otherwise the key is absent, with no placeholder. Because handles are sealed,
 not tabled, a task link to, say, R's 20,001st fact stays valid while the page
@@ -670,6 +749,7 @@ capture or user decision:
 | BR-010 "follow a native assignment into child evidence"; prompt and return | **Unmet** | ADR-008 | General reports it to the user |
 | A moved or deleted Session's retained history at this site | **Limited** to `8ae14312`'s witnessed facts | Admission is per read; another instance's site is out of scope (ADR-004) | — |
 | Links through `context_attachments` | **Not offered** | Not a validated relation | — |
+| Following a citation into another Session | **Not in this increment** | A probe set chosen among cited Sessions can depend on hidden targets (see "Cross-Session citations") | A later decision with a target-independent probe set, if genuine use needs it |
 | DS-004 Team panel, overlap strip | **Not in this slice** | Needs a whole-Session aggregate | A later page increment |
 
 ## Options considered
@@ -690,6 +770,13 @@ capture or user decision:
    an edge.
 7. **An `unreadable` or `references_unavailable` flag.** Rejected: such a flag
    can depend on restricted rows.
+8. **Probe up to 8 cited Sessions per entry (`2f22194`).** Rejected: which
+   Sessions get probed could depend on a hidden target (critic `2015ff05`). The
+   alternative of probing all cited Sessions (up to 100) with no selection is
+   left to a later decision.
+9. **Link a start and finish by `start_id`, Session and phase alone
+   (`2f22194`).** Rejected: a start rewritten under the same ID would still
+   link. The full pairing predicate is required in both directions.
 
 ## Consequences
 
@@ -699,8 +786,9 @@ capture or user decision:
   - Typed links, and task links that survive long journals.
   - The user's rule kept exactly. No capture, no fence claimed.
 - **Negative:**
-  - One more native read per request (admission), plus up to 8 for cross-Session
-    links and 50 for task links.
+  - One more native read per request (admission), plus at most one for an
+    answer's question and at most 50 for task links. Cross-Session citations
+    are not navigable in this increment.
   - The witness stays, for the fallback only.
   - Reaching a late entry in a long journal costs one request per page.
   - A Session that moves away loses its retained journal at this site and keeps
@@ -744,18 +832,36 @@ with a nearby permitted case.
    witnessed (recorded before this instance started) shows no fact from them.
 7. **Rows before start** are included for an admitted S. Reading writes nothing.
 8. **Classified row:** absent, with no trace. The list is byte-identical to the
-   Store without it. As a citation target it is not linked, takes no
-   cross-Session slot, and the fixed sentence is unchanged. A handle issued
-   before classification gives unavailable.
+   Store without it. As a same-Session citation target it is not linked, and
+   the citing record's detail is byte-identical to the case where the cited row
+   was removed. A handle issued before classification gives unavailable.
 9. **Copied choice:** a multi-choice answer whose question is linkable shows the
    label. After the question is classified, or when its Session is not
    admitted, the answer shows `text: null` and the fixed wording, on first read
    and on Back. The list never carries its excerpt. The answer's own `reason`
    stays.
-10. **Typed links only:** a citation under Action A to an observation of A in
-    admitted Session U is linked. An observation with a different `action_id`,
-    a non-observation row, an unscoped observation of another Session, and
-    every `context_attachments` string are not linked.
+10. **Typed, same-Session citation links only:** a citation under Action A to
+    an observation of A in the **same** Session is linked. An observation with
+    a different `action_id`, a non-observation row and every
+    `context_attachments` string are not linked.
+10a. **Cross-Session citation parity:** one record under Action A cites nine
+    observations of A in nine other Sessions. Every citation is valid at write
+    (`src/store.ts:555–572,579`). The cited Sessions vary in four ways: all
+    admitted; one in another worktree; one cited row classified (before the
+    read and between reads); one removed. The detail bytes are identical in
+    all four, no citation is linked, and the entry request makes no native
+    read for citations (a counting fake of `ctx.session.get` and `list`
+    records only S's own admission read).
+10b. **Question link, one probe:** an answer in S to a question in admitted
+    Session Q links the question and makes exactly one admission read for Q.
+    With Q in another worktree, or the question classified between the
+    pre-read and the block, the link and the copied label are absent and the
+    bytes are identical in both cases.
+10c. **Task-link probe set:** a Plan whose deciding rows come from 3
+    Sessions, one of them in another worktree, links the two admitted reports
+    and probes exactly 3 Sessions. A classified completion of the Action gives
+    `progress: "withheld"`, no task links and no probes. A Plan whose deciding
+    rows come from 51 Sessions carries no task links and makes no probes.
 11. **`system` rows** for S are never facts.
 12. **Unreadable rows:** an oversized row, invalid JSON, or bytes contradicting
     the `session_id` column is absent, with no flag or count.
@@ -768,15 +874,32 @@ with a nearby permitted case.
     Rows committed into an already-read range refuse the continuation.
 15. **Handles:** forged, tampered, from another owner generation, or paired
     with another Session's handle: identical unavailable bytes.
-16. **Long journal:** a task link and a citation to fact 20,001 of an unchanged
+16. **Long journal:** a task link and a same-Session citation to fact 20,001 of an unchanged
     journal of 30,000 facts are reached by reading from the start. The handle
     stays valid throughout, and the page focuses the target.
 17. **Tool error versus failed task:** a call with host status `error` in a
     task later reported complete shows both, and nothing says the task failed
     or succeeded. A `completed` subagent call says nothing about the child.
-18. **Start match:** a matched pair links both ways. A matched finish whose
-    start is not linkable still says "Matched to its start" with no link. An
-    unmatched finish shows its reason.
+18. **Start and finish pairing:** each case is read fresh and compared on both
+    entries, F (the finish) and S (the start):
+    - a pair Loom matched at write links both ways: F's `start` is S, and S's
+      `finish` is F;
+    - S rewritten under the same ID and `seq` with a different row `agent`:
+      no link in either direction, and F still has `matched: true`;
+    - the same with a different `input_digest`; and separately with a different
+      `correlation_key`, `observer_epoch`, `tool`, `message_id` or `call_id`:
+      no link either way;
+    - S rewritten with `capture_gap: true`: no link either way;
+    - S with `seq` greater than F's: no link;
+    - a second started row with S's `correlation_key` in the Session: no link
+      either way;
+    - a second finished row with `start_id` S and `captured-at-start`: no link
+      either way;
+    - S classified, removed or made unreadable: F has `matched: true` and
+      `start: null`, byte-identical across the three causes;
+    - an unmatched finish has `matched: false`, its reason code and no link;
+    - the page words `matched` "Loom matched this to its start when it recorded
+      it", never as a current link.
 19. **Task link by identity:** a deciding `reopen` of admitted Session R gives
     `last_report.entry` focused on the Reopened fact. A QA by the same agent at
     the same time never gets it. A report from a non-admitted Session gets no
@@ -851,3 +974,14 @@ reconciles indexes and logs.
   4. empty, filtered and original text were not distinguished, and the
      example's task link pointed at a QA record; now the wording is honest and
      the example links the deciding reopening.
+- **`2f22194`** (second revision): critic QA `05a5e639` and concern `2015ff05`
+  found two residual gaps, corrected here:
+  1. the 8-Session probe budget for cross-Session citations could depend on a
+     hidden target. Now citations link within the same Session only, with no
+     native read; the question link probes exactly the one Session the answer
+     names; task links probe every Session of the visible deciding rows, or none
+     beyond 50;
+  2. start and finish links checked only the ID, Session and phase. Now the
+     full write-time pairing predicate is required in both directions in the
+     final snapshot, and F's stored `matched` is kept apart from the current
+     link.
