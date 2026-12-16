@@ -241,9 +241,9 @@ test("a row that is only independently restricted creates no tie and no hint, an
     const page = await inventory.catalog.page(); if (page === "unavailable") throw new Error("catalog unavailable")
     const handle = page.rows[0]!.handle
     const list = () => JSON.parse(actions.list(handle))
-    const clean = j.store.create("Clean Action", "g", actor("ses_o"))
-    const restricted = j.store.create("Restricted-only Action", "g", actor("ses_o"))
-    const mixed = j.store.create("Mixed Action", "g", actor("ses_o"))
+    const clean = at("2026-12-10T10:00:00.000Z", () => j.store.create("Clean Action", "g", actor("ses_o")))
+    const restricted = at("2026-12-10T11:00:00.000Z", () => j.store.create("Restricted-only Action", "g", actor("ses_o")))
+    const mixed = at("2026-12-10T12:00:00.000Z", () => j.store.create("Mixed Action", "g", actor("ses_o")))
     j.store.savePlan(clean.id, 0, [node("c", "Clean task")], actor("ses_o"))
     claim(s, "ses_s", clean.id)
     for (let i = 0; i < 3; i++) j.record("ses_s") // witnessed Timeline facts, without an Action
@@ -271,8 +271,8 @@ test("a row that is only independently restricted creates no tie and no hint, an
 
 test("a restricted report withholds that Plan's progress only; its text, the other Plans and redisplay follow", async () => {
   await withSite(["ses_s"], s => {
-    const a = s.store.create("Has restricted report", "g", actor("ses_s"))
-    const b = s.store.create("Unaffected", "g", actor("ses_s"))
+    const a = at("2026-12-10T10:00:00.000Z", () => s.store.create("Has restricted report", "g", actor("ses_s")))
+    const b = at("2026-12-10T11:00:00.000Z", () => s.store.create("Unaffected", "g", actor("ses_s")))
     for (const x of [a, b]) s.store.savePlan(x.id, 0, [node("w", "Worker task", { outcome: "Plan text stays" })], actor("ses_s"))
     const report = (x: Action) => s.store.collaboration.complete(actor("ses_s", "coder"), { work_ref: workReference(x, s.store.plan(x.id), "w"), statement: "REPORT-TEXT-SECRET" })
     const ra = report(a); report(b)
@@ -447,10 +447,10 @@ async function freePort() {
 
 test("the gated routes serve exactly the owner's bytes, which are exactly the projection's: one projection, three readers", async () => {
   await withSite(["ses_s"], async s => {
-    const a = s.store.create("Browser and program", "g", actor("ses_s"))
+    const a = at("2026-12-10T10:00:00.000Z", () => s.store.create("Browser and program", "g", actor("ses_s")))
     s.store.savePlan(a.id, 0, [node("w", "Task", { outcome: "o" })], actor("ses_s"))
     s.store.collaboration.complete(actor("ses_s", "coder"), { work_ref: workReference(a, s.store.plan(a.id), "w"), statement: "done" })
-    const b = s.store.create("Second", "g2", actor("ses_s")); claim(s, "ses_s", b.id)
+    const b = at("2026-12-10T11:00:00.000Z", () => s.store.create("Second", "g2", actor("ses_s"))); claim(s, "ses_s", b.id)
     const port = await freePort()
     const listener = await startDashboardListener(port, { catalog: s.inventory.catalog, actions: s.actions })
     const origin = `http://127.0.0.1:${port}`

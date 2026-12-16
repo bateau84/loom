@@ -291,9 +291,9 @@ test("Related Actions and Plans that cannot be read are said plainly: the Timeli
   }, { plans: true })
   await withSite(nativeInventory([{ id: "ses_0" }]), async (origin, site) => {
     site.record("ses_0", "coder")
-    const action = site.store.create("Visible", "g", actor("ses_0"))
+    const action = at("2026-12-10T10:00:00.000Z", () => site.store.create("Visible", "g", actor("ses_0")))
     site.store.savePlan(action.id, 0, [node("t", "A task")], actor("ses_0"))
-    const a = site.store.create("Second", "g", actor("ses_0"))
+    const a = at("2026-12-10T11:00:00.000Z", () => site.store.create("Second", "g", actor("ses_0")))
     site.store.savePlan(a.id, 0, [node("u", "Another task")], actor("ses_0"))
     let mode: "ok" | "down" | "unavailable" = "ok"
     const tab = await openTab(origin, path => {
