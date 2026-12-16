@@ -6,7 +6,7 @@ tags: [architecture, history, dashboard, sessions, evidence, journal]
 timestamp: 2026-12-16T00:00:00Z
 ---
 
-**Status:** Proposed, third revision. A focused critic reconciliation is still
+**Status:** Proposed, fourth revision. A focused critic reconciliation is still
 to come before acceptance and implementation. This decision raises no user
 question. Every class below is eligible under existing authority or withheld
 at a named real boundary, and the user's rule `8ae14312` is kept in its exact
@@ -20,8 +20,9 @@ ADR-005, ADR-008 and the t3-2 research (`5939a3f6`). The SDK's
 types that `@opencode/plugin` 2.4.2 uses. Nothing was observed on an installed
 host.
 
-This revision corrects `2f22194` (blob `5f4a2b1b`) after critic QA `05a5e639`
-and concern `2015ff05`, which followed QA `3c8ac860` and concern `239d3ca8` on
+This revision corrects the task-link cutoff of `f74055e` (blob `018f666c`)
+after critic QA `b585df81` and concern `0f19eeec`. It follows `2f22194`'s
+correction after QA `05a5e639` and concern `2015ff05`, which followed QA `3c8ac860` and concern `239d3ca8` on
 `72fe4d5` (see "Revision history"). It replaces the two
 unintegrated ADR-007 proposals `881eab3` and `b34a4d7`.
 
@@ -691,20 +692,32 @@ handle>, "entry": <entry handle> }` exactly when:
    (every rule above, within bound).
 4. The handles are issued from the shared Session table and the entry codec.
 
-**Probe set, fixed by the visible answer.** The Sessions probed are **all**
-distinct Sessions of the Plan's deciding rows, with no selection. That set does
-not depend on hidden state:
+**Which task positions are considered, fixed by the visible answer.** The
+reporting Session is **not** a visible field of `last_report` (ADR-006: kind,
+revision, agent and time only). So the cutoff must not depend on how many
+reporting Sessions there are, or on which of them are eligible. The rule runs
+in this order:
 
-- If any `completion` or `reopen` row of the Action is classified, Loom's
-  progress derivation fails and ADR-006 withholds the whole Plan's progress, so
-  no deciding row and no task link exists.
-- When progress is shown, every deciding row is unclassified, and its agent and
-  time are already in the answer as `last_report`.
-
-If the set has more than 50 Sessions, the answer carries **no** task links at
-all, rather than a selection. That rule depends only on the deciding rows the
-answer already shows. A failed or refused admission read omits only that
-Session's links.
+1. **Count the positions.** P is the number of task positions (Plan nodes) whose
+   `progress` carries a `last_report` in the Plan answer otherwise built. P is
+   fixed before any reporting Session is resolved, deduplicated or probed, and
+   before any target's eligibility is looked at. It does not depend on hidden
+   state:
+   - If any `completion` or `reopen` row of the Action is classified, Loom's
+     progress derivation fails and ADR-006 withholds the whole Plan's progress,
+     so there is no `last_report` and P is 0.
+   - When progress is shown, every deciding row is unclassified, and each
+     position's report is already visible.
+2. **Cutoff.** If P is more than 50, the answer carries **no** task links. No
+   reporting Session is resolved or probed. This depends only on P.
+3. **Otherwise, every one of the P positions is considered.** None is dropped
+   or chosen. Their reporting Sessions are resolved from the deciding rows and
+   deduplicated **for efficiency only**: one admission read per distinct
+   Session, at most 50, before the block. Each position then gets `entry` if,
+   and only if, its own deciding row passes conditions 1 to 4 above. A denied,
+   out-of-scope or failed reporter omits only the positions it reported. How
+   many distinct Sessions there are, and which are denied, changes neither
+   which positions are considered nor any other position's link.
 
 Otherwise the key is absent, with no placeholder. Because handles are sealed,
 not tabled, a task link to, say, R's 20,001st fact stays valid while the page
@@ -777,6 +790,10 @@ capture or user decision:
 9. **Link a start and finish by `start_id`, Session and phase alone
    (`2f22194`).** Rejected: a start rewritten under the same ID would still
    link. The full pairing predicate is required in both directions.
+10. **Cut task links off at 50 distinct reporting Sessions (`f74055e`).**
+    Rejected: the reporting Session is not visible, so two denied reports from
+    one Session or from two decided whether 49 eligible siblings were linked
+    (critic `0f19eeec`). The cutoff counts visible positions instead.
 
 ## Consequences
 
@@ -857,11 +874,32 @@ with a nearby permitted case.
     With Q in another worktree, or the question classified between the
     pre-read and the block, the link and the copied label are absent and the
     bytes are identical in both cases.
-10c. **Task-link probe set:** a Plan whose deciding rows come from 3
-    Sessions, one of them in another worktree, links the two admitted reports
-    and probes exactly 3 Sessions. A classified completion of the Action gives
-    `progress: "withheld"`, no task links and no probes. A Plan whose deciding
-    rows come from 51 Sessions carries no task links and makes no probes.
+10c. **Task-link positions and cutoff.** Native reads are counted with a
+    counting fake. "Denied" means the reporter's Session is in another worktree
+    or deleted. "Same visible fields" means every `last_report` has the same
+    kind, revision, agent and time in both variants.
+    - Three task positions with reports from three Sessions, one in another
+      worktree: the two admitted positions get `entry`, the third has none, and
+      at most three admission reads are made.
+    - A classified completion of the Action: `progress: "withheld"`, no
+      `last_report`, no task links and no reads.
+    - **Over the cutoff.** 51 positions with a `last_report`: 49 from 49
+      distinct admitted Sessions, plus 2 denied reports. In variant A both
+      denied reports share one reporting Session; in variant B they come from
+      two different Sessions. Same visible fields. Both answers carry no task
+      links at all, make no native read for task links, and are byte-identical.
+    - **At the cutoff, with denials.** 50 positions with a `last_report`: 48
+      from 48 distinct admitted Sessions, plus 2 denied reports, again in
+      variant A (shared reporter) and variant B (two reporters), with the same
+      visible fields. In both, exactly the 48 eligible positions carry `entry`
+      and the 2 denied positions have none. Following any of the 48 focuses its
+      exact fact. The two answers are identical apart from opaque handle
+      values.
+    - **At the cutoff, all eligible.** 50 positions from admitted Sessions,
+      some sharing a reporter: all 50 carry `entry`, and the number of
+      admission reads equals the number of distinct reporters.
+    - **Positions, not tasks.** 50 positions with a `last_report` plus further
+      tasks with no report: under the cutoff, and those tasks change nothing.
 11. **`system` rows** for S are never facts.
 12. **Unreadable rows:** an oversized row, invalid JSON, or bytes contradicting
     the `session_id` column is absent, with no flag or count.
@@ -985,3 +1023,9 @@ reconciles indexes and logs.
      full write-time pairing predicate is required in both directions in the
      final snapshot, and F's stored `matched` is kept apart from the current
      link.
+- **`f74055e`** (third revision): critic QA `b585df81` and concern `0f19eeec`
+  found that the task-link cutoff counted distinct reporting Sessions, which
+  are not visible. The cutoff now counts visible task positions with a
+  `last_report`, before any Session is resolved. Deduplication is for
+  efficiency only. Case 10c covers shared versus separate denied reporters
+  over and at the cutoff.
