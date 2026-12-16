@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-15T00:00:00Z
+timestamp: 2026-12-16T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -55,11 +55,29 @@ satisfy a bounded subset only when the remaining owner dependencies are named.
 
 ## Installed Session timeline increment
 
-On the [local website](br-011-local-history-startup.md), let the reader choose
-a project and Session without knowing record IDs. With or without an Action or
-Plan, the reader must be able to follow the request, participating agents,
-native assignments and child activity, findings, decisions, failed attempts,
-corrections and verification as far as recorded. Make that sequence readable
+On the read-only localhost [website](br-011-local-history-startup.md), let the
+operator choose a participating local OpenCode project and find current or
+past Sessions without record IDs, including archived, child and unplanned
+Sessions. From a Session, show the operator what the work aimed to
+accomplish, any associated Plans and tasks, what was assigned and to whom,
+and how work was carried out: who acted, the tools, calls and methods they
+used, decisions, failed attempts, corrections and verification. Make eligible
+retained history as well as eligible current work available automatically,
+without pairing or manual publication. A Session need not have run in the
+serving process to be readable from an independently eligible retained
+source. Provide selective drill-down to the relevant records and permitted
+originals, and return to the same Session and context. Omit the primary chat
+transcript from the website, not separately eligible engineering context.
+Show the actual dispatch prompt and subagent return only when each is
+authorized and tied to that exact call; otherwise distinguish a supported
+summary, observation or report from an unavailable exact value. A family link
+or launch receipt is not proof of delivery, effective instructions, execution
+or completion. Show eligible methods and evidence without borrowing another
+caller's permissions. Where a source is missing, restricted, changed or
+cannot establish attribution, qualify coverage without exposing protected
+contents or their existence. Do not imply that unrecorded or unavailable work
+did not occur. History reading neither changes source access nor authorizes
+new capture, retention or external disclosure. Make the sequence readable
 without assembling raw conversations or running separate tool requests.
 Order comparable events by established chronology; distinguish uncertain order.
 Proximity alone establishes neither overlap nor causation. Preserve native
@@ -79,6 +97,23 @@ with keyboard switching in both directions without changing the selected
 Session. Show intended work by Plan structure and status, identifying its
 Action and revision. Keep historical attribution under BR-002. No Plan editing
 or creation. A Session read never authorizes a linked Action or Plan.
+
+For each separately readable associated Plan, show its existing name
+verbatim, identify the owning Action and the saved Plan revision, and use the
+stored names of its tasks verbatim. If the Plan is named by its Action, use
+the Action's existing title as the Plan name in that context. Let the reader
+expand that Plan's saved intended work and descriptions without changing the
+Session or mixing revisions. Show ordinary eligible saved planning
+information as written, including an intended outcome, planning context and
+acceptance criteria when present and eligible. Where no description is
+saved, do not invent one or substitute other records. Plan names and their
+disclosures are available on the next eligible read; no specially written
+labels, re-save, per-Plan publish or approval step. Expansion changes
+presentation, not disclosure authority. This applies to ordinary Plan content
+in the read-only local-site audience, not to primary chat, raw native
+originals, protected or enriched material, or unrelated records. Copying
+excluded content into a Plan does not make it eligible. Preserve separate
+contributor eligibility and the existing withholding and redisplay rules.
 
 Keep every evidenced, reader-visible Session–Action association, including
 Actions without a visible Plan. Let the reader choose among all separately
@@ -112,6 +147,32 @@ account of failure, correction and verification with actual sources and the
 equivalent programmatic reads. Controlled cases can supplement this proof
 for ambiguous associations, changed revisions, missing evidence and denied
 access; planted examples alone cannot establish readability on genuine work.
+The installed multiple-Plan example uses existing names with punctuation and
+case, shows the matching name and saved revision, expands actual eligible
+saved details independently, and compares with the saved revisions; include
+a missing-description case and a denied or foreign contributor (including
+protected copied text), with no leaked hints or stale redisplay and the
+independent Timeline retained.
+
+In the ordinary installed browser and on the shared permitted read, follow a
+genuine operator-selected past Session produced through normal OpenCode work
+before the serving instance started (or ended in a previous process; a fresh
+read after restart, no stale handles or manufactured rows). Show a real goal,
+a saved Plan, task and revision, and a useful work trail to an actual
+permitted method or tool call and its underlying ordinary evidence; compare
+with authorized retained sources. Exercise earlier work against a changed or
+current revision, reported against observed results, two independently
+expandable Plans on a genuine multi-Action Session, and genuine unplanned work
+with a failure, correction and verification. Where the exact assignment path
+is eligible, follow the call into child evidence, inspect an eligible original
+and return with context and focus; test reuse or a delayed return so that a
+family link, receipt or status cannot pass as an exact assignment or success.
+Also demonstrate controlled partial, compacted, missing, denied or wrong-scope
+sources: no false absence, no protected hints, and independently eligible
+history stays available. If the exact assignment or an ordinary original
+cannot be supported, mark the affected proof unmet; progress may claim a
+named bounded subset only, not parent completion.
+
 This does not complete all #227 or QS-006 qualification, certify accessibility,
 run Evaluator, expand semantic capture or confer authoritative disposition.
 
@@ -121,6 +182,13 @@ run Evaluator, expand semantic capture or confer authoritative disposition.
   Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`: same-Session view switch
   `5ed61997-2eec-48af-9cf4-bb8070f1de2f` and multiple Actions and Plans
   `ea24432b-5b57-49b3-8cee-c7a130255cc9`.
+- Operator's direct decisions on the same Action: verbatim, expandable Plans
+  `07809f57-e0e8-4c0a-9530-e3e8a3c12e2c` and the site's purpose for the
+  operator's own current and past work `79c64835-b98c-4c1f-b826-f0c63d57f39e`,
+  with the earlier `26d7a2da`, `564aa279`, `cfd42b2a`, `cbbab647` and
+  `a47d738d`; transferred from the specifier's reconciliations
+  `dddabd44-54ee-4c14-bf40-a31429b7f009` and
+  `f2f8bc8e-3772-4db9-997e-4c10e4e11cd9`.
 
 - [Issue #227 — accepted layered engineering history direction](https://github.com/bateau84/loom/issues/227).
 - [BR-001 — Preserve execution attribution](br-001-preserve-execution-attribution.md), [BR-002 — Preserve historical work scopes](br-002-preserve-historical-work-scopes.md), [BR-004 — Actual review basis and qualified findings](br-004-preserve-review-basis-and-verdict.md) and [BR-005 — Source evidence and gaps](br-005-expose-source-evidence-and-gaps.md).
@@ -130,3 +198,4 @@ run Evaluator, expand semantic capture or confer authoritative disposition.
 
 - [Layered engineering history architecture](../../../architecture/design/ard-008-learning-engineering-history.md), with its explicit first-delivery boundary.
 - [QS-006 — Progressive history navigation](../../quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md).
+- [Session–Action associations and Plans by Action (ADR-006)](../../../architecture/decisions/adr-006-session-action-associations-and-plans.md), proposed, for the Plan view of the installed increment.

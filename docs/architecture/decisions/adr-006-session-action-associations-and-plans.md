@@ -1,7 +1,7 @@
 ---
 type: Architectural Decision
 title: ADR-006 — Show a Session's associated Actions and their saved Plans on the local site
-description: "Plan view (M2) from existing Loom Store sources: the selected Session's own direct ties to Actions, each Action's saved Plan verbatim with expandable details, reported progress and task links, one read snapshot per answer, two routes behind the ADR-004 gate."
+description: "Plan view (M2) from existing Loom Store sources: the selected Session's own direct ties to Actions, each Action's saved Plan verbatim with expandable details and reported progress, exact independent exclusions, one read snapshot per answer, two routes behind the ADR-004 gate; task links as a separate increment."
 tags: [architecture, history, dashboard, sessions, plans]
 timestamp: 2026-12-16T00:00:00Z
 ---
@@ -72,8 +72,9 @@ completion reports (evidence drill-down, M3).
 - [ADR-004 — neutral Session catalog without pairing](adr-004-local-host-session-catalog-without-pairing.md):
   gate, limits, Session handle table, single unavailable answer.
 - [ADR-005 — witnessed Session timeline](adr-005-live-witnessed-session-timeline.md):
-  the Timeline stays as it is apart from the `entry` key of "Task links";
-  ties, Plans and progress do not use the witness.
+  the Timeline and its wire stay as they are; ties, Plans and progress do not
+  use the witness. Only the separate task-link increment (Part B) would amend
+  the journal wire.
 
 ## Real constraints
 
@@ -109,7 +110,7 @@ unchanged here (see "Derived restrictions").
 | Task name | Node `title` | Verbatim. |
 | Task details | Node `outcome`, `context`, `criteria` | Verbatim when saved; absent keys when not saved, never substituted. |
 | Planning details | Node `agent`, `roles`, `skills` | Verbatim, labelled as planned agent, roles and skills, not as the description (`dddabd44` defines the description as outcome, context and criteria). |
-| Progress | `progressSnapshot` | `state`, `reason`, and for a report: the reported revision, reporting agent (A1 rule), report time and, when established, a link to the report's journal entry (see "Task links"). |
+| Progress | `progressSnapshot` and the deciding report row | `state` and `reason` as Loom derives them, and the last report: its kind (`completion` or `reopen`), its own recorded revision (a completion's `work_ref.plan_revision`; a reopening's `data.plan_revision`, `src/collaboration.ts:240–253`), its configured agent ID (A1 rule) and its recorded time (`created_at`). Who acted and when are in scope (`f2f8bc8e`, `79c64835`); the report text and the reporting Session are not shown. |
 | Not in any answer | — | Report text, record IDs, ledger positions, native Session IDs, Store IDs, paths, other Actions. |
 
 All text is rendered as inert, selectable text; nothing in it is followed,
@@ -125,9 +126,12 @@ linked or interpreted.
   `dashboardActions`; `server.ts` passes it to `startDashboardListener`.
 - **Projection:** two owner-only, synchronous, read-only `EngineeringHistory`
   methods, `sessionActions(sessionID, page)` and `sessionPlan(sessionID,
-  actionID)`, each inside one `withOwnerSnapshots` read. Ties use the
-  existing guards (`requireLegacyScope`) and exclude semantically classified
-  rows; statuses use `Collaboration.progressSnapshot`.
+  actionID)`, each inside one `withOwnerSnapshots` read. Statuses use
+  `Collaboration.progressSnapshot`. Restricted rows are handled as in
+  "Independent exclusions": ties **filter** classified rows per tie kind and
+  never call the throwing guards (`requireLegacyScope`, `requireLegacyLedger`,
+  `src/store.ts:265–275`, `src/semantic-reader.ts:187–197`) over a whole
+  Session or pair.
 - **Handles:** a random handle of at least 128 bits per (owner generation,
   Session, Action), accepted only with its own Session handle; 2000 entries,
   cleared on dispose. A handle is issued only for an Action tied to that
@@ -135,9 +139,8 @@ linked or interpreted.
   Action. The Action ID itself is never a route input.
 - **Programmatic read:** the same loopback routes (`a47d738d`). No Loom tool
   or MCP operation is added.
-- **Witness:** used only to decide whether a task link can be offered (see
-  "Task links"); ties, Plans and progress never depend on it.
-- **Not used:** native permission checks, host reads, the catalog's `select`.
+- **Not used:** the witness, native permission checks, host reads, the
+  catalog's `select`. (Part B, task links, would use the journal owner.)
 
 ## Routes and wire
 
@@ -177,12 +180,17 @@ gate gets an empty 400.
   "session": { "handle": "…", "label": "Session 4" },
   "action": { "handle": "…", "title": "Fix cache expiry" },
   "plan": {
-    "state": "saved", "revision": 3, "saved_by": "planner",
+    "state": "saved", "revision": 3, "saved_by": "planner", "progress": "shown",
     "nodes": [
       { "id": "fix", "kind": "task", "title": "Correct TTL (v2)", "parent": "m1", "depends_on": ["repro"],
         "outcome": "…", "criteria": ["…"],
-        "progress": { "state": "needs-reconfirmation", "reported_revision": 2, "reported_by": "coder",
-                      "reported_at": "2026-12-15T12:07:00.000Z" } }
+        "progress": { "state": "needs-reconfirmation",
+                      "last_report": { "kind": "completion", "revision": 2, "agent": "coder",
+                                       "recorded_at": "2026-12-15T12:07:00.000Z" } } },
+      { "id": "repro", "kind": "task", "title": "Reproduce stale reads", "parent": "m1", "depends_on": [],
+        "progress": { "state": "open",
+                      "last_report": { "kind": "reopen", "revision": 2, "agent": "reviewer",
+                                       "recorded_at": "2026-12-15T12:30:00.000Z" } } }
     ]
   }
 }
@@ -192,8 +200,13 @@ gate gets an empty 400.
   stored characters (`src/model.ts:17,99`). No node paging, so details never
   come from another revision.
 - Optional node keys appear only when saved: `outcome`, `context`,
-  `criteria`, `agent`, `roles`, `skills`. `progress.reason` appears for
-  `validity-unknown` (`processing-limit`).
+  `criteria`, `agent`, `roles`, `skills`. `progress.reason` appears only
+  where Loom's derivation gives one (`processing-limit` for
+  `validity-unknown`); `last_report` appears only when a report exists.
+- `plan.progress` is `shown` or `withheld`. `withheld` means a status input
+  is independently restricted (see "Independent exclusions"); then no node
+  has a `progress` key and the page says "Progress isn't available for this
+  Plan", the same words whatever the cause. Plan text is still shown.
 - `plan.state` `none` or `unavailable` carries no other keys.
 
 ## Release block
@@ -208,9 +221,27 @@ One synchronous block, no `await`, callback, timer or host read:
    current Plan row and the progress inputs.
 4. Issue handles, serialize, hand to the response.
 
-Any exception gives unavailable. There is no mutable restriction to hold
-through the hand-over: Actions and Plans carry none, and ledger rows that
-are classified or legacy-affected are excluded inside the same read.
+Any unexpected exception gives unavailable. Restricted inputs are not
+exceptions: they are filtered or withheld inside the same read as described
+in "Independent exclusions", so one restricted row never takes down the list,
+another Action's Plan or the Timeline. Actions and Plans carry no restriction
+of their own, so nothing else must be held through the hand-over.
+
+**Redisplay.** The page never redisplays a stored answer. Back, Forward, a
+named return and a revision mismatch all re-read through the same routes, so
+every exclusion is applied again (DS-004 "Recheck eligibility before
+redisplaying material").
+
+## Independent exclusions
+
+What is enforced, exactly:
+
+| Exclusion | Mechanism | Effect |
+| --- | --- | --- |
+| Native originals, primary transcript, protected and enriched stores (learning and evaluation databases, semantic record bodies) | Never read: the routes read only the `actions`, `plans` and `focus` tables and ledger rows' `action_id`, `session_id`, kind and progress fields | Cannot reach the wire. |
+| Semantically classified ledger rows (`ledger_semantic_classification`) | **Ties:** an `activity` tie counts only unclassified rows (`NOT classifiedLedgerSQL`), per (Session, Action); `plan-save` and `selection` ties do not read the ledger and stand on their own. **Progress:** if any `completion` or `reopen` row of the Action is classified, `progressSnapshot` raises the classification error (`requireLegacyLedger`, `src/collaboration.ts:449`); the owner catches that error for this Plan only and returns `progress: "withheld"`. | A tie that rests only on restricted rows is absent, with no hint; other ties, Actions and the Timeline are unaffected. No status is computed from part of its inputs. |
+| Classification not yet admitted for the current schema generation (`classificationAdmitted` false) | Checked first, without revalidating the whole ledger (as `sessionTimeline` does) | The actions route answers unavailable, because `activity` ties cannot be told apart from restricted ones; the Plan route returns `progress: "withheld"`. The Timeline keeps its own ADR-005 behaviour. |
+| Text copied into a Plan or Action field from an excluded source | **Unsupported.** Actions and Plans have no restriction or provenance field (`src/model.ts:3–5`), and no source can recognise copied text, even text someone knows to be there. | Saved text is shown as written. `dddabd44`'s clause "Copying excluded content into a Plan does not make it eligible" holds only through the rows above: the copy never makes its source readable, and nothing in Plan text is followed. Detecting or withholding an arbitrary copy is a stated limit of this realization, for the specifier and General to record; it is not a new requirement here. **Conflict to resolve with the requirement owner:** BR-010's verification asks for "a denied or foreign contributor (including protected copied text)" with no leaked hints. That passes when the protected text sits in an independently restricted input (a classified row: its tie or progress is withheld). It cannot pass when protected text was pasted into a Plan or Action field, which this realization shows as written. |
 
 ## Derived restrictions and their reconciliation
 
@@ -238,9 +269,9 @@ follows:
 - A saved Plan has no name of its own; its panel uses the owning Action's
   title (`dddabd44`) and shows the saved revision.
 - Actions are named by their titles, not numbers.
-- A task links to a journal entry only when the report behind its status is a
-  verified entry of an available journal (see "Task links"); otherwise the
-  task shows its status without a link.
+- The core Plan view shows a task's status and last report without a link to
+  a journal entry; the link is the separate increment in "Task links
+  (Part B)".
 
 Scenarios covered: SC-008 (no Plan control for an unplanned Session), SC-010
 (two Plans by Action, a Plan revised after a report, an empty saved Plan, one
@@ -249,40 +280,43 @@ fresh read). How the specifier's clauses are realized:
 
 - **"Copying excluded content into a Plan does not make it eligible"**
   (`dddabd44`) and "not a blanket grant to underlying raw reads" (`f2f8bc8e`):
-  Plan text never makes any other record, source or reference readable;
-  nothing in it is followed; the routes never read protected, enriched,
-  native original or transcript sources. No source can recognise pasted text
-  inside a saved field, so the clause is enforced at the source boundary, not
-  by inspecting text.
+  realized by the exclusions in "Independent exclusions", with arbitrary-copy
+  detection stated there as unsupported.
 - **No same-Store origin shortcut** (`f2f8bc8e`): Plan view makes no claim
   about where work ran. Its ties are the selected Session's own records,
   identified by the native Session ID Loom wrote from the host tool context
   or hook event, for a Session the catalog admitted.
 
-## Task links
+## Task links (Part B, separate increment)
 
 DS-004 and SC-010 let the reader follow a task to "the exact related journal
-entry when established". The accepted journal wire (ADR-005 §B) gives facts
-no identity, so a link needs one small addition:
+entry when established". This is **not part of the core Plan view (t2-2)**,
+which neither changes nor depends on the journal wire. It is a separate,
+coordinated change, scheduled by General after t2-2:
 
-- **Journal (ADR-005 §B amendment):** each released fact gains one key,
-  `entry`: an opaque 64-hex token per (owner generation, record), stable
-  across pages, held by the journal owner. It reveals nothing else. Fact keys
-  become `kind`, `recorded_at`, `agent`, `entry`.
-- **Plan answer:** `progress.entry` is `{ "session": <Session handle>,
-  "entry": <token> }` when the report row that decides the status is an
-  admitted fact of a Session whose journal verifies now (`witness.eligible`,
-  checked in the same synchronous block); otherwise absent.
+- **Journal wire amendment (ADR-005 §B), applied together with its page
+  parser:** each released fact gains one key, `entry`, an opaque 64-hex token
+  per (owner generation, record), stable across pages, held by the journal
+  owner. The page's strict parser accepts exactly `agent`, `kind`,
+  `recorded_at` today (`src/dashboard-page.ts:260`), so the wire and the
+  parser change in the same commit, with ADR-005 updated.
+- **Exact membership:** a task offers a link only when its deciding report
+  row (a `completion` shown as `completion-reported`, a `reopen` shown as
+  `reopened`) is, by record identity, a fact that the reporting Session's
+  journal releases in a verification performed in the same synchronous block
+  (`sessionTimeline` over that Session's admitted rows). Matching by time,
+  agent or kind is never used.
+- **Plan answer:** `progress.last_report.entry = { "session": <Session handle>,
+  "entry": <token> }` only in that case.
 - **Page:** the link opens that Session's journal as a new destination, reads
   pages until the token appears (at most 1,000 pages, as for a named return),
-  focuses the entry, and Back returns to the Plan with the task focused. If
-  the entry is no longer found, the view is "This view changed".
+  focuses the entry, and Back returns to the Plan with the task focused; an
+  entry no longer found gives "This view changed".
 
-**Gap:** a report recorded before the serving instance started, or not
-witnessed by it, has no journal entry today, because the journal still
-releases only witnessed rows (ADR-005). Its task shows the status without a
-link until the journal's retained-history scope is decided (see "Derived
-restrictions"). Report text stays with evidence drill-down (M3).
+**Limit:** a report the journal does not release (recorded before the serving
+instance started, or not witnessed by it) gets no link until the journal's
+retained-history scope is decided (see "Derived restrictions"). Report text
+stays with evidence drill-down (M3).
 
 ## Reuse of the earlier partial projection
 
@@ -292,7 +326,7 @@ result `ab037a6a`) stays preserved and is now largely compatible:
 | Part | Disposition |
 | --- | --- |
 | `Collaboration.progressSnapshot` | **Port**; `progress` is unchanged between `d85d320` and `f964f140` (`src/collaboration.ts:471–481`). |
-| Tie routing in `sessionAction`: selection, ledger activity, Plan save, with `requireLegacyScope` | **Port** as the synchronous tie derivation. |
+| Tie routing in `sessionAction`: selection, ledger activity, Plan save | **Port** as the synchronous tie derivation, **replacing** its pair-wide `requireLegacyScope` throw with the per-tie classification filter of "Independent exclusions". |
 | `plan.revision === 0` versus empty Plan; progress equal to `collaboration.progress` after completion and replanning; ties independently supported | **Port the tests.** |
 | `async authorize` callback, `contributors` list, version digest and node paging | **Not adopted**: no implementer under local trust, and node paging is unnecessary for one bounded revision. |
 | Its BR-010, BR-011, index and log edits | **Not reused**; stale. |
@@ -321,11 +355,13 @@ no native caller; they retire when this decision is accepted.
 - **Negative:** a Session with no Loom record under an Action shows no
   association; report text waits for M3; every Plan request reads up to one
   full revision.
-- **Neutral:** ADR-004's catalog and ADR-005's journal are unchanged.
+- **Neutral:** ADR-004's catalog and ADR-005's journal are unchanged by the
+  core; Part B amends the journal wire separately.
 
 **Reconsider if** the journal's retained-history scope changes (then task
-links cover past reports), or Loom gains a Plan-level name or description
-field.
+links cover past reports), Loom gains a Plan-level name or description field,
+or Loom gains a restriction or provenance field for Plan or Action text (then
+copied excluded text could be withheld).
 
 ## Confirmation
 
@@ -349,23 +385,47 @@ coder; independent review afterwards):
    the page shows nothing in their place.
 7. **Plan states:** no saved revision gives `none`; an empty saved revision
    gives `saved` with `nodes: []`; an oversized stored Plan gives `unavailable`.
-8. **Progress:** after a completion and a replanning, states and reported
-   revisions equal `loom_record` progress for the same snapshot.
+8. **Progress:** after a completion and a replanning, states equal
+   `loom_record` progress for the same snapshot and `last_report.revision` is
+   the completion's `work_ref.plan_revision`. After a completion, a reopening
+   at revision 2 and a replanning to revision 3, the task is `open` with
+   `last_report` `{ kind: "reopen", revision: 2 }`, not 3. Agent and time equal
+   the report row's `agent` (A1 rule) and `created_at`.
 9. **Selection:** clearing S's selection removes the `selection` tie on the
    next read.
 10. **Revision change:** a save between the list and the Plan request gives a
     self-consistent new revision; the page shows "This view changed" on a
     mismatch and never mixes revisions.
-11. **Exclusions:** classified and legacy-affected ledger rows create no tie;
-    no answer contains report text, record IDs, ledger positions, native
-    Session IDs, Store IDs or paths.
-12. **Release block:** a probe shows nothing yields between the read and the
+11. **Restricted tie only:** S's only rows under A are classified: A is
+    absent from S's list, the answer is byte-identical to one without those
+    rows, S's other Actions are listed, and S's Timeline answer is unchanged.
+    The same with a `plan-save` tie for A as well: A is listed with
+    `ties: ["plan-save"]` only.
+12. **Restricted status input:** one `completion` row of A is classified: A's
+    Plan answer has `progress: "withheld"`, no node has `progress`, all Plan
+    text is present, and another Action's Plan in the same Session shows its
+    progress.
+13. **Classification not admitted:** the actions route answers unavailable,
+    the Plan route answers `progress: "withheld"`, and the Timeline follows
+    ADR-005; no whole-ledger revalidation runs inside the request.
+14. **Redisplay:** after a status input becomes classified, Back re-reads and
+    shows `withheld`; no earlier answer is redisplayed.
+15. **Copied text (limit):** text from an excluded source saved into a Plan
+    field is shown as written and makes nothing else readable; no reference
+    in Plan text is followed. This records the stated limit; it is not a pass
+    for detection.
+16. **Never in any answer:** report text, the reporting Session, record IDs,
+    ledger positions, native Session IDs, Store IDs or paths.
+17. **Release block:** a probe shows nothing yields between the read and the
     hand-over.
-13. **Task links:** a completion recorded in a witnessed Session gives
-    `progress.entry`; following it focuses that fact in that Session's
-    journal and Back returns to the task; a report from before the owner
-    started, or from a Session whose journal no longer verifies, gives no
-    `entry`; the journal's other keys and order are unchanged.
+18. **Journal untouched:** the journal route's bytes are unchanged by the
+    core; its page parser still accepts exactly three fact keys.
+
+Part B (task links), when scheduled: a completion released by a witnessed
+Session's journal gives `last_report.entry` and following it focuses that
+exact fact; a report the journal does not release gives no `entry`; matching
+by time, agent or kind never produces one; the amended parser accepts the
+fourth key and rejects any other.
 
 Installed (E2E-002; owner: reviewer; ordinary installed plugin, desktop
 browser, genuine work; fixture data cannot qualify): BR-010 "Increment
@@ -379,8 +439,10 @@ verification" with the additions of `dddabd44` and `f2f8bc8e`:
 - an earlier report against a changed revision (SC-010);
 - names with punctuation and case and a task without details, compared with
   `loom_plan` read and `loom_record` progress;
-- a task link followed into the journal and back, where the report is
-  witnessed.
+- a controlled restricted input (classified status row) showing withheld
+  progress, with the Timeline and other Plans intact;
+- only once Part B ships: a task link followed into the journal and back,
+  where the report is released by that journal.
 
 ## Revision history
 
@@ -397,19 +459,33 @@ verification" with the additions of `dddabd44` and `f2f8bc8e`:
   design"); the mutable-restriction point no longer applies, because no
   restriction exists on Actions or Plans to hold; selection is current
   selection only; and task links are added from DS-004 and SC-010.
+- **Correction after QA `7f0dc5cf` (concern `9ae2ba2a`).** Accepted, no
+  change to the core: (1) arbitrary-copy detection is stated as unsupported
+  and the enforced exclusions are listed exactly; (2) restricted ledger rows
+  are filtered per tie and withhold only that Plan's progress, instead of the
+  throwing guards taking down the list or Timeline; (3) a reopening keeps its
+  own recorded revision (`data.plan_revision`) apart from a completion's
+  `work_ref`; (4) the reporter's agent and time are stated as in scope, the
+  report text and reporting Session as not; (5) task links are split into
+  Part B with exact report membership and a coordinated journal wire and
+  parser change, so t2-2 does not touch ADR-005's wire.
 
-## Changes to other documents (apply at integration)
+## Changes to other documents
 
-Not applied here; shared files are written by the integrator.
+**Applied on this branch:** BR-010, with the specifier's text from
+`f2f8bc8e` and the Plan insert and verification addition of `dddabd44`,
+their sources, and this ADR under "Realized by". General reconciles it at
+integration.
 
-- **Decisions index** and **architecture log:** add ADR-006.
+**For the integrator (shared files, not applied here):**
+
+- **Decisions index** and **architecture log:** add ADR-006; **requirements
+  log** and the learning-retrospectives index entry for BR-010.
 - **ADR-004** "What source eligibility is still needed?": Plans row points here.
 - **DS-004** "Plan · what was intended": Related Actions show title, goal,
   state and ties; "No saved Plan" and "Plan unavailable"; task details and
-  planning details expand; progress shows reporting agent, time and
-  revision; "Revision r"; "This view changed" on mismatch.
-- **BR-010:** the specifier's text from `f2f8bc8e` with the Plan insert of
-  `dddabd44`, and this ADR under "Realized by" (General transfers it; no
-  architecture wording is added to the requirement).
-- **ADR-005 §B:** the `entry` key from "Task links" (fact keys and
-  confirmation).
+  planning details expand; last report shows kind, agent, time and revision;
+  "Progress isn't available for this Plan"; "Revision r"; "This view
+  changed" on mismatch. "Entry and access": the replacement text in
+  `f2f8bc8e` (DS owner's wording).
+- **ADR-005 §B:** only with Part B: the `entry` key, fact-key list and parser.
