@@ -190,8 +190,9 @@ try {
     { operation: "read" }, { operation: "save", action_id: action.id, nodes: [] },
     { operation: "save", action_id: action.id, expected_revision: 1 },
   )
-  add("trace", true, { operation: "timeline" })
+  add("trace", true, { operation: "timeline" }, { operation: "timeline", response_format: "json" })
   add("trace", false,
+    { operation: "children", response_format: "html" }, { operation: "timeline", response_format: "markdown" },
     { operation: "source", fields: ["status"] }, { operation: "source", message_id: "message", fields: ["status"] },
     { operation: "source", message_id: "message", part_id: "part" },
   )

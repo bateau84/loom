@@ -22,6 +22,44 @@ The pinned Promise SDK does **not** expose a full native message history method.
 
 For every relevant Session, follow `next_cursor` until null. Each page has page-scoped metrics and tool statuses; `total_events` is unknown (`null`) until the final page. The result includes source message/call IDs, event types, agent, model, tool names/status, skill load names, possible delegation targets, page counts and reported token/cost values. Code Mode wrappers such as `functions.exec` are marked **opaque**, because embedded tool calls and hidden delegation are not established by the native message. Dispatch prompt excerpts and user/assistant excerpts require explicit `include_text:true`. Original text is clipped to the requested excerpt budget **before** credential matching, avoiding full-message regex work; an incomplete trailing whitespace-delimited word is withheld and marked `[TRUNCATED]`. Long uninterrupted text may yield only this marker. Excerpts mask common credential assignments (including prefixed environment variables), token patterns, incomplete private-key blocks and authenticated connection URLs on a best-effort basis. Other secrets and private content may still pass; review sensitive sources before opting in. **Permission to inspect a source is not permission to quote, publish, or persist its raw content.** It never returns raw tool outputs, arbitrary input argument values, full skills, attachments, private reasoning or raw whole transcripts. Structured user skill attachments yield `requested_skills` identifiers, separate from confirmed `skill_loaded` events. Paging projects only the requested events; provided JSON still must be parsed on each page, so repeated reads of large exports remain a known cost. `include_text` is still sensitive; inspect and redact before quoting.
 
+## Read usage on one page
+
+Pass this input to `loom_trace` and open the returned HTML in a browser.
+The page works offline. Handle it as private Session data. Omit
+`response_format` for the same evidence as JSON.
+
+```json
+{"operation":"timeline","response_format":"html","limit":25}
+```
+
+Expand a step to see its agent, model, calls and dispatches. **Projected
+source** shows the event fields and original message and call IDs. For the
+next page, repeat the request with the returned cursor in `cursor`. If a
+step spans pages, its usage belongs to the page with the step header.
+
+The three subtotals can have different coverage. Suppose one step reports
+only 20 input tokens, another reports 20 input tokens and zero output and
+cost, and a third reports 40 input tokens, 10 output tokens and USD 0.04.
+
+| Field | Page subtotal | Steps reporting |
+| --- | ---: | ---: |
+| Input tokens | 80 | 3 of 3 |
+| Output tokens | 10 | 2 of 3 |
+| Cost in USD | 0.04 | 2 of 3 |
+
+In JSON, compare each field in `result.reported_steps` with
+`result.metrics.assistant_steps`. The matching fields in `result.metrics`
+are `tokens_input`, `tokens_output` and `cost_usd`. A reported zero counts.
+When no step reports a field, the numeric sum stays zero for compatibility
+and the HTML displays **Unknown**. The event itself omits missing fields.
+JSON sums use floating-point arithmetic without rounding costs to six decimal
+places, so a small positive charge remains visible. Treat these as estimates.
+
+Even full coverage on one page leaves the cost of the whole objective
+unknown. Earlier history and child Sessions may be missing. The provider's
+input count cannot tell you how many tokens came from a particular skill or
+how much space Loom used for the selected task.
+
 ## Permission and location boundaries
 
 - Native message context is limited to the calling Session. Another Session requires a separately supplied authorized export; shared project/workspace membership does not grant direct context access. Child enumeration is restricted to the caller's native Session family, with bounded ancestor checks.
