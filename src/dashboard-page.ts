@@ -10,7 +10,9 @@ import { createHash } from "node:crypto"
 // that decided its status, its Parent and Child Session links, the Actions Loom's records
 // tie to that Session and each one's saved Plan as written, and honest limits. No record
 // ID, ledger position, native ID, tool input or output, or fingerprint value ever reaches
-// it. Every label, name, handle, agent and every piece of authored text is set with
+// it. The journal sits beside a supporting column of the agents the loaded entries name and the Related Actions; a portrait is
+// drawn only for a configured agent named exactly as one of the study's five, and the fixed coverage note is behind a native
+// disclosure next to a short visible qualification. Every label, name, handle, agent and every piece of authored text is set with
 // textContent and never interpreted as markup, a link target or an address. Navigation
 // state lives in history.state (the view, Timeline or Plan, and the entries opened by
 // their entry handles); the address stays "/" and carries no handle.
@@ -47,7 +49,7 @@ button:hover{background:#1e4456}
 button.quiet{background:#faf9f4;color:#142f3c}
 button.quiet:hover{background:#e2e6df}
 button[aria-disabled=true]{background:#efefe7;color:#53656b;border-style:dashed;cursor:not-allowed}
-main{padding:34px clamp(20px,4vw,56px) 80px;max-width:820px;overflow-wrap:anywhere}
+main{padding:34px clamp(20px,4vw,70px) 80px;min-width:0;overflow-wrap:anywhere}
 h1{font:normal clamp(31px,3.2vw,44px)/1.16 Georgia,serif;letter-spacing:-.035em;margin:9px 0 14px}
 h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .intro{max-width:68ch;color:#41575c;margin-bottom:16px}
@@ -62,18 +64,32 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .family p{margin:0 0 6px}
 .family ul{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 .family a{display:inline-block;min-height:44px;padding:9px 14px;border:1px solid #c6cec6;background:#fffef9}
-.day{font:normal 22px/1.25 Georgia,serif;margin:26px 0 6px;padding-top:12px;border-top:3px solid #142f3c}
+.day{font:normal 20px/1.25 Georgia,serif;margin:26px 0 14px;padding:0 0 6px;border-bottom:1px solid #d8dcd4}
 .events{margin:0 0 8px;padding:0;list-style:none}
-.events>li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:2px 14px;padding:12px 4px;border-bottom:1px solid #d8dcd4}
-.events time{font:13px ui-monospace,monospace;color:#53656b;padding-top:3px}
-.events .kind{font:700 12px ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
-.events .qual{display:block;color:#53656b;font-size:13px}
-.events>li.tie{border-left:3px solid #b35425;padding-left:10px}
-.events .tie.qual{color:#973b17}
-.events>li>div{min-width:0}
-.what{margin:4px 0}
-.what p{margin:2px 0}
-.disclose{margin:6px 0 0}
+.events>li{position:relative;display:grid;grid-template-columns:5.75em 43px minmax(0,1fr);gap:0 13px;padding:0 0 25px}
+.events>li:not(:last-child)::before{content:"";position:absolute;top:50px;bottom:3px;left:calc(5.75em + 13px + 21px);border-left:1px solid #abbdb5}
+.events time{font:13px/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;white-space:nowrap;color:#53656b;padding-top:12px}
+.entry{min-width:0}
+.entry.warn{padding:13px 16px 10px;border-left:3px solid #b35425;background:#faeee2}
+.by{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;font-size:14px;margin:3px 0 4px}
+.actor{font-weight:700}
+.kind{font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
+.warn .kind{color:#973b17}
+.qual{display:block;color:#53656b;font-size:13px}
+.events .tie.qual{color:#41575c;font-weight:650}
+.what{margin:2px 0}
+.what h3{font:650 17px/1.36 system-ui,sans-serif;margin:0 0 4px}
+.what p{margin:5px 0;font-size:15px;color:#374d55;max-width:68ch}
+.disclose{margin:2px 0 0}
+button.disclose{display:inline-flex;align-items:center;gap:6px;min-height:32px;min-width:24px;padding:3px 6px 3px 0;border:0;border-radius:2px;background:none;color:#146454;font:600 14px/1.4 system-ui,sans-serif;text-decoration:underline;text-underline-offset:4px}
+button.disclose::before{content:"\25B8";content:"\25B8" / "";text-decoration:none}
+button.disclose[aria-expanded=true]::before{content:"\25BE";content:"\25BE" / ""}
+button.disclose:hover{background:#e5ece4}
+button.disclose:active{background:#d9e7dc}
+.face{display:block;flex:none;width:43px;height:43px;border-radius:50%;overflow:hidden;box-shadow:0 0 0 1px #182d3522}
+.face svg{display:block;width:100%;height:100%}
+.face.mono{display:flex;align-items:center;justify-content:center;background:#e3e6de;color:#2f4a50;font:700 17px/1 system-ui,sans-serif}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
 .detail{margin:8px 0 4px;padding:10px 14px;background:#eff0e9;border-left:3px solid #728988}
 .detail p{margin:6px 0}
 .detail ul{padding-left:18px;list-style:disc;margin:4px 0}
@@ -87,12 +103,27 @@ bdi{unicode-bidi:isolate}
 .views a[aria-current]{border-bottom-color:#146454;color:#146454;text-decoration:underline;text-decoration-thickness:2px}
 h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate}
-.related{margin:0 0 20px;border:1px solid #c6cec6;background:#f0f2eb;padding:0 16px}
-.related summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:#146454;font-weight:650}
+.columns{margin-top:20px;display:grid;grid-template-columns:minmax(0,1fr) 254px;grid-template-areas:"stream desk";gap:clamp(22px,3.5vw,64px);align-items:start}
+.columns.solo{grid-template-columns:minmax(0,1fr);grid-template-areas:"stream"}
+.stream{grid-area:stream;min-width:0}
+.desk{grid-area:desk;min-width:0;border-top:3px solid #142f3c;padding-top:12px}
+.desk h2{font:normal 24px/1.2 Georgia,serif;margin:4px 0 10px}
+.desk .note{margin:8px 0}
+.roster li{display:flex;align-items:center;gap:11px;padding:9px 3px;border-bottom:1px solid #d8dcd4;font-size:14px;font-weight:650}
+.roster small{display:block;color:#53656b;font-size:12px;font-weight:400}
+.related{margin:22px 0 0}
+.related summary{display:flex;align-items:center;min-height:32px;cursor:pointer;color:#146454;font-size:14px;font-weight:650}
 .related li{padding:12px 0;border-top:1px solid #d8dcd4}
 .related .name{font-weight:700}
 .related p{margin:2px 0}
 .related a{display:inline-block;min-height:44px;padding:10px 0}
+.jhead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
+.lead{margin:0 0 4px;max-width:68ch;color:#374d55}
+.coverage{margin:0 0 6px}
+.coverage summary{display:flex;align-items:center;min-height:32px;width:max-content;max-width:100%;cursor:pointer;color:#146454;font-size:14px;font-weight:650}
+.related summary::before,.coverage summary::before{content:"\25B8";content:"\25B8" / "";margin-right:6px}
+.related[open]>summary::before,.coverage[open]>summary::before{content:"\25BE";content:"\25BE" / ""}
+.coverage .note{padding:10px 14px;margin:4px 0;background:#eff0e9;border-left:3px solid #728988}
 .job{border:1px solid #c6cec6;border-top:3px solid #316960;background:#fffef9;padding:16px 20px;margin:16px 0}
 .job h3{font:normal 22px/1.25 Georgia,serif;margin:4px 0 6px}
 .job .region{margin-top:12px}
@@ -109,7 +140,9 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .task summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:#146454;font-weight:650}
 .task .field{padding-left:14px;border-left:3px solid #728988;margin:6px 0}
 .task .field ul{padding-left:18px;list-style:disc}
-@media(max-width:1100px){.shell{grid-template-columns:220px minmax(0,1fr)}}
+@media(max-width:1100px){.shell{grid-template-columns:220px minmax(0,1fr)}
+.columns{grid-template-columns:minmax(0,1fr);grid-template-areas:"desk" "stream"}
+.desk h2{display:none}.roster{display:flex;flex-wrap:wrap}.roster li{width:auto;padding-right:18px}.related{margin:6px 0 0}}
 @media(max-width:760px){
 .descriptor{display:none}.logo{font-size:24px}.logo svg{width:29px}
 .shell{display:block}
@@ -118,10 +151,18 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .rail.collapsed .rail-body{display:none}
 .rail-body{margin-top:12px}
 main{padding:22px 16px}.paper{padding:16px}
-.events>li{grid-template-columns:minmax(0,1fr)}
+.events>li{grid-template-columns:36px minmax(0,1fr);gap:0 10px}
+.events time{grid-column:2;grid-row:1;padding:2px 0 0}
+.events>li>.face{grid-column:1;grid-row:1 / span 2;width:36px;height:36px}
+.events>li>.entry{grid-column:2;grid-row:2}
+.events>li:not(:last-child)::before{left:18px;top:42px}
+.face.mono{font-size:15px}
+button.disclose{min-height:44px}.coverage summary,.related summary{min-height:44px}
+.roster li{width:50%;padding:6px 2px;font-size:13px;gap:8px}.roster small{display:none}.roster .face{width:32px;height:32px}
 .job{padding:14px}.tasks ol{margin-left:2px;padding-left:8px}
 }
-@media(forced-colors:active){button{border:2px solid ButtonText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
+@media(max-width:480px){.roster li{width:100%}}
+@media(forced-colors:active){button{border:2px solid ButtonText}button.disclose{border:0}.entry.warn{border:2px solid CanvasText}.face{outline:1px solid CanvasText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
 `
 
 const script = String.raw`
@@ -140,6 +181,7 @@ const el = {
   relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
   planStatus: $("plan-status"), plans: $("plans"), scopeNote: $("scope-note"),
+  limits: $("coverage-limits"), columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), team: $("team"), timeLabel: $("time-label"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -291,11 +333,14 @@ const positions = new Map()
 function savePosition() {
   if (!current || current.view !== "session" || !current.id || !screen || views.session[0].hidden) return
   const related = !el.related.hidden && el.related.open === true
+  // Coverage and limitations belongs to this history entry like Related Actions does: it is one <details> shared by every Session
+  // destination, so what each entry had open is kept here and put back (or reset) on arrival.
+  const coverage = el.limits.open === true
   // The Plan view is read from its top; only how far down it was is kept. So is a Timeline that has no journal.
-  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related }); return }
+  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage }); return }
   const items = reading.items || []
   const index = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
-  const place = index < 0 ? { y: window.scrollY, related } : { y: window.scrollY, related, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
+  const place = index < 0 ? { y: window.scrollY, related, coverage } : { y: window.scrollY, related, coverage, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
   positions.set(current.id, place)
   // Switching views by link makes a new entry; the journal comes back to this place when the reader returns to it.
   screen.saved = place
@@ -617,6 +662,7 @@ function problem(name, text) {
   el.parent.replaceChildren()
   el.children.replaceChildren()
   el.relatedList.replaceChildren()
+  el.team.replaceChildren()
   el.plans.replaceChildren()
   renderRows()
   el.prev.hidden = true
@@ -813,22 +859,74 @@ const linkText = link => KINDS.get(link.kind)[0] + " · " + stamp.format(new Dat
 const inline = (parent, label, value) => { parent.appendChild(make("span", "", label)); parent.appendChild(make("bdi", "", value)); return parent }
 
 // What the list says of one entry beyond its kind and agent, from the closed keys of its kind: the tool, skill or lens, the
-// host's status, the agent's verdict and the start of its text. Text is marked as an excerpt when it was cut.
+// host's status, the agent's verdict and the start of its text. Text is marked as an excerpt when it was cut. What Loom knows
+// as a subject (a tool, a skill, a lens, a verdict) is the entry's headline; an agent's own text is never promoted to one.
 function summaryOf(fact) {
   const box = make("div", "what")
   switch (fact.kind) {
-    case "tool-started": box.appendChild(inline(make("p"), "Tool: ", fact.tool)); break
-    case "tool-finished": { const line = inline(make("p"), "Tool: ", fact.tool); line.appendChild(make("span", "", " · Host status: " + fact.status)); box.appendChild(line); break }
-    case "skill-loaded": box.appendChild(inline(make("p"), "Skill requested: ", fact.skill)); break
-    case "review-lens-loaded": box.appendChild(inline(make("p"), "Lens: " + LENSES.get(fact.lens) + " · Skill: ", fact.skill)); break
+    case "tool-started": box.appendChild(inline(make("h3"), "Tool: ", fact.tool)); break
+    case "tool-finished": { const line = inline(make("h3"), "Tool: ", fact.tool); line.appendChild(make("span", "", " · Host status: " + fact.status)); box.appendChild(line); break }
+    case "skill-loaded": box.appendChild(inline(make("h3"), "Skill requested: ", fact.skill)); break
+    case "review-lens-loaded": box.appendChild(inline(make("h3"), "Lens: " + LENSES.get(fact.lens) + " · Skill: ", fact.skill)); break
     default:
-      if (fact.verdict) box.appendChild(make("p", "", "Verdict: " + fact.verdict + " · as reported by the agent"))
+      if (fact.verdict) box.appendChild(make("h3", "", "Verdict: " + fact.verdict + " · as reported by the agent"))
       if (fact.excerpt) {
         box.appendChild(make("p", "text", fact.excerpt))
         if (fact.truncated) box.appendChild(make("p", "qual", "Excerpt: the start of the text, shortened. Open the entry for the whole text."))
       }
   }
   return box
+}
+
+// A concern the agent reported, a verdict of fail it reported, or a call the host says ended in error. Only these are set apart; the
+// treatment never says more than their own text does (the verdict stays "as reported by the agent", the status "Host status: error").
+const raises = fact => fact.kind === "concern" || fact.verdict === "fail" || (fact.kind === "tool-finished" && fact.status === "error")
+
+// DESIGN.md "Portraits": only an agent whose configured name is exactly one of the study's five gets its portrait; everyone else, and an
+// unknown attribution, gets a neutral monogram. Both are decorative: the name is always written beside them.
+const FACES = ["general", "coder", "reviewer", "debugger", "researcher"]
+function portrait(agent) {
+  const face = make("span", "face")
+  face.setAttribute("aria-hidden", "true")
+  const known = FACES.find(name => name === agent.toLowerCase())
+  if (known) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    svg.setAttribute("viewBox", "0 0 64 64")
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use")
+    use.setAttribute("href", "#p-" + known)
+    svg.appendChild(use)
+    face.appendChild(svg)
+  } else {
+    face.className = "face mono"
+    face.textContent = agent === "Agent" ? "?" : Array.from(agent)[0].toUpperCase()
+  }
+  return face
+}
+
+// The agents the entries loaded so far name, in order of first appearance, each with how many loaded entries name it. This is
+// all the page can say of a team; it grows as later activity is loaded and never lists an agent no loaded entry names.
+function renderTeam() {
+  el.team.replaceChildren()
+  const named = new Map()
+  for (const fact of reading ? reading.facts : []) named.set(fact.agent, (named.get(fact.agent) || 0) + 1)
+  for (const [agent, count] of named) {
+    const item = make("li")
+    item.appendChild(portrait(agent))
+    const who = make("span")
+    who.appendChild(make("bdi", "", agent))
+    who.appendChild(make("small", "", count === 1 ? "1 loaded entry" : count + " loaded entries"))
+    item.appendChild(who)
+    el.team.appendChild(item)
+  }
+  el.teamBlock.hidden = named.size === 0
+  syncDesk()
+}
+
+// The supporting column holds the team and Related Actions; with neither (and no note about them) it is not there at all and the
+// journal takes the width.
+function syncDesk() {
+  el.desk.hidden = el.teamBlock.hidden && el.related.hidden && el.relatedNote.hidden
+  el.columns.classList.toggle("solo", el.desk.hidden)
 }
 
 function renderFacts(from) {
@@ -857,16 +955,18 @@ function renderFacts(from) {
     time.setAttribute("datetime", fact.at)
     time.textContent = clock.format(when)
     const body = document.createElement("div")
+    body.className = raises(fact) ? "entry warn" : "entry"
     const kind = document.createElement("span")
     kind.className = "kind"
     kind.setAttribute("id", "ek-" + index)
     kind.textContent = name
-    const by = document.createElement("span")
-    by.textContent = " · " + fact.agent
+    const by = make("p", "by")
+    by.appendChild(make("bdi", "actor", fact.agent))
+    by.appendChild(kind)
     const note = document.createElement("span")
     note.className = "qual"
     note.textContent = basis === "observed" ? "Observed by Loom" : "Reported by the agent, not independently checked"
-    body.appendChild(kind); body.appendChild(by)
+    body.appendChild(by)
     if (fact.entry !== undefined) body.appendChild(summaryOf(fact))
     body.appendChild(note)
     // Equal recorded times are never separated by the server except inside one group longer than a page, so a
@@ -881,7 +981,7 @@ function renderFacts(from) {
     }
     if (fact.entry !== undefined) {
       // Opening an entry is an inline disclosure, not a destination: a native button that keeps focus, and no history entry.
-      const button = make("button", "quiet disclose", "Entry details")
+      const button = make("button", "disclose", "Entry details")
       button.setAttribute("type", "button")
       button.setAttribute("id", "eb-" + index)
       button.setAttribute("aria-labelledby", "eb-" + index + " ek-" + index)
@@ -894,7 +994,7 @@ function renderFacts(from) {
       body.appendChild(button); body.appendChild(region)
       reading.nodes.set(fact.entry, { button, region, index })
     }
-    item.appendChild(time); item.appendChild(body)
+    item.appendChild(time); item.appendChild(portrait(fact.agent)); item.appendChild(body)
     list.appendChild(item)
     reading.items.push(item)
     if (index === from) focus = item
@@ -1161,11 +1261,13 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     }
     el.childrenRow.hidden = page.children.length === 0
     el.family.hidden = page.parent === null && page.children.length === 0
+    el.timeLabel.textContent = "Times in " + zone
     renderFacts(-1)
   }
   el.ret.hidden = !via
   if (via) el.ret.textContent = "Back to " + (via.name && via.handle === target.handle ? via.name : via.name ? via.name + " in " + via.label : via.label)
   setRail(false)
+  renderTeam()
   renderRelated()
   renderViews()
   if (extra.pane === "plan") renderPlans(extra.plans || new Map(), extra.expanded)
@@ -1174,6 +1276,9 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // invoking link (brought into view, so it is never hidden) or to the heading without moving the restored position.
   const invoker = focusKey && familyLinks.get(focusKey)
   if (kept && kept.related !== undefined && !el.related.hidden) el.related.open = kept.related
+  // A fresh arrival (no saved place) starts with Coverage and limitations closed; Back, Forward and a view switch bring back what that
+  // entry had. Both are set here, before the reading position is restored, because an open note moves the journal below it.
+  el.limits.open = !!kept && kept.coverage === true
   show("session", null)
   if (extra.pane === "plan") { if (kept) window.scrollTo(0, kept.y || 0) } else restoreReading(kept)
   // A link's target arrives focused, in view and opened; the entries the reader had opened come back opened. Reaching that
@@ -1250,10 +1355,12 @@ function renderRelated() {
   el.relatedList.replaceChildren()
   el.moreActions.hidden = !shown || related.continuation === null
   el.moreActions.setAttribute("aria-disabled", "false")
-  if (!shown) return
-  const count = related.actions.length
-  el.relatedSummary.textContent = "Related Actions · " + (count === 1 ? "1 Action" : count + " Actions") + (related.continuation === null ? "" : " shown")
-  related.actions.forEach((action, index) => el.relatedList.appendChild(relatedItem(action, index)))
+  if (shown) {
+    const count = related.actions.length
+    el.relatedSummary.textContent = "Related Actions · " + (count === 1 ? "1 Action" : count + " Actions") + (related.continuation === null ? "" : " shown")
+    related.actions.forEach((action, index) => el.relatedList.appendChild(relatedItem(action, index)))
+  }
+  syncDesk()
 }
 
 // Plan is offered only when at least one associated Plan is readable; otherwise Timeline stands alone, with no
@@ -1686,6 +1793,7 @@ async function more() {
   current = { ...current, ...markOf(reading.facts) }
   history.replaceState(current, "")
   const first = renderFacts(start)
+  renderTeam()
   // The new entries are appended after the old ones; focus goes to the first of them, not the top.
   if (first) first.focus(); else if (reading.continuation !== null) el.more.focus(); else el.sessionHeading.focus()
   say((page.facts.length === 1 ? "1 later entry" : page.facts.length + " later entries") + " added." + (reading.continuation ? " More activity is available." : ""))
@@ -1830,9 +1938,31 @@ const coverage = "Shows what Loom recorded for this Session in this project: too
 const fallback = "Showing only what this OpenCode instance itself recorded for this Session."
 // ADR-006: Actions and saved Plans come from Loom's own records for this Session, not from the witnessed journal.
 const actionsNote = "Actions Loom's records tie directly to this Session. An Action's state is a label recorded for it, not proof of delivery."
+// DS-004 "Team": only agents the loaded entries name, never a roster of configured agents, and a portrait is not evidence of a role.
+const teamNote = "Agents named by the loaded entries, not everyone configured. A portrait is not proof of a role or authority."
+// The visible qualification beside the Coverage and limitations disclosure; the disclosure holds the one fixed ADR-007 section 5 note.
+const qualification = "Loom's own records, oldest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete."
 const planNote = "Intended work, as saved. Completion reports are not independent verification."
 
+// The study's five flat-vector portraits (docs/design/prototypes/loom-ltd.html), as local, decorative SVG symbols. A portrait is only
+// ever drawn for an agent whose configured name is exactly one of these five; anyone else gets a neutral monogram (DESIGN.md).
+const portraits: ReadonlyArray<readonly [string, string, string, string, string, string]> = [
+  ["general", "#c5d7e3", "#25465f", "#ad6541", "#392a25", "M14 30Q8 4 35 9L49 5Q58 19 49 31L44 20Q32 27 19 20Z"],
+  ["coder", "#a9d7c4", "#216d5b", "#f1bc8e", "#522d25", "M13 42Q3 12 23 10Q48 1 52 24L53 48H42L45 28L32 17L18 28L22 46Z"],
+  ["reviewer", "#efcf92", "#8d531c", "#8b5034", "#211f25", "M12 31Q4 23 11 17Q9 8 20 8Q26 0 33 6Q44 1 47 11Q59 12 52 25L48 32L44 22Q31 27 19 22L16 34Z"],
+  ["debugger", "#edbba2", "#a4442a", "#ebad83", "#a34926", "M14 29Q8 17 20 8L23 12L36 3L36 9L49 6Q56 19 48 32L43 20L18 23Z"],
+  ["researcher", "#d6c9e6", "#664b85", "#c7895b", "#302b38", "M13 37Q6 22 17 13Q12 2 30 2Q47 2 43 13Q57 18 49 38L44 24L24 17L18 27Z"],
+]
+const sprite = `<svg class="sprite" aria-hidden="true" focusable="false">${portraits.map(([name, field, shirt, skin, hair, style], index) =>
+  `<symbol id="p-${name}" viewBox="0 0 64 64"><rect width="64" height="64" fill="${field}"/><path fill="${shirt}" d="M4 64Q8 46 32 46T60 64"/><path fill="${skin}" d="M26 38H38V51Q32 57 26 51Z"/>` +
+  `<ellipse fill="${skin}" cx="32" cy="29" rx="17" ry="19"/><path fill="${hair}" d="${style}"/>` +
+  (name === "debugger" ? `<path fill="${hair}" d="M16 31Q31 49 48 31Q48 51 32 50T16 31"/>` : "") +
+  `<g fill="#17232c"><circle cx="25" cy="30" r="1.7"/><circle cx="39" cy="30" r="1.7"/></g><g stroke="#252938" stroke-width="1.4" fill="none"><path d="M28 38q4 4 9 0"/>` +
+  ([0, 2, 4].includes(index) ? `<circle cx="24" cy="30" r="6"/><circle cx="40" cy="30" r="6"/><path d="M30 30h4"/>` : "") + `</g>` +
+  (name === "general" ? `<path fill="white" d="M25 47L32 54L39 47L42 50L32 64L22 50Z"/>` : "") + `</symbol>`).join("")}</svg>`
+
 const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
+${sprite}
 <header>
 <div class="logo">${mark}Loom Ltd.</div><span class="descriptor">Engineering journal</span>
 </header>
@@ -1868,6 +1998,14 @@ const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <div id="children-row" hidden><p>Child Sessions</p><ul id="children"></ul></div>
 </nav>
 <nav id="views" class="views" aria-label="Session views" hidden><a href="/" id="go-timeline">Timeline</a><a href="/" id="go-plan">Plan</a></nav>
+<div class="columns solo" id="columns">
+<aside class="desk" id="desk" aria-label="Session team and related Actions" hidden>
+<div id="team-block" hidden>
+<p class="label">Session team</p>
+<h2 class="doc">Agents in loaded entries</h2>
+<ul class="roster" id="team"></ul>
+<p class="note">${teamNote}</p>
+</div>
 <p id="related-note" class="notice" hidden></p>
 <details id="related" class="related" hidden>
 <summary id="related-summary"></summary>
@@ -1875,12 +2013,18 @@ const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <ul id="related-list"></ul>
 <p class="more"><button type="button" class="quiet" id="more-actions" aria-disabled="false" hidden>Show more Actions</button></p>
 </details>
+</aside>
+<div class="stream">
 <div id="timeline-pane">
-<h2 class="view" id="h-timeline" tabindex="-1">Timeline</h2>
+<div class="jhead"><h2 class="view" id="h-timeline" tabindex="-1">Timeline</h2><span class="label" id="time-label"></span></div>
 <div id="journal-view" hidden>
-<p class="note">${coverage}</p>
 <p class="notice" id="scope-note" hidden>${fallback}</p>
+<p class="lead">${qualification}</p>
+<details class="coverage" id="coverage-limits">
+<summary>Coverage and limitations</summary>
+<p class="note" id="coverage-text">${coverage}</p>
 <p class="note" id="reading-note"></p>
+</details>
 <div id="journal"></div>
 <div class="paper" id="journal-empty" hidden><h2 class="doc">No records to show</h2><p>Loom has no records it can show for this Session. That is not a statement that nothing happened here.</p></div>
 <p class="more"><button type="button" class="quiet" id="more" aria-disabled="false" hidden>Show later activity</button></p>
@@ -1893,6 +2037,8 @@ const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 <p class="note" id="plan-time"></p>
 <p id="plan-status" class="notice warn" role="status" hidden></p>
 <div id="plans"></div>
+</div>
+</div>
 </div>
 <div class="actions"><a href="/" id="return" hidden></a><a href="/" id="back">Back to Sessions</a></div>
 </section>

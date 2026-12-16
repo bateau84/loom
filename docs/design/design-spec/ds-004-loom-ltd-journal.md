@@ -526,8 +526,78 @@ activated**.
   anchoring while they do. This is local test and smoke behavior, not installed proof.
 - **Still not built:** a link along a citation to another Session's record
   (ADR-007 "Cross-Session citations"), a tool's input or result, the dispatch
-  prompt and subagent return (ADR-008), the team panel and portraits, the overlap
-  strip, grouping by working directory, and several projects.
+  prompt and subagent return (ADR-008), the team panel and portraits (a list of
+  the agents in the loaded entries, with portraits, is built since; see "Visual
+  fidelity correction"), the overlap strip, grouping by working directory, and
+  several projects.
+
+## Visual fidelity correction: journal, supporting column and coverage (built locally; not activated)
+
+The fourth slice's page read as a coverage paragraph followed by a column of
+bordered buttons. The approved study (`DESIGN.md`, `docs/design/prototypes/loom-ltd.html`)
+is an editorial journal with portraits and a thread, and a separate supporting
+column. This correction restores that composition on the same data. It changes
+no route, wire shape, eligibility rule, order, source or permission; the
+behavior above (stale rereads, the fixed ADR-007 section 5 note with ADR-008's
+passage, Plan switching, reading position, focus, history) is as described there.
+The one state it adds, whether **Coverage and limitations** is open, follows the
+rule given under "Coverage" below, not a blanket rule.
+
+- **Layout.** Under the Session heading and its visible scope line ("Sessions from
+  the OpenCode instance serving this page; other open instances aren't included.")
+  the reading column holds the journal and a 254 px supporting column sits at its
+  right from about 1100 px. Below that width the supporting column becomes a compact
+  row above the journal, first in reading order, as the "Reflow" checks require.
+  A Session with nothing to put in it has no supporting column, and the journal
+  takes the width. The view links keep their thick underline for the current view
+  and still appear only when a Plan is readable.
+- **Entries.** Time, portrait and text share one row, with the fine vertical
+  thread as a reading guide only. Each entry reads actor, then kind, then a
+  headline where Loom knows a subject (tool, skill, review lens, or a verdict, always
+  "as reported by the agent"), then the agent's own excerpt, then the fixed
+  qualification ("Observed by Loom" or "Reported by the agent, not independently
+  checked") and "Relative order unknown" where it applies. An agent's own text is
+  never promoted to a headline, and no headline is written for an entry that has no
+  such subject. **Entry details** is one compact text disclosure per entry with the
+  same native button behavior as before (it keeps focus, adds no history entry).
+  A concern the agent reported, a verdict of fail it reported and a call the host
+  says ended in error are set apart with the concern treatment and say so in text;
+  nothing is tinted as a success.
+- **Agents in loaded entries.** The supporting column lists only the agents the
+  loaded entries name, in order of first appearance, with how many loaded entries
+  name each; it grows when later activity is loaded. A portrait is drawn only for a
+  configured name that is exactly General, Coder, Reviewer, Debugger or Researcher
+  (the study's five). Anyone else, and the fixed label "Agent", gets a neutral
+  monogram. Both are decorative: the name is always written beside them, and the
+  column says a portrait is not proof of a role or authority. It shows no title,
+  working directory, goal, role, overlap, assignment or success, because the page
+  has none of them.
+- **Related Actions.** The disclosure moved into the supporting column unchanged:
+  closed until opened, with the same counts, ties, Plan links and notes.
+- **Coverage.** A concise visible line ("Loom's own records, oldest first. Times are
+  when Loom recorded each entry, not when the work ran. The records can be
+  incomplete.") is followed directly by a native **Coverage and limitations**
+  disclosure, closed until opened. It holds the one fixed ADR-007 section 5 note,
+  ADR-008's passage included and unchanged, and the reading note about the time
+  zone, tied entries and observed versus reported entries. It belongs to its
+  history entry, as Related Actions does: a Session opened fresh (from the list, a
+  family link, an entry or task link) starts closed, and browser Back, Forward and a
+  view switch by link bring back whether that entry had it open, before the reading
+  position is restored, because an open note moves the journal below it. The instance-only
+  warning and, for a Session out of scope, its fixed qualification stay visible
+  outside the disclosure.
+- **Evidence for this correction.** Page tests over the real listener, owner and
+  Store, and a comparison in Chromium 149 against the published page and the
+  approved study, at 960 px and 720 px (about half of a 1920 px and a 1440 px screen), at 1280 px and
+  at 320 CSS px with every font size of the stylesheet doubled, all on fixture
+  content only. The comparison also covered keyboard operation of both disclosures,
+  the reading position after Back and Forward, horizontal overflow, computed text
+  contrast and target size. It is not an installed review, an assistive-technology
+  review or WCAG certification.
+- **Still not built.** Selecting an agent to see its Skills loaded, Tools used and a
+  first entry; the overlap strip; working-directory grouping; Session date and
+  intent; the "Jump to return" and child-assignment links of the study. Building any
+  of them needs data the page does not have.
 
 ## Assignment evidence on the local site (ADR-008)
 

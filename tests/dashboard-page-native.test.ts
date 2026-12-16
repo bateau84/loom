@@ -45,8 +45,9 @@ test("every control is a native button or link in reading order, with no web app
     expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "go-timeline", "go-plan", "return", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
     expect(markup).not.toMatch(/<(input|select|textarea|form)\b|\brole="(?!status")/)
-    // The one native disclosure in the markup is Related Actions; Plan panels and task details are built by the page.
-    expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["related"])
+    // The native disclosures in the markup are Related Actions (in the supporting column, which comes first) and Coverage and limitations;
+    // Plan panels and task details are built by the page.
+    expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["related", "coverage-limits"])
     expect(markup.indexOf('id="skip"')).toBeLessThan(markup.indexOf("<header>"))
     expect(markup).toContain('aria-label="Project and Sessions"')
   })
@@ -520,7 +521,7 @@ test("a Session's journal lists entries in recorded order with the configured ag
     expect([tab.dom.visible("journal-view"), tab.dom.visible("journal-empty"), tab.dom.visible("journal-unavailable"), tab.dom.visible("family")]).toEqual([true, false, false, false])
     const items = entriesOf(tab)
     expect(items.map(item => within(item, "span", "kind")!.textContent)).toEqual(["Claim", "Result", "Concern"])
-    expect(items.map(item => /· (reviewer|coder\.2)FACT-TEXT-SECRETReported by the agent, not independently checkedEntry details$/.test(item.textContent))).toEqual([true, true, true])
+    expect(items.map(item => /(reviewer|coder\.2)(Claim|Result|Concern)FACT-TEXT-SECRETReported by the agent, not independently checkedEntry details$/.test(item.textContent))).toEqual([true, true, true])
     expect(items.map(item => item.textContent.includes("coder.2"))).toEqual([false, true, false])
     for (const item of items) {
       const time = within(item, "time")!
@@ -537,6 +538,126 @@ test("a Session's journal lists entries in recorded order with the configured ag
     for (const leaked of ["ses_0", "ses_1", "record_id", "host_status"]) expect(text).not.toContain(leaked)
     expect(tab.dom.text("announce")).toBe("Session 1. 3 entries shown.")
     expect(tab.dom.title).toBe("Session 1 · Loom Ltd.")
+  })
+})
+
+const faceOf = (node: FakeNode) => node.descendants().find(item => item.tag === "span" && item.className.startsWith("face"))!
+
+test("who is in the journal: the five study portraits only for exactly those names, a neutral monogram for anyone else, and a supporting column that lists only agents the loaded entries name", async () => {
+  await withSite(nativeInventory(rowsOf(2)), async (origin, site) => {
+    for (const agent of ["general", "Coder", "reviewer", "critic", "critic"]) site.record("ses_0", agent)
+    site.record("ses_0", "reviewer", "concern")
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Session 1")
+    await until("journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 6)
+    const faces = entriesOf(tab).map(faceOf)
+    expect(faces.map(face => face.getAttribute("aria-hidden"))).toEqual(Array(6).fill("true")) // Decorative: the name is always written beside it.
+    expect(faces.map(face => face.className)).toEqual(["face", "face", "face", "face mono", "face mono", "face"])
+    expect(faces.map(face => face.className === "face" ? within(face, "use")!.getAttribute("href") : face.textContent)).toEqual(["#p-general", "#p-coder", "#p-reviewer", "C", "C", "#p-reviewer"])
+    // The team is the agents the loaded entries name, in order of first appearance, each with the entries loaded for it.
+    expect(tab.dom.visible("desk")).toBe(true)
+    expect(tab.dom.get("columns").classList.contains("solo")).toBe(false)
+    // (A monogram's letter is the first text of its item; a portrait has none.)
+    expect(tab.dom.get("team").children.map(item => item.textContent)).toEqual(["general1 loaded entry", "Coder1 loaded entry", "reviewer2 loaded entries", "Ccritic2 loaded entries"])
+    expect(tab.dom.text("team-block")).toContain("A portrait is not proof of a role or authority.")
+    // A concern the agent reported is set apart, and says what it is in text; nothing else is.
+    expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([false, false, false, false, false, true])
+    // A Session with nothing to show has no supporting column, and the journal takes the width.
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 2")
+    await until("empty", () => tab.dom.visible("journal-empty"))
+    expect(tab.dom.visible("desk")).toBe(false)
+    expect(tab.dom.get("columns").classList.contains("solo")).toBe(true)
+  }, { plans: true })
+})
+
+test("later activity adds the agents it names to the team without moving what was read", async () => {
+  await withSite(nativeInventory(rowsOf(1)), async (origin, site) => {
+    for (let i = 0; i < 50; i++) site.record("ses_0", "coder")
+    site.record("ses_0", "debugger")
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("first page", () => entriesOf(tab).length === 50)
+    expect(tab.dom.get("team").children.map(item => item.textContent)).toEqual(["coder50 loaded entries"])
+    tab.click("more")
+    await until("second page", () => entriesOf(tab).length === 51)
+    expect(tab.dom.get("team").children.map(item => item.textContent)).toEqual(["coder50 loaded entries", "debugger1 loaded entry"])
+  })
+})
+
+test("the coverage note is one closed disclosure directly after a concise visible qualification, with the fixed ADR-007 wording and the instance-only warning left visible", async () => {
+  await withSite(nativeInventory(rowsOf(2)), async (origin, site) => {
+    site.record("ses_0", "reviewer")
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Session 1")
+    await until("journal", () => entriesOf(tab).length === 1)
+    const disclosure = tab.dom.get("coverage-limits")
+    expect(disclosure.tag).toBe("details")
+    expect(disclosure.open).toBe(false)
+    expect(within(disclosure, "summary")!.textContent).toBe("Coverage and limitations")
+    expect(tab.dom.text("coverage-text")).toBe(COVERAGE_NOTE)
+    // Order: the visible qualification, then the disclosure, then the entries. The qualification does not need opening.
+    const order = tab.dom.root.descendants()
+    const lead = order.find(item => item.className === "lead")!
+    expect(lead.textContent).toBe("Loom's own records, oldest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete.")
+    expect(tab.dom.visible("coverage-limits")).toBe(true)
+    expect([lead, disclosure, tab.dom.get("journal")].map(item => order.indexOf(item))).toEqual([...[lead, disclosure, tab.dom.get("journal")].map(item => order.indexOf(item))].sort((a, b) => a - b))
+    expect(order.indexOf(disclosure) - order.indexOf(lead)).toBeLessThan(3)
+    // The warning that only this instance's Sessions are listed is outside the disclosure and always visible.
+    const warning = within(tab.dom.get("view-session"), "p", "note")!
+    expect(warning.textContent).toBe("Sessions from the OpenCode instance serving this page; other open instances aren't included.")
+    expect(disclosure.contains(warning)).toBe(false)
+    // Opening it is the native summary's own toggle, with no history entry.
+    const before = tab.history.index
+    within(disclosure, "summary")!.click()
+    expect(disclosure.open).toBe(true)
+    expect(tab.history.index).toBe(before)
+  })
+})
+
+test("Coverage and limitations is each history entry's own: a fresh Session starts closed, and Back and Forward bring back what that entry had", async () => {
+  await withSite(nativeInventory(rowsOf(3)), async (origin, site) => {
+    site.record("ses_0", "reviewer"); site.record("ses_2", "coder")
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 3)
+    const limits = () => tab.dom.get("coverage-limits")
+    const toggle = () => within(limits(), "summary")!.click() // The summary's own activation: what Enter and Space do.
+    tab.open("Session 1")
+    await until("session 1", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+    toggle()
+    expect(limits().open).toBe(true)
+    // A fresh Session never inherits the open disclosure; opening and closing it there is that destination's own.
+    tab.open("Session 3")
+    await until("session 3", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+    toggle(); expect(limits().open).toBe(true)
+    toggle(); expect(limits().open).toBe(false)
+    // Back to Session 1 restores it open (it was open when left); Forward restores Session 3 closed (it was closed when left).
+    tab.history.back()
+    await until("back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(true)
+    tab.history.forward()
+    await until("forward", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
+    // Left open in Session 3 and brought back, it is open there too, and Session 1 still has its own state.
+    toggle()
+    tab.history.back()
+    await until("back again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(true)
+    tab.history.forward()
+    await until("forward again", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(true)
+    // Through the list: a Session opened from it is fresh and closed, whatever the previous one had.
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 1")
+    await until("session 1 again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    expect(limits().open).toBe(false)
   })
 })
 
@@ -992,8 +1113,8 @@ test("entries group under one heading per local date and distinguish what Loom o
       "Claim", "Result", "Concern", "Assessment", "QA", "Completion reported", "Reopened", "Question", "Answer"])
     expect(items.map(item => within(item, "span", "qual")!.textContent)).toEqual([...Array(4).fill("Observed by Loom"), ...Array(9).fill("Reported by the agent, not independently checked")])
     // The fixed label is shown as is, and a 64-character configured ID is shown in full.
-    expect(items[3]!.textContent).toContain("· Agent")
-    expect(items[0]!.textContent).toContain("· " + "x".repeat(64))
+    expect(items[3]!.textContent).toContain("AgentReview lens loaded")
+    expect(items[0]!.textContent).toContain("x".repeat(64) + "Tool started")
     // Each date group is its own ordered list under its heading, in the order the Loom instance recorded them.
     expect(tab.dom.get("journal").children.map(node => node.tag)).toEqual(["h2", "ol", "h2", "ol"])
     expect(tab.dom.get("journal").children.filter(node => node.tag === "ol").map(list => list.children.length)).toEqual([2, 11])
@@ -1243,7 +1364,7 @@ test("at 320 px the journal, its family links and long agent names stay in the o
     expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("true")
     // The stylesheet itself: one column for entries, wrapping long names, no horizontal page scroll.
     const style = /<style>([\s\S]*?)<\/style>/.exec(tab.html)![1]!
-    expect(style).toMatch(/@media\(max-width:760px\)\{[^@]*\.events>li\{grid-template-columns:minmax\(0,1fr\)\}/)
+    expect(style).toMatch(/@media\(max-width:760px\)\{[^@]*\.events>li\{grid-template-columns:36px minmax\(0,1fr\)/)
     expect(style).toMatch(/main\{[^}]*overflow-wrap:anywhere/)
     expect(style).not.toMatch(/overflow-x/)
     expect(style).toMatch(/\.family a\{[^}]*min-height:44px/)
