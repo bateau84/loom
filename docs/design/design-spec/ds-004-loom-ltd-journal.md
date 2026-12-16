@@ -462,10 +462,17 @@ certification, and the independent recheck of the corrections below is pending.
   shows it, otherwise on an entry that is on screen, never on a heading that has
   scrolled away. A target that is no longer there is "This view changed".
 - **Redisplay is a fresh read.** Choosing Timeline from Plan, like Back and Forward,
-  reads the journal and every opened entry again before anything is shown: an
-  answer whose question has become restricted since is withheld on redisplay, and a
-  row that is gone is "This view changed". A failed read names itself and leaves
-  the reader on the Plan.
+  reads the journal again as far as the reader had read it, and the entries they had
+  opened, before showing the view; entries beyond the first few are read just
+  after it is shown (see "Entry details"). An answer whose question has become
+  restricted since is withheld on redisplay, and a row that is gone is "This view
+  changed". A failed read names itself and leaves the reader on the Plan.
+- **The Timeline keeps its own place.** Where the reader was reading the Timeline
+  stays with that Timeline when they go to the Plan, follow a task's report and come
+  back with the browser's Back; choosing Timeline again returns to the same entry,
+  however deep, read again. Focus then goes to an entry that is on screen, not to the
+  Timeline heading when the reading place has left it behind, and the place is not
+  moved. The heading is focused when it is on screen.
 - **Plan.** A task's last report is a link to the exact entry that decided the
   task's status, in the reporting Session's journal, with the report's own agent,
   time and Plan revision as its text, and the named return "Back to the Plan".
@@ -490,8 +497,12 @@ certification, and the independent recheck of the corrections below is pending.
   Controls are native buttons and links in reading order, with no positive tab
   stops. Up to 2,000 entries can stay open at once, because each is remembered by
   its handle in the history entry; the 2,001st is not opened and the page says
-  why. Coming back reads the opened entries again a few at a time, the one that
-  holds the invoking link and the ones nearest the reading place first.
+  why. Coming back reads the opened entries again a few at a time: the one that
+  holds the invoking link and the ones nearest the reading place (at most 24) are
+  read before the view is shown, and the rest are shown opened, saying "Loading
+  entry…", and fill in afterwards, four at a time. So some details can appear after
+  the view is shown, and the reading place is kept by the browser's own scroll
+  anchoring while they do. This is local test and smoke behavior, not installed proof.
 - **Still not built:** a link along a citation to another Session's record
   (ADR-007 "Cross-Session citations"), a tool's input or result, the dispatch
   prompt and subagent return (ADR-008), the team panel and portraits, the overlap
