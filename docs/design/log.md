@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Clarified in the "Second slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) that the invoking link is focused only on a genuine return from the journal it opened; arriving from the list or by Forward, even after an earlier named return, is ordinary traversal that keeps the reader's place.
+
 - Updated the "Second slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the second installed review: a return restores all of an equal-time group that was split across pages, and the reading position (the entry at the top of the viewport) is restored on Back, Forward and named return separately from focus; the "scroll position is not restored" limit now applies only to the Session list.
 
 - Updated the "Second slice" of [DS-004](design-spec/ds-004-loom-ltd-journal.md) after the installed follow-up review: later activity over a range that changed while reading is the changed view (never a shorter page), and Back, Forward and a named return bring back the whole range read, re-read and rechecked, with the invoking link focused.

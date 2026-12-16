@@ -288,7 +288,8 @@ behavior are otherwise unchanged.
   the entry that was at the top of the viewport returns to the same place, also at
   another width, and on an ordinary Back or Forward focus goes to the heading
   without moving it. On a named return focus goes to the invoking link, which is
-  brought into view.
+  brought into view, and only on that genuine return: arriving from the list or by
+  Forward, even after an earlier named return, is ordinary traversal.
 - **States.** A Session with nothing verified says so and does not claim that
   nothing happened. When the journal cannot be shown the panel says "History isn't
   available for this Session right now" with the way back and no reason. A

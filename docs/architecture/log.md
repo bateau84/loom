@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-16
 
+- Recorded in [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) the fourth correction after the third installed review (assessment `03b0dfee`): the invoking link is focused only on a genuine return from the journal it opened, decided by the traversal (the child's entry records which entry opened it), so a later ordinary Back and Forward keeps the reader's place. Page-only; no accepted decision changed.
+
 - Recorded in [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) the third correction after the second installed review (assessment `5d937354`): the return boundary now includes how many entries of the last recorded time were read (an equal-time group can be split across pages), the reading position is saved and restored separately from focus on Back, Forward and named return, and the cost wording of the second correction is made precise. Page-only; the wire, projection and eligibility are unchanged and no accepted decision changed.
 
 - Recorded in [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) the second correction after the installed follow-up review (assessment `e80b8fa8`): a continuation now carries an identity of the whole range already read and is honoured only while that range, tie qualifications included, is unchanged (otherwise the owner's one unavailable answer and the changed-view recovery), and Back or a named return re-read the range read before. Updated the projection description and removed the "not replayed after Back" limit. The wire is unchanged; no accepted decision changed.

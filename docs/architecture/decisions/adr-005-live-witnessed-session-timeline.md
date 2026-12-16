@@ -634,6 +634,18 @@ timeline milestone.
      restored: the list's own scroll (focus on the link reveals it, as in the first
      slice) and anything after a reload (a restored entry from an earlier page life
      is the changed view).
+- **Fourth correction after the third installed review** (assessment `03b0dfee`,
+  concern `38562c5d`), which confirmed the split-tie restoration and the ordinary
+  viewport case and found one cross-navigation defect: after a named return the
+  opener's focus key stayed on the parent's history entry and was applied on every
+  later restore, so a later ordinary Back and Forward took the reader to the old
+  link instead of their place. Navigation intent is now decided by the traversal,
+  not left on an entry: a child's entry records the entry that opened it
+  (`openedFrom`), and the invoking link is focused only when the entry being left is
+  the one the destination opened, that is, a genuine return from the child (the
+  named return or the browser's Back). Arriving from the Sessions list or by a
+  Forward is ordinary: the reading position decides and focus goes to the heading.
+  Page-only; the owner's wire, projection and eligibility are unchanged.
 - **Evidence (local, at the exact runtime `596dbcf`; superseded for the corrected
   surfaces by the focused evidence of `873b188` recorded in the Timeline Action):** the repository gate ran in
   a genuine detached checkout with the locked dependencies (identical `bun.lock`,
