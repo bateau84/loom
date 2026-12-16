@@ -241,7 +241,7 @@ What is enforced, exactly:
 | Native originals, primary transcript, protected and enriched stores (learning and evaluation databases, semantic record bodies) | Never read: the routes read only the `actions`, `plans` and `focus` tables and ledger rows' `action_id`, `session_id`, kind and progress fields | Cannot reach the wire. |
 | Semantically classified ledger rows (`ledger_semantic_classification`) | **Ties:** an `activity` tie counts only unclassified rows (`NOT classifiedLedgerSQL`), per (Session, Action); `plan-save` and `selection` ties do not read the ledger and stand on their own. **Progress:** if any `completion` or `reopen` row of the Action is classified, `progressSnapshot` raises the classification error (`requireLegacyLedger`, `src/collaboration.ts:449`); the owner catches that error for this Plan only and returns `progress: "withheld"`. | A tie that rests only on restricted rows is absent, with no hint; other ties, Actions and the Timeline are unaffected. No status is computed from part of its inputs. |
 | Classification not yet admitted for the current schema generation (`classificationAdmitted` false) | Checked first, without revalidating the whole ledger (as `sessionTimeline` does) | The actions route answers unavailable, because `activity` ties cannot be told apart from restricted ones; the Plan route returns `progress: "withheld"`. The Timeline keeps its own ADR-005 behaviour. |
-| Text copied into a Plan or Action field from an excluded source | **Unsupported.** Actions and Plans have no restriction or provenance field (`src/model.ts:3–5`), and no source can recognise copied text, even text someone knows to be there. | Saved text is shown as written. `dddabd44`'s clause "Copying excluded content into a Plan does not make it eligible" holds only through the rows above: the copy never makes its source readable, and nothing in Plan text is followed. Detecting or withholding an arbitrary copy is a stated limit of this realization, for the specifier and General to record; it is not a new requirement here. **Conflict to resolve with the requirement owner:** BR-010's verification asks for "a denied or foreign contributor (including protected copied text)" with no leaked hints. That passes when the protected text sits in an independently restricted input (a classified row: its tie or progress is withheld). It cannot pass when protected text was pasted into a Plan or Action field, which this realization shows as written. |
+| A field or value independently identified as restricted and reused in a Plan or Action (BR-010, `fbf8137b`) | **Rule:** such a value stays restricted. If an applicable source decision identifies a Plan or Action field, value or its lineage as restricted, the owner withholds the affected disclosure before the wire and again on every re-read. If the release cannot enforce that identification, the affected disclosure (that field, or the Plan's text when the field cannot be isolated) does not ship. **At `f964f140`:** no source decision identifies any Plan or Action field, value or lineage as restricted; Actions and Plans carry no restriction or origin field (`src/model.ts:3–5`). | Ordinary Plan and Action text with no independently established restriction is shown as written. Not following references inside Plan text is **not** offered as proof against a known restriction. Arbitrary, unattributed pastes are **not** detected, filtered or certified safe; an examiner's knowledge that a fixture was pasted, without an applicable source identifying it, is not a supported exclusion test. |
 
 ## Derived restrictions and their reconciliation
 
@@ -278,10 +278,12 @@ Scenarios covered: SC-008 (no Plan control for an unplanned Session), SC-010
 Plan, "This view changed"), SC-011 (restart, reload and a stale view start a
 fresh read). How the specifier's clauses are realized:
 
-- **"Copying excluded content into a Plan does not make it eligible"**
-  (`dddabd44`) and "not a blanket grant to underlying raw reads" (`f2f8bc8e`):
-  realized by the exclusions in "Independent exclusions", with arbitrary-copy
-  detection stated there as unsupported.
+- **"A field or value independently identified as restricted remains
+  restricted when reused in a Plan or Action"** (BR-010 as clarified by
+  `fbf8137b`) and "not a blanket grant to underlying raw reads" (`f2f8bc8e`):
+  realized by the supported-source exclusions in "Independent exclusions";
+  an applicable known restriction that the release cannot enforce stops the
+  affected disclosure from shipping.
 - **No same-Store origin shortcut** (`f2f8bc8e`): Plan view makes no claim
   about where work ran. Its ties are the selected Session's own records,
   identified by the native Session ID Loom wrote from the host tool context
@@ -360,8 +362,9 @@ no native caller; they retire when this decision is accepted.
 
 **Reconsider if** the journal's retained-history scope changes (then task
 links cover past reports), Loom gains a Plan-level name or description field,
-or Loom gains a restriction or provenance field for Plan or Action text (then
-copied excluded text could be withheld).
+or a source decision begins to identify restricted Plan or Action fields,
+values or lineage (then the owner must enforce it, or the affected
+disclosure does not ship).
 
 ## Confirmation
 
@@ -410,10 +413,15 @@ coder; independent review afterwards):
     ADR-005; no whole-ledger revalidation runs inside the request.
 14. **Redisplay:** after a status input becomes classified, Back re-reads and
     shows `withheld`; no earlier answer is redisplayed.
-15. **Copied text (limit):** text from an excluded source saved into a Plan
-    field is shown as written and makes nothing else readable; no reference
-    in Plan text is followed. This records the stated limit; it is not a pass
-    for detection.
+15. **Known restricted reuse:** the supported-source cases are 11–14
+    (an out-of-scope or classified contributor whose ineligibility the
+    sources establish, withheld on first read and on redisplay, Timeline
+    usable). At `f964f140` no applicable source identifies a Plan or Action
+    field, value or lineage as restricted, so there is no further positive
+    case to run; a fixture merely known to the examiner to be pasted is not
+    a test. If such a source exists when t2-2 is implemented, add the case:
+    the identified value reused in a Plan or Action is withheld on first read
+    and redisplay, or the affected disclosure does not ship.
 16. **Never in any answer:** report text, the reporting Session, record IDs,
     ledger positions, native Session IDs, Store IDs or paths.
 17. **Release block:** a probe shows nothing yields between the read and the
@@ -439,8 +447,9 @@ verification" with the additions of `dddabd44` and `f2f8bc8e`:
 - an earlier report against a changed revision (SC-010);
 - names with punctuation and case and a task without details, compared with
   `loom_plan` read and `loom_record` progress;
-- a controlled restricted input (classified status row) showing withheld
-  progress, with the Timeline and other Plans intact;
+- a denied or out-of-scope contributor whose ineligibility the supported
+  sources establish (a classified status row), withheld on first read and on
+  redisplay after the change, with the Timeline and other Plans intact;
 - only once Part B ships: a task link followed into the journal and back,
   where the report is released by that journal.
 
@@ -455,8 +464,8 @@ verification" with the additions of `dddabd44` and `f2f8bc8e`:
 - **This revision.** `07809f57`, `79c64835` and `f2f8bc8e` supply the product
   basis and remove the live-only premise for Plans. Plan view now reads
   existing Store ties and saved Plans. Of QA `f3bf98d2`'s points: copied text
-  is enforced at the source boundary (see "Grounding in the accepted
-  design"); the mutable-restriction point no longer applies, because no
+  is handled under "Independent exclusions" (as clarified below); the
+  mutable-restriction point no longer applies, because no
   restriction exists on Actions or Plans to hold; selection is current
   selection only; and task links are added from DS-004 and SC-010.
 - **Correction after QA `7f0dc5cf` (concern `9ae2ba2a`).** Accepted, no
@@ -469,6 +478,14 @@ verification" with the additions of `dddabd44` and `f2f8bc8e`:
   report text and reporting Session as not; (5) task links are split into
   Part B with exact report membership and a coordinated journal wire and
   parser change, so t2-2 does not touch ADR-005's wire.
+- **Clarification `fbf8137b` (concern `5ac84d67`).** The earlier copied-text
+  row claimed that not following references was enough and showed a reused
+  value as written even if a restriction identified it. Replaced by the rule:
+  a field or value independently identified as restricted stays restricted
+  when reused in a Plan or Action; the owner withholds it on first read and
+  redisplay, or the affected disclosure does not ship. No source identifies
+  one at `f964f140`; arbitrary pastes are not detected or certified safe.
+  BR-010's verification wording and copy sentence follow `fbf8137b`.
 
 ## Changes to other documents
 

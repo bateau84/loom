@@ -111,8 +111,9 @@ disclosures are available on the next eligible read; no specially written
 labels, re-save, per-Plan publish or approval step. Expansion changes
 presentation, not disclosure authority. This applies to ordinary Plan content
 in the read-only local-site audience, not to primary chat, raw native
-originals, protected or enriched material, or unrelated records. Copying
-excluded content into a Plan does not make it eligible. Preserve separate
+originals, protected or enriched material, or unrelated records. A field or
+value independently identified as restricted remains restricted when reused
+in a Plan or Action. Preserve separate
 contributor eligibility and the existing withholding and redisplay rules.
 
 Keep every evidenced, reader-visible Session–Action association, including
@@ -149,10 +150,14 @@ for ambiguous associations, changed revisions, missing evidence and denied
 access; planted examples alone cannot establish readability on genuine work.
 The installed multiple-Plan example uses existing names with punctuation and
 case, shows the matching name and saved revision, expands actual eligible
-saved details independently, and compares with the saved revisions; include
-a missing-description case and a denied or foreign contributor (including
-protected copied text), with no leaked hints or stale redisplay and the
-independent Timeline retained.
+saved details independently, and compares with the saved revisions. Include
+a missing-description case and a denied or out-of-scope contributor whose
+ineligibility can be established from the supported sources. Verify that the
+affected disclosure is withheld without leaking restricted text or hints,
+both on first read and on redisplay after access changes, while independently
+eligible Timeline remains usable. Where an applicable source decision
+independently identifies a value as a restricted copy, verify that reusing
+the value in a Plan or Action does not make it readable.
 
 In the ordinary installed browser and on the shared permitted read, follow a
 genuine operator-selected past Session produced through normal OpenCode work
@@ -188,7 +193,8 @@ run Evaluator, expand semantic capture or confer authoritative disposition.
   with the earlier `26d7a2da`, `564aa279`, `cfd42b2a`, `cbbab647` and
   `a47d738d`; transferred from the specifier's reconciliations
   `dddabd44-54ee-4c14-bf40-a31429b7f009` and
-  `f2f8bc8e-3772-4db9-997e-4c10e4e11cd9`.
+  `f2f8bc8e-3772-4db9-997e-4c10e4e11cd9`, with the restricted-copy
+  clarification `fbf8137b-c8b5-428c-8567-02c1a6802912`.
 
 - [Issue #227 — accepted layered engineering history direction](https://github.com/bateau84/loom/issues/227).
 - [BR-001 — Preserve execution attribution](br-001-preserve-execution-attribution.md), [BR-002 — Preserve historical work scopes](br-002-preserve-historical-work-scopes.md), [BR-004 — Actual review basis and qualified findings](br-004-preserve-review-basis-and-verdict.md) and [BR-005 — Source evidence and gaps](br-005-expose-source-evidence-and-gaps.md).
