@@ -623,7 +623,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|REPORT-TEXT|Fix cache|Child work|Beta/)
       // Every request is a POST of opaque handles only, to a gated route.
       for (const request of tab.sent) {
-        expect(["/catalog/sessions", "/catalog/session/timeline", "/catalog/session/actions", "/catalog/session/plan"]).toContain(request.path)
+        expect(["/catalog/sessions", "/catalog/session/timeline", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics"]).toContain(request.path)
         expect(Object.keys(JSON.parse(request.body)).every(key => ["continuation", "handle", "action"].includes(key))).toBe(true)
       }
     }, { plans: true, familyQualified: true })

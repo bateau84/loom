@@ -1,0 +1,408 @@
+import { test, expect, setSystemTime } from "bun:test"
+import { Observer } from "../src/context.js"
+import { CATALOG_HEADER } from "../src/dashboard-listener.js"
+import type { Actor } from "../src/model.js"
+import { FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { nativeInventory } from "./helpers/fake-native-inventory.js"
+import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
+
+// ARS-020 on the page: the real page script, the real listener, the real Session journal owner and the real statistics projection over a
+// real Store and ledger. Only the host's Session reads and the browser are simulated. Rows are written through the Store's own
+// operations and the real observer. A case that changes an answer starts from the owner's real answer and changes one thing.
+
+const STATISTICS = "/catalog/session/statistics"
+const actor = (session: string, agent = "coder"): Actor => ({ session_id: session, agent })
+const iso = (seconds: number) => new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + seconds * 1000).toISOString()
+const at = <T>(time: string, work: () => T): T => { setSystemTime(new Date(time)); try { return work() } finally { setSystemTime() } }
+const observers = new WeakMap<object, Observer>()
+/** One tool call through the real observer, started at `time` and finished a second later. */
+function call(site: WitnessedJournal, session: string, agent: string, id: string, tool = "bash", time = 0, status: "completed" | "error" = "completed") {
+  if (!observers.has(site)) observers.set(site, new Observer(site.store))
+  const observer = observers.get(site)!
+  const event = { sessionID: session, agent, messageID: `message-${id}`, id, tool, input: { command: "INPUT-SECRET" } }
+  at(iso(time), () => observer.before(event as never))
+  at(iso(time + 1), () => observer.after({ ...event, status, ...(status === "completed" ? { result: { content: "RESULT-SECRET" } } : { error: { message: "ERROR-SECRET" } }) } as never, true))
+}
+type Scope = { action_id: string; node_id?: string } | undefined
+/** A skill-load receipt as the plugin writes it: a skill-load-result observation under the Session's selected work. */
+const load = (site: WitnessedJournal, session: string, agent: string, skill: string, time: number, scope?: Scope, present?: boolean) =>
+  at(iso(time), () => site.store.observe(actor(session, agent), scope, { phase: "skill-load-result", skill_id: skill, ...(present === undefined ? {} : { registered_content_present: present }) }))
+const action = (site: WitnessedJournal, session: string, title: string, tasks: string[]) => {
+  const created = site.store.create(title, "GOAL-SECRET", actor(session))
+  site.store.savePlan(created.id, 0, tasks.map(id => ({ id, kind: "task" as const, title: "Task " + id })), actor(session))
+  return created
+}
+
+/** The fixed words ARS-020 says the page shows unchanged. */
+const NOTES = [
+  "Counts are Loom's records of completed native skill tool calls that returned skill text. A load is not proof that the skill was applied.",
+  "Work is the Action and task selected in the Session when the call started.",
+  "A child is OpenCode's creation-time child of the Session. It is not proof which call started it.",
+  "Children this site cannot read, children beyond 50, and a child's own children are not included, and their number is not shown.",
+]
+
+/** `ses_p` (Session 1) with children `ses_a` (2, loads and calls), `ses_b` (3, calls and no load) and `ses_n` (4, nothing recorded). */
+function family(site: WitnessedJournal) {
+  const first = action(site, "ses_p", "Cache fix", ["t1", "t2"]), second = action(site, "ses_p", "Cache fix", ["t1"]) // Two Actions with one title.
+  let time = 0
+  for (let i = 0; i < 3; i++) call(site, "ses_p", i % 2 ? "reviewer" : "coder", `p${i}`, "bash", time += 2, i === 2 ? "error" : "completed")
+  call(site, "ses_p", "coder", "s1", "skill", time += 2); call(site, "ses_p", "coder", "s2", "skill", time += 2); call(site, "ses_p", "coder", "s3", "skill", time += 2, "error")
+  load(site, "ses_p", "coder", "systematic-debugging", time += 2, { action_id: first.id, node_id: "t1" }, true)
+  load(site, "ses_p", "coder", "systematic-debugging", time += 2, { action_id: first.id, node_id: "t1" }, false)
+  load(site, "ses_p", "coder", "systematic-debugging", time += 2, { action_id: second.id, node_id: "t1" }, true)
+  load(site, "ses_p", "reviewer", "software-engineering", time += 2, { action_id: first.id }, undefined)
+  load(site, "ses_p", "coder", "software-engineering", time += 2, undefined, true)
+  call(site, "ses_a", "coder", "a1", "skill", time += 2); load(site, "ses_a", "coder", "test-driven-development", time += 2, undefined, true)
+  call(site, "ses_b", "coder", "b1", "bash", time += 2)
+  return { first, second }
+}
+const SESSIONS = [{ id: "ses_p" }, { id: "ses_a", parentID: "ses_p" }, { id: "ses_b", parentID: "ses_p" }, { id: "ses_n", parentID: "ses_p" }]
+
+const state = (tab: Tab) => tab.history.state as Record<string, any>
+const posts = (tab: Tab) => tab.sent.filter(request => request.path === STATISTICS)
+const panel = (tab: Tab) => tab.dom.get("stats")
+/** The panel's text, one member at a time: the member items are the `member` list items of the nested hierarchy. */
+const members = (tab: Tab) => tab.dom.get("stats-members").descendants().filter(node => node.tag === "li" && node.className === "member")
+const textOf = (node: FakeNode) => node.textContent
+/** The member's own text lines, without the members nested under it. */
+const own = (item: FakeNode) => item.children.filter(child => child.tag !== "ul").map(textOf)
+const rows = (item: FakeNode, title: string) => {
+  const heading = item.descendants().find(node => node.tag === "p" && node.className === "tag" && node.textContent === title)
+  return (heading?.parent?.descendants().filter(node => node.tag === "li") ?? []).map(textOf)
+}
+async function openSession(tab: Tab, label: string) {
+  await until("list", () => tab.dom.labels().length > 0)
+  tab.open(label)
+  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label)
+}
+const loaded = (tab: Tab) => until("statistics", () => tab.dom.text("stats-status").startsWith("Read by this page"))
+const mutate = (origin: string, route: string, change: (body: any) => any): Intercept => (path, body) => {
+  if (path !== route) return
+  return fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body })
+    .then(async real => json(change(await real.json())))
+}
+
+test("the Session and its direct children are one hierarchy with separate breakdowns by skill, agent and work, read from the one gated route", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    // One request for this Session, by its opaque handle, with the catalog gate.
+    expect(posts(tab).length).toBe(1)
+    expect(JSON.parse(posts(tab)[0]!.body)).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(posts(tab)[0]!.headers).toEqual({ "Content-Type": "application/json", "X-Loom-Catalog": "1" })
+    expect(panel(tab).hidden).toBe(false)
+    expect(panel(tab).open).toBe(true) // The viewport here is wide: the supporting column is beside the journal.
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · 5 loads in this Session · 3 child Sessions")
+    expect(tab.dom.text("stats-status")).toMatch(/^Read by this page at .+ \(.+\)\. It does not update while this page is open; open the Session again to read it again\.$/)
+    // The hierarchy: the selected Session, with its children nested under it, in the host's order.
+    const all = members(tab)
+    expect(all.map(item => item.children[1]!.textContent)).toEqual(["Session 1", "Session 2", "Session 3", "Session 4"])
+    expect(all.map(item => item.children[0]!.textContent)).toEqual(["This Session", "Child Session", "Child Session", "Child Session"])
+    const [selected, a, b, n] = all as [FakeNode, FakeNode, FakeNode, FakeNode]
+    expect(selected.children.at(-1)!.className).toBe("kids")
+    expect(selected.children.at(-1)!.children.length).toBe(3)
+    expect(a.parent!.className).toBe("kids")
+    // The Session's own numbers: loads, every recorded tool call and the skill tool calls apart from them.
+    expect(own(selected).slice(0, 5)).toEqual(["This Session", "Session 1", "Skill loads recorded: 5", "Tool calls recorded: 6 (any tool)", "Skill tool calls: 2 completed, 1 ended in error"])
+    // Three separate breakdowns. The first two are sums of the groups below them; the third has one row per recorded group.
+    expect(rows(selected, "Skill loads by skill")).toEqual(["systematic-debugging3 loads", "software-engineering2 loads"])
+    expect(rows(selected, "Skill loads by agent")).toEqual(["coder4 loads", "reviewer1 load"])
+    // One row per recorded group. The two Actions titled "Cache fix" are ordered by an identity the page never sees, so the rows are compared as a set.
+    const work = rows(selected, "Skill loads by work, one row per recorded group")
+    expect([...work].sort()).toEqual([
+      "No work shownSkill: software-engineering · Agent: coder1 loadWhen Loom checked the installed skill text: 1 included.",
+      "Work: Cache fix · no task selectedSkill: software-engineering · Agent: reviewer1 loadWhen Loom checked the installed skill text: 1 not checked.",
+      "Work: Cache fix · task t1Skill: systematic-debugging · Agent: coder1 loadWhen Loom checked the installed skill text: 1 included.",
+      "Work: Cache fix · task t1Skill: systematic-debugging · Agent: coder2 loadsWhen Loom checked the installed skill text: 1 included, 1 not included.",
+    ].sort())
+    // Within the wire's order a group with no work follows the work of the same skill and agent, and skills come in alphabetical order.
+    expect(work.map(row => row.split("Skill: ")[1]!.split(" · ")[0])).toEqual(["software-engineering", "software-engineering", "systematic-debugging", "systematic-debugging"])
+    // The children are members of their own, and "no load" is a number while "nothing recorded" is not one.
+    expect(own(a).slice(0, 5)).toEqual(["Child Session", "Session 2", "Skill loads recorded: 1", "Tool calls recorded: 1 (any tool)", "Skill tool calls: 1 completed, 0 ended in error"])
+    expect(rows(a, "Skill loads by skill")).toEqual(["test-driven-development1 load"])
+    expect(own(b)).toEqual(["Child Session", "Session 3", "Skill loads recorded: 0", "Tool calls recorded: 1 (any tool)", "Skill tool calls: 0 completed, 0 ended in error"])
+    expect(rows(b, "Skill loads by skill")).toEqual([])
+    expect(own(n)).toEqual(["Child Session", "Session 4", "Not counted: Loom recorded no tool calls for this Session"])
+    expect(n.textContent).not.toContain("Skill loads recorded")
+    // The fixed words, unchanged and visible, and no total over the Sessions.
+    const body = tab.dom.text("stats-body")
+    for (const note of NOTES) expect(body).toContain(note)
+    expect(body).toContain("A row with no work shown is not a statement that none was selected")
+    expect(panel(tab).textContent).not.toMatch(/total|recursive|full tree|grandchild|dispatch|duration|edited/i)
+    // Nothing is hidden in an attribute or a tooltip, and nothing internal or secret is on the page.
+    for (const node of panel(tab).descendants()) for (const name of node.attributes.keys()) expect(["class", "id", "href", "hidden", "open", "role"]).toContain(name)
+    const text = tab.dom.all().join("\n")
+    for (const leaked of ["ses_p", "ses_a", "INPUT-SECRET", "RESULT-SECRET", "ERROR-SECRET"]) expect(text).not.toContain(leaked)
+    expect(panel(tab).textContent).not.toContain("GOAL-SECRET") // Related Actions shows an Action's goal; the records show only its title.
+  }, { plans: true })
+})
+
+test("identical shown work stays in separate rows, and several rows with no shown work are never merged", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin, mutate(origin, STATISTICS, body => {
+      // From the owner's real answer: add a second group with no work that looks like the first one.
+      const mine = body.members[0]
+      const unscoped = mine.groups.find((group: any) => group.work === null)
+      mine.groups.push({ ...unscoped, content_check: { ...unscoped.content_check } })
+      mine.skill_loads += unscoped.count
+      return body
+    }))
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    const work = rows(members(tab)[0]!, "Skill loads by work, one row per recorded group")
+    // The two Actions titled "Cache fix" are two rows with the same shown work; the two work-less rows are two rows.
+    expect(work.filter(row => row.startsWith("Work: Cache fix · task t1Skill: systematic-debugging · Agent: coder")).length).toBe(2)
+    expect(work.filter(row => row.startsWith("No work shown")).length).toBe(2)
+    expect(rows(members(tab)[0]!, "Skill loads by skill")).toEqual(["software-engineering3 loads", "systematic-debugging3 loads"])
+  }, { plans: true })
+})
+
+test("a count the answer does not give is shown as not counted, never as 0: an uncounted child, a child with nothing recorded, and a host that cannot read children", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin, mutate(origin, STATISTICS, body => {
+      body.members[2] = { session: body.members[2].session, relation: "child", counted: false }
+      body.members[3] = { session: body.members[3].session, relation: "child", counted: false }
+      return body
+    }))
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    const [, a, b, n] = members(tab) as [FakeNode, FakeNode, FakeNode, FakeNode]
+    expect(own(a)).toContain("Skill loads recorded: 1")
+    for (const item of [b, n]) {
+      expect(own(item).slice(0, 2)).toEqual(["Child Session", item === b ? "Session 3" : "Session 4"])
+      expect(own(item)[2]).toBe("Not counted: this answer reached the most records Loom adds up at once, so no number is shown for this Session. That is not zero.")
+      expect(item.textContent).not.toMatch(/Skill loads recorded|Tool calls recorded|: 0/)
+    }
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · 5 loads in this Session · 3 child Sessions")
+  }, { plans: true })
+  // An unqualified host reads no children and says so; that is not a statement that there are none.
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    expect(members(tab).length).toBe(1)
+    expect(tab.dom.visible("stats-children")).toBe(true)
+    expect(tab.dom.text("stats-children")).toBe("Loom can't read child Sessions from this host, so none are listed. That is not a statement that there are none.")
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · 5 loads in this Session")
+  }, { plans: true, familyQualified: false })
+  // A readable host with no child says so plainly, and a Session with nothing recorded is not counted.
+  await withSite(nativeInventory([{ id: "ses_p" }]), async (origin) => {
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    expect(own(members(tab)[0]!)).toEqual(["This Session", "Session 1", "Not counted: Loom recorded no tool calls for this Session"])
+    expect(tab.dom.text("stats-children")).toBe("No direct child Session is counted here.")
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · not counted")
+  })
+})
+
+test("unavailable, unreachable and malformed answers show one plain status with no numbers, and leave the journal usable", async () => {
+  const unusable = (label: string, change: (body: any) => any, expected: RegExp) => ({ label, change, expected })
+  const variants = [
+    unusable("an extra key", body => ({ ...body, extra: 1 }), /unexpected answer/),
+    unusable("another Session's handle", body => ({ ...body, session: { handle: "f".repeat(64), label: "Session 1" } }), /unexpected answer/),
+    unusable("group counts that do not add up", body => { body.members[0].skill_loads += 1; return body }, /unexpected answer/),
+    unusable("null although calls were recorded", body => { body.members[2].skill_loads = null; return body }, /unexpected answer/),
+    unusable("zero although nothing was recorded", body => { body.members[3] = { ...body.members[3], skill_loads: 0 }; return body }, /unexpected answer/),
+    unusable("a counted child after an uncounted one", body => { body.members[1] = { session: body.members[1].session, relation: "child", counted: false }; return body }, /unexpected answer/),
+    unusable("a selected Session that is not counted", body => { body.members[0] = { session: body.members[0].session, relation: "selected", counted: false }; return body }, /unexpected answer/),
+    unusable("a count that is text", body => { body.members[0].tool_calls_recorded = "6"; return body }, /unexpected answer/),
+    unusable("a negative count", body => { body.members[1].tool_calls_recorded = -1; return body }, /unexpected answer/),
+    unusable("skill calls beyond the calls recorded", body => { body.members[0].skill_tool_calls.completed = 99; return body }, /unexpected answer/),
+    unusable("a content check that does not add up", body => { body.members[0].groups[0].content_check.included += 1; return body }, /unexpected answer/),
+    unusable("a repeated child", body => { body.members[2].session = body.members[1].session; return body }, /unexpected answer/),
+    unusable("a child that is not a child", body => { body.members[1].relation = "selected"; return body }, /unexpected answer/),
+    unusable("an agent that is not a name", body => { body.members[0].groups[0].agent = "<img src=x onerror=alert(1)>"; return body }, /unexpected answer/),
+  ]
+  for (const variant of variants) {
+    await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+      family(site)
+      const tab = await openTab(origin, mutate(origin, STATISTICS, variant.change))
+      await openSession(tab, "Session 1")
+      await until(`${variant.label}: status`, () => tab.dom.text("stats-status") !== "Reading skill-load records…")
+      expect(tab.dom.text("stats-status"), variant.label).toMatch(variant.expected)
+      expect(tab.dom.text("stats-status"), variant.label).toContain("so no skill-load records are shown")
+      expect(tab.dom.visible("stats-body"), variant.label).toBe(false)
+      expect(members(tab), variant.label).toEqual([])
+      expect(tab.dom.text("stats-summary"), variant.label).toBe("Skill-load records · unexpected answer")
+      // The journal is untouched: this is not the changed view.
+      expect(tab.dom.views(), variant.label).toEqual(["session"])
+      expect(tab.dom.visible("journal-view"), variant.label).toBe(true)
+    }, { plans: true })
+  }
+  // Unavailable is the owner's own answer: a Session that is not admitted has no records, whatever this instance witnessed.
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin, (path) => path === STATISTICS ? json({ status: "unavailable" }) : undefined)
+    await openSession(tab, "Session 1")
+    await until("unavailable", () => tab.dom.text("stats-status") !== "Reading skill-load records…")
+    expect(tab.dom.text("stats-status")).toBe("Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · not available")
+    expect(tab.dom.visible("stats-body")).toBe(false)
+    expect(tab.dom.visible("journal-view")).toBe(true)
+  }, { plans: true })
+  // Unreachable: a named failure, the journal still shown.
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin, path => path === STATISTICS ? Promise.reject(new TypeError("Failed to fetch")) : undefined)
+    await openSession(tab, "Session 1")
+    await until("unreachable", () => tab.dom.text("stats-status") !== "Reading skill-load records…")
+    expect(tab.dom.text("stats-status")).toMatch(/^Skill-load records couldn't be read\. Loom's local site couldn't be reached\./)
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · couldn't be read")
+    expect(members(tab)).toEqual([])
+    expect(tab.dom.views()).toEqual(["session"])
+  }, { plans: true })
+})
+
+test("an answer for a Session that is no longer on screen is dropped, and the panel never shows another Session's numbers", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const held: Array<() => void> = []
+    const tab = await openTab(origin, (path, body) => {
+      if (path !== STATISTICS) return
+      // The first read is held back until the reader has moved on; later reads are answered at once.
+      if (held.length > 0 || posts(tab).length !== 1) return
+      return new Promise<Response>(resolve => held.push(() => resolve(fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body }))))
+    })
+    await openSession(tab, "Session 1")
+    expect(tab.dom.text("stats-status")).toBe("Reading skill-load records…")
+    expect(tab.dom.text("stats-summary")).toBe("Skill-load records · reading")
+    expect(tab.dom.visible("stats-body")).toBe(false)
+    // Back to the list, then another Session, while the first answer is still outstanding.
+    tab.click("back")
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.open("Session 3")
+    await until("Session 3", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 3")
+    await until("Session 3 records", () => tab.dom.text("stats-status").startsWith("Read by this page"))
+    const shown = members(tab).map(textOf)
+    expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 3", "Skill loads recorded: 0"])
+    // Now the first answer arrives. It is for Session 1 and is dropped.
+    held.forEach(release => release())
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(members(tab).map(textOf)).toEqual(shown)
+    expect(tab.dom.text("h-session")).toBe("Session 3")
+    expect(tab.dom.text("stats-body")).not.toContain("systematic-debugging")
+  }, { plans: true })
+})
+
+test("the records arrive without moving focus or what was focused, and the page asks for them again whenever a Session is entered", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const gate: Array<() => void> = []
+    const tab = await openTab(origin, (path, body) => {
+      if (path !== STATISTICS) return
+      return new Promise<Response>(resolve => gate.push(() => resolve(fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body }))))
+    })
+    await until("list", () => tab.dom.labels().length === 4)
+    tab.open("Session 1")
+    await until("journal", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-view"))
+    // Focus is where the arrival put it, and the records are not there yet.
+    expect(tab.active()).toBe("h-session")
+    const heading = tab.dom.get("h-session")
+    gate.splice(0).forEach(release => release())
+    await loaded(tab)
+    expect(tab.dom.active).toBe(heading)
+    // The reader opens a child by its link; the child's records are still outstanding when focus lands on its heading, and their arrival does not move it.
+    expect(posts(tab).length).toBe(1)
+    const child = tab.dom.get("children").descendants().find(node => node.tag === "a")!
+    child.focus()
+    child.click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    const focused = tab.dom.active
+    gate.splice(0).forEach(release => release())
+    await loaded(tab)
+    expect(tab.dom.active).toBe(focused)
+    expect(posts(tab).length).toBe(2)
+    expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 2", "Skill loads recorded: 1"])
+    // Back and Forward read the Session again, and each entry keeps whether the records were open.
+    panel(tab).open = false
+    tab.history.back()
+    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    gate.splice(0).forEach(release => release())
+    await loaded(tab)
+    expect(posts(tab).length).toBe(3)
+    expect(panel(tab).open).toBe(true)
+    panel(tab).open = false
+    tab.history.forward()
+    await until("forward", () => tab.dom.text("h-session") === "Session 2")
+    gate.splice(0).forEach(release => release())
+    await loaded(tab)
+    expect(posts(tab).length).toBe(4)
+    expect(panel(tab).open).toBe(false)
+    tab.history.back()
+    await until("back again", () => tab.dom.text("h-session") === "Session 1")
+    gate.splice(0).forEach(release => release())
+    await loaded(tab)
+    expect(panel(tab).open).toBe(false)
+  }, { plans: true })
+})
+
+test("a child in the records opens its own journal like the Child Sessions links do, and the way back returns to that family link", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    const link = members(tab)[1]!.descendants().find(node => node.tag === "a")!
+    expect(link.textContent).toBe("Session 2")
+    expect(members(tab)[0]!.children[1]!.descendants().some(node => node.tag === "a")).toBe(false) // The selected Session is not a link to itself.
+    link.click()
+    await until("child journal", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("journal-view"))
+    expect(tab.dom.visible("return")).toBe(true)
+    expect(tab.dom.text("return")).toBe("Back to Session 1")
+    await loaded(tab)
+    expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 2", "Skill loads recorded: 1"])
+    expect(tab.dom.text("stats-children")).toBe("No direct child Session is counted here.")
+    tab.click("return")
+    await until("returned", () => tab.dom.text("h-session") === "Session 1")
+    await loaded(tab)
+    // The named return focuses the family link that opened it: the same link the Child Sessions list holds for that child.
+    expect(tab.dom.active).toBe(tab.dom.get("children").descendants().find(node => node.tag === "a" && node.textContent === "Session 2"))
+  }, { plans: true })
+})
+
+test("a Session the page no longer trusts leaves none of its records on the page", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    let bad = false
+    const tab = await openTab(origin, path => bad && path === "/catalog/session/timeline" ? json({ status: "ok", surprise: true }) : undefined)
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    tab.dom.get("children").descendants().find(node => node.tag === "a")!.click()
+    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await loaded(tab)
+    expect(members(tab).length).toBe(1)
+    // Back re-reads Session 1; the journal answer is not the closed one, so the page is the changed view and keeps nothing of either Session.
+    bad = true
+    tab.history.back()
+    await until("not trusted", () => tab.dom.views()[0] === "changed")
+    expect(tab.dom.visible("stats")).toBe(false)
+    expect(members(tab)).toEqual([])
+    const text = tab.dom.all().join("\n")
+    for (const leaked of ["systematic-debugging", "test-driven-development", "Skill loads recorded"]) expect(text).not.toContain(leaked)
+  }, { plans: true })
+})
+
+test("the Plan view keeps the Session's records on screen and Timeline reads them again", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const tab = await openTab(origin)
+    await openSession(tab, "Session 1")
+    await loaded(tab)
+    expect(tab.dom.visible("go-plan")).toBe(true)
+    tab.click("go-plan")
+    await until("plan", () => tab.dom.visible("plan-view"))
+    expect(tab.dom.visible("stats")).toBe(true)
+    expect(members(tab).length).toBe(4)
+    expect(posts(tab).length).toBe(1)
+    tab.click("go-timeline")
+    await until("timeline", () => tab.dom.visible("timeline-pane") && posts(tab).length === 2)
+    await loaded(tab)
+    expect(within(tab.dom.get("stats-body"), "ul")).toBeDefined()
+  }, { plans: true })
+})

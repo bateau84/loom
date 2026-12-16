@@ -45,9 +45,10 @@ test("every control is a native button or link in reading order, with no web app
     expect([...markup.matchAll(/<a\b[^>]*\bid="([^"]*)"/g)].map(match => match[1])).toEqual(["skip", "project", "go-timeline", "go-plan", "return", "back"])
     expect([...markup.matchAll(/\btabindex="([^"]*)"/g)].every(([, value]) => value === "-1")).toBe(true)
     expect(markup).not.toMatch(/<(input|select|textarea|form)\b|\brole="(?!status")/)
-    // The native disclosures in the markup are Related Actions (in the supporting column, which comes first) and Coverage and limitations;
+    // The native disclosures in the markup are Related Actions and the skill-load records (both in the supporting column, which comes first)
+    // and Coverage and limitations;
     // Plan panels and task details are built by the page.
-    expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["related", "coverage-limits"])
+    expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["related", "stats", "coverage-limits"])
     expect(markup.indexOf('id="skip"')).toBeLessThan(markup.indexOf("<header>"))
     expect(markup).toContain('aria-label="Project and Sessions"')
   })
@@ -100,9 +101,10 @@ test("selecting a Session opens its journal in one request, with an honest empty
     expect(tab.dom.text("view-session")).toContain("Loom has no records it can show for this Session")
     expect(tab.dom.text("view-session")).toContain(COVERAGE_NOTE)
     expect(tab.dom.text("view-session")).toContain("other open instances aren't included")
-    expect(tab.sent.at(-1)!.path).toBe("/catalog/session/timeline")
-    expect(tab.count("/catalog/session")).toBe(0) // The journal route is the only request; the catalog's select is not its authority.
-    expect(JSON.parse(tab.sent.at(-1)!.body)).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    // Opening reads the journal, the Actions and the skill-load records, each by the one opaque handle; the catalog's select is not their authority.
+    expect(tab.sent.slice(1).map(request => request.path).sort()).toEqual(["/catalog/session/actions", "/catalog/session/statistics", "/catalog/session/timeline"])
+    expect(tab.count("/catalog/session")).toBe(0)
+    for (const request of tab.sent.slice(1)) expect(JSON.parse(request.body)).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
     expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null, null, "true", null])
     expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(true)
     expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("false")
@@ -563,13 +565,17 @@ test("who is in the journal: the five study portraits only for exactly those nam
     expect(tab.dom.text("team-block")).toContain("A portrait is not proof of a role or authority.")
     // A concern the agent reported is set apart, and says what it is in text; nothing else is.
     expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([false, false, false, false, false, true])
-    // A Session with nothing to show has no supporting column, and the journal takes the width.
+    // A Session with no loaded entries has no team and no Related Actions, but its supporting column still holds the skill-load records,
+    // which say a number was not counted rather than leaving the column empty.
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list")
     tab.open("Session 2")
     await until("empty", () => tab.dom.visible("journal-empty"))
-    expect(tab.dom.visible("desk")).toBe(false)
-    expect(tab.dom.get("columns").classList.contains("solo")).toBe(true)
+    expect(tab.dom.visible("team-block")).toBe(false)
+    expect(tab.dom.visible("related")).toBe(false)
+    expect(tab.dom.visible("stats")).toBe(true)
+    expect(tab.dom.visible("desk")).toBe(true)
+    expect(tab.dom.get("columns").classList.contains("solo")).toBe(false)
   }, { plans: true })
 })
 

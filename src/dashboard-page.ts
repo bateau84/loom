@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 
 // The local Session catalog, journal and Plan page (ADR-004, ADR-005 section B,
 // ADR-006, ADR-007, ADR-008, DS-004, DESIGN.md). It is served by `dashboard-listener.ts`
-// and reads only that listener's catalog, timeline, entry, actions and plan routes. It
+// and reads only that listener's catalog, timeline, entry, actions, plan and statistics routes. It
 // shows neutral "Session N" labels, the closed facts of one Session (kind, recorded time,
 // configured agent ID and, for a Session whose retained journal is read, the tool, skill
 // or lens, the host status and the start of the agent's record), each entry's own detail
@@ -10,7 +10,8 @@ import { createHash } from "node:crypto"
 // that decided its status, its Parent and Child Session links, the Actions Loom's records
 // tie to that Session and each one's saved Plan as written, and honest limits. No record
 // ID, ledger position, native ID, tool input or output, or fingerprint value ever reaches
-// it. The journal sits beside a supporting column of the agents the loaded entries name and the Related Actions; a portrait is
+// it. The journal sits beside a supporting column of the agents the loaded entries name, the Related Actions and the skill-load records (ARS-020);
+// a portrait is
 // drawn only for a configured agent named exactly as one of the study's five, and the fixed coverage note is behind a native
 // disclosure next to a short visible qualification. Every label, name, handle, agent and every piece of authored text is set with
 // textContent and never interpreted as markup, a link target or an address. Navigation
@@ -117,6 +118,26 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .related .name{font-weight:700}
 .related p{margin:2px 0}
 .related a{display:inline-block;min-height:44px;padding:10px 0}
+.stats{margin:22px 0 0}
+.stats>summary{display:flex;align-items:center;min-height:32px;cursor:pointer;color:#146454;font-size:14px;font-weight:650}
+.stats>summary::before{content:"\25B8";content:"\25B8" / "";margin-right:6px}
+.stats[open]>summary::before{content:"\25BE";content:"\25BE" / ""}
+.stats .member{padding:10px 0;border-top:1px solid #d8dcd4}
+.stats .kids{margin:6px 0 0 3px;padding-left:12px;border-left:2px solid #d8dcd4}
+.stats h3{font:700 15px/1.3 system-ui,sans-serif;margin:0 0 3px}
+.stats h3 a{display:inline-block;min-height:32px;padding:4px 0}
+.stats .rel{font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262;margin:0}
+.stats .n{font-size:14px;margin:2px 0}
+.stats .miss{font-size:14px;margin:4px 0;padding:6px 10px;border-left:3px solid #b35425;background:#faeee2;color:#973b17}
+.stats .split{margin:8px 0 0}
+.stats .tag{margin:8px 0 2px}
+.stats .rows li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid #e3e6df;font-size:14px}
+.stats .rows .c{white-space:nowrap;font-weight:700;font-variant-numeric:tabular-nums}
+.stats .rows li.grp{display:block}
+.stats .grp p{margin:1px 0;font-size:14px}
+.stats .grp .note{font-size:13px}
+.stats .notes{margin-top:12px}
+.stats .notes p{margin:6px 0}
 .jhead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
 .lead{margin:0 0 4px;max-width:68ch;color:#374d55}
 .coverage{margin:0 0 6px}
@@ -157,7 +178,7 @@ main{padding:22px 16px}.paper{padding:16px}
 .events>li>.entry{grid-column:2;grid-row:2}
 .events>li:not(:last-child)::before{left:18px;top:42px}
 .face.mono{font-size:15px}
-button.disclose{min-height:44px}.coverage summary,.related summary{min-height:44px}
+button.disclose{min-height:44px}.coverage summary,.related summary,.stats>summary{min-height:44px}
 .roster li{width:50%;padding:6px 2px;font-size:13px;gap:8px}.roster small{display:none}.roster .face{width:32px;height:32px}
 .job{padding:14px}.tasks ol{margin-left:2px;padding-left:8px}
 }
@@ -182,6 +203,7 @@ const el = {
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
   planStatus: $("plan-status"), plans: $("plans"), scopeNote: $("scope-note"),
   limits: $("coverage-limits"), columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), team: $("team"), timeLabel: $("time-label"),
+  stats: $("stats"), statsSummary: $("stats-summary"), statsStatus: $("stats-status"), statsBody: $("stats-body"), statsMembers: $("stats-members"), statsChildren: $("stats-children"),
 }
 const views = {
   list: [$("view-list"), $("h-list"), "Sessions"],
@@ -336,11 +358,13 @@ function savePosition() {
   // Coverage and limitations belongs to this history entry like Related Actions does: it is one <details> shared by every Session
   // destination, so what each entry had open is kept here and put back (or reset) on arrival.
   const coverage = el.limits.open === true
+  // The skill-load records are one more disclosure of the supporting column and are this history entry's own in the same way.
+  const records = el.stats.open === true
   // The Plan view is read from its top; only how far down it was is kept. So is a Timeline that has no journal.
-  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage }); return }
+  if (current.pane === "plan" || !reading || el.journalView.hidden) { positions.set(current.id, { y: window.scrollY, related, coverage, records }); return }
   const items = reading.items || []
   const index = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
-  const place = index < 0 ? { y: window.scrollY, related, coverage } : { y: window.scrollY, related, coverage, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
+  const place = index < 0 ? { y: window.scrollY, related, coverage, records } : { y: window.scrollY, related, coverage, records, index, time: reading.facts[index].at, offset: items[index].getBoundingClientRect().top }
   positions.set(current.id, place)
   // Switching views by link makes a new entry; the journal comes back to this place when the reader returns to it.
   screen.saved = place
@@ -663,6 +687,8 @@ function problem(name, text) {
   el.children.replaceChildren()
   el.relatedList.replaceChildren()
   el.team.replaceChildren()
+  el.statsMembers.replaceChildren()
+  el.stats.hidden = true
   el.plans.replaceChildren()
   renderRows()
   el.prev.hidden = true
@@ -925,7 +951,7 @@ function renderTeam() {
 // The supporting column holds the team and Related Actions; with neither (and no note about them) it is not there at all and the
 // journal takes the width.
 function syncDesk() {
-  el.desk.hidden = el.teamBlock.hidden && el.related.hidden && el.relatedNote.hidden
+  el.desk.hidden = el.teamBlock.hidden && el.related.hidden && el.relatedNote.hidden && el.stats.hidden
   el.columns.classList.toggle("solo", el.desk.hidden)
 }
 
@@ -1219,6 +1245,218 @@ async function readRelated(target, count) {
 }
 const readable = related => related.actions.filter(action => action.plan.state === "saved")
 
+// Skill-load records (ARS-020): what Loom recorded of skill loads for the Session on screen and its eligible direct child Sessions,
+// from the one closed statistics route. The page accepts only that exact answer. Counts are records, never proof of application;
+// null ("Not counted"), 0 and "counted: false" stay three different things; a group is never merged with another that looks like it,
+// because the answer cannot say whether two groups with the same shown work are the same work. There is no total over the Sessions:
+// children this site cannot read, beyond 50 or over the answer's budget are not in it, and a child's own children never are.
+const isCount = (value, min) => Number.isInteger(value) && value >= min && value <= MAX_JOURNAL
+
+function readGroup(raw) {
+  if (!keysAre(raw, ["skill", "agent", "work", "count", "content_check"]) || typeof raw.skill !== "string" || raw.skill.length === 0 || raw.skill.length > MAX_TEXT ||
+      typeof raw.agent !== "string" || !AGENT.test(raw.agent) || !isCount(raw.count, 1)) return null
+  const work = raw.work
+  if (work !== null && !(keysAre(work, ["action", "task"]) && textOf(work.action, MAX_TEXT) && (work.task === null || (typeof work.task === "string" && NODE_ID.test(work.task))))) return null
+  const check = raw.content_check
+  if (!keysAre(check, ["included", "not_included", "not_checked"]) || ![check.included, check.not_included, check.not_checked].every(count => isCount(count, 0)) ||
+      check.included + check.not_included + check.not_checked !== raw.count) return null
+  return { skill: raw.skill, agent: raw.agent, work: work && { action: work.action, task: work.task }, count: raw.count,
+    check: { included: check.included, notIncluded: check.not_included, notChecked: check.not_checked } }
+}
+
+function readMember(raw, first) {
+  if (!isObject(raw) || !isLink(raw.session) || raw.relation !== (first ? "selected" : "child")) return null
+  const session = { handle: raw.session.handle, label: raw.session.label }
+  if (raw.counted === false) return !first && keysAre(raw, ["session", "relation", "counted"]) ? { session, selected: false, counted: false } : null
+  const calls = raw.skill_tool_calls
+  if (raw.counted !== true || !keysAre(raw, ["session", "relation", "counted", "tool_calls_recorded", "skill_tool_calls", "skill_loads", "groups"]) ||
+      !isCount(raw.tool_calls_recorded, 0) || !keysAre(calls, ["completed", "error"]) || !isCount(calls.completed, 0) || !isCount(calls.error, 0) ||
+      calls.completed + calls.error > raw.tool_calls_recorded || !listOf(raw.groups, MAX_JOURNAL, isObject)) return null
+  const groups = []
+  for (const group of raw.groups) { const read = readGroup(group); if (!read) return null; groups.push(read) }
+  const total = groups.reduce((sum, group) => sum + group.count, 0)
+  // null only when no tool call and no load was recorded; a Session with recorded calls and no load is 0, never null.
+  if (raw.skill_loads === null) { if (raw.tool_calls_recorded !== 0 || groups.length !== 0) return null }
+  else if (!isCount(raw.skill_loads, 0) || raw.skill_loads !== total || (raw.skill_loads === 0 && raw.tool_calls_recorded === 0)) return null
+  return { session, selected: first, counted: true, tools: raw.tool_calls_recorded, calls: { completed: calls.completed, error: calls.error }, loads: raw.skill_loads, groups }
+}
+
+// The exact statistics answer for the Session on screen, or null for anything else. "Unavailable" is the one answer that carries no field.
+function readStatistics(result, target) {
+  const data = result.data
+  if (result.status !== 200 || !isObject(data)) return null
+  if (unavailableAnswer(data)) return { unavailable: true }
+  if (!keysAre(data, ["session", "children_read", "members"]) || !isLink(data.session) || data.session.handle !== target.handle || data.session.label !== target.label ||
+      typeof data.children_read !== "boolean" || !Array.isArray(data.members) || data.members.length < 1 || data.members.length > 1 + MAX_CHILDREN) return null
+  const members = [], handles = new Set(), labels = new Set()
+  let groups = 0, ended = false
+  for (const [index, raw] of data.members.entries()) {
+    const member = readMember(raw, index === 0)
+    if (!member || handles.has(member.session.handle) || labels.has(member.session.label)) return null
+    if (index === 0 && (member.session.handle !== target.handle || member.session.label !== target.label)) return null
+    // The budget uncounts the first child it cannot afford and every later one; a counted child after an uncounted one is not an answer Loom gives.
+    if (ended && member.counted) return null
+    if (!member.counted) ended = true
+    handles.add(member.session.handle); labels.add(member.session.label)
+    groups += member.counted ? member.groups.length : 0
+    members.push(member)
+  }
+  if (groups > MAX_JOURNAL || (!data.children_read && members.length > 1)) return null
+  return { childrenRead: data.children_read, members }
+}
+
+const narrow = () => typeof window.matchMedia === "function" && window.matchMedia("(max-width:1100px)").matches
+const plural = (count, one, many) => count + " " + (count === 1 ? one : many)
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
+
+// Content added above the journal must not move what the reader is reading: when the page is scrolled, the entry at the top of the
+// window stays where it was.
+function holdPlace(change) {
+  const items = reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
+  const anchor = window.scrollY > 0 ? items.find(item => item.getBoundingClientRect().bottom > 0) : undefined
+  const before = anchor ? anchor.getBoundingClientRect().top : 0
+  change()
+  if (anchor) { const moved = anchor.getBoundingClientRect().top - before; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
+}
+
+// Loads summed over the groups that share one skill (or one shown agent). Each group has exactly one of each, so the sums are exact.
+function sumBy(groups, key) {
+  const sums = new Map()
+  for (const group of groups) sums.set(group[key], (sums.get(group[key]) || 0) + group.count)
+  return [...sums].sort((a, b) => b[1] - a[1] || compare(a[0], b[0]))
+}
+
+function sumList(title, rows) {
+  const box = make("div")
+  box.appendChild(make("p", "tag", title))
+  const list = make("ul", "rows")
+  for (const [name, count] of rows) {
+    const item = make("li")
+    item.appendChild(make("bdi", "", name))
+    item.appendChild(make("span", "c", plural(count, "load", "loads")))
+    list.appendChild(item)
+  }
+  box.appendChild(list)
+  return box
+}
+
+// One recorded group, as the answer holds it: its own row even when another looks the same.
+function groupItem(group) {
+  const item = make("li", "grp")
+  const work = make("p")
+  if (group.work === null) work.appendChild(make("span", "", "No work shown"))
+  else {
+    inline(work, "Work: ", group.work.action)
+    work.appendChild(make("span", "", group.work.task === null ? " · no task selected" : " · task "))
+    if (group.work.task !== null) work.appendChild(make("bdi", "", group.work.task))
+  }
+  item.appendChild(work)
+  const who = inline(make("p"), "Skill: ", group.skill)
+  who.appendChild(make("span", "", " · Agent: "))
+  who.appendChild(make("bdi", "", group.agent))
+  item.appendChild(who)
+  item.appendChild(make("p", "c", plural(group.count, "load", "loads")))
+  const parts = []
+  if (group.check.included) parts.push(group.check.included + " included")
+  if (group.check.notIncluded) parts.push(group.check.notIncluded + " not included")
+  if (group.check.notChecked) parts.push(group.check.notChecked + " not checked")
+  item.appendChild(make("p", "note", "When Loom checked the installed skill text: " + parts.join(", ") + "."))
+  return item
+}
+
+// A child links to its own journal like the Child Sessions links do (the same key, so a return focuses that link): it is the host's
+// family, never a claim about which call created it.
+function childLink(session) {
+  const anchor = make("a", "", session.label)
+  anchor.href = "/"
+  anchor.addEventListener("click", event => {
+    event.preventDefault()
+    if (screen) void openJournal(session, { handle: screen.target.handle, label: screen.target.label }, "child:" + session.handle)
+  })
+  return anchor
+}
+
+function memberItem(member) {
+  const item = make("li", "member")
+  item.appendChild(make("p", "rel", member.selected ? "This Session" : "Child Session"))
+  const head = make("h3")
+  if (member.selected) head.appendChild(make("bdi", "", member.session.label)); else head.appendChild(childLink(member.session))
+  item.appendChild(head)
+  if (!member.counted) {
+    item.appendChild(make("p", "miss", "Not counted: this answer reached the most records Loom adds up at once, so no number is shown for this Session. That is not zero."))
+    return item
+  }
+  if (member.loads === null) {
+    item.appendChild(make("p", "miss", "Not counted: Loom recorded no tool calls for this Session"))
+    return item
+  }
+  item.appendChild(make("p", "n", "Skill loads recorded: " + member.loads))
+  item.appendChild(make("p", "n", "Tool calls recorded: " + member.tools + " (any tool)"))
+  item.appendChild(make("p", "n", "Skill tool calls: " + member.calls.completed + " completed, " + member.calls.error + " ended in error"))
+  if (member.groups.length > 0) {
+    const split = make("div", "split")
+    split.appendChild(sumList("Skill loads by skill", sumBy(member.groups, "skill")))
+    split.appendChild(sumList("Skill loads by agent", sumBy(member.groups, "agent")))
+    const work = make("div")
+    work.appendChild(make("p", "tag", "Skill loads by work, one row per recorded group"))
+    const list = make("ul", "rows")
+    for (const group of member.groups) list.appendChild(groupItem(group))
+    work.appendChild(list)
+    split.appendChild(work)
+    item.appendChild(split)
+  }
+  return item
+}
+
+// "kept" is what this history entry had open when it was left; a fresh arrival opens the records where the supporting column is beside
+// the journal and closes them where it sits above it, so the journal stays first on a narrow screen.
+function renderStatistics(kept) {
+  screen.stats = { phase: "reading" }
+  el.stats.hidden = false
+  el.stats.open = kept && kept.records !== undefined ? kept.records === true : !narrow()
+  paintStatistics(screen)
+}
+
+// Paints one Session's records; only the Session on screen is ever painted (loadStatistics drops an answer for any other).
+function paintStatistics(owner) {
+  const state = owner.stats
+  el.statsMembers.replaceChildren()
+  el.statsBody.hidden = state.phase !== "ok"
+  el.statsChildren.hidden = true
+  if (state.phase === "reading") { el.statsStatus.textContent = "Reading skill-load records…"; el.statsSummary.textContent = "Skill-load records · reading"; syncDesk(); return }
+  if (state.phase === "down") { el.statsStatus.textContent = state.text; el.statsSummary.textContent = "Skill-load records · " + state.short; syncDesk(); return }
+  const [selected, ...children] = state.members
+  el.statsStatus.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). It does not update while this page is open; open the Session again to read it again."
+  el.statsSummary.textContent = "Skill-load records · " + (selected.loads === null ? "not counted" : plural(selected.loads, "load", "loads") + " in this Session") +
+    (children.length ? " · " + plural(children.length, "child Session", "child Sessions") : "")
+  const top = memberItem(selected)
+  if (children.length > 0) {
+    const kids = make("ul", "kids")
+    for (const child of children) kids.appendChild(memberItem(child))
+    top.appendChild(kids)
+  }
+  el.statsMembers.appendChild(top)
+  if (!state.childrenRead) { el.statsChildren.hidden = false; el.statsChildren.textContent = "Loom can't read child Sessions from this host, so none are listed. That is not a statement that there are none." }
+  else if (children.length === 0) { el.statsChildren.hidden = false; el.statsChildren.textContent = "No direct child Session is counted here." }
+  syncDesk()
+}
+
+async function loadStatistics(owner) {
+  const result = await post("/catalog/session/statistics", { handle: owner.target.handle })
+  // An answer for a Session that is no longer on screen is dropped; so is one for the same Session entered again (a later read owns the panel).
+  if (screen !== owner) return
+  const read = result.status === 0 ? undefined : readStatistics(result, owner.target)
+  // The summary says why too: with the disclosure closed it is all the reader sees.
+  const down = (short, text) => ({ phase: "down", short, text })
+  holdPlace(() => {
+    owner.stats = result.status === 0 ? down("couldn't be read", "Skill-load records couldn't be read. " + noAnswer(result))
+      : !read ? down("unexpected answer", "Loom gave an unexpected answer (status " + result.status + "), so no skill-load records are shown.")
+      : read.unavailable ? down("not available", "Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
+      : { phase: "ok", read: new Date(), childrenRead: read.childrenRead, members: read.members }
+    paintStatistics(owner)
+  })
+}
+
 function enterSession(target, via, page, focusKey, kept, extra) {
   selected = target.handle
   for (const [handle, link] of links) {
@@ -1269,6 +1507,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   setRail(false)
   renderTeam()
   renderRelated()
+  renderStatistics(kept)
   renderViews()
   if (extra.pane === "plan") renderPlans(extra.plans || new Map(), extra.expanded)
   applyPane()
@@ -1300,6 +1539,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     : page.facts.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.facts[arrived].kind)[0] + " entry."
     : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
+  void loadStatistics(screen)
   if (reading) pump(reading)
 }
 
@@ -1943,6 +2183,12 @@ const teamNote = "Agents named by the loaded entries, not everyone configured. A
 // The visible qualification beside the Coverage and limitations disclosure; the disclosure holds the one fixed ADR-007 section 5 note.
 const qualification = "Loom's own records, oldest first. Times are when Loom recorded each entry, not when the work ran. The records can be incomplete."
 const planNote = "Intended work, as saved. Completion reports are not independent verification."
+// ARS-020 "What a reader may be told": the fixed words of the skill-load records, shown unchanged and always visible. The sentence
+// about work-less groups is this page's own and follows the work sentence.
+const statsNoteLoads = "Counts are Loom's records of completed native skill tool calls that returned skill text. A load is not proof that the skill was applied."
+const statsNoteWork = "Work is the Action and task selected in the Session when the call started. A row with no work shown is not a statement that none was selected, and rows that look alike can be different work; they are not merged."
+const statsNoteChild = "A child is OpenCode's creation-time child of the Session. It is not proof which call started it."
+const statsNoteBounds = "Children this site cannot read, children beyond 50, and a child's own children are not included, and their number is not shown."
 
 // The study's five flat-vector portraits (docs/design/prototypes/loom-ltd.html), as local, decorative SVG symbols. A portrait is only
 // ever drawn for an agent whose configured name is exactly one of these five; anyone else gets a neutral monogram (DESIGN.md).
@@ -1999,7 +2245,7 @@ ${sprite}
 </nav>
 <nav id="views" class="views" aria-label="Session views" hidden><a href="/" id="go-timeline">Timeline</a><a href="/" id="go-plan">Plan</a></nav>
 <div class="columns solo" id="columns">
-<aside class="desk" id="desk" aria-label="Session team and related Actions" hidden>
+<aside class="desk" id="desk" aria-label="Session team, skill-load records and related Actions" hidden>
 <div id="team-block" hidden>
 <p class="label">Session team</p>
 <h2 class="doc">Agents in loaded entries</h2>
@@ -2012,6 +2258,20 @@ ${sprite}
 <p class="note">${actionsNote}</p>
 <ul id="related-list"></ul>
 <p class="more"><button type="button" class="quiet" id="more-actions" aria-disabled="false" hidden>Show more Actions</button></p>
+</details>
+<details id="stats" class="stats" hidden>
+<summary id="stats-summary">Skill-load records</summary>
+<p class="note" id="stats-status" role="status">Reading skill-load records…</p>
+<div id="stats-body" hidden>
+<p class="note">${statsNoteLoads}</p>
+<p class="note">${statsNoteWork}</p>
+<ul id="stats-members"></ul>
+<p class="note" id="stats-children"></p>
+<div class="notes">
+<p class="note">${statsNoteChild}</p>
+<p class="note">${statsNoteBounds}</p>
+</div>
+</div>
 </details>
 </aside>
 <div class="stream">
