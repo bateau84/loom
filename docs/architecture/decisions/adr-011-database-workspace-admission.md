@@ -13,8 +13,10 @@ answered Critic QA `913b24a9` (concern `54a562c8`), which failed the first
 adds service mode with an absolute `OPENCODE_DB`. Fourth revision corrects it
 after Critic QA `d17a451a` (concern `0b233678`): the `fileControl` buffer size,
 the W2 replacement claim, the scope of the timestamp check, and explicit
-premises, finalization and a stop gate. Not implemented, not qualified, not
-activated. Critic QA `d17a451a` reviewed stdio with the default path (P1)
+premises, finalization and a stop gate. (At that revision nothing was
+implemented or qualified. The present stage is "Stage of the code" below, and the
+evidence recorded so far is "Evidence to date"; nothing is activated.)
+Critic QA `d17a451a` reviewed stdio with the default path (P1)
 only; service mode and P2 remain unreviewed. A fifth clarification settles the P1 reader
 contract points raised with candidate `923bf6d` (concern `f8ac8bf0`): where
 the version check runs, the complete SQL allowlist and environment list, the
@@ -42,20 +44,23 @@ qualification choice O4 ("Open owner questions") and
 qualification Q-W1. Implementation may be specified against this revision;
 nothing may rely on the first revision's basename binding or helper fallback.
 
-**Stage of the code (local release candidate, not deployed).** The reader
+**Stage of the code (release candidate; not activated).** The reader
 candidate (`1d199c5`, section 4 reader), the route composition below, the
 page-scoped catalog title and unavailable-empty-scan correction (`7862b53`;
 review `0460f095`, pass for that isolated run only), the K1–K12 real-SQLite
 fixture cases (`5390aaf`, `a281948`; fixture qualification `ddb7ae69`, pass for
 `tests/placement-reader-wal-fixture-native.test.ts` only) and a test-only
 isolation of global configuration in the failed-startup tests (`9de4bc8`) are
-composed on the local branch `rc/startup-test-adr011-e3d57090`. Earlier work
-branches were `w3-placement-reader-candidate-e3d57090` (reader) and
-`w6w7-route-composition-e3d57090`. Nothing is pushed, installed or activated. The
-composition was tested against fake readers and fake verdicts; the fixture cases
-exercise the reader against real SQLite files, with no OpenCode host. W6 and W7
-(Confirmation) are therefore **not qualified**, and W8 has not been run; see
-"Implementation status (isolated route composition)".
+composed on the release-candidate branch `rc/startup-test-adr011-e3d57090`.
+Earlier work branches were `w3-placement-reader-candidate-e3d57090` (reader) and
+`w6w7-route-composition-e3d57090`. This is a candidate, not a released or
+activated build, and this document makes no promise that it will be activated;
+that is a separate decision. The route composition was tested against fake
+readers and fake verdicts; the reader was qualified in isolation on the stock
+2.5.1 host (see "Evidence to date"). The route cells of W6 are each recorded in their stated class
+(see "Evidence to date"), with no overall W6 verdict, and route-level retention
+and cost are not shown (W8). The code
+implements P1 only (section 1): there is no service-mode, P2 or override variant.
 
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
 
@@ -609,12 +614,32 @@ code, never a path, ID or handle. The offline recovery scanner
 
 ## Implementation status (isolated route composition)
 
-**Stage:** local work, first on `w6w7-route-composition-e3d57090` (based on the
+**Stage:** work first done on `w6w7-route-composition-e3d57090` (based on the
 reader candidate `1d199c5` with this decision at `21e5de8`), now composed with the
-later corrections listed under "Stage of the code" on the local release-candidate
+later corrections listed under "Stage of the code" on the release-candidate
 branch `rc/startup-test-adr011-e3d57090`. The reader
 (`src/placement-reader.ts`, `src/placement-qualification.ts`) is byte-for-byte
-unchanged from `1d199c5`. Local only; not deployed, not activated, not qualified.
+unchanged from `1d199c5`, the code the isolated qualification records below
+reviewed. Not activated. The composed routes have route-level evidence on a real
+host for the cells of the W6 map (see "Evidence to date"), no overall W6 verdict.
+
+**What this candidate supports.** Exactly P1 (section 1): Linux x86_64, the stock
+2.5.1 executable (digest `68a16c6e…`), an owner that is not in a workspace, run
+as `serve --stdio` (optionally `--port` and `--hostname`) with the default data
+path and `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB` and `OPENCODE_TEST_HOME`
+unset and `XDG_DATA_HOME` unset or absolute. Stock `opencode --standalone`
+starts that child (`serve --stdio --port 0`); the W2 (2.6.0), W3, W4, W5, W7
+and W8 runs below used it (Driver S). The background service is **not
+supported**: with the default path the stock CLI's service was observed to be
+refused as `unsupported-launch`; the launch check (`src/placement-reader.ts:482`)
+precedes the configuration check, so the code refuses a service with an absolute
+`OPENCODE_DB` the same way, which no run exercised. Also unsupported: any
+`OPENCODE_DB` or other data-path override, any other executable (the stock 2.6.0
+artifact was observed to be refused as `artifact`), another operating system or
+architecture, and an owner inside a workspace. `--standalone` is supported in
+the sense above and is not excluded. Default foreground `serve` is not proven
+(O4). Where the check is unsupported it is unavailable, as the route table
+below says.
 
 **What exists.** One new module, `src/dashboard-placement.ts`, and a required
 `placement` dependency on the three route owners. A route cannot be built without
@@ -655,7 +680,29 @@ overrule any of them without changing the guarantee):
    code already reads. That it uses the same unit as the database column
    `time_updated` is assumed from section 6 and **unverified** against a host.
 
-**Evidence.** `tests/dashboard-placement-native.test.ts` (the section 6
+**Evidence to date.** The native runs below were isolated, synthetic and
+sandboxed on the stock Linux 2.5.1 artifact (except the 2.4.2 and 2.6.0 hosts they
+name). They exercised the reader candidate `1d199c5`, which is byte-identical in
+`4e86c19a` and in this branch, against the decision text named in each record
+(`21e5de8` or `813d7e9`, not this revision). Each record is an agent's reviewed
+result, cited by its Loom record ID, not a fact Loom verified. Each pass is for
+the stated case only and does not carry to another launch mode, artifact or
+item.
+
+| Item | Record | What is shown, and its boundary |
+| --- | --- | --- |
+| W2 service refusal | `6cfc7dbe` (reviewer, pass) | The stock CLI without `--standalone` started `serve --service` with the default path; the P1-only candidate refused it as `unsupported-launch` before any configuration check or read. That case only. Item 5's service P1-versus-P2 rule is unreachable until P2 exists. The service was stopped by the stock `service stop`; that is not a W3.6 normal stop. |
+| W2 unqualified executable | `b33753fc` (reviewer, pass) | The stock 2.6.0 artifact (digest `ec9508cf…`) started with `--standalone` (detached `serve --stdio --port 0`) loaded the plugin; the candidate refused it as `artifact` and made no read. That case only. |
+| W2 default foreground | none | **Unproven.** No credential-free stock workflow opens a project on a foreground `serve` (O4). The service observation is not counted for it. |
+| W3 effects (W3.0–W3.8) | `0f574c37` (reviewer, pass) | Combined result for the exact reader on stock 2.5.1, Driver S only (the `--standalone` CLI and its `serve --stdio` child). It rests on the original observations plus one separately authorized supplemental bracket that closed the stopping-read descriptor gap (`55f23172`). It is **not** one continuous run, not product wiring, not the full Q-W1 result and not approval to activate. |
+| W4 genuine workspace row | `c8768b9a` (reviewer, pass for W4) | An SDK-embedded 2.5.1 fixture host with a stub workspace provider wrote the same default database; the candidate's snapshot showed the placed Session's workspace as text and the default Session's as null, with the stock plugin's own native record omitting the workspace. The admission verdict there is a test-only oracle, not the product route. |
+| W5 consistency | `c8768b9a`, then `5925cdb2` (reviewer, pass) | The first run proved only default-to-placed with commit before acquisition and stopped on a fixture no-outbound guard (concern `9a2d0859`). After the fixture was corrected, `5925cdb2` observed the 11 remaining cases (22 snapshots); with the first run's case they complete W5. Verdicts are the test-only oracle's on native reads and the real reader's rows, not a fabricated or integrated production route. |
+| W6 coverage | `730478d2` (architect, evidence map at `23026cb`); `79204f84` (reviewer, pass) | The map lists, for `4e86c19a`, what was observed natively (the catalog page unavailable at startup, each route's refusal, O2 and O3 own-journal facts after a move) and what was not shown. The follow-up `79204f84` then reached each remaining cell in its stated class: six unavailable-verdict branches by controlled fault injection (catalog later page and select, journal selected and family, entry, Plan reporter; statistics stays `7968d00f`), and the O3 witness family links and no-witness-after-restart cases on the unmodified installed package. Controlled cells prove route handling, not natural occurrence. A targeted follow-up: no overall W6 or Q-W1 verdict is recorded here, and no browser or other W gate was rerun. |
+| W7 upgrade from 2.4.2 | `7dc804b3` (reviewer, pass) | A stock 2.4.2 host created two unplaced Sessions; the stock 2.5.1 host then migrated the same disposable profile and the candidate's reading was available; the test-only oracle admitted the first of them. That case only. |
+| W7 fixtures K1–K12 | `ddb7ae69` (reviewer, pass) | `tests/placement-reader-wal-fixture-native.test.ts`, 53 pass, 945 expects, at `a2819487` under Bun 1.4.4 and SQLite 3.53.4. These cases are skipped on any other engine, and fixture evidence never stands in for a native item. |
+| W8 reader cost | `74b0b6bf` (reviewer, pass) | Reader cost only: 100 synchronous checks of 50 Sessions at each of 1,000, 10,000 and 50,000 rows with a writer running, all available, none busy; medians 1.20, 1.37 and 2.23 ms, p95 1.74, 1.86 and 2.63 ms, maxima 2.69, 2.10 and 4.91 ms (one descriptive run, not a service level). Route-level cost and non-retention are **not** shown, and the earlier stop concern `0212fd51` stays unresolved. |
+
+Tests in the repository: `tests/dashboard-placement-native.test.ts` (the section 6
 judgement and the production source over a fake reader, with static constraints),
 `tests/dashboard-placement-routes-native.test.ts` (every route row of section 7
 through the real routes, stores, witness, handle tables and listener, plus the real
@@ -664,23 +711,23 @@ check behind the real catalog), and `tests/dashboard-placement-plugin-native.tes
 These show the composition, not the engine: the reader's own checks stay in
 `tests/placement-reader-native.test.ts`, whose one static assertion now names the
 dashboard's placement module as the only production importer.
-`tests/placement-reader-wal-fixture-native.test.ts` runs cases K1–K12 of the
-W2 and W7 evidence classes against real SQLite files built on the engine pinned
-in the test environment (fixture qualification `ddb7ae69`, the whole file
-only). It is fixture evidence and never stands in for a native item.
+`tests/placement-reader-wal-fixture-native.test.ts` holds the K1–K12 fixture cases.
 
-**Still unproven (not claimed).**
+**Still unproven or open (not claimed).**
 
-- W6 on a real host: every route against a genuine workspace row (W4's stub
-  workspace provider), through the installed plugin and a browser.
-- W7 at runtime: a missing or newer migration and a changed column type are
-  covered by the reader's fake-database tests and by the K1–K12 real-SQLite
-  fixture cases, not by a stock host. A database upgraded from 2.4.2 by a stock
-  2.5.1 host is not covered at all. The older-`time_updated` contradiction is
-  covered at the reader by fixture case K6 (with a supplied native reading) and
-  at the routes by the fake-reader tests, not by a stock host's database or clock.
-- W8: nothing was timed or run. The scale hold is unchanged, and so is the cost of
-  one synchronous snapshot per native page and per family read on the host's thread.
+- Support beyond P1: the background service (default path or absolute
+  `OPENCODE_DB`), P2 and any override are neither implemented nor run. Default
+  foreground `serve` is unproven (O4).
+- W3 as one continuous run, W3 in any mode other than Driver S, and any
+  product-wiring or activation decision.
+- W6 as an overall verdict, the natural occurrence of the controlled branches
+  (not reachable on a stock host), and the assembled candidate through the
+  installed plugin and a browser against a genuine workspace row.
+- W8 beyond the reader: the cost of one synchronous snapshot per native page and
+  per family read on the host's thread through the routes, and non-retention
+  through the Loom Store.
+- Owner questions O1, O3 (the literal tension) and O4 stay open as written in
+  "Open owner questions".
 - The reader's header still says "UNCONNECTED CANDIDATE. Nothing imports this
   module". That is no longer true on this branch. The reader is unchanged by
   instruction, so the comment stays until its next revision.
@@ -723,9 +770,11 @@ only if every item holds:
   in the host process. If it is not 3.53.4, stop.
 - **W1 binding positive:** P1 **observed natively** for a standalone child
   and a direct `serve --stdio`, with `XDG_DATA_HOME` unset and absolute
-  (`a2a0cf90`; no Loom candidate). Still to run: the same with the Loom
-  candidate binding R, and P2 in stdio and service mode, with `OPENCODE_DB` in
-  the launch environment and, for service, in the configuration's `env`.
+  (`a2a0cf90`; no Loom candidate). The same with the Loom candidate binding R
+  was observed as part of the combined W3 run (`0f574c37`, "Evidence to date").
+  P2 in stdio and service mode, with `OPENCODE_DB` in the launch environment
+  and, for service, in the configuration's `env`, is **not implemented and not
+  run**.
 - **W2 binding negative (each unavailable from the Loom candidate).** Each
   case has one evidence class (see "Evidence classes" below); a case cannot
   move to a weaker class because its stronger proof failed or is awkward.
@@ -766,7 +815,11 @@ only if every item holds:
       is a digest comparison, so a genuine other artifact tests it without
       altering any file. If that artifact cannot load the candidate plugin,
       the case is **unproven** natively and the digest rule rests on
-      component cases.
+      component cases. **Observed** (assessment `b33753fc`, reader identical
+      in `1d199c5` and `4e86c19a`): the stock 2.6.0 artifact (digest
+      `ec9508cf…`), started with `--standalone`, loaded the candidate plugin,
+      which refused with `artifact` and made no read. That case only; no service
+      or foreground case was part of it.
   - **Fixture, on the pinned engine:** R replaced while a connection holds
     the old inode; a sidecar replaced between check and close; `R-journal`
     present. Producing these under a stock host means altering its files,
@@ -1072,6 +1125,44 @@ only if every item holds:
 
   W6 passes only when every "Not shown" cell above is observed in its stated
   class. Each controlled run follows the statistics run's pattern.
+
+  **Follow-up on `4e86c19a`** (assessment `79204f84`, reviewer, pass; agent-reported).
+  A targeted follow-up on the unchanged candidate, not a W6 or Q-W1 verdict and
+  not approval to merge, publish or activate. Every cell above marked not shown
+  was reached in its stated class:
+  - *Controlled* (a qualification entry composing the real core, check,
+    listener, reader and Store on the stock P1 host; one injected
+    throwing-statement fault per named request, `fired()` once, a fixed
+    internal-error report, no latch, balanced descriptors, an available repeat
+    on the same owner and a refused-row contrast): a later catalog page
+    unavailable makes the whole response unavailable, drops the rows already
+    scanned and gives no continuation; catalog select; journal selected (an
+    owner without a witness is unavailable, a current-owner parent gives this
+    instance's facts); journal family (only the children batch, or only the
+    parent snapshot, failing: the selected body is unchanged except for the
+    omitted link); entry (the report locator unavailable, and a failing
+    question Session alone leaves the answer entry without its question link);
+    Plan reporter (the whole Plan and deciding report unchanged except for the
+    missing reporter link). These prove the routes' handling of an unavailable
+    verdict, not that it occurs naturally, and they make no unmodified-installed
+    claim.
+  - *Unmodified installed* (O3): the actual installed package and listener, a
+    native parent and dispatched child that each ran a local skill, both moved to
+    a provisioned workspace. The old handles showed exactly the closed
+    projection of their own seven observed facts plus reciprocal witness-only
+    links with null titles. After a stop and a new unmodified owner on the same
+    profile, both Sessions still existed natively, were re-admitted by moving
+    them back, and the seven retained facts were recovered; while placed in a
+    workspace again, fresh handles were unavailable with no witness and no
+    family. The first restart attempts stopped on the driver's blanket startup
+    diagnostic; the final harness accepts only that exact pair. This does not
+    claim measured source loss or a startup failure of the serving unplaced
+    owner, and it does not independently assert that the old handles expired.
+
+  So each cell of the map now has a reviewed record in its stated class. Whether
+  W6 passes as a whole is the qualification owner's verdict and is not recorded
+  here; the browser and the other W gates were not rerun, and statistics stays as
+  in `7968d00f`.
   For O3 this is the user's answer `8ae14312` (choice A): facts this instance
   verified stay where they were recorded for the serving process's lifetime,
   even after move, archive, rename or deletion; nothing new from the moved
@@ -1087,7 +1178,8 @@ only if every item holds:
   - **Native, required:** the positive form of each check, on a database the
     stock host created (all 75 IDs, the pinned column types, a reading
     available); W3.0 and the W3 reads supply it.
-  - **Native, required: upgrade from 2.4.2.** A stock 2.4.2 artifact (digest
+  - **Native, required: upgrade from 2.4.2** (**observed**, assessment
+    `7dc804b3`, pass: that case only; see "Evidence to date"). A stock 2.4.2 artifact (digest
     recorded) creates a disposable profile with synthetic Sessions; the stock
     2.5.1 host then starts on the same profile and migrates it itself; the
     candidate's reading is available and admits a 2.4.2-created unplaced

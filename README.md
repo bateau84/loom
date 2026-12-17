@@ -2,33 +2,42 @@
 
 **Breaking redesign draft. Not a drop-in replacement for the old Loom bundle.**
 
-> **Experimental local release candidate. Not fully qualified, not activated.**
+> **Experimental release candidate. Not fully qualified, not activated.**
 > The local site admits a Session only after checking its workspace placement in
 > the serving OpenCode host's own database ([ADR-011](docs/architecture/decisions/adr-011-database-workspace-admission.md)).
-> That check works only in one narrow case, called "P1" there: **Linux x86_64,
-> the stock OpenCode 2.5.1 executable (the one SHA-256 recorded in the ADR), run
-> as `serve --stdio` with the default data path.** `OPENCODE_DB`,
+> That check supports exactly one launch, called "P1" there: **Linux x86_64, the
+> stock OpenCode 2.5.1 executable (the one SHA-256 recorded in the ADR) running
+> `serve --stdio` with the default data path.** Stock `opencode --standalone`
+> starts that server, so it is supported. `OPENCODE_DB`,
 > `OPENCODE_DISABLE_CHANNEL_DB` and `OPENCODE_TEST_HOME` must be unset, and
-> `XDG_DATA_HOME` unset or absolute.
+> `XDG_DATA_HOME` unset or absolute. The owner must not be inside a workspace.
 >
-> - **Unsupported:** the background service (including with the default data
->   path), any `OPENCODE_DB` or other data-path override (including an absolute
->   `OPENCODE_DB` for the service), `--standalone`, any other operating system,
->   architecture, executable or OpenCode version, and an OpenCode instance
->   running inside a workspace. The reader has no variant for these. In each of
->   them the placement check is unavailable, so the site does not admit Sessions
->   from the host's records. It shows its unavailable answer, apart from the
->   narrow fallback for facts this instance itself recorded (ADR-011 O3,
->   unchanged and still an open owner question).
-> - **Not claimed:** the placement check has not been qualified on a real host
->   (ADR-011 W6, W7 at runtime and W8 are not shown). The route composition was
->   tested against fake readers and fake verdicts; the reader was additionally
->   exercised against real SQLite fixtures (cases K1–K12), which are not a
->   native-host result. Installed-host behavior, performance on a large Session
->   set, and the owner questions O1 to O4 in the ADR remain open.
-> - **No activation:** this branch has not been published, installed or enabled in
->   any normal OpenCode configuration. Do not treat it as a released or
->   qualified build.
+> - **Not supported:** the background service, with the default data path (a
+>   stock service was observed to be refused as `unsupported-launch`) or with an
+>   absolute `OPENCODE_DB`; any `OPENCODE_DB` or other data-path override; any
+>   other executable (the stock 2.6.0 artifact was observed to be refused as
+>   `artifact`); any other operating system or architecture; and an owner inside
+>   a workspace. The reader has no variant for these. There the placement check
+>   is unavailable, so the site does not admit Sessions from the host's records;
+>   it shows its unavailable answer, apart from the narrow fallback for facts
+>   this instance itself recorded (ADR-011 O3, an open owner question).
+>   Default foreground `serve` is not proven, because no credential-free stock
+>   workflow reaches it (ADR-011 O4).
+> - **Evidence so far** (reviewed records, each for its stated case only; see
+>   ADR-011 "Evidence to date"): W3 reader effects passed on the stock host; W4
+>   (a genuine workspace row), W5 (consistency) and the W7 upgrade from 2.4.2
+>   passed in isolated runs, with a test-only oracle for the admission verdict;
+>   the K1–K12 fixture cases passed only under Bun 1.4.4 and SQLite 3.53.4 and are
+>   skipped on other engines; W8 covers reader cost only. For W6 (route
+>   coverage), each cell of the evidence map now has a reviewed record in its
+>   stated class: the unavailable-verdict branches of six routes by controlled
+>   fault injection (route handling, not natural occurrence) and the O3 cases on
+>   the unmodified installed package. No overall W6 or full-qualification verdict
+>   is recorded, route-level cost and non-retention are not shown, and owner
+>   questions O1, O3 and O4 remain open.
+> - **No activation:** this is a candidate, not a released or qualified build,
+>   and nothing here promises that it will be installed or enabled in any
+>   OpenCode configuration.
 
 Loom helps agents organize work, recover its context and manage owned scratch and
 work directories. OpenCode retains native permission and execution authority.
