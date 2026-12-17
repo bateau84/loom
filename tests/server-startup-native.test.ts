@@ -8,13 +8,15 @@ import { digest } from "../src/model.js"
 
 test("public entrypoint arms the native deny hook before optional registration failures", async () => {
   const root = await mkdtemp(join(tmpdir(), "loom-206-server-"))
-  const previous = process.env.XDG_STATE_HOME
+  const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   const warnings = spyOn(console, "warn").mockImplementation(() => {})
   const errors = spyOn(console, "error").mockImplementation(() => {})
   const hooks = new Set<(event: unknown) => void>()
   const order: string[] = []
   try {
     process.env.XDG_STATE_HOME = join(root, "state")
+    // The failed-startup path reads the global layer; keep it inside the test root.
+    process.env.OPENCODE_CONFIG_DIR = join(root, "private-config")
     await mkdir(join(root, "state", "loom"), { recursive: true })
     // A real core startup failure causes it to retain the already-installed
     // fail-closed hook. This does not simulate a provider billing attestation.
@@ -62,8 +64,10 @@ test("public entrypoint arms the native deny hook before optional registration f
   } finally {
     warnings.mockRestore()
     errors.mockRestore()
-    if (previous === undefined) delete process.env.XDG_STATE_HOME
-    else process.env.XDG_STATE_HOME = previous
+    if (previous.state === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previous.state
+    if (previous.config === undefined) delete process.env.OPENCODE_CONFIG_DIR
+    else process.env.OPENCODE_CONFIG_DIR = previous.config
     await rm(root, { recursive: true, force: true })
   }
 })
@@ -400,13 +404,15 @@ test("throwing optional learning warning preserves healthy Action tools and inst
 
 test("throwing startup error sink cannot unload an installed native deny guard", async () => {
   const root = await mkdtemp(join(tmpdir(), "loom-206-diagnostic-"))
-  const previous = process.env.XDG_STATE_HOME
+  const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   const logger = spyOn(console, "error").mockImplementation(() => {
     throw new Error("FAULT_INJECTED_ERROR_SINK")
   })
   const hooks = new Set<() => void>()
   try {
     process.env.XDG_STATE_HOME = join(root, "state")
+    // The failed-startup path reads the global layer; keep it inside the test root.
+    process.env.OPENCODE_CONFIG_DIR = join(root, "private-config")
     await mkdir(join(root, "state", "loom"), { recursive: true })
     await writeFile(join(root, "state", "loom", "actions-v1"), "not-a-directory")
     await writeFile(join(root, ".loom.yaml"), JSON.stringify({
@@ -433,8 +439,10 @@ test("throwing startup error sink cannot unload an installed native deny guard",
     expect(hooks.size).toBe(0)
   } finally {
     logger.mockRestore()
-    if (previous === undefined) delete process.env.XDG_STATE_HOME
-    else process.env.XDG_STATE_HOME = previous
+    if (previous.state === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previous.state
+    if (previous.config === undefined) delete process.env.OPENCODE_CONFIG_DIR
+    else process.env.OPENCODE_CONFIG_DIR = previous.config
     await rm(root, { recursive: true, force: true })
   }
 })
