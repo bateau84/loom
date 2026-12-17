@@ -49,7 +49,7 @@ test("every control is a native button or link in reading order, with no web app
     // and Coverage and limitations;
     // Plan panels and task details are built by the page.
     expect([...markup.matchAll(/<details\b[^>]*>/g)].map(([tag]) => /\bid="([^"]*)"/.exec(tag)![1])).toEqual(["related", "stats", "coverage-limits"])
-    expect(markup.indexOf('id="skip"')).toBeLessThan(markup.indexOf("<header>"))
+    expect(markup.indexOf('id="skip"')).toBeLessThan(markup.indexOf('<header id="masthead">'))
     expect(markup).toContain('aria-label="Project and Sessions"')
   })
 })

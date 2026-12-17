@@ -144,7 +144,7 @@ export class FakeDom {
   readonly rules: DisplayRule[]
   active: FakeNode | undefined
   title = ""
-  readonly document: Events & { getElementById(id: string): FakeNode | null; createElement(tag: string): FakeNode; createElementNS(namespace: string, tag: string): FakeNode; title: string; visibilityState: string; activeElement: FakeNode | null }
+  readonly document: Events & { getElementById(id: string): FakeNode | null; createElement(tag: string): FakeNode; createElementNS(namespace: string, tag: string): FakeNode; title: string; visibilityState: string; activeElement: FakeNode | null; documentElement: { style: { properties: Map<string, string>; setProperty(name: string, value: string): void; getPropertyValue(name: string): string } } }
   readonly window: Events & { scrollY: number; innerHeight: number; scrollTo(x: number, y: number): void }
   // A minimal layout so viewport continuity can be tested apart from focus: journal entries stack below a 400 px
   // header at `rowHeight` each; the later-activity and way-back controls sit below them; everything else is at the top.
@@ -217,6 +217,8 @@ export class FakeDom {
     const events = new Events()
     this.document = Object.defineProperties(events, {
       getElementById: { value: (id: string) => this.byId.get(id) ?? null },
+      // The root element's style, as far as custom properties go: a page that sets one can be read back.
+      documentElement: { value: { style: { properties: new Map<string, string>(), setProperty(name: string, value: string) { this.properties.set(name, value) }, getPropertyValue(name: string) { return this.properties.get(name) ?? "" } } } },
       createElement: { value: (tag: string) => new FakeNode(tag, dom) },
       createElementNS: { value: (_namespace: string, tag: string) => new FakeNode(tag, dom) },
       title: { get: () => dom.title, set: (value: string) => { dom.title = value } },

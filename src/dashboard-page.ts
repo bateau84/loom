@@ -35,7 +35,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;padding:14px
 .descriptor{border-left:1px solid #78919a;padding-left:24px;font-size:14px}
 [hidden]{display:none!important}
 .shell{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1650px;margin:0 auto;min-height:calc(100vh - 66px)}
-.rail{background:#efefe7;border-right:1px solid #d8dcd4;padding:22px 16px 40px;position:sticky;top:0;align-self:start;max-height:calc(100vh - 66px);overflow-y:auto}
+.rail{background:#efefe7;border-right:1px solid #d8dcd4;padding:22px 16px 40px;position:sticky;top:0;align-self:start;max-height:var(--rail-room,calc(100vh - 66px));overflow-y:auto}
 .browse{display:none}
 h1,h2,p,dl,dd,ul{margin:0}
 ul{padding:0;list-style:none}
@@ -497,6 +497,17 @@ function show(name, focus) {
   // The tab keeps one fixed name: the focused heading and the page status name the destination, so no title reaches the tab, its history or any list of tabs.
   document.title = TAB_TITLE
   if (focus) focus.focus()
+}
+
+// The desktop rail is sticky and scrolls on its own, and at the top of the page it starts BELOW the masthead, whose height is not fixed (it wraps with larger
+// text and spacing, and with the window's width). A box as tall as the window would end below the window's edge, and scrolling it could not then reveal a
+// focused row in its last stretch. So its room is what the window actually has left for it: the window's height less the part of the masthead that is
+// still on screen, which is nothing once the page has scrolled past it. It is kept up to date as the window, the masthead and the scroll position change.
+// It is a custom property, because a rule for narrow windows (a rail that is not sticky and has no height limit) must still be able to override it.
+function fitRail() {
+  const root = document.documentElement, shell = el.rail.parentElement
+  if (!root || !root.style || !shell) return
+  root.style.setProperty("--rail-room", Math.max(0, window.innerHeight - Math.max(0, shell.getBoundingClientRect().top)) + "px")
 }
 
 // At narrow widths the Sessions rail sits behind "Browse Sessions". Open state
@@ -2490,6 +2501,11 @@ $("skip").addEventListener("click", event => { event.preventDefault(); el.main.f
 window.addEventListener("popstate", event => { savePosition(); void restore(event.state) })
 window.addEventListener("pageshow", event => { if (event.persisted) void restore(history.state) })
 
+window.addEventListener("resize", fitRail)
+window.addEventListener("scroll", fitRail, { passive: true })
+if (typeof ResizeObserver === "function") new ResizeObserver(fitRail).observe($("masthead"), { box: "border-box" })  // its padding counts: it is the masthead's whole height that the rail must clear
+fitRail()
+
 // The page restores the reading position itself, from the entry it saved; the browser's own guess is not applied.
 try { history.scrollRestoration = "manual" } catch (error) { /* Older browsers keep their own restoration. */ }
 current = listState(0, null, [], "")
@@ -2544,7 +2560,7 @@ const sprite = `<svg class="sprite" aria-hidden="true" focusable="false">${portr
 
 const body = `<a class="skip" id="skip" href="#main">Skip to Sessions</a>
 ${sprite}
-<header>
+<header id="masthead">
 <div class="logo">${mark}Loom Ltd.</div><span class="descriptor">Engineering journal</span>
 </header>
 <div class="shell">

@@ -496,14 +496,34 @@ test("a late long title above the focused rail link scrolls the rail, not the pa
   expect(renamed).toEqual({ active: true, top: 350, visible: true, railScroll: 834, pageScroll: 0 })
 })
 
-// The sticky rail starts below the header at the top of the page. If its box were as tall as the window it would end below the window's edge, and a scroll of the
-// rail could not reveal a row that sits in that last stretch: the focused row, its cue and its focus ring would stay partly out of sight (measured in a real
-// browser by tests/session-titles-browser/qualify.ts; this keeps the rule that makes it possible).
-test("the sticky rail is no taller than the window below the header, so it can always be scrolled far enough to reveal a focused row", async () => {
+// The sticky rail starts below the masthead at the top of the page, and the masthead's height varies (larger text and spacing wrap it). A rail as tall as the
+// window would end below the window's edge, and scrolling it could not reveal a focused row in its last stretch. So the page gives the rail the room the window
+// actually has for it: its height less the part of the masthead still on screen, kept current as the window, the masthead and the scroll position change.
+// The fake browser has no layout, so the test models where the shell starts; the real layout is measured by tests/session-titles-browser/qualify.ts.
+test("the rail is given the room the window has for it as the masthead, the window and the scroll position change", async () => {
   await withSite(nativeInventory([{ ...H }]), async origin => {
-    const style = /<style>([\s\S]*)<\/style>/.exec(await (await fetch(`${origin}/`)).text())![1]!
-    const header = /\.shell\{[^}]*min-height:calc\(100vh - (\d+)px\)/.exec(style)![1]
-    expect(/\.rail\{[^}]*position:sticky[^}]*max-height:calc\(100vh - (\d+)px\)/.exec(style)?.[1]).toBe(header)
+    const tab = await openTab(origin)
+    await until("list", () => tab.dom.labels().length === 1)
+    const room = () => tab.dom.document.documentElement.style.getPropertyValue("--rail-room")
+    const shell = tab.dom.get("rail").parent!
+    let masthead = 66
+    const base = tab.dom.rect.bind(tab.dom)
+    tab.dom.rect = node => node === shell ? { top: masthead - tab.dom.scrollY, bottom: 5000 } : base(node)
+    const refit = (event: "resize" | "scroll") => { tab.dom.window.dispatch(event); return room() }
+    const height = tab.dom.viewportHeight
+    expect(refit("resize")).toBe(`${height - 66}px`)                  // the default masthead
+    masthead = 169                                                     // it wraps and grows: the rail gives up that much more
+    expect(refit("resize")).toBe(`${height - 169}px`)
+    tab.dom.scrollY = 100                                              // the page scrolls: only the part of the masthead still on screen counts
+    expect(refit("scroll")).toBe(`${height - 69}px`)
+    tab.dom.scrollY = 400                                              // past the masthead the rail has the whole window (it is stuck at the top)
+    expect(refit("scroll")).toBe(`${height}px`)
+    masthead = 40; tab.dom.scrollY = 0                                 // a shorter masthead gives it back
+    expect(refit("resize")).toBe(`${height - 40}px`)
+    // A window narrower than the rail's breakpoint overrides the custom property (a rail that is not sticky has no limit), which the page's own style says.
+    const style = /<style>([\s\S]*)<\/style>/.exec(tab.html)![1]!
+    expect(/\.rail\{[^}]*max-height:var\(--rail-room/.test(style)).toBe(true)
+    expect(/@media\(max-width:760px\)\{[\s\S]*\.rail\{[^}]*max-height:none/.test(style)).toBe(true)
   })
 })
 

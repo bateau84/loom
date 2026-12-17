@@ -235,7 +235,7 @@ try {
   // ---- The desktop rail's geometry: a late title above the focused row, with the rail's real scrollport and the window both in play ----
   // The rail is sticky and scrolls on its own, but at the top of the page it starts below the header, so a box as tall as the window ends below the window.
   // What the reader sees of it is its intersection with the window: the focused row, its row cue and its painted focus ring must be inside that.
-  const runRail = async (setup: { rows: any[]; facts: string[]; select: number; renamed: number; focusRow: number; scrolled?: boolean }, width: number, height: number, rename: string | null) => {
+  const runRail = async (setup: { rows: any[]; facts: string[]; select: number; renamed: number; focusRow: number; scrolled?: boolean; enlarge?: "before" | "after"; grow?: "before" | "after" }, width: number, height: number, rename: string | null) => {
     const inv = nativeInventory(setup.rows.map(row => ({ ...row })))
     const st = witnessedJournal(inv, { familyQualified: true })
     for (const id of setup.facts) for (let i = 0; i < (id === "ses_h" ? 60 : 3); i++) st.record(id, "reviewer")
@@ -252,6 +252,23 @@ try {
       await page.waitForFunction((n: number) => document.querySelectorAll("#sessions a").length === n, setup.rows.length)
       await page.click(`#sessions li:nth-child(${setup.select + 1}) a`)
       await page.waitForFunction(() => document.getElementById("view-session")!.hidden === false && document.querySelectorAll("#journal .events > li").length > 0)
+      // Enlarged text and adjusted spacing, as a reader's own settings would (WCAG 1.4.4 and 1.4.12): every font size doubled, line height 1.5, letter spacing .12em, word
+      // spacing .16em, set through the CSSOM (the page's policy refuses an injected style element) and kept up for elements the page adds later. The masthead then wraps and grows.
+      const enlarge = () => page.evaluate(() => {
+        const double = (node: Element) => { const own = getComputedStyle(node), parent = node.parentElement ? getComputedStyle(node.parentElement) : undefined
+          if (!parent || own.fontSize !== parent.fontSize) (node as HTMLElement).style.fontSize = parseFloat(own.fontSize) * 2 + "px"
+          ;(node as HTMLElement).style.lineHeight = "1.5" }
+        document.documentElement.style.letterSpacing = ".12em"; document.documentElement.style.wordSpacing = ".16em"
+        document.querySelectorAll("body *").forEach(double)
+        // Spacing is adjusted too: the masthead's own padding and the gaps between its items double with its text, so it wraps and grows.
+        const head = document.querySelector("header") as HTMLElement, hs = getComputedStyle(head)
+        head.style.padding = parseFloat(hs.paddingTop) * 2 + "px " + parseFloat(hs.paddingLeft) * 2 + "px"; head.style.rowGap = parseFloat(hs.rowGap) * 2 + "px"; head.style.columnGap = parseFloat(hs.columnGap) * 2 + "px"
+        new MutationObserver(records => { for (const record of records) record.addedNodes.forEach(added => { if (added instanceof Element) { double(added); added.querySelectorAll("*").forEach(double) } }) }).observe(document.body, { childList: true, subtree: true })
+      })
+      // A taller masthead by itself (it wraps or has more to show): its padding grows, the way a layout change would make it taller.
+      const grow = () => page.evaluate(() => { (document.querySelector("header") as HTMLElement).style.padding = "60px 3%" })
+      if (setup.enlarge === "before") await enlarge()
+      if (setup.grow === "before") await grow()
       const entryLink = `#sessions li:nth-child(${setup.focusRow + 1}) a`
       if (setup.scrolled) await page.evaluate(() => { window.scrollTo(0, 2200) })
       await page.evaluate((sel: string) => (document.querySelector(sel) as HTMLElement).focus({ preventScroll: true }), entryLink)
@@ -261,8 +278,10 @@ try {
         const items = [...document.querySelectorAll("#journal .events > li")] as HTMLElement[]
         const first = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
         return { tag: a.tagName + "#" + (a.id || a.textContent!.slice(0, 20)), top: r.top, bottom: r.bottom, cueBottom: cue ? cue.bottom : r.bottom, ring: (parseFloat(cs.outlineOffset) || 0) + (parseFloat(cs.outlineWidth) || 0),
-          lo: Math.max(0, rr.top), hi: Math.min(window.innerHeight, rr.bottom), railTop: rr.top, railBottom: rr.bottom, scrollY: window.scrollY, railScroll: rail.scrollTop, railMax: rail.scrollHeight - rail.clientHeight, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top }
+          lo: Math.max(0, rr.top), hi: Math.min(window.innerHeight, rr.bottom), railTop: rr.top, railBottom: rr.bottom, header: document.querySelector("header")!.getBoundingClientRect().height, scrollY: window.scrollY, railScroll: rail.scrollTop, railMax: rail.scrollHeight - rail.clientHeight, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top }
       })
+      if (setup.enlarge === "after") { await enlarge(); await page.waitForTimeout(250) }   // the masthead grows while the row has focus
+      if (setup.grow === "after") { await grow(); await page.waitForTimeout(250) }
       const before = await mark()
       if (rename !== null) inv.state.rows[setup.renamed]!.title = rename
       open()
@@ -280,10 +299,25 @@ try {
     ["five rows, first selected and renamed", { rows: [{ id: "ses_h", title: "Short" }, { id: "ses_a", title: "A" }, { id: "ses_b", title: "B" }, { id: "ses_c", title: "C" }, { id: "ses_d", title: "D" }], facts: ["ses_h", "ses_a"], select: 0, renamed: 0, focusRow: 1 }],
     ["two rows, Timeline scrolled to an entry", { rows: [{ id: "ses_h", title: "Short" }, { id: "ses_j", title: "Fix cache" }], facts: ["ses_h", "ses_j"], select: 0, renamed: 0, focusRow: 1, scrolled: true }],
   ]
-  for (const [width, height] of [[1280, 850], [1280, 700], [1280, 1000], [900, 850]] as const) {
-    for (const [name, setup] of railCases) {
+  const twoRows = railCases[0]![1]
+  const enlargedCases: Array<[string, Parameters<typeof runRail>[0], number, number]> = [
+    ["two rows, text doubled and spacing adjusted before the page is read", { ...twoRows, enlarge: "before" }, 761, 1600],
+    ["two rows, a masthead 120 px taller before the page is read", { ...twoRows, grow: "before" }, 761, 1600],
+    ["two rows, a masthead 120 px taller before the page is read", { ...twoRows, grow: "before" }, 1280, 850],
+    ["two rows, a masthead 120 px taller before the page is read", { ...twoRows, grow: "before" }, 1280, 700],
+    ["two rows, the masthead grows 120 px while the row has focus", { ...twoRows, grow: "after" }, 1280, 850],
+    ["two rows, the masthead grows 120 px while the row has focus", { ...twoRows, grow: "after" }, 761, 1600],
+    ["five rows, a masthead 120 px taller before the page is read", { ...railCases[2]![1], grow: "before" }, 1280, 850],
+    ["two rows with the Timeline scrolled, a masthead 120 px taller", { ...railCases[3]![1], grow: "before" }, 1280, 850],
+  ]
+  const sizes: Array<[number, number, string, Parameters<typeof runRail>[0]]> = [
+    ...([[1280, 850], [1280, 700], [1280, 1000], [900, 850]] as const).flatMap(([w, h]) => railCases.map(([name, setup]) => [w, h, name, setup] as [number, number, string, Parameters<typeof runRail>[0]])),
+    ...enlargedCases.map(([name, setup, w, h]) => [w, h, name, setup] as [number, number, string, Parameters<typeof runRail>[0]]),
+  ]
+  {
+    for (const [width, height, name, setup] of sizes) {
       const control = await runRail(setup, width, height, null), changed = await runRail(setup, width, height, W512)
-      const detail = JSON.stringify({ control: [control.after.top, control.after.bottom, control.after.hi, control.after.railScroll], changed: [changed.after.top, changed.after.bottom, changed.after.cueBottom, changed.after.ring, changed.after.lo, changed.after.hi, changed.after.railScroll, changed.after.railMax, changed.after.scrollY] })
+      const detail = JSON.stringify({ header: [control.after.header, changed.after.header], control: [control.after.top, control.after.bottom, control.after.hi, control.after.railScroll], changed: [changed.after.top, changed.after.bottom, changed.after.cueBottom, changed.after.ring, changed.after.lo, changed.after.hi, changed.after.railScroll, changed.after.railMax, changed.after.scrollY] })
       check(`[${width}x${height}] rail, ${name}: the focused row, its cue and its focus ring are fully inside the rail and the window, same control, and a page at its top does not scroll`,
         changed.after.tag === control.after.tag && fullyShown(control.after) && fullyShown(changed.after) && (setup.scrolled || changed.after.scrollY === control.after.scrollY), detail)
       if (setup.scrolled) check(`[${width}x${height}] rail, ${name}: the Timeline's first visible entry and its offset are unchanged`, changed.after.first === changed.before.first && Math.abs(changed.after.firstTop - changed.before.firstTop) <= 2, JSON.stringify({ before: [changed.before.first, changed.before.firstTop], after: [changed.after.first, changed.after.firstTop] }))
