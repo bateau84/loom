@@ -129,6 +129,16 @@ const unavailable = (reader: PlacementReader, reason: string, latched = false) =
   return result
 }
 
+// An engine-contract failure latches for the owner's lifetime (ADR-011 "Complete latch set"): once the cause is removed, later reads are still
+// refused and touch nothing: no lstat, descriptor or lock read, no connection of either kind.
+function expectLatchedForGood(f: ReturnType<typeof fixture>, reader: PlacementReader) {
+  expect(reader.state()).toBe("latched")
+  const effects = () => JSON.stringify([f.log, f.calls.lstat, f.calls.descriptors, f.calls.locks])
+  const before = effects()
+  for (const _ of [1, 2]) expect(reader.read(IDS)).toMatchObject({ available: false, reason: "latched", latched: true })
+  expect(effects()).toBe(before)
+}
+
 describe("binding (ADR section 1 and 2, P1 only)", () => {
   test("a stock stdio launch with the default path binds, hashing the executable once and reading no database file", async () => {
     const f = fixture()
@@ -260,16 +270,18 @@ describe("one snapshot (ADR section 4)", () => {
     ["the read-back slot is 2", (call, arg) => { if (call === "query") { arg[0] = 2; return 0 } }],
   ]
   for (const [name, hook] of persistFailures) {
-    test(`is unavailable, runs no host statement and still closes, when ${name}`, async () => {
+    test(`is unavailable and latched, runs no host statement and still closes, when ${name}`, async () => {
       const f = fixture()
       f.hooks.fileControl = hook as NonNullable<Hooks["fileControl"]>
       const reader = await f.bind()
-      const result = unavailable(reader, "persist-wal")
+      const result = unavailable(reader, "persist-wal", true)
       expect(f.hostSql()).toEqual([])
       expect(f.log).toContain("close:host:true")
       expect(JSON.stringify(result)).not.toMatch(/fixture|secret|boom/)
-      f.hooks.fileControl = undefined
-      expect(reader.read(IDS).available).toBe(true) // ADR: unavailable, not latched
+      f.hooks.fileControl = undefined // the cause is gone; the latch is not
+      f.world.persist = false
+      expectLatchedForGood(f, reader)
+      expect(f.log.filter(entry => entry === "open:host")).toHaveLength(1)
     })
   }
 
@@ -284,21 +296,26 @@ describe("one snapshot (ADR section 4)", () => {
         return 12
       }
       const reader = await f.bind()
-      const result = unavailable(reader, "persist-wal")
+      const result = unavailable(reader, "persist-wal", true)
       expect(result.evidence.persistWal).toEqual(call === "set" ? { setStatus: 12, queryStatus: 0, flag: 1 } : { setStatus: 0, queryStatus: 12, flag: 1 })
       expect(f.hostSql()).toEqual([])
+      f.hooks.fileControl = undefined
+      expectLatchedForGood(f, reader)
     })
   }
 
   for (const [name, value] of [["zero", 0], ["positive", 1048576], ["missing", undefined], ["a string", "-1"]] as const) {
-    test(`a non-negative journal_size_limit (${name}) is unavailable and is never set`, async () => {
+    test(`a non-negative journal_size_limit (${name}) is unavailable, latched and never set`, async () => {
       const f = fixture()
       f.world.journalSizeLimit = value
       const reader = await f.bind()
-      unavailable(reader, "journal-size-limit")
+      unavailable(reader, "journal-size-limit", true)
       expect(f.hostSql().at(-1)).toBe(PLACEMENT_SQL.journalSizeLimit)
       expect(f.hostSql().some(sql => /journal_size_limit\s*=/.test(sql))).toBe(false)
       expect(f.log).toContain("close:host:true")
+      f.world.journalSizeLimit = -1
+      expectLatchedForGood(f, reader)
+      expect(f.hostSql().some(sql => /journal_size_limit\s*=/.test(sql))).toBe(false)
     })
   }
 
@@ -318,12 +335,35 @@ describe("one snapshot (ADR section 4)", () => {
     expect(f.calls.lstat).toBe(4 * 2) // the one successful read: R, -wal, -shm and -journal, before and after the connection
   })
 
-  test("a version other than 3.53.4 is unavailable, reports the observed version and never opens the host database", async () => {
+  test("a version other than 3.53.4 is unavailable and latched, reports the observed version and never opens the host database", async () => {
     const f = fixture()
     f.world.version = "3.54.1"
-    expect(unavailable(await f.bind(), "engine-version")).toMatchObject({ evidence: { sqliteVersion: "3.54.1" } })
+    const reader = await f.bind()
+    expect(unavailable(reader, "engine-version", true)).toMatchObject({ evidence: { sqliteVersion: "3.54.1" } })
     expect(f.log).not.toContain("open:host")
     expect(f.calls.lstat).toBe(0)
+    f.world.version = "3.53.4"
+    expectLatchedForGood(f, reader)
+    expect(f.log).not.toContain("open:host")
+    expect(f.log.filter(entry => entry === "open:memory")).toHaveLength(1) // no second version probe either
+  })
+
+  test("only engine-contract failures latch: busy, schema, inventory, journal mode and lock-proof failures recover on the next read", async () => {
+    const f = fixture()
+    const reader = await f.bind()
+    const cases: [string, () => void, () => void, string][] = [
+      ["schema", () => { f.world.columns = f.world.columns.filter(row => row[0] !== "workspace_id") }, () => { f.world.columns = columns() }, "schema"],
+      ["journal mode", () => { f.world.journalMode = "delete" }, () => { f.world.journalMode = "wal" }, "journal-mode"],
+      ["inventory", () => { f.world.migrations = [] }, () => { f.world.migrations = [...PLACEMENT_QUALIFICATION.migrationIDs] }, "migration-inventory"],
+      ["lock proof", () => { f.world.locks = [] }, () => { f.world.locks = [MAIN_LOCK, SHM_LOCK] }, "locks"],
+    ]
+    for (const [, break_, repair, reason] of cases) {
+      break_()
+      unavailable(reader, reason)
+      repair()
+      expect(reader.read(IDS).available).toBe(true)
+    }
+    expect(reader.state()).toBe("ready")
   })
 })
 

@@ -394,6 +394,8 @@ export async function bindPlacementReader(
   if (owner.lifetime.aborted) return unbound("stopped")
 
   let latched = false, disposed = false, running = false
+  // Engine-contract failures are properties of the linked library and cannot recover by retrying (ADR-011 "Complete latch set").
+  const CONTRACT: ReadonlySet<PlacementUnavailable> = new Set(["engine-version", "persist-wal", "journal-size-limit"])
   const stopped = () => disposed || (owner.lifetime.aborted && (disposed = true))
   const read = (ids: readonly string[]): PlacementResult => {
     const evidence: Mutable<PlacementEvidence> = {}
@@ -412,7 +414,7 @@ export async function bindPlacementReader(
       if (engine.faulted) return refuse("lifecycle-failure", true)
       if (!engine.ok) return refuse(engine.reason)
       if (typeof engine.value === "string") evidence.sqliteVersion = engine.value
-      if (engine.value !== PLACEMENT_QUALIFICATION.sqliteVersion) return refuse("engine-version")
+      if (engine.value !== PLACEMENT_QUALIFICATION.sqliteVersion) return refuse("engine-version", true)
       if (!canonicalDirectory(host, path)) return refuse("data-directory")
       const before = prove(host, path)
       if (typeof before === "string") return refuse(before)
@@ -425,7 +427,7 @@ export async function bindPlacementReader(
       if (after === "locks") return refuse("post-close-locks", true)
       if (typeof after === "string" || !same(after.files.main, before.files.main) || !same(after.files.wal, before.files.wal) || !same(after.files.shm, before.files.shm)) return refuse("post-close-identity")
       if (after.rows.length !== before.rows.length || after.rows.some((row, index) => row !== before.rows[index])) return refuse("post-close-locks", true)
-      if (!snapshot.ok) return refuse(snapshot.reason)
+      if (!snapshot.ok) return refuse(snapshot.reason, CONTRACT.has(snapshot.reason))
       return { available: true, rows: snapshot.value, evidence: { ...evidence } }
     } finally {
       running = false
