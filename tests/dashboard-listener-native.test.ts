@@ -74,19 +74,19 @@ test("invalid ports fail instead of selecting an alternate port", async () => {
 })
 
 test("the catalog is served to the local host with no pairing step and the old pairing routes are gone", async () => {
-  const inventory = nativeInventory([{ id: "ses_a" }, { id: "ses_b", archived: true }])
+  const inventory = nativeInventory([{ id: "ses_a", title: "First" }, { id: "ses_b", title: "Second", archived: true }])
   await withListener(inventory.catalog, async origin => {
     const first = await post(origin, "/catalog/sessions", {})
     expect(first.status).toBe(200)
     expect(first.headers.get("cache-control")).toBe("no-store")
     expect(first.headers.get("referrer-policy")).toBe("no-referrer")
     expect([...first.headers.keys()].filter(name => name.startsWith("access-control"))).toEqual([])
-    const page = await first.json() as { status: string; rows: Array<{ handle: string; label: string }>; coverage: string; continuation: string | null }
+    const page = await first.json() as { status: string; rows: Array<{ handle: string; title: string | null }>; coverage: string; continuation: string | null }
     expect(Object.keys(page).sort()).toEqual(["continuation", "coverage", "rows", "status"])
     expect(page).toMatchObject({ status: "ok", coverage: "end-reached", continuation: null })
-    expect(page.rows.map(row => row.label)).toEqual(["Session 1", "Session 2"])
+    expect(page.rows.map(row => row.title)).toEqual(["First", "Second"])
     const selected = await post(origin, "/catalog/session", { handle: page.rows[1]!.handle })
-    expect(await selected.json()).toEqual({ status: "ok", label: "Session 2" })
+    expect(await selected.json()).toEqual({ status: "ok", title: "Second" })
     for (const path of ["/pair/challenge", "/pair/confirm", "/pair/status", "/pair/disconnect"]) {
       const response = await post(origin, path, {}, { ...same(origin), "X-Loom-Pairing": "1", Authorization: "Bearer " + "a".repeat(64) })
       expect(response.status).toBe(404)
@@ -354,7 +354,7 @@ test("an owner disposed while a native read is in flight is never answered with 
   })
 })
 
-test("hostile native titles and identifiers never reach any response byte", async () => {
+test("a hostile native title is released only as the exact value of a title, and no identifier or flag reaches any byte", async () => {
   const rows = [
     { id: hostile.id, title: hostile.title, archived: true },
     { id: "ses_child", title: "<script>alert(1)</script>", parentID: hostile.id },
@@ -364,11 +364,17 @@ test("hostile native titles and identifiers never reach any response byte", asyn
   await withListener(inventory.catalog, async (origin, port) => {
     const response = await post(origin, "/catalog/sessions", {})
     const text = await response.text()
-    const page = JSON.parse(text) as { rows: Array<{ handle: string }> }
+    const page = JSON.parse(text) as { rows: Array<{ handle: string; title: string }> }
     const selected = await (await post(origin, "/catalog/session", { handle: page.rows[0]!.handle })).text()
-    for (const bytes of [text, selected, await (await fetch(`${origin}/`)).text()]) {
-      for (const leaked of [hostile.id, "onerror", "passwd", "ses_leak", "ses_child", "ses_foreign", "<script>alert", "archived", "parentID"]) expect(bytes).not.toContain(leaked)
-    }
+    // The exact title text is the title value and nowhere else; a title is a string, so nothing in it can become a field.
+    expect(page.rows.map(row => row.title)).toEqual([hostile.title, "<script>alert(1)</script>"])
+    expect(JSON.parse(selected)).toEqual({ status: "ok", title: hostile.title })
+    const withoutTitles = (bytes: string) => JSON.stringify(JSON.parse(bytes), (key, value) => key === "title" ? undefined : value)
+    for (const bytes of [withoutTitles(text), withoutTitles(selected)])
+      for (const leaked of [hostile.id, "onerror", "passwd", "ses_leak", "ses_child", "ses_foreign", "<script>alert", "archived", "parentID", "foreign"]) expect(bytes).not.toContain(leaked)
+    // The served page carries no title (they only ever arrive as data), and the unrelated Session's text is in no response.
+    for (const bytes of [text, selected, await (await fetch(`${origin}/`)).text()]) for (const leaked of [hostile.id, "ses_child", "ses_foreign", "archived", "parentID", "foreign"]) expect(bytes).not.toContain(leaked)
+    expect(await (await fetch(`${origin}/`)).text()).not.toContain("onerror=alert")
     expect(JSON.parse(text).rows).toHaveLength(2)
     expect(port).toBeGreaterThan(0)
   })

@@ -38,7 +38,7 @@ async function owner(hostVersion = "2.5.1") {
     const response = await fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body: JSON.stringify(body) })
     return { status: response.status, text: await response.text() }
   }
-  const local = (id: string, extra: Record<string, unknown> = {}) => ({ id, projectID: "tool-help", location: { directory: f.directory }, title: `title of ${id}`, time: { created: 1 }, ...extra })
+  const local = (id: string, extra: Record<string, unknown> = {}) => ({ id, projectID: "tool-help", location: { directory: f.directory }, title: `Title ${id.replace(/^ses_/, "")}`, time: { created: 1 }, ...extra })
   const call = async (sessionID: string, agent: string, id: string, tool = "shell", input: unknown = { command: "TOOL-INPUT-SECRET" }, status: "completed" | "error" = "completed") => {
     const event = { sessionID, agent, messageID: "m", id, tool, input }
     await f.hooks.get("execute.before")(event)
@@ -46,9 +46,11 @@ async function owner(hostVersion = "2.5.1") {
   }
   /** Native list rows, then the catalog's handles for them, in list order. */
   const list = async (...ids: string[]) => {
-    f.nativePages.set("", pageOf(ids.map(id => (f.sessions.get(id) ?? local(id)) as unknown), "end"))
+    // The host's own `get` returns the same record the list row was (a Session's title does not depend on which read asks), unless a test set another.
+    for (const id of ids) if (!f.sessions.has(id)) f.sessions.set(id, local(id))
+    f.nativePages.set("", pageOf(ids.map(id => f.sessions.get(id) as unknown), "end"))
     f.nativePages.set("end", pageOf([]))
-    const page = JSON.parse((await post("/catalog/sessions", {})).text) as { rows: Array<{ handle: string; label: string }> }
+    const page = JSON.parse((await post("/catalog/sessions", {})).text) as { rows: Array<{ handle: string; title: string | null }> }
     return new Map(ids.map((id, index) => [id, page.rows[index]!] as const))
   }
   const facts = (id: string) => {
@@ -144,7 +146,7 @@ test("a real child Session and its parent link both ways on the qualified host, 
       const body = JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get(alone)!.handle })).text)
       expect([body.parent, body.children]).toEqual([null, []])
     }
-    // No link names a native ID or anything but a handle and "Session N".
+    // No link names a native ID or anything but a handle and a title.
     expect(JSON.stringify([parent, child])).not.toMatch(/ses_|parentID|fork/)
   } finally { await o.close() }
 })
@@ -193,9 +195,10 @@ test("after the Session moves, only the facts and links this instance itself rec
     // Neither is admitted now, and both were witnessed: exactly the witnessed facts, with kind, recorded time and agent only.
     expect([child.scope, parent.scope]).toEqual(["this-instance", "this-instance"])
     expect(child.facts).toHaveLength(2)
-    expect(child.parent).toEqual(rows.get("ses_parent")!) // Existence of the parent is not a dependency of the link.
+    expect(child.parent).toEqual({ handle: rows.get("ses_parent")!.handle, title: null }) // Existence of the parent is not a dependency of the link; neither Session is admitted, so no title.
     expect(parent.facts).toEqual(before.facts.map(({ kind, recorded_at, agent }: { kind: string; recorded_at: string; agent: string }) => ({ kind, recorded_at, agent })))
-    expect(parent.children).toEqual([rows.get("ses_child")!])
+    expect(parent.children).toEqual([{ handle: rows.get("ses_child")!.handle, title: null }])
+    expect(JSON.stringify([child, parent])).not.toContain("Title ") // Only an admitting read names a Session by title: not this instance's fallback.
     // The one qualification names no reason, and nothing about the move or the deletion is in the answer.
     expect(JSON.stringify([child, parent])).not.toMatch(/moved|delet|elsewhere|renamed|entry/)
     // Activity the moved Session does in its new Location is that Location's, never added here.

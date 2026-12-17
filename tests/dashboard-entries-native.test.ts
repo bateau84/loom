@@ -3,7 +3,7 @@ import { workReference } from "../src/collaboration.js"
 import { Observer } from "../src/context.js"
 import { CATALOG_HEADER } from "../src/dashboard-listener.js"
 import type { Actor } from "../src/model.js"
-import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import { rawRow } from "./helpers/retained-owner.js"
 import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
@@ -51,7 +51,7 @@ const timelinePosts = (tab: Tab) => tab.sent.filter(request => request.path === 
 async function openSession(tab: Tab, label: string, count: number) {
   await until("list", () => tab.dom.labels().length > 0)
   tab.open(label)
-  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label && (count < 0 || entriesOf(tab).length === count))
+  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === label && (count < 0 || entriesOf(tab).length === count))
 }
 /** Opens the entry at `index` with its disclosure button and waits for its detail. */
 async function openEntry(tab: Tab, index: number) {
@@ -90,7 +90,7 @@ test("the retained journal's list says the tool, host status, skill, lens and th
     expect(result).not.toContain(long.slice(0, 210))
     expect(result).toContain("Excerpt: the start of the text, shortened")
     expect(qa).toBe("Verdict: fail · as reported by the agent" + "Boundary case at ttl=0")
-    expect(tab.dom.text("announce")).toBe("Session 1. 6 entries shown.")
+    expect(tab.dom.text("announce")).toBe("Session. 6 entries shown.")
     // Set apart, and named in text: a call the host says ended in error and a verdict of fail the agent reported. The rest are not.
     expect(entriesOf(tab).map(item => within(item, "div", "entry warn") !== undefined)).toEqual([false, true, false, false, false, true])
     // Every entry offers one native disclosure, closed, named by what it opens; no entry button exists for nothing.
@@ -209,14 +209,17 @@ for (const width of [1280, 320]) {
       await until("destination", () => tab.dom.visible("return") && entryPosts(tab).length === posts + 1)
       expect(tab.history.index).toBe(2)
       expect(tab.dom.text("return")).toBe("Back to the QA entry")
-      expect(tab.dom.text("h-session")).toBe("Session 1")
+      expect(titleOf(tab.dom.get("h-session"))).toBe("Session 1")
       expect(tab.dom.active).toBe(entriesOf(tab)[46])
-      expect(tab.dom.text("announce")).toBe("Session 1. Opened the Tool finished entry.")
+      expect(tab.dom.text("announce")).toBe("Session. Opened the Tool finished entry.")
       await until("target opened", () => !detailOf(tab, 46).hidden && detailOf(tab, 46).getAttribute("aria-busy") === null)
       expect(detailOf(tab, 46).textContent).toContain("Host status: error")
       expect(buttonOf(tab, 46).getAttribute("aria-expanded")).toBe("true")
       expect(detailOf(tab, 47).hidden).toBe(true) // The citing entry is another destination's: not carried over.
-      expect(state(tab)).toMatchObject({ view: "session", from: "session", via: { name: "the QA entry", label: "Session 1" } })
+      expect(state(tab)).toMatchObject({ view: "session", from: "session" })
+      // The return names where it leads by handle and by what it returns to, never by title.
+      expect(Object.keys(state(tab).via as object).sort()).toEqual(["handle", "name"])
+      expect(state(tab).via).toEqual({ handle: state(tab).handle, name: "the QA entry" })
       expect(state(tab).open).toHaveLength(1)
       expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|Boundary/)
       // The named return re-reads the journal and the opened entry, and puts the reader back where they were, focus on the link.
@@ -228,7 +231,7 @@ for (const width of [1280, 320]) {
       expect(buttonOf(tab, 47).getAttribute("aria-expanded")).toBe("true")
       expect(detailOf(tab, 47).textContent).toContain("Boundary case at ttl=0 is not handled")
       expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 47))[0])
-      expect(tab.dom.text("announce")).toMatch(/^Session 1\. /)
+      expect(tab.dom.text("announce")).toMatch(/^Session\. /)
       expect(tab.dom.scrollY).toBe(place)
       expect(tab.dom.visible("return")).toBe(false)
       // Ordinary Back to the list and Forward again: the same entry is opened and the same place read, focus on the heading.
@@ -237,7 +240,7 @@ for (const width of [1280, 320]) {
       tab.history.forward()
       await until("forward", () => tab.history.index === 1 && tab.dom.views()[0] === "session" && !detailOf(tab, 47).hidden && detailOf(tab, 47).getAttribute("aria-busy") === null)
       expect(buttonOf(tab, 47).getAttribute("aria-expanded")).toBe("true")
-      expect(tab.dom.text("announce")).toMatch(/^Session 1\. /)
+      expect(tab.dom.text("announce")).toMatch(/^Session\. /)
       // The heading is far above the restored place: focus is on an entry the reader can see, and the place has not moved.
       expect(entriesOf(tab)).toContain(tab.dom.active!)
       expect(tab.dom.rect(tab.dom.active!).bottom).toBeGreaterThan(0)
@@ -267,8 +270,8 @@ test("a link to an entry of another Session follows the answer to its question: 
     const link = anchorsIn(detailOf(tab, 0))[0]!
     expect(link.textContent.split(" · ")[0]).toBe("Question")
     link.click()
-    await until("question", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("return"))
-    expect(tab.dom.text("return")).toBe("Back to the Answer entry in Session 1")
+    await until("question", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.visible("return"))
+    expect(tab.dom.text("return")).toBe("Back to the Answer entry in Session " + named("Session 1"))
     expect(kindsOf(tab)).toEqual(["Question"])
     expect(tab.dom.active).toBe(entriesOf(tab)[0])
     await until("question opened", () => !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
@@ -278,7 +281,7 @@ test("a link to an entry of another Session follows the answer to its question: 
     expect(asked).toContain("Blocking: no")
     expect(asked).toContain("Asked of: a Session")
     tab.click("return")
-    await until("back", () => tab.dom.text("h-session") === "Session 1" && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
+    await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && !detailOf(tab, 0).hidden && detailOf(tab, 0).getAttribute("aria-busy") === null)
     expect(tab.dom.active).toBe(anchorsIn(detailOf(tab, 0))[0])
     // The question is restricted afterwards: the next time the answer opens, the copied choice and the link are gone and the wording is fixed.
     classify(site, question.id)
@@ -317,7 +320,7 @@ test("19 a task's deciding report opens its exact entry in the reporting Session
     second.click()
     await until("t2 destination", () => tab.dom.visible("return") && tab.dom.visible("timeline-pane"))
     expect(tab.dom.text("return")).toBe("Back to the Plan")
-    expect(tab.dom.text("h-session")).toBe("Session 1")
+    expect(titleOf(tab.dom.get("h-session"))).toBe("Session 1")
     expect(kindsOf(tab)).toContain("Reopened")
     await until("t2 opened", () => [...entriesOf(tab)].some((_, i) => !detailOf(tab, i).hidden && detailOf(tab, i).getAttribute("aria-busy") === null))
     const reopened = entriesOf(tab).findIndex((_, i) => !detailOf(tab, i).hidden)
@@ -331,8 +334,8 @@ test("19 a task's deciding report opens its exact entry in the reporting Session
     // t1: reported by Session 2, whose journal is three pages long; reading to the report takes every page, then the entry.
     const timeline = timelinePosts(tab).length
     anchorsIn(tab.dom.get("plans"))[0]!.click()
-    await until("t1 destination", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("return") && entriesOf(tab).length === 121)
-    expect(tab.dom.text("return")).toBe("Back to the Plan in Session 1")
+    await until("t1 destination", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.visible("return") && entriesOf(tab).length === 121)
+    expect(tab.dom.text("return")).toBe("Back to the Plan in Session " + named("Session 1"))
     expect(timelinePosts(tab).length - timeline).toBe(3) // The first page and two continuations, no more.
     expect(kindsOf(tab).at(-1)).toBe("Completion reported")
     expect(tab.dom.active).toBe(entriesOf(tab).at(-1))
@@ -341,10 +344,10 @@ test("19 a task's deciding report opens its exact entry in the reporting Session
     expect(detailOf(tab, 120).textContent).toContain("A completion report is the agent's own. It is not verification.")
     // Back, via the browser, returns to the Plan with its task link focused; Forward brings the destination back, read again.
     tab.history.back()
-    await until("plan from browser", () => tab.dom.visible("plan-view") && tab.dom.text("h-session") === "Session 1" && anchorsIn(tab.dom.get("plans")).length === 2)
+    await until("plan from browser", () => tab.dom.visible("plan-view") && titleOf(tab.dom.get("h-session")) === "Session 1" && anchorsIn(tab.dom.get("plans")).length === 2)
     expect(tab.dom.active).toBe(anchorsIn(tab.dom.get("plans"))[0])
     tab.history.forward()
-    await until("destination again", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 121 && !detailOf(tab, 120).hidden)
+    await until("destination again", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 121 && !detailOf(tab, 120).hidden)
   }, { plans: true })
 })
 
@@ -365,7 +368,9 @@ test("24 the coverage note, with ADR-008's passage verbatim, is the same for eve
     tab.click("back"); await until("list again", () => tab.dom.views()[0] === "list")
     // Session 2 has moved to another worktree: only what this instance itself witnessed, with the fixed qualification and no entry controls.
     inventory.state.rows[1]!.local = false
-    tab.open("Session 2"); await until("session 2", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    // The instance-only journal names its Session by no title, and that newer observation reaches every name of it on the page.
+    tab.open("Session 2"); await until("session 2", () => titleOf(tab.dom.get("h-session")) === NO_TITLE && entriesOf(tab).length === 1)
+    expect(tab.dom.labels()).toEqual(["Session 1", NO_TITLE, "Session 3"])
     notes.push(noteOf())
     expect(tab.dom.visible("scope-note")).toBe(true)
     expect(new Set(notes).size).toBe(1)
@@ -400,7 +405,7 @@ test("2, 5 a Session that has left this site's scope shows the fallback: only wh
     await until("list", () => tab.dom.labels().length === 1)
     away(inventory, false)
     tab.open("Session 1")
-    await until("fallback", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 50)
+    await until("fallback", () => titleOf(tab.dom.get("h-session")) === NO_TITLE && entriesOf(tab).length === 50)
     expect(tab.dom.visible("scope-note")).toBe(true)
     expect(tab.dom.text("scope-note")).toBe("Showing only what this OpenCode instance itself recorded for this Session.")
     expect(tab.dom.text("scope-note")).not.toMatch(/moved|delet|elsewhere|worktree|fail/i)
@@ -445,7 +450,7 @@ test("14 an entry whose row changed since the list is the changed view on open; 
     site.db.query("DELETE FROM ledger WHERE id=?").run(first.id)
     buttonOf(tab, 0).click()
     await until("changed", () => tab.dom.views()[0] === "changed")
-    expect(tab.dom.title).toBe("This view changed · Loom Ltd.")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.dom.text("changed-text")).toContain("can no longer be trusted")
     expect(tab.dom.get("journal").children).toHaveLength(0)
     tab.click("restart")
@@ -799,7 +804,7 @@ const synthetic = (origin: string, count: number, options: { emptyAt?: number } 
     entry: `Q${String(i).padStart(44, "0")}`, excerpt: `Fact ${i}`, truncated: false })
   const empty = options.emptyAt === at0
   const next = at0 + 1
-  return json({ session: { handle: request.handle, label: "Session 1" }, scope: "retained", parent: null, children: [], facts: empty ? [] : [fact(at0)],
+  return json({ session: { handle: request.handle, title: "Session 1" }, scope: "retained", parent: null, children: [], facts: empty ? [] : [fact(at0)],
     continuation: next < count ? next.toString(16).padStart(64, "0") : null })
 }
 const reopen = async (tab: Tab, patch: Record<string, unknown>) => {

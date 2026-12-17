@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { classificationAdmitted, classifiedLedgerSQL, SemanticReaderUnavailable, withOwnerSnapshots } from "./semantic-reader.js"
 import { PROCESSING_LIMITS, ProcessingLimitError, uid, type RecordKind } from "./model.js"
 import { agentLabel, canonicalTime } from "./record-labels.js"
-import { ENTRY_RECORD_ID_BYTES } from "./session-catalog.js"
+import { ENTRY_RECORD_ID_BYTES, type SessionIdentity } from "./session-catalog.js"
 import type { SQL, Store } from "./store.js"
 import type { SessionPlan, SessionPlanNode, SessionTimelineKind } from "./engineering-history.js"
 
@@ -655,8 +655,8 @@ export type LinkIssuer = (target: JournalTarget) => WireLink | undefined
 export const releasedRetainedFact = (fact: JournalFact, entry: string) =>
   ({ kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent, entry, ...fact.fields })
 
-/** One statistics member as sent: a closed key set, with the Session as its issued handle and label and no internal identity. */
-export const releasedSkillStatistics = (member: SkillStatisticsMember, session: { handle: string; label: string }) => member.counted
+/** One statistics member as sent: a closed key set, with the Session as its issued identity (handle and title) and no internal identity. */
+export const releasedSkillStatistics = (member: SkillStatisticsMember, session: SessionIdentity) => member.counted
   ? { session, relation: member.relation, counted: true as const, tool_calls_recorded: member.tool_calls_recorded,
     skill_tool_calls: { completed: member.skill_tool_calls.completed, error: member.skill_tool_calls.error }, skill_loads: member.skill_loads,
     groups: member.groups.map(group => ({ skill: group.skill, agent: group.agent, work: group.work && { action: group.work.action, task: group.work.task },

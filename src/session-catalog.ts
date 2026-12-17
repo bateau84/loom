@@ -1,14 +1,15 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { nativeInventoryPage } from "./native-inventory.js"
 
-// The neutral Session catalog of ONE live plugin instance (ADR-004).
+// The Session catalog of ONE live plugin instance (ADR-004, ADR-010).
 //
-// It releases opaque handles and "Session N" labels only. No native ID, title,
-// path, time, parent or archive flag, Action, selection, count or record ever
-// leaves this module. It never authorizes anything natively: no permission
-// assertion, no Session or agent identity supplied for the browser, no Store
-// access. A handle, label or continuation is valid only for this owner's
-// lifetime and fails closed (`unavailable`) once it is disposed.
+// It releases opaque handles and, for a Session its own request admitted, the exact
+// current native title (ARS-022). No native ID, path, time, parent or archive flag,
+// Action, selection, count or record ever leaves this module, and no title is kept
+// between requests. It never authorizes anything natively: no permission assertion,
+// no Session or agent identity supplied for the browser, no Store access. A handle
+// or continuation is valid only for this owner's lifetime and fails closed
+// (`unavailable`) once it is disposed.
 
 export const NATIVE_PAGE_LIMIT = 50
 /** Native pages read for one browser request. Sparse pages are followed up to this bound. */
@@ -21,49 +22,75 @@ export const HANDLE_BOUND = 2000
 export const CONTINUATION_BOUND = 64
 
 export type CatalogCoverage = "end-reached" | "more-available" | "scan-incomplete"
+/** How a Session is named in every dashboard response (ARS-022 section 1): its handle and its exact current title, or null. */
+export type SessionIdentity = { handle: string; title: string | null }
 export type CatalogPage = {
-  rows: Array<{ handle: string; label: string }>
+  rows: SessionIdentity[]
   continuation: string | null
   coverage: CatalogCoverage
 }
+
+/** The longest title released, in UTF-16 code units (ARS-022 section 2). */
+export const TITLE_MAX_UNITS = 512
 /**
- * The owner's one table of opaque handles and "Session N" labels. The catalog
- * pages and the Session journal (ADR-005 section B) share it, so a Session has
- * one handle and one label wherever it is reached. It stays inside the owner:
- * the listener never receives it.
+ * The exact native title of a Session record that THIS request admitted for that Session, or null (ARS-022 section 2). Fixed
+ * checks only: it never inspects a title for meaning, and never trims, normalizes, truncates or replaces one. A title that
+ * fails a check is withheld whole, with no reason.
+ */
+export function releasedTitle(record: Record<string, unknown> | undefined): string | null {
+  const title = record?.title
+  if (typeof title !== "string" || title.length < 1 || title.length > TITLE_MAX_UNITS) return null
+  // Under the `u` flag a lone surrogate is a code point of its own (`Cs`) and a pair is one astral code point, so this is `!isWellFormed()`.
+  if (/[\p{Cs}\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) return null
+  return /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(title) ? title : null
+}
+
+/**
+ * The owner's one table of opaque handles. The catalog pages and the Session journal (ADR-005 section B) share it, so a Session
+ * has one handle wherever it is reached. It stays inside the owner: the listener never receives it. It keeps no title.
  */
 export interface SessionHandles {
   live(): boolean
   /** The existing entry, or a new one; undefined once the owner ended or the handle bound is reached. */
-  issue(nativeID: string): { handle: string; label: string } | undefined
+  issue(nativeID: string): { handle: string } | undefined
   /** The native Session a handle was issued for. Never shown to the browser. */
   nativeOf(handle: unknown): string | undefined
-  entry(nativeID: string): { handle: string; label: string } | undefined
+  entry(nativeID: string): { handle: string } | undefined
+  /**
+   * The one way a response names a Session (ARS-022 section 3): its handle and the title of `admitted`, the record the SAME
+   * request's admitting read returned for exactly this Session. Pass nothing for a Session this request did not admit natively.
+   * Undefined exactly when `issue` gives no handle, so an omitted Session takes no handle slot. The record is not kept.
+   */
+  identity(nativeID: string, admitted?: Record<string, unknown>): SessionIdentity | undefined
 }
 
 const token = () => randomBytes(32).toString("hex")
 
 export function createSessionHandles(signal: AbortSignal): SessionHandles {
-  const byNative = new Map<string, { handle: string; label: string }>()
+  const byNative = new Map<string, { handle: string }>()
   const byHandle = new Map<string, string>()
-  let labels = 0
   const live = () => !signal.aborted
   const forget = () => { byNative.clear(); byHandle.clear() }
   if (signal.aborted) forget()
   else signal.addEventListener("abort", forget, { once: true })
+  const issue = (nativeID: string) => {
+    const known = byNative.get(nativeID)
+    if (known) return known
+    if (!live() || byNative.size >= HANDLE_BOUND) return undefined
+    const entry = { handle: token() }
+    byNative.set(nativeID, entry)
+    byHandle.set(entry.handle, nativeID)
+    return entry
+  }
   return {
     live,
-    issue(nativeID) {
-      const known = byNative.get(nativeID)
-      if (known) return known
-      if (!live() || byNative.size >= HANDLE_BOUND) return undefined
-      const entry = { handle: token(), label: `Session ${++labels}` }
-      byNative.set(nativeID, entry)
-      byHandle.set(entry.handle, nativeID)
-      return entry
-    },
+    issue,
     nativeOf: handle => typeof handle === "string" ? byHandle.get(handle) : undefined,
     entry: nativeID => byNative.get(nativeID),
+    identity(nativeID, admitted) {
+      const entry = issue(nativeID)
+      return entry && { handle: entry.handle, title: admitted?.id === nativeID ? releasedTitle(admitted) : null }
+    },
   }
 }
 
@@ -166,7 +193,8 @@ export interface SessionCatalog {
   /** True until the owner's lifetime ends. Callers check it again when writing a response. */
   live(): boolean
   page(continuation?: string): Promise<CatalogPage | "unavailable">
-  select(handle: string): Promise<{ label: string } | "unavailable">
+  /** The title of the Session this very read admitted, or null; the Session itself is named by the handle the caller already holds. */
+  select(handle: string): Promise<{ title: string | null } | "unavailable">
 }
 
 export function createSessionCatalog(deps: {
@@ -186,7 +214,6 @@ export function createSessionCatalog(deps: {
   if (deps.signal.aborted) continuations.clear()
   else deps.signal.addEventListener("abort", () => continuations.clear(), { once: true })
 
-  const admit = handles.issue
   const remember = (cursor: string) => {
     const handle = token()
     continuations.set(handle, cursor)
@@ -209,6 +236,9 @@ export function createSessionCatalog(deps: {
       }
       const rows: CatalogPage["rows"] = []
       const seen = new Set<string>()
+      // The native rows `isLocal` admitted in THIS response's scan, by Session; each row's title comes from its own row (ARS-022 section 4).
+      // They live for this call only.
+      const admittedRows = new Map<string, Record<string, unknown>>()
       let coverage: CatalogCoverage
       let next: string | null
       try {
@@ -216,15 +246,17 @@ export function createSessionCatalog(deps: {
           const native = await deps.list(cursor)
           deps.signal.throwIfAborted()
           if (!Array.isArray(native.data) || native.data.length > NATIVE_PAGE_LIMIT) throw new Error("Native Session page is not bounded")
-          const admitted = await nativeInventoryPage(native.data, native.next, deps.isLocal, () => {})
+          const admitted = await nativeInventoryPage(native.data, native.next, deps.isLocal, row => {
+            if (typeof row.id === "string" && !admittedRows.has(row.id)) admittedRows.set(row.id, row)
+          })
           deps.signal.throwIfAborted()
           for (const row of admitted.rows) {
             if (seen.has(row.id)) continue
             seen.add(row.id)
-            const entry = admit(row.id)
+            const identity = handles.identity(row.id, admittedRows.get(row.id))
             // No continuation can make progress past a full handle table.
-            if (!entry) return live() ? { rows, continuation: null, coverage: "scan-incomplete" } : "unavailable"
-            rows.push({ handle: entry.handle, label: entry.label })
+            if (!identity) return live() ? { rows, continuation: null, coverage: "scan-incomplete" } : "unavailable"
+            rows.push(identity)
           }
           // A final native page still carries a next cursor; an empty page ends the list.
           next = native.data.length === 0 || typeof native.next !== "string" ? null : native.next
@@ -243,18 +275,18 @@ export function createSessionCatalog(deps: {
       if (!live() || typeof handle !== "string") return "unavailable"
       const nativeID = handles.nativeOf(handle)
       if (nativeID === undefined) return "unavailable"
+      let admitted: Record<string, unknown>
       try {
-        const session = await deps.get(nativeID)
+        admitted = await deps.get(nativeID)
         deps.signal.throwIfAborted()
-        if (session.id !== nativeID || !await deps.isLocal(session)) return "unavailable"
+        if (admitted.id !== nativeID || !await deps.isLocal(admitted)) return "unavailable"
         deps.signal.throwIfAborted()
       } catch {
         // A Session that disappeared or cannot be read now is simply unavailable;
         // the browser must not learn which, and an expected miss is not a warning.
         return "unavailable"
       }
-      const entry = handles.entry(nativeID)
-      return entry && live() ? { label: entry.label } : "unavailable"
+      return handles.entry(nativeID) && live() ? { title: releasedTitle(admitted) } : "unavailable"
     },
   }
 }

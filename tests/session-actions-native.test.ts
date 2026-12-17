@@ -24,7 +24,8 @@ import { witnessedJournal } from "./helpers/witnessed-journal.js"
 
 const UNAVAILABLE = JSON.parse(UNAVAILABLE_BODY)
 const actor = (session: string, agent = "planner"): Actor => ({ session_id: session, agent })
-const KEYS = { session: ["handle", "label"], action: ["handle", "title", "goal", "state", "ties", "plan"] }
+// The Plans routes read nothing native of the selected Session, so they name it by its handle alone: no title key (ARS-022 section 4).
+const KEYS = { session: ["handle"], action: ["handle", "title", "goal", "state", "ties", "plan"] }
 
 /** The Plan route's exact bytes for any owner: `send` is called once, in the synchronous turn that built them. */
 const planBodyOf = async (actions: SessionActions, handle: unknown, action: unknown): Promise<string> => {
@@ -39,7 +40,7 @@ type Site = ReturnType<typeof open>
 function open(file: string, sessions: string[]) {
   const db = new Database(file)
   const store = new Store(sqliteConnection(db))
-  const inventory = nativeInventory(sessions.map(id => ({ id })))
+  const inventory = nativeInventory(sessions.map(id => ({ id, title: `TITLE-OF-${id}` })))
   const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal,
     signal: inventory.signal, report: m => inventory.reports.push(m) })
   const handles = new Map<string, string>()

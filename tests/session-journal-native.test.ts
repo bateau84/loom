@@ -31,20 +31,24 @@ async function site(rows: NativeRow[], options: Parameters<typeof witnessedJourn
     if (!found) throw new Error("not a catalog row: " + id)
     return found
   }
+  /** A Session as the instance-only journal names it in a link: by handle, with no title, whatever the catalog lists for it. */
+  const link = (id: string) => ({ handle: handle(id).handle, title: null })
   const parse = async (id: string, continuation?: string) => JSON.parse(await j.answer(handle(id).handle, continuation))
-  return { inventory, j, handle, parse, whileLocal, close() { inventory.dispose(); j.close() } }
+  return { inventory, j, handle, link, parse, whileLocal, close() { inventory.dispose(); j.close() } }
 }
 const UNAVAILABLE = JSON.parse(UNAVAILABLE_BODY)
 
-test("a page has exactly the approved keys, the stored agent or the fixed label, and nothing else", async () => {
-  const s = await site([{ id: "ses_a" }])
+test("a page has exactly the approved keys, the stored agent or the fixed label, and nothing else; the instance-only journal names its Session by handle with no title", async () => {
+  // The Session has a native title and the catalog lists it, but this journal is the fallback of a Session no read admitted: no title (ARS-022 section 4).
+  const s = await site([{ id: "ses_a", title: "TITLE-THE-FALLBACK-MUST-NOT-RELEASE" }])
   try {
     s.j.record("ses_a", "reviewer"); s.j.record("ses_a", "Coder.2_x-y", "result"); s.j.record("ses_a", "bad agent!", "concern"); s.j.record("ses_a", "x".repeat(65))
     const text = await s.j.answer(s.handle("ses_a").handle)
     const body = JSON.parse(text)
     expect(Object.keys(body)).toEqual(["session", "scope", "parent", "children", "facts", "continuation"])
-    expect(body.session).toEqual(s.handle("ses_a"))
-    expect(Object.keys(body.session)).toEqual(["handle", "label"])
+    expect(s.handle("ses_a").title).toBe("TITLE-THE-FALLBACK-MUST-NOT-RELEASE")
+    expect(body.session).toEqual({ handle: s.handle("ses_a").handle, title: null })
+    expect(Object.keys(body.session)).toEqual(["handle", "title"])
     expect(body).toMatchObject({ parent: null, children: [], continuation: null })
     expect(body.facts.map((fact: object) => Object.keys(fact))).toEqual(Array(4).fill(["kind", "recorded_at", "agent"]))
     expect(body.facts.map((fact: { kind: string; agent: string }) => [fact.kind, fact.agent])).toEqual([
@@ -54,7 +58,7 @@ test("a page has exactly the approved keys, the stored agent or the fixed label,
     const owned = s.j.witness.timeline("ses_a")
     if (owned.status !== "available") throw new Error("unavailable")
     expect(body.facts).toEqual(owned.events.map(releasedFact))
-    for (const secret of ["FACT-TEXT-SECRET", "ses_a", "seq", "record_id", "host_status", "error", "store", ...owned.events.map(event => event.record_id)])
+    for (const secret of ["FACT-TEXT-SECRET", "TITLE-THE-FALLBACK", "ses_a", "seq", "record_id", "host_status", "error", "store", ...owned.events.map(event => event.record_id)])
       expect(text).not.toContain(secret)
   } finally { s.close() }
 })
@@ -68,7 +72,7 @@ test("pages hold at most 50 facts; a continuation is bound to its Session and po
     const first = await s.parse("ses_a")
     expect(first.facts).toHaveLength(JOURNAL_PAGE_LIMIT)
     expect(first.continuation).toMatch(/^[a-f0-9]{64}$/)
-    expect(first.children).toEqual([s.handle("ses_c")])
+    expect(first.children).toEqual([s.link("ses_c")])
     const second = await s.parse("ses_a", first.continuation)
     const third = await s.parse("ses_a", second.continuation)
     expect([second.facts.length, third.facts.length, third.continuation]).toEqual([JOURNAL_PAGE_LIMIT, 20, null])
@@ -247,21 +251,24 @@ test("a classified row, a replaced database or a disposed witness is the same si
 })
 
 test("Parent and Child links follow native creation-time parents between Sessions this instance witnessed, in first-admission order", async () => {
-  const s = await site([{ id: "ses_child2", parentID: "ses_parent" }, { id: "ses_child1", parentID: "ses_parent" }, { id: "ses_other" }])
+  const s = await site([{ id: "ses_child2", parentID: "ses_parent", title: "Child two" }, { id: "ses_child1", parentID: "ses_parent", title: "Child one" }, { id: "ses_other", title: "Other" }])
+  // The instance-only journal and its links carry no title, whatever the catalog lists for the same Sessions.
+  const bare = (id: string) => ({ handle: s.handle(id).handle, title: null })
   try {
     // The parent is not in the catalog's pages and has no handle yet; only its witnessed rows make it linkable.
     s.j.record("ses_child1"); s.j.record("ses_parent", "coder"); s.j.record("ses_child2"); s.j.record("ses_other")
     const labelsBefore = s.inventory.handles.entry("ses_parent")
     expect(labelsBefore).toBeUndefined()
     const child = await s.parse("ses_child1")
-    expect(child.parent).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/), label: "Session 4" })
+    expect(child.parent).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/), title: null })
     expect(child.children).toEqual([])
-    expect(Object.keys(child.parent)).toEqual(["handle", "label"])
+    expect(Object.keys(child.parent)).toEqual(["handle", "title"])
     // The issued handle is the owner's own: the parent's journal opens with it and lists both children, first admitted first.
     const parent = JSON.parse(await s.j.answer(child.parent.handle))
     expect(parent.session).toEqual(child.parent)
     expect(parent.parent).toBeNull()
-    expect(parent.children).toEqual([s.handle("ses_child1"), s.handle("ses_child2")])
+    expect(parent.children).toEqual([bare("ses_child1"), bare("ses_child2")])
+    expect(JSON.stringify([child, parent])).not.toMatch(/Child (one|two)/)
     expect(parent.facts.map((fact: { agent: string }) => fact.agent)).toEqual(["coder"])
     expect(s.inventory.handles.nativeOf(child.parent.handle)).toBe("ses_parent")
     // An unrelated Session has no family; its own read is the only one it needs.
@@ -269,7 +276,7 @@ test("Parent and Child links follow native creation-time parents between Session
     // Links never appear in the list itself: the catalog page is unchanged by issuing a handle.
     const page = await s.whileLocal(() => s.inventory.catalog.page())
     if (page === "unavailable") throw new Error("unavailable")
-    expect(page.rows.map(row => row.label)).toEqual(["Session 1", "Session 2", "Session 3"])
+    expect(page.rows.map(row => row.title)).toEqual(["Child two", "Child one", "Other"])
   } finally { s.close() }
 })
 
@@ -284,7 +291,7 @@ test("a fork, a failed read, an unwitnessed Session and an unsupported native sh
     expect(s.inventory.handles.entry("ses_never_witnessed")).toBeUndefined() // And no handle is issued for it.
     s.inventory.state.readFails.add("ses_failing")
     const parent = await s.parse("ses_parent")
-    expect(parent.children).toEqual([s.handle("ses_child")])
+    expect(parent.children).toEqual([s.link("ses_child")])
     expect(parent.facts).toHaveLength(1) // The facts are unaffected by any link outcome.
     // Neither the fork nor the failing Session shows a Parent link; nothing says why or how many were left out.
     expect((await s.parse("ses_fork")).parent).toBeNull()
@@ -295,7 +302,7 @@ test("a fork, a failed read, an unwitnessed Session and an unsupported native sh
     expect((await s.parse("ses_orphan")).parent).toBeNull()
     // The witnessed parent of an unwitnessed child shows no child, and a child whose parent was never witnessed shows no Parent.
     s.inventory.state.readFails.clear()
-    expect((await s.parse("ses_child")).parent).toEqual(s.handle("ses_parent"))
+    expect((await s.parse("ses_child")).parent).toEqual(s.link("ses_parent"))
   } finally { s.close() }
 })
 
@@ -316,7 +323,7 @@ test("a linked Session whose own journal no longer verifies is not linked, in ei
         for (let i = 0; i < 60; i++) { ids.ses_parent.push(s.j.record("ses_parent").id); ids.ses_child.push(s.j.record("ses_child").id) }
         const source = direction === "parent-view" ? "ses_parent" : "ses_child", target = direction === "parent-view" ? "ses_child" : "ses_parent"
         const linked = async () => { const body = await s.parse(source); return direction === "parent-view" ? body.children : body.parent }
-        expect(await linked(), `${name} ${direction} control`).toEqual(direction === "parent-view" ? [s.handle("ses_child")] : s.handle("ses_parent"))
+        expect(await linked(), `${name} ${direction} control`).toEqual(direction === "parent-view" ? [s.link("ses_child")] : s.link("ses_parent"))
         s.inventory.reads.length = 0
         s.j.db.query(statement).run(ids[target as "ses_parent" | "ses_child"][55]!)
         const body = await s.parse(source)
@@ -347,7 +354,7 @@ test("no handle is issued for a linked Session whose journal does not verify, an
   try {
     s.j.record("ses_parent"); s.j.record("ses_child")
     const linked = (await s.parse("ses_child")).parent
-    expect(linked).toEqual(s.inventory.handles.entry("ses_parent"))
+    expect(linked).toEqual({ ...s.inventory.handles.entry("ses_parent"), title: null })
   } finally { s.close() }
 })
 
@@ -405,7 +412,7 @@ test("unsupported native shapes never make a link", async () => {
   const s = await site([{ id: "ses_parent" }, { id: "ses_child" }], { get: async id => id === "ses_child" ? { id, parentID: "ses_parent", fork: null } : { id } })
   try {
     s.j.record("ses_parent"); s.j.record("ses_child")
-    expect((await s.parse("ses_parent")).children).toEqual([s.handle("ses_child")])
+    expect((await s.parse("ses_parent")).children).toEqual([s.link("ses_child")])
   } finally { s.close() }
 })
 
@@ -431,7 +438,7 @@ test("at most 50 native reads serve one request, and a full handle table omits t
     expect(s.inventory.reads.length).toBeLessThanOrEqual(FAMILY_READ_BOUND)
     expect(s.inventory.reads).toHaveLength(FAMILY_READ_BOUND)
     expect(parent.children).toHaveLength(FAMILY_READ_BOUND - 1) // The requested Session's own read is one of the 50.
-    expect(parent.children.map((link: { label: string }) => link.label)).toEqual(children.slice(0, FAMILY_READ_BOUND - 1).map((_, i) => `Session ${i + 2}`))
+    expect(parent.children.map((link: { handle: string }) => link.handle)).toEqual(children.slice(0, FAMILY_READ_BOUND - 1).map(child => s.handle(child.id).handle))
     // Later pages read only the requested Session's own admission, never a family.
     s.inventory.reads.length = 0
     s.j.record("ses_parent"); for (let i = 0; i < JOURNAL_PAGE_LIMIT; i++) s.j.record("ses_parent")
@@ -498,7 +505,7 @@ test("the final check runs after the lookups: rows written, tampered or invalida
     // A fact recorded while the lookups were in flight is in the answer: the projection runs after them.
     const grown = JSON.parse(await held(() => { s.j.record("ses_parent", "late-agent") }))
     expect(grown.facts.map((fact: { agent: string }) => fact.agent)).toEqual(["reviewer", "late-agent"])
-    expect(grown.children).toEqual([s.handle("ses_child")])
+    expect(grown.children).toEqual([s.link("ses_child")])
     // A row changed during the lookups makes the whole Session unavailable.
     const original = (s.j.db.query("SELECT data FROM ledger WHERE id=?").get(first.id) as { data: string }).data
     expect(await held(() => { s.j.db.query("UPDATE ledger SET data=? WHERE id=?").run(original.replace("claim", "claiM"), first.id) })).toBe(UNAVAILABLE_BODY)
@@ -548,7 +555,7 @@ test("a Session that moved, was archived or deleted in OpenCode keeps its facts 
   try {
     for (const id of ["ses_parent", "ses_moved", "ses_deleted"]) s.j.record(id)
     const before = await s.parse("ses_parent")
-    expect(before.children).toEqual([s.handle("ses_moved"), s.handle("ses_deleted")])
+    expect(before.children).toEqual([s.link("ses_moved"), s.link("ses_deleted")])
     // Native changes: one Session now lives elsewhere and is archived, the other is gone.
     s.inventory.state.rows = [{ id: "ses_parent", local: false }, { id: "ses_moved", parentID: "ses_parent", local: false, archived: true, title: "renamed" }]
     // The catalog's own recheck now refuses the moved Session ...
@@ -556,9 +563,9 @@ test("a Session that moved, was archived or deleted in OpenCode keeps its facts 
     // ... the journal does not depend on it: facts and the link of a Session that is still readable stay.
     const moved = await s.parse("ses_moved")
     expect(moved.facts).toHaveLength(1)
-    expect(moved.parent).toEqual(s.handle("ses_parent"))
+    expect(moved.parent).toEqual(s.link("ses_parent"))
     const after = await s.parse("ses_parent")
-    expect(after.children).toEqual([s.handle("ses_moved")]) // The deleted child's read fails: only its link is omitted.
+    expect(after.children).toEqual([s.link("ses_moved")]) // The deleted child's read fails: only its link is omitted.
     expect(after.facts).toEqual(before.facts)
     // The deleted child's own journal is still reachable by the handle this owner issued; its Parent link is unknown now.
     const deleted = await s.parse("ses_deleted")

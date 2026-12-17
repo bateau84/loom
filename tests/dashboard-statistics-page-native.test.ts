@@ -2,7 +2,7 @@ import { test, expect, setSystemTime } from "bun:test"
 import { Observer } from "../src/context.js"
 import { CATALOG_HEADER } from "../src/dashboard-listener.js"
 import type { Actor } from "../src/model.js"
-import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, json, openTab, until, withSite, withinNode as within, type Intercept, type Tab, titleOf, named, NO_TITLE } from "./helpers/fake-browser.js"
 import { nativeInventory } from "./helpers/fake-native-inventory.js"
 import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
 
@@ -63,17 +63,19 @@ const posts = (tab: Tab) => tab.sent.filter(request => request.path === STATISTI
 const panel = (tab: Tab) => tab.dom.get("stats")
 /** The panel's text, one member at a time: the member items are the `member` list items of the nested hierarchy. */
 const members = (tab: Tab) => tab.dom.get("stats-members").descendants().filter(node => node.tag === "li" && node.className === "member")
-const textOf = (node: FakeNode) => node.textContent
+// A Session shown by name reads as its title; every other node reads as its text.
+const textOf = (node: FakeNode) => titleOf(node)
 /** The member's own text lines, without the members nested under it. */
 const own = (item: FakeNode) => item.children.filter(child => child.tag !== "ul").map(textOf)
 const rows = (item: FakeNode, title: string) => {
   const heading = item.descendants().find(node => node.tag === "p" && node.className === "tag" && node.textContent === title)
   return (heading?.parent?.descendants().filter(node => node.tag === "li") ?? []).map(textOf)
 }
-async function openSession(tab: Tab, label: string) {
+/** Opens the Session the rail lists under `label`. `shown` is what its heading says once it is open: its title, unless a read of it says it has none. */
+async function openSession(tab: Tab, label: string, shown = label) {
   await until("list", () => tab.dom.labels().length > 0)
   tab.open(label)
-  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label)
+  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === shown)
 }
 /** The summary's measure rows at the top of the Session: [name, value] pairs, none while it is reading or has nothing to count. */
 const figures = (tab: Tab) => tab.dom.get("activity-figures").children.map(row => [row.children[0]!.textContent, row.children[1]!.textContent])
@@ -100,7 +102,7 @@ test("the Session and its direct children are one hierarchy with separate breakd
     expect(tab.dom.text("stats-status")).toMatch(/^Read by this page at .+ \(.+\)\. It does not update while this page is open; open the Session again to read it again\.$/)
     // The hierarchy: the selected Session, with its children nested under it, in the host's order.
     const all = members(tab)
-    expect(all.map(item => item.children[1]!.textContent)).toEqual(["Session 1", "Session 2", "Session 3", "Session 4"])
+    expect(all.map(item => titleOf(item.children[1]!))).toEqual(["Session 1", "Session 2", "Session 3", "Session 4"])
     expect(all.map(item => item.children[0]!.textContent)).toEqual(["This Session", "Child Session", "Child Session", "Child Session"])
     const [selected, a, b, n] = all as [FakeNode, FakeNode, FakeNode, FakeNode]
     expect(selected.children.at(-1)!.className).toBe("kids")
@@ -207,7 +209,10 @@ test("unavailable, unreachable and malformed answers show one plain status with 
   const unusable = (label: string, change: (body: any) => any, expected: RegExp) => ({ label, change, expected })
   const variants = [
     unusable("an extra key", body => ({ ...body, extra: 1 }), /unexpected answer/),
-    unusable("another Session's handle", body => ({ ...body, session: { handle: "f".repeat(64), label: "Session 1" } }), /unexpected answer/),
+    unusable("another Session's handle", body => ({ ...body, session: { handle: "f".repeat(64), title: "Session 1" } }), /unexpected answer/),
+    unusable("the retired label", body => ({ ...body, session: { handle: body.session.handle, label: "Session 1" } }), /unexpected answer/),
+    unusable("a title with a line break", body => { body.members[1].session = { ...body.members[1].session, title: "Run\ntests" }; return body }, /unexpected answer/),
+    unusable("a member title over 512 units", body => { body.members[1].session = { ...body.members[1].session, title: "x".repeat(513) }; return body }, /unexpected answer/),
     unusable("group counts that do not add up", body => { body.members[0].skill_loads += 1; return body }, /unexpected answer/),
     unusable("null although calls were recorded", body => { body.members[2].skill_loads = null; return body }, /unexpected answer/),
     unusable("zero although nothing was recorded", body => { body.members[3] = { ...body.members[3], skill_loads: 0 }; return body }, /unexpected answer/),
@@ -245,7 +250,10 @@ test("unavailable, unreachable and malformed answers show one plain status with 
     }
     // Unavailable is the owner's own answer: a Session that is not admitted has no records, whatever this instance witnessed.
     const unavailable = await openTab(origin, (path) => path === STATISTICS ? json({ status: "unavailable" }) : undefined)
-    await openSession(unavailable, "Session 1")
+    // That answer is also an observation about the Session it was asked of: it carries no title (the one body cannot be told apart from "not admitted"),
+    // so every name of the Session, the rail's too, now says Title unavailable. The journal itself stays usable.
+    await openSession(unavailable, "Session 1", NO_TITLE)
+    expect(unavailable.dom.labels()[0]).toBe(NO_TITLE)
     await until("unavailable", () => unavailable.dom.text("stats-status") !== "Reading skill-load records…")
     expect(unavailable.dom.text("stats-status")).toBe("Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
     expect(unavailable.dom.text("stats-summary")).toBe("Skill-load records · not available")
@@ -286,7 +294,7 @@ test("an answer for a Session that is no longer on screen is dropped, and the pa
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list")
     tab.open("Session 3")
-    await until("Session 3", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 3")
+    await until("Session 3", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Session 3")
     await until("Session 3 records", () => tab.dom.text("stats-status").startsWith("Read by this page"))
     const shown = members(tab).map(textOf)
     const summary = figures(tab)
@@ -297,7 +305,7 @@ test("an answer for a Session that is no longer on screen is dropped, and the pa
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(members(tab).map(textOf)).toEqual(shown)
     expect(figures(tab)).toEqual(summary)
-    expect(tab.dom.text("h-session")).toBe("Session 3")
+    expect(titleOf(tab.dom.get("h-session"))).toBe("Session 3")
     expect(tab.dom.text("stats-body")).not.toContain("systematic-debugging")
   }, { plans: true })
 })
@@ -313,7 +321,7 @@ test("a reply for the Session the reader left through a family link, with no lis
     // Session 2 is entered from Session 1's Child Sessions link; its own read is answered at once.
     familyLink(tab, "Session 2").focus()
     familyLink(tab, "Session 2").click()
-    await until("Session 2", () => tab.dom.text("h-session") === "Session 2")
+    await until("Session 2", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     await loaded(tab)
     const shown = members(tab).map(textOf)
     expect(shown.length).toBe(1)
@@ -348,7 +356,7 @@ test("the records arrive without moving focus or what was focused, and the page 
     const child = tab.dom.get("children").descendants().find(node => node.tag === "a")!
     child.focus()
     child.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     const focused = tab.dom.active
     gate.splice(0).forEach(release => release())
     await loaded(tab)
@@ -358,20 +366,20 @@ test("the records arrive without moving focus or what was focused, and the page 
     // Back and Forward read the Session again, and each entry keeps whether the records were open.
     panel(tab).open = false
     tab.history.back()
-    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     gate.splice(0).forEach(release => release())
     await loaded(tab)
     expect(posts(tab).length).toBe(3)
     expect(panel(tab).open).toBe(true)
     panel(tab).open = false
     tab.history.forward()
-    await until("forward", () => tab.dom.text("h-session") === "Session 2")
+    await until("forward", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     gate.splice(0).forEach(release => release())
     await loaded(tab)
     expect(posts(tab).length).toBe(4)
     expect(panel(tab).open).toBe(false)
     tab.history.back()
-    await until("back again", () => tab.dom.text("h-session") === "Session 1")
+    await until("back again", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     gate.splice(0).forEach(release => release())
     await loaded(tab)
     expect(panel(tab).open).toBe(false)
@@ -383,8 +391,8 @@ const held = (origin: string, gate: Array<() => void>, only?: () => boolean): In
   return new Promise<Response>(resolve => gate.push(() => resolve(fetch(`${origin}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" }, body }))))
 }
 const release = (gate: Array<() => void>) => gate.splice(0).forEach(open => open())
-const statsLink = (tab: Tab, label: string) => tab.dom.get("stats-members").descendants().find(node => node.tag === "a" && node.textContent === label)!
-const familyLink = (tab: Tab, label: string) => tab.dom.get("children").descendants().find(node => node.tag === "a" && node.textContent === label)!
+const statsLink = (tab: Tab, label: string) => tab.dom.get("stats-members").descendants().find(node => node.tag === "a" && titleOf(node) === label)!
+const familyLink = (tab: Tab, label: string) => tab.dom.get("children").descendants().find(node => node.tag === "a" && titleOf(node) === label)!
 
 test("a child in the records opens its own journal, and the way back returns to the link in the records, not to the Child Sessions link", async () => {
   await withSite(nativeInventory(SESSIONS), async (origin, site) => {
@@ -397,8 +405,8 @@ test("a child in the records opens its own journal, and the way back returns to 
     expect(link).not.toBe(familyLink(tab, "Session 2"))
     link.focus()
     link.click()
-    await until("child journal", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("journal-view"))
-    expect(tab.dom.text("return")).toBe("Back to Session 1")
+    await until("child journal", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.visible("journal-view"))
+    expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 1"))
     // The history entry we left names the control that was used, and it is not the Child Sessions link's name.
     const left = tab.history.entries[tab.history.index - 1] as Record<string, any>
     expect(left.focus).toMatch(/^stat:[a-f0-9]{64}$/)
@@ -406,7 +414,7 @@ test("a child in the records opens its own journal, and the way back returns to 
     expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 2", "Skill loads recorded: 1"])
     expect(tab.dom.text("stats-children")).toBe("No direct child Session is counted here.")
     tab.click("return")
-    await until("returned", () => tab.dom.text("h-session") === "Session 1")
+    await until("returned", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     await loaded(tab)
     // The panel's own link is focused, the one the reader used, below the breakdowns; the Child Sessions link is not.
     expect(tab.dom.active).toBe(statsLink(tab, "Session 2"))
@@ -415,9 +423,9 @@ test("a child in the records opens its own journal, and the way back returns to 
     // The Child Sessions link is still its own control with its own return.
     familyLink(tab, "Session 3").focus()
     familyLink(tab, "Session 3").click()
-    await until("Session 3", () => tab.dom.text("h-session") === "Session 3")
+    await until("Session 3", () => titleOf(tab.dom.get("h-session")) === "Session 3")
     tab.history.back()
-    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     await loaded(tab)
     expect(tab.dom.active).toBe(familyLink(tab, "Session 3"))
   }, { plans: true })
@@ -434,14 +442,14 @@ test("an ordinary browser Back restores the link in the records too, but only af
     const open = async () => {
       statsLink(tab, "Session 3").focus()
       statsLink(tab, "Session 3").click()
-      await until("child", () => tab.dom.text("h-session") === "Session 3")
+      await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 3")
       await loaded(tab)
     }
     // 1. Held read: focus waits on the Session heading, then goes to the link when the records arrive.
     await open()
     hold = true
     tab.history.back()
-    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     expect(tab.active()).toBe("h-session")
     expect(members(tab)).toEqual([])
     release(gate)
@@ -452,7 +460,7 @@ test("an ordinary browser Back restores the link in the records too, but only af
     await open()
     hold = true
     tab.history.back()
-    await until("back again", () => tab.dom.text("h-session") === "Session 1")
+    await until("back again", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     const moved = tab.dom.get("stats-summary")
     moved.focus()
     release(gate)
@@ -468,11 +476,11 @@ test("an ordinary browser Back restores the link in the records too, but only af
     await loaded(tab)
     statsLink(tab, "Session 3").focus()
     statsLink(tab, "Session 3").click()
-    await until("child", () => tab.dom.text("h-session") === "Session 3")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 3")
     await loaded(tab)
     drop = true
     tab.history.back()
-    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     await loaded(tab)
     expect(members(tab).length).toBe(3)
     expect(tab.dom.active).toBe(tab.dom.get("stats-summary"))
@@ -485,17 +493,17 @@ test("an ordinary browser Back restores the link in the records too, but only af
     await loaded(tab)
     statsLink(tab, "Session 3").focus()
     statsLink(tab, "Session 3").click()
-    await until("child", () => tab.dom.text("h-session") === "Session 3")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 3")
     tab.history.back()
-    await until("back", () => tab.dom.text("h-session") === "Session 1")
+    await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     await loaded(tab)
     expect(tab.dom.active).toBe(statsLink(tab, "Session 3"))
     panel(tab).open = false // This history entry now has the records closed; going forward and back brings that back.
     tab.history.forward()
-    await until("forward", () => tab.dom.text("h-session") === "Session 3")
+    await until("forward", () => titleOf(tab.dom.get("h-session")) === "Session 3")
     await loaded(tab)
     tab.history.back()
-    await until("back again", () => tab.dom.text("h-session") === "Session 1")
+    await until("back again", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     await loaded(tab)
     expect(panel(tab).open).toBe(false)
     expect(tab.dom.active).toBe(tab.dom.get("stats-summary"))
@@ -517,11 +525,11 @@ async function deepReturn(origin: string, site: WitnessedJournal, gate: Array<()
   expect(visible(tab.dom.get("h-session"))).toBe(false)
   const place = tab.dom.scrollY
   link.click()
-  await until("child", () => tab.dom.text("h-session") === "Session 2")
+  await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
   await loaded(tab)
   holdNext.on = true
   tab.history.back()
-  await until("back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length > 40)
+  await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length > 40)
   return { tab, place, visible }
 }
 const crowd = (site: WitnessedJournal) => { for (let i = 0; i < 40; i++) site.record("ses_p", i % 2 ? "reviewer" : "coder") }
@@ -567,11 +575,11 @@ test("deliberate input while the records are being read ends the return: no scro
       // Back to a deep held return for the next kind of input: open the child again and return.
       tab.dom.window.scrollTo(0, 400 + 25 * tab.dom.rowHeight)
       statsLink(tab, "Session 2").click()
-      await until(`child (${input})`, () => tab.dom.text("h-session") === "Session 2")
+      await until(`child (${input})`, () => titleOf(tab.dom.get("h-session")) === "Session 2")
       await loaded(tab)
       hold.on = true
       tab.history.back()
-      await until(`back (${input})`, () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length > 40)
+      await until(`back (${input})`, () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length > 40)
     }
     // The same return with no input is followed by the link: the cancellation above is the reader's, not a side effect of the dance.
     hold.on = false; release(gate)
@@ -586,7 +594,7 @@ test("navigating while the records of a return are still being read leaves focus
     const gate: Array<() => void> = [], hold = { on: false }
     const { tab } = await deepReturn(origin, site, gate, hold)
     familyLink(tab, "Session 3").click()
-    await until("Session 3", () => tab.dom.text("h-session") === "Session 3")
+    await until("Session 3", () => titleOf(tab.dom.get("h-session")) === "Session 3")
     hold.on = false
     const here = tab.dom.active
     release(gate) // Session 1's reply arrives after the reader has gone to Session 3.
@@ -614,7 +622,7 @@ test("a closed or open disclosure gets one live status outside it for reading, s
     const native = Object.getOwnPropertyDescriptor(FakeNode.prototype, "textContent")!
     Object.defineProperty(live, "textContent", { get: () => native.get!.call(live), set: (value: string) => { writes.push(value); native.set!.call(live, value) }, configurable: true })
     tab.open("Session 1")
-    await until("session", () => tab.dom.text("h-session") === "Session 1" && tab.dom.visible("journal-view"))
+    await until("session", () => titleOf(tab.dom.get("h-session")) === "Session 1" && tab.dom.visible("journal-view"))
     // Pending: announced when the Session arrives, with the disclosure closed (a reader's disclosure state decides nothing here).
     panel(tab).open = false
     expect(live.textContent).toBe("Reading skill-load records…")
@@ -631,7 +639,7 @@ test("a closed or open disclosure gets one live status outside it for reading, s
   await withSite(nativeInventory(SESSIONS), async (origin, site) => {
     family(site)
     const tab = await openTab(origin, path => path === STATISTICS ? json({ status: "unavailable" }) : undefined)
-    await openSession(tab, "Session 1")
+    await openSession(tab, "Session 1", NO_TITLE)
     panel(tab).open = false
     await until("unavailable", () => tab.dom.text("stats-live") !== "Reading skill-load records…")
     expect(tab.dom.text("stats-live")).toBe("Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
@@ -689,7 +697,7 @@ test("a Session the page no longer trusts leaves none of its records on the page
     await openSession(tab, "Session 1")
     await loaded(tab)
     tab.dom.get("children").descendants().find(node => node.tag === "a")!.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     await loaded(tab)
     expect(members(tab).length).toBe(1)
     // Back re-reads Session 1; the journal answer is not the closed one, so the page is the changed view and keeps nothing of either Session.
@@ -740,7 +748,7 @@ test("the top of the Session shows its own recorded measures, zero and not count
     await until("list", () => tab.dom.labels().length === 4)
     expect(tab.dom.visible("activity")).toBe(false) // Not on the Sessions list.
     tab.open("Session 1")
-    await until("session", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 1")
+    await until("session", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Session 1")
     // Reading: a plain status, no figure, nothing invented.
     expect(tab.dom.visible("activity")).toBe(true)
     expect(tab.dom.text("activity-state")).toBe("Reading recorded activity…")
@@ -761,7 +769,7 @@ test("the top of the Session shows its own recorded measures, zero and not count
     expect(text).not.toMatch(/Descendant|descendant|subtotal|total|Child|Session [2-9]/)
     expect(text).toContain("This Session's own records. Sessions below it are not included.")
     // The records below are untouched: the same hierarchy, children and breakdowns.
-    expect(members(tab).map(item => item.children[1]!.textContent)).toEqual(["Session 1", "Session 2", "Session 3", "Session 4"])
+    expect(members(tab).map(item => titleOf(item.children[1]!))).toEqual(["Session 1", "Session 2", "Session 3", "Session 4"])
     // No role, live region or tab stop was added in the summary; the one polite status still carries the outcome once.
     for (const node of tab.dom.get("activity").descendants()) {
       expect(node.attributes.has("role") || node.attributes.has("aria-live") || node.attributes.has("tabindex")).toBe(false)
@@ -793,7 +801,7 @@ test("the top of the Session shows its own recorded measures, zero and not count
     back.click("back")
     await until("list", () => back.dom.views()[0] === "list")
     back.open("Session 1")
-    await until("Session 1", () => back.dom.views()[0] === "session" && back.dom.text("h-session") === "Session 1")
+    await until("Session 1", () => back.dom.views()[0] === "session" && titleOf(back.dom.get("h-session")) === "Session 1")
     await loaded(back)
     expect(back.dom.visible("activity-state")).toBe(false)
     expect(figures(back)[0]).toEqual(["Skill loads recorded", "5"])

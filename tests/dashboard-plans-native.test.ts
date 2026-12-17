@@ -2,7 +2,7 @@ import { test, expect, setSystemTime } from "bun:test"
 import { workReference } from "../src/collaboration.js"
 import type { Action, Actor, PlanNode } from "../src/model.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
-import { entriesOf, FakeNode, hex, json, linksIn, openTab, until, withSite, withinNode as within, type Tab } from "./helpers/fake-browser.js"
+import { entriesOf, FakeNode, hex, json, linksIn, openTab, until, withSite, withinNode as within, type Tab, titleOf, named } from "./helpers/fake-browser.js"
 import { nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
 import type { WitnessedJournal } from "./helpers/witnessed-journal.js"
 
@@ -28,7 +28,7 @@ const state = (tab: Tab) => tab.history.state as Record<string, any>
 async function openSession(tab: Tab, label: string, count: number) {
   await until("list", () => tab.dom.labels().length > 0)
   tab.open(label)
-  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label && (count < 0 || entriesOf(tab).length === count))
+  await until(`${label} journal`, () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === label && (count < 0 || entriesOf(tab).length === count))
 }
 const showingPlans = (tab: Tab) => tab.dom.views()[0] === "session" && tab.dom.visible("plan-view")
 const showingTimeline = (tab: Tab) => tab.dom.views()[0] === "session" && tab.dom.visible("timeline-pane")
@@ -117,7 +117,7 @@ test("Coverage and limitations kept open on the Timeline is still open after Pla
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list")
     tab.open("Session 2")
-    await until("other session", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    await until("other session", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(false)
   }, { plans: true })
 })
@@ -135,9 +135,9 @@ test("ordinary deep Back in a long Plan restores the place and leaves focus on a
     const place = tab.dom.scrollY
     expect(tab.dom.rect(tab.dom.get("h-plan")).bottom).toBeLessThan(0)
     tab.open("Session 2")
-    await until("session 2", () => tab.dom.text("h-session") === "Session 2")
+    await until("session 2", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.history.back()
-    await until("back to the plan", () => showingPlans(tab) && taskNames(tab).length === 60 && tab.dom.text("h-session") === "Session 1")
+    await until("back to the plan", () => showingPlans(tab) && taskNames(tab).length === 60 && titleOf(tab.dom.get("h-session")) === "Session 1")
     expect(tab.dom.scrollY).toBe(place)
     const active = tab.dom.active!
     expect(active).toBeDefined()
@@ -190,10 +190,10 @@ test("ordinary Back to a deep Plan keeps the same task at the top when the layou
     const task = topTask(tab)
     expect(task).toBe(15)
     tab.open("Session 2") // Left in place from the expanded rail.
-    await until("session 2", () => tab.dom.text("h-session") === "Session 2")
+    await until("session 2", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.dom.planBase = 300 // The rail is collapsed when the Plan is shown again: 640 px less above it.
     tab.history.back()
-    await until("back to the plan", () => showingPlans(tab) && taskNames(tab).length === 60 && tab.dom.text("h-session") === "Session 1")
+    await until("back to the plan", () => showingPlans(tab) && taskNames(tab).length === 60 && titleOf(tab.dom.get("h-session")) === "Session 1")
     expect(topTask(tab)).toBe(task)
   }, { plans: true })
 })
@@ -215,13 +215,13 @@ test("one saved Plan opens directly; several are separate collapsed panels that 
     expect(tab.history.index).toBe(2)
     expect(state(tab)).toMatchObject({ view: "session", pane: "plan", handle: state(tab).handle, seen: [], hops: 1 })
     expect(tab.dom.text("h-plan")).toBe("Plans by Action")
-    expect(tab.dom.title).toBe("Session 1 · Plan · Loom Ltd.")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.active()).toBe("h-plan")
     expect(panelTitles(tab)).toEqual(["Fix cache: expiry (v2) <b>& CASE", "Regression coverage"]) // Verbatim; the Action without a Plan has no panel.
     expect(toggles(tab).map(item => item.getAttribute("aria-expanded"))).toEqual(["false", "false"])
     expect(planPosts(tab)).toHaveLength(0) // Nothing is chosen for the reader, so nothing is read for them.
     expect(tab.dom.get("go-plan").getAttribute("aria-current")).toBe("page")
-    expect(tab.dom.title).toBe("Session 1 · Plan · Loom Ltd.")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     // Expanding is not a destination and reads only that Plan.
     toggles(tab)[1]!.focus()
     toggles(tab)[1]!.click()
@@ -330,7 +330,7 @@ test("a Plan revised since the list was read is the changed view, never a splice
     tab.click("go-plan")
     await until("changed on open", () => tab.dom.views()[0] === "changed")
     expect(tab.dom.text("h-changed")).toBe("This view changed")
-    expect(tab.dom.title).toBe("This view changed · Loom Ltd.")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.active()).toBe("h-changed")
     expect(tab.history.index).toBe(1) // No Plan entry was made for a view that was never shown.
     expect(tab.dom.all().join("\n")).not.toMatch(/First revision task|Second revision task|Only/)
@@ -477,12 +477,12 @@ for (const [name, mutate] of hostile) {
       const tab = await openTab(origin, (path, body) => {
         if (path !== "/catalog/session/plan") return
         const { handle, action: handleOfAction } = JSON.parse(body)
-        return json({ session: { handle, label: "Session 1" }, action: { handle: handleOfAction, title: "Closed wire" }, plan: withNodes(mutate) })
+        return json({ session: { handle }, action: { handle: handleOfAction, title: "Closed wire" }, plan: withNodes(mutate) })
       })
       await openSession(tab, "Session 1", 1)
       tab.click("go-plan"); await until("opened or failed", () => tab.dom.views()[0] === "unavailable")
       expect(tab.dom.text("down-text")).toBe("Loom gave an unexpected answer (status 200).")
-      expect(tab.dom.title).toBe("Catalog unavailable · Loom Ltd.")
+      expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
       expect(tab.dom.get("plans").children).toHaveLength(0)
       expect(tab.dom.visible("views")).toBe(false)
     }, { plans: true })
@@ -490,7 +490,7 @@ for (const [name, mutate] of hostile) {
 }
 
 test("the page accepts only the exact Actions answer: extra keys, unknown ties and states, repeated handles and a foreign Session are one plain failure", async () => {
-  const good = (handle: string) => ({ session: { handle, label: "Session 1" }, continuation: null,
+  const good = (handle: string) => ({ session: { handle }, continuation: null,
     actions: [{ handle: hex("a"), title: "T", goal: "G", state: "active", ties: ["activity"], plan: { state: "none" } }] })
   const cases: Array<[string, (body: any) => void]> = [
     ["an extra top-level key", body => { body.extra = 1 }],
@@ -502,7 +502,9 @@ test("the page accepts only the exact Actions answer: extra keys, unknown ties a
     ["a Plan state with a revision it does not carry", body => { body.actions[0].plan = { state: "none", revision: 1 } }],
     ["a repeated Action handle", body => { body.actions.push({ ...body.actions[0] }) }],
     ["a handle that is not a handle", body => { body.actions[0].handle = "ses_0" }],
-    ["another Session's label", body => { body.session.label = "Session 9" }],
+    ["a title the Plans routes never carry (they name a Session by handle alone)", body => { body.session.title = "Session 1" }],
+    ["the retired label", body => { body.session.label = "Session 9" }],
+    ["another Session's handle", body => { body.session.handle = hex("9") }],
   ]
   for (const [name, mutate] of cases) {
     await withSite(nativeInventory([{ id: "ses_0" }]), async origin => {
@@ -663,20 +665,20 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
 
       // Leg 8: open the child from the Timeline: its own journal, its own Plan view, and one named return from either.
       linksIn(tab, "children")[0]!.click()
-      await until("child", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
-      expect(tab.dom.text("return")).toBe("Back to Session 1")
+      await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 1)
+      expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 1"))
       expect(tab.dom.visible("views")).toBe(true) // The child has its own Action and Plan; the parent's are not the child's.
       tab.click("go-plan")
       await until("child plan", () => showingPlans(tab) && taskNames(tab).length === 1)
       expect(taskNames(tab)).toEqual(["Child task"])
       expect(tab.dom.text("h-plan")).toBe("Plan")
-      expect(tab.dom.text("return")).toBe("Back to Session 1")
+      expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 1"))
       expect(state(tab)).toMatchObject({ hops: 1, pane: "plan" })
       const depth = tab.history.index
 
       // Leg 9: the named return leaves the child's views at once and lands on the parent's Timeline, link focused, whole.
       tab.click("return")
-      await until("returned", () => tab.dom.text("h-session") === "Session 1" && showingTimeline(tab) && entriesOf(tab).length === 109)
+      await until("returned", () => titleOf(tab.dom.get("h-session")) === "Session 1" && showingTimeline(tab) && entriesOf(tab).length === 109)
       expect(tab.history.index).toBe(depth - 2)
       await until("child link focused", () => tab.dom.active === linksIn(tab, "children")[0])
       expect(inView(linksIn(tab, "children")[0]!)).toBe(true)
@@ -684,10 +686,10 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
 
       // Leg 10: Forward twice goes back through the child's Timeline and Plan view, ordinary traversal each time.
       tab.history.forward()
-      await until("child timeline", () => tab.dom.text("h-session") === "Session 2" && showingTimeline(tab) && tab.active() === "h-session")
+      await until("child timeline", () => titleOf(tab.dom.get("h-session")) === "Session 2" && showingTimeline(tab) && tab.active() === "h-session")
       tab.history.forward()
       await until("child plan again", () => showingPlans(tab) && taskNames(tab).length === 1 && tab.active() === "h-plan")
-      expect(tab.dom.text("return")).toBe("Back to Session 1")
+      expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 1"))
 
       // Leg 11: Back to Sessions from a Plan view is a new list destination; the Session it left is focused in the list.
       tab.click("back")

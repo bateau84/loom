@@ -1,22 +1,24 @@
 import { createHash } from "node:crypto"
 
 // The local Session catalog, journal and Plan page (ADR-004, ADR-005 section B,
-// ADR-006, ADR-007, ADR-008, DS-004, DESIGN.md). It is served by `dashboard-listener.ts`
+// ADR-006, ADR-007, ADR-008, ADR-010, ARS-022, DS-004, DESIGN.md). It is served by `dashboard-listener.ts`
 // and reads only that listener's catalog, timeline, entry, actions, plan and statistics routes. It
-// shows neutral "Session N" labels, the closed facts of one Session (kind, recorded time,
+// names every Session by its exact OpenCode title ("Title unavailable" when it has none the owner released; the handle
+// alone is the identity) and shows the closed facts of one Session (kind, recorded time,
 // configured agent ID and, for a Session whose retained journal is read, the tool, skill
 // or lens, the host status and the start of the agent's record), each entry's own detail
 // opened in place, the typed same-Session links of an entry, a task's link to the entry
 // that decided its status, its Parent and Child Session links, the Actions Loom's records
 // tie to that Session and each one's saved Plan as written, and honest limits. No record
 // ID, ledger position, native ID, tool input or output, or fingerprint value ever reaches
-// it. The journal sits beside a supporting column of the agents the loaded entries name, the Related Actions and the skill-load records (ARS-020);
+// it. A title is text the page holds only in memory (one state per handle, ordered by when each request was sent, ARS-022 P3)
+// and renders as text; it never reaches the address, history.state, document.title or any storage. The journal sits beside a supporting column of the agents the loaded entries name, the Related Actions and the skill-load records (ARS-020);
 // a portrait is
 // drawn only for a configured agent named exactly as one of the study's five, and the fixed coverage note is behind a native
 // disclosure next to a short visible qualification. Every label, name, handle, agent and every piece of authored text is set with
 // textContent and never interpreted as markup, a link target or an address. Navigation
 // state lives in history.state (the view, Timeline or Plan, and the entries opened by
-// their entry handles); the address stays "/" and carries no handle.
+// their entry handles; never a title); the address stays "/" and carries no handle.
 
 const style = String.raw`
 *{box-sizing:border-box}
@@ -98,6 +100,11 @@ button.disclose:active{background:#d9e7dc}
 .detail a{display:inline-block;min-height:44px;padding:10px 0}
 .detail .tag{margin-top:10px}
 bdi{unicode-bidi:isolate}
+.name{overflow-wrap:anywhere}
+.name .none{font-style:italic}
+.cue{display:block;font-size:13px;font-weight:400;color:#53656b;overflow-wrap:anywhere}
+.rail a,.family a,.stats h3 a,.actions a{max-width:100%;overflow-wrap:anywhere}
+.line{display:block}
 .more{margin:14px 0 0}
 .views{display:flex;flex-wrap:wrap;gap:0 26px;border-bottom:1px solid #bcc7c5;margin:18px 0 22px}
 .views a{display:inline-block;min-height:44px;padding:10px 2px;text-decoration:none;font-weight:650;color:#506269;border-bottom:3px solid transparent}
@@ -220,7 +227,14 @@ const views = {
   down: [$("view-unavailable"), $("h-unavailable"), "Catalog unavailable"],
 }
 const HANDLE = /^[a-f0-9]{64}$/
-const LABEL = /^Session [1-9][0-9]{0,8}$/
+// The exact title the owner may send (ARS-022 section 2, checks 3 to 6): 1 to 512 UTF-16 code units, no lone surrogate, no control character
+// or line or paragraph separator, and at least one character that is neither white space nor default-ignorable. Anything else on the wire
+// is a malformed answer; a title is never altered to fit.
+const TITLE_MAX = 512
+const TITLE_BOUND = 2000      // Sessions with a title state: the owner issues at most this many handles
+const titleOk = value => typeof value === "string" && value.length >= 1 && value.length <= TITLE_MAX && !/[\p{Cs}\p{Cc}\p{Zl}\p{Zp}]/u.test(value) &&
+  /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(value)
+const TAB_TITLE = "Sessions · Loom Ltd."
 const COVERAGE = ["end-reached", "more-available", "scan-incomplete"]
 const MAX_ROWS = 200
 const MAX_FACTS = 50
@@ -315,6 +329,76 @@ let familyLinks = new Map()  // controls a history entry can name as the one tha
 // which a Plan view restored from history gets back from the entry it was switched from }
 let screen = null
 
+// One title state per Session handle (ARS-022 P3), ordered by when each REQUEST WAS SENT, never by when its answer arrived. Several requests about
+// one Session are in flight at once on different routes and complete in any order. post gives each request the next number as it is sent; a completed
+// request that the closed wire accepts OBSERVES the handles it names: a title (or null) from an identity, or null from the unavailable answer about
+// the request's own subject on a route that admits it natively. An observation replaces a handle's state only if its number is greater than that
+// state's, whether or not the navigation that sent it is still current: a later accepted answer never undoes the view the reader chose, and an
+// earlier request can never bring back a title a later one replaced. A handle without a state shows "Title unavailable".
+// States are held here, in memory, and cleared with the page; at most TITLE_BOUND are kept. To admit another when full, the state with the lowest
+// number is dropped and "floor" rises to that number: an observation for a handle without a state applies only above the floor, so a dropped name
+// is not revived by an older answer either.
+let sentRequests = 0
+const titles = new Map()   // handle -> { n, title }
+let floor = 0
+const mounted = new Map()  // handle -> the name elements on screen for it, so a new state reaches every one of them in place
+let mountedCount = 0
+
+function applyTitle(n, handle, title) {
+  const known = titles.get(handle)
+  if (known) {
+    if (n <= known.n) return
+    known.n = n
+    if (known.title === title) return
+    known.title = title
+  } else {
+    if (n <= floor) return
+    if (titles.size >= TITLE_BOUND) {
+      let lowest
+      for (const [other, state] of titles) if (!lowest || state.n < lowest.state.n) lowest = { handle: other, state }
+      const dropped = lowest.state.n < n ? lowest : { handle, state: { n } }
+      floor = dropped.state.n
+      if (dropped.handle === handle) return
+      titles.delete(dropped.handle)
+      showNames(dropped.handle)
+    }
+    titles.set(handle, { n, title })
+  }
+  showNames(handle)
+}
+
+// The name of one Session wherever it is shown: the fixed "OpenCode title:" and the title as text in its own bidirectional isolate, or the one fixed
+// "Title unavailable" alone. Every copy shows the handle's CURRENT state and is repainted in place when it changes, without moving focus.
+function paintName(box, handle) {
+  const state = titles.get(handle)
+  if (state && state.title !== null) box.replaceChildren(make("span", "", "OpenCode title: "), make("bdi", "", state.title))
+  else box.replaceChildren(make("span", "none", "Title unavailable"))
+}
+function nameOf(handle) {
+  const box = make("span", "name")
+  if (!mounted.has(handle)) mounted.set(handle, new Set())
+  mounted.get(handle).add(box)
+  mountedCount++
+  paintName(box, handle)
+  return box
+}
+function showNames(handle) {
+  // Names that left the page are forgotten here, never while a view is being built.
+  if (mountedCount > 4096) {
+    mountedCount = 0
+    for (const [other, boxes] of mounted) {
+      for (const box of boxes) if (!box.isConnected) boxes.delete(box)
+      if (boxes.size === 0) mounted.delete(other); else mountedCount += boxes.size
+    }
+  }
+  const boxes = mounted.get(handle)
+  if (!boxes) return
+  for (const box of boxes) {
+    if (box.isConnected) paintName(box, handle)
+    else { boxes.delete(box); mountedCount-- }
+  }
+}
+
 function say(text) {
   el.announce.textContent = ""
   el.announce.textContent = text
@@ -327,8 +411,7 @@ function listState(n, cont, trail, focus) {
 function validState(state) {
   if (!state || state.app !== "loom-catalog" || state.epoch !== epoch || typeof state.n !== "number") return false
   if (state.view === "list") return true
-  return state.view === "session" && typeof state.handle === "string" && HANDLE.test(state.handle) &&
-    typeof state.label === "string" && LABEL.test(state.label) && !!state.list &&
+  return state.view === "session" && typeof state.handle === "string" && HANDLE.test(state.handle) && !!state.list &&
     (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) && Number.isInteger(state.loaded) && state.loaded >= 0 && state.loaded <= MAX_LISTED &&
     Array.isArray(state.open) && state.open.length <= MAX_OPEN && state.open.every(entry => typeof entry === "string" && ENTRY.test(entry)) &&
     typeof state.arrived === "string" && (state.arrived === "" || ENTRY.test(state.arrived))
@@ -406,8 +489,8 @@ function restorePlan(saved) {
 function show(name, focus) {
   if (name !== "session") retireStatistics()
   for (const key of Object.keys(views)) views[key][0].hidden = key !== name
-  const plan = name === "session" && !!screen && screen.pane === "plan"
-  document.title = (name === "session" ? el.sessionHeading.textContent + (plan ? " · Plan" : "") : views[name][2]) + " · Loom Ltd."
+  // The tab keeps one fixed name: the focused heading and the page status name the destination, so no title reaches the tab, its history or any list of tabs.
+  document.title = TAB_TITLE
   if (focus) focus.focus()
 }
 
@@ -426,9 +509,12 @@ function setBusy(on) {
 }
 
 async function post(path, body) {
+  // The request number is taken as the request is SENT (this function runs up to its first await before it returns), and never reused.
+  const n = ++sentRequests
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => { timedOut = true; controller.abort() }, 15000)
+  let result
   try {
     const response = await fetch(path, {
       method: "POST", headers: { "Content-Type": "application/json", "X-Loom-Catalog": "1" },
@@ -436,17 +522,54 @@ async function post(path, body) {
       credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
     })
     const data = await response.json().catch(() => null)
-    return { status: response.status, data, failure: "" }
+    result = { status: response.status, data, failure: "" }
   } catch (error) {
-    return { status: 0, data: null, failure: timedOut ? "timeout" : "network" }
+    result = { status: 0, data: null, failure: timedOut ? "timeout" : "network" }
   } finally {
     clearTimeout(timer)
   }
+  observe(n, path, body, result)
+  return result
 }
+
+// What a completed request tells the page about Session titles, whoever is still waiting for it (ARS-022 P3). Only an answer the route's own closed
+// wire accepts observes anything; a network failure, a non-200 status or a malformed answer is neutral, and so are the Plans routes, an unavailable
+// catalog page and a Session's absence from a list. The unavailable answer about the Session a request names is an observation of "no title": that
+// body cannot be told apart from "not admitted", and it must not leave the old name on screen.
+function observe(n, path, body, result) {
+  if (result.status !== 200) return
+  const subject = body && typeof body.handle === "string" && HANDLE.test(body.handle) ? body.handle : ""
+  const none = () => subject ? [{ handle: subject, title: null }] : []
+  let seen = []
+  if (path === "/catalog/sessions") {
+    const page = readPage(result)
+    if (page && !page.unavailable) seen = page.rows
+  } else if (path === "/catalog/session/timeline") {
+    const page = readJournal(result)
+    if (page) seen = page.unavailable ? none() : [page.session].concat(page.parent ? [page.parent] : [], page.children)
+  } else if (path === "/catalog/session/entry") {
+    const answer = readEntry(result)
+    if (answer) seen = answer.unavailable ? none() : [answer.session]
+  } else if (path === "/catalog/session/statistics") {
+    const answer = readStatistics(result, subject)
+    if (answer) seen = answer.unavailable ? none() : answer.members.map(member => member.session)
+  }
+  for (const identity of seen) applyTitle(n, identity.handle, identity.title)
+}
+
+// Each reader below is pure, so the one that decides what a route says is run once per answer: observe and the caller see the same reading.
+const once = read => {
+  const done = new WeakMap()
+  return (result, ...more) => { if (!done.has(result)) done.set(result, read(result, ...more)); return done.get(result) }
+}
+const readPage = once(parsePage)
+const readJournal = once(parseJournal)
+const readEntry = once(parseEntry)
+const readStatistics = once(parseStatistics)
 
 const noAnswer = result => (result.failure === "timeout" ? "Loom didn't answer in time. " : "Loom's local site couldn't be reached. ") + reopen
 
-function readPage(result) {
+function parsePage(result) {
   const data = result.data
   if (result.status !== 200 || !data || typeof data !== "object") return null
   if (data.status === "unavailable") return { unavailable: true }
@@ -455,14 +578,15 @@ function readPage(result) {
   if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
   const rows = []
   for (const row of data.rows) {
-    if (!row || typeof row.handle !== "string" || typeof row.label !== "string" || !HANDLE.test(row.handle) || !LABEL.test(row.label)) return null
-    rows.push({ handle: row.handle, label: row.label })
+    if (!isIdentity(row)) return null
+    rows.push({ handle: row.handle, title: row.title })
   }
   return { rows, continuation: data.continuation, coverage: data.coverage }
 }
 
-const isLink = value => !!value && typeof value === "object" && Object.keys(value).sort().join() === "handle,label" &&
-  typeof value.handle === "string" && HANDLE.test(value.handle) && typeof value.label === "string" && LABEL.test(value.label)
+// A Session as the owner names it (ARS-022 section 1): its handle and its exact title or null, and nothing else. The Plans routes name it by handle alone.
+const isIdentity = value => keysAre(value, ["handle", "title"]) && typeof value.handle === "string" && HANDLE.test(value.handle) && (value.title === null || titleOk(value.title))
+const isHandleOnly = value => keysAre(value, ["handle"]) && typeof value.handle === "string" && HANDLE.test(value.handle)
 
 const isObject = value => !!value && typeof value === "object" && !Array.isArray(value)
 const keysOf = value => Object.keys(value).sort().join()
@@ -501,14 +625,14 @@ function readFact(fact, scope) {
 
 // The exact timeline answer of ADR-005 section B and ADR-007, or null for anything else. The answer for every kind of
 // unavailability carries no other field.
-function readJournal(result) {
+function parseJournal(result) {
   const data = result.data
   if (result.status !== 200 || !data || typeof data !== "object" || Array.isArray(data)) return null
   if (data.status === "unavailable") return keysAre(data, ["status"]) ? { unavailable: true } : null
   if (Object.keys(data).sort().join() !== "children,continuation,facts,parent,scope,session") return null
   if (data.scope !== "retained" && data.scope !== "this-instance") return null
-  if (!isLink(data.session) || !(data.parent === null || isLink(data.parent))) return null
-  if (!Array.isArray(data.children) || data.children.length > MAX_CHILDREN || !data.children.every(isLink)) return null
+  if (!isIdentity(data.session) || !(data.parent === null || isIdentity(data.parent))) return null
+  if (!Array.isArray(data.children) || data.children.length > MAX_CHILDREN || !data.children.every(isIdentity)) return null
   if (!Array.isArray(data.facts) || data.facts.length > MAX_FACTS) return null
   if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
   const facts = [], handles = new Set()
@@ -584,11 +708,11 @@ function readDetail(raw) {
 }
 
 // The exact entry answer: the Session it was asked of and the entry, or the one unavailable answer.
-function readEntry(result) {
+function parseEntry(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
-  if (keysOf(data) !== "entry,session" || !isLink(data.session)) return null
+  if (keysOf(data) !== "entry,session" || !isIdentity(data.session)) return null
   const entry = readDetail(data.entry)
   return entry ? { session: data.session, entry } : null
 }
@@ -598,7 +722,7 @@ function readActions(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
-  if (keysOf(data) !== "actions,continuation,session" || !isLink(data.session)) return null
+  if (keysOf(data) !== "actions,continuation,session" || !isHandleOnly(data.session)) return null
   if (data.continuation !== null && !(typeof data.continuation === "string" && HANDLE.test(data.continuation))) return null
   if (!Array.isArray(data.actions) || data.actions.length > MAX_ACTIONS) return null
   const actions = [], seen = new Set()
@@ -667,7 +791,7 @@ function readPlan(result) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (data.status !== undefined) return unavailableAnswer(data) ? { unavailable: true } : null
-  if (keysOf(data) !== "action,plan,session" || !isLink(data.session)) return null
+  if (keysOf(data) !== "action,plan,session" || !isHandleOnly(data.session)) return null
   if (!isObject(data.action) || keysOf(data.action) !== "handle,title" || typeof data.action.handle !== "string" || !HANDLE.test(data.action.handle) || !textOf(data.action.title, 4000)) return null
   const plan = data.plan
   if (!isObject(plan)) return null
@@ -723,19 +847,38 @@ function problem(name, text) {
 }
 const changed = () => problem("changed", "Sessions can come and go while Loom runs, so this page can no longer be trusted. Start again to read the current list.")
 
+// Each link says where it is among the choices of its group, outside the title and as part of its accessible name, because titles repeat and can be
+// missing. The position describes where to act; it is never a name, an identity or a rank (DS-004 "Choosing between links"). Only the selected
+// rail link says "Current", in text and programmatically.
+const cueOf = (group, row) => group + " · row " + row
+let railCues = new Map()   // handle -> the cue element of its rail link, and the row it says
 function renderRows() {
   links = new Map()
+  railCues = new Map()
   el.list.replaceChildren()
-  for (const row of model.rows) {
+  model.rows.forEach((row, index) => {
     const item = document.createElement("li")
     const link = document.createElement("a")
     link.href = "/"
-    link.textContent = row.label
-    if (row.handle === selected) { link.className = "sel"; link.setAttribute("aria-current", "true") }
-    link.addEventListener("click", event => { event.preventDefault(); void openJournal(row, null, "") })
+    const cue = make("span", "cue")
+    link.appendChild(nameOf(row.handle))
+    link.appendChild(cue)
+    railCues.set(row.handle, { cue, text: cueOf("Sessions", index + 1) + " on this page" })
+    link.addEventListener("click", event => { event.preventDefault(); void openJournal({ handle: row.handle }, null, "") })
     item.appendChild(link)
     el.list.appendChild(item)
     links.set(row.handle, link)
+  })
+  markRail()
+}
+
+// The selected Session's rail link: marked current in text and programmatically; every other link is not.
+function markRail() {
+  for (const [handle, link] of links) {
+    link.className = handle === selected ? "sel" : ""
+    if (handle === selected) link.setAttribute("aria-current", "true"); else link.removeAttribute("aria-current")
+    const shown = railCues.get(handle)
+    if (shown) shown.cue.textContent = shown.text + (handle === selected ? " · Current" : "")
   }
 }
 
@@ -775,7 +918,8 @@ async function loadList(state, focus, move) {
     else problem("down", "This OpenCode instance isn't providing its Session catalog right now. That does not mean there are no Sessions. Retry, or reopen this page after Loom has restarted.")
     return false
   }
-  model = page
+  // The list keeps the handles it names; every name comes from the title states, so a rename seen on another route shows here too.
+  model = { ...page, rows: page.rows.map(row => ({ handle: row.handle })) }
   renderRows()
   const text = describe(page, state)
   el.status.hidden = true
@@ -799,18 +943,19 @@ async function loadList(state, focus, move) {
 // OpenCode keeps the facts this instance recorded for it.
 // "key" names the control that opened it (a family link, an entry link or a task link), so Back can focus it again. "entry" is
 // the sealed handle of the entry a link names: the journal is read from its first page until that entry is on screen, and the
-// entry arrives opened and focused. "target.label" is null when only the Session's handle is known (a link into another Session).
+// entry arrives opened and focused. A Session is named by its handle alone here (target.handle): its title is shown from the title states, and
+// no announcement repeats it. "via" is the return: the Session left behind, by handle, and the name of the thing it returns to (never a title).
 async function openJournal(target, via, key, entry) {
   if (busy || !validState(current)) return
   const base = position(current)
   const mine = ++nav
-  say(target.label ? "Opening " + target.label + "…" : "Opening the linked entry…")
+  say(entry ? "Opening linked entry…" : "Opening Session…")
   // The Actions come with the journal so the views are decided before anything is shown; the journal never waits on
   // them being available, and a failed Actions read only says so (the Timeline stays usable).
   const [found, result] = await Promise.all([post("/catalog/session/actions", { handle: target.handle }), post("/catalog/session/timeline", { handle: target.handle })])
   if (mine !== nav) return
   if (result.status === 0) {
-    const text = (target.label ? "Couldn't open " + target.label + ". " : "Couldn't open the linked entry. ") + noAnswer(result)
+    const text = (entry ? "Couldn't open the linked entry. " : "Couldn't open this Session. ") + noAnswer(result)
     if (current.view === "list") {
       show("list"); el.status.hidden = false; el.status.className = "notice warn"; el.status.textContent = text
       const link = links.get(target.handle); if (link) link.focus()
@@ -822,19 +967,19 @@ async function openJournal(target, via, key, entry) {
     return
   }
   let page = readJournal(result)
-  if (!page || (!page.unavailable && (page.session.handle !== target.handle || (target.label !== null && page.session.label !== target.label)))) {
+  if (!page || (!page.unavailable && page.session.handle !== target.handle)) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
     return
   }
   if (entry) {
     // A link names one row of a retained journal. The journal that cannot show it any more is the changed view, never a guess.
     if (page.unavailable || page.scope !== "retained") { changed(); return }
-    const reached = await readThrough({ handle: target.handle, label: page.session.label }, page, (_, added) => added.some(fact => fact.entry === entry), mine)
+    const reached = await readThrough(target, page, (_, added) => added.some(fact => fact.entry === entry), mine)
     if (reached === "gone") return
     if (reached === "changed") { changed(); return }
     page = reached
   }
-  const at = page.unavailable ? target : { handle: target.handle, label: page.session.label }
+  const at = { handle: target.handle }
   const related = relatedOf(found, at)
   if (!related) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   // The departing entry remembers which control opened this Session (focus), and this Session entry remembers
@@ -845,7 +990,7 @@ async function openJournal(target, via, key, entry) {
   history.replaceState({ ...current, focus: current.view === "list" ? target.handle : key }, "")
   // "from" says what the previous history entry is, so Back to Sessions knows
   // whether the browser's own Back already reaches the list.
-  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: at.handle, label: at.label,
+  current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: at.handle,
     from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
     pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, open: entry ? [entry] : [], arrived: entry || "", ...(page.unavailable ? {} : markOf(page.facts)) }
   history.pushState(current, "")
@@ -868,7 +1013,7 @@ async function readThrough(target, first, done, mine) {
     const next = readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: page.continuation }))
     if (mine !== nav) return "gone"
     const last = facts[facts.length - 1]
-    if (!next || next.unavailable || next.session.handle !== target.handle || next.session.label !== target.label || next.scope !== page.scope ||
+    if (!next || next.unavailable || next.session.handle !== target.handle || next.scope !== page.scope ||
         (next.facts.length === 0 && next.continuation !== null) || (last && next.facts.length && next.facts[0].at < last.at) ||
         next.facts.some(fact => fact.entry !== undefined && seen.has(fact.entry))) return "changed"
     for (const fact of next.facts) { facts.push(fact); if (fact.entry !== undefined) seen.add(fact.entry) }
@@ -878,11 +1023,12 @@ async function readThrough(target, first, done, mine) {
   return page
 }
 
-function familyLink(link, key, via) {
+function familyLink(link, key, via, cue) {
   const anchor = document.createElement("a")
   anchor.href = "/"
-  anchor.textContent = link.label
-  anchor.addEventListener("click", event => { event.preventDefault(); void openJournal(link, via, key) })
+  anchor.appendChild(nameOf(link.handle))
+  anchor.appendChild(make("span", "cue", cue))
+  anchor.addEventListener("click", event => { event.preventDefault(); void openJournal({ handle: link.handle }, via, key) })
   familyLinks.set(key, anchor)
   return anchor
 }
@@ -897,7 +1043,7 @@ function entryLink(text, link, key, name) {
     if (!screen) return
     const here = screen.target
     const handle = link.session === null ? here.handle : link.session
-    void openJournal({ handle, label: handle === here.handle ? here.label : null }, { handle: here.handle, label: here.label, name }, key, link.entry)
+    void openJournal({ handle }, { handle: here.handle, name }, key, link.entry)
   })
   familyLinks.set(key, anchor)
   return anchor
@@ -1104,7 +1250,7 @@ async function fetchEntry(target, handle, fact) {
   if (!answer) return { failure: "bad", result }
   if (answer.unavailable) return { failure: "unavailable", result }
   // It is the answer for the entry that was asked, as the list showed it: the same Session, kind, agent and recorded time.
-  if (answer.session.handle !== target.handle || answer.session.label !== target.label || !fact || answer.entry.kind !== fact.kind || answer.entry.agent !== fact.agent || answer.entry.at !== fact.at) return { failure: "bad", result }
+  if (answer.session.handle !== target.handle || !fact || answer.entry.kind !== fact.kind || answer.entry.agent !== fact.agent || answer.entry.at !== fact.at) return { failure: "bad", result }
   return { detail: answer.entry }
 }
 
@@ -1246,7 +1392,7 @@ function relatedOf(found, target) {
   const answer = readActions(found)
   if (!answer) return null
   if (answer.unavailable) return { status: "down", text: "Related Actions and Plans aren't available for this Session right now. That is not a statement that it has none.", actions: [], continuation: null }
-  if (answer.session.handle !== target.handle || answer.session.label !== target.label) return null
+  if (answer.session.handle !== target.handle) return null
   return { status: "ok", text: "", actions: answer.actions, continuation: answer.continuation, loading: false }
 }
 // The Actions read again as far as the reader had read them: the first page, then continuations until the count Actions are
@@ -1260,7 +1406,7 @@ async function readRelated(target, count) {
     const next = readActions(found)
     if (!next) return { related: null, found }
     const known = new Set(related.actions.map(action => action.handle))
-    if (next.unavailable || next.session.handle !== target.handle || next.session.label !== target.label || next.actions.some(action => known.has(action.handle))) return { related: { status: "changed" }, found }
+    if (next.unavailable || next.session.handle !== target.handle || next.actions.some(action => known.has(action.handle))) return { related: { status: "changed" }, found }
     related = { ...related, actions: related.actions.concat(next.actions), continuation: next.continuation }
   }
   return { related, found }
@@ -1287,8 +1433,8 @@ function readGroup(raw) {
 }
 
 function readMember(raw, first) {
-  if (!isObject(raw) || !isLink(raw.session) || raw.relation !== (first ? "selected" : "child")) return null
-  const session = { handle: raw.session.handle, label: raw.session.label }
+  if (!isObject(raw) || !isIdentity(raw.session) || raw.relation !== (first ? "selected" : "child")) return null
+  const session = { handle: raw.session.handle, title: raw.session.title }
   if (raw.counted === false) return !first && keysAre(raw, ["session", "relation", "counted"]) ? { session, selected: false, counted: false } : null
   const calls = raw.skill_tool_calls
   if (raw.counted !== true || !keysAre(raw, ["session", "relation", "counted", "tool_calls_recorded", "skill_tool_calls", "skill_loads", "groups"]) ||
@@ -1303,23 +1449,24 @@ function readMember(raw, first) {
   return { session, selected: first, counted: true, tools: raw.tool_calls_recorded, calls: { completed: calls.completed, error: calls.error }, loads: raw.skill_loads, groups }
 }
 
-// The exact statistics answer for the Session on screen, or null for anything else. "Unavailable" is the one answer that carries no field.
-function readStatistics(result, target) {
+// The exact statistics answer for the Session with this handle, or null for anything else. "Unavailable" is the one answer that carries no field.
+function parseStatistics(result, handle) {
   const data = result.data
   if (result.status !== 200 || !isObject(data)) return null
   if (unavailableAnswer(data)) return { unavailable: true }
-  if (!keysAre(data, ["session", "children_read", "members"]) || !isLink(data.session) || data.session.handle !== target.handle || data.session.label !== target.label ||
+  if (!keysAre(data, ["session", "children_read", "members"]) || !isIdentity(data.session) || data.session.handle !== handle ||
       typeof data.children_read !== "boolean" || !Array.isArray(data.members) || data.members.length < 1 || data.members.length > 1 + MAX_CHILDREN) return null
-  const members = [], handles = new Set(), labels = new Set()
+  const members = [], handles = new Set()
   let groups = 0, ended = false
   for (const [index, raw] of data.members.entries()) {
     const member = readMember(raw, index === 0)
-    if (!member || handles.has(member.session.handle) || labels.has(member.session.label)) return null
-    if (index === 0 && (member.session.handle !== target.handle || member.session.label !== target.label)) return null
+    // Two Sessions with one title are two Sessions: only a repeated handle is a repeated member.
+    if (!member || handles.has(member.session.handle)) return null
+    if (index === 0 && member.session.handle !== handle) return null
     // The budget uncounts the first child it cannot afford and every later one; a counted child after an uncounted one is not an answer Loom gives.
     if (ended && member.counted) return null
     if (!member.counted) ended = true
-    handles.add(member.session.handle); labels.add(member.session.label)
+    handles.add(member.session.handle)
     groups += member.counted ? member.groups.length : 0
     members.push(member)
   }
@@ -1391,13 +1538,15 @@ function groupItem(group) {
 
 // A child links to its own journal like the Child Sessions links do, with a key of its own so a return focuses this link: it is the host's
 // family, never a claim about which call created it.
-function childLink(session) {
-  const anchor = make("a", "", session.label)
+function childLink(session, row) {
+  const anchor = make("a")
+  anchor.appendChild(nameOf(session.handle))
+  anchor.appendChild(make("span", "cue", cueOf("Skill-load records", row).replace("row", "child row")))
   anchor.href = "/"
   // Its own identity, not the Child Sessions link's: a return focuses the control that was used, and the two controls are far apart.
   anchor.addEventListener("click", event => {
     event.preventDefault()
-    if (screen) void openJournal(session, { handle: screen.target.handle, label: screen.target.label }, "stat:" + session.handle)
+    if (screen) void openJournal({ handle: session.handle }, { handle: screen.target.handle }, "stat:" + session.handle)
   })
   familyLinks.set("stat:" + session.handle, anchor)
   return anchor
@@ -1410,11 +1559,12 @@ function notCounted(member) {
   return null
 }
 
-function memberItem(member) {
+// "row" is the child's place among the children this list shows (from one); the selected Session has none.
+function memberItem(member, row) {
   const item = make("li", "member")
   item.appendChild(make("p", "rel", member.selected ? "This Session" : "Child Session"))
   const head = make("h3")
-  if (member.selected) head.appendChild(make("bdi", "", member.session.label)); else head.appendChild(childLink(member.session))
+  if (member.selected) head.appendChild(nameOf(member.session.handle)); else head.appendChild(childLink(member.session, row))
   item.appendChild(head)
   const missing = notCounted(member)
   if (missing) {
@@ -1510,10 +1660,10 @@ function paintStatistics(owner) {
   el.statsStatus.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). It does not update while this page is open; open the Session again to read it again."
   el.statsSummary.textContent = "Skill-load records · " + headline
   announceStatistics("Skill-load records: " + headline + ".")
-  const top = memberItem(selected)
+  const top = memberItem(selected, 0)
   if (children.length > 0) {
     const kids = make("ul", "kids")
-    for (const child of children) kids.appendChild(memberItem(child))
+    children.forEach((child, index) => kids.appendChild(memberItem(child, index + 1)))
     top.appendChild(kids)
   }
   el.statsMembers.appendChild(top)
@@ -1527,7 +1677,7 @@ async function loadStatistics(owner) {
   // An answer for a Session that is no longer on screen is dropped, whether another Session replaced it or the reader went back to the
   // list (retired); so is one for the same Session entered again (a later read owns the panel).
   if (screen !== owner || owner.retired) return
-  const read = result.status === 0 ? undefined : readStatistics(result, owner.target)
+  const read = result.status === 0 ? undefined : readStatistics(result, owner.target.handle)
   // The summary says why too: with the disclosure closed it is all the reader sees.
   // "activity" is the summary's own wording of the same outcome.
   const down = (short, text, activity) => ({ phase: "down", short, text, activity })
@@ -1570,11 +1720,9 @@ function restoreInvoker(owner) {
 
 function enterSession(target, via, page, focusKey, kept, extra) {
   selected = target.handle
-  for (const [handle, link] of links) {
-    link.className = handle === selected ? "sel" : ""
-    if (handle === selected) link.setAttribute("aria-current", "true"); else link.removeAttribute("aria-current")
-  }
-  el.sessionHeading.textContent = target.label
+  markRail()
+  // The heading names the Session by its current title: a title observed later, on any route, repaints this name in place.
+  el.sessionHeading.replaceChildren(nameOf(target.handle))
   el.openStatus.hidden = true
   familyLinks = new Map()
   el.parent.replaceChildren()
@@ -1596,25 +1744,24 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     el.reading.textContent = "Times are when Loom recorded each entry, shown in your time zone (" + zone + "), oldest first. They are not when the work ran. " +
       "Entries with the same recorded time are marked: their relative order is unknown. " +
       "Observed entries are recorded by Loom when a tool or skill runs; reported entries are written by the agent. The name is the configured agent that ran the step."
-    const here = { handle: target.handle, label: target.label }
+    const here = { handle: target.handle }
     el.parentRow.hidden = page.parent === null
     if (page.parent) {
       const item = document.createElement("li")
-      item.appendChild(familyLink(page.parent, "parent", here))
+      item.appendChild(familyLink(page.parent, "parent", here, "Parent Session"))
       el.parent.appendChild(item)
     }
-    for (const child of page.children) {
+    page.children.forEach((child, index) => {
       const item = document.createElement("li")
-      item.appendChild(familyLink(child, "child:" + child.handle, here))
+      item.appendChild(familyLink(child, "child:" + child.handle, here, "Child Sessions · row " + (index + 1)))
       el.children.appendChild(item)
-    }
+    })
     el.childrenRow.hidden = page.children.length === 0
     el.family.hidden = page.parent === null && page.children.length === 0
     el.timeLabel.textContent = "Times in " + zone
     renderFacts(-1)
   }
-  el.ret.hidden = !via
-  if (via) el.ret.textContent = "Back to " + (via.name && via.handle === target.handle ? via.name : via.name ? via.name + " in " + via.label : via.label)
+  paintReturn(via, target)
   setRail(false)
   renderTeam()
   renderRelated()
@@ -1652,7 +1799,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     focusInView(reading.items[Math.min(kept && kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
   } else if (extra.heading === "timeline") el.timelineHeading.focus(kept ? { preventScroll: true } : undefined)
   else el.sessionHeading.focus(kept ? { preventScroll: true } : undefined)
-  say(target.label + ". " + (extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
+  say("Session. " + (extra.heading === "timeline" ? "Timeline." : extra.pane === "plan" ? planAnnouncement() : page.unavailable ? "History isn't available for this Session right now."
     : page.facts.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.facts[arrived].kind)[0] + " entry."
     : (page.facts.length === 1 ? "1 entry" : page.facts.length + " entries") + " shown." + (page.continuation ? " More activity is available." : "")))
@@ -1660,6 +1807,21 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   screen.restore = focusKey && focusKey.startsWith("stat:") ? { key: focusKey, resting: document.activeElement } : undefined
   void loadStatistics(screen)
   if (reading) pump(reading)
+}
+
+// The named return of a destination reached through a link: "Back to the Plan" and the other same-Session returns say what they return to and need no
+// name; one that leaves the Session named by title says "Back to Session" (or "Back to the Answer entry in Session") and then the title on its own line.
+// The return keeps the handle of where it leads (in history.state), never its title, and its name is repainted like every other.
+function paintReturn(via, target) {
+  el.ret.hidden = !via
+  el.ret.replaceChildren()
+  if (!via) return
+  if (via.name && via.handle === target.handle) { el.ret.appendChild(make("span", "", "Back to " + via.name)); return }
+  const line = make("span", "line")
+  line.appendChild(nameOf(via.handle))
+  el.ret.appendChild(make("span", "", "Back to " + (via.name ? via.name + " in Session" : "Session")))
+  el.ret.appendChild(make("span", "", " "))
+  el.ret.appendChild(line)
 }
 
 const inView = node => { const box = node.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
@@ -1902,7 +2064,7 @@ async function fetchPlan(target, action) {
   const answer = readPlan(result)
   if (!answer) return { failure: "bad", result }
   if (answer.unavailable) return { failure: "unavailable", result }
-  if (answer.session.handle !== target.handle || answer.session.label !== target.label || answer.action.handle !== action.handle) return { failure: "bad", result }
+  if (answer.session.handle !== target.handle || answer.action.handle !== action.handle) return { failure: "bad", result }
   if (answer.state === "unavailable") return { failure: "unavailable", result }
   if (answer.state !== "saved" || answer.revision !== action.plan.revision || answer.action.title !== action.title) return { failure: "changed", result }
   return { plan: answer }
@@ -1971,7 +2133,7 @@ async function rereadSession(target, state, mine, noJournal) {
   if (mine !== nav) return { gone: true }
   if (answer.status === 0) return { network: answer }
   let page = first
-  if (!first || (first.unavailable ? !noJournal : first.session.handle !== target.handle || first.session.label !== target.label)) return { changed: true }
+  if (!first || (first.unavailable ? !noJournal : first.session.handle !== target.handle)) return { changed: true }
   if (!first.unavailable) {
     const horizon = horizonOf(state), ties = tiesOf(state)
     page = await readThrough(target, first, read => !horizon || covered(read.facts, horizon, ties), mine)
@@ -2082,7 +2244,7 @@ async function switchPane(pane, key, only) {
   show("session", null)
   const panel = only && screen.panels.get(only)
   if (panel) panel.toggle.focus(); else el.planHeading.focus()
-  say(target.label + ". " + planAnnouncement())
+  say("Session. " + planAnnouncement())
 }
 
 // A Related Actions link: open that Action's Plan, as a new view when the Timeline is showing, in place when the
@@ -2116,7 +2278,7 @@ async function moreRelated() {
   const answer = readActions(found)
   if (!answer) { problem("down", "Loom gave an unexpected answer (status " + found.status + ")."); return }
   const known = new Set(related.actions.map(action => action.handle))
-  if (answer.unavailable || answer.session.handle !== owner.target.handle || answer.session.label !== owner.target.label || answer.actions.some(action => known.has(action.handle))) { changed(); return }
+  if (answer.unavailable || answer.session.handle !== owner.target.handle || answer.actions.some(action => known.has(action.handle))) { changed(); return }
   el.openStatus.hidden = true
   const before = related.actions.length
   related.actions = related.actions.concat(answer.actions)
@@ -2151,7 +2313,7 @@ async function more() {
   }
   const page = readJournal(result)
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
-  if (page.unavailable || page.session.handle !== target.handle || page.session.label !== target.label || page.scope !== reading.scope) { changed(); return }
+  if (page.unavailable || page.session.handle !== target.handle || page.scope !== reading.scope) { changed(); return }
   // Later pages continue the same oldest-first sequence; one that starts earlier than what is shown, or names an entry already
   // shown, cannot be spliced in.
   const shown = reading.facts[reading.facts.length - 1]
@@ -2214,7 +2376,7 @@ async function restore(state) {
   const ok = await loadList(listState(state.n, base.cont, base.trail, state.focus), handle ? "" : state.focus, true)
   if (!ok || !handle) return
   const mine = ++nav
-  const target = { handle, label: state.label }
+  const target = { handle }
   const kept = positions.get(state.id)
   // Bring back the range the reader had read here, and the Actions: the whole Session is read again, so work committed meanwhile
   // appears in place with its ties marked, and every continuation is also checked by the owner against what this read has

@@ -1,7 +1,7 @@
 import { test, expect, spyOn } from "bun:test"
 import { rm, symlink } from "node:fs/promises"
 import core from "../src/plugin.js"
-import { createSessionCatalog, createSessionHandles, HANDLE_BOUND, NATIVE_PAGE_LIMIT, ROW_TARGET, SCAN_PAGE_BOUND, type CatalogPage } from "../src/session-catalog.js"
+import { createSessionCatalog, createSessionHandles, HANDLE_BOUND, NATIVE_PAGE_LIMIT, releasedTitle, ROW_TARGET, SCAN_PAGE_BOUND, TITLE_MAX_UNITS, type CatalogPage } from "../src/session-catalog.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 // The owner is the real core setup closure (not the listener, not a stub): its
@@ -33,17 +33,18 @@ test("core exposes one catalog bound to its own lifetime", async () => {
   expect(await catalog.select("0".repeat(64))).toBe("unavailable")
 })
 
-test("every admitted Session appears as an opaque handle and neutral label only", async () => {
+test("every admitted Session appears as its handle and exact title, and no native field", async () => {
   const { f, catalog, local, ready } = await ownerFixture()
   const alias = `${f.directory}-alias`
   await symlink(f.directory, alias)
   try {
-    const hostileTitle = `<img src=x onerror=alert(1)> "'</script> /home/secret/ses_leak ${f.directory}`
+    // Titles are released exactly, text and all; only the fields around them stay withheld (ARS-022 "Title text versus independently withheld fields").
+    const markupTitle = `<img src=x onerror=alert(1)> "'</script> & caf\u00e9 \u{1F600}`
     f.nativePages.set("", pageOf([
-      local("ses_archived", { time: { created: 1, archived: 5 }, title: hostileTitle }),
-      local("ses_child", { parentID: "ses_parent", title: "child /etc/passwd" }),
-      local("ses_unlinked"),
-      local("ses_alias", { location: { directory: alias } }),
+      local("ses_archived", { time: { created: 1, archived: 5 }, title: markupTitle }),
+      local("ses_child", { parentID: "ses_parent", title: "child title" }),
+      local("ses_unlinked", { title: undefined }),
+      local("ses_alias", { location: { directory: alias }, title: "child title" }),
       local("ses_foreign_project", { projectID: "other" }),
       local("ses_foreign_workspace", { location: { directory: f.directory, workspaceID: "elsewhere" } }),
       local("ses_foreign_location", { location: { directory: `${f.directory}-elsewhere` } }),
@@ -52,18 +53,22 @@ test("every admitted Session appears as an opaque handle and neutral label only"
     ], "n1"))
     f.nativePages.set("n1", pageOf([], null))
     const page = await ready()
-    expect(page.rows.map(row => row.label)).toEqual(["Session 1", "Session 2", "Session 3", "Session 4"])
+    expect(page.rows.map(row => row.title)).toEqual([markupTitle, "child title", null, "child title"])
     expect(page).toMatchObject({ continuation: null, coverage: "end-reached" })
+    // Two Sessions with one title are two identities.
     expect(new Set(page.rows.map(row => row.handle)).size).toBe(4)
     for (const row of page.rows) expect(row.handle).toMatch(/^[a-f0-9]{64}$/)
     expect(Object.keys(page).sort()).toEqual(["continuation", "coverage", "rows"])
-    for (const row of page.rows) expect(Object.keys(row).sort()).toEqual(["handle", "label"])
-    const bytes = JSON.stringify(page)
+    for (const row of page.rows) expect(Object.keys(row)).toEqual(["handle", "title"])
+    // Every byte that is not a title value is free of native identifiers, locations and flags.
+    const bytes = JSON.stringify({ ...page, rows: page.rows.map(row => row.handle) })
     for (const leaked of ["ses_", "title", "img", "script", "passwd", "secret", f.directory, alias, "parent", "archived", "tool-help"])
       expect(bytes).not.toContain(leaked)
     // Project filter only: no archive, parent, directory or Action filter.
     expect(f.nativeListRequests).toEqual([{ project: "tool-help", limit: NATIVE_PAGE_LIMIT }, { project: "tool-help", limit: NATIVE_PAGE_LIMIT, cursor: "n1" }])
-    expect(await catalog.select(page.rows[0]!.handle)).toEqual({ label: "Session 1" })
+    // The select read admitted the Session itself, so its title is that read's, not the list row's.
+    f.sessions.set("ses_archived", local("ses_archived", { title: "renamed since the list" }))
+    expect(await catalog.select(page.rows[0]!.handle)).toEqual({ title: "renamed since the list" })
   } finally {
     await rm(alias, { force: true })
     await f.close()
@@ -106,7 +111,7 @@ test("sparse pages are followed to a fixed bound, then reported as partial rathe
     expect(first.continuation).toMatch(/^[a-f0-9]{64}$/)
     expect(first.continuation).not.toContain(`p${SCAN_PAGE_BOUND}`)
     const second = await catalog.page(first.continuation!)
-    expect(second).toMatchObject({ rows: [{ label: "Session 1" }], continuation: null, coverage: "end-reached" })
+    expect(second).toMatchObject({ rows: [{ title: "title of ses_found" }], continuation: null, coverage: "end-reached" })
   } finally { await f.close() }
 })
 
@@ -139,27 +144,29 @@ test("a full row target reports more available and a continuation resumes withou
     expect(first.rows).toHaveLength(ROW_TARGET)
     expect(f.nativeListRequests).toHaveLength(1)
     const second = await catalog.page(first.continuation!) as CatalogPage
-    expect(second.rows.map(row => row.label)).toEqual(["Session 21", "Session 22", "Session 23", "Session 24", "Session 25"])
+    expect(second.rows.map(row => row.title)).toEqual(ids.slice(ROW_TARGET).map(id => `title of ${id}`))
     expect(second).toMatchObject({ coverage: "end-reached", continuation: null })
     // A visited continuation can be revisited (Previous/Back) and gives the same handles.
     expect(await catalog.page(first.continuation!)).toEqual(second)
   } finally { await f.close() }
 })
 
-test("duplicate native IDs get one handle and labels stay stable across reads and pages", async () => {
+test("duplicate native IDs get one handle, and a rename shows on the next read with the handle unchanged", async () => {
   const { f, catalog, local, ready } = await ownerFixture()
   try {
     f.nativePages.set("", pageOf([local("ses_a"), local("ses_a"), local("ses_b")], "n1"))
     f.nativePages.set("n1", pageOf([]))
     const first = await ready()
-    expect(first.rows.map(row => row.label)).toEqual(["Session 1", "Session 2"])
-    // A moved Session reappears on a later read: same handle, same label, no new number.
-    f.nativePages.set("", pageOf([local("ses_c"), local("ses_b"), local("ses_a")], "n1"))
+    expect(first.rows.map(row => row.title)).toEqual(["title of ses_a", "title of ses_b"])
+    // A moved and renamed Session reappears on a later read: same handle, the new title, and nothing of the old one anywhere in it.
+    f.nativePages.set("", pageOf([local("ses_c"), local("ses_b", { title: "second name" }), local("ses_a")], "n1"))
     const again = await ready()
-    expect(again.rows.map(row => row.label)).toEqual(["Session 3", "Session 2", "Session 1"])
+    expect(again.rows.map(row => row.title)).toEqual(["title of ses_c", "second name", "title of ses_a"])
     expect(again.rows[1]!.handle).toBe(first.rows[1]!.handle)
     expect(again.rows[2]!.handle).toBe(first.rows[0]!.handle)
-    expect(await catalog.select(first.rows[0]!.handle)).toEqual({ label: "Session 1" })
+    expect(JSON.stringify(again)).not.toContain("title of ses_b")
+    f.sessions.set("ses_a", local("ses_a"))
+    expect(await catalog.select(first.rows[0]!.handle)).toEqual({ title: "title of ses_a" })
   } finally { await f.close() }
 })
 
@@ -191,7 +198,7 @@ test("selection rechecks membership and fails closed when a Session moved, vanis
     f.sessions.set("ses_gone", new Error("Session not found: ses_gone"))
     f.sessions.set("ses_wrong", local("ses_somebody_else"))
     f.sessions.set("ses_other_ws", local("ses_other_ws", { location: { directory: f.directory, workspaceID: "elsewhere" } }))
-    expect(await catalog.select(stay!.handle)).toEqual({ label: "Session 1" })
+    expect(await catalog.select(stay!.handle)).toEqual({ title: "title of ses_stay" })
     for (const row of [moves, gone, wrong, otherWorkspace]) expect(await catalog.select(row!.handle)).toBe("unavailable")
   } finally { await f.close() }
 })
@@ -215,21 +222,26 @@ test("disposal during a read yields unavailable and forgets every handle", async
   } finally { await f.close().catch(() => {}) }
 })
 
-test("the catalog and the journal share one handle table: one handle and one label per Session wherever it is reached", async () => {
+test("the catalog and the journal share one handle table: one handle per Session wherever it is reached, and a title only from a record that admitted it", async () => {
   const abort = new AbortController()
   const handles = createSessionHandles(abort.signal)
   const catalog = createSessionCatalog({
     signal: abort.signal, handles, report: () => {},
-    list: async () => ({ data: [{ id: "ses_listed", local: true }], next: null }),
-    get: async id => ({ id, local: true }), isLocal: async session => session.local === true,
+    list: async () => ({ data: [{ id: "ses_listed", title: "Listed", local: true }], next: null }),
+    get: async id => ({ id, title: `Read ${id}`, local: true }), isLocal: async session => session.local === true,
   })
   const page = await catalog.page()
   if (page === "unavailable") throw new Error("unavailable")
-  // A Session reached another way gets the next label and no place in the list; the listed one keeps its own.
+  // A Session reached another way gets its own handle and no place in the list; the listed one keeps its own. The table keeps no title.
   const issued = handles.issue("ses_linked")!
-  expect(issued.label).toBe("Session 2")
-  expect(handles.issue("ses_listed")).toEqual(page.rows[0]!)
+  expect(issued).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  expect(handles.issue("ses_listed")!.handle).toBe(page.rows[0]!.handle)
   expect(handles.issue("ses_linked")).toBe(issued)
+  // `identity` names a Session by the record that admitted it for exactly that Session, and by no other.
+  expect(handles.identity("ses_linked", { id: "ses_linked", title: "From an admitting read" })).toEqual({ handle: issued.handle, title: "From an admitting read" })
+  expect(handles.identity("ses_linked")).toEqual({ handle: issued.handle, title: null })
+  expect(handles.identity("ses_linked", { id: "ses_listed", title: "Another Session's record" })).toEqual({ handle: issued.handle, title: null })
+  expect(handles.identity("ses_listed")).toEqual({ handle: page.rows[0]!.handle, title: null })
   expect(handles.nativeOf(issued.handle)).toBe("ses_linked")
   expect(handles.entry("ses_linked")).toBe(issued)
   expect(handles.entry("ses_unknown")).toBeUndefined()
@@ -237,9 +249,10 @@ test("the catalog and the journal share one handle table: one handle and one lab
   const second = await catalog.page()
   if (second === "unavailable") throw new Error("unavailable")
   expect(second.rows).toEqual(page.rows) // Issuing for a link did not add to the list.
-  expect(await catalog.select(issued.handle)).toEqual({ label: "Session 2" })
+  expect(await catalog.select(issued.handle)).toEqual({ title: "Read ses_linked" })
   abort.abort()
-  expect([handles.live(), handles.issue("ses_late"), handles.issue("ses_linked"), handles.nativeOf(issued.handle), handles.entry("ses_linked")]).toEqual([false, undefined, undefined, undefined, undefined])
+  expect([handles.live(), handles.issue("ses_late"), handles.issue("ses_linked"), handles.nativeOf(issued.handle), handles.entry("ses_linked"), handles.identity("ses_linked", { id: "ses_linked", title: "Late" })])
+    .toEqual([false, undefined, undefined, undefined, undefined, undefined])
 })
 
 test("the handle table is bounded and never evicts a live handle", async () => {
@@ -261,6 +274,41 @@ test("the handle table is bounded and never evicts a live handle", async () => {
     }
     expect(rows).toBe(HANDLE_BOUND)
     expect(page).toMatchObject({ coverage: "scan-incomplete", continuation: null })
-    expect(await catalog.select(first.rows[0]!.handle)).toEqual({ label: "Session 1" })
+    f.sessions.set("ses_0", local("ses_0"))
+    expect(await catalog.select(first.rows[0]!.handle)).toEqual({ title: "title of ses_0" })
   } finally { await f.close() }
 }, 60000)
+
+const surrogatePair = String.fromCodePoint(0x1f600)
+test.each([
+  ["an ordinary title", "Fix cache expiry", "Fix cache expiry"],
+  ["markup, quotes, ampersand and emoji", `<script>alert(1)</script> "'& ${surrogatePair}`, `<script>alert(1)</script> "'& ${surrogatePair}`],
+  ["the literal fixed text", "Title unavailable", "Title unavailable"],
+  ["a stored OpenCode fallback", "New session - 2026-12-17T09:00:00.000Z", "New session - 2026-12-17T09:00:00.000Z"],
+  ["leading, trailing and inner spaces kept", "  two  spaces ", "  two  spaces "],
+  ["bidirectional controls pass", "left \u202eright\u202c \u2066x\u2069", "left \u202eright\u202c \u2066x\u2069"],
+  ["combining marks", "e\u0301", "e\u0301"],
+  ["exactly 512 units", "a".repeat(TITLE_MAX_UNITS), "a".repeat(TITLE_MAX_UNITS)],
+  ["256 non-BMP characters (512 units)", surrogatePair.repeat(256), surrogatePair.repeat(256)],
+  ["513 units", "a".repeat(TITLE_MAX_UNITS + 1), null],
+  ["empty", "", null],
+  ["a lone high surrogate", "a\ud83d", null],
+  ["a lone low surrogate", "\ude00b", null],
+  ["NUL", "a\u0000b", null],
+  ["tab", "a\tb", null],
+  ["line feed", "a\nb", null],
+  ["carriage return", "a\rb", null],
+  ["DEL", "a\u007fb", null],
+  ["a C1 control (U+0085)", "a\u0085b", null],
+  ["LINE SEPARATOR", "a\u2028b", null],
+  ["PARAGRAPH SEPARATOR", "a\u2029b", null],
+  ["only a zero-width space", "\u200b", null],
+  ["only an ideographic space", "\u3000", null],
+  ["only spaces", "   ", null],
+] as const)("releasedTitle: %s", (_name, title, expected) => {
+  expect(releasedTitle({ title })).toBe(expected)
+})
+
+test("releasedTitle: a missing, absent or non-string title, and a missing record, are null", () => {
+  for (const record of [undefined, {}, { title: undefined }, { title: null }, { title: 7 }, { title: ["a"] }, { title: { toString: () => "a" } }]) expect(releasedTitle(record as never)).toBeNull()
+})

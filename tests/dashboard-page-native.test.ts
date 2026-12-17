@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { createServer } from "node:net"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import type { SessionTimelinePosition } from "../src/engineering-history.js"
-import { entriesOf, FakeDom, FakeHistory, FakeNode, freePort, hex, json, linksIn, openTab, rowsOf, until, withinNode as within, withSite, type Intercept, type Sent, type Tab } from "./helpers/fake-browser.js"
+import { entriesOf, FakeDom, FakeHistory, FakeNode, freePort, hex, json, linksIn, openTab, rowsOf, until, withinNode as within, withSite, type Intercept, type Sent, type Tab, titleOf, nameIn, named, NO_TITLE, TITLE_PREFIX } from "./helpers/fake-browser.js"
 import { hostile, nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
 import { witnessedJournal, type WitnessedJournal } from "./helpers/witnessed-journal.js"
 
@@ -54,17 +54,21 @@ test("every control is a native button or link in reading order, with no web app
   })
 })
 
-test("opening the site goes straight to the neutral Session list with no pairing step", async () => {
+test("opening the site goes straight to the Session list, each Session named by its exact title, with no pairing step", async () => {
   const inventory = nativeInventory([
     { id: hostile.id, title: hostile.title, archived: true },
     { id: "ses_child", title: "child", parentID: hostile.id },
-    { id: "ses_unlinked", title: "unlinked" },
+    { id: "ses_unlinked", title: undefined },
     { id: "ses_foreign", title: "foreign", local: false },
   ])
   await withSite(inventory, async origin => {
     const tab = await openTab(origin)
     await until("list", () => tab.dom.labels().length === 3)
-    expect(tab.dom.labels()).toEqual(["Session 1", "Session 2", "Session 3"])
+    // The exact titles, the hostile one as text; the Session with none says so in the one fixed way, with no number.
+    expect(tab.dom.labels()).toEqual([hostile.title, "child", NO_TITLE])
+    expect(tab.dom.links().map(link => nameIn(link)!.textContent)).toEqual([named(hostile.title), named("child"), NO_TITLE])
+    // Each link also says where it is among the choices, outside the title.
+    expect(tab.dom.cues()).toEqual(["Sessions · row 1 on this page", "Sessions · row 2 on this page", "Sessions · row 3 on this page"])
     expect(tab.sent.map(request => request.path)).toEqual(["/catalog/sessions"])
     expect(tab.sent[0]!.body).toBe("{}")
     expect(tab.sent[0]!.headers).toEqual({ "Content-Type": "application/json", "X-Loom-Catalog": "1" })
@@ -78,10 +82,11 @@ test("opening the site goes straight to the neutral Session list with no pairing
     expect(tab.dom.text("coverage")).toContain("Showing 3 Sessions")
     expect(tab.dom.text("announce")).toBe(tab.dom.text("coverage"))
     expect(tab.dom.text("main")).toContain("other open instances aren't included")
-    // Opening the site does not steal focus from the skip link, and no hostile or native text is present.
+    // Opening the site does not steal focus from the skip link, and no native identifier, other Session's text or created element is present.
     expect(tab.dom.active).toBeUndefined()
     const text = tab.dom.all().join("\n")
-    for (const leaked of [hostile.id, "onerror", "passwd", "ses_child", "ses_unlinked", "ses_foreign", "unlinked", "foreign"]) expect(text).not.toContain(leaked)
+    for (const leaked of [hostile.id, "ses_child", "ses_unlinked", "ses_foreign", "unlinked", "foreign"]) expect(text).not.toContain(leaked)
+    expect(tab.dom.root.descendants().filter(node => ["img", "script", "style"].includes(node.tag))).toEqual([])
     expect(text).not.toMatch(/pair|disconnect|token|approve/i)
     expect(tab.dom.get("prev").hidden).toBe(true)
     expect(tab.dom.get("next").hidden).toBe(true)
@@ -89,14 +94,16 @@ test("opening the site goes straight to the neutral Session list with no pairing
 })
 
 test("selecting a Session opens its journal in one request, with an honest empty state when nothing was verified; Back returns to the same link", async () => {
-  const inventory = nativeInventory(rowsOf(4, { title: "secret title" }))
+  const inventory = nativeInventory(rowsOf(4).map((row, i) => ({ ...row, title: `secret title ${i + 1}` })))
   await withSite(inventory, async origin => {
     const tab = await openTab(origin)
     await until("list", () => tab.dom.labels().length === 4)
-    tab.open("Session 3")
+    tab.open("secret title 3")
     await until("session view", () => tab.dom.views()[0] === "session")
-    expect(tab.dom.text("h-session")).toBe("Session 3")
-    expect(tab.dom.title).toBe("Session 3 · Loom Ltd.")
+    expect(titleOf(tab.dom.get("h-session"))).toBe("secret title 3")
+    // The heading names the Session by its exact title; the tab keeps one fixed name (ARS-022 P6), so no title reaches the tab or its history.
+    expect(tab.dom.get("h-session").textContent).toBe("OpenCode title: secret title 3")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.active()).toBe("h-session")
     expect(tab.dom.text("view-session")).toContain("Loom has no records it can show for this Session")
     expect(tab.dom.text("view-session")).toContain(COVERAGE_NOTE)
@@ -106,6 +113,8 @@ test("selecting a Session opens its journal in one request, with an honest empty
     expect(tab.count("/catalog/session")).toBe(0)
     for (const request of tab.sent.slice(1)) expect(JSON.parse(request.body)).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
     expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null, null, "true", null])
+    // Only the selected link says Current, in text as well.
+    expect(tab.dom.cues()).toEqual(["Sessions · row 1 on this page", "Sessions · row 2 on this page", "Sessions · row 3 on this page · Current", "Sessions · row 4 on this page"])
     expect(tab.dom.get("rail").classList.contains("collapsed")).toBe(true)
     expect(tab.dom.get("browse").getAttribute("aria-expanded")).toBe("false")
     // The address never changes; state holds only opaque handles.
@@ -114,7 +123,7 @@ test("selecting a Session opens its journal in one request, with an honest empty
     expect(JSON.stringify(tab.history.entries)).not.toMatch(/ses_|secret/)
     // Back to Sessions, via the page's own control, restores the list with focus on the link that opened it.
     tab.click("back")
-    await until("restored list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 4 && tab.active() === "Session 3")
+    await until("restored list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 4 && tab.active() === "secret title 3")
     expect(tab.count("/catalog/sessions")).toBe(2)
     expect(tab.dom.links()[2]!.getAttribute("aria-current")).toBeNull()
     // The list is the rail: it is open again, and its aria-expanded agrees.
@@ -124,13 +133,13 @@ test("selecting a Session opens its journal in one request, with an honest empty
     tab.history.forward()
     await until("forward session", () => tab.dom.views()[0] === "session" && tab.active() === "h-session")
     expect(tab.count("/catalog/session/timeline")).toBe(2)
-    expect(tab.dom.text("h-session")).toBe("Session 3")
+    expect(titleOf(tab.dom.get("h-session"))).toBe("secret title 3")
     // Choosing another Session from the rail adds a destination and keeps one return path.
-    tab.open("Session 1")
-    await until("second session", () => tab.dom.text("h-session") === "Session 1")
+    tab.open("secret title 1")
+    await until("second session", () => titleOf(tab.dom.get("h-session")) === "secret title 1")
     expect(tab.history.index).toBe(2)
     tab.history.back()
-    await until("back to session 3", () => tab.dom.text("h-session") === "Session 3")
+    await until("back to session 3", () => titleOf(tab.dom.get("h-session")) === "secret title 3")
   })
 })
 
@@ -184,11 +193,11 @@ test("at 320 px a Session reached by browsing the rail still returns to the list
     const tab = await openTab(origin, undefined, 320)
     await until("list", () => tab.dom.labels().length === 3)
     tab.open("Session 1")
-    await until("first", () => tab.dom.text("h-session") === "Session 1")
+    await until("first", () => titleOf(tab.dom.get("h-session")) === "Session 1")
     tab.click("browse")
     expect(tab.dom.rendered(tab.dom.links()[1])).toBe(true)
     tab.open("Session 2")
-    await until("second", () => tab.dom.text("h-session") === "Session 2")
+    await until("second", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list" && tab.active() === "Session 2")
     expect(tab.dom.rendered(tab.dom.links()[1])).toBe(true)
@@ -203,9 +212,9 @@ test("Back to Sessions after moving between Sessions lands on the list and leave
     tab.click("next")
     await until("second page", () => tab.dom.labels()[0] === "Session 51")
     tab.open("Session 52")
-    await until("detail one", () => tab.dom.text("h-session") === "Session 52")
+    await until("detail one", () => titleOf(tab.dom.get("h-session")) === "Session 52")
     tab.open("Session 55")
-    await until("detail two", () => tab.dom.text("h-session") === "Session 55")
+    await until("detail two", () => titleOf(tab.dom.get("h-session")) === "Session 55")
     const entries = tab.history.entries.length
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels()[0] === "Session 51")
@@ -217,21 +226,21 @@ test("Back to Sessions after moving between Sessions lands on the list and leave
     expect(tab.history.index).toBe(entries)
     // Ordinary browser Back keeps its destinations: detail two, detail one, then the list.
     tab.history.back()
-    await until("back to two", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 55")
+    await until("back to two", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Session 55")
     tab.history.back()
-    await until("back to one", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 52")
+    await until("back to one", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Session 52")
     tab.history.back()
     await until("back to list", () => tab.dom.views()[0] === "list" && tab.active() === "Session 52")
     // Forward walks the same way, including the new list entry.
     for (const label of ["Session 52", "Session 55"]) {
       tab.history.forward()
-      await until("forward to " + label, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label)
+      await until("forward to " + label, () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === label)
     }
     tab.history.forward()
     await until("forward to list", () => tab.dom.views()[0] === "list" && tab.active() === "Session 55")
     // From a detail that was reached straight from the list, Back to Sessions is the browser's own Back.
     tab.open("Session 54")
-    await until("detail", () => tab.dom.text("h-session") === "Session 54")
+    await until("detail", () => titleOf(tab.dom.get("h-session")) === "Session 54")
     const before = tab.history.entries.length
     tab.click("back")
     await until("plain back", () => tab.dom.views()[0] === "list" && tab.active() === "Session 54")
@@ -320,7 +329,7 @@ test("confirmed empty, unreadable and unreachable are different states, each wit
     expect(tab.dom.text("h-unavailable")).toBe("Catalog unavailable")
     expect(tab.dom.text("down-text")).toContain("does not mean there are no Sessions")
     expect(tab.dom.text("coverage")).toBe("")
-    expect(tab.dom.title).toBe("Catalog unavailable · Loom Ltd.")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.active()).toBe("h-unavailable")
     expect(tab.dom.text("announce")).toContain("Catalog unavailable")
     expect(tab.dom.all().join("\n")).not.toContain("secret")
@@ -372,7 +381,7 @@ test("a stale handle shows no old data and offers the way back; a state from ano
     await until("list", () => tab.dom.labels().length === 50)
     tab.open("Session 2")
     await until("unavailable view", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-unavailable"))
-    expect(tab.dom.text("h-session")).toBe("Session 2")
+    expect(titleOf(tab.dom.get("h-session"))).toBe("Session 2")
     expect(tab.dom.visible("journal-view")).toBe(false)
     expect(tab.dom.text("view-session")).toContain("History isn't available for this Session right now")
     expect(tab.active()).toBe("h-session")
@@ -386,7 +395,7 @@ test("a stale handle shows no old data and offers the way back; a state from ano
     expect(tab.dom.text("h-changed")).toBe("This view changed")
     expect(tab.dom.labels()).toEqual([])
     expect(tab.active()).toBe("h-changed")
-    expect(tab.dom.title).toBe("This view changed · Loom Ltd.")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
     expect(tab.history.index).toBe(1)
     stale = false
     tab.click("restart")
@@ -417,11 +426,11 @@ test("late answers for an abandoned selection are ignored", async () => {
     tab.open("Session 1")
     await until("held", () => held !== undefined)
     tab.open("Session 3")
-    await until("session 3", () => tab.dom.text("h-session") === "Session 3")
-    held!(new Response(JSON.stringify({ session: { handle: "a".repeat(64), label: "Session 1" }, parent: null, children: [], facts: [], continuation: null }),
+    await until("session 3", () => titleOf(tab.dom.get("h-session")) === "Session 3")
+    held!(new Response(JSON.stringify({ session: { handle: "a".repeat(64), title: "Session 1" }, parent: null, children: [], facts: [], continuation: null }),
       { status: 200, headers: { "Content-Type": "application/json" } }))
     await new Promise(resolve => setTimeout(resolve, 30))
-    expect(tab.dom.text("h-session")).toBe("Session 3")
+    expect(titleOf(tab.dom.get("h-session"))).toBe("Session 3")
     expect(tab.history.index).toBe(1)
   })
 })
@@ -438,13 +447,18 @@ test("double activation does not stack requests", async () => {
 })
 
 test("unexpected, forged or hostile answers become a plain failure with no markup", async () => {
-  const hostileLabel = "<img src=x onerror=alert(1)>"
+  const aHandle = "a".repeat(64)
+  const page = (row: unknown) => ({ answer: { status: "ok", rows: [row], coverage: "end-reached", continuation: null } })
   const answers: Array<{ answer: unknown; status?: number }> = [
-    { answer: { status: "ok", rows: [{ handle: "a".repeat(64), label: hostileLabel }], coverage: "end-reached", continuation: null } },
-    { answer: { status: "ok", rows: [{ handle: "not-a-handle", label: "Session 1" }], coverage: "end-reached", continuation: null } },
+    // The retired label wire, a missing or extra key, and a title that fails the owner's own checks (ARS-022 P2): the page never repairs or shortens one.
+    page({ handle: aHandle, label: "Session 1" }), page({ handle: aHandle }), page({ handle: aHandle, title: "ok", label: "Session 1" }), page({ handle: aHandle, title: "ok", id: "ses_x" }),
+    page({ handle: aHandle, title: "a\nb" }), page({ handle: aHandle, title: "a\tb" }), page({ handle: aHandle, title: "a\u2028b" }), page({ handle: aHandle, title: "x".repeat(513) }),
+    page({ handle: aHandle, title: "" }), page({ handle: aHandle, title: "\u200b \u3000" }), page({ handle: aHandle, title: "x\ud83d" }), page({ handle: aHandle, title: "\ude00" }),
+    page({ handle: aHandle, title: 7 }), page({ handle: aHandle, title: ["a"] }), page({ handle: aHandle, title: undefined }),
+    page({ handle: "not-a-handle", title: "Session 1" }),
     { answer: { status: "ok", rows: [], coverage: "everything", continuation: null } },
     { answer: { status: "ok", rows: [], coverage: "end-reached", continuation: "ses_native_cursor" } },
-    { answer: { status: "ok", rows: Array.from({ length: 201 }, (_, i) => ({ handle: "a".repeat(64), label: `Session ${i + 1}` })), coverage: "end-reached", continuation: null } },
+    { answer: { status: "ok", rows: Array.from({ length: 201 }, (_, i) => ({ handle: "a".repeat(64), title: `Session ${i + 1}` })), coverage: "end-reached", continuation: null } },
     { answer: { rows: [] } },
     { answer: "text", status: 200 },
     { answer: {}, status: 500 },
@@ -461,7 +475,7 @@ test("unexpected, forged or hostile answers become a plain failure with no marku
   }
   await withSite(nativeInventory(rowsOf(2)), async origin => {
     const tab = await openTab(origin, path => path === "/catalog/session/timeline"
-      ? new Response(JSON.stringify({ session: { handle: "a".repeat(64), label: hostileLabel }, parent: null, children: [], facts: [], continuation: null }), { status: 200 }) : undefined)
+      ? new Response(JSON.stringify({ session: { handle: "a".repeat(64), title: "<img src=x onerror=alert(1)>\n" }, parent: null, children: [], facts: [], continuation: null }), { status: 200 }) : undefined)
     await until("list", () => tab.dom.labels().length === 2)
     tab.open("Session 1")
     await until("failure", () => tab.dom.views()[0] === "unavailable")
@@ -476,7 +490,7 @@ test("a failed selection read leaves the list in place with a named failure and 
     tab.setNetwork(false)
     tab.open("Session 2")
     await until("notice", () => tab.dom.visible("list-status"))
-    expect(tab.dom.text("list-status")).toContain("Couldn't open Session 2.")
+    expect(tab.dom.text("list-status")).toContain("Couldn't open this Session.")
     expect(tab.active()).toBe("Session 2")
     expect(tab.dom.labels()).toEqual(["Session 1", "Session 2"])
     expect(tab.history.index).toBe(0)
@@ -506,10 +520,10 @@ const COVERAGE_NOTE = "Shows what Loom recorded for this Session in this project
  * (`scope: "this-instance"`, facts of exactly kind, recorded time and agent), which a Session this instance no longer
  * serves really gets; the retained form is covered by the composed tests over the real owner.
  */
-const crafted = (label: string, extra: Record<string, unknown> | ((request: { handle: string; continuation?: string }) => Record<string, unknown>)): Intercept => (path, body) => {
+const crafted = (title: string, extra: Record<string, unknown> | ((request: { handle: string; continuation?: string }) => Record<string, unknown>)): Intercept => (path, body) => {
   if (path !== "/catalog/session/timeline") return
   const request = JSON.parse(body) as { handle: string; continuation?: string }
-  return json({ session: { handle: request.handle, label }, scope: "this-instance", parent: null, children: [], facts: [], continuation: null, ...(typeof extra === "function" ? extra(request) : extra) })
+  return json({ session: { handle: request.handle, title }, scope: "this-instance", parent: null, children: [], facts: [], continuation: null, ...(typeof extra === "function" ? extra(request) : extra) })
 }
 
 test("a Session's journal lists entries in recorded order with the configured agent, how each was known and a named time zone", async () => {
@@ -538,8 +552,8 @@ test("a Session's journal lists entries in recorded order with the configured ag
     const text = tab.dom.all().join("\n")
     expect(text).toContain("FACT-TEXT-SECRET")
     for (const leaked of ["ses_0", "ses_1", "record_id", "host_status"]) expect(text).not.toContain(leaked)
-    expect(tab.dom.text("announce")).toBe("Session 1. 3 entries shown.")
-    expect(tab.dom.title).toBe("Session 1 · Loom Ltd.")
+    expect(tab.dom.text("announce")).toBe("Session. 3 entries shown.")
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
   })
 })
 
@@ -635,36 +649,36 @@ test("Coverage and limitations is each history entry's own: a fresh Session star
     const limits = () => tab.dom.get("coverage-limits")
     const toggle = () => within(limits(), "summary")!.click() // The summary's own activation: what Enter and Space do.
     tab.open("Session 1")
-    await until("session 1", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    await until("session 1", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(false)
     toggle()
     expect(limits().open).toBe(true)
     // A fresh Session never inherits the open disclosure; opening and closing it there is that destination's own.
     tab.open("Session 3")
-    await until("session 3", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    await until("session 3", () => titleOf(tab.dom.get("h-session")) === "Session 3" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(false)
     toggle(); expect(limits().open).toBe(true)
     toggle(); expect(limits().open).toBe(false)
     // Back to Session 1 restores it open (it was open when left); Forward restores Session 3 closed (it was closed when left).
     tab.history.back()
-    await until("back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(true)
     tab.history.forward()
-    await until("forward", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    await until("forward", () => titleOf(tab.dom.get("h-session")) === "Session 3" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(false)
     // Left open in Session 3 and brought back, it is open there too, and Session 1 still has its own state.
     toggle()
     tab.history.back()
-    await until("back again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    await until("back again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(true)
     tab.history.forward()
-    await until("forward again", () => tab.dom.text("h-session") === "Session 3" && entriesOf(tab).length === 1)
+    await until("forward again", () => titleOf(tab.dom.get("h-session")) === "Session 3" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(true)
     // Through the list: a Session opened from it is fresh and closed, whatever the previous one had.
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list")
     tab.open("Session 1")
-    await until("session 1 again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 1)
+    await until("session 1 again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 1)
     expect(limits().open).toBe(false)
   })
 })
@@ -742,10 +756,10 @@ test("a named return after several pages restores the whole range read, the tie 
     const before = { times: entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime")), ties: tieMarks(tab), headings: headingsOf(tab) }
     expect(before.ties.filter(Boolean)).toHaveLength(4)
     linksIn(tab, "children")[0]!.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 1)
     const sentBefore = tab.sent.length
     tab.click("return")
-    await until("parent range restored", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 120)
+    await until("parent range restored", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 120)
     await until("focus on the invoking link", () => tab.dom.active === linksIn(tab, "children")[0])
     // Everything read before is back, in the same order, with the same tie qualification and dates.
     expect(entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime"))).toEqual(before.times)
@@ -758,9 +772,9 @@ test("a named return after several pages restores the whole range read, the tie 
     expect((tab.history.state as { through?: string }).through).toBe(before.times.at(-1) ?? undefined)
     // Browser Back to the parent from the child behaves the same way, with the range, after another visit.
     linksIn(tab, "children")[0]!.click()
-    await until("child again", () => tab.dom.text("h-session") === "Session 2")
+    await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.history.back()
-    await until("restored by browser Back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 120)
+    await until("restored by browser Back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 120)
   })
 })
 
@@ -773,20 +787,20 @@ test("a named return restores what was read plus work committed meanwhile, in pl
     await loadAll(tab)
     // 1. Work committed later than everything read is simply more of the same journal.
     linksIn(tab, "children")[0]!.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     site.record("ses_0", "late", "claim", secs(1000))
     tab.click("return")
-    await until("restored with the later work", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 121)
+    await until("restored with the later work", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 121)
     expect(entriesOf(tab).at(-1)!.textContent).toContain("late")
     // 2. The owner's clock was set back and work committed inside the range already read. The return is a fresh read of
     //    that range: everything read before is back, the new work sits in place with the tie it creates marked, and
     //    nothing is skipped.
     const readBefore = entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime"))
     linksIn(tab, "children")[0]!.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     site.record("ses_0", "architect", "concern", secs(20))
     tab.click("return")
-    await until("restored with the new work in place", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 122)
+    await until("restored with the new work in place", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 122)
     const restored = entriesOf(tab).map(item => within(item, "time")!.getAttribute("datetime"))
     expect(restored).toEqual([...readBefore, secs(20)].sort())
     const architect = entriesOf(tab).filter(item => item.textContent.includes("architect"))
@@ -798,7 +812,7 @@ test("a named return restores what was read plus work committed meanwhile, in pl
     //    is simply left out of the list, so a tampered row no longer makes the whole journal unavailable. What still does is a
     //    classification that is not admitted for the current schema.)
     linksIn(tab, "children")[0]!.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     site.db.exec("CREATE TABLE schema_generation_probe(x)")
     tab.click("return")
     await until("changed view", () => tab.dom.views()[0] === "changed")
@@ -846,18 +860,18 @@ test("a tie group that spans a page boundary is restored whole on a named return
     expect(tab.dom.visible("more")).toBe(false)
     expect(tieMarks(tab).every(Boolean)).toBe(true)
     linksIn(tab, "children")[0]!.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.click("return")
-    await until("all 51 restored", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 51)
+    await until("all 51 restored", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 51)
     await until("focus on the invoking link", () => tab.dom.active === linksIn(tab, "children")[0])
     expect(tab.dom.visible("more")).toBe(false) // Nothing left to load: the read was not cut short.
     expect(tieMarks(tab).every(Boolean)).toBe(true)
     // Work committed meanwhile, equal to the group's time and earlier than it, is added without losing any of the 51.
     linksIn(tab, "children")[0]!.click()
-    await until("child again", () => tab.dom.text("h-session") === "Session 2")
+    await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     site.record("ses_0", "late", "claim", secs(7)); site.record("ses_0", "early", "claim", secs(2))
     tab.click("return")
-    await until("everything again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 53)
+    await until("everything again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 53)
     expect(entriesOf(tab).filter(item => item.textContent.includes("coder"))).toHaveLength(51)
     expect(tieMarks(tab).filter(Boolean)).toHaveLength(52)
     expect(tab.dom.visible("more")).toBe(false)
@@ -917,7 +931,7 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
         tab.history.back()
         await until("list", () => tab.dom.views()[0] === "list")
         tab.history.forward()
-        await until("journal restored", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+        await until("journal restored", () => tab.dom.views()[0] === "session" && titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 109)
       }
       // 1. Ordinary Back and Forward keep the reader's place, with focus on the heading.
       tab.dom.window.scrollTo(0, 400 + 77 * rowHeight)
@@ -929,9 +943,9 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       // 2. Visit the child and return by name: the invoking link is focused and in view.
       tab.dom.window.scrollTo(0, 0)
       link().click()
-      await until("child", () => tab.dom.text("h-session") === "Session 2")
+      await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
       tab.click("return")
-      await until("named return", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+      await until("named return", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 109)
       expect(tab.dom.active).toBe(link())
       expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
       // 3. Scroll to another deep entry and traverse ordinarily again: the place is kept, not the old link's.
@@ -945,14 +959,14 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       // 4. A genuine return from the child still shows the invoking link, after all of that.
       tab.dom.window.scrollTo(0, 0)
       link().click()
-      await until("child again", () => tab.dom.text("h-session") === "Session 2")
+      await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
       tab.history.back() // The browser's own Back from the child is a return too.
-      await until("returned by Back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+      await until("returned by Back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 109)
       expect(tab.dom.active).toBe(link())
       expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
       // 5. Going Forward into the child again is not a return: focus is the child's heading.
       tab.history.forward()
-      await until("child by Forward", () => tab.dom.text("h-session") === "Session 2")
+      await until("child by Forward", () => titleOf(tab.dom.get("h-session")) === "Session 2")
       expect(tab.active()).toBe("h-session")
     })
   })
@@ -1007,23 +1021,23 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       const visible = (node: FakeNode | undefined) => !!node && tab.dom.rect(node).bottom > 0 && tab.dom.rect(node).top < tab.dom.viewportHeight
       const topEntry = () => entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0)
       tab.open("Session 1")
-      await until("session 1", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      await until("session 1", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 40)
       tab.dom.window.scrollTo(0, 400 + 25 * rowHeight)
       const first = { scrollY: tab.dom.scrollY, top: topEntry() }
       expect(visible(tab.dom.get("h-session"))).toBe(false)
       const fromRail = (label: string) => { if (width <= 760) tab.click("browse"); tab.open(label) } // Activated in place: the reader leaves from this deep place.
       fromRail("Session 2")
-      await until("session 2", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 40)
+      await until("session 2", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 40)
       tab.dom.window.scrollTo(0, 400 + 30 * rowHeight)
       const second = { scrollY: tab.dom.scrollY, top: topEntry() }
       tab.history.back()
-      await until("back", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      await until("back", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 40)
       expect({ scrollY: tab.dom.scrollY, top: topEntry() }).toEqual(first)
       expect(entriesOf(tab)).toContain(tab.dom.active!)
       expect(visible(tab.dom.active)).toBe(true)
       expect(tab.dom.scrollY).toBe(first.scrollY) // Focus did not move the place.
       tab.history.forward()
-      await until("forward", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 40)
+      await until("forward", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 40)
       expect({ scrollY: tab.dom.scrollY, top: topEntry() }).toEqual(second)
       expect(entriesOf(tab)).toContain(tab.dom.active!)
       expect(visible(tab.dom.active)).toBe(true)
@@ -1031,12 +1045,12 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       // At the top the heading is on screen and is still where focus goes.
       tab.dom.window.scrollTo(0, 0)
       tab.history.back()
-      await until("back to the top", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      await until("back to the top", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 40)
       tab.dom.window.scrollTo(0, 0)
       fromRail("Session 2")
-      await until("session 2 again", () => tab.dom.text("h-session") === "Session 2")
+      await until("session 2 again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
       tab.history.back()
-      await until("back at the top", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 40)
+      await until("back at the top", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 40)
       expect(tab.dom.active).toBe(tab.dom.get("h-session"))
     })
   })
@@ -1056,18 +1070,18 @@ test("a named return keeps the invoking link visible and focused; a link already
     // At the top, with the link in view: leave and return, and the viewport is unchanged.
     tab.dom.window.scrollTo(0, 0)
     link().click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2")
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.click("return")
-    await until("restored", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+    await until("restored", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 109)
     expect(tab.dom.active).toBe(link())
     expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
     expect(tab.dom.scrollY).toBe(0)
     // Deep in the journal: the invoking link is still the focused control and is brought into view.
     tab.dom.window.scrollTo(0, 400 + 90 * 80)
     link().click()
-    await until("child again", () => tab.dom.text("h-session") === "Session 2")
+    await until("child again", () => titleOf(tab.dom.get("h-session")) === "Session 2")
     tab.click("return")
-    await until("restored again", () => tab.dom.text("h-session") === "Session 1" && entriesOf(tab).length === 109)
+    await until("restored again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && entriesOf(tab).length === 109)
     expect(tab.dom.active).toBe(link())
     expect(tab.dom.rect(link()).top).toBeGreaterThanOrEqual(0)
   })
@@ -1150,7 +1164,7 @@ test("a Session with nothing verified says so without claiming that nothing happ
     expect(tab.dom.text("journal-empty")).toContain("That is not a statement that nothing happened here")
     expect(entriesOf(tab)).toEqual([])
     expect(tab.dom.visible("more")).toBe(false)
-    expect(tab.dom.text("announce")).toBe("Session 1. No records to show for this Session.")
+    expect(tab.dom.text("announce")).toBe("Session. No records to show for this Session.")
   })
 })
 
@@ -1187,32 +1201,34 @@ test("Parent and Child links open that Session's own journal with a named return
     await until("parent journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 1)
     expect(tab.dom.visible("family")).toBe(true)
     expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([false, true, false])
-    expect(linksIn(tab, "children").map(link => link.textContent)).toEqual(["Session 2"]) // The fork and the unrelated Session are not children.
+    expect(linksIn(tab, "children").map(titleOf)).toEqual(["Session 2"]) // The fork and the unrelated Session are not children.
     // Open the child: its own journal, its Parent link and a return named for where the reader came from.
     linksIn(tab, "children")[0]!.click()
-    await until("child journal", () => tab.dom.text("h-session") === "Session 2" && entriesOf(tab).length === 1)
+    await until("child journal", () => titleOf(tab.dom.get("h-session")) === "Session 2" && entriesOf(tab).length === 1)
     expect(tab.active()).toBe("h-session")
     expect(entriesOf(tab)[0]!.textContent).toContain("agent-1")
-    expect(linksIn(tab, "parent").map(link => link.textContent)).toEqual(["Session 1"])
+    expect(linksIn(tab, "parent").map(titleOf)).toEqual(["Session 1"])
     expect([tab.dom.visible("parent-row"), tab.dom.visible("children-row"), tab.dom.visible("return")]).toEqual([true, false, true])
-    expect(tab.dom.text("return")).toBe("Back to Session 1")
+    // The return names where it leads in two parts: fixed words, then the Session's title on its own line.
+    expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 1"))
+    expect(titleOf(tab.dom.get("return"))).toBe("Session 1")
     expect(tab.history.index).toBe(2)
     expect(JSON.parse(tab.sent.at(-1)!.body)).toEqual({ handle: expect.stringMatching(/^[a-f0-9]{64}$/) })
     expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null, "true", null, null]) // The rail marks the Session on screen.
     // The return goes to the originating journal and puts focus back on the link that opened the child.
     tab.click("return")
-    await until("returned", () => tab.dom.text("h-session") === "Session 1" && tab.dom.views()[0] === "session")
+    await until("returned", () => titleOf(tab.dom.get("h-session")) === "Session 1" && tab.dom.views()[0] === "session")
     await until("focus restored", () => tab.dom.active === linksIn(tab, "children")[0])
     expect(tab.history.index).toBe(1)
     expect(tab.dom.visible("return")).toBe(false)
     // Forward goes to the child again; its own Parent link opens the parent as a new destination with its own named return.
     tab.history.forward()
-    await until("forward to child", () => tab.dom.text("h-session") === "Session 2" && tab.active() === "h-session")
+    await until("forward to child", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.active() === "h-session")
     linksIn(tab, "parent")[0]!.click()
-    await until("parent again", () => tab.dom.text("h-session") === "Session 1" && tab.history.index === 3)
-    expect(tab.dom.text("return")).toBe("Back to Session 2")
+    await until("parent again", () => titleOf(tab.dom.get("h-session")) === "Session 1" && tab.history.index === 3)
+    expect(tab.dom.text("return")).toBe("Back to Session " + named("Session 2"))
     tab.history.back()
-    await until("child with parent link focused", () => tab.dom.text("h-session") === "Session 2" && tab.dom.active === linksIn(tab, "parent")[0])
+    await until("child with parent link focused", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.active === linksIn(tab, "parent")[0])
     // Back to Sessions from a Session reached through a link lands on the list as a new destination and keeps Back and Forward in order.
     const index = tab.history.index
     tab.click("back")
@@ -1235,20 +1251,20 @@ test("a family link may open a Session the list does not show, which the rail do
     expect(tab.dom.labels()).not.toContain("Session 57")
     tab.open("Session 1")
     await until("journal", () => entriesOf(tab).length === 1)
-    expect(linksIn(tab, "parent").map(link => link.textContent)).toEqual(["Session 51"])
+    expect(linksIn(tab, "parent").map(titleOf)).toEqual(["Session 57"])
     linksIn(tab, "parent")[0]!.click()
-    await until("outside the list", () => tab.dom.text("h-session") === "Session 51" && entriesOf(tab).length === 1)
+    await until("outside the list", () => titleOf(tab.dom.get("h-session")) === "Session 57" && entriesOf(tab).length === 1)
     expect(entriesOf(tab)[0]!.textContent).toContain("architect")
     expect(tab.dom.links().map(link => link.getAttribute("aria-current")).every(current => current === null)).toBe(true) // The rail marks nothing.
-    expect(linksIn(tab, "children").map(link => link.textContent)).toEqual(["Session 1"])
+    expect(linksIn(tab, "children").map(titleOf)).toEqual(["Session 1"])
     // With no link for it in the list, Back to Sessions lands on the list heading rather than failing.
     tab.click("back")
     await until("list heading", () => tab.dom.views()[0] === "list" && tab.active() === "h-list")
     // Browser Back and Forward re-read the Session that is not in the list.
     tab.history.back()
-    await until("back to it", () => tab.dom.text("h-session") === "Session 51")
+    await until("back to it", () => titleOf(tab.dom.get("h-session")) === "Session 57")
     tab.history.back()
-    await until("back to child", () => tab.dom.text("h-session") === "Session 1")
+    await until("back to child", () => titleOf(tab.dom.get("h-session")) === "Session 1")
   })
 })
 
@@ -1260,10 +1276,14 @@ test("every control in the journal is a native link or button in reading order, 
     const tab = await openTab(origin)
     await until("list", () => tab.dom.labels().length === 3)
     tab.open("Session 1")
-    await until("journal", () => entriesOf(tab).length === 50)
+    await until("journal and records", () => entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
     const session = tab.dom.get("view-session")
     const controls = session.descendants().filter(node => node.tag === "a" || node.tag === "button").filter(node => tab.dom.rendered(node))
-    expect(controls.map(node => node.tag + ":" + (node.id || node.textContent))).toEqual(["a:Session 2", "a:Session 3", ...Array.from({ length: 50 }, (_, i) => `button:eb-${i}`), "button:more", "a:back"])
+    // Family links, then the records' child links (each says its group and row outside its title), then the entries and the way back.
+    expect(controls.map(node => node.tag + ":" + (node.id || node.textContent))).toEqual([
+      `a:${named("Session 2")}Child Sessions · row 1`, `a:${named("Session 3")}Child Sessions · row 2`,
+      `a:${named("Session 2")}Skill-load records · child row 1`, `a:${named("Session 3")}Skill-load records · child row 2`,
+      ...Array.from({ length: 50 }, (_, i) => `button:eb-${i}`), "button:more", "a:back"])
     for (const control of controls) {
       expect(control.getAttribute("tabindex")).toBeNull()
       expect(control.getAttribute("role")).toBeNull()
@@ -1288,7 +1308,7 @@ test("later activity is appended with focus on its first entry, and a failure or
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 50)
     expect(tab.dom.visible("more")).toBe(true)
-    expect(tab.dom.text("announce")).toBe("Session 1. 50 entries shown. More activity is available.")
+    expect(tab.dom.text("announce")).toBe("Session. 50 entries shown. More activity is available.")
     tab.setNetwork(false)
     tab.click("more")
     await until("failure", () => tab.dom.visible("open-status"))
@@ -1336,13 +1356,15 @@ test("later activity is appended with focus on its first entry, and a failure or
 })
 
 test("the page accepts only the exact journal answer: every other shape is one plain failure with nothing rendered", async () => {
-  const good = { session: { handle: hex("a"), label: "Session 1" }, parent: null, children: [], facts: [{ kind: "claim", recorded_at: "2026-12-10T12:00:00.000Z", agent: "reviewer" }], continuation: null }
+  const good = { session: { handle: hex("a"), title: "Session 1" }, parent: null, children: [], facts: [{ kind: "claim", recorded_at: "2026-12-10T12:00:00.000Z", agent: "reviewer" }], continuation: null }
   const fact = good.facts[0]!
   const bad: Array<[string, unknown]> = [
     ["extra top-level key", { ...good, record_id: "x" }], ["missing key", { session: good.session, parent: null, children: [], facts: [] }],
-    ["hostile label", { ...good, session: { handle: hex("a"), label: "<img src=x onerror=alert(1)>" } }], ["short handle", { ...good, session: { handle: "abc", label: "Session 1" } }],
-    ["extra link key", { ...good, parent: { handle: hex("b"), label: "Session 2", id: "ses_x" } }], ["hostile parent", { ...good, parent: { handle: hex("b"), label: "<b>x</b>" } }],
-    ["children not an array", { ...good, children: "Session 2" }], ["children over bound", { ...good, children: Array.from({ length: 51 }, () => ({ handle: hex("c"), label: "Session 3" })) }],
+    ["the retired label", { ...good, session: { handle: hex("a"), label: "Session 1" } }], ["a title with a line break", { ...good, session: { handle: hex("a"), title: "Session\n1" } }],
+    ["short handle", { ...good, session: { handle: "abc", title: "Session 1" } }],
+    ["extra link key", { ...good, parent: { handle: hex("b"), title: "Session 2", id: "ses_x" } }], ["a parent title that is not text", { ...good, parent: { handle: hex("b"), title: { text: "<b>x</b>" } } }],
+    ["a child title over 512 units", { ...good, children: [{ handle: hex("b"), title: "x".repeat(513) }] }],
+    ["children not an array", { ...good, children: "Session 2" }], ["children over bound", { ...good, children: Array.from({ length: 51 }, () => ({ handle: hex("c"), title: "Session 3" })) }],
     ["facts over bound", { ...good, facts: Array.from({ length: 51 }, () => fact) }], ["extra fact key", { ...good, facts: [{ ...fact, record_id: "x" }] }],
     ["missing fact key", { ...good, facts: [{ kind: "claim", recorded_at: fact.recorded_at }] }], ["unknown kind", { ...good, facts: [{ ...fact, kind: "tool-finished:error" }] }],
     ["prototype kind", { ...good, facts: [{ ...fact, kind: "constructor" }] }], ["agent with space", { ...good, facts: [{ ...fact, agent: "bad agent" }] }],
@@ -1352,7 +1374,7 @@ test("the page accepts only the exact journal answer: every other shape is one p
     ["array body", []], ["text body", "ses_secret"],
   ]
   // Every case answers for the Session that was asked about, except the two that are about the Session link itself.
-  const ownSession = new Set(["hostile label", "short handle"])
+  const ownSession = new Set(["the retired label", "a title with a line break", "short handle"])
   for (const [name, body] of bad) {
     await withSite(nativeInventory(rowsOf(1)), async origin => {
       const tab = await openTab(origin, (path, request) => path !== "/catalog/session/timeline" ? undefined
@@ -1369,7 +1391,7 @@ test("the page accepts only the exact journal answer: every other shape is one p
   // The same exactness holds for a later page, and a handle other than the one asked about is never displayed.
   await withSite(nativeInventory(rowsOf(1)), async origin => {
     const tab = await openTab(origin, crafted("Session 1", request => request.continuation === undefined
-      ? { facts: [fact], continuation: hex("d") } : { session: { handle: hex("e"), label: "Session 1" }, facts: [fact] }))
+      ? { facts: [fact], continuation: hex("d") } : { session: { handle: hex("e"), title: "Session 1" }, facts: [fact] }))
     await until("list", () => tab.dom.labels().length === 1)
     tab.open("Session 1")
     await until("first page", () => entriesOf(tab).length === 1)
@@ -1391,13 +1413,13 @@ test("a failed read of a link's destination keeps the reader on the journal with
     tab.setNetwork(false)
     link.click()
     await until("notice", () => tab.dom.visible("open-status"))
-    expect(tab.dom.text("open-status")).toContain("Couldn't open Session 2.")
-    expect(tab.dom.text("h-session")).toBe("Session 1")
+    expect(tab.dom.text("open-status")).toContain("Couldn't open this Session.")
+    expect(titleOf(tab.dom.get("h-session"))).toBe("Session 1")
     expect(tab.dom.active).toBe(link)
     expect(tab.history.index).toBe(1)
     tab.setNetwork(true)
     link.click()
-    await until("opens after the failure", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("open-status") === false)
+    await until("opens after the failure", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.visible("open-status") === false)
   })
 })
 
@@ -1413,7 +1435,7 @@ test("at 320 px the journal, its family links and long agent names stay in the o
     expect(tab.dom.rendered(linksIn(tab, "children")[0])).toBe(true)
     expect(entriesOf(tab)[0]!.textContent).toContain("x".repeat(64)) // Never truncated.
     linksIn(tab, "children")[0]!.click()
-    await until("child", () => tab.dom.text("h-session") === "Session 2" && tab.dom.visible("return"))
+    await until("child", () => titleOf(tab.dom.get("h-session")) === "Session 2" && tab.dom.visible("return"))
     expect(tab.dom.rendered(linksIn(tab, "parent")[0])).toBe(true)
     tab.click("back")
     await until("list", () => tab.dom.views()[0] === "list" && tab.dom.rendered(tab.dom.links()[1]))

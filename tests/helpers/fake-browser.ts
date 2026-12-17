@@ -63,6 +63,8 @@ export class FakeNode extends Events {
   }
   getBoundingClientRect() { return this.dom.rect(this) }
   contains(other: FakeNode | undefined): boolean { return !!other && (other === this || this.contains(other.parent)) }
+  /** Whether the node is still part of the page (attached through its parents to the root), as a browser's `isConnected`. */
+  get isConnected(): boolean { return this.tag === "#root" || (!!this.parent && this.parent.isConnected) }
   click() {
     if (!this.dom.rendered(this)) return
     this.dispatch("click", { preventDefault() {} })
@@ -115,6 +117,22 @@ function displayRules(css: string, viewport: number): DisplayRule[] {
   walk(css)
   return rules
 }
+
+/** The fixed words of a Session's name (DS-004 "Session titles and lookalikes"): the prefix, and the one text for a missing title. */
+export const TITLE_PREFIX = "OpenCode title: "
+export const NO_TITLE = "Title unavailable"
+/** What a name shows for a title (or for none). */
+export const named = (title: string | null) => title === null ? NO_TITLE : TITLE_PREFIX + title
+/** The name element a control holds (the page paints every Session name into one), or undefined. */
+export const nameIn = (node: FakeNode) => node.descendants().find(child => child.className === "name")
+/** The title a control shows, without the prefix: the text of its isolated title, or "Title unavailable". */
+export const titleOf = (node: FakeNode) => {
+  const name = nameIn(node)
+  const title = name?.children.find(child => child.tag === "bdi")
+  return name ? (title ? title.textContent : name.textContent) : node.textContent
+}
+/** The cue a control gives outside the title (its position in its group), or "". */
+export const cueIn = (node: FakeNode) => node.descendants().find(child => child.className === "cue")?.textContent ?? ""
 
 export class FakeDom {
   readonly byId = new Map<string, FakeNode>()
@@ -238,7 +256,10 @@ export class FakeDom {
   views() { return ["list", "session", "changed", "unavailable"].filter(name => this.rendered(this.get(name === "unavailable" ? "view-unavailable" : `view-${name}`))) }
   text(id: string) { return this.get(id).textContent }
   links() { return this.get("sessions").descendants().filter(node => node.tag === "a") }
-  labels() { return this.links().map(node => node.textContent) }
+  /** The title each rail link shows ("Title unavailable" when it has none). */
+  labels() { return this.links().map(titleOf) }
+  /** The cue each rail link gives outside its title. */
+  cues() { return this.links().map(cueIn) }
   visible(id: string) { return this.rendered(this.get(id)) }
   all() { return [...this.root.descendants()].flatMap(node => node.strings()).concat(this.title) }
 }
@@ -312,14 +333,18 @@ export async function openTab(origin: string, intercept?: Intercept, viewport = 
   return {
     html, script, dom, history, sent,
     count: (path: string) => sent.filter(request => request.path === path).length,
-    active: () => dom.active?.id || dom.active?.textContent,
+    /** What has focus: its id, else the title it shows (a Session link), else its text. */
+    active: () => dom.active?.id || (dom.active ? titleOf(dom.active) : undefined),
     click: (id: string) => dom.get(id).click(),
-    open: (label: string) => dom.links().find(node => node.textContent === label)!.click(),
+    /** Opens the first rail link that shows this title. */
+    open: (label: string) => dom.links().find(node => titleOf(node) === label)!.click(),
+    openRow: (index: number) => dom.links()[index]!.click(),
     setNetwork: (up: boolean) => { fail = !up },
   }
 }
 
-export const rowsOf = (count: number, extra: Partial<NativeRow> = {}): NativeRow[] => Array.from({ length: count }, (_, i) => ({ id: `ses_${i}`, ...extra }))
+/** Rows titled "Session 1", "Session 2", ... unless `extra` gives a title: the names the page shows are the titles, so the rows must have some. */
+export const rowsOf = (count: number, extra: Partial<NativeRow> = {}): NativeRow[] => Array.from({ length: count }, (_, i) => ({ id: `ses_${i}`, title: `Session ${i + 1}`, ...extra }))
 
 // The site serves the real catalog and the real Session journal over a real Store and witness;
 // `site` writes facts the way the plugin's hooks do and holds the family reads.

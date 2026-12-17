@@ -33,8 +33,8 @@ const action = (o: RetainedOwner, session: string, title: string, tasks: string[
   return created
 }
 const classify = (o: RetainedOwner, id: string) => o.db.query("UPDATE ledger SET data=json_set(data,'$.data.semantic_v1',json('{}')) WHERE id=?").run(id)
-/** An answer with the opaque, per-owner handles and labels removed, so two owners' answers can be compared. */
-const plain = (text: string) => JSON.stringify(JSON.parse(text), (key, value) => key === "handle" || key === "label" ? undefined : value)
+/** An answer with the opaque, per-owner handles removed, so two owners' answers can be compared. Titles are kept: they are the Session's own. */
+const plain = (text: string) => JSON.stringify(JSON.parse(text), (key, value) => key === "handle" ? undefined : value)
 const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 
 test("S1 counts equal the journal's facts across every page at one boundary: totals, per-skill-and-agent tallies, content checks and work as the entry route shows them", async () => {
@@ -186,11 +186,11 @@ const freshAnswer = async (o: RetainedOwner, id: string) => {
   expect(bytes).toHaveLength(1)
   return bytes[0]!
 }
-/** Opaque handles removed; the visible "Session N" labels kept, so numbering differences show. */
+/** Opaque handles removed; the visible titles kept. */
 const withoutHandlesOnly = (text: string) => JSON.stringify(JSON.parse(text), (key, value) => key === "handle" ? undefined : value)
 
-test("S4b a child that is not eligible is never issued a handle: no label number, no handle slot and no budget is spent on it, before or after the selected Session's own check", async () => {
-  const hidden: NativeRow = { id: "ses_big", parentID: "ses_p" }
+test("S4b a child that is not eligible is never issued a handle: no handle slot and no budget is spent on it, before or after the selected Session's own check", async () => {
+  const hidden: NativeRow = { id: "ses_big", parentID: "ses_p", title: "Hidden child" }
   const write = (o: RetainedOwner, withHidden: boolean) => {
     call(o, "ses_p", "coder", "p1"); load(o, "ses_p", "coder", "tdd", 10); load(o, "ses_c2", "reviewer", "two", 30)
     if (!withHidden) return
@@ -199,14 +199,14 @@ test("S4b a child that is not eligible is never issued a handle: no label number
   }
   const answers: string[] = []
   // The unseen over-bound child comes FIRST in the host's list; its visible peer is reached with fresh handles.
-  await withFreshOwner([{ id: "ses_p" }, hidden, { id: "ses_c2", parentID: "ses_p" }], async o => {
+  await withFreshOwner([{ id: "ses_p", title: "Parent" }, hidden, { id: "ses_c2", parentID: "ses_p", title: "Child two" }], async o => {
     write(o, true); answers.push(await freshAnswer(o, "ses_p"))
-    expect(o.inventory.handles.entry("ses_big")).toBeUndefined()
-    expect(o.inventory.handles.issue("probe")!.label).toBe("Session 3") // p, c2, and now the probe: the hidden child took no number.
+    expect(o.inventory.handles.entry("ses_big")).toBeUndefined() // The hidden child took no handle slot, and none of its text is in the answer.
+    expect(answers[0]).not.toContain("Hidden child")
   }, { rows: 8 })
-  await withFreshOwner([{ id: "ses_p" }, { id: "ses_c2", parentID: "ses_p" }], async o => { write(o, false); answers.push(await freshAnswer(o, "ses_p")) }, { rows: 8 })
+  await withFreshOwner([{ id: "ses_p", title: "Parent" }, { id: "ses_c2", parentID: "ses_p", title: "Child two" }], async o => { write(o, false); answers.push(await freshAnswer(o, "ses_p")) }, { rows: 8 })
   expect(withoutHandlesOnly(answers[0]!)).toBe(withoutHandlesOnly(answers[1]!))
-  expect(JSON.parse(answers[0]!).members.map((m: any) => [m.session.label, m.relation, m.counted, m.skill_loads])).toEqual([["Session 1", "selected", true, 1], ["Session 2", "child", true, 1]])
+  expect(JSON.parse(answers[0]!).members.map((m: any) => [m.session.title, m.relation, m.counted, m.skill_loads])).toEqual([["Parent", "selected", true, 1], ["Child two", "child", true, 1]])
   // One handle slot left: the hidden child must not take it from the visible one.
   await withFreshOwner([{ id: "ses_p" }, hidden, { id: "ses_c2", parentID: "ses_p" }], async o => {
     write(o, true)
@@ -333,8 +333,9 @@ test("S8 the wire is a closed key set with no record ID, ledger position, digest
     load(o, "ses_child_native", "coder", "tdd", 20)
     const text = await o.statistics("ses_NATIVE_ID_do_not_leak"), body = JSON.parse(text)
     expect(Object.keys(body)).toEqual(["session", "children_read", "members"])
-    expect(Object.keys(body.session)).toEqual(["handle", "label"])
+    expect(Object.keys(body.session)).toEqual(["handle", "title"])
     for (const member of body.members) {
+      expect(Object.keys(member.session)).toEqual(["handle", "title"])
       expect(Object.keys(member)).toEqual(COUNTED_KEYS)
       expect(Object.keys(member.skill_tool_calls)).toEqual(["completed", "error"])
       for (const group of member.groups) { expect(Object.keys(group)).toEqual(GROUP_KEYS); expect(Object.keys(group.content_check)).toEqual(["included", "not_included", "not_checked"]) }

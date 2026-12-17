@@ -150,7 +150,7 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
           ? { data: [row("ses_native_one", { time: { archived: 3 } }), row("ses_native_foreign", { projectID: "other" })], cursor: { next: "after-one" } }
           : { data: [], cursor: { next: null } }
       },
-      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, projectID: "replay-206", location: { directory: root } }),
+      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, projectID: "replay-206", location: { directory: root }, title: "private title " + sessionID }),
       hook: async (name: string, fn: any) => {
       // OpenCode composes multiple handlers for the same native hook. A Map
       // keyed only by name incorrectly overwrites an established deny handler
@@ -251,12 +251,14 @@ test("public plugin serves the live owner's neutral Session catalog with no pair
     expect(html.toLowerCase()).not.toContain("pair")
     expect((await post("/pair/challenge", {})).status).toBe(404)
     // The ordinary entrypoint reaches the real core owner: its native list is read with the project filter only.
-    const sessions = await (await post("/catalog/sessions", {})).json() as { status: string; rows: Array<{ handle: string; label: string }>; coverage: string }
-    expect(sessions).toMatchObject({ status: "ok", rows: [{ label: "Session 1" }], coverage: "end-reached", continuation: null })
+    const sessions = await (await post("/catalog/sessions", {})).json() as { status: string; rows: Array<{ handle: string; title: string | null }>; coverage: string }
+    expect(sessions).toMatchObject({ status: "ok", rows: [{ title: "private title ses_native_one" }], coverage: "end-reached", continuation: null })
     expect(sessions.rows).toHaveLength(1)
     expect(fixture.nativeListRequests).toEqual([{ project: "replay-206", limit: 50 }, { project: "replay-206", limit: 50, cursor: "after-one" }])
-    expect(JSON.stringify(sessions)).not.toMatch(/ses_native|private title|archived/)
-    expect(await (await post("/catalog/session", { handle: sessions.rows[0]!.handle })).json()).toEqual({ status: "ok", label: "Session 1" })
+    // The exact title is the one released field; the native ID inside this fixture's title is part of that text, and the foreign Session is not here.
+    expect(JSON.stringify(sessions)).not.toMatch(/ses_native_foreign|archived/)
+    expect(JSON.stringify({ ...sessions, rows: sessions.rows.map(row => row.handle) })).not.toMatch(/ses_native|private title/)
+    expect(await (await post("/catalog/session", { handle: sessions.rows[0]!.handle })).json()).toEqual({ status: "ok", title: "private title ses_native_one" })
     // The same entry point serves the live owner's Session journal behind the same gate (ADR-005 section B, ADR-007): the Session is
     // admitted and has no retained rows, so an empty retained journal; this fixture's host is not the qualified one, so no family.
     // A forged handle is the one unavailable answer.

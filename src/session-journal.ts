@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import type { EngineeringHistory, SessionTimelinePosition } from "./engineering-history.js"
 import { releasedFact, SESSION_TIMELINE_LIMITS } from "./engineering-history.js"
 import { releasedEntry, releasedRetainedFact, releasedSkillStatistics, type JournalPosition, type JournalTarget, type WireLink } from "./retained-journal.js"
-import { createSessionAdmission, type EntryHandles, type SessionHandles } from "./session-catalog.js"
+import { createSessionAdmission, type EntryHandles, type SessionHandles, type SessionIdentity } from "./session-catalog.js"
 import type { SessionWitness } from "./session-witness.js"
 
 // The Session journal of ONE live plugin instance (ADR-005 section B, ADR-007).
@@ -21,7 +21,8 @@ import type { SessionWitness } from "./session-witness.js"
 // admission read and the hand-over is not detected by that answer, which contains only rows
 // committed before admission was confirmed. No answer claims to be current when sent.
 //
-// A link is a handle and a "Session N" label, never a native ID. No record ID, ledger sequence,
+// A link is a Session identity (a handle and the exact current title of a Session this very request admitted, or null), never a
+// native ID (ARS-022). No record ID, ledger sequence,
 // digest, native identifier, tool input or output, count of omitted links or gap leaves this module.
 // The ordering rule is owned here, not by the listener. Every route ends in ONE synchronous block
 // with no await, callback or timer; it hands the bytes to the response in the same turn.
@@ -49,10 +50,14 @@ export interface SessionJournal {
   statistics(handle: string, send: (json: string) => void): Promise<void>
 }
 
-type Link = { handle: string; label: string }
+type Link = SessionIdentity
 type Scope = "retained" | "this-instance"
-/** Native IDs of the family links read before the synchronous block; unverified until it runs. */
-type Family = { scope: Scope; parent: string | undefined; children: string[] }
+/**
+ * A family Session read before the synchronous block: its native ID, and the native record THIS request admitted for it (only the
+ * retained family has one). Unverified until the block runs; neither the ID nor the record outlives the request.
+ */
+type Named = { id: string; admitted?: Record<string, unknown> }
+type Family = { scope: Scope; parent: Named | undefined; children: Named[] }
 type Position = { native: string; scope: Scope; after: JournalPosition | SessionTimelinePosition }
 
 export function createSessionJournal(deps: {
@@ -100,42 +105,45 @@ export function createSessionJournal(deps: {
   const readWitnessFamily = async (native: string, own: Record<string, unknown> | undefined): Promise<Family> => {
     const candidates = deps.witness.sessions().filter(id => id !== native).slice(0, FAMILY_READ_BOUND - 1)
     const reads = await Promise.all(candidates.map(parentOf))
-    return { scope: "this-instance", parent: own ? parentOfRecord(native, own) : undefined, children: candidates.filter((_, index) => reads[index] === native) }
+    const parent = own ? parentOfRecord(native, own) : undefined
+    return { scope: "this-instance", parent: parent === undefined ? undefined : { id: parent }, children: candidates.filter((_, index) => reads[index] === native).map(id => ({ id })) }
   }
 
   // Retained family reads (ADR-007 "Family links", B1): a parent or child counts only when it is admitted in THIS request,
   // is no fork and is local. Whether the native child list is complete on the qualified host is unverified: no completeness is claimed.
-  const readRetainedChildren = async (native: string): Promise<string[]> => {
-    const children: string[] = []
+  const readRetainedChildren = async (native: string): Promise<Named[]> => {
+    const children: Named[] = []
     try {
       for (const row of (await deps.children(native)).slice(0, 50)) {
         const child = row && typeof row === "object" ? row as Record<string, unknown> : undefined
+        // The child-list row that passed these checks and `isLocal` is the record that admitted the child (ARS-022 section 4).
         if (child && typeof child.id === "string" && child.id !== native && child.parentID === native && (child.fork === undefined || child.fork === null)
-          && !children.includes(child.id) && await deps.isLocal(child)) children.push(child.id)
+          && !children.some(known => known.id === child.id) && await deps.isLocal(child)) children.push({ id: child.id, admitted: child })
       }
     } catch { /* A failed read omits only the links it would have made. */ }
     return children
   }
   const readRetainedFamily = async (native: string, session: Record<string, unknown>): Promise<Family> => {
     const parentID = parentOfRecord(native, session)
-    const parent = parentID !== undefined && (await admit(parentID)).admitted ? parentID : undefined
+    const parentAdmission = parentID === undefined ? undefined : await admit(parentID)
+    const parent = parentID !== undefined && parentAdmission?.admitted ? { id: parentID, admitted: parentAdmission.session } : undefined
     return { scope: "retained", parent, children: await readRetainedChildren(native) }
   }
 
-  const label = (id: string): Link | undefined => {
-    const entry = deps.handles.issue(id)
-    return entry && { handle: entry.handle, label: entry.label }
-  }
+  // The identity of a Session named in a response: with the record that admitted it in this request, if any.
+  const identityOf = (named: Named): Link | undefined => deps.handles.identity(named.id, named.admitted)
 
   // One synchronous block: no await, callback or timer.
-  const release = (handle: string, continuation: string | undefined, read: { boundary: number | undefined; admitted: boolean; family: Family | undefined }): string => {
+  const release = (handle: string, continuation: string | undefined, read: { boundary: number | undefined; admitted: boolean; session?: Record<string, unknown>; family: Family | undefined }): string => {
     if (!deps.handles.live()) return UNAVAILABLE_BODY
     const native = deps.handles.nativeOf(handle)
-    const self = native === undefined ? undefined : deps.handles.entry(native)
-    if (native === undefined || !self) return UNAVAILABLE_BODY
+    if (native === undefined || !deps.handles.entry(native)) return UNAVAILABLE_BODY
     const scope: Scope | undefined = read.admitted && read.boundary !== undefined ? "retained"
       : deps.witness.state === "active" && deps.witness.hasRows(native) ? "this-instance" : undefined
     if (scope === undefined) return UNAVAILABLE_BODY
+    // Only the retained journal names its Session by title: its own admission read is the record. The instance-only journal names nobody.
+    const self = deps.handles.identity(native, scope === "retained" ? read.session : undefined)
+    if (!self) return UNAVAILABLE_BODY
     let after: JournalPosition | SessionTimelinePosition | undefined
     if (continuation !== undefined) {
       // A continuation from one scope is refused in the other: the page shows "This view changed".
@@ -148,7 +156,7 @@ export function createSessionJournal(deps: {
       const boundary = read.boundary!
       // The family targets' eligibility is asked of the SAME owner snapshot that reads this page (`page.family`): reading it afterwards would let
       // another connection commit in between. Each target was admitted in this request (`family`); only an eligible one is linked.
-      const named = family ? [...(family.parent === undefined ? [] : [family.parent]), ...family.children] : []
+      const named = family ? [...(family.parent === undefined ? [] : [family.parent.id]), ...family.children.map(child => child.id)] : []
       const page = deps.history.sessionJournal({ session_id: native, boundary, ...(after ? { after: after as JournalPosition } : {}), limit: JOURNAL_PAGE_LIMIT,
         ...(named.length ? { family: named } : {}) })
       if (page.status !== "available") return UNAVAILABLE_BODY
@@ -160,14 +168,14 @@ export function createSessionJournal(deps: {
       }
       // A link needs the target's own journal eligible (classification admitted, within its row bound) and its admission, which `family`
       // carries from this request. Otherwise it is left out without a trace.
-      const link = (id: string): Link | undefined => page.family.includes(id) ? label(id) : undefined
+      const link = (target: Named): Link | undefined => page.family.includes(target.id) ? identityOf(target) : undefined
       let parent: Link | null = null
       const children: Link[] = []
       if (family) {
         parent = family.parent === undefined ? null : link(family.parent) ?? null
         for (const child of family.children) { const entry = link(child); if (entry) children.push(entry) }
       }
-      return JSON.stringify({ session: { handle: self.handle, label: self.label }, scope, parent, children, facts,
+      return JSON.stringify({ session: self, scope, parent, children, facts,
         continuation: page.next_after === null ? null : remember({ native, scope, after: page.next_after }) })
     }
     // `this-instance`: ADR-005 section B, as M1 shipped it.
@@ -175,14 +183,14 @@ export function createSessionJournal(deps: {
     if (page.status !== "available") return UNAVAILABLE_BODY
     // A link needs BOTH journals independently eligible now: the same verification of every admitted row, of the
     // target as of the requested Session, runs here, before a handle is issued.
-    const link = (id: string): Link | undefined => deps.witness.hasRows(native) && deps.witness.eligible(id) ? label(id) : undefined
+    const link = (target: Named): Link | undefined => deps.witness.hasRows(native) && deps.witness.eligible(target.id) ? identityOf(target) : undefined
     let parent: Link | null = null
     const children: Link[] = []
     if (family) {
       parent = family.parent === undefined ? null : link(family.parent) ?? null
       for (const child of family.children) { const entry = link(child); if (entry) children.push(entry) }
     }
-    return JSON.stringify({ session: { handle: self.handle, label: self.label }, scope, parent, children, facts: page.events.map(releasedFact),
+    return JSON.stringify({ session: self, scope, parent, children, facts: page.events.map(releasedFact),
       continuation: page.next_after === null ? null : remember({ native, scope, after: page.next_after }) })
   }
 
@@ -207,7 +215,7 @@ export function createSessionJournal(deps: {
 
   return {
     async statistics(handle, send) {
-      let read: { boundary: number; admitted: boolean; children: string[] } | undefined
+      let read: { boundary: number; admitted: boolean; session?: Record<string, unknown>; children: Named[] } | undefined
       try {
         const native = deps.handles.nativeOf(handle)
         if (native !== undefined && deps.handles.live()) {
@@ -215,7 +223,8 @@ export function createSessionJournal(deps: {
           // A Session that is not admitted has no statistics, even if this instance witnessed rows for it: counts never fall back.
           const boundary = deps.history.ledgerBoundary()
           const admission = await admit(native)
-          read = { boundary, admitted: admission.admitted, children: admission.admitted && deps.familyQualified ? await readRetainedChildren(native) : [] }
+          read = { boundary, admitted: admission.admitted, ...(admission.admitted ? { session: admission.session } : {}),
+            children: admission.admitted && deps.familyQualified ? await readRetainedChildren(native) : [] }
         }
       } catch (error) {
         if (deps.handles.live()) deps.report(`Dashboard Session journal failed (${error instanceof Error ? error.name : "error"})`)
@@ -224,24 +233,26 @@ export function createSessionJournal(deps: {
       finish(send, () => {
         if (!deps.handles.live() || !read?.admitted) return UNAVAILABLE_BODY
         const native = deps.handles.nativeOf(handle)
-        const self = native === undefined ? undefined : deps.handles.entry(native)
+        const self = native === undefined || !deps.handles.entry(native) ? undefined : deps.handles.identity(native, read.session)
         if (native === undefined || !self) return UNAVAILABLE_BODY
         // A child is issued its handle only once it is eligible in the SAME snapshot that counts it (and the selected Session is eligible), so
-        // an omitted child takes no handle slot or label number, and a child that cannot be issued one is never counted or charged to the budget.
+        // an omitted child takes no handle slot, and a child that cannot be issued one is never counted or charged to the budget.
+        // Each member is named from the record that admitted it in this request: the Session's own read, or its child-list row.
+        const admitted = new Map<string, Record<string, unknown> | undefined>([[native, read.session], ...read.children.map(child => [child.id, child.admitted] as const)])
         const handleOf = new Map<string, Link>()
-        const answer = deps.history.sessionSkillStatistics({ members: [native, ...read.children], boundary: read.boundary, issue: id => {
-          const issued = label(id)
+        const answer = deps.history.sessionSkillStatistics({ members: [native, ...read.children.map(child => child.id)], boundary: read.boundary, issue: id => {
+          const issued = deps.handles.identity(id, admitted.get(id))
           if (issued) handleOf.set(id, issued)
           return issued !== undefined
         } })
         if (answer.status !== "available") return UNAVAILABLE_BODY
-        return JSON.stringify({ session: { handle: self.handle, label: self.label }, children_read: deps.familyQualified,
+        return JSON.stringify({ session: self, children_read: deps.familyQualified,
           members: answer.members.map(member => releasedSkillStatistics(member, handleOf.get(member.session_id) ?? self)) })
       })
     },
 
     async respond(handle, continuation, send) {
-      let read: { boundary: number | undefined; admitted: boolean; family: Family | undefined } = { boundary: undefined, admitted: false, family: undefined }
+      let read: { boundary: number | undefined; admitted: boolean; session?: Record<string, unknown>; family: Family | undefined } = { boundary: undefined, admitted: false, family: undefined }
       try {
         const native = deps.handles.nativeOf(handle)
         if (native !== undefined && deps.handles.live()) {
@@ -249,7 +260,7 @@ export function createSessionJournal(deps: {
           const boundary = deps.history.ledgerBoundary()
           // 2. Admission, now. Family reads run only on the exact qualified host, and only for the first page.
           const admission = await admit(native)
-          read = { boundary, admitted: admission.admitted, family: undefined }
+          read = { boundary, admitted: admission.admitted, ...(admission.admitted ? { session: admission.session } : {}), family: undefined }
           if (continuation === undefined && deps.familyQualified) {
             if (admission.admitted) read.family = await readRetainedFamily(native, admission.session!)
             else if (deps.witness.hasRows(native)) read.family = await readWitnessFamily(native, admission.session)
@@ -264,7 +275,7 @@ export function createSessionJournal(deps: {
     },
 
     async entry(handle, entry, send) {
-      let read: { boundary: number; admitted: boolean; question?: { session_id: string; boundary: number; admitted: boolean } } | undefined
+      let read: { boundary: number; admitted: boolean; session?: Record<string, unknown>; question?: { session_id: string; boundary: number; admitted: boolean } } | undefined
       try {
         const native = deps.handles.nativeOf(handle)
         const content = native === undefined ? undefined : deps.entries.open(entry, native)
@@ -274,7 +285,7 @@ export function createSessionJournal(deps: {
           const asked = deps.history.answerQuestionSession({ session_id: native, boundary, record_id: content.record_id, seq: content.seq })
           // 2. Admission of the Session and, when the question's Session differs, of that one. At most two native reads, none for citations.
           const own = await admit(native)
-          read = { boundary, admitted: own.admitted }
+          read = { boundary, admitted: own.admitted, ...(own.admitted ? { session: own.session } : {}) }
           if (own.admitted && asked !== undefined) {
             if (asked === native) read.question = { session_id: native, boundary, admitted: true }
             else {
@@ -290,13 +301,13 @@ export function createSessionJournal(deps: {
       finish(send, () => {
         if (!deps.handles.live() || !read?.admitted) return UNAVAILABLE_BODY
         const native = deps.handles.nativeOf(handle)
-        const self = native === undefined ? undefined : deps.handles.entry(native)
+        const self = native === undefined || !deps.handles.entry(native) ? undefined : deps.handles.identity(native, read.session)
         const content = native === undefined ? undefined : deps.entries.open(entry, native)
         if (native === undefined || !self || !content) return UNAVAILABLE_BODY
         const detail = deps.history.sessionEntry({ session_id: native, boundary: read.boundary, record_id: content.record_id, seq: content.seq,
           sha256: content.sha256, ...(read.question ? { question: read.question } : {}) })
         if (detail.status !== "available") return UNAVAILABLE_BODY
-        return JSON.stringify({ session: { handle: self.handle, label: self.label }, entry: releasedEntry(detail.entry, wireLink(native)) })
+        return JSON.stringify({ session: self, entry: releasedEntry(detail.entry, wireLink(native)) })
       })
     },
   }

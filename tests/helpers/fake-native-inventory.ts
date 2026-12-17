@@ -1,6 +1,6 @@
 import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "../../src/session-catalog.js"
 
-export type NativeRow = { id: string; title?: string; parentID?: string; fork?: boolean; archived?: boolean; local?: boolean }
+export type NativeRow = { id: string; title?: string; parentID?: string; fork?: boolean; archived?: boolean; local?: boolean; directory?: string }
 
 /**
  * A native Session inventory with the pinned host's list semantics
@@ -14,7 +14,9 @@ export type NativeRow = { id: string; title?: string; parentID?: string; fork?: 
 export function nativeInventory(rows: NativeRow[]) {
   // `gate` holds list reads. `readGate` holds the journal's family reads only (`read`), and `readFails` fails them.
   const state = { rows, fail: false, gate: undefined as Promise<void> | undefined, getFails: new Set<string>(),
-    readGate: undefined as Promise<void> | undefined, readFails: new Set<string>(), listFails: new Set<string>() }
+    readGate: undefined as Promise<void> | undefined, readFails: new Set<string>(), listFails: new Set<string>(),
+    /** A title the host returns for `get` (the admission read) when it differs from the list row's, to show which read supplied the title. */
+    getTitles: new Map<string, unknown>() }
   const requests: Array<string | undefined> = []
   const reads: string[] = []
   /** Parents whose native child list was read, one entry per read. */
@@ -23,15 +25,19 @@ export function nativeInventory(rows: NativeRow[]) {
   const abort = new AbortController()
   const handles = createSessionHandles(abort.signal)
   const entries = createEntryHandles(abort.signal)
+  // A row that does not mention a title is titled "Session N" by its place among the local rows given here, so the Sessions of a test can be told
+  // apart on screen. A row that must have NO title says `title: undefined`; one that is not in this list at first has its ID for a title.
+  const defaults = new Map(rows.filter(row => row.local !== false).map((row, index) => [row.id, `Session ${index + 1}`]))
   const toNative = (row: NativeRow) => ({
-    id: row.id, title: row.title, parentID: row.parentID,
+    id: row.id, title: "title" in row ? row.title : defaults.get(row.id) ?? row.id, parentID: row.parentID,
     ...(row.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
     time: { created: 1, ...(row.archived ? { archived: 2 } : {}) }, local: row.local !== false,
+    ...(row.directory ? { location: { directory: row.directory } } : {}),
   })
   const get = async (id: string) => {
     const row = state.rows.find(candidate => candidate.id === id)
     if (!row || state.getFails.has(id)) throw new Error("not found")
-    return toNative(row)
+    return state.getTitles.has(id) ? { ...toNative(row), title: state.getTitles.get(id) } : toNative(row)
   }
   /** The journal's native Session read: counted, and failable or held independently of the catalog's. */
   const read = async (id: string) => {

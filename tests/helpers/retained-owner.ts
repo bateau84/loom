@@ -43,7 +43,7 @@ export function openOwner(file: string, rows: NativeRow[], options: { familyQual
   })
   const actions: SessionActions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: store.engineeringHistory,
     get: inventory.read, isLocal: inventory.isLocal, signal: inventory.signal, report: message => inventory.reports.push(message) })
-  const handles = new Map<string, { handle: string; label: string }>()
+  const handles = new Map<string, { handle: string; title: string | null }>()
   const listed = async () => {
     let continuation: string | undefined
     for (let guard = 0; guard < 100; guard++) {

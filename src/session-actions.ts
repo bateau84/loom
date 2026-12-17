@@ -13,7 +13,8 @@ import { UNAVAILABLE_BODY } from "./session-journal.js"
 // `EngineeringHistory.sessionActions` / `sessionPlan`; this module only owns the
 // opaque handles and the release block. A browser (or any local program) never
 // sees an Action ID, record ID, ledger position, native ID or report text, and
-// every kind of unavailability is the one body the catalog and journal use.
+// every kind of unavailability is the one body the catalog and journal use. These routes read nothing native of the
+// selected Session, so they name it by its handle alone: no title (ARS-022 section 4).
 //
 // Each answer is built and serialized in ONE synchronous block that never uses
 // the catalog's `select`. The list makes no native call. The Plan route may make
@@ -111,7 +112,7 @@ export function createSessionActions(deps: {
       const read = deps.history.sessionActions({ session_id: self.native, ...(after ? { after } : {}) })
       if (read.status !== "available") return UNAVAILABLE_BODY
       return JSON.stringify({
-        session: { handle: self.entry.handle, label: self.entry.label },
+        session: { handle: self.entry.handle },
         actions: read.actions.map(action => ({
           handle: issue(self.native, action.action_id), title: action.title, goal: action.goal, state: action.state,
           ties: action.ties, plan: action.plan })),
@@ -149,7 +150,7 @@ export function createSessionActions(deps: {
           if (read.status === "unavailable" && read.reason === "drift") { drifted = true; return UNAVAILABLE_BODY }
           if (read.status !== "available") return UNAVAILABLE_BODY
           return JSON.stringify({
-            session: { handle: now.entry.handle, label: now.entry.label },
+            session: { handle: now.entry.handle },
             action: { handle: action, title: read.action.title },
             // Only `last_report` gains a key. A position the owner did not link, or whose handles cannot be issued, stays exactly as read.
             plan: releasedPlan(read.plan, read.task_links, linked => {
