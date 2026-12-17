@@ -39,7 +39,8 @@ evidence, and W2 records the observed service refusal (`unsupported-launch`). Lo
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
 Q-D1 `c0479b65`, OpenCode 2.6.0 comparison `f85654ad`, Titles B `63fb2495`.
-**Open before activation:** owner questions O1–O3, and the optional
+**Open before activation:** owner questions O2 and O3 (O1 is decided, see
+"Open owner questions"), and the optional
 qualification choice O4 ("Open owner questions") and
 qualification Q-W1. Implementation may be specified against this revision;
 nothing may rely on the first revision's basename binding or helper fallback.
@@ -85,9 +86,11 @@ Native reads still list the catalog, check real paths and supply titles
 
 **Price.** Support is narrow: Linux, the stock 2.5.1 binary, an owner that is
 not itself in a workspace, and either `serve --stdio` (which OpenCode itself
-uses for `--standalone`) with the default path, or `serve --stdio` or
-`serve --service` with an absolute `OPENCODE_DB`. The background service with
-its default path is **outside** (O1). Everywhere else the site is unavailable.
+uses for `--standalone`) with the default path (P1), or, as designed here,
+`serve --stdio` or `serve --service` with an absolute `OPENCODE_DB` (P2). **The
+release candidate implements P1 only**; P2 is designed but not implemented, so
+the candidate refuses every service launch. The background service with its
+default path is **outside** (O1). Everywhere else the site is unavailable.
 Loom depends on OpenCode's private schema per version.
 
 **Example.** The operator runs `opencode --standalone` in `~/src/atlas` on
@@ -179,8 +182,10 @@ makes placement **unavailable** (section 7).
    `bun-v1.4.4` (`src/jsc/bindings/sqlite/sqlite3.c`), the version
    `package.json` pins at `d98c6c18` (`packageManager: bun@1.4.4`). Q-W1 W0
    observed the artifact's build metadata report Bun 1.4.4 and SQLite 3.53.4
-   (`a2a0cf90`); the executed check on the Loom reader is still unobserved. Any other version requires re-reading the cited functions at that
-   tag before reliance.
+   (`a2a0cf90`); the Loom reader's own executed check was observed in the combined
+   W3 run (`0f574c37`): it ran native in-memory `sqlite_version()` in the host
+   process and read 3.53.4. Any other version requires re-reading the cited
+   functions at that tag before reliance.
 4. **Launch mode.** `/proc/self/cmdline` after the executable is `serve`
    followed by exactly one of `--stdio` or `--service`, optionally
    `--port <digits>` and `--hostname <value>`, and nothing else
@@ -573,20 +578,29 @@ code, never a path, ID or handle. The offline recovery scanner
 
 ## Open owner questions
 
-- **O1 — service mode with the default path (blocks usefulness there, not
-  implementation).** Static source settles service mode only when `OPENCODE_DB`
-  is absolute (P2, section 2). With the default path, the host fixed its data
-  directory from the environment it was launched with, before merging the
-  service configuration's `env`. The only sources of that earlier value are
-  `/proc/self/environ` or the configuration itself, and both can hold
-  credentials. So the operator's choices are:
+- **O1 — service mode with the default path (decided: choice (b)).** Static
+  source settles service mode only when `OPENCODE_DB` is absolute (P2, section
+  2). With the default path, the host fixed its data directory from the
+  environment it was launched with, before merging the service configuration's
+  `env`. The only sources of that earlier value are `/proc/self/environ` or the
+  configuration itself, and both can hold credentials. The operator's choices
+  were:
   (a) run the background service with an absolute `OPENCODE_DB`, set in its
   launch environment or in the service configuration's `env` (Loom reads
-  neither file), for example the default file's own absolute path;
+  neither file), for example the default file's own absolute path. **This
+  needs P2, which is not implemented: the release candidate refuses every
+  service launch** (observed for the default path, `6cfc7dbe`; the same launch
+  check precedes the configuration check, so an absolute `OPENCODE_DB` is
+  refused the same way). It is therefore not advice for the present candidate;
+  it would be a later change;
   (b) use `opencode --standalone` with the default path; or
   (c) authorize reading only the `env` field of the service configuration,
   which is a credential-bearing file (a new design would follow).
-  Without (a)–(c), the dashboard is unavailable under the default-path service.
+  **Decision:** the user confirmed (b), as reported to this change by the
+  Action's dispatcher (no Loom record is cited). No service is enabled and no
+  OpenCode configuration or service setting is changed or recommended; the
+  dashboard stays unavailable under the default-path service, and (a) and (c)
+  are not pursued.
 - **O2 — existing ADR-006 rule.** The Actions list and Plan body for a handle
   already issued are released without a fresh admission
   (`src/session-actions.ts:103–160`), so placement is enforced at issuance only.
@@ -694,7 +708,7 @@ item.
 | W2 service refusal | `6cfc7dbe` (reviewer, pass) | The stock CLI without `--standalone` started `serve --service` with the default path; the P1-only candidate refused it as `unsupported-launch` before any configuration check or read. That case only. Item 5's service P1-versus-P2 rule is unreachable until P2 exists. The service was stopped by the stock `service stop`; that is not a W3.6 normal stop. |
 | W2 unqualified executable | `b33753fc` (reviewer, pass) | The stock 2.6.0 artifact (digest `ec9508cf…`) started with `--standalone` (detached `serve --stdio --port 0`) loaded the plugin; the candidate refused it as `artifact` and made no read. That case only. |
 | W2 default foreground | none | **Unproven.** No credential-free stock workflow opens a project on a foreground `serve` (O4). The service observation is not counted for it. |
-| W3 effects (W3.0–W3.8) | `0f574c37` (reviewer, pass) | Combined result for the exact reader on stock 2.5.1, Driver S only (the `--standalone` CLI and its `serve --stdio` child). It rests on the original observations plus one separately authorized supplemental bracket that closed the stopping-read descriptor gap (`55f23172`). It is **not** one continuous run, not product wiring, not the full Q-W1 result and not approval to activate. |
+| W3 effects (W3.0–W3.8) | `0f574c37` (reviewer, pass) | Combined result for the exact reader on stock 2.5.1, Driver S only (the `--standalone` CLI and its `serve --stdio` child). It includes the reader's own in-host `sqlite_version()` reading of 3.53.4. It rests on the original observations plus one separately authorized supplemental bracket that closed the stopping-read descriptor gap (`55f23172`). It is **not** one continuous run, not product wiring, not the full Q-W1 result and not approval to activate. |
 | W4 genuine workspace row | `c8768b9a` (reviewer, pass for W4) | An SDK-embedded 2.5.1 fixture host with a stub workspace provider wrote the same default database; the candidate's snapshot showed the placed Session's workspace as text and the default Session's as null, with the stock plugin's own native record omitting the workspace. The admission verdict there is a test-only oracle, not the product route. |
 | W5 consistency | `c8768b9a`, then `5925cdb2` (reviewer, pass) | The first run proved only default-to-placed with commit before acquisition and stopped on a fixture no-outbound guard (concern `9a2d0859`). After the fixture was corrected, `5925cdb2` observed the 11 remaining cases (22 snapshots); with the first run's case they complete W5. Verdicts are the test-only oracle's on native reads and the real reader's rows, not a fabricated or integrated production route. |
 | W6 coverage | `730478d2` (architect, evidence map at `23026cb`); `79204f84` (reviewer, pass) | The map lists, for `4e86c19a`, what was observed natively (the catalog page unavailable at startup, each route's refusal, O2 and O3 own-journal facts after a move) and what was not shown. The follow-up `79204f84` then reached each remaining cell in its stated class: six unavailable-verdict branches by controlled fault injection (catalog later page and select, journal selected and family, entry, Plan reporter; statistics stays `7968d00f`), and the O3 witness family links and no-witness-after-restart cases on the unmodified installed package. Controlled cells prove route handling, not natural occurrence. A targeted follow-up: no overall W6 or Q-W1 verdict is recorded here, and no browser or other W gate was rerun. |
@@ -715,9 +729,10 @@ dashboard's placement module as the only production importer.
 
 **Still unproven or open (not claimed).**
 
-- Support beyond P1: the background service (default path or absolute
-  `OPENCODE_DB`), P2 and any override are neither implemented nor run. Default
-  foreground `serve` is unproven (O4).
+- Support beyond P1: the background service, P2 and any override are not
+  implemented. Only the default-path service refusal was run (`6cfc7dbe`); a
+  service with an absolute `OPENCODE_DB`, P2 and the overrides were not run.
+  Default foreground `serve` is unproven (O4).
 - W3 as one continuous run, W3 in any mode other than Driver S, and any
   product-wiring or activation decision.
 - W6 as an overall verdict, the natural occurrence of the controlled branches
@@ -726,8 +741,8 @@ dashboard's placement module as the only production importer.
 - W8 beyond the reader: the cost of one synchronous snapshot per native page and
   per family read on the host's thread through the routes, and non-retention
   through the Loom Store.
-- Owner questions O1, O3 (the literal tension) and O4 stay open as written in
-  "Open owner questions".
+- Owner questions O3 (the literal tension) and O4 stay open as written in
+  "Open owner questions"; O1 is decided as (b).
 - The reader's header still says "UNCONNECTED CANDIDATE. Nothing imports this
   module". That is no longer true on this branch. The reader is unchanged by
   instruction, so the comment stays until its next revision.
@@ -736,7 +751,7 @@ dashboard's placement module as the only production importer.
 
 - **Positive:** the workspace guarantee is enforced for dashboard admission, at
   a stated instant, against any writer of the shared database, inside the envelope.
-- **Negative:** narrow support (O1). Per-version pinning of the artifact digest,
+- **Negative:** narrow support (O1, decided as (b)). Per-version pinning of the artifact digest,
   SQLite version, migration inventory and schema. A once-per-lifetime hash of
   the executable. A brief synchronous read on the host thread each check.
 - **Changed meaning:** "admitted" means "eligible at the placement snapshot's
@@ -765,9 +780,10 @@ artifact in the section 1 launch modes and the Loom candidate. No live database.
 only if every item holds:
 
 - **W0 artifact:** **observed for the artifact** (`a2a0cf90`): digest
-  `68a16c6e…`, Bun 1.4.4, SQLite 3.53.4, channel `latest`. Still to record:
+  `68a16c6e…`, Bun 1.4.4, SQLite 3.53.4, channel `latest`.
   `sqlite_version()` executed by the Loom reader on its `:memory:` connection
-  in the host process. If it is not 3.53.4, stop.
+  in the host process was **observed** as 3.53.4 in the combined W3 run
+  (`0f574c37`; also in the W7 upgrade run `7dc804b3`). If it is not 3.53.4, stop.
 - **W1 binding positive:** P1 **observed natively** for a standalone child
   and a direct `serve --stdio`, with `XDG_DATA_HOME` unset and absolute
   (`a2a0cf90`; no Loom candidate). The same with the Loom candidate binding R

@@ -34,7 +34,8 @@
 >   fault injection (route handling, not natural occurrence) and the O3 cases on
 >   the unmodified installed package. No overall W6 or full-qualification verdict
 >   is recorded, route-level cost and non-retention are not shown, and owner
->   questions O1, O3 and O4 remain open.
+>   questions O3 and O4 remain open (O1, the background service,
+>   is decided in favor of `--standalone`; the service stays unsupported).
 > - **No activation:** this is a candidate, not a released or qualified build,
 >   and nothing here promises that it will be installed or enabled in any
 >   OpenCode configuration.
