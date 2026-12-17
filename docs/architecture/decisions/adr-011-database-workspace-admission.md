@@ -1,14 +1,17 @@
 ---
 type: Architectural Decision
 title: ADR-011 — Check a Session's workspace placement in the serving host's own database before the local site admits it
-description: "Dashboard admission adds one read-only SQLite snapshot of five session_v2 columns from the exact database path a stock OpenCode 2.5.1 stdio-mode server resolves, verified as held by a live WAL connection in that process; placement is judged at snapshot acquisition; fail closed everywhere else; per-route coverage and open owner questions."
+description: "Dashboard admission adds one read-only SQLite snapshot of five session_v2 columns from the exact database path a stock OpenCode 2.5.1 server resolves (stdio with the default path, or stdio or service with an absolute OPENCODE_DB), verified as held by a live WAL connection; source-cited descriptor lifecycles with enforced no-write and no-delete controls and a lock-ordering invariant against sidecar creation; placement judged at snapshot acquisition; fail closed elsewhere; per-route coverage and open owner questions."
 tags: [architecture, history, dashboard, sessions, admission, sqlite, opencode]
 timestamp: 2026-12-17T00:00:00Z
 ---
 
-**Status:** Proposed, second revision after Critic QA `913b24a9` (concern
-`54a562c8`), which failed the first revision (`6080d18`). Not implemented,
-not qualified, not activated. Loom Action
+**Status:** Proposed, third revision. The second revision (`f9c8983`)
+answered Critic QA `913b24a9` (concern `54a562c8`), which failed the first
+(`6080d18`). This revision corrects section 5 after reviewer concern
+`d735cc88` (prerequisite result `a2a0cf90`: W0 and W1 observed, W2 partial) and
+adds service mode with an absolute `OPENCODE_DB`. Not implemented, not
+qualified, not activated. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
@@ -30,19 +33,20 @@ directory as the native record the existing check admitted.
 
 **What changed from the first revision.** The database is no longer found by
 matching a file name among open files. Its path is **derived**, as the host
-derives it, for exactly one stock launch mode and configuration whose inputs the
-pinned source fixes (section 2). The process is then required to hold a live
+derives it, for stock launch modes and configurations whose inputs the pinned
+source fixes (section 2). The process is then required to hold a live
 SQLite WAL connection on that exact file (section 3). Lock and write behavior
 rests on cited SQLite source, not on test samples (section 5).
 
 Native reads still list the catalog, check real paths and supply titles
 (ADR-004, ADR-010). The database adds only placement.
 
-**Price.** Support is narrow: Linux, the stock 2.5.1 binary, its `serve --stdio`
-mode (which OpenCode itself uses for `--standalone`), the default database path,
-and an owner that is not itself in a workspace. The TUI's normal connection to
-the background service is **outside** (O1). Everywhere else the site is
-unavailable. Loom depends on OpenCode's private schema per version.
+**Price.** Support is narrow: Linux, the stock 2.5.1 binary, an owner that is
+not itself in a workspace, and either `serve --stdio` (which OpenCode itself
+uses for `--standalone`) with the default path, or `serve --stdio` or
+`serve --service` with an absolute `OPENCODE_DB`. The background service with
+its default path is **outside** (O1). Everywhere else the site is unavailable.
+Loom depends on OpenCode's private schema per version.
 
 **Example.** The operator runs `opencode --standalone` in `~/src/atlas` on
 Linux. The TUI starts `opencode serve --stdio --port 0`, whose database is
@@ -102,7 +106,8 @@ reminders, `src/review-companions.ts:115`), Family D, titles, other platforms.
 | D. Read the catalog from the database | Reads title text; forbidden by `47e370ca`. |
 | E. Copy the files | Plain file opens drop the host's POSIX locks (`packages/core/src/database/database.ts:88`); torn copies; credentials on disk. |
 | F. Helper process | Not adopted and **not an automatic fallback**. It would need its own decision: it loses in-process lock sharing and the same-turn ordering. |
-| G. Read `/proc/self/environ` for the launch environment | Rejected: in stdio mode it still contains `OPENCODE_PASSWORD`, which the host removes only from `process.env` (`packages/cli/src/server-process.ts:87–90`); reading it is a credential read. |
+| G. Read `/proc/self/environ` for the launch environment | Rejected: in stdio mode it still contains `OPENCODE_PASSWORD`, which the host removes only from `process.env` (`packages/cli/src/server-process.ts:87–90`), and in service mode it can hold `OPENCODE_SERVER_PASSWORD` (not removed there). Reading it is a credential read. |
+| H. Read the service configuration's `env` | Rejected without an owner decision: the same file holds the service password (O1). |
 
 ## The contract
 
@@ -120,23 +125,31 @@ makes placement **unavailable** (section 7).
 3. **Embedded engine.** `sqlite_version()` on Loom's connection equals the
    version whose source section 5 cites: `3.53.4`, the amalgamation in Bun
    `bun-v1.4.4` (`src/jsc/bindings/sqlite/sqlite3.c`), the version
-   `package.json` pins at `d98c6c18` (`packageManager: bun@1.4.4`). That the
-   release artifact embeds it is `[unverified]` until Q-W1 W0. Any other version
-   requires re-reading the cited functions at that tag before reliance.
+   `package.json` pins at `d98c6c18` (`packageManager: bun@1.4.4`). Q-W1 W0
+   observed the artifact's build metadata report Bun 1.4.4 and SQLite 3.53.4
+   (`a2a0cf90`); an executed `sqlite_version()` on the Loom reader is still
+   unobserved. Any other version requires re-reading the cited functions at that
+   tag before reliance.
 4. **Launch mode.** `/proc/self/cmdline` after the executable is `serve`
-   followed by `--stdio`, optionally `--port <digits>` and `--hostname <value>`,
-   and nothing else. That is mode `stdio` (`packages/cli/src/commands/handlers/serve.ts:9–11`).
-   OpenCode starts this form itself for `--standalone`
-   (`packages/cli/src/services/standalone.ts:18–20`). `--service`, the default
-   foreground mode and every other command are unsupported.
-5. **Configuration.** In `process.env` captured at owner setup: `OPENCODE_DB`
-   unset; `OPENCODE_DISABLE_CHANNEL_DB` unset; `XDG_DATA_HOME` unset or
-   absolute; `OPENCODE_TEST_HOME` unset.
+   followed by exactly one of `--stdio` or `--service`, optionally
+   `--port <digits>` and `--hostname <value>`, and nothing else
+   (`packages/cli/src/commands/handlers/serve.ts:9–11`). OpenCode starts the
+   stdio form for `--standalone` (`packages/cli/src/services/standalone.ts:18–20`)
+   and the service form for its background service
+   (`packages/cli/src/services/service-config.ts:156`). The default foreground
+   mode and every other command are unsupported.
+5. **Configuration**, in `process.env` captured at owner setup (after the
+   host's line 80 merge, section 2). `OPENCODE_TEST_HOME` unset. Then one of:
+   - **P1, default path (stdio only):** `OPENCODE_DB` and
+     `OPENCODE_DISABLE_CHANNEL_DB` unset; `XDG_DATA_HOME` unset or absolute.
+   - **P2, absolute override (stdio or service):** `OPENCODE_DB` is an
+     absolute path other than `:memory:`.
+   Service mode with P1, and any relative `OPENCODE_DB`, are unsupported (O1).
 6. The owner is unplaced: `ctx.location.workspaceID === undefined`.
 
 ### 2. The exact host-resolved path
 
-In stdio mode the host resolves the database once, at
+In stdio and service mode the host resolves the database once, at
 `packages/cli/src/server-process.ts:115`: `databasePath(global.data)`.
 
 - `Object.assign(process.env, ServiceConfig.processEnv(config.env))` at line 80
@@ -156,8 +169,19 @@ In stdio mode the host resolves the database once, at
 - `Database.layer` opens that absolute path verbatim
   (`packages/core/src/database/database.ts:75–79`) once for the process.
 
+**Service mode with P2.** At line 80 the host copies the service
+configuration's `env` (minus `XDG_STATE_HOME`) into `process.env`, then line 115
+reads `OPENCODE_DB` from that same object. The plugin runs later in the same
+process and reads the same object, so it sees the value the host used, whether
+it came from the launch environment or the configuration, without reading the
+configuration. `path.resolve(data, absolute)` returns the absolute path, so the
+data directory, which the host fixed at module load from the *pre-merge*
+environment, does not matter. This is why P1 is not offered in service mode: the
+data directory could come from a pre-merge `XDG_DATA_HOME` or `HOME` that the
+merge has since overwritten, and no permitted source shows the pre-merge value.
+
 Loom computes **R** with the same rule from the same process's `os.homedir()` and
-the captured variables. R must be canonical: `realpath(dirname(R)) === dirname(R)`.
+the captured variables (under P2, R is `OPENCODE_DB` itself). R must be canonical: `realpath(dirname(R)) === dirname(R)`.
 Otherwise the kernel's descriptor path would differ from R, so the check is
 unavailable.
 
@@ -211,7 +235,12 @@ while the snapshot runs; WAL readers do not wait for them.
    `scripts/build/config.ts:1051–1056`; `scripts/build/deps/sqlite.ts` header).
    Never another SQLite library, `immutable`, `nolock`, shared cache or a
    `/proc` path.
-2. `PRAGMA query_only = 1`, `PRAGMA busy_timeout = 0`, `PRAGMA trusted_schema = 0`.
+2. Before any statement: `db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1)`,
+   then read it back with an `Int32Array([-1])` argument; it must be `1`
+   (Bun `bun-v1.4.4` `packages/bun-types/sqlite.d.ts:728–739`; SQLite
+   `src/os_unix.c:4183–4184`). This sets Loom's own file handle only.
+   Then `PRAGMA query_only = 1`, `PRAGMA busy_timeout = 0`, `PRAGMA trusted_schema = 0`.
+   Never `journal_size_limit`, `wal_checkpoint` or `wal_autocheckpoint`.
 3. `BEGIN` (deferred: **no snapshot yet**).
 4. `SELECT id FROM migration LIMIT 1001`. **This statement acquires the read
    snapshot**: its first database access runs `sqlite3PagerSharedLock` →
@@ -234,35 +263,51 @@ host's thread.
 
 ### 5. Effects on the host's files (source: SQLite 3.53.4)
 
-**Allowed coordination**, which every SQLite reader performs and which changes
-no database or WAL content:
+The second revision said both Loom descriptors are deferred on close. That was
+wrong for the WAL (concern `d735cc88`). The corrected account follows, and each
+excluded effect is either **enforced** (a mechanism makes it impossible on
+Loom's connection) or **excluded by a source invariant** (it would require a
+step that cannot happen while the host holds its lock). Sampled evidence (Q-W1)
+confirms these on the artifact; it does not replace them.
 
-- Advisory locks through the process-wide inode table keyed by device and inode
-  (`src/os_unix.c:1527–1586`). Loom's `SHARED` acquire and release only adjust
-  the in-process count while the host holds `SHARED`; the OS lock changes only
-  when the count reaches zero (`src/os_unix.c:2240–2250`). WAL read-slot locks
-  in shared memory are taken briefly.
-- Writes into the mapped `-shm` wal-index: a read mark (`src/wal.c:3190–3199`)
-  and, only if the wal-index header is invalid, its rebuild from the WAL.
-- Descriptors on `R` and `R-wal`. Loom opens **no** `-shm` descriptor, because
-  the host's shared-memory node for that inode already exists and is reused
-  (`src/os_unix.c:4971–4973`; the DMS lock in section 3 shows it exists). On
-  close, Loom's descriptors are deferred, not closed, while the host holds
-  locks, because closing would drop them (`src/os_unix.c:1246–1255,2357–2364`).
-  They are reused on the next open (`findReusableFd`, `src/os_unix.c:6369`).
+**Descriptor lifecycles.**
 
-**Excluded, and why:**
+| File | Open | Close | Lock consequence |
+| --- | --- | --- | --- |
+| `R` (main) | `O_RDONLY` (`readonly: true`; `src/os_unix.c:6665`). First reuses a deferred descriptor of the same inode and the same read-only flag (`findReusableFd`, `:6369–6414`, main database only, `:6629–6631`). | While the inode has locks held in this process, the descriptor is **deferred**, not closed, because closing any descriptor of an inode drops all of the process's POSIX locks on it (`:1246–1255`, `:2357–2364`). It is closed after the last lock clears, that is after the host's own connection closes. | None. At most one deferred read-only descriptor accumulates, because each later open reuses it. |
+| `R-wal` | `O_RDWR\|O_CREAT` (`src/wal.c:1725`; `src/os_unix.c:6666–6667`), only after the file is found to exist (`src/pager.c:3392–3407`). Opened with no-lock methods: every non-main file is `UNIXFILE_NOLOCK` (`src/os_unix.c:6775–6776`). | Closed **immediately** with `close()` (`nolockClose`, `:2410`; `src/wal.c:2560`). | None. SQLite never places a POSIX lock on the WAL file (WAL locks live in `-shm`), so the process holds no lock there to lose. W1 observed no WAL lock row for the host (`a2a0cf90`). |
+| `R-shm` | **Not opened.** The wal-index node for the database inode already exists, owned by the host's connection, and is reused (`src/os_unix.c:4971–4973`); section 3's lock on byte 128 shows it exists. | Loom's mapping reference is dropped; the node stays with the host. | None. |
 
-| Effect | Prevention |
+**Allowed coordination** (every SQLite reader does this; it changes no database
+or WAL byte):
+
+- Lock counting in the process-wide inode table (`src/os_unix.c:1527–1586`).
+  Loom's `SHARED` raises and lowers an in-process count; the OS lock changes
+  only when the count reaches zero (`:2240–2250`), which cannot happen while
+  the host holds `SHARED`.
+- Short WAL read-slot locks in `-shm`, and writes into the mapped `-shm`
+  wal-index: a read mark (`src/wal.c:3190–3199`) and, only if the wal-index
+  header is invalid, its rebuild from the WAL. These change shared memory, not
+  the database or the WAL.
+
+**Excluded effects:**
+
+| Effect | How it is excluded |
 | --- | --- |
-| Write to R or R-wal | Read-only open, `query_only`, fixed `SELECT`s. |
-| Checkpoint, WAL truncate or delete on Loom's close | Needs an `EXCLUSIVE` database lock (`src/wal.c:2520–2546`); refused while another connection in the process holds `SHARED` (`src/os_unix.c:2030–2033`). |
-| WAL delete at open | Happens only for a zero-page database (`src/pager.c:3401–3402`); R's size is checked non-zero. |
-| `-shm` creation | No `-shm` open occurs (shared-memory node reused). |
-| `-wal` creation | The WAL is opened with create flags (`src/wal.c:1725`) only after it is found to exist (`src/pager.c:3392–3407`). SQLite removes a WAL only under `EXCLUSIVE`, impossible while the host holds `SHARED`. An external unlink between section 3 and the open is outside the contract. If it happened, the post-close identity check discards the result, but an empty `-wal` could remain. That is the only residual filesystem effect, and it needs outside tampering. |
-| Hot-journal rollback | `R-journal` must be absent; the database is in WAL mode. |
+| Any write to `R` | **Enforced by the OS.** Loom's main descriptor is `O_RDONLY`, including a reused one (flags must match, `src/os_unix.c:6402–6403`); a write through it fails. |
+| Write transaction (WAL frames) | **Enforced by SQLite:** read-only open and `query_only`; SQLite writes WAL frames only when committing a write transaction. |
+| WAL or `-shm` deletion, or WAL truncation, on Loom's close | **Enforced by `SQLITE_FCNTL_PERSIST_WAL = 1`** on Loom's handle (section 4 step 2): `sqlite3WalClose` then never deletes the WAL or `-shm`, and truncates only if `journal_size_limit` ≥ 0, which Loom never sets (`src/wal.c:2538–2563`). Independently, the close-time checkpoint needs an `EXCLUSIVE` lock (`:2528–2530`), refused at once while another connection in the process holds `SHARED` (`src/os_unix.c:2030–2033`). |
+| Checkpoint writing the database | Needs that `EXCLUSIVE` lock; if it were ever granted, its writes to `R` go through the `O_RDONLY` descriptor and fail. Loom issues no checkpoint statement. |
+| WAL deletion at open | Happens only when the database has zero pages (`src/pager.c:3401–3402`). `R` must have non-zero size (section 3); an initialized SQLite database never becomes empty. |
+| Hot-journal rollback | A read-only connection returns `SQLITE_READONLY_ROLLBACK` instead of rolling back (`src/pager.c:5333–5336`); `R-journal` must also be absent. |
+| `-wal` creation | **Excluded by a source invariant, not by a flag.** No SQLite or Bun API opens the WAL without `O_CREAT`. Loom's connection takes `SHARED` on `R` (`src/pager.c:5318`) *before* it tests that the WAL exists and opens it (`:5482`). From that moment the process holds an OS `SHARED` lock. A conforming SQLite connection deletes a WAL only after taking `EXCLUSIVE` (`src/wal.c:2528–2546,2561–2563`), which that lock prevents in every process on the host. So once the existence test passes, the WAL cannot disappear before the open, and `O_CREAT` has nothing to create. Only a non-SQLite actor unlinking a live WAL could make it create a file. That act already corrupts the host's database (SQLite, "How To Corrupt An SQLite Database File", deleting or renaming files in use) and is outside the supported lifecycle. The post-close identity check would detect the result; it does not prevent it. |
+| `-shm` creation | Not opened (table above). If the node were missing, the `-shm` file still cannot have been deleted, for the same `EXCLUSIVE` reason (`src/wal.c:2559`), so `O_CREAT` would again have nothing to create. |
 
-Sampled evidence (Q-W1) confirms these on the artifact; it does not replace them.
+**Premise that remains (W3 confirms it on the artifact).** The host keeps its
+connection open with `SHARED` held for its whole life (section 3, checked before
+each snapshot). Because the host's `bun:sqlite` calls and Loom's snapshot run on
+the same JavaScript thread, the host cannot close its connection during Loom's
+synchronous turn.
 
 ### 6. Eligibility and consistency
 
@@ -333,18 +378,20 @@ code, never a path, ID or handle. The offline recovery scanner
 
 ## Open owner questions
 
-- **O1 — support narrowing (blocks usefulness, not implementation).** The
-  supported launch is `serve --stdio` with the default path, for example
-  `opencode --standalone`. The TUI's normal connection to the background
-  service (`serve --service`, started by `packages/cli/src/services/service-config.ts:156`)
-  is **unsupported**. In service mode the host merges `env` from the service
-  configuration (server-process line 80), and that file also holds the service
-  password. Loom has no positive source for the merged values without reading
-  it, and `/proc/self/environ` does not contain them. `OPENCODE_DB` overrides
-  are also unsupported. If the operator's daily launch is service mode, the
-  dashboard is unavailable there. **Changed by:** a host read of the resolved
-  database path, or an owner decision on reading only the service
-  configuration's `env` field.
+- **O1 — service mode with the default path (blocks usefulness there, not
+  implementation).** Static source settles service mode only when `OPENCODE_DB`
+  is absolute (P2, section 2). With the default path, the host fixed its data
+  directory from the environment it was launched with, before merging the
+  service configuration's `env`. The only sources of that earlier value are
+  `/proc/self/environ` or the configuration itself, and both can hold
+  credentials. So the operator's choices are:
+  (a) run the background service with an absolute `OPENCODE_DB`, set in its
+  launch environment or in the service configuration's `env` (Loom reads
+  neither file), for example the default file's own absolute path;
+  (b) use `opencode --standalone` with the default path; or
+  (c) authorize reading only the `env` field of the service configuration,
+  which is a credential-bearing file (a new design would follow).
+  Without (a)–(c), the dashboard is unavailable under the default-path service.
 - **O2 — existing ADR-006 rule.** The Actions list and Plan body for a handle
   already issued are released without a fresh admission
   (`src/session-actions.ts:103–160`), so placement is enforced at issuance only.
@@ -375,9 +422,10 @@ code, never a path, ID or handle. The offline recovery scanner
 
 | Claim | Basis | Finding | Check |
 | --- | --- | --- | --- |
-| The file is the one the host resolved | Pinned resolution source for one mode plus artifact digest (sections 1–2) | Adequate; residual of section 2 stated | W1, W2 |
+| The file is the one the host resolved | Pinned resolution source for the supported modes plus artifact digest (sections 1–2) | Adequate; residual of section 2 stated | W1, W2 |
 | A live connection holds it | Kernel descriptors and locks (section 3) | Adequate; residual of section 3 stated | W2 |
-| No write or sidecar creation | SQLite 3.53.4 source (section 5) | Adequate if the engine version matches | W0, W3 |
+| No database write; no WAL or `-shm` deletion | `O_RDONLY` descriptor; `PERSIST_WAL` (section 5) | Enforced on Loom's handle | W3 |
+| No sidecar creation | Lock-ordering invariant, SQLite 3.53.4 source (section 5) | Adequate within the supported lifecycle; not enforceable by flag | W0, W3 |
 | No credential or text read | Allowlist; no environ read | Adequate by construction | Static test, W8 |
 
 **Technology impact.** The operator benefits; maintainers carry per-release
@@ -388,23 +436,43 @@ data. Widening the reader is a visible code change (static test).
 
 **One synthetic qualification, Q-W1** (owner: qualification reviewer). It runs
 on Linux, with disposable profiles and synthetic data, against the stock 2.5.1
-artifact in `serve --stdio` and the Loom candidate. No live database. **Pass**
+artifact in the section 1 launch modes and the Loom candidate. No live database. **Pass**
 only if every item holds:
 
-- **W0 artifact:** record the digest, `process.versions.bun`, `sqlite_version()`
-  and channel. If SQLite ≠ 3.53.4, stop: section 5 must be re-cited first.
-- **W1 binding positive:** a standalone child and a directly launched
-  `serve --stdio` bind R with `XDG_DATA_HOME` unset and set to an absolute path.
-- **W2 binding negative (each unavailable):** service mode; default foreground
-  mode; `OPENCODE_DB` set; `XDG_DATA_HOME` relative or through a symlink;
-  modified executable; R replaced while the host runs (no live lock on the new
-  inode); a sidecar replaced between check and close; `R-journal` present.
-- **W3 effects:** across 1,000 checks while a second host writes: this
-  process's `/proc/locks` entries for R and R-shm are unchanged before and after
-  each check; no `-shm` descriptor is opened by Loom; descriptor count is
-  stable; with writers paused, R and R-wal bytes are unchanged and R-wal is
-  never removed or created by Loom; no new file appears in the data directory;
-  `integrity_check` of a copy taken after all hosts stop is `ok`.
+- **W0 artifact:** **observed for the artifact** (`a2a0cf90`): digest
+  `68a16c6e…`, Bun 1.4.4, SQLite 3.53.4, channel `latest`. Still to record:
+  `sqlite_version()` executed on the Loom reader. If it is not 3.53.4, stop.
+- **W1 binding positive:** P1 **observed natively** for a standalone child
+  and a direct `serve --stdio`, with `XDG_DATA_HOME` unset and absolute
+  (`a2a0cf90`; no Loom candidate). Still to run: the same with the Loom
+  candidate binding R, and P2 in stdio and service mode, with `OPENCODE_DB` in
+  the launch environment and, for service, in the configuration's `env`.
+- **W2 binding negative (each unavailable from the Loom candidate):** service
+  mode with P1; default foreground mode; relative `OPENCODE_DB`;
+  `XDG_DATA_HOME` relative or through a symlink; modified executable; R
+  replaced while the host runs (no live lock on the new inode); a sidecar
+  replaced between check and close; `R-journal` present. The prerequisite run
+  only showed that the native host accepts three of these launches; Loom's
+  refusal is unobserved.
+- **W3 effects (stdio P1 first; repeat for any mode W1 admits):** across
+  1,000 checks while a second host writes the same database:
+  1. after every check, `fileControl` read-back was `1`;
+  2. this process's `/proc/locks` rows for R and R-shm are identical before
+     and after every check, and no row ever appears for R-wal;
+  3. Loom opens no `-shm` descriptor; after the first check at most one
+     additional read-only descriptor of R stays open and the count is then
+     constant; every WAL descriptor Loom opened is closed when the check ends;
+  4. with all writers paused, the bytes of R and R-wal are identical before and
+     after a block of checks; R-wal and R-shm are never created, removed or
+     truncated by a check, observed by inode and size;
+  5. no new file appears in the data directory;
+  6. after all hosts stop normally, the host's own shutdown leaves R only (as
+     in W1), and `integrity_check` of a copy is `ok`;
+  7. a check run while the host is stopping, or with section 3 failing, is
+     unavailable and opens nothing.
+  **Go for W3** on a disposable stock harness once a candidate implements
+  sections 3–5: the excluded effects rest on enforcement or a cited source
+  invariant, not on sampling. **No-go** stays only for a live or shared database.
 - **W4 genuine workspace row:** an SDK-embedded 2.5.1 host with a stub workspace
   provider, writing the same database, places Sessions at the owner's directory.
 - **W5 consistency, both directions:** a test-only pause between `N` and
@@ -429,7 +497,8 @@ section 4.
 architect. There is no automatic switch to another mechanism.
 
 **Reconsider if** OpenCode exposes placement or the resolved database path to
-plugins, O1 is decided, the schema or naming changes, or W8 cost is material.
+plugins, O1 is decided, the schema or naming changes, Bun exposes a way to open
+the WAL without `O_CREAT`, or W8 cost is material.
 
 ## Changes to authoritative documents
 
