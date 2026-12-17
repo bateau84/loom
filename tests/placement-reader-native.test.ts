@@ -752,6 +752,67 @@ describe("retained host locks and identities (ADR section 4 step 8)", () => {
   })
 })
 
+describe("an engine-contract failure keeps its latch when the post-close proof also fails (ADR section 4: latch set; assessment 13972bc9)", () => {
+  type Fixture = ReturnType<typeof fixture>
+  const engineFailures: [string, (f: Fixture) => void][] = [
+    ["fileControl set returns non-zero", f => { f.hooks.fileControl = (call, arg) => { if (call === "set") { f.world.persist = true; return 12 } if (call === "query") arg[0] = 1 } }],
+    ["fileControl query returns non-zero", f => { f.hooks.fileControl = (call, arg) => { if (call === "query") { f.world.persist = true; arg[0] = 1; return 12 } } }],
+    ["fileControl throws", f => { f.hooks.fileControl = () => { throw new Error("boom") } }],
+    ["the read-back is not 1", f => { f.hooks.fileControl = (call, arg) => { if (call === "query") { arg[0] = 2; return 0 } } }],
+    ["journal_size_limit is non-negative", f => { f.world.journalSizeLimit = 1048576 }],
+  ]
+  const postClose: [string, (w: Fixture["world"]) => void, string][] = [
+    ["R-wal is replaced", w => { w.files.set(`${R}-wal`, facts(902n)) }, "post-close-identity"],
+    ["R is replaced", w => { w.files.set(R, facts(901n)) }, "post-close-identity"],
+    ["a rollback journal appears", w => { w.files.set(`${R}-journal`, facts(904n)) }, "post-close-identity"],
+    ["a descriptor of R-wal disappears (descriptors)", w => { w.fds = w.fds.filter(fd => fd.ino !== INO.wal) }, "post-close-identity"],
+    ["the descriptor table becomes unreadable (proc-unreadable)", w => { w.descriptorsThrow = true }, "post-close-identity"],
+    ["/proc/locks becomes unreadable (proc-unreadable)", w => { w.locksThrow = true }, "post-close-identity"],
+    ["the lock rows are lost", w => { w.locks = [SHM_LOCK] }, "post-close-locks"],
+  ]
+  for (const [engineName, arm] of engineFailures) {
+    for (const [faultName, fault, faultReason] of postClose) {
+      test(`${engineName}, then ${faultName}: the source is latched, reports the post-close finding and never opens again`, async () => {
+        const f = fixture()
+        arm(f)
+        f.hooks.close = conn => { if (conn === "host") fault(f.world) }
+        const reader = await f.bind()
+        const result = unavailable(reader, faultReason, true)
+        expect(result).not.toHaveProperty("rows")
+        expect(reader.state()).toBe("latched")
+        // Everything heals, including the engine cause; the latch must not.
+        f.hooks.fileControl = undefined; f.hooks.close = undefined
+        f.world.persist = false; f.world.journalSizeLimit = -1
+        f.world.files = new Map([[R, facts(INO.main)], [`${R}-wal`, facts(INO.wal)], [`${R}-shm`, facts(INO.shm)]])
+        f.world.fds = [{ dev: DEV, ino: INO.main }, { dev: DEV, ino: INO.wal }, { dev: DEV, ino: INO.shm }]
+        f.world.descriptorsThrow = false; f.world.locksThrow = false; f.world.locks = [MAIN_LOCK, SHM_LOCK]
+        const opens = f.log.filter(entry => entry === "open:host").length
+        expectLatchedForGood(f, reader)
+        expect(f.log.filter(entry => entry === "open:host")).toHaveLength(opens)
+      })
+    }
+  }
+
+  test("control: a failure that is not an engine-contract failure still does not latch when only the identity changes", async () => {
+    const f = fixture()
+    f.world.columns = f.world.columns.filter(row => row[0] !== "workspace_id")
+    f.hooks.close = conn => { if (conn === "host") f.world.files.set(`${R}-wal`, facts(902n)) }
+    const reader = await f.bind()
+    unavailable(reader, "post-close-identity", false)
+    expect(reader.state()).toBe("ready")
+  })
+
+  test("an engine-contract failure combined with a close that cannot be recovered reports the close outcome and stays latched", async () => {
+    const f = fixture()
+    f.world.journalSizeLimit = 0
+    f.hooks.close = conn => { if (conn === "host") throw new Error("refused") }
+    const reader = await f.bind()
+    unavailable(reader, "close-unrecovered", true)
+    f.hooks.close = undefined
+    expectLatchedForGood(f, reader)
+  })
+})
+
 describe("stop gate (ADR section 4)", () => {
   const untouched = (f: ReturnType<typeof fixture>, baseline: number) => { expect(f.log.slice(baseline)).toEqual([]); expect(f.calls).toMatchObject({ lstat: 0, descriptors: 0, locks: 0 }) }
   test("after dispose every read is unavailable and touches nothing", async () => {

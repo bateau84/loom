@@ -453,12 +453,15 @@ export async function bindPlacementReaderOnHost(
       const snapshot = withConnection(() => host.sqlite.openReadOnly(path), connection => readSnapshot(host, connection, ids, evidence))
       if (snapshot.closure === "unrecovered") return refuse("close-unrecovered", true)
       if (snapshot.closure === "faulted") return refuse("lifecycle-failure", true)
+      // An engine-contract failure latches now, before the post-close proof: whatever that proof finds (identity, /proc, descriptors,
+      // locks) may change the reported reason but never un-latches the source.
+      if (!snapshot.ok && CONTRACT.has(snapshot.reason)) latched = true
       // The host's descriptors, identities and lock rows must be exactly as before the connection closed.
       const after = prove(host, path)
       if (after === "locks") return refuse("post-close-locks", true)
       if (typeof after === "string" || !same(after.files.main, before.files.main) || !same(after.files.wal, before.files.wal) || !same(after.files.shm, before.files.shm)) return refuse("post-close-identity")
       if (after.rows.length !== before.rows.length || after.rows.some((row, index) => row !== before.rows[index])) return refuse("post-close-locks", true)
-      if (!snapshot.ok) return refuse(snapshot.reason, CONTRACT.has(snapshot.reason))
+      if (!snapshot.ok) return refuse(snapshot.reason)
       return { available: true, rows: snapshot.value, evidence: { ...evidence } }
     } finally {
       running = false
