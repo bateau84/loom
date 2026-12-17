@@ -122,6 +122,98 @@ try {
     check(tag + "a markup title is only text in the heading", (await page.$eval("#h-session", (el: Element) => el.textContent)) === "OpenCode title: " + MARKUP && (await page.$$eval("#h-session img, #h-session b", (els: Element[]) => els.length)) === 0)
     await context.close()
   }
+
+  // ---- Late titles and exact spacing, on a second fixture of its own (it is renamed during the run) ----
+  const grown = "Long title ".repeat(46).slice(0, 512)                 // a 512-unit title, many lines at 320 px
+  const spaced = "  Fix  cache  "
+  const rows2 = [{ id: "ses_h", title: "Short" }, { id: "ses_sp", title: spaced }, { id: "ses_single", title: "Fix cache" }, { id: "ses_double", title: "Fix  cache" }, { id: "ses_kid", title: "Kid", parentID: "ses_sp" }]
+  const inventory2 = nativeInventory(rows2)
+  const site2 = witnessedJournal(inventory2, { familyQualified: true })
+  for (let i = 0; i < 60; i++) site2.record("ses_h", "reviewer")
+  for (const id of ["ses_sp", "ses_single", "ses_double", "ses_kid"]) site2.record(id, "reviewer")
+  const probe2 = createServer(); await new Promise<void>(r => probe2.listen(0, "127.0.0.1", r)); const port2 = (probe2.address() as { port: number }).port; await new Promise<void>(r => probe2.close(() => r()))
+  const listener2 = await startDashboardListener(port2, { catalog: inventory2.catalog, journal: site2.journal })
+  const origin2 = `http://127.0.0.1:${port2}`
+  try {
+    for (const width of [1280, 320]) {
+      const tag = `[${width}px] `
+      inventory2.state.rows[0]!.title = "Short"
+      // Exact spacing: the rendered text keeps repeated and edge spaces, and the double space is wider than the single one.
+      {
+        const context = await browser.newContext({ viewport: { width, height: 850 } })
+        const page = await context.newPage()
+        await page.goto(origin2 + "/")
+        await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 5)
+        const measured = await page.evaluate(() => {
+          const bdis = [...document.querySelectorAll("#sessions a .name bdi")] as HTMLElement[]
+          return { white: bdis.map(el => getComputedStyle(el).whiteSpace), text: bdis.map(el => el.innerText), widths: bdis.map(el => el.getBoundingClientRect().width) }
+        })
+        check(tag + "rendered title keeps its spaces (pre-wrap, innerText exact)", measured.white.every(w => w === "pre-wrap") && measured.text[1] === spaced && measured.text[2] === "Fix cache" && measured.text[3] === "Fix  cache", JSON.stringify(measured.text))
+        check(tag + "a double inner space is wider than a single one", measured.widths[3]! > measured.widths[2]! + 1, JSON.stringify(measured.widths))
+        await page.click("#sessions li:nth-child(2) a")
+        await page.waitForFunction(() => document.getElementById("h-session")?.textContent?.includes("Fix"))
+        check(tag + "the heading renders the same exact spacing", (await page.$eval("#h-session bdi", (el: any) => el.innerText)) === spaced)
+        await page.waitForSelector("#children a")
+        await page.click("#children a")
+        await page.waitForFunction(() => !document.getElementById("return")!.hidden && document.getElementById("h-session")!.textContent === "OpenCode title: Kid")
+        const back = await page.evaluate(() => { const link = document.getElementById("return")!; const title = link.querySelector("bdi") as HTMLElement
+          return { text: title.innerText, white: getComputedStyle(title).whiteSpace, clipped: link.scrollWidth > link.clientWidth + 1, doc: document.documentElement.scrollWidth, win: window.innerWidth } })
+        check(tag + "the named return renders the parent's title with its exact spacing, wrapped inside the link", back.text === spaced && back.white === "pre-wrap" && !back.clipped && back.doc <= back.win, JSON.stringify(back))
+        await context.close()
+      }
+      // A late title above a focused control: the control keeps its place in the window.
+      const cases: Array<[string, (page: any) => Promise<void>, string, string]> = [
+        ["shallow", async page => { for (let i = 0; i < 60; i++) { await page.keyboard.press("Tab"); if (await page.evaluate(() => document.activeElement?.id === "stats-summary")) break } }, "**/catalog/session/statistics", "records summary above the first entry"],
+        ["deep", async page => {
+          await page.evaluate(() => { const item = document.querySelectorAll("#journal .events > li")[25] as HTMLElement; item.scrollIntoView({ block: "center" }); (item.querySelector("button") as HTMLElement).focus({ preventScroll: true }) })
+        }, "**/catalog/session/entry", "entry disclosure deep in the journal"],
+      ]
+      for (const [kind, focusIt, route, what] of cases) {
+        // Each case runs twice from the same place: once with the title unchanged (what the late reply does to the page by itself, such as the records
+        // arriving above the control at 320 px, which is the existing own-statistics behavior) and once with a 512-unit title arriving in that reply.
+        // The title must add nothing to where the control sits, and the control must be in the window.
+        const run = async (rename: boolean) => {
+          inventory2.state.rows[0]!.title = "Short"
+          const context = await browser.newContext({ viewport: { width, height: 850 } })
+          const page = await context.newPage()
+          let open!: () => void
+          const gate = new Promise<void>(r => { open = r })
+          let held = 0
+          await page.route(route, async (request: any) => { if (kind === "shallow" || held++ === 0) await gate; await request.continue() })
+          await page.goto(origin2 + "/")
+          await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 5)
+          await page.click("#sessions li:nth-child(1) a")
+          await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 50)
+          await page.waitForFunction(() => document.getElementById("h-session")?.textContent === "OpenCode title: Short")
+          await focusIt(page)
+          if (kind === "deep") { await page.keyboard.press("Enter"); await page.waitForTimeout(100) } // the entry read is now held
+          const mark = () => page.evaluate(() => {
+            const active = document.activeElement as HTMLElement
+            const box = active.getBoundingClientRect()
+            const items = [...document.querySelectorAll("#journal .events > li")] as HTMLElement[]
+            const first = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
+            return { tag: active.tagName + "#" + (active.id || active.className), top: box.top, bottom: box.bottom, height: window.innerHeight, scrollY: window.scrollY, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top }
+          })
+          const before = await mark()
+          if (rename) inventory2.state.rows[0]!.title = grown
+          open()
+          if (rename) await page.waitForFunction((long: string) => document.getElementById("h-session")?.textContent === "OpenCode title: " + long, grown)
+          else await page.waitForFunction(() => !document.getElementById("stats-body")!.hidden || !!document.querySelector("#journal .detail:not([hidden]):not([aria-busy])"))
+          await page.waitForTimeout(150)
+          const after = await mark()
+          await context.close()
+          return { before, after }
+        }
+        const control = await run(false), changed = await run(true)
+        const intersects = changed.after.bottom > 0 && changed.after.top < changed.after.height
+        // "Displacement" is how far the control moved in the window across the reply. The title may add none to what the reply does by itself.
+        const moved = (run: { before: { top: number }; after: { top: number } }) => Math.abs(run.after.top - run.before.top)
+        check(tag + `${kind}: a late 512-unit title keeps the focused ${what} in the window, the same control, moved no more than the reply alone moves it`,
+          changed.after.tag === control.after.tag && moved(changed) <= moved(control) + 2 && intersects, JSON.stringify({ control: [control.before.top, control.after.top, control.after.scrollY], changed: [changed.before.top, changed.after.top, changed.after.scrollY, changed.after.bottom, changed.after.height] }))
+        if (kind === "deep") check(tag + "deep: the reading place (first visible entry and its offset) is unchanged by the title", changed.after.first === control.after.first && Math.abs(changed.after.firstTop - changed.before.firstTop) <= 2, JSON.stringify({ control: [control.after.first, control.after.firstTop], changed: [changed.after.first, changed.after.firstTop] }))
+      }
+    }
+  } finally { await listener2?.close(); inventory2.dispose(); site2.close() }
 } finally { await browser.close(); await listener?.close(); inventory.dispose(); site.close() }
 const failed = checks.filter(([, ok]) => !ok)
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)

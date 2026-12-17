@@ -8,7 +8,10 @@ import { nativeInventory, type NativeRow } from "./helpers/fake-native-inventory
 // per route fails it. A request's number is its place in the order the page SENT its requests, which the gates below count as they pass.
 
 type Held = { n: number; path: string; body: string; resolve: (answer: Response | Promise<Response>) => void }
-const settle = () => new Promise(resolve => setTimeout(resolve, 40))
+/** Lets the page finish what a completed reply started (rendering, the next step of its own state machine): a few turns of the event loop, after the reply was read. */
+const flush = async () => { for (let turn = 0; turn < 4; turn++) await new Promise(resolve => setTimeout(resolve, 0)) }
+/** Completes a request with `answer` and returns once the page has read it and settled; a reply the page never reads is a test failure, not a pause. */
+const complete = async (request: Held, answer: Response) => { request.resolve(answer); await until("the page read the reply", () => answer.bodyUsed); await flush() }
 const TIMELINE = "/catalog/session/timeline", ENTRY = "/catalog/session/entry", STATISTICS = "/catalog/session/statistics", CATALOG = "/catalog/sessions"
 const headers = (origin: string) => ({ Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" })
 
@@ -27,9 +30,9 @@ function gates(origin: string) {
     intercept, held,
     hold: (predicate: (path: string, body: any, n: number) => boolean) => { wants = predicate },
     /** Completes a held request with the owner's real answer, changed by `change`. */
-    answer: async (request: Held, change?: (body: any) => any) => { const body = await real(request); request.resolve(json(change ? change(body) : body)); await settle() },
-    say: async (request: Held, body: unknown, status = 200) => { request.resolve(json(body, status)); await settle() },
-    fail: async (request: Held) => { request.resolve(Promise.reject(new TypeError("Failed to fetch"))); await settle() },
+    answer: async (request: Held, change?: (body: any) => any) => { const body = await real(request); await complete(request, json(change ? change(body) : body)) },
+    say: async (request: Held, body: unknown, status = 200) => { await complete(request, json(body, status)) },
+    fail: async (request: Held) => { request.resolve(Promise.reject(new TypeError("Failed to fetch"))); await flush() },
   }
 }
 type Gates = ReturnType<typeof gates>
@@ -119,11 +122,12 @@ const entrySession: Source = { name: "entry session", send: tab => openEntry(tab
 // The records are asked for when a Session is entered, so they are only ever the older request of a pair here.
 const records: Source = { name: "records session", send: () => {}, matches: path => path === STATISTICS, says: titled }
 
-test("across routes the request sent last decides, in either arrival order: journal, entry and records, in both roles", async () => {
-  const pairs: Array<[Source, Source]> = [[journalSession, entrySession], [entrySession, journalSession], [records, journalSession], [records, entrySession]]
-  for (const [older, newer] of pairs) {
-    for (const completion of ["newer first", "older first"] as const) {
-      const label = `${older.name} (older) against ${newer.name} (newer), ${completion}`
+const pairs: Array<[Source, Source]> = [[journalSession, entrySession], [entrySession, journalSession], [records, journalSession], [records, entrySession]]
+// One test per pair and completion order, so each is quick and a failure names its case.
+for (const [older, newer] of pairs) {
+  for (const completion of ["newer first", "older first"] as const) {
+    const label = `${older.name} (older) against ${newer.name} (newer), ${completion}`
+    test(`across routes the request sent last decides: ${label}`, async () => {
       await withSite(nativeInventory([H]), async (origin, site) => {
         for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
         const control = gates(origin)
@@ -146,9 +150,9 @@ test("across routes the request sent last decides, in either arrival order: jour
         expect(titleOf(tab.dom.get("h-session")), label).toBe(NO_TITLE)
         expect(tab.dom.views(), label).toEqual(["session"])
       })
-    }
+    })
   }
-})
+}
 
 test("a child's name follows the request sent last on its family link, its records link and its rail row, whichever answer arrives last", async () => {
   const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_c", title: "Kid", parentID: "ses_s" }]
@@ -308,6 +312,117 @@ test("an accepted answer from an abandoned navigation still applies to every nam
   }
 })
 
+// A reply can be shaped like the wire and still not be the answer to the request that was sent (another Session's identity, the other scope, another
+// entry). The page checks that once, against what the request asked for, BEFORE it takes a title from the reply, and whether or not the reader has since
+// left the view. These replies are synthetic: they are made by changing the owner's real answer in the test, and nothing is sent anywhere.
+// The Session a mismatch names is a third one, Kay, that the reader never opened, so no later read of its own could hide a title taken from the reply.
+const mismatches: Array<[string, "entry" | "journal", (kay: string) => (body: any) => any]> = [
+  ["an entry reply for another kind of entry", "entry", () => body => ({ ...titled(null)(body), entry: { ...body.entry, kind: "result" } })],
+  ["an entry reply that names another Session", "entry", kay => body => ({ ...body, session: { handle: kay, title: "Evil" } })],
+  ["a journal page that names another Session", "journal", kay => body => ({ ...body, session: { handle: kay, title: "Evil" } })],
+  ["a journal page of the other scope", "journal", () => body => ({ ...titled(null)(body), scope: "this-instance", parent: null, children: [], facts: [], continuation: null })],
+]
+for (const [name, route, reply] of mismatches) {
+  test(`a reply that is not the answer to its request is not observed, even after the reader has left: ${name}`, async () => {
+    await withSite(nativeInventory([{ ...H }, { id: "ses_j", title: "Jay" }, { id: "ses_k", title: "Kay" }]), async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+      site.record("ses_j", "coder")
+      const [, , kay] = await handlesOf(origin) as [string, string, string]
+      const control = gates(origin)
+      const tab = await openTab(origin, control.intercept)
+      await until("list", () => tab.dom.labels().length === 3)
+      tab.open("Old")
+      await until("H", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+      control.hold((path, body) => moreOf(path, body) || path === ENTRY)
+      // The older request is a valid one and the newer one is the mismatched reply, so a title taken from the mismatch would also block the valid one.
+      const sends = route === "entry" ? [() => tab.click("more"), () => openEntry(tab, 0)] : [() => openEntry(tab, 0), () => tab.click("more")]
+      for (const send of sends) send()
+      await until("both in flight", () => control.held.length === 2)
+      const [older, newer] = control.held as [Held, Held]
+      control.hold(() => false)
+      tab.open("Jay")
+      await until("J", () => titleOf(tab.dom.get("h-session")) === "Jay" && entriesOf(tab).length === 1)
+      const place = { index: tab.history.index, views: tab.dom.views(), focus: tab.dom.active }
+      await control.answer(newer, reply(kay))
+      expect(tab.dom.labels(), name).toEqual(["Old", "Jay", "Kay"])   // nothing was taken from it: not H's, not Kay's
+      expect([tab.history.index, tab.dom.views(), tab.dom.active], name).toEqual([place.index, place.views, place.focus])
+      await control.answer(older, titled("Old, older"))                // the valid, older reply still applies
+      expect(tab.dom.labels(), name).toEqual(["Old, older", "Jay", "Kay"])
+      expect(tab.dom.all().join("\n"), name).not.toContain("Evil")
+    })
+  })
+}
+
+// A title can run to many lines, so a late name can move everything below it. The fake browser has no layout, so these model the reflow (everything
+// but the heading and the rail moves down when the heading's title is long) and check that the page scrolls to keep the focused control, and the
+// reading place, where the reader sees them. The measurements in a real browser are in tests/session-titles-browser/qualify.ts.
+const LONG_TITLE = "Long title ".repeat(30)
+const SHIFT = 1900
+function modelReflow(tab: Tab) {
+  const base = tab.dom.rect.bind(tab.dom)
+  const grown = () => titleOf(tab.dom.get("h-session")).length > 100
+  tab.dom.rect = node => {
+    let owner: typeof node | undefined = node, fixed = false
+    while (owner) { if (owner.id === "h-session" || owner.id === "rail") fixed = true; owner = owner.parent }
+    const moved = grown() && !fixed ? SHIFT : 0
+    const box = base(node)
+    return { top: box.top + moved, bottom: box.bottom + moved }
+  }
+  tab.dom.scrollTo = y => { tab.dom.scrollY = Math.max(0, y) }
+}
+for (const width of [1280, 320]) {
+  test(`a late title keeps the focused control in the window, above the first entry (${width} px)`, async () => {
+    const inventory = nativeInventory([{ ...H }]) // its own row: the test renames it
+    await withSite(inventory, async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+      const control = gates(origin)
+      control.hold(path => path === STATISTICS)
+      const tab = await openTab(origin, control.intercept, width)
+      await until("list", () => tab.dom.labels().length === 1)
+      tab.open("Old")
+      await until("held records", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && control.held.length === 1)
+      modelReflow(tab)
+      const summary = tab.dom.get("stats-summary")
+      summary.focus()
+      const before = tab.dom.rect(summary).top
+      expect([tab.dom.active, before]).toEqual([summary, 0])
+      inventory.state.rows[0]!.title = LONG_TITLE            // renamed in OpenCode before the records are read
+      await control.answer(control.held[0]!)
+      expect(titleOf(tab.dom.get("h-session"))).toBe(LONG_TITLE)
+      // Focus stays on the same control, in the window, where it was; the page scrolled by what the title added.
+      const after = tab.dom.rect(summary)
+      expect(tab.dom.active).toBe(summary)
+      expect([after.top, after.bottom > 0 && after.top < tab.dom.viewportHeight, tab.dom.scrollY]).toEqual([before, true, SHIFT])
+    })
+  })
+  test(`a late title keeps the focused entry and the reading place deep in a journal (${width} px)`, async () => {
+    const inventory = nativeInventory([{ ...H }]) // its own row: the test renames it
+    await withSite(inventory, async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+      const control = gates(origin)
+      const tab = await openTab(origin, control.intercept, width)
+      await until("list", () => tab.dom.labels().length === 1)
+      tab.open("Old")
+      await until("journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+      modelReflow(tab)
+      tab.dom.scrollTo(400 + 20 * 80)
+      const button = withinNode(entriesOf(tab)[22]!, "button")!
+      button.focus({ preventScroll: true })
+      const topEntry = () => entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0)
+      const before = { entry: topEntry(), focus: tab.dom.rect(button).top, scroll: tab.dom.scrollY }
+      control.hold(path => path === ENTRY)
+      button.click()
+      await until("entry in flight", () => control.held.length === 1)
+      inventory.state.rows[0]!.title = LONG_TITLE
+      await control.answer(control.held[0]!)
+      expect(titleOf(tab.dom.get("h-session"))).toBe(LONG_TITLE)
+      const after = tab.dom.rect(button)
+      expect(tab.dom.active).toBe(button)
+      expect([topEntry(), after.top, after.bottom > 0 && after.top < tab.dom.viewportHeight, tab.dom.scrollY]).toEqual([before.entry, before.focus, true, before.scroll + SHIFT])
+    })
+  })
+}
+
 test("with the bound reached, the state with the lowest request number is dropped and a late, older answer cannot bring its name back (reduced bound)", async () => {
   const bound = (script: string) => { expect(script).toContain("const TITLE_BOUND = 2000"); return script.replace("const TITLE_BOUND = 2000", "const TITLE_BOUND = 2") }
   const rows: NativeRow[] = [{ id: "ses_a", title: "Alpha" }, { id: "ses_h", title: "Beta" }, { id: "ses_c", title: "Gamma" }]
@@ -328,7 +443,7 @@ test("with the bound reached, the state with the lowest request number is droppe
     control.hold(() => false)
     openEntry(tab, 0)                                       // B is named again, later than that request
     await until("entry read", () => tab.dom.visible("return") || entriesOf(tab).length > 0)
-    await settle()
+    await flush()
     tab.open("Alpha")                                       // A is named later still (its journal and records)
     await until("A", () => titleOf(tab.dom.get("h-session")) === "Alpha" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
     control.hold(moreOf)
@@ -409,6 +524,8 @@ test("a title is only text: markup makes no element, bidirectional controls stay
     // Long titles wrap rather than clip: the served style says so and has no clamp or ellipsis.
     const style = /<style>([\s\S]*)<\/style>/.exec(tab.html)![1]!
     expect(style).toMatch(/\.name\{overflow-wrap:anywhere\}/)
+    // ... and a title keeps its spaces exactly while it wraps (DS-004): every title is a bdi inside a name.
+    expect(style).toMatch(/\.name bdi\{white-space:pre-wrap\}/)
     expect(style).not.toMatch(/ellipsis|line-clamp|text-overflow/)
   })
 })

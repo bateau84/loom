@@ -101,6 +101,7 @@ button.disclose:active{background:#d9e7dc}
 .detail .tag{margin-top:10px}
 bdi{unicode-bidi:isolate}
 .name{overflow-wrap:anywhere}
+.name bdi{white-space:pre-wrap}
 .name .none{font-style:italic}
 .cue{display:block;font-size:13px;font-weight:400;color:#53656b;overflow-wrap:anywhere}
 .rail a,.family a,.stats h3 a,.actions a{max-width:100%;overflow-wrap:anywhere}
@@ -393,10 +394,14 @@ function showNames(handle) {
   }
   const boxes = mounted.get(handle)
   if (!boxes) return
-  for (const box of boxes) {
-    if (box.isConnected) paintName(box, handle)
-    else { boxes.delete(box); mountedCount-- }
-  }
+  // A title can be many lines long, so a late repaint can move everything below it. It keeps the focused control and the reading place where the
+  // reader sees them (DS-004 "Session titles and lookalikes"), without moving focus.
+  holdPlace(() => {
+    for (const box of boxes) {
+      if (box.isConnected) paintName(box, handle)
+      else { boxes.delete(box); mountedCount-- }
+    }
+  }, true)
 }
 
 function say(text) {
@@ -508,7 +513,9 @@ function setBusy(on) {
   for (const button of [el.prev, el.next, el.retryDown, el.restart]) button.setAttribute("aria-disabled", String(on))
 }
 
-async function post(path, body) {
+// "accepts" is the caller's own check that an answer is the one its request asked for (the Session, scope and entry it named); a title is observed
+// only from an answer that passes it, whether or not the reader has since left the view the request was for. Unavailable answers carry nothing to check.
+async function post(path, body, accepts) {
   // The request number is taken as the request is SENT (this function runs up to its first await before it returns), and never reused.
   const n = ++sentRequests
   const controller = new AbortController()
@@ -528,7 +535,7 @@ async function post(path, body) {
   } finally {
     clearTimeout(timer)
   }
-  observe(n, path, body, result)
+  observe(n, path, body, result, accepts)
   return result
 }
 
@@ -536,7 +543,7 @@ async function post(path, body) {
 // wire accepts observes anything; a network failure, a non-200 status or a malformed answer is neutral, and so are the Plans routes, an unavailable
 // catalog page and a Session's absence from a list. The unavailable answer about the Session a request names is an observation of "no title": that
 // body cannot be told apart from "not admitted", and it must not leave the old name on screen.
-function observe(n, path, body, result) {
+function observe(n, path, body, result, accepts) {
   if (result.status !== 200) return
   const subject = body && typeof body.handle === "string" && HANDLE.test(body.handle) ? body.handle : ""
   const none = () => subject ? [{ handle: subject, title: null }] : []
@@ -546,10 +553,10 @@ function observe(n, path, body, result) {
     if (page && !page.unavailable) seen = page.rows
   } else if (path === "/catalog/session/timeline") {
     const page = readJournal(result)
-    if (page) seen = page.unavailable ? none() : [page.session].concat(page.parent ? [page.parent] : [], page.children)
+    if (page) seen = page.unavailable ? none() : !accepts || accepts(page) ? [page.session].concat(page.parent ? [page.parent] : [], page.children) : []
   } else if (path === "/catalog/session/entry") {
     const answer = readEntry(result)
-    if (answer) seen = answer.unavailable ? none() : [answer.session]
+    if (answer) seen = answer.unavailable ? none() : !accepts || accepts(answer) ? [answer.session] : []
   } else if (path === "/catalog/session/statistics") {
     const answer = readStatistics(result, subject)
     if (answer) seen = answer.unavailable ? none() : answer.members.map(member => member.session)
@@ -566,6 +573,10 @@ const readPage = once(parsePage)
 const readJournal = once(parseJournal)
 const readEntry = once(parseEntry)
 const readStatistics = once(parseStatistics)
+// What makes an answer the one its request asked for. The journal answer must name the Session asked about (and, for a later page, be of the scope
+// the pages before it were); the entry answer must name that Session and be the entry the list showed, by kind, agent and recorded time.
+const journalFor = (handle, scope) => page => page.session.handle === handle && (scope === undefined || page.scope === scope)
+const entryFor = (handle, fact) => answer => answer.session.handle === handle && !!fact && answer.entry.kind === fact.kind && answer.entry.agent === fact.agent && answer.entry.at === fact.at
 
 const noAnswer = result => (result.failure === "timeout" ? "Loom didn't answer in time. " : "Loom's local site couldn't be reached. ") + reopen
 
@@ -952,7 +963,7 @@ async function openJournal(target, via, key, entry) {
   say(entry ? "Opening linked entry…" : "Opening Session…")
   // The Actions come with the journal so the views are decided before anything is shown; the journal never waits on
   // them being available, and a failed Actions read only says so (the Timeline stays usable).
-  const [found, result] = await Promise.all([post("/catalog/session/actions", { handle: target.handle }), post("/catalog/session/timeline", { handle: target.handle })])
+  const [found, result] = await Promise.all([post("/catalog/session/actions", { handle: target.handle }), post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))])
   if (mine !== nav) return
   if (result.status === 0) {
     const text = (entry ? "Couldn't open the linked entry. " : "Couldn't open this Session. ") + noAnswer(result)
@@ -967,7 +978,7 @@ async function openJournal(target, via, key, entry) {
     return
   }
   let page = readJournal(result)
-  if (!page || (!page.unavailable && page.session.handle !== target.handle)) {
+  if (!page || (!page.unavailable && !journalFor(target.handle)(page))) {
     problem("down", "Loom gave an unexpected answer (status " + result.status + ").")
     return
   }
@@ -1010,10 +1021,11 @@ async function readThrough(target, first, done, mine) {
   let added = first.facts
   while (!done(page, added)) {
     if (page.continuation === null || facts.length >= MAX_JOURNAL) return "changed"
-    const next = readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: page.continuation }))
+    const accepts = journalFor(target.handle, page.scope)
+    const next = readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: page.continuation }, accepts))
     if (mine !== nav) return "gone"
     const last = facts[facts.length - 1]
-    if (!next || next.unavailable || next.session.handle !== target.handle || next.scope !== page.scope ||
+    if (!next || next.unavailable || !accepts(next) ||
         (next.facts.length === 0 && next.continuation !== null) || (last && next.facts.length && next.facts[0].at < last.at) ||
         next.facts.some(fact => fact.entry !== undefined && seen.has(fact.entry))) return "changed"
     for (const fact of next.facts) { facts.push(fact); if (fact.entry !== undefined) seen.add(fact.entry) }
@@ -1244,13 +1256,14 @@ function paintEntry(handle) {
 }
 
 async function fetchEntry(target, handle, fact) {
-  const result = await post("/catalog/session/entry", { handle: target.handle, entry: handle })
+  const accepts = entryFor(target.handle, fact)
+  const result = await post("/catalog/session/entry", { handle: target.handle, entry: handle }, accepts)
   if (result.status === 0) return { failure: "network", result }
   const answer = readEntry(result)
   if (!answer) return { failure: "bad", result }
   if (answer.unavailable) return { failure: "unavailable", result }
   // It is the answer for the entry that was asked, as the list showed it: the same Session, kind, agent and recorded time.
-  if (answer.session.handle !== target.handle || !fact || answer.entry.kind !== fact.kind || answer.entry.agent !== fact.agent || answer.entry.at !== fact.at) return { failure: "bad", result }
+  if (!accepts(answer)) return { failure: "bad", result }
   return { detail: answer.entry }
 }
 
@@ -1482,13 +1495,19 @@ const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 // reading, whether or not the engine anchors scrolling itself: when the page is scrolled, the entry (Timeline) or task (Plan) at the
 // top of the window stays where it was. Only an entry or task the reader can actually see is an anchor: above all of them (the reader
 // is still reading the summary that is about to change) nothing is held, so the viewport stays and the first figures stay in it.
-function holdPlace(change) {
+// With "keepFocus" (a repaint of Session names, which can be far taller than what they replace) the control that has focus is held too when
+// the reader can see it, even above the first entry: the reading place first, and focus whenever that alone would leave it out of the window.
+function holdPlace(change, keepFocus) {
   const items = !el.planView.hidden ? planBoxes() : reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
   const shows = item => { const box = item.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
+  const top = node => node.getBoundingClientRect().top
   const anchor = window.scrollY > 0 ? items.find(shows) : undefined
-  const before = anchor ? anchor.getBoundingClientRect().top : 0
+  const active = keepFocus ? document.activeElement : null
+  const focus = active && active !== document.body && typeof active.getBoundingClientRect === "function" && shows(active) ? active : undefined
+  const before = { anchor: anchor ? top(anchor) : 0, focus: focus ? top(focus) : 0 }
   change()
-  if (anchor) { const moved = anchor.getBoundingClientRect().top - before; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
+  if (anchor) { const moved = top(anchor) - before.anchor; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
+  if (focus && !shows(focus)) { const moved = top(focus) - before.focus; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
 }
 
 // Loads summed over the groups that share one skill (or one shown agent). Each group has exactly one of each, so the sums are exact.
@@ -2128,12 +2147,12 @@ async function togglePanel(panel) {
 // { gone }, { changed }, { network: the failed answer } and { down: the text to say }. "noJournal": the reader's view had no
 // journal, so a journal that is still unavailable is not a change.
 async function rereadSession(target, state, mine, noJournal) {
-  const answer = await post("/catalog/session/timeline", { handle: target.handle })
+  const answer = await post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))
   const first = readJournal(answer)
   if (mine !== nav) return { gone: true }
   if (answer.status === 0) return { network: answer }
   let page = first
-  if (!first || (first.unavailable ? !noJournal : first.session.handle !== target.handle)) return { changed: true }
+  if (!first || (first.unavailable ? !noJournal : !journalFor(target.handle)(first))) return { changed: true }
   if (!first.unavailable) {
     const horizon = horizonOf(state), ties = tiesOf(state)
     page = await readThrough(target, first, read => !horizon || covered(read.facts, horizon, ties), mine)
@@ -2301,7 +2320,8 @@ async function more() {
   reading.loading = true
   el.more.setAttribute("aria-disabled", "true")
   say("Loading later activity…")
-  const result = await post("/catalog/session/timeline", { handle: target.handle, continuation: reading.continuation })
+  const accepts = journalFor(target.handle, reading.scope)
+  const result = await post("/catalog/session/timeline", { handle: target.handle, continuation: reading.continuation }, accepts)
   if (mine !== nav) return
   reading.loading = false
   el.more.setAttribute("aria-disabled", "false")
@@ -2313,7 +2333,7 @@ async function more() {
   }
   const page = readJournal(result)
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
-  if (page.unavailable || page.session.handle !== target.handle || page.scope !== reading.scope) { changed(); return }
+  if (page.unavailable || !accepts(page)) { changed(); return }
   // Later pages continue the same oldest-first sequence; one that starts earlier than what is shown, or names an entry already
   // shown, cannot be spliced in.
   const shown = reading.facts[reading.facts.length - 1]
