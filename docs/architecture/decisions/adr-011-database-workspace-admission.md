@@ -10,8 +10,12 @@ timestamp: 2026-12-17T00:00:00Z
 answered Critic QA `913b24a9` (concern `54a562c8`), which failed the first
 (`6080d18`). This revision corrects section 5 after reviewer concern
 `d735cc88` (prerequisite result `a2a0cf90`: W0 and W1 observed, W2 partial) and
-adds service mode with an absolute `OPENCODE_DB`. Not implemented, not
-qualified, not activated. Loom Action
+adds service mode with an absolute `OPENCODE_DB`. Fourth revision corrects it
+after Critic QA `d17a451a` (concern `0b233678`): the `fileControl` buffer size,
+the W2 replacement claim, the scope of the timestamp check, and explicit
+premises, finalization and a stop gate. Not implemented, not qualified, not
+activated. Critic QA `d17a451a` reviewed stdio with the default path (P1)
+only; service mode and P2 remain unreviewed. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
@@ -217,9 +221,12 @@ This is the premise section 5 depends on, checked rather than assumed.
 
 **Residual, stated.** If R were renamed or replaced after the host opened it,
 and another in-process SQLite connection held the new file at R in WAL mode, the
-check would pass against a file the host does not use. Q-W1 W2 shows the
-ordinary case (replacement without such a connection) is refused. The combined
-case is not defended (section 2 trust model).
+check would pass against a file the host does not use. The ordinary case
+(replacement without such a connection) is expected to be refused, because no
+live lock exists on the new inode, but that refusal has **not been exercised**:
+the prerequisite run (`a2a0cf90`) performed no replacement and had no Loom
+candidate. W2 must show it. The combined case is not defended (section 2 trust
+model).
 
 ### 4. One placement snapshot
 
@@ -235,12 +242,23 @@ while the snapshot runs; WAL readers do not wait for them.
    `scripts/build/config.ts:1051–1056`; `scripts/build/deps/sqlite.ts` header).
    Never another SQLite library, `immutable`, `nolock`, shared cache or a
    `/proc` path.
-2. Before any statement: `db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1)`,
-   then read it back with an `Int32Array([-1])` argument; it must be `1`
-   (Bun `bun-v1.4.4` `packages/bun-types/sqlite.d.ts:728–739`; SQLite
-   `src/os_unix.c:4183–4184`). This sets Loom's own file handle only.
-   Then `PRAGMA query_only = 1`, `PRAGMA busy_timeout = 0`, `PRAGMA trusted_schema = 0`.
-   Never `journal_size_limit`, `wal_checkpoint` or `wal_autocheckpoint`.
+2. Before any statement, set and confirm persistent WAL on Loom's own file
+   handle. Bun rejects a typed-array argument shorter than 8 bytes before calling
+   SQLite (Bun `38afee6c` = `bun-v1.4.4`,
+   `src/jsc/bindings/sqlite/JSSQLStatement.cpp:1936–1939`), returns other
+   status codes as a number and throws only on `SQLITE_ERROR` (`:1960–1970`).
+   SQLite reads and writes the first `int` of the buffer (`unixModeBit`,
+   `src/os_unix.c:4118–4126,4183–4184`). So:
+   - `set = new Int32Array([1, 0])`; `db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, set)`
+     must return `0` (`SQLITE_OK`);
+   - `query = new Int32Array([-1, 0])`; the same call with `query` must return
+     `0`, and then `query[0]` must equal `1`.
+   Any throw, any non-zero return or any other value is unavailable.
+   Then `PRAGMA query_only = 1`, `PRAGMA busy_timeout = 0`, `PRAGMA trusted_schema = 0`,
+   and the read-only query `PRAGMA journal_size_limit`, which must return a
+   negative number (SQLite's default `-1`; the Bun build does not change it,
+   `scripts/build/deps/sqlite.ts`). Never set `journal_size_limit`, and never
+   run `wal_checkpoint` or `wal_autocheckpoint`.
 3. `BEGIN` (deferred: **no snapshot yet**).
 4. `SELECT id FROM migration LIMIT 1001`. **This statement acquires the read
    snapshot**: its first database access runs `sqlite3PagerSharedLock` →
@@ -255,11 +273,31 @@ while the snapshot runs; WAL readers do not wait for them.
 6. `SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (…)`,
    at most 50 IDs from the native reading.
 7. `PRAGMA journal_mode` must return `wal`.
-8. `COMMIT`; close in `finally`. Then repeat section 3 step 1 for all three
-   files: identical identities, `R-journal` absent. Otherwise discard as unavailable.
+8. `COMMIT`. Then repeat section 3 step 1 for all three files: identical
+   identities, `R-journal` absent. Otherwise discard as unavailable.
 
 `SQLITE_BUSY` or any error is unavailable. No retry and no busy wait on the
 host's thread.
+
+**Deterministic finalization, including every error path.** Statements are
+created with `db.prepare` (not the cached `db.query`), and every one is
+finalized in a `finally`. If a transaction is open, `ROLLBACK` runs in that
+`finally` (a read transaction holds nothing to undo). The connection is then
+closed with `db.close(true)`, which finalizes and closes now rather than
+deferring to finalizers (Loom already relies on this, `src/plugin.ts`
+dispose, `src/plugin.ts:2574` at `397a8bf`). All of this happens before the synchronous turn ends. If finalize,
+rollback or close throws, the result is unavailable and the placement source
+is **latched unavailable for the rest of the owner's lifetime**: no further
+connection is opened, because an unclosed connection may still hold locks and
+descriptors. A fixed reason code is reported.
+
+**Stop gate.** A snapshot starts only if the owner's lifetime is not aborted
+and section 3 passes in the same turn. When the owner is disposed, it latches
+the source unavailable before anything else. Because each snapshot is one
+synchronous turn on the thread the host uses for its database, a snapshot that
+has started finishes, closed, before the host can close its own connection or
+the owner can be disposed. A check attempted while the host is stopping fails
+section 3 and opens nothing.
 
 ### 5. Effects on the host's files (source: SQLite 3.53.4)
 
@@ -296,18 +334,26 @@ or WAL byte):
 | --- | --- |
 | Any write to `R` | **Enforced by the OS.** Loom's main descriptor is `O_RDONLY`, including a reused one (flags must match, `src/os_unix.c:6402–6403`); a write through it fails. |
 | Write transaction (WAL frames) | **Enforced by SQLite:** read-only open and `query_only`; SQLite writes WAL frames only when committing a write transaction. |
-| WAL or `-shm` deletion, or WAL truncation, on Loom's close | **Enforced by `SQLITE_FCNTL_PERSIST_WAL = 1`** on Loom's handle (section 4 step 2): `sqlite3WalClose` then never deletes the WAL or `-shm`, and truncates only if `journal_size_limit` ≥ 0, which Loom never sets (`src/wal.c:2538–2563`). Independently, the close-time checkpoint needs an `EXCLUSIVE` lock (`:2528–2530`), refused at once while another connection in the process holds `SHARED` (`src/os_unix.c:2030–2033`). |
+| WAL or `-shm` deletion, or WAL truncation, on Loom's close | **Enforced by `SQLITE_FCNTL_PERSIST_WAL = 1`** on Loom's handle, confirmed by `SQLITE_OK` and a read-back of `1` through an 8-byte buffer (section 4 step 2): `sqlite3WalClose` then never deletes the WAL or `-shm`, and truncates only if `journal_size_limit` ≥ 0, which Loom never sets and checks is negative (`src/wal.c:2538–2563`). `PERSIST_WAL` does not stop a checkpoint; that is the next two rows. Independently, the close-time checkpoint needs an `EXCLUSIVE` lock (`:2528–2530`), refused at once while another connection in the process holds `SHARED` (`src/os_unix.c:2030–2033`). |
 | Checkpoint writing the database | Needs that `EXCLUSIVE` lock; if it were ever granted, its writes to `R` go through the `O_RDONLY` descriptor and fail. Loom issues no checkpoint statement. |
 | WAL deletion at open | Happens only when the database has zero pages (`src/pager.c:3401–3402`). `R` must have non-zero size (section 3); an initialized SQLite database never becomes empty. |
 | Hot-journal rollback | A read-only connection returns `SQLITE_READONLY_ROLLBACK` instead of rolling back (`src/pager.c:5333–5336`); `R-journal` must also be absent. |
 | `-wal` creation | **Excluded by a source invariant, not by a flag.** No SQLite or Bun API opens the WAL without `O_CREAT`. Loom's connection takes `SHARED` on `R` (`src/pager.c:5318`) *before* it tests that the WAL exists and opens it (`:5482`). From that moment the process holds an OS `SHARED` lock. A conforming SQLite connection deletes a WAL only after taking `EXCLUSIVE` (`src/wal.c:2528–2546,2561–2563`), which that lock prevents in every process on the host. So once the existence test passes, the WAL cannot disappear before the open, and `O_CREAT` has nothing to create. Only a non-SQLite actor unlinking a live WAL could make it create a file. That act already corrupts the host's database (SQLite, "How To Corrupt An SQLite Database File", deleting or renaming files in use) and is outside the supported lifecycle. The post-close identity check would detect the result; it does not prevent it. |
 | `-shm` creation | Not opened (table above). If the node were missing, the `-shm` file still cannot have been deleted, for the same `EXCLUSIVE` reason (`src/wal.c:2559`), so `O_CREAT` would again have nothing to create. |
 
-**Premise that remains (W3 confirms it on the artifact).** The host keeps its
-connection open with `SHARED` held for its whole life (section 3, checked before
-each snapshot). Because the host's `bun:sqlite` calls and Loom's snapshot run on
-the same JavaScript thread, the host cannot close its connection during Loom's
-synchronous turn.
+**Premises that remain (W3 confirms them on the artifact).**
+
+1. **Shared lock held.** The host keeps its connection open with `SHARED` held
+   for its whole life (section 3, checked before each snapshot). Because the
+   host's `bun:sqlite` calls and Loom's snapshot run on the same JavaScript
+   thread, the host cannot close its connection during Loom's synchronous turn.
+   This is what makes the close-time `EXCLUSIVE` attempt fail.
+2. **Negative journal size limit.** `PERSIST_WAL` stops deletion, not a
+   checkpoint; with it set, SQLite truncates the WAL on close only if
+   `journal_size_limit` ≥ 0 (`src/wal.c:2547–2555`). Loom never sets it and
+   checks it is negative (section 4 step 2).
+3. **Initialized, stable database.** `R` is a non-empty, initialized stock
+   database in WAL mode, not being replaced (section 3).
 
 ### 6. Eligibility and consistency
 
@@ -331,6 +377,14 @@ earlier directories ("No origin claim").
 **Binding contradiction.** A `time_updated` older than `N`'s cannot occur for the
 file the host read. It makes the whole snapshot unavailable, not just the row.
 A backward clock step can cause a false alarm, which fails closed.
+
+**What the timestamp check does not claim.** It is a consistency check that the
+snapshot and `N` read the same database; the admission claim is about
+**placement** at acquisition only. The title is still `N`'s, under ADR-010's
+rule that a title comes from the native record that admitted the Session; a
+rename committed between `N` and acquisition is not reflected and is not
+claimed. Nothing here makes titles, archive state or any other `N` field
+current as of the snapshot.
 
 **Fresh reads.** Every route read takes its own snapshot. Nothing is cached
 between reads, pages or continuations.
@@ -424,7 +478,7 @@ code, never a path, ID or handle. The offline recovery scanner
 | --- | --- | --- | --- |
 | The file is the one the host resolved | Pinned resolution source for the supported modes plus artifact digest (sections 1–2) | Adequate; residual of section 2 stated | W1, W2 |
 | A live connection holds it | Kernel descriptors and locks (section 3) | Adequate; residual of section 3 stated | W2 |
-| No database write; no WAL or `-shm` deletion | `O_RDONLY` descriptor; `PERSIST_WAL` (section 5) | Enforced on Loom's handle | W3 |
+| No database write; no WAL or `-shm` deletion | `O_RDONLY` descriptor; `PERSIST_WAL` confirmed by `SQLITE_OK` and read-back `1`; negative `journal_size_limit`; shared lock held (sections 4–5) | Enforced on Loom's handle, under the stated premises | W3 |
 | No sidecar creation | Lock-ordering invariant, SQLite 3.53.4 source (section 5) | Adequate within the supported lifecycle; not enforceable by flag | W0, W3 |
 | No credential or text read | Allowlist; no environ read | Adequate by construction | Static test, W8 |
 
@@ -452,11 +506,19 @@ only if every item holds:
   `XDG_DATA_HOME` relative or through a symlink; modified executable; R
   replaced while the host runs (no live lock on the new inode); a sidecar
   replaced between check and close; `R-journal` present. The prerequisite run
-  only showed that the native host accepts three of these launches; Loom's
-  refusal is unobserved.
+  only showed that the native host accepts three of these launches. Loom's
+  refusal is unobserved for all of them, and no replacement case was exercised.
 - **W3 effects (stdio P1 first; repeat for any mode W1 admits):** across
   1,000 checks while a second host writes the same database:
-  1. after every check, `fileControl` read-back was `1`;
+  0. **Before any workload**, from a separate observer process: record W0
+     (executed `sqlite_version()` = `3.53.4` on the candidate's reader) and
+     confirm the binding (section 3 passes and R equals the stock host's
+     descriptor target). If either fails, stop. The observer reads
+     `/proc/<host pid>/{fd,locks}` and `stat` results only; it never opens the
+     database files inside the host process, and outside it only after all
+     hosts stop (item 6);
+  1. after every check, both `fileControl` calls returned `0`, the query slot
+     read `1`, and `PRAGMA journal_size_limit` was negative;
   2. this process's `/proc/locks` rows for R and R-shm are identical before
      and after every check, and no row ever appears for R-wal;
   3. Loom opens no `-shm` descriptor; after the first check at most one
@@ -468,8 +530,12 @@ only if every item holds:
   5. no new file appears in the data directory;
   6. after all hosts stop normally, the host's own shutdown leaves R only (as
      in W1), and `integrity_check` of a copy is `ok`;
-  7. a check run while the host is stopping, or with section 3 failing, is
-     unavailable and opens nothing.
+  7. a check run while the host is stopping, after owner dispose, or with
+     section 3 failing, is unavailable and opens nothing;
+  8. fault injection in the candidate (a throwing statement, a forced
+     finalize or close failure) leaves no Loom descriptor on R-wal, at most the
+     one deferred read-only R descriptor, unchanged lock rows, and, after a close
+     failure, no further connection for the owner's lifetime.
   **Go for W3** on a disposable stock harness once a candidate implements
   sections 3–5: the excluded effects rest on enforcement or a cited source
   invariant, not on sampling. **No-go** stays only for a live or shared database.
