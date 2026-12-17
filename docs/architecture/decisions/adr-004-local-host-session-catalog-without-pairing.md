@@ -15,12 +15,14 @@ neutral catalog only; see Confirmation, item 3, for what it did and did not
 show. Grants neutral Session identities only. Grants no history content.
 
 **Workspace enforcement: see [ADR-011](adr-011-database-workspace-admission.md)
-(proposed, not implemented).** On stock 2.5.1 the native rows carry no
+(proposed; its route composition exists only on an isolated, unintegrated
+work branch and is not activated).** On stock 2.5.1 the native rows carry no
 workspace, so `sessionIsLocal` enforces project and real path only (`dbf8781c`).
 ADR-011 adds a read-only placement snapshot of the serving host's own database
 to every admission below, and makes the catalog unavailable where that
-snapshot cannot be taken. Until it is built, "Foreign workspace … rows are
-excluded" (Confirmation, item 2) was shown with fake rows only.
+snapshot cannot be taken. Until it is integrated and qualified on a host,
+"Foreign workspace … rows are excluded" (Confirmation, item 2) is shown with
+fake rows only.
 
 **Amended by [ADR-010](adr-010-exact-native-session-titles.md) (accepted, not
 implemented).** The user released exact current native titles for admitted

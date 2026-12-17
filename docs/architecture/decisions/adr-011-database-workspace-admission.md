@@ -39,6 +39,16 @@ qualification choice O4 ("Open owner questions") and
 qualification Q-W1. Implementation may be specified against this revision;
 nothing may rely on the first revision's basename binding or helper fallback.
 
+**Stage of the code (isolated, not deployed).** The reader candidate (`1d199c5`,
+section 4 reader) and the route composition below exist only as local,
+unintegrated work: the reader on branch `w3-placement-reader-candidate-e3d57090`
+and the route composition on the managed work branch
+`w6w7-route-composition-e3d57090`, which starts from that reader unchanged. Nothing
+is pushed, merged, installed or activated. The composition was tested against fake
+readers and fake verdicts only, with no database and no OpenCode host. W6 and W7
+(Confirmation) are therefore **not qualified**, and W8 has not been run here; see
+"Implementation status (isolated route composition)".
+
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
 
 ## Decision
@@ -585,6 +595,76 @@ code, never a path, ID or handle. The offline recovery scanner
   and a simpler stop, but the qualification rules currently exclude a runner
   credential and direct API requests. Only the owner can allow that; without
   it, driver S is used. Neither choice changes a guarantee or a gate.
+
+## Implementation status (isolated route composition)
+
+**Stage:** local work on `w6w7-route-composition-e3d57090`, based on the reader
+candidate `1d199c5` with this decision at `21e5de8`. The reader
+(`src/placement-reader.ts`, `src/placement-qualification.ts`) is byte-for-byte
+unchanged. Not integrated, not deployed, not activated, not qualified.
+
+**What exists.** One new module, `src/dashboard-placement.ts`, and a required
+`placement` dependency on the three route owners. A route cannot be built without
+it, so there is no ungated dashboard.
+
+| Part | Behavior |
+| --- | --- |
+| Section 6 judgement (`createPlacementCheck`) | For native records already admitted by `sessionIsLocal`, one synchronous snapshot per at most 50 Sessions, taken after those native reads. A Session is eligible only if its row has `typeof(workspace_id)` `null`, the owner's project (and the native record's), the native record's directory, and `time_updated` not older than the native update time. An absent row (deleted), a placed row, another project or another directory is a **refusal** of that Session only. |
+| Contradiction | A row older than its native record makes the **whole** check unavailable, including rows it would have refused anyway. |
+| Unknown | The source is not bound, the reader reports any reason, a snapshot returns a Session nobody asked about, a native record lacks a comparable fact (no integer update time, project or directory), or two records of one Session disagree: the whole check is **unavailable**. |
+| Production source (`startPlacementAdmission`) | Binds `bindPlacementReader` for this process without delaying plugin setup; takes only the owner's project, workspace and lifetime. Until it binds, and for good when it does not (not Linux, owner in a workspace, not `serve --stdio` with the default path, other artifact), every check is unavailable. There is no service-mode, P2 or override variant. It is disposed first when the owner stops. |
+| State | None. No cache, no stored row, ID, title or path, and no log other than the fixed reason codes of "What is never read, kept or exposed". |
+
+| Route (section 7) | Composition |
+| --- | --- |
+| Catalog page | One snapshot per native page. Unavailable: the whole request is unavailable and rows already scanned are dropped. Refused rows are omitted; a page of refusals is the ordinary empty page, a different answer from unavailable. No placement read is made for rows the scope check refused. |
+| Catalog select, entry (selected Session), statistics (selected Session) | The Session passes the shared admission (`get`, `sessionIsLocal`, then its own snapshot). Refused and unavailable are the one unavailable answer. No fallback. |
+| Journal | A refused or unavailable placement is a failed admission: the occurrence-bound fallback of ADR-007 (witnessed facts only, no title, no retained substitute) or the one unavailable answer. A parent is admitted like the Session; the children of the first page share one snapshot. A refused one is unlinked. An unavailable children snapshot unlinks the children and does not make the journal unavailable. |
+| Statistics | The children share one snapshot. Refused: omitted from the count. Unavailable: the whole answer is unavailable, never a smaller count. |
+| Entry, question Session | Admitted like any Session; refused or unavailable: no question link and the not-admitted bytes. |
+| Plan reporter links | Each reporting Session passes the full admission, placement included; otherwise its tasks have no link. |
+| Actions list and Plan body for an issued handle (O2) | Unchanged: released without a fresh admission and without asking the source. |
+| Witness fallback and witness family links (O3) | Unchanged: placement is not asked for them. |
+
+**Choices this ADR did not fix** (an implementer's reading; the architect may
+overrule any of them without changing the guarantee):
+
+1. A native record that cannot be compared (for example it has no integer
+   `time.updated`) makes the check unavailable. Silently refusing it would show an
+   empty list for Sessions that exist.
+2. More than 50 Sessions in one request are read in several snapshots, each after
+   the native reads. One unavailable snapshot makes the request unavailable.
+3. The journal's parent and children, and the statistics' children, are separate
+   snapshots from the Session's own admission.
+4. The binding is started at setup and is unavailable until it settles, instead of
+   delaying plugin setup by the executable hash.
+5. The native record's update time is read as `time.updated`, the field existing
+   code already reads. That it uses the same unit as the database column
+   `time_updated` is assumed from section 6 and **unverified** against a host.
+
+**Evidence.** `tests/dashboard-placement-native.test.ts` (the section 6
+judgement and the production source over a fake reader, with static constraints),
+`tests/dashboard-placement-routes-native.test.ts` (every route row of section 7
+through the real routes, stores, witness, handle tables and listener, plus the real
+check behind the real catalog), and `tests/dashboard-placement-plugin-native.test.ts`
+(the real core setup, its dispose, and the production default failing closed).
+These show the composition, not the engine: the reader's own checks stay in
+`tests/placement-reader-native.test.ts`, whose one static assertion now names the
+dashboard's placement module as the only production importer.
+
+**Still unproven (not claimed).**
+
+- W6 on a real host: every route against a genuine workspace row (W4's stub
+  workspace provider), through the installed plugin and a browser.
+- W7 at runtime: a missing or newer migration, a changed column type and a
+  database upgraded from 2.4.2 are covered only by the reader's fake-database
+  tests; the older-`time_updated` contradiction only by the fake-reader tests
+  here, not by a genuine altered database or clock.
+- W8: nothing was timed or run. The scale hold is unchanged, and so is the cost of
+  one synchronous snapshot per native page and per family read on the host's thread.
+- The reader's header still says "UNCONNECTED CANDIDATE. Nothing imports this
+  module". That is no longer true on this branch. The reader is unchanged by
+  instruction, so the comment stays until its next revision.
 
 ## Consequences
 
