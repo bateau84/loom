@@ -22,7 +22,11 @@ post-close proof, the complete latch set and the lock-table device rule. A later
 clarification (concern `a8499a18`) states what `close(true)` does in the
 pinned Bun, adds a release check after close, and splits the W3.8 fault cases
 so that a real unfinalized-statement cleanup is proven separately from a
-simulated close refusal. Loom Action
+simulated close refusal. A further clarification (run `2589f91f`, concerns
+`d4c6ca20` and `ce154c42`) separates the database-descriptor gate from a
+whole-process gate in quiet windows, adds a stable two-host baseline and run
+order, defines the normal stdio stop, latches when release cannot be
+verified, and states how W3.8(b) keeps its transaction open. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
@@ -310,9 +314,17 @@ while the snapshot runs; WAL readers do not wait for them.
    R-wal, and the number whose identity is R-shm, must equal the counts sampled
    before the open. Only Loom's code runs during the synchronous turn, so an
    extra entry is Loom's connection still holding the WAL; that is unavailable
-   **and latches** with its own reason code (`close-residue`). Any other
-   difference (identity, descriptor, `R-journal` present) is unavailable
-   without a latch, and the next read's section 3 decides again.
+   **and latches** with its own reason code (`close-residue`). **Release
+   unverifiable** also latches, with its own reason code
+   (`release-unverifiable`): `/proc/self/fd` cannot be read after the close,
+   or either count is lower than before the open. A lower count cannot happen
+   under the premises (the host's own connection cannot close during Loom's
+   turn), and an unreadable table hides a possible residue. Neither may be
+   left to the next read: its pre-open sample would then include a leaked
+   descriptor as baseline and pass. So every read ends either with release
+   verified or with the source latched. Any other difference (identity,
+   descriptor, `R-journal` present) is unavailable without a latch, and the
+   next read's section 3 decides again.
 
 `SQLITE_BUSY` or any error is unavailable. No retry and no busy wait on the
 host's thread.
@@ -368,7 +380,8 @@ not undo this one.
 
 **Complete latch set.** The source latches, for the owner's lifetime, on:
 a finalize, rollback or close call that throws; a lost or changed host lock
-row after close, or a `close-residue` (step 8); and the engine-contract failures, which are properties of the
+row after close, a `close-residue` or a `release-unverifiable` (step 8); and
+the engine-contract failures, which are properties of the
 linked library and cannot recover by retrying: wrong `sqlite_version()`, a
 `fileControl` call returning non-zero or throwing, a read-back other than `1`,
 and a non-negative `journal_size_limit`. The `fileControl` checks run before
@@ -646,13 +659,44 @@ only if every item holds:
      before and after every check, and no row ever appears for R-wal;
   3. **descriptors, persistent and transient**, still without opening the
      files:
-     - *persistent:* compare the host's descriptor set
-       (`/proc/<host pid>/fd`) before the first check and after each check.
-       At most one added descriptor refers to R, and its access mode in
-       `/proc/<host pid>/fdinfo/<n>` (`flags:` masked with `O_ACCMODE`) is
-       `O_RDONLY`; no added descriptor refers to R-wal or R-shm; the count is
-       constant after the first check. `fdinfo` is a `/proc` file of the
-       descriptor, not the database file;
+     - *persistent:* two gates, because the guarantee is about the database
+       files while the host process also opens and closes unrelated
+       descriptors (sockets, watchers, its own files) at any time. In run
+       `2589f91f` the reader host fell from 32 to 21 descriptors while the
+       writer host started, with no Loom read in flight and the database
+       descriptors and lock rows unchanged (concern `d4c6ca20`); a whole-process
+       count is not a statement about Loom.
+       - **Database-descriptor gate, every sample of the whole run, including
+         concurrent checks.** Of the reader host's descriptors, those whose
+         device and inode equal R, R-wal or R-shm must be exactly the host's
+         own set recorded at host start (8/9/10 in
+         W1 and in run `2589f91f`) plus at most one added R descriptor
+         whose access mode in `/proc/<host pid>/fdinfo/<n>` (`flags:` masked
+         with `O_ACCMODE`) is `O_RDONLY`. That added descriptor appears at the
+         first check and keeps the same number afterwards. No added descriptor
+         ever refers to R-wal or R-shm. `fdinfo` is a `/proc` file of the
+         descriptor, not the database file. Each read's in-process release
+         check (section 4 step 8) adds an exact, per-read attribution for the
+         sidecars, because only Loom's code runs in that turn.
+       - **Whole-process gate, in counted quiet windows only.** A change to
+         the rest of the descriptor set can be attributed to Loom only when the
+         host is otherwise quiet. With both hosts idle, a control window whose
+         first and last whole-set samples are identical is followed by a check
+         window of equal length; the whole set after the check window must
+         equal the set before it, except the one permitted R descriptor at the
+         first check of the run. A control window that changes is void and
+         repeated, not failed. At least 100 checks must fall in counted quiet
+         windows; if the host never becomes quiet enough within the run
+         budget, the result is **blocked**, not passed. A per-check leak of any
+         descriptor repeats every check, so it shows in these windows.
+       - **Outside counted windows**, whole-set changes are recorded with the
+         runner's read log and not gated. A change with no Loom read in flight
+         is the host's: the candidate performs no I/O except at owner setup
+         and during a read (verified in the candidate's source before the run;
+         a timer or background task in the reader voids this attribution). A
+         leak that would occur only during concurrent writing and only outside
+         a read's sidecars is not observable this way; the database-descriptor
+         gate and the release check still cover R-wal and R-shm there;
      - *transient*, which sampling cannot see: the `inotify` watch of item 4
        also records `IN_OPEN`, `IN_CLOSE_WRITE` and `IN_CLOSE_NOWRITE`. In a
        counted window (same control-window rule), per check: R has at most one
@@ -677,9 +721,34 @@ only if every item holds:
      during the window; it is not a byte hash;
   5. no new file appears in the data directory;
   6. after all hosts stop normally, the host's own shutdown leaves R only (as
-     in W1), and `integrity_check` of a copy is `ok`;
+     in W1), and `integrity_check` of a copy is `ok`. **Normal stop for stdio
+     P1** is the stop the host supports for that mode: the runner closes the
+     host's standard input (a pipe it owns, not a terminal), which ends
+     `serve --stdio` (`packages/cli/src/server-process.ts:229–233,252–265` at
+     `d98c6c18`); the host then closes its scopes, including the plugin scope
+     (`packages/core/src/plugin.ts:257–267`). Evidence of a normal stop, all
+     required: exit code `0`; neither fixed teardown message of
+     `packages/cli/src/shutdown-deadline.ts:26,36` (`shutdown did not finish`,
+     `received … again`) on standard error, matched as fixed strings without
+     retaining the rest of the output; the scratch plugin's dispose marker,
+     written outside the data directory by the plugin's own finalizer and
+     reporting the reader's final state as disposed; and the observer seeing
+     the process gone. `SIGTERM` or `SIGINT` is a supported but different
+     teardown, bounded by a 10-second deadline (`shutdown-deadline.ts:4–5`);
+     a terminal hangup is converted to `SIGTERM` only when a terminal is
+     attached (`:42–55`). A stop that needed a signal, a hangup or a kill is
+     **not** a normal stop: items 6 and 7 are then unproven for that run, and
+     the stop phase is rerun. If a normal stop hangs and the teardown report
+     names Loom, stop W3 and return;
   7. a check run while the host is stopping, after owner dispose, or with
-     section 3 failing, is unavailable and opens nothing;
+     section 3 failing, is unavailable and opens nothing. "After owner
+     dispose" uses the test-only seam to dispose the owner on a running host.
+     "While stopping" sends a read through the scratch plugin's own command
+     channel after the dispose marker and before the process exits; if no such
+     window can be reached, that sub-case is reported **unrun**, not passed.
+     For both, "opens nothing" is shown by the candidate's connection log (no
+     SQLite connection of any kind) and by the observer (no `IN_OPEN` on R or
+     R-wal, no added descriptor);
   8. **fault cleanup, observed on the real engine, not inferred from a return
      value or the latch.** Faults come from a test-only injection point that
      the production wiring cannot enable. Each fault runs in its own counted
@@ -696,11 +765,23 @@ only if every item holds:
      - **(b) real unfinalized-statement cleanup** (real engine, no simulated
        refusal): the step 4 `SELECT` is stepped once and then neither reset nor
        finalized, the transaction is left open, and the real `close(true)` is
-       called. Expected from the pinned source: the close does not throw, the
-       recovery path does not run, **no latch** (the read itself is reported
+       called. To keep the transaction open, the injection also suppresses the
+       reader's own `ROLLBACK` for that read; this is test-only and leaves
+       production unchanged (`ROLLBACK` always runs when a transaction is
+       open). The injection must prove it took effect, from the reader, just
+       before the close: the stepped statement not finalized, `ROLLBACK` not
+       run, and `db.inTransaction` `true` (Bun `sqlite.ts:455`, which is
+       `!sqlite3_get_autocommit`, `JSSQLStatement.cpp:1532`). If any of these
+       is not shown, the case is invalid and rerun, not passed. Expected from
+       the pinned source: Bun finalizes the statement, `sqlite3_close`
+       succeeds and rolls back the open transaction while closing
+       (`src/main.c:1383,1398,1407`); the close does not throw, the recovery
+       path does not run, **no latch** (the read itself is reported
        unavailable with the injection's reason), clean state, and the next read
        on the same owner is available. This is the case that proves real file
-       and lock release for an unfinalized statement.
+       and lock release for an unfinalized statement. The production
+       `ROLLBACK` path is exercised by (a), where a throw after the first
+       `SELECT` leaves a transaction open.
      - **(c) simulated close refusal** (reader logic only): the injection makes
        the first `close(true)` call throw before it reaches Bun, so the
        connection is really still open. Expected: the recovery close of
@@ -755,10 +836,26 @@ architect. There is no automatic switch to another mechanism. In W3 the runner
 stops on any of: a W3.0 failure; any observed Loom descriptor on R-wal or R-shm
 after a read ends; a changed host lock row; an added R descriptor that is not
 `O_RDONLY`; an R-wal `IN_OPEN` without a matching `IN_CLOSE_WRITE`; any
-`close-residue`; in (b), a throw, a recovery close or a latch (the pinned Bun
+`close-residue` or `release-unverifiable`; a database-descriptor gate
+failure at any time; a whole-process change in a counted quiet window; in (b),
+a throw, a recovery close or a latch (the pinned Bun
 contract above would then be wrong); in (a) or (b), a latch or an unavailable
 next read; in (c), no latch, a later connection on the latched owner, or an
-unclean state. A void window is repeated, not a stop.
+unclean state. A void window is repeated, not a stop. A whole-process
+descriptor change outside a counted window, with the database-descriptor gate
+holding, is recorded, not a stop.
+
+**Run order for stdio P1** (each step gated before the next): verify the
+artifact and candidate hashes; start the reader host and the writer host,
+each with standard input on a runner-owned pipe; complete the writer's setup
+(seeded Sessions) with no Loom read; take the **stable two-host baseline** of
+the reader host: three whole-set descriptor samples at least one second apart,
+identical, with the database descriptors and lock rows equal to those recorded at host
+start, and no
+Loom read in flight; then W3.0, the quiet windows (items 3–5) and the
+concurrent checks; W3.8 on fresh owners; finally the normal stop of item 6.
+Changes before the baseline are not attributed to Loom, because Loom has not
+read yet; the database-descriptor gate applies from host start.
 
 **Reconsider if** OpenCode exposes placement or the resolved database path to
 plugins, O1 is decided, the schema or naming changes, Bun exposes a way to open
