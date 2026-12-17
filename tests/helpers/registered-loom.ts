@@ -4,8 +4,14 @@ import { join } from "node:path"
 import { AsyncLocalStorage } from "node:async_hooks"
 import plugin from "../../server.js"
 
+/**
+ * A fixture Session value that makes the host's `session.get` REJECT with exactly `reason`, whatever it is: an Error, a protocol-tagged plain value
+ * or anything else a host's Promise client could reject with. (An `Error` stored directly in `sessions` is thrown too; this carries other values.)
+ */
+export class NativeRejection { constructor(readonly reason: unknown) {} }
+
 /** Actual public plugin setup/storage with a simulated registration host, not a live CLI. */
-export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; hostVersion?: string; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin } = {}) {
+export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; hostVersion?: string; hostChannel?: string; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "loom-tool-help-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = options.stateHome ?? join(directory, "state")
@@ -38,7 +44,7 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
   const registration = () => ({ dispose: async () => {} })
   const ctx = {
     ...(options.versionedHost ? {
-      app: { version: options.hostVersion ?? "2.2.6" },
+      app: { version: options.hostVersion ?? "2.2.6", ...(options.hostChannel !== undefined && { channel: options.hostChannel }) },
       model: { list: async () => ({ data: [] }) },
       provider: { list: async () => ({ data: [] }) },
       integration: { connection: { active: async () => undefined } },
@@ -127,6 +133,7 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
         sessionReads.push(sessionID)
         if (sessions.has(sessionID)) {
           const session = sessions.get(sessionID)
+          if (session instanceof NativeRejection) throw session.reason
           if (session instanceof Error) throw session
           return session
         }

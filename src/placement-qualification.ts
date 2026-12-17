@@ -26,7 +26,7 @@
  */
 import {
   bindPlacementReaderOnHost, PLACEMENT_SQL, realPlacementHost,
-  type PlacementBinding, type PlacementDatabase, type PlacementSqlite, type PlacementStatement,
+  type PlacementBinding, type PlacementDatabase, type PlacementOwner, type PlacementSqlite, type PlacementStatement,
 } from "./placement-reader.js"
 
 export type PlacementFault = Readonly<{ afterOpens?: number }> & (
@@ -112,7 +112,7 @@ export function injectPlacementFault(sqlite: PlacementSqlite, fault: PlacementFa
 
 /** Binds the real host with one fault injected into the placement connection. */
 export function bindPlacementReaderForQualification(
-  owner: Readonly<{ workspaceID: string | undefined; lifetime: AbortSignal }>,
+  owner: PlacementOwner,
   fault: PlacementFault,
 ): Promise<PlacementBinding> {
   const real = realPlacementHost()

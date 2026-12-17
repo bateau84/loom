@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { QUALIFIED_OPENCODE_HOST } from "../src/host-version.js"
+import { hostCapability, HOST_PROFILES } from "../src/host-version.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "../src/semantic-native-read.js"
 import { SemanticReaderUnavailable } from "../src/semantic-reader.js"
 import { SemanticReadBudget } from "../src/semantic-read-budget.js"
@@ -13,9 +13,14 @@ import { SemanticReadInvalidated } from "../src/semantic-reader.js"
 import { ControlledTaskFixture } from "./t05-host/controlled-task.js"
 import { controlledBasisDigest } from "../src/controlled-evaluator.js"
 
-// Exactly one qualified host; earlier and neighbouring versions fail closed.
-test("the qualified OpenCode host is exactly 2.5.1 and separate from the plugin SDK", async () => {
-  expect(QUALIFIED_OPENCODE_HOST).toBe("2.5.1")
+// Every version-gated capability asks the profile of the exact reported version; earlier, neighbouring and later versions fail closed.
+// Semantic native read and request-local routing stay qualified for 2.5.1 only; 2.6.1 is profiled for the dashboard alone (ADR-012).
+const QUALIFIED_OPENCODE_HOST = "2.5.1"
+test("the full-capability OpenCode host is exactly 2.5.1, 2.6.1 is dashboard-only, and both are separate from the plugin SDK", async () => {
+  expect(HOST_PROFILES.filter(profile => profile.capabilities.includes("semantic-native-read")).map(profile => profile.version)).toEqual([QUALIFIED_OPENCODE_HOST])
+  expect(HOST_PROFILES.filter(profile => profile.capabilities.includes("request-local-routing")).map(profile => profile.version)).toEqual([QUALIFIED_OPENCODE_HOST])
+  expect(HOST_PROFILES.find(profile => profile.version === "2.6.1")?.capabilities).toEqual(["dashboard-placement", "dashboard-family"])
+  expect(hostCapability("2.6.1", "dashboard-family")).toBe(true)
   const pkg = await Bun.file(new URL("../package.json", import.meta.url)).json()
   expect(pkg.dependencies["@opencode/plugin"]).toBe("2.4.2")
 })
@@ -29,7 +34,8 @@ function attempt(version: unknown) {
 }
 
 test("native ledger read refuses every unqualified host version before composition", () => {
-  for (const version of ["2.4.2", "2.5.0", "2.5.1-dev", "2.5.2", "", undefined])
+  // 2.6.1 has a profile for the dashboard only; the native ledger read is not among its capabilities.
+  for (const version of ["2.4.2", "2.5.0", "2.5.1-dev", "2.5.2", "2.6.0", "2.6.1", "2.6.2", "2.7.0", "", undefined])
     expect(attempt(version)).toThrow(SemanticReaderUnavailable)
   expect(attempt(QUALIFIED_OPENCODE_HOST)()).toHaveProperty("authority")
 })

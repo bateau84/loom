@@ -1,9 +1,10 @@
 import { test, expect, spyOn } from "bun:test"
+import type { PlacementStarter } from "../src/dashboard-placement.js"
 import { createLoomCore } from "../src/plugin.js"
 import type { SessionActions } from "../src/session-actions.js"
 import type { SessionCatalog } from "../src/session-catalog.js"
 import { UNAVAILABLE_BODY, type SessionJournal } from "../src/session-journal.js"
-import { coreWithPlacement } from "./helpers/placement.js"
+import { admitAllPlacement, coreWithPlacement } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 // ADR-011 wiring in the REAL core setup closure (the host's Session API is the only fixture): one placement source reaches the
@@ -54,6 +55,19 @@ test("the owner's placement source decides the catalog, the journal and the Plan
   expect(placement.state.disposed).toBe(1)
   expect(await o.dashboardCatalog.page()).toBe("unavailable")
   expect(await send(out => o.dashboardJournal.respond(a, undefined, out))).toEqual([UNAVAILABLE_BODY])
+})
+
+test("the owner gives the placement source the host's own version and channel labels, untouched, and nothing else of the host", async () => {
+  for (const [hostVersion, hostChannel] of [["2.5.1", "latest"], ["2.6.1", "latest"], ["2.6.1", "beta"], ["2.6.0", undefined]] as const) {
+    const owners: Array<Parameters<PlacementStarter>[0]> = []
+    const core = createLoomCore(undefined, undefined, starting => { owners.push(starting); return { check: admitAllPlacement, dispose() {} } })
+    const f = await registeredLoom([], { core, versionedHost: true, hostVersion, ...(hostChannel !== undefined && { hostChannel }) })
+    try {
+      expect(owners).toHaveLength(1)
+      expect(owners[0]!.app).toEqual({ version: hostVersion, channel: hostChannel })
+      expect(Object.keys(owners[0]!).sort()).toEqual(["app", "lifetime", "projectID", "report", "workspaceID"])
+    } finally { await f.close() }
+  }
 })
 
 test("the production source is the default, never binds in a process that is not a qualified stdio host, and so releases nothing", async () => {

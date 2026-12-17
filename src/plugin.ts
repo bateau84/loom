@@ -4,7 +4,7 @@ import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_
 import { startPlacementAdmission, type PlacementStarter } from "./dashboard-placement.js"
 import { createSessionActions } from "./session-actions.js"
 import { createSessionJournal } from "./session-journal.js"
-import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
+import { hostCapability } from "./host-version.js"
 import { preparePageRecording } from "./semantic-domain.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
 import { executeSemanticHistory, isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history.js"
@@ -2674,7 +2674,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     }
     // Workspace placement (ADR-011): the one source every dashboard route asks before it admits a Session. It never delays setup; until it binds,
     // and whenever it does not, the routes answer unavailable.
-    const placement = dashboardPlacement({ projectID: ctx.location.project.id, workspaceID: ctx.location.workspaceID, lifetime: lifetime.signal, report: message => warn(message) })
+    const placement = dashboardPlacement({ projectID: ctx.location.project.id, workspaceID: ctx.location.workspaceID, lifetime: lifetime.signal,
+      app: { version: ctx.app?.version, channel: ctx.app?.channel }, report: message => warn(message) })
     // Neutral Session identities of this instance's own scope for the local site
     // (ADR-004). Project filter only: archived, child and unlinked Sessions are
     // included, and sessionIsLocal (real paths) decides admission, so aliases
@@ -2701,14 +2702,14 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     // The Session journal (ADR-007): for a handle this catalog issued, the Session's own retained rows in the project Store,
     // with admission (get + sessionIsLocal) checked on EVERY read. A Session that is no longer admitted keeps only the facts
     // this instance's witness verified (ADR-005 section B, user rule 8ae14312). Parent/Child links are source-qualified for
-    // the exact qualified host only; any other reported version withholds them.
+    // a host version whose profile lists dashboard-family; any other reported version withholds them.
     const dashboardJournal = createSessionJournal({
       signal: lifetime.signal,
       handles: dashboardHandles,
       entries: dashboardEntries,
       witness,
       history: store.engineeringHistory,
-      familyQualified: ctx.app?.version === QUALIFIED_OPENCODE_HOST,
+      familyQualified: hostCapability(ctx.app?.version, "dashboard-family"),
       get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
       children: async sessionID => {
         const native = payload(await ctx.session.list({ project: ctx.location.project.id, directory, parentID: sessionID, limit: 50 }))

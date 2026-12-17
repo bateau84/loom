@@ -8,7 +8,8 @@ import type { SessionJournal } from "../src/session-journal.js"
 import type { SessionCatalog } from "../src/session-catalog.js"
 import type { SessionWitness } from "../src/session-witness.js"
 import { coreWithPlacement } from "./helpers/placement.js"
-import { registeredLoom } from "./helpers/registered-loom.js"
+import { NativeRejection, registeredLoom } from "./helpers/registered-loom.js"
+import { SessionNotFoundError } from "@opencode/protocol/errors"
 
 // ADR-005 section B and ADR-007 through the REAL core setup closure, the REAL listener and
 // the REAL hooks and Loom tools a host drives. Only the host's native Session
@@ -128,8 +129,9 @@ test("an entry opens through the real plugin: the host's status for the call, it
   } finally { await o.close() }
 })
 
-test("a real child Session and its parent link both ways on the qualified host, and a fork links to nothing", async () => {
-  const o = await owner("2.5.1")
+// Profiled versions with the dashboard-family capability (ADR-012): the exact 2.5.1 and 2.6.1 reviewed hosts.
+for (const hostVersion of ["2.5.1", "2.6.1"]) test(`a real child Session and its parent link both ways on the qualified host ${hostVersion}, and a fork links to nothing`, async () => {
+  const o = await owner(hostVersion)
   try {
     o.f.sessions.set("ses_child", o.local("ses_child", { parentID: "ses_parent" }))
     o.f.sessions.set("ses_fork", o.local("ses_fork", { fork: { sessionID: "ses_parent", boundary: "end" } }))
@@ -151,8 +153,8 @@ test("a real child Session and its parent link both ways on the qualified host, 
   } finally { await o.close() }
 })
 
-test("a host other than the exact qualified one reads no family and releases no link, while the facts still show", async () => {
-  for (const hostVersion of ["2.2.6", "2.5.0", "2.5.2", "2.5.1-rc1", "3.0.0"]) {
+test("a host version without a dashboard-family profile reads no family and releases no link, while the facts still show", async () => {
+  for (const hostVersion of ["2.2.6", "2.5.0", "2.5.2", "2.5.1-rc1", "2.6.0", "2.6.2", "2.6.1-rc1", "2.7.0", "3.0.0"]) {
     const o = await owner(hostVersion)
     try {
       o.f.sessions.set("ses_child", o.local("ses_child", { parentID: "ses_parent" }))
@@ -165,15 +167,53 @@ test("a host other than the exact qualified one reads no family and releases no 
       expect({ hostVersion, reads: o.f.sessionReads, children: parent.children, parent: child.parent, facts: parent.facts.length }).toEqual({ hostVersion, reads: ["ses_parent", "ses_child"], children: [], parent: null, facts: 2 })
     } finally { await o.close() }
   }
-  // Positive control on the qualified host: the same fixture reads and links.
-  const o = await owner("2.5.1")
+  // Positive control on each qualified host: the same fixture reads and links.
+  for (const hostVersion of ["2.5.1", "2.6.1"]) {
+    const o = await owner(hostVersion)
+    try {
+      o.f.sessions.set("ses_child", o.local("ses_child", { parentID: "ses_parent" }))
+      const rows = await o.list("ses_parent", "ses_child")
+      await o.call("ses_parent", "author", "c1"); await o.call("ses_child", "investigator", "c2")
+      o.f.sessionReads.length = 0
+      expect(JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get("ses_child")!.handle })).text).parent).toEqual(rows.get("ses_parent")!)
+      expect(o.f.sessionReads.length).toBeGreaterThan(0)
+    } finally { await o.close() }
+  }
+})
+
+// A Session the host no longer has. At 2.6.1 the Promise client rejects `session.get` with the protocol's `SessionNotFoundError`
+// (`{ _tag: "SessionNotFoundError", sessionID, message: "Session not found: <id>" }`, from `@opencode/protocol/errors`); 2.5.1 rejected with
+// whatever the host's own error was. Admission treats every rejection, whatever its shape, as "not admitted" and keeps no reason.
+const missing = (id: string): Array<[string, unknown]> => [
+  ["the protocol's SessionNotFoundError", new SessionNotFoundError({ sessionID: id, message: `Session not found: ${id}` })],
+  ["the same tagged value rejected as a plain object", new NativeRejection({ _tag: "SessionNotFoundError", sessionID: id, message: `Session not found: ${id}` })],
+  ["a plain Error carrying only the message", new Error(`Session not found: ${id}`)],
+  ["a rejected string", new NativeRejection(`Session not found: ${id}`)],
+  ["a rejected undefined", new NativeRejection(undefined)],
+]
+for (const hostVersion of ["2.5.1", "2.6.1"]) test(`on ${hostVersion} a Session the host reports missing, in any rejection shape, is not admitted by the catalog or the journal; present Sessions and the list's trailing empty page are unaffected`, async () => {
+  const o = await owner(hostVersion)
   try {
-    o.f.sessions.set("ses_child", o.local("ses_child", { parentID: "ses_parent" }))
-    const rows = await o.list("ses_parent", "ses_child")
-    await o.call("ses_parent", "author", "c1"); await o.call("ses_child", "investigator", "c2")
-    o.f.sessionReads.length = 0
-    expect(JSON.parse((await o.post("/catalog/session/timeline", { handle: rows.get("ses_child")!.handle })).text).parent).toEqual(rows.get("ses_parent")!)
-    expect(o.f.sessionReads.length).toBeGreaterThan(0)
+    const rows = await o.list("ses_parent", "ses_gone") // `list` ends with the host's usual trailing empty page after the last row
+    await o.call("ses_parent", "author", "c1"); await o.call("ses_gone", "investigator", "c2")
+    const gone = rows.get("ses_gone")!.handle
+    expect(JSON.parse((await o.post("/catalog/session/timeline", { handle: gone })).text).scope).toBe("retained")
+    for (const [shape, rejection] of missing("ses_gone")) {
+      o.f.sessions.set("ses_gone", rejection)
+      expect([shape, await o.handles.dashboardCatalog.select(gone)]).toEqual([shape, "unavailable"])
+      const body = JSON.parse((await o.post("/catalog/session/timeline", { handle: gone })).text)
+      // Not admitted: no title, only what this instance witnessed, and nothing of the rejection reaches the browser.
+      expect([shape, body.scope]).toEqual([shape, "this-instance"])
+      expect(JSON.stringify(body)).not.toMatch(/SessionNotFoundError|not found|ses_gone|Title /)
+      // The Session that is there is still admitted, in the same run.
+      expect([shape, await o.handles.dashboardCatalog.select(rows.get("ses_parent")!.handle)]).toEqual([shape, { title: "Title parent" }])
+    }
+    // Present again (the host has it back): admitted again, with no memory of the refusal.
+    o.f.sessions.set("ses_gone", o.local("ses_gone"))
+    expect(await o.handles.dashboardCatalog.select(gone)).toEqual({ title: "Title gone" })
+    // The catalog's own page still lists it (a list row is not an admission read) and ends at the trailing empty page without a second pass.
+    const page = JSON.parse((await o.post("/catalog/sessions", {})).text) as { rows: unknown[] }
+    expect(page.rows).toHaveLength(2)
   } finally { await o.close() }
 })
 

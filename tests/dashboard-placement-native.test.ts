@@ -188,9 +188,23 @@ describe("the production source binds the reader and nothing else", () => {
   const complete = native("ses_a")
   const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
+  // The test runner is not a stdio-launched OpenCode serving process, so a profiled version still stops at the launch form.
+  const profiled = { version: "2.5.1", channel: "latest" }
+  for (const [version, reason] of [["2.5.1", "unsupported-launch"], ["2.6.1", "unsupported-launch"], ["2.6.0", "unsupported-host"], [undefined, "unsupported-host"]] as const) {
+    test(`outside a qualified stdio host (version ${String(version)}) the reader never binds: every check is unavailable and the one report is the fixed reason ${reason}`, async () => {
+      const reports: string[] = []
+      const admission = startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: new AbortController().signal, app: { version, channel: "latest" }, report: message => reports.push(message) })
+      await settle()
+      expect(reports).toEqual([`Dashboard placement admission is not supported here (${reason})`])
+      expect(admittedOf(admission.check([complete]))).toBe("unavailable")
+      expect(admittedOf(admission.check([]))).toBe("unavailable")
+      admission.dispose()
+    })
+  }
+
   test("outside a qualified stdio host the reader never binds: every check is unavailable and the one report is a fixed reason code", async () => {
     const reports: string[] = []
-    const admission = startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: new AbortController().signal, report: message => reports.push(message) })
+    const admission = startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: new AbortController().signal, app: profiled, report: message => reports.push(message) })
     await settle()
     expect(reports).toHaveLength(1)
     expect(reports[0]).toMatch(/^Dashboard placement admission is not supported here \([a-z-]+\)$/)
@@ -205,9 +219,9 @@ describe("the production source binds the reader and nothing else", () => {
   test("an owner that is itself in a workspace, and one that has already stopped, never bind", async () => {
     const placed: string[] = [], stopped: string[] = []
     const lifetime = new AbortController()
-    startPlacementAdmission({ projectID: PROJECT, workspaceID: "wrk_1", lifetime: lifetime.signal, report: message => placed.push(message) })
+    startPlacementAdmission({ projectID: PROJECT, workspaceID: "wrk_1", lifetime: lifetime.signal, app: profiled, report: message => placed.push(message) })
     lifetime.abort()
-    startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: lifetime.signal, report: message => stopped.push(message) })
+    startPlacementAdmission({ projectID: PROJECT, workspaceID: undefined, lifetime: lifetime.signal, app: profiled, report: message => stopped.push(message) })
     await settle()
     expect(placed).toEqual(["Dashboard placement admission is not supported here (owner-placed)"])
     expect(stopped).toEqual(["Dashboard placement admission is not supported here (stopped)"])
@@ -228,7 +242,7 @@ describe("static constraints", () => {
     expect(source).not.toMatch(/^(let|var|const \w+ = new (Map|Set)|export let)/m) // No module-level state: everything lives in a call or an owner.
     // The production source takes the owner's facts and nothing else: no host, path, mode, override or option reaches the binder.
     expect(source).toContain("export const startPlacementAdmission: PlacementStarter = owner =>")
-    expect(source).toContain("bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime })")
+    expect(source).toContain("bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime, app: owner.app })")
   })
 
   test("the routes receive a verdict function only: none imports the placement module or the reader, or calls it, and the listener and page know nothing of placement", () => {

@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { coreWithPlacement } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 import type { SessionWitness } from "../src/session-witness.js"
-import type { SessionTimeline } from "../src/engineering-history.js"
+import { releasedFact, type SessionTimeline } from "../src/engineering-history.js"
 
 // ADR-005 section A through the real core setup closure: the same Store, hooks
 // and Loom tools a host drives. The witness is reached only through the setup
@@ -16,9 +16,10 @@ import type { SessionTimeline } from "../src/engineering-history.js"
 const nodes = [{ id: "research", kind: "task", title: "Research" }, { id: "worker", kind: "task", title: "Worker", depends_on: ["research"] }]
 const config = "agents:\n  author:\n    roles: [implementation]\n  investigator:\n    roles: [research]\ninstructions: {enabled: false}\nledger: {capture: automatic}\nlearning: {incremental: false}\n"
 
-async function host(skills: any[] = [], yaml = config) {
+async function host(skills: any[] = [], yaml = config, hostVersion?: string) {
   // The core setup closure itself: the packaged entry (server.ts) never forwards the witness.
-  const f = await registeredLoom(skills, { core: coreWithPlacement().core, beforeSetup: async directory => { await writeFile(join(directory, ".loom.yaml"), yaml) } })
+  const f = await registeredLoom(skills, { core: coreWithPlacement().core, ...(hostVersion !== undefined && { versionedHost: true, hostVersion }),
+    beforeSetup: async directory => { await writeFile(join(directory, ".loom.yaml"), yaml) } })
   // The packaged entry registers the native skill transform; the bare core does not, so seed the registry the hook samples.
   for (const skill of skills) f.skills.set(skill.id, { ...skill })
   const witness = (f.cleanup as unknown as { sessionWitness: SessionWitness }).sessionWitness
@@ -143,6 +144,46 @@ test("unsupported or unavailable native skill content records no receipt and nev
       await loadSkill(f, "not owned", [text("Alpha body")], "foreign")
       expect(skillRows(db)).toHaveLength(2)
     } finally { db.close(true) }
+  } finally { warn.mockRestore(); await f.close() }
+})
+
+// OpenCode 2.6.1 adds producers of tool calls (subagent join and wait with a default depth of 2, cross-Session tools, Code Mode run state, a synthetic
+// `wake_on_restart` input) but no field or phase on the hook events (ADR-012 addendum, G2). The witness keys on none of their names or extras, so each
+// is an ordinary tool call: it is recorded as the same two facts as before, and an event whose shape Loom cannot classify is left out, never guessed.
+test("tool calls from the new 2.6.1 producers are ordinary tool facts, or are left out; the released fact names nothing of the tool, its extras or its data", async () => {
+  const { f, witness, ledger } = await host([], config, "2.6.1")
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    const run = async (id: string, tool: string, extra: Record<string, unknown>, status: string, session = "s") => {
+      const event = { sessionID: session, agent: "author", messageID: "m", id, tool, input: { query: "NEW-PRODUCER-INPUT-SECRET" }, ...extra }
+      await f.hooks.get("execute.before")(event)
+      await f.hooks.get("execute.after")({ ...event, status, ...(status === "error" ? { error: { message: "NEW-PRODUCER-ERROR-SECRET" } } : { result: { content: "NEW-PRODUCER-OUTPUT-SECRET" } }) })
+    }
+    const producers: Array<[string, string, Record<string, unknown>]> = [
+      ["join", "subagent_join", { depth: 2 }], ["wait", "subagent_wait", { depth: 2, timeout: 30 }],
+      ["cross-Session", "session_message", { targetSessionID: "ses_other" }], ["Code Mode", "codemode_exec", { codemode: { runID: "run_1", offers: ["a"] } }],
+      ["synthetic wake", "wake", { synthetic: true, wake_on_restart: true }],
+    ]
+    for (const [index, [, tool, extra]] of producers.entries()) await run(`new-${index}`, tool, extra, "completed")
+    expect(witness.state).toBe("active")
+    expect(kinds(witness.timeline("s"))).toEqual(producers.flatMap(() => ["tool-started", "tool-finished:completed"]))
+    // A finish whose status Loom does not classify is left out; the witness is not invalidated and the next call is recorded as before.
+    await run("odd", "subagent_wait", { depth: 2 }, "cancelled")
+    await run("after-odd", "subagent_join", {}, "completed")
+    await run("failed", "subagent_join", {}, "error")
+    expect(witness.state).toBe("active")
+    const timeline = witness.timeline("s")
+    expect(kinds(timeline).slice(producers.length * 2)).toEqual(["tool-started", "tool-started", "tool-finished:completed", "tool-started", "tool-finished:error"])
+    if (timeline.status !== "available") throw new Error("unavailable")
+    // The released projection is the three fields and nothing else: no tool name, extra field, input, output or error text.
+    const released = JSON.stringify(timeline.events.map(releasedFact))
+    expect(Object.keys(JSON.parse(released)[0]).sort()).toEqual(["agent", "kind", "recorded_at"])
+    expect(released).not.toMatch(/subagent|session_message|codemode|wake|depth|NEW-PRODUCER|ses_other|run_1/)
+    // A foreign Session's call from the same producers is not owned, so nothing is written for it.
+    f.sessions.set("foreign", { id: "foreign", projectID: "elsewhere", location: { directory: f.directory } })
+    await run("foreign-call", "subagent_join", {}, "completed", "foreign")
+    expect(kinds(witness.timeline("foreign"))).toEqual([])
+    expect(ledger().query("SELECT count(*) AS n FROM ledger WHERE session_id = 'foreign'").get()).toEqual({ n: 0 })
   } finally { warn.mockRestore(); await f.close() }
 })
 

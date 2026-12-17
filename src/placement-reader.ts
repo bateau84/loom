@@ -1,18 +1,20 @@
 /**
- * ADR-011 sections 3-5: one read-only placement snapshot of the OpenCode 2.5.1
- * database that THIS process's own host connection holds open (Linux, stock
- * artifact, `serve --stdio`, default data path = "P1").
+ * ADR-011 sections 3-5 and ADR-012 sections 1-2: one read-only placement snapshot of the OpenCode database that THIS process's own
+ * host connection holds open (Linux, a reviewed build of a profiled version, `serve --stdio`, default data path = "P1").
  *
- * UNCONNECTED CANDIDATE. Nothing imports this module; importing it performs no
- * I/O (every effect sits behind `PlacementHost`, built only by
- * `realPlacementHost()`). It must run INSIDE the host process: section 3 proves
- * a live WAL connection through this process's own `/proc/self/fd` and the
- * `/proc/locks` rows owned by `process.pid`. Not service mode, not P2.
+ * Importing this module performs no I/O (every effect sits behind `PlacementHost`, built only by `realPlacementHost()`). It must run
+ * INSIDE the host process: section 3 proves a live WAL connection through this process's own `/proc/self/fd` and the `/proc/locks`
+ * rows owned by `process.pid`. Not service mode, not P2.
  *
- * Exercise: `const b = await bindPlacementReader({ workspaceID: undefined, lifetime })`, then `b.bound && b.reader.read(ids)`
+ * The serving build is judged by the SHA-256 of `/proc/self/exe`, which the kernel resolves to the running file however it was
+ * reached: the executable's location, name, launcher, symlinks, wrapper scripts, package manager and `PATH` order are never
+ * compared, and the first `/proc/self/cmdline` element (the program's own path and name) is ignored. The database path is derived
+ * exactly as the host derives it, from the verified build's channel; nothing is inferred from which files happen to be open.
+ *
+ * Exercise: `const b = await bindPlacementReader({ workspaceID: undefined, lifetime, app: ctx.app })`, then `b.bound && b.reader.read(ids)`
  * (synchronous), `reader.dispose()` on owner shutdown, `reader.engine` for the executed SQLite version. Fault injection for
- * qualification lives in `placement-qualification.ts`, which production code must not import. The module imports nothing
- * from this repository.
+ * qualification lives in `placement-qualification.ts`, which production code must not import. The only repository module this
+ * one imports is the frozen host profile table (`host-version.ts`).
  *
  * What an external observer can see (no database file is ever opened by the
  * observer; this module never opens R, R-wal or R-shm itself, only SQLite does):
@@ -41,44 +43,8 @@ import { createHash } from "node:crypto"
 import { createReadStream, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
+import { hostProfile, type HostProfile, type ReviewedBuild } from "./host-version.js"
 
-/** Qualified inputs (ADR-011 sections 1-2, 4; W0 `a2a0cf90`). */
-export const PLACEMENT_QUALIFICATION = Object.freeze({
-  /** SHA-256 of the stock opencode 2.5.1 Linux x86_64 executable; its channel is `latest`, so the database is `opencode.db`. */
-  artifactSha256: "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b",
-  sqliteVersion: "3.53.4",
-  /** The 75 migration IDs of `packages/core/src/database/migration.gen.ts` at OpenCode `d98c6c18`, oldest first. */
-  migrationIDs: Object.freeze([
-    "20260127222353_familiar_lady_ursula", "20260211171708_add_project_commands", "20260213144116_wakeful_the_professor",
-    "20260225215848_workspace", "20260227213759_add_session_workspace_id", "20260228203230_blue_harpoon",
-    "20260303231226_add_workspace_fields", "20260309230000_move_org_to_state", "20260312043431_session_message_cursor",
-    "20260323234822_events", "20260410174513_workspace-name", "20260413175956_chief_energizer",
-    "20260423070820_add_icon_url_override", "20260427172553_slow_nightmare", "20260428004200_add_session_path",
-    "20260501142318_next_venus", "20260504145000_add_sync_owner", "20260507164347_add_workspace_time",
-    "20260510033149_session_usage", "20260511000411_data_migration_state", "20260511173437_session-metadata",
-    "20260601010001_normalize_storage_paths", "20260601202201_amazing_prowler", "20260602002951_lowly_union_jack",
-    "20260602182828_add_project_directories", "20260603001617_session_message_projection_indexes",
-    "20260603040000_session_message_projection_order", "20260603141458_session_input_inbox",
-    "20260603160727_jittery_ezekiel_stane", "20260604172448_event_sourced_session_input",
-    "20260605003541_add_session_context_snapshot", "20260605042240_add_context_epoch_agent",
-    "20260611035744_credential", "20260611192811_lush_chimera", "20260612174303_project_dir_strategy",
-    "20260622142730_simplify_session_context_epoch", "20260622170816_reset_v2_session_state",
-    "20260622202450_simplify_session_input", "20260804233008_loose_psylocke", "20260805200742_import_legacy_credentials",
-    "20260808023530_workspace_domain", "20260811161259_execution_claim_attempts", "20260812181746_session_inbox",
-    "20260812213948_worktree", "20260819222447_session_viewed_state", "20260823191254_nullable_workspace_binding",
-    "20260910120000_clear_v1_session_permission", "20260923013825_project_time_active",
-    "20261007190000_azure_cli_external_credential", "20261010180456_project_time_archived",
-    "20261024002554_session_allowance", "20261024175301_drop_session_allowance", "20261025123711_blob",
-    "20261025154125_drop_session_pending", "20261026223005_schedule", "20261029002625_session_part",
-    "20261029073502_session_time_busy", "20261029165540_schedule_checks", "20261030054400_job",
-    "20261116043204_automation", "20261116181958_automation_event_position", "20261116213417_automation_active_index",
-    "20261119211416_machine", "20261120004954_machine-key", "20261123115523_space", "20261125001949_artifact",
-    "20261125002931_artifact-provider", "20261130201611_blob_catalog", "20261201211559_inbox_wake_on_restart",
-    "20261202041631_blob_hash", "20261202051500_blob_hash_cleanup", "20261203211648_session_parent_time_updated",
-    "20261206024613_codemode_repl", "20261206082423_codemode_repl_metadata", "20261209143635_add_env_secret",
-  ] as const),
-})
-const NEWEST_MIGRATION = PLACEMENT_QUALIFICATION.migrationIDs.reduce((newest, id) => (id > newest ? id : newest))
 const MAX_IDS = 50
 const SHARED_FIRST = 1073741826 // SQLite SHARED_FIRST (PENDING_BYTE + 2)
 const SHARED_LAST = 1073742335 // SHARED_FIRST + SHARED_SIZE (510) - 1
@@ -182,7 +148,7 @@ export function realPlacementHost(): PlacementHost {
 }
 
 export type PlacementUnbound =
-  | "stopped" | "platform" | "owner-placed" | "unsupported-launch" | "unsupported-config" | "data-directory" | "artifact"
+  | "stopped" | "platform" | "owner-placed" | "unsupported-host" | "unsupported-launch" | "unsupported-config" | "artifact" | "data-directory"
 export type PlacementUnavailable =
   | "disposed" | "latched" | "reentrant" | "invalid-ids" | "platform" | "engine-version" | "data-directory"
   | "file-identity" | "descriptors" | "locks" | "proc-unreadable"
@@ -240,13 +206,20 @@ function isStdioLaunch(cmdline: readonly string[]): boolean {
   return stdio
 }
 
-/** P1: OPENCODE_DB, OPENCODE_DISABLE_CHANNEL_DB and OPENCODE_TEST_HOME unset; XDG_DATA_HOME unset or absolute. Same path functions as the host. */
-function defaultDatabasePath(host: PlacementHost): string | undefined {
+/** P1: OPENCODE_DB, OPENCODE_DISABLE_CHANNEL_DB and OPENCODE_TEST_HOME unset; XDG_DATA_HOME unset or absolute. The host's data directory, or `undefined` outside P1. */
+function dataDirectory(host: PlacementHost): string | undefined {
   if (host.env("OPENCODE_DB") !== undefined || host.env("OPENCODE_DISABLE_CHANNEL_DB") !== undefined || host.env("OPENCODE_TEST_HOME") !== undefined) return undefined
   const xdg = host.env("XDG_DATA_HOME")
   const root = xdg !== undefined ? xdg : isAbsolute(host.homedir()) ? join(host.homedir(), ".local", "share") : undefined
   if (root === undefined || !isAbsolute(root)) return undefined
-  return resolve(join(root, "opencode"), "opencode.db")
+  return join(root, "opencode")
+}
+/**
+ * The host's own file-name rule (`packages/cli/src/database-path.ts:4-13`, identical at v2.5.1 and v2.6.1) under P1, where `OPENCODE_DB` and
+ * `OPENCODE_DISABLE_CHANNEL_DB` are unset: the release channels share `opencode.db`; any other channel gets its own file.
+ */
+export function databaseFileName(channel: string): string {
+  return ["latest", "dev", "beta", "next", "prod"].includes(channel) ? "opencode.db" : `opencode-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.db`
 }
 function canonicalDirectory(host: PlacementHost, path: string): boolean {
   try { return host.realpath(dirname(path)) === dirname(path) } catch { return false }
@@ -415,7 +388,11 @@ function withConnection<T>(open: () => PlacementDatabase, body: (connection: Con
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
-function readSnapshot(host: PlacementHost, connection: Connection, ids: readonly string[], evidence: Mutable<PlacementEvidence>): PlacementRow[] {
+/** The profile's complete migration inventory: every ID must be applied, and none newer than the newest may be (ADR-011 section 4 step 4). */
+type Inventory = Readonly<{ ids: readonly string[]; newest: string }>
+const inventoryOf = (profile: HostProfile): Inventory => ({ ids: profile.migrationIDs, newest: profile.migrationIDs.reduce((newest, id) => (id > newest ? id : newest)) })
+
+function readSnapshot(host: PlacementHost, connection: Connection, ids: readonly string[], inventory: Inventory, evidence: Mutable<PlacementEvidence>): PlacementRow[] {
   // Section 4 step 2. Bun rejects a typed array under 8 bytes; SQLite reads and writes the first int.
   const set = new Int32Array([1, 0]), query = new Int32Array([-1, 0])
   let setStatus: number, queryStatus: number
@@ -440,7 +417,7 @@ function readSnapshot(host: PlacementHost, connection: Connection, ids: readonly
     if (typeof row[0] !== "string") throw new Refusal("migration-inventory")
     applied.add(row[0])
   }
-  if (migrations.length > 1000 || !PLACEMENT_QUALIFICATION.migrationIDs.every(id => applied.has(id)) || [...applied].some(id => id > NEWEST_MIGRATION)) throw new Refusal("migration-inventory")
+  if (migrations.length > 1000 || !inventory.ids.every(id => applied.has(id)) || [...applied].some(id => id > inventory.newest)) throw new Refusal("migration-inventory")
   const columns = new Map<unknown, readonly unknown[]>(connection.exec(PLACEMENT_SQL.sessionColumns).map((row): [unknown, readonly unknown[]] => [row[0], row]))
   const declares = (name: string, type: string) => String(columns.get(name)?.[1]).toUpperCase() === type
   if (!declares("id", "TEXT") || columns.get("id")?.[2] !== 1 || !declares("project_id", "TEXT") || !declares("workspace_id", "TEXT") || !declares("directory", "TEXT") || !declares("time_updated", "INTEGER")) throw new Refusal("schema")
@@ -457,8 +434,15 @@ function readSnapshot(host: PlacementHost, connection: Connection, ids: readonly
   return rows
 }
 
+/**
+ * The labels the host reports for itself (`ctx.app`). Untrusted by themselves: they select a profile and must agree with the reviewed
+ * build, but the build is established by the executable's digest.
+ */
+export type HostLabels = Readonly<{ version: unknown; channel: unknown }>
+export type PlacementOwner = Readonly<{ workspaceID: string | undefined; lifetime: AbortSignal; app: HostLabels }>
+
 /** Production binding: always the real host. There is deliberately no host parameter here; see `bindPlacementReaderOnHost`. */
-export function bindPlacementReader(owner: Readonly<{ workspaceID: string | undefined; lifetime: AbortSignal }>): Promise<PlacementBinding> {
+export function bindPlacementReader(owner: PlacementOwner): Promise<PlacementBinding> {
   return bindPlacementReaderOnHost(owner, realPlacementHost())
 }
 
@@ -467,26 +451,30 @@ export function bindPlacementReader(owner: Readonly<{ workspaceID: string | unde
  * `placement-qualification.ts` may import this (a test enforces it), and no configuration, environment variable or option of
  * `bindPlacementReader` reaches it.
  *
- * Owner setup (ADR section 1 parts 1-2 and 4-6, section 2 for P1), once. The environment is read once, here; the executable is
- * hashed once, here; then the engine probe of part 3 runs once, on a `:memory:` connection, before any read. A probe failure
- * binds a reader that is already latched.
+ * Owner setup (ADR-012 section 2), once, in this order; a failure leaves placement unbound with that reason and nothing is opened
+ * before the engine probe: platform, an unplaced owner, a profile that lists `dashboard-placement` for the exact reported version,
+ * the stdio launch form, P1 configuration, the executable's digest (streamed once) equal to a reviewed build of that profile whose
+ * channel the host reports, the database path derived from that build's channel, and the engine probe, run once on a `:memory:`
+ * connection before any read. A probe failure binds a reader that is already latched.
  */
-export async function bindPlacementReaderOnHost(
-  owner: Readonly<{ workspaceID: string | undefined; lifetime: AbortSignal }>,
-  host: PlacementHost,
-): Promise<PlacementBinding> {
+export async function bindPlacementReaderOnHost(owner: PlacementOwner, host: PlacementHost): Promise<PlacementBinding> {
   const unbound = (reason: PlacementUnbound): PlacementBinding => ({ bound: false, reason })
   if (owner.lifetime.aborted) return unbound("stopped")
   if (host.platform !== "linux") return unbound("platform")
   if (owner.workspaceID !== undefined) return unbound("owner-placed")
+  const profile = hostProfile(owner.app.version)
+  if (!profile?.capabilities.includes("dashboard-placement")) return unbound("unsupported-host")
   if (!isStdioLaunch(host.cmdline())) return unbound("unsupported-launch")
-  const path = defaultDatabasePath(host)
-  if (path === undefined) return unbound("unsupported-config")
-  if (!canonicalDirectory(host, path)) return unbound("data-directory")
+  const data = dataDirectory(host)
+  if (data === undefined) return unbound("unsupported-config")
   let digest: string
   try { digest = await host.executableSha256() } catch { return unbound("artifact") }
-  if (digest !== PLACEMENT_QUALIFICATION.artifactSha256) return unbound("artifact")
+  const build: ReviewedBuild | undefined = profile.builds.find(candidate => candidate.sha256 === digest)
+  if (!build || owner.app.channel !== build.channel) return unbound("artifact")
+  const path = resolve(data, databaseFileName(build.channel))
+  if (!canonicalDirectory(host, path)) return unbound("data-directory")
   if (owner.lifetime.aborted) return unbound("stopped")
+  const inventory = inventoryOf(profile)
 
   const probe = withConnection(host.sqlite.openMemory, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
   const sqliteVersion = probe.ok && typeof probe.value === "string" ? probe.value : undefined
@@ -494,7 +482,7 @@ export async function bindPlacementReaderOnHost(
     probe.closure === "close-failed" ? "close-failed"
     : probe.closure === "faulted" ? "lifecycle-failure"
     : !probe.ok ? probe.reason
-    : sqliteVersion !== PLACEMENT_QUALIFICATION.sqliteVersion ? "engine-version"
+    : sqliteVersion !== build.sqliteVersion ? "engine-version"
     : undefined
   const engine: PlacementEngine = Object.freeze({ ...(sqliteVersion !== undefined && { sqliteVersion }), ...(failure !== undefined && { failure }) })
 
@@ -521,7 +509,7 @@ export async function bindPlacementReaderOnHost(
       if (typeof before === "string") return refuse(before)
       evidence.files = { main: identityText(before.files.main), wal: identityText(before.files.wal), shm: identityText(before.files.shm) }
       if (stopped()) return refuse("disposed")
-      const snapshot = withConnection(() => host.sqlite.openReadOnly(path), connection => readSnapshot(host, connection, ids, evidence))
+      const snapshot = withConnection(() => host.sqlite.openReadOnly(path), connection => readSnapshot(host, connection, ids, inventory, evidence))
       // Everything below is evaluated whatever was found first, then combined: a finding that latches is never lost to one that does not.
       const after = inspectAfter(host, path, before)
       if (after.counts) evidence.release = { wal: { before: before.counts.wal, after: after.counts.wal }, shm: { before: before.counts.shm, after: after.counts.shm } }

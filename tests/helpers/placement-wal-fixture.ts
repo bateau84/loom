@@ -17,18 +17,28 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { bindPlacementReaderOnHost, PLACEMENT_SQL, realPlacementHost, type PlacementHost, type PlacementReader, type PlacementSqlite, type PlacementStatement } from "../../src/placement-reader.js"
 
-/** Pinned inputs. Recorded here, not imported from the reader, so a wrong constant in the reader is a visible disagreement (see the cross-check test). */
+export type HostVersion = "2.5.1" | "2.6.1"
+export const HOST_VERSIONS: readonly HostVersion[] = Object.freeze(["2.5.1", "2.6.1"] as const)
+
+/** Pinned inputs. Recorded here, not imported from the reader or the profile table, so a wrong constant in either is a visible disagreement (see the cross-check test). */
 export const PIN = Object.freeze({
   bun: "1.4.4",
   sqlite: "3.53.4",
-  /** SHA-256 of the stock 2.5.1 Linux executable (ADR section 1 item 2, W0 `a2a0cf90`); injected as the envelope's digest. */
-  artifactSha256: "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b",
+  /** SHA-256 of the reviewed stock Linux x86_64 executable of each profile, injected as the envelope's digest (ADR-012 section 1). Both builds report channel `latest`. */
+  artifactSha256: Object.freeze<Record<HostVersion, string>>({
+    /** Stock 2.5.1 (ADR-011 section 1 item 2, W0 `a2a0cf90`). */
+    "2.5.1": "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b",
+    /** npm `@opencode/cli-linux-x64@2.6.1` `package/bin/opencode` (`8e19790d`, H0 `b6fc144e`). */
+    "2.6.1": "25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6",
+  }),
   /**
-   * Candidate `4e86c19a535d1206be89d8822e8317573a7934cf`: src/placement-reader.ts (the same blob as at `d685122e` and at the reader candidate `1d199c5`) and
-   * src/dashboard-placement.ts (rebaselined from `d685122e`'s `10bf2088…`: the empty-records branch now asks `reader.state()`).
+   * The modules under test, by SHA-256: `src/placement-reader.ts` and `src/host-version.ts` (the profile table the reader takes its digests, channel and
+   * migration inventories from) are one reader candidate; `src/dashboard-placement.ts` is the consumer. Rebaselined for the ADR-012 profile mechanism
+   * (candidate branch `fix/opencode-261-profiles-e3d57090`); the earlier pins were `c7588e9b…` (reader, from `4e86c19a`) and `e2da34a9…` (consumer).
    */
-  readerSha256: "c7588e9b188778eee5f2f9374041d2ac04bc5795e62d802e052c3aecde45a12b",
-  consumerSha256: "e2da34a9bcd105eabccd805990d0b1a9630d710f6fd638ffb86c7752b11c25b9",
+  readerSha256: "1e9f6c865320e8ec261e83ccc871fa7fce21ce920834fcbf8dafa524abbeb7ce",
+  hostVersionSha256: "0b865ba03feb20a6f61fd6bb2dd195d81df829a42580311b8e8e8be2f3138b5c",
+  consumerSha256: "e9829cbaa304ee4ad0b4247620b1b73dea84d0a160717b459b1e1994e5810eff",
 })
 
 /**
@@ -68,6 +78,16 @@ export const MIGRATION_IDS: readonly string[] = Object.freeze([
   "20261206024613_codemode_repl", "20261206082423_codemode_repl_metadata", "20261209143635_add_env_secret",
 ])
 export const NEWEST_MIGRATION_ID = "20261209143635_add_env_secret"
+
+/**
+ * The three migrations `v2.6.1` adds to the 75 (ADR-012 section 1; researcher `e0b6780b`, `packages/core/src/database/migration.gen.ts` at
+ * `a16cfc23`): a new table `blob_ref_v2`, `automation.timeout` and a new table `session_asset`. None alters `session_v2`. Source comparison only; the
+ * published 2.6.1 package was not executed for this list.
+ */
+export const MIGRATION_IDS_2_6_1: readonly string[] = Object.freeze([
+  ...MIGRATION_IDS, "20261209191917_session_media_blobs", "20261210063519_automation_timeout", "20261211112203_session_asset",
+])
+export const inventoryOf = (version: HostVersion): readonly string[] => (version === "2.6.1" ? MIGRATION_IDS_2_6_1 : MIGRATION_IDS)
 
 export const PROJECT = "prj_owner"
 export const WORK = "/work/atlas"
@@ -119,6 +139,10 @@ function probeFilesystem(): { ok: boolean; detail: string } {
   }
 }
 
+/** The profile a fixture serves when its options name none. A suite that runs once per profile sets it in `beforeEach`; tests within a file run sequentially. */
+let currentVersion: HostVersion = "2.5.1"
+export function useHostVersion(version: HostVersion) { currentVersion = version }
+
 export type GateMode = "evidence" | "rehearsal" | "off"
 export type Gate = Readonly<{ mode: GateMode; bun: string; sqlite: string; pinnedEngine: boolean; readerIsCandidate: boolean; consumerIsCandidate: boolean; filesystem: string; standIn: boolean; summary: string }>
 export function evaluateGate(): Gate {
@@ -129,6 +153,7 @@ export function evaluateGate(): Gate {
   const linux = process.platform === "linux"
   const pinnedEngine = bun === PIN.bun && sqlite === PIN.sqlite
   const readerIsCandidate = sha256(new URL("../../src/placement-reader.ts", import.meta.url)) === PIN.readerSha256
+    && sha256(new URL("../../src/host-version.ts", import.meta.url)) === PIN.hostVersionSha256
   const consumerIsCandidate = sha256(new URL("../../src/dashboard-placement.ts", import.meta.url)) === PIN.consumerSha256
   const filesystem = linux ? probeFilesystem() : { ok: false, detail: "not linux" }
   const evidence = linux && pinnedEngine && readerIsCandidate && filesystem.ok
@@ -170,6 +195,8 @@ export function sessionsDdl(schema: Schema = {}): string {
 
 export type Holder = "connection" | "none" | "descriptors-only"
 export type FixtureOptions = Readonly<{
+  /** The host profile the fixture serves: its reviewed digest, `latest` channel and migration inventory. Default: the suite's current profile (`useHostVersion`). */
+  version?: HostVersion
   migrations?: readonly string[]
   schema?: Schema
   sessions?: readonly SessionSeed[]
@@ -185,6 +212,7 @@ export type FixtureOptions = Readonly<{
 const PERSIST_WAL = constants.SQLITE_FCNTL_PERSIST_WAL
 
 export type Fixture = Readonly<{
+  version: HostVersion
   base: string
   home: string
   data: string
@@ -217,7 +245,7 @@ export const DEFAULT_SESSIONS: readonly SessionSeed[] = Object.freeze([
 ])
 export const ASKED = Object.freeze(["ses_ok", "ses_new", "ses_placed", "ses_moved", "ses_foreign", "ses_gone"])
 
-function populate(db: Database, options: FixtureOptions) {
+function populate(db: Database, options: FixtureOptions & { version: HostVersion }) {
   if (options.journal !== "delete") {
     db.run("PRAGMA journal_mode = WAL")
     db.run("PRAGMA wal_autocheckpoint = 0") // rows stay in the WAL, so the reader's snapshot is a genuine WAL read
@@ -225,7 +253,7 @@ function populate(db: Database, options: FixtureOptions) {
   db.run("CREATE TABLE migration (id TEXT PRIMARY KEY)")
   db.run(sessionsDdl(options.schema))
   db.run("BEGIN")
-  for (const id of options.migrations ?? MIGRATION_IDS) db.query("INSERT INTO migration (id) VALUES (?)").run(id)
+  for (const id of options.migrations ?? inventoryOf(options.version)) db.query("INSERT INTO migration (id) VALUES (?)").run(id)
   // Every Session is seeded into whatever columns the table has, so a fixture with a missing column keeps the same rows as its positive.
   const present = (Object.keys(PINNED_TYPES) as Column[]).filter(name => !(options.schema?.types && options.schema.types[name] === null))
   const insert = db.query(`INSERT INTO session_v2 (${present.join(", ")}) VALUES (${present.map(() => "?").join(", ")})`)
@@ -239,7 +267,9 @@ function populate(db: Database, options: FixtureOptions) {
   db.run("COMMIT")
 }
 
-export function createFixture(options: FixtureOptions = {}): Fixture {
+export function createFixture(given: FixtureOptions = {}): Fixture {
+  const version = given.version ?? currentVersion
+  const options = { ...given, version }
   const base = realpathSync(mkdtempSync(join(tmpdir(), "adr011-k-")))
   const home = join(base, "home")
   const data = join(home, ".local", "share", "opencode")
@@ -270,7 +300,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
   }
 
   const fixture: Fixture = {
-    base, home, data, R, wal: `${R}-wal`, shm: `${R}-shm`, journal: `${R}-journal`,
+    version, base, home, data, R, wal: `${R}-wal`, shm: `${R}-shm`, journal: `${R}-journal`,
     holder: () => { if (!holder) throw new Error("fixture: no holder connection"); return holder },
     write(sql, ...params) {
       if (!holder) throw new Error("fixture: no holder connection")
@@ -283,13 +313,13 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
         homedir: () => home,
         env: () => undefined,
         cmdline: () => STOCK_CMDLINE,
-        executableSha256: async () => PIN.artifactSha256,
+        executableSha256: async () => PIN.artifactSha256[version],
         ...overrides,
       }
     },
     async bind(bindOptions = {}) {
       const host = { ...fixture.host(bindOptions.host), ...(bindOptions.sqlite && { sqlite: bindOptions.sqlite }) }
-      const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: bindOptions.lifetime ?? new AbortController().signal }, host)
+      const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: bindOptions.lifetime ?? new AbortController().signal, app: { version, channel: "latest" } }, host)
       if (!binding.bound) throw new Error(`fixture: the reader did not bind (${binding.reason})`)
       return binding.reader
     },
@@ -318,7 +348,7 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
 export function buildDatabaseFile(fixture: Fixture, name: string, options: FixtureOptions = {}): string {
   const path = join(fixture.data, name)
   const db = new Database(path, { create: true })
-  try { populate(db, options) } finally { db.close(true) }
+  try { populate(db, { ...options, version: options.version ?? fixture.version }) } finally { db.close(true) }
   return path
 }
 

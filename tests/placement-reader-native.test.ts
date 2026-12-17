@@ -1,13 +1,14 @@
-// Mock-only checks of the ADR-011 sections 3-5 candidate. No database is opened: the host is a fake that
+// Mock-only checks of the ADR-011 sections 3-5 candidate and the ADR-012 profile mechanism. No database is opened: the host is a fake that
 // reproduces the Bun/SQLite contracts the module depends on (typed-array size, status codes, close(true)
 // force-finalizing every tracked statement, a connection holding R-wal and R-shm descriptors until it is really closed)
 // and records every effect.
 import { test, expect, describe } from "bun:test"
 import { readFileSync } from "node:fs"
 import { injectPlacementFault } from "../src/placement-qualification.js"
+import { HOST_PROFILES, hostCapability, hostProfile } from "../src/host-version.js"
 import {
-  bindPlacementReader, bindPlacementReaderOnHost, isPlacementSql, PLACEMENT_QUALIFICATION, PLACEMENT_SQL, placementRowsSql,
-  type FileFacts, type FileIdentity, type PlacementDatabase, type PlacementHost, type PlacementReader, type PlacementUnavailable,
+  bindPlacementReader, bindPlacementReaderOnHost, databaseFileName, isPlacementSql, PLACEMENT_SQL, placementRowsSql,
+  type FileFacts, type FileIdentity, type HostLabels, type PlacementDatabase, type PlacementHost, type PlacementReader, type PlacementUnavailable,
 } from "../src/placement-reader.js"
 
 const PERSIST_WAL_OP = 10
@@ -35,7 +36,12 @@ type Hooks = Partial<{
 }>
 const columns = (): unknown[][] => [["id", "text", 1], ["project_id", "text", 0], ["workspace_id", "text", 0], ["directory", "text", 0], ["time_updated", "integer", 0], ["title", "text", 0]]
 
-function fixture(options: { cmdline?: string[]; env?: Record<string, string>; digest?: string } = {}) {
+/** The reviewed 2.5.1 stock build is the default host; `version` selects another profile and takes that profile's reviewed build, digest and inventory. */
+function fixture(options: { cmdline?: string[]; env?: Record<string, string>; digest?: string; version?: string; channel?: unknown } = {}) {
+  const profile = hostProfile(options.version ?? "2.5.1")!
+  const app: HostLabels = { version: profile.version, channel: "channel" in options ? options.channel : profile.builds[0]!.channel }
+  const owner = (extra: { workspaceID?: string; lifetime?: AbortSignal; app?: HostLabels } = {}) =>
+    ({ workspaceID: extra.workspaceID, lifetime: extra.lifetime ?? new AbortController().signal, app: extra.app ?? app })
   const log: string[] = []
   const calls = { lstat: 0, descriptors: 0, locks: 0, hash: 0, envNames: new Set<string>() }
   const hooks: Hooks = {}
@@ -47,7 +53,7 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
     version: "3.53.4" as unknown,
     journalSizeLimit: -1 as unknown,
     journalMode: "wal" as unknown,
-    migrations: [...PLACEMENT_QUALIFICATION.migrationIDs] as unknown[],
+    migrations: [...profile.migrationIDs] as unknown[],
     columns: columns(),
     sessions: new Map<string, unknown[]>([["ses_a", ["prj_1", "null", "/work/a", 5]], ["ses_b", ["prj_1", "null", "/work/b", 6]], ["ses_c", ["prj_1", "text", "/work/c", 7]]]),
     rowsOverride: undefined as unknown[][] | undefined,
@@ -145,7 +151,7 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
     homedir: () => HOME,
     env: name => { calls.envNames.add(name); return options.env?.[name] },
     cmdline: () => options.cmdline ?? ["/opt/opencode", "serve", "--stdio", "--port", "0"],
-    executableSha256: async () => { calls.hash++; return options.digest ?? PLACEMENT_QUALIFICATION.artifactSha256 },
+    executableSha256: async () => { calls.hash++; return options.digest ?? profile.builds[0]!.sha256 },
     realpath: path => world.realpath(path),
     lstat: path => { calls.lstat++; hooks.lstat?.(path); return world.files.get(path) },
     descriptorTargets: () => { calls.descriptors++; if (world.descriptorsThrow) throw new Error("fd table unreadable"); return world.fds },
@@ -155,15 +161,15 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
   const count = (prefix: string) => log.filter(entry => entry.startsWith(prefix)).length
   const hostSql = () => log.filter(entry => entry.startsWith("prepare:host:")).map(entry => entry.slice("prepare:host:".length))
   const bind = async (lifetime = new AbortController().signal) => {
-    const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime }, host)
+    const binding = await bindPlacementReaderOnHost(owner({ lifetime }), host)
     if (!binding.bound) throw new Error(`unbound: ${binding.reason}`)
     return binding.reader
   }
-  return { host, world, hooks, log, calls, count, hostSql, bind }
+  return { host, world, hooks, log, calls, count, hostSql, bind, app, owner, profile }
 }
 const IDS = ["ses_a", "ses_b", "ses_c"]
 const bindOn = async (f: ReturnType<typeof fixture>, sqlite: PlacementHost["sqlite"]) => {
-  const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, { ...f.host, sqlite })
+  const binding = await bindPlacementReaderOnHost(f.owner(), { ...f.host, sqlite })
   if (!binding.bound) throw new Error(`unbound: ${binding.reason}`)
   return binding.reader
 }
@@ -216,13 +222,14 @@ describe("binding (ADR section 1 and 2, P1 only)", () => {
   for (const [name, cmdline] of launches) {
     test(`refuses ${name}`, async () => {
       const f = fixture({ cmdline })
-      expect(await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-launch" })
+      expect(await bindPlacementReaderOnHost(f.owner(), f.host)).toEqual({ bound: false, reason: "unsupported-launch" })
       expect(f.calls.hash).toBe(0)
     })
   }
   for (const cmdline of [["/opt/opencode", "serve", "--stdio"], ["/opt/opencode", "serve", "--stdio", "--port=0", "--hostname=127.0.0.1"], ["/opt/opencode", "serve", "--hostname", "127.0.0.1", "--stdio", "--port", "4096"]]) {
     test(`accepts ${cmdline.slice(1).join(" ")}`, async () => {
-      expect((await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, fixture({ cmdline }).host)).bound).toBe(true)
+      const f = fixture({ cmdline })
+      expect((await bindPlacementReaderOnHost(f.owner(), f.host)).bound).toBe(true)
     })
   }
 
@@ -234,14 +241,15 @@ describe("binding (ADR section 1 and 2, P1 only)", () => {
   for (const [name, env] of configs) {
     test(`refuses ${name}`, async () => {
       const f = fixture({ env })
-      expect(await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-config" })
+      expect(await bindPlacementReaderOnHost(f.owner(), f.host)).toEqual({ bound: false, reason: "unsupported-config" })
       expect(f.calls.hash).toBe(0)
     })
   }
 
   test("refuses a relative home directory, a non-linux platform, a placed owner, an aborted lifetime, a symlinked data directory and a foreign or unreadable executable", async () => {
-    const bind = (host: PlacementHost, workspaceID?: string, lifetime = new AbortController().signal) => bindPlacementReaderOnHost({ workspaceID, lifetime }, host)
-    const base = fixture().host
+    const stock = fixture()
+    const bind = (host: PlacementHost, workspaceID?: string, lifetime = new AbortController().signal) => bindPlacementReaderOnHost(stock.owner({ workspaceID, lifetime }), host)
+    const base = stock.host
     expect(await bind({ ...base, homedir: () => "relative/home" })).toEqual({ bound: false, reason: "unsupported-config" })
     expect(await bind({ ...base, platform: "darwin" })).toEqual({ bound: false, reason: "platform" })
     expect(await bind(base, "wrk_1")).toEqual({ bound: false, reason: "owner-placed" })
@@ -256,8 +264,9 @@ describe("binding (ADR section 1 and 2, P1 only)", () => {
 
   test("a lifetime aborted while the executable is being hashed does not bind", async () => {
     const controller = new AbortController()
-    const host = { ...fixture().host, executableSha256: async () => { controller.abort(); return PLACEMENT_QUALIFICATION.artifactSha256 } }
-    expect(await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: controller.signal }, host)).toEqual({ bound: false, reason: "stopped" })
+    const f = fixture()
+    const host = { ...f.host, executableSha256: async () => { controller.abort(); return f.profile.builds[0]!.sha256 } }
+    expect(await bindPlacementReaderOnHost(f.owner({ lifetime: controller.signal }), host)).toEqual({ bound: false, reason: "stopped" })
   })
 })
 
@@ -423,7 +432,7 @@ describe("one snapshot (ADR section 4)", () => {
     const cases: [string, () => void, () => void, string][] = [
       ["schema", () => { f.world.columns = f.world.columns.filter(row => row[0] !== "workspace_id") }, () => { f.world.columns = columns() }, "schema"],
       ["journal mode", () => { f.world.journalMode = "delete" }, () => { f.world.journalMode = "wal" }, "journal-mode"],
-      ["inventory", () => { f.world.migrations = [] }, () => { f.world.migrations = [...PLACEMENT_QUALIFICATION.migrationIDs] }, "migration-inventory"],
+      ["inventory", () => { f.world.migrations = [] }, () => { f.world.migrations = [...f.profile.migrationIDs] }, "migration-inventory"],
       ["lock proof", () => { f.world.locks = [] }, () => { f.world.locks = [MAIN_LOCK, SHM_LOCK] }, "locks"],
     ]
     for (const [, break_, repair, reason] of cases) {
@@ -437,12 +446,13 @@ describe("one snapshot (ADR section 4)", () => {
 })
 
 describe("snapshot validation (ADR section 4 steps 4-7)", () => {
-  const present = (id: string) => PLACEMENT_QUALIFICATION.migrationIDs.filter(entry => entry !== id)
+  const inventory = [...hostProfile("2.5.1")!.migrationIDs]
+  const present = (id: string) => inventory.filter(entry => entry !== id)
   const migrationCases: [string, () => unknown[], string][] = [
     ["a missing inventory ID", () => present("20260823191254_nullable_workspace_binding"), "migration-inventory"],
-    ["an ID newer than the inventory", () => [...PLACEMENT_QUALIFICATION.migrationIDs, "20270101000000_future"], "migration-inventory"],
-    ["a non-string ID", () => [...PLACEMENT_QUALIFICATION.migrationIDs, 7], "migration-inventory"],
-    ["more than 1,000 rows", () => [...PLACEMENT_QUALIFICATION.migrationIDs, ...Array.from({ length: 926 }, (_, index) => `2025${String(index).padStart(10, "0")}_legacy`)], "migration-inventory"],
+    ["an ID newer than the inventory", () => [...inventory, "20270101000000_future"], "migration-inventory"],
+    ["a non-string ID", () => [...inventory, 7], "migration-inventory"],
+    ["more than 1,000 rows", () => [...inventory, ...Array.from({ length: 926 }, (_, index) => `2025${String(index).padStart(10, "0")}_legacy`)], "migration-inventory"],
   ]
   for (const [name, ids, reason] of migrationCases) {
     test(`${name} is unavailable and rolled back`, async () => {
@@ -454,7 +464,7 @@ describe("snapshot validation (ADR section 4 steps 4-7)", () => {
   }
   test("older unknown legacy IDs are allowed (database upgraded from earlier releases)", async () => {
     const f = fixture()
-    f.world.migrations = ["20250101000000_legacy", ...PLACEMENT_QUALIFICATION.migrationIDs, "0001_older"]
+    f.world.migrations = ["20250101000000_legacy", ...inventory, "0001_older"]
     expect((await f.bind()).read(IDS).available).toBe(true)
   })
 
@@ -1191,14 +1201,224 @@ describe("static constraints on the module", () => {
     expect(code).not.toMatch(/placement-qualification|injectPlacementFault|PlacementFault/)
     expect(JSON.parse(readFileSync(root + "package.json", "utf8")).exports).toEqual({ ".": "./server.ts", "./server": "./server.ts" })
   })
+})
 
-  test("the qualified inventory is the 75 IDs of migration.gen.ts at d98c6c18, strictly increasing", () => {
-    const ids = PLACEMENT_QUALIFICATION.migrationIDs
-    expect(ids).toHaveLength(75)
-    expect(new Set(ids).size).toBe(75)
-    expect([...ids].sort()).toEqual([...ids])
-    expect(ids.at(-1)).toBe("20261209143635_add_env_secret")
-    expect(PLACEMENT_QUALIFICATION.sqliteVersion).toBe("3.53.4")
-    expect(PLACEMENT_QUALIFICATION.artifactSha256).toBe("68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b")
+// ADR-012: per-version profiles of reviewed builds. The mock host reproduces what the serving process would show; every case below runs the real
+// `bindPlacementReaderOnHost` and `read` against the frozen `HOST_PROFILES` table, never a test-local table.
+describe("host profiles of reviewed builds (ADR-012)", () => {
+  const STOCK_251 = "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b"
+  const STOCK_261 = "25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6"
+  const VERSIONS = ["2.5.1", "2.6.1"] as const
+
+  test("the table has exactly the 2.5.1 and 2.6.1 profiles, each with its one reviewed latest-channel build and SQLite 3.53.4, and is frozen at every level", () => {
+    expect(HOST_PROFILES.map(profile => profile.version)).toEqual(["2.5.1", "2.6.1"])
+    expect(HOST_PROFILES.map(profile => profile.source)).toEqual([
+      { tag: "v2.5.1", commit: "d98c6c183c72d0f9aa66108721b2a27c04936df2" }, { tag: "v2.6.1", commit: "a16cfc2336b4e7a1f9ce2f0f9b218eb35c22a222" }])
+    expect(HOST_PROFILES.map(profile => profile.builds.map(build => [build.sha256, build.channel, build.sqliteVersion]))).toEqual([
+      [[STOCK_251, "latest", "3.53.4"]], [[STOCK_261, "latest", "3.53.4"]]])
+    expect(Object.isFrozen(HOST_PROFILES)).toBe(true)
+    for (const profile of HOST_PROFILES) {
+      for (const value of [profile, profile.source, profile.builds, profile.capabilities, profile.migrationIDs, ...profile.builds]) expect(Object.isFrozen(value)).toBe(true)
+      expect(() => { (profile.migrationIDs as string[]).push("20270101000000_x") }).toThrow()
+      expect(() => { (profile.builds[0] as { sha256: string }).sha256 = "0".repeat(64) }).toThrow()
+    }
+  })
+
+  test("the inventories are the 75 IDs of d98c6c18 and the 78 IDs of a16cfc23, strictly increasing, the second being the first plus three newer migrations", () => {
+    const old = hostProfile("2.5.1")!.migrationIDs, next = hostProfile("2.6.1")!.migrationIDs
+    expect(old).toHaveLength(75)
+    expect(next).toHaveLength(78)
+    for (const ids of [old, next]) { expect(new Set(ids).size).toBe(ids.length); expect([...ids].sort()).toEqual([...ids]) }
+    expect(old.at(-1)).toBe("20261209143635_add_env_secret")
+    expect(next.slice(0, 75)).toEqual([...old])
+    expect(next.slice(75)).toEqual(["20261209191917_session_media_blobs", "20261210063519_automation_timeout", "20261211112203_session_asset"])
+  })
+
+  test("capabilities: 2.5.1 keeps all four, 2.6.1 has the dashboard only, and every other version, absent or malformed value has none", () => {
+    expect(hostProfile("2.5.1")!.capabilities).toEqual(["dashboard-placement", "dashboard-family", "semantic-native-read", "request-local-routing"])
+    expect(hostProfile("2.6.1")!.capabilities).toEqual(["dashboard-placement", "dashboard-family"])
+    expect(hostCapability("2.6.1", "dashboard-family")).toBe(true)
+    expect(hostCapability("2.6.1", "semantic-native-read")).toBe(false)
+    expect(hostCapability("2.6.1", "request-local-routing")).toBe(false)
+    for (const version of ["2.6.0", "2.6.2", "2.5.0", "2.5.2", "2.4.2", "2.7.0", "3.0.0", "2.6.1-dev", "2.6.1 ", " 2.6.1", "v2.6.1", "2.6", "2", "2.x", ">=2.5.1", "", "latest", undefined, null, 2.6, {}, ["2.6.1"]])
+      for (const capability of ["dashboard-placement", "dashboard-family", "semantic-native-read", "request-local-routing"] as const) expect([version, hostCapability(version, capability)]).toEqual([version, false])
+  })
+
+  for (const version of VERSIONS) {
+    test(`${version}: the reviewed build binds, reads the exact opencode.db and runs its own migration inventory`, async () => {
+      const f = fixture({ version })
+      const reader = await f.bind()
+      expect(f.calls).toMatchObject({ hash: 1, lstat: 0, descriptors: 0, locks: 0 })
+      expect(reader.engine).toEqual({ sqliteVersion: "3.53.4" })
+      expect(reader.read(IDS)).toMatchObject({ available: true, evidence: { sqliteVersion: "3.53.4" } })
+      expect(f.log.filter(entry => entry.startsWith("path:"))).toEqual([`path:${R}`])
+      expect(f.world.migrations).toHaveLength(version === "2.5.1" ? 75 : 78)
+    })
+  }
+
+  test("the inventory belongs to the profile: a database of the other version's migrations is refused, in both directions, and recovers when repaired", async () => {
+    // A 2.6.1 host starting on a database it has not migrated cannot happen (it migrates at start), but the reader must not rely on that.
+    const behind = fixture({ version: "2.6.1" })
+    behind.world.migrations = [...hostProfile("2.5.1")!.migrationIDs]
+    const reader261 = await behind.bind()
+    unavailable(reader261, "migration-inventory")
+    behind.world.migrations = [...hostProfile("2.6.1")!.migrationIDs]
+    expect(reader261.read(IDS).available).toBe(true)
+    // Rollback: the 2.5.1 profile on a database the 2.6.1 host migrated. Loom never changes the database; it refuses to read it.
+    const ahead = fixture({ version: "2.5.1" })
+    ahead.world.migrations = [...hostProfile("2.6.1")!.migrationIDs]
+    const reader251 = await ahead.bind()
+    unavailable(reader251, "migration-inventory")
+    ahead.world.migrations = [...hostProfile("2.5.1")!.migrationIDs]
+    expect(reader251.read(IDS).available).toBe(true)
+    // Each of the three 2.6.1-only migrations is individually required by the 2.6.1 profile.
+    for (const id of hostProfile("2.6.1")!.migrationIDs.slice(75)) {
+      const f = fixture({ version: "2.6.1" })
+      f.world.migrations = hostProfile("2.6.1")!.migrationIDs.filter(entry => entry !== id)
+      unavailable(await f.bind(), "migration-inventory")
+    }
+  })
+
+  test("a reviewed digest is admitted only under its own version: each profile refuses the other's build, before any file is read", async () => {
+    for (const [version, other] of [["2.5.1", STOCK_261], ["2.6.1", STOCK_251]] as const) {
+      const f = fixture({ version, digest: other })
+      expect(await bindPlacementReaderOnHost(f.owner(), f.host)).toEqual({ bound: false, reason: "artifact" })
+      expect(f.calls).toMatchObject({ hash: 1, lstat: 0, descriptors: 0, locks: 0 })
+      expect(f.log).toEqual([])
+    }
+  })
+
+  test("a profiled version with an unreviewed digest is refused as artifact, whatever it looks like", async () => {
+    for (const digest of ["0".repeat(64), STOCK_251.toUpperCase(), ` ${STOCK_261}`, STOCK_261.slice(0, 63), "", "25c545e4"]) {
+      for (const version of VERSIONS) {
+        const f = fixture({ version, digest })
+        expect([version, digest, await bindPlacementReaderOnHost(f.owner(), f.host)]).toEqual([version, digest, { bound: false, reason: "artifact" }])
+      }
+    }
+  })
+
+  test("the reported channel must equal the reviewed build's channel; any other value is refused as artifact", async () => {
+    for (const channel of ["beta", "dev", "next", "prod", "local", "Latest", "latest ", "", undefined, null, 1, {}]) {
+      for (const version of VERSIONS) {
+        const f = fixture({ version, channel })
+        expect([version, channel, await bindPlacementReaderOnHost(f.owner(), f.host)]).toEqual([version, channel, { bound: false, reason: "artifact" }])
+        expect(f.log).toEqual([])
+      }
+    }
+  })
+
+  test("a version without a profile, or a malformed label, is unsupported-host: nothing is hashed, no command line or environment variable is read", async () => {
+    for (const version of ["2.6.0", "2.6.2", "2.5.0", "2.7.0", "2.6.1-rc.1", "v2.6.1", "", "2.x", undefined, null, 261, {}]) {
+      const f = fixture()
+      const result = await bindPlacementReaderOnHost(f.owner({ app: { version, channel: "latest" } }), f.host)
+      expect([version, result]).toEqual([version, { bound: false, reason: "unsupported-host" }])
+      expect(f.calls.hash).toBe(0)
+      expect(f.calls.envNames.size).toBe(0)
+      expect(f.log).toEqual([])
+    }
+  })
+
+  test("a placed owner, a foreign platform and an aborted lifetime are refused before the version is looked at", async () => {
+    const f = fixture()
+    const unknown = { version: "9.9.9", channel: "latest" }
+    expect(await bindPlacementReaderOnHost(f.owner({ workspaceID: "wrk_1", app: unknown }), f.host)).toEqual({ bound: false, reason: "owner-placed" })
+    expect(await bindPlacementReaderOnHost(f.owner({ app: unknown }), { ...f.host, platform: "darwin" })).toEqual({ bound: false, reason: "platform" })
+    const aborted = new AbortController()
+    aborted.abort()
+    expect(await bindPlacementReaderOnHost(f.owner({ lifetime: aborted.signal, app: unknown }), f.host)).toEqual({ bound: false, reason: "stopped" })
+  })
+
+  test("ADR-012 section 2 order: host, launch, configuration, build, then the data directory", async () => {
+    const unsupported = { version: "2.6.0", channel: "latest" }
+    const elsewhere = (f: ReturnType<typeof fixture>): PlacementHost => ({ ...f.host, realpath: () => "/elsewhere" })
+    const bad = fixture({ cmdline: ["/opt/opencode", "serve"], env: { OPENCODE_DB: "x" }, digest: "0".repeat(64) })
+    expect(await bindPlacementReaderOnHost(bad.owner({ app: unsupported }), elsewhere(bad))).toEqual({ bound: false, reason: "unsupported-host" })
+    expect(await bindPlacementReaderOnHost(bad.owner(), elsewhere(bad))).toEqual({ bound: false, reason: "unsupported-launch" })
+    const config = fixture({ env: { OPENCODE_DB: "x" }, digest: "0".repeat(64) })
+    expect(await bindPlacementReaderOnHost(config.owner(), elsewhere(config))).toEqual({ bound: false, reason: "unsupported-config" })
+    expect(config.calls.hash).toBe(0)
+    const build = fixture({ digest: "0".repeat(64) })
+    expect(await bindPlacementReaderOnHost(build.owner(), elsewhere(build))).toEqual({ bound: false, reason: "artifact" })
+    const directory = fixture()
+    expect(await bindPlacementReaderOnHost(directory.owner(), elsewhere(directory))).toEqual({ bound: false, reason: "data-directory" })
+  })
+
+  // The serving process is judged by the arguments after its own first element and by the bytes it runs: not by where the file is, what it is called,
+  // how it was reached or which launcher started it. The first element is whatever the kernel recorded for the program; it is read and ignored.
+  const FIRST_ELEMENTS = [
+    "/opt/opencode", "opencode", "./opencode", "../bin/opencode", "/custom tools/stock261", "/tmp/links/opencode", "/usr/local/bin/oc", "/proc/self/exe",
+    "/home/user/.bun/install/global/node_modules/@opencode/cli-linux-x64/bin/opencode", "/nix/store/abc-opencode-2.6.1/bin/.opencode-wrapped", "/opt/OpenCode.AppImage",
+    "/usr/bin/node", "/usr/bin/bun", "bun", "node.exe", "nodejs", "BUN", "", "/", "--stdio", "serve", "x\tz y", "ünïcode-ö", "a".repeat(4000),
+  ]
+  for (const version of VERSIONS) {
+    test(`${version}: the first command-line element, whatever path or name it has, never changes the outcome, and nothing of it reaches the host`, async () => {
+      const reference = fixture({ version })
+      const expected = await bindPlacementReaderOnHost(reference.owner(), reference.host)
+      expect(expected.bound).toBe(true)
+      for (const first of FIRST_ELEMENTS) {
+        const f = fixture({ version, cmdline: [first, "serve", "--stdio", "--port", "0"] })
+        const binding = await bindPlacementReaderOnHost(f.owner(), f.host)
+        expect([first.slice(0, 40), binding.bound]).toEqual([first.slice(0, 40), true])
+        if (binding.bound) expect(binding.reader.read(IDS).available).toBe(true)
+        // The only host calls are the ones every installation makes; none can carry the path or name.
+        expect(f.log.filter(entry => entry.startsWith("path:"))).toEqual([`path:${R}`])
+      }
+      // The same bytes behind a launcher that supplies other leading elements are still judged by the rest alone.
+      const wrapped = fixture({ version, cmdline: ["/bin/sh", "serve", "--stdio"] })
+      expect((await bindPlacementReaderOnHost(wrapped.owner(), wrapped.host)).bound).toBe(true)
+    })
+
+    test(`${version}: a refused launch form is refused for the same reason under every first element, with no digest read`, async () => {
+      for (const first of ["/opt/opencode", "bun", "node", "/usr/bin/nodejs", ""]) {
+        for (const rest of [["/work/opencode/src/index.ts", "serve", "--stdio"], ["run", "serve", "--stdio"], ["serve"], ["serve", "--service"], []]) {
+          const f = fixture({ version, cmdline: [first, ...rest] })
+          expect([first, rest, await bindPlacementReaderOnHost(f.owner(), f.host)]).toEqual([first, rest, { bound: false, reason: "unsupported-launch" }])
+          expect(f.calls.hash).toBe(0)
+        }
+      }
+    })
+  }
+
+  test("the same reviewed bytes are admitted identically however they are installed: only the digest, the labels and the launch form decide", async () => {
+    const observed: string[] = []
+    for (const version of VERSIONS) {
+      for (const first of ["/home/u/.bun/bin/opencode", "/custom tools/stock261", "/tmp/links/opencode", "/opt/wrappers/exec-opencode.sh"]) {
+        const f = fixture({ version, cmdline: [first, "serve", "--stdio", "--port", "0"] })
+        const binding = await bindPlacementReaderOnHost(f.owner(), f.host)
+        observed.push(`${version} ${binding.bound ? "bound" : binding.reason}`)
+      }
+    }
+    expect(new Set(observed)).toEqual(new Set(["2.5.1 bound", "2.6.1 bound"]))
+    expect(observed).toHaveLength(8)
+  })
+
+  test("the database file name follows the host's rule for the channel: the release channels share opencode.db, any other channel has its own file", () => {
+    for (const channel of ["latest", "dev", "beta", "next", "prod"]) expect(databaseFileName(channel)).toBe("opencode.db")
+    expect(databaseFileName("local")).toBe("opencode-local.db")
+    expect(databaseFileName("Latest")).toBe("opencode-Latest.db")
+    expect(databaseFileName("feat/x y")).toBe("opencode-feat-x-y.db")
+    expect(databaseFileName("a.b_c-d9")).toBe("opencode-a.b_c-d9.db")
+    expect(databaseFileName("../../etc")).toBe("opencode-..-..-etc.db")
+    expect(databaseFileName("")).toBe("opencode-.db")
+    expect(databaseFileName("ünï\n")).toBe("opencode--n--.db") // each code unit outside [a-zA-Z0-9._-] becomes one hyphen, as the host's regular expression does
+    // `beta` has no `opencode-beta.db`: the first revision of ADR-012 accepted a name the channel rule cannot produce.
+    expect(databaseFileName("beta")).not.toBe("opencode-beta.db")
+  })
+
+  test("static: the profile table is the only place a digest or version is written, nothing is compared by executable path, name, PATH or the first command-line element", () => {
+    const code = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
+    const reader = code("placement-reader.ts")
+    expect(reader).not.toMatch(/[0-9a-f]{64}/)
+    expect(reader).not.toMatch(/"2\.[0-9]+\.[0-9]+"/)
+    expect(reader).not.toMatch(/execPath|argv|basename|extname|which\b|\bPATH\b|cmdline\(\)\s*\[|cmdline\(\)\.(at|shift|find|filter|map|includes)|\/proc\/self\/exe"?\s*[,)]\s*[^)]*readlink|readlink/)
+    // The command line is read once, and only `slice(1)` of it is used.
+    expect(reader.match(/host\.cmdline\(\)/g)).toHaveLength(1)
+    expect(reader).toContain("const args = cmdline.slice(1)")
+    // The four environment names are the whole list; PATH is not among them.
+    expect(reader).toContain('export type PlacementEnvName = "OPENCODE_DB" | "OPENCODE_DISABLE_CHANNEL_DB" | "OPENCODE_TEST_HOME" | "XDG_DATA_HOME"')
+    const table = code("host-version.ts")
+    expect(table.match(/sha256: "[0-9a-f]{64}"/g)).toHaveLength(2)
+    for (const consumer of ["plugin.ts", "semantic-native-read.ts", "request-local-model-routing.ts", "dashboard-placement.ts", "session-journal.ts", "session-catalog.ts"])
+      expect(code(consumer), consumer).not.toMatch(/"2\.[56]\.[0-9]+"|QUALIFIED_OPENCODE_HOST/)
   })
 })

@@ -3,7 +3,7 @@ import type { ConfigSnapshot } from "./config.js"
 import type { RouteInventory } from "./model-routing.js"
 import { assertInitialRoute, sameRoute } from "./model-routing-runtime.js"
 import { planWorkloadRoutes, type WorkloadAssignment } from "./workload-routing.js"
-import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
+import { hostCapability } from "./host-version.js"
 
 type Registration = { dispose(): Promise<void> }
 type RequestIdentity = {
@@ -28,7 +28,7 @@ export type RequestLocalCandidateSource = (input: Readonly<RequestIdentity>) => 
 }>
 
 /**
- * @internal Qualified-host (QUALIFIED_OPENCODE_HOST) request-local selection/validation mechanics only.
+ * @internal Qualified-host (profile capability `request-local-routing`) request-local selection/validation mechanics only.
  * The production plugin deliberately never calls this function. Fixtures
  * compose it with the existing planner and a local, non-billable provider.
  *
@@ -43,8 +43,8 @@ export async function registerRequestLocalModelSelectionCandidate(
   disposers: Registration[],
   signal: AbortSignal,
 ): Promise<void> {
-  if (ctx.app?.version !== QUALIFIED_OPENCODE_HOST || !ctx.session?.hook || !ctx.session?.get)
-    throw new Error(`LOOM_REQUEST_LOCAL_HOST_UNQUALIFIED: candidate requires exact OpenCode ${QUALIFIED_OPENCODE_HOST} Session APIs`)
+  if (!hostCapability(ctx.app?.version, "request-local-routing") || !ctx.session?.hook || !ctx.session?.get)
+    throw new Error("LOOM_REQUEST_LOCAL_HOST_UNQUALIFIED: candidate requires an OpenCode host version qualified for request-local routing, with its Session APIs")
   signal.throwIfAborted()
 
   let ready = false

@@ -9,9 +9,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class HostVersionIdentityTest(unittest.TestCase):
-    def test_harness_host_matches_the_runtime_gate_and_sdk_matches_package(self):
-        gate = re.search(r'QUALIFIED_OPENCODE_HOST = "([^"]+)"', (ROOT / "src/host-version.ts").read_text())
-        self.assertEqual(gate.group(1), HOST_VERSION)
+    @staticmethod
+    def profiles():
+        """The profiles of src/host-version.ts: {version: capabilities}."""
+        source = (ROOT / "src/host-version.ts").read_text()
+        found = re.findall(r'^  profile\(\{\n    version: "([^"]+)",.*?^    capabilities: \[([^\]]*)\]', source, re.S | re.M)
+        return {version: re.findall(r'"([^"]+)"', capabilities) for version, capabilities in found}
+
+    def test_harness_host_is_a_full_capability_profile_and_sdk_matches_package(self):
+        profiles = self.profiles()
+        self.assertIn(HOST_VERSION, profiles)
+        self.assertEqual(
+            sorted(profiles[HOST_VERSION]),
+            sorted(["dashboard-placement", "dashboard-family", "semantic-native-read", "request-local-routing"]),
+        )
         package = json.loads((ROOT / "package.json").read_text())
         self.assertEqual(package["dependencies"]["@opencode/plugin"], SDK_VERSION)
 

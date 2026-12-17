@@ -3,14 +3,16 @@
 import { Plugin } from "@opencode/plugin"
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { QUALIFIED_OPENCODE_HOST } from "../../src/host-version.js"
+
+/** The installed workflows pin OpenCode CLI 2.5.1 (tests/host_versions.py, tests/test_host_versions.py); this fixture runs only inside that host. */
+const FIXTURE_HOST = "2.5.1"
 
 export default Plugin.define({
   id: "loom.opencode242.compatibility.fixture",
   async setup(ctx) {
     const root = process.env.LOOM_OPENCODE_242_FIXTURE
-    if (!root || ctx.app.version !== QUALIFIED_OPENCODE_HOST || resolve(ctx.location.directory) !== resolve(join(root, "project")))
-      throw new Error("Compatibility fixture requires the exact private qualified host " + QUALIFIED_OPENCODE_HOST)
+    if (!root || ctx.app.version !== FIXTURE_HOST || resolve(ctx.location.directory) !== resolve(join(root, "project")))
+      throw new Error("Compatibility fixture requires the exact private qualified host " + FIXTURE_HOST)
     const audit = (type: string, data: unknown) => appendFileSync(join(root, "compatibility.ndjson"),
       JSON.stringify({ type, data }) + "\n")
     const regs: Array<{ dispose(): Promise<void> }> = []

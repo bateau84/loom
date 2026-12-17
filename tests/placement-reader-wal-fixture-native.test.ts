@@ -1,19 +1,22 @@
 // ADR-011 (813d7e9) fixture cases K1-K12 for the placement reader candidate, on REAL SQLite files built from scratch by the test, plus clearly
 // separated supplementary component cases. Every file, WAL, -shm, descriptor and POSIX lock row the reader looks at is real; the envelope
-// (artifact digest, launch mode, environment) is injected through the test-only `bindPlacementReaderOnHost` seam.
+// (artifact digest, host labels, launch mode, environment) is injected through the test-only `bindPlacementReaderOnHost` seam.
+// ADR-012: K1-K7 (the migration inventory, the schema and the eligibility judgement) run once per host profile, 2.5.1 with its 75 IDs and 2.6.1 with its 78;
+// the file and lock refusals K8-K12 do not depend on the profile and run once, on the 2.5.1 profile.
 //
 // EVIDENCE CLASS: "fixture" only. It never satisfies a native, W3 or W3.8 item, and it is evidence only on Bun 1.4.4 / SQLite 3.53.4 with
 // the candidate reader (see `evaluateGate` in the helper). On any other engine these cases are skipped, or, with LOOM_ADR011_K_REHEARSAL=1,
 // run as a REHEARSAL whose titles say "NOT EVIDENCE". The only always-run tests are the gate itself and cross-checks of the test constants.
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
-import { PLACEMENT_QUALIFICATION, PLACEMENT_SQL, realPlacementHost, type PlacementReader, type PlacementUnavailable } from "../src/placement-reader.js"
+import { HOST_PROFILES } from "../src/host-version.js"
+import { PLACEMENT_SQL, realPlacementHost, type PlacementReader, type PlacementUnavailable } from "../src/placement-reader.js"
 import {
-  ASKED, buildDatabaseFile, createFixture, DEFAULT_SESSIONS, descriptorsOf, disposeAllFixtures, evaluateGate, fileState, hashFiles, MIGRATION_IDS,
-  NEWEST_MIGRATION_ID, ownLocks, PIN, PROJECT, recorder, WORK, type Column, type Fixture, type FixtureOptions, type Recorder, type SessionSeed,
+  ASKED, buildDatabaseFile, createFixture, DEFAULT_SESSIONS, descriptorsOf, disposeAllFixtures, evaluateGate, fileState, hashFiles, HOST_VERSIONS, inventoryOf, MIGRATION_IDS,
+  MIGRATION_IDS_2_6_1, NEWEST_MIGRATION_ID, ownLocks, PIN, PROJECT, recorder, useHostVersion, WORK, type Column, type Fixture, type FixtureOptions, type Recorder, type SessionSeed,
 } from "./helpers/placement-wal-fixture.js"
 
 const gate = evaluateGate()
@@ -126,17 +129,22 @@ describe("ADR-011 fixture gate", () => {
     else expect(gate.pinnedEngine && gate.readerIsCandidate && gate.filesystem === "device agrees" && process.platform === "linux").toBe(false)
   })
 
-  test("the test constants agree with the candidate reader's (the test literal was independently compared with the published @opencode/core 2.5.1 migration.gen.js; see its provenance comment)", () => {
+  test("the test constants agree with the frozen profile table's (the 75-ID literal was independently compared with the published @opencode/core 2.5.1 migration.gen.js; see its provenance comment)", () => {
+    expect(HOST_PROFILES.map(profile => profile.version)).toEqual([...HOST_VERSIONS])
     expect(MIGRATION_IDS).toHaveLength(75)
-    expect(MIGRATION_IDS).toEqual([...PLACEMENT_QUALIFICATION.migrationIDs])
-    expect([...MIGRATION_IDS].sort()).toEqual([...MIGRATION_IDS])
+    expect(MIGRATION_IDS_2_6_1).toHaveLength(78)
+    for (const profile of HOST_PROFILES) {
+      const version = profile.version as (typeof HOST_VERSIONS)[number]
+      expect([...profile.migrationIDs]).toEqual([...inventoryOf(version)])
+      expect([...inventoryOf(version)].sort()).toEqual([...inventoryOf(version)])
+      expect(profile.builds.map(build => build.sha256)).toEqual([PIN.artifactSha256[version]])
+      expect(profile.builds.map(build => [build.channel, build.sqliteVersion])).toEqual([["latest", PIN.sqlite]])
+    }
     expect(MIGRATION_IDS.at(-1)).toBe(NEWEST_MIGRATION_ID)
-    expect(PIN.artifactSha256).toBe(PLACEMENT_QUALIFICATION.artifactSha256)
-    expect(PIN.sqlite).toBe(PLACEMENT_QUALIFICATION.sqliteVersion)
   })
 
-  test.skipIf(process.platform !== "linux")("owner setup on the REAL engine, with no stand-in: the reader is ready on SQLite 3.53.4 and latched at birth (engine-version) on any other version", async () => {
-    const fixture = createFixture()
+  for (const version of HOST_VERSIONS) test.skipIf(process.platform !== "linux")(`owner setup on the REAL engine, with no stand-in (${version}): the reader is ready on SQLite 3.53.4 and latched at birth (engine-version) on any other version`, async () => {
+    const fixture = createFixture({ version })
     const reader = await fixture.bind() // the real sqlite of the real host: nothing replaced
     if (gate.sqlite === PIN.sqlite) {
       expect(reader.engine).toEqual({ sqliteVersion: PIN.sqlite })
@@ -152,133 +160,144 @@ describe("ADR-011 fixture gate", () => {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // K1-K5 (W7): the schema and the migration inventory, decided only from what SQLite returns for the section 4 statements
 
-suite(`K1-K5 migration inventory and schema (W7, fixture)${TAG}`, () => {
-  for (const id of [MIGRATION_IDS[0]!, MIGRATION_IDS[37]!, MIGRATION_IDS[74]!]) {
-    test(`K1 one pinned migration ID missing (${id}) is unavailable, not latched, and repairing it recovers on the same reader${TAG}`, async () => {
-      const { fixture, reader } = await discriminate({ negative: { migrations: MIGRATION_IDS.filter(candidate => candidate !== id) }, reason: "migration-inventory" })
-      fixture.write("INSERT INTO migration (id) VALUES (?)", id)
+for (const version of HOST_VERSIONS) {
+  // One run per profile: the fixtures, their digest, labels and default inventory follow `version`.
+  suite(`K1-K5 migration inventory and schema (W7, fixture, ${version})${TAG}`, () => {
+    const inventory = inventoryOf(version), newest = inventory.at(-1)!
+    beforeEach(() => useHostVersion(version))
+    afterAll(() => useHostVersion("2.5.1"))
+    for (const id of [inventory[0]!, inventory[37]!, inventory[74]!, ...inventory.slice(75)]) {
+      test(`K1 one pinned migration ID missing (${id}) is unavailable, not latched, and repairing it recovers on the same reader${TAG}`, async () => {
+        const { fixture, reader } = await discriminate({ negative: { migrations: inventory.filter(candidate => candidate !== id) }, reason: "migration-inventory" })
+        fixture.write("INSERT INTO migration (id) VALUES (?)", id)
+        expect(rowsOf(reader).result.available).toBe(true)
+      })
+    }
+
+    for (const [name, newer] of [["a later date", "20270101000000_future"], ["the newest ID with a suffix", `${newest}z`]] as const) {
+      test(`K2 one ID sorting after the newest (${name}) is unavailable, not latched, and removing it recovers${TAG}`, async () => {
+        const { fixture, reader } = await discriminate({ negative: { migrations: [...inventory, newer] }, reason: "migration-inventory" })
+        fixture.write("DELETE FROM migration WHERE id = ?", newer)
+        expect(rowsOf(reader).result.available).toBe(true)
+      })
+    }
+
+    test(`K3 1,001 migration rows are unavailable and 1,000 are not; deleting one row recovers${TAG}`, async () => {
+      const { fixture, reader } = await discriminate({
+        positive: { migrations: [...legacyIds(1000 - inventory.length), ...inventory] }, // 1,000 rows
+        negative: { migrations: [...legacyIds(1001 - inventory.length), ...inventory] }, // 1,001 rows
+        reason: "migration-inventory",
+      })
+      expect(fixture.holder().query("SELECT count(*) AS n FROM migration").get()).toEqual({ n: 1001 })
+      fixture.write("DELETE FROM migration WHERE id = ?", legacyIds(1)[0]!)
       expect(rowsOf(reader).result.available).toBe(true)
     })
-  }
 
-  for (const [name, newer] of [["a later date", "20261210000000_future"], ["the newest ID with a suffix", `${NEWEST_MIGRATION_ID}z`]] as const) {
-    test(`K2 one ID sorting after the newest (${name}) is unavailable, not latched, and removing it recovers${TAG}`, async () => {
-      const { fixture, reader } = await discriminate({ negative: { migrations: [...MIGRATION_IDS, newer] }, reason: "migration-inventory" })
-      fixture.write("DELETE FROM migration WHERE id = ?", newer)
-      expect(rowsOf(reader).result.available).toBe(true)
+    test(`K4 older unknown IDs beside the inventory are available (the synthetic shape of an upgraded database, NOT a native 2.4.2 upgrade); one later ID makes the same database unavailable${TAG}`, async () => {
+      const older = ["0001_pre_release", "20250101000000_legacy_seed", "20260601120000_unknown_between_pinned_ids", ...legacyIds(3)]
+      await discriminate({ positive: { migrations: [...older, ...inventory] }, negative: { migrations: [...older, ...inventory, "20270101000000_future"] }, reason: "migration-inventory" })
     })
-  }
 
-  test(`K3 1,001 migration rows are unavailable and 1,000 are not; deleting one row recovers${TAG}`, async () => {
-    const { fixture, reader } = await discriminate({
-      positive: { migrations: [...legacyIds(925), ...MIGRATION_IDS] }, // 1,000 rows
-      negative: { migrations: [...legacyIds(926), ...MIGRATION_IDS] }, // 1,001 rows
-      reason: "migration-inventory",
+    const COLUMNS: Column[] = ["id", "project_id", "workspace_id", "directory", "time_updated"]
+    // `id` becomes BLOB (its seeds are text, which an INTEGER primary key would refuse); the others swap TEXT and INTEGER.
+    const CHANGED: Record<Column, string> = { id: "BLOB", project_id: "INTEGER", workspace_id: "INTEGER", directory: "INTEGER", time_updated: "TEXT" }
+    // Each K5 negative seeds the same Sessions as its positive (a missing column keeps the rows of the remaining columns), so only the schema differs.
+    const sameRows = (fixture: Fixture) => expect(fixture.holder().query("SELECT count(*) AS n FROM session_v2").get()).toEqual({ n: DEFAULT_SESSIONS.length })
+    for (const column of COLUMNS) {
+      test(`K5 ${column} declared ${CHANGED[column]} instead of its pinned type is a schema refusal, not latched${TAG}`, async () => {
+        sameRows((await discriminate({ negative: { schema: { types: { [column]: CHANGED[column] } } }, reason: "schema" })).fixture)
+      })
+      test(`K5 ${column} missing is a schema refusal, not latched${TAG}`, async () => {
+        sameRows((await discriminate({ negative: { schema: { types: { [column]: null } } }, reason: "schema" })).fixture)
+      })
+    }
+    test(`K5 id declared TEXT but not the primary key is a schema refusal, not latched${TAG}`, async () => {
+      sameRows((await discriminate({ negative: { schema: { idPrimaryKey: false } }, reason: "schema" })).fixture)
     })
-    expect(fixture.holder().query("SELECT count(*) AS n FROM migration").get()).toEqual({ n: 1001 })
-    fixture.write("DELETE FROM migration WHERE id = ?", legacyIds(1)[0]!)
-    expect(rowsOf(reader).result.available).toBe(true)
-  })
-
-  test(`K4 older unknown IDs beside the 75 are available (the synthetic shape of an upgraded database, NOT a native 2.4.2 upgrade); one later ID makes the same database unavailable${TAG}`, async () => {
-    const older = ["0001_pre_release", "20250101000000_legacy_seed", "20260601120000_unknown_between_pinned_ids", ...legacyIds(3)]
-    await discriminate({ positive: { migrations: [...older, ...MIGRATION_IDS] }, negative: { migrations: [...older, ...MIGRATION_IDS, "20261210000000_future"] }, reason: "migration-inventory" })
-  })
-
-  const COLUMNS: Column[] = ["id", "project_id", "workspace_id", "directory", "time_updated"]
-  // `id` becomes BLOB (its seeds are text, which an INTEGER primary key would refuse); the others swap TEXT and INTEGER.
-  const CHANGED: Record<Column, string> = { id: "BLOB", project_id: "INTEGER", workspace_id: "INTEGER", directory: "INTEGER", time_updated: "TEXT" }
-  // Each K5 negative seeds the same Sessions as its positive (a missing column keeps the rows of the remaining columns), so only the schema differs.
-  const sameRows = (fixture: Fixture) => expect(fixture.holder().query("SELECT count(*) AS n FROM session_v2").get()).toEqual({ n: DEFAULT_SESSIONS.length })
-  for (const column of COLUMNS) {
-    test(`K5 ${column} declared ${CHANGED[column]} instead of its pinned type is a schema refusal, not latched${TAG}`, async () => {
-      sameRows((await discriminate({ negative: { schema: { types: { [column]: CHANGED[column] } } }, reason: "schema" })).fixture)
+    test(`K5 (positive variant) lower-case declared types are the same types and are available${TAG}`, async () => {
+      const fixture = createFixture({ schema: { types: { id: "text", project_id: "text", workspace_id: "text", directory: "text", time_updated: "integer" } } })
+      await expectPositive(undefined, { fixture, reader: (await bind(fixture)).reader })
     })
-    test(`K5 ${column} missing is a schema refusal, not latched${TAG}`, async () => {
-      sameRows((await discriminate({ negative: { schema: { types: { [column]: null } } }, reason: "schema" })).fixture)
-    })
-  }
-  test(`K5 id declared TEXT but not the primary key is a schema refusal, not latched${TAG}`, async () => {
-    sameRows((await discriminate({ negative: { schema: { idPrimaryKey: false } }, reason: "schema" })).fixture)
   })
-  test(`K5 (positive variant) lower-case declared types are the same types and are available${TAG}`, async () => {
-    const fixture = createFixture({ schema: { types: { id: "text", project_id: "text", workspace_id: "text", directory: "text", time_updated: "integer" } } })
-    await expectPositive(undefined, { fixture, reader: (await bind(fixture)).reader })
-  })
-})
+}
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // K6-K7 (W7, section 6): the consumer's judgement over the real reader and a real snapshot
 
-consumerSuite(`K6-K7 eligibility over a real snapshot (section 6, fixture)${TAG}`, () => {
-  test(`K6 a time_updated older than the supplied native reading makes the WHOLE snapshot unavailable, even for rows already refused; the reader is not latched${TAG}`, async () => {
-    await expectPositive(undefined) // equal (ses_ok 100/100) and newer (ses_new 300/200) rows are admitted
-    disposeAllFixtures()
-    const fixture = createFixture({ sessions: sessions().map(seed => (seed.id === "ses_ok" ? { ...seed, updated: 99 } : seed)) }) // native reading: 100
-    const { reader } = await bind(fixture)
-    const older = admission(reader)
-    expect(older.admitted).toBe("unavailable")
-    expect(older.reports).toEqual(["Dashboard placement admission unavailable (older-than-native)"])
-    expect(reader.state()).toBe("ready") // the contradiction is the consumer's verdict; nothing latched in the reader
-    // The older row alone caused it: the other rows are not admitted either, and a refused (placed) row that is older voids the snapshot too.
-    expect(admission(reader, ["ses_new", "ses_placed"]).admitted).toEqual(["ses_new"])
-    fixture.write("UPDATE session_v2 SET time_updated = 100 WHERE id = 'ses_ok'")
-    expect(admission(reader).admitted).toEqual(EXPECTED_ADMITTED) // the next read starts from nothing
-    fixture.write("UPDATE session_v2 SET time_updated = 150 WHERE id = 'ses_placed'") // older than its native 200, and refused anyway
-    const placedOlder = admission(reader)
-    expect(placedOlder.admitted).toBe("unavailable")
-    expect(placedOlder.reports).toEqual(["Dashboard placement admission unavailable (older-than-native)"])
-  })
-
-  // One property per deviating Session; the control row of the same fixture stays eligible, and a fixture without the deviation admits both.
-  // `row` is what the snapshot must show for the deviating Session (undefined: no row), so the refusal is the consumer's verdict on a READY, AVAILABLE snapshot.
-  const deviations: [string, SessionSeed | undefined, Record<string, unknown> | undefined][] = [
-    ["a non-null workspace_id", { id: "ses_x", updated: 100, workspace: "wrk_1" }, { workspaceType: "text", projectID: PROJECT, directory: WORK }],
-    ["an empty-string workspace_id (typeof text, not null)", { id: "ses_x", updated: 100, workspace: "" }, { workspaceType: "text", projectID: PROJECT, directory: WORK }],
-    ["another directory", { id: "ses_x", updated: 100, directory: "/work/elsewhere" }, { workspaceType: "null", projectID: PROJECT, directory: "/work/elsewhere" }],
-    ["another project", { id: "ses_x", updated: 100, project: "prj_other" }, { workspaceType: "null", projectID: "prj_other", directory: WORK }],
-    ["no row at all (deleted)", undefined, undefined],
-  ]
-  const expectReady = (reader: PlacementReader, rec: Recorder, snapshots: number) => {
-    expect(reader.state()).toBe("ready") // not latched, not disposed
-    expect(rec.opens).toHaveLength(snapshots) // one snapshot per admission, each of which opened and closed cleanly
-    expect(rec.closes).toBe(snapshots)
-  }
-  for (const [name, deviating, row] of deviations) {
-    test(`K7 ${name}: that Session is refused and the other in the same snapshot is unaffected, on a ready reader and an available snapshot${TAG}`, async () => {
-      const control = createFixture({ sessions: [{ id: "ses_ok", updated: 100 }, { id: "ses_x", updated: 100 }] })
-      const { reader: controlReader, rec: controlRec } = await bind(control)
-      expect(admission(controlReader, ["ses_ok", "ses_x"])).toEqual({ reports: [], admitted: ["ses_ok", "ses_x"] })
-      expectReady(controlReader, controlRec, 1)
-      const fixture = createFixture({ sessions: [{ id: "ses_ok", updated: 100 }, ...(deviating ? [deviating] : [])] })
-      const { reader, rec } = await bind(fixture)
-      // The reader's own answer first: available, ready, with the deviating row exactly as seeded.
-      const seen = rowsOf(reader, ["ses_ok", "ses_x"])
-      expect(seen.rows.ses_ok).toMatchObject({ workspaceType: "null", projectID: PROJECT, directory: WORK })
-      if (row) expect(seen.rows.ses_x).toMatchObject(row)
-      else expect(seen.rows.ses_x).toBeUndefined()
-      expectReady(reader, rec, 1)
-      expect(admission(reader, ["ses_ok", "ses_x"])).toEqual({ reports: [], admitted: ["ses_ok"] }) // an available verdict that omits only the deviating Session
-      expectReady(reader, rec, 2)
+for (const version of HOST_VERSIONS) {
+  // One run per profile: the fixtures, their digest, labels and default inventory follow `version`.
+  consumerSuite(`K6-K7 eligibility over a real snapshot (section 6, fixture, ${version})${TAG}`, () => {
+    beforeEach(() => useHostVersion(version))
+    afterAll(() => useHostVersion("2.5.1"))
+    test(`K6 a time_updated older than the supplied native reading makes the WHOLE snapshot unavailable, even for rows already refused; the reader is not latched${TAG}`, async () => {
+      await expectPositive(undefined) // equal (ses_ok 100/100) and newer (ses_new 300/200) rows are admitted
+      disposeAllFixtures()
+      const fixture = createFixture({ sessions: sessions().map(seed => (seed.id === "ses_ok" ? { ...seed, updated: 99 } : seed)) }) // native reading: 100
+      const { reader } = await bind(fixture)
+      const older = admission(reader)
+      expect(older.admitted).toBe("unavailable")
+      expect(older.reports).toEqual(["Dashboard placement admission unavailable (older-than-native)"])
+      expect(reader.state()).toBe("ready") // the contradiction is the consumer's verdict; nothing latched in the reader
+      // The older row alone caused it: the other rows are not admitted either, and a refused (placed) row that is older voids the snapshot too.
+      expect(admission(reader, ["ses_new", "ses_placed"]).admitted).toEqual(["ses_new"])
+      fixture.write("UPDATE session_v2 SET time_updated = 100 WHERE id = 'ses_ok'")
+      expect(admission(reader).admitted).toEqual(EXPECTED_ADMITTED) // the next read starts from nothing
+      fixture.write("UPDATE session_v2 SET time_updated = 150 WHERE id = 'ses_placed'") // older than its native 200, and refused anyway
+      const placedOlder = admission(reader)
+      expect(placedOlder.admitted).toBe("unavailable")
+      expect(placedOlder.reports).toEqual(["Dashboard placement admission unavailable (older-than-native)"])
     })
-  }
 
-  test(`K7 more than 50 IDs: the reader refuses 51 before any effect (not latched), takes 50, and the consumer splits a long list into snapshots of at most 50${TAG}`, async () => {
-    const many = Array.from({ length: 120 }, (_, index) => `ses_${String(index).padStart(3, "0")}`)
-    const fixture = createFixture({ sessions: many.map(id => ({ id, updated: 100 })) })
-    const { reader, rec } = await bind(fixture)
-    const filesBefore = fixture.files()
-    for (const ids of [many.slice(0, 51), [], [""], [5 as unknown as string]]) expectUnavailable(fixture, reader, "invalid-ids", false, ids)
-    expect(rec.opens).toEqual([])
-    expect(fixture.files()).toEqual(filesBefore)
-    expect(Object.keys(rowsOf(reader, many.slice(0, 50)).rows)).toHaveLength(50)
-    expect(rec.rowParams).toEqual([50])
-    const verdict = admission(reader, many, many.map(id => native(id)))
-    expect(verdict).toEqual({ reports: [], admitted: [...many].sort() })
-    expect(rec.rowParams).toEqual([50, 50, 50, 20]) // the earlier 50-ID read, then 50 + 50 + 20
-    expect(rec.opens).toHaveLength(4)
+    // One property per deviating Session; the control row of the same fixture stays eligible, and a fixture without the deviation admits both.
+    // `row` is what the snapshot must show for the deviating Session (undefined: no row), so the refusal is the consumer's verdict on a READY, AVAILABLE snapshot.
+    const deviations: [string, SessionSeed | undefined, Record<string, unknown> | undefined][] = [
+      ["a non-null workspace_id", { id: "ses_x", updated: 100, workspace: "wrk_1" }, { workspaceType: "text", projectID: PROJECT, directory: WORK }],
+      ["an empty-string workspace_id (typeof text, not null)", { id: "ses_x", updated: 100, workspace: "" }, { workspaceType: "text", projectID: PROJECT, directory: WORK }],
+      ["another directory", { id: "ses_x", updated: 100, directory: "/work/elsewhere" }, { workspaceType: "null", projectID: PROJECT, directory: "/work/elsewhere" }],
+      ["another project", { id: "ses_x", updated: 100, project: "prj_other" }, { workspaceType: "null", projectID: "prj_other", directory: WORK }],
+      ["no row at all (deleted)", undefined, undefined],
+    ]
+    const expectReady = (reader: PlacementReader, rec: Recorder, snapshots: number) => {
+      expect(reader.state()).toBe("ready") // not latched, not disposed
+      expect(rec.opens).toHaveLength(snapshots) // one snapshot per admission, each of which opened and closed cleanly
+      expect(rec.closes).toBe(snapshots)
+    }
+    for (const [name, deviating, row] of deviations) {
+      test(`K7 ${name}: that Session is refused and the other in the same snapshot is unaffected, on a ready reader and an available snapshot${TAG}`, async () => {
+        const control = createFixture({ sessions: [{ id: "ses_ok", updated: 100 }, { id: "ses_x", updated: 100 }] })
+        const { reader: controlReader, rec: controlRec } = await bind(control)
+        expect(admission(controlReader, ["ses_ok", "ses_x"])).toEqual({ reports: [], admitted: ["ses_ok", "ses_x"] })
+        expectReady(controlReader, controlRec, 1)
+        const fixture = createFixture({ sessions: [{ id: "ses_ok", updated: 100 }, ...(deviating ? [deviating] : [])] })
+        const { reader, rec } = await bind(fixture)
+        // The reader's own answer first: available, ready, with the deviating row exactly as seeded.
+        const seen = rowsOf(reader, ["ses_ok", "ses_x"])
+        expect(seen.rows.ses_ok).toMatchObject({ workspaceType: "null", projectID: PROJECT, directory: WORK })
+        if (row) expect(seen.rows.ses_x).toMatchObject(row)
+        else expect(seen.rows.ses_x).toBeUndefined()
+        expectReady(reader, rec, 1)
+        expect(admission(reader, ["ses_ok", "ses_x"])).toEqual({ reports: [], admitted: ["ses_ok"] }) // an available verdict that omits only the deviating Session
+        expectReady(reader, rec, 2)
+      })
+    }
+
+    test(`K7 more than 50 IDs: the reader refuses 51 before any effect (not latched), takes 50, and the consumer splits a long list into snapshots of at most 50${TAG}`, async () => {
+      const many = Array.from({ length: 120 }, (_, index) => `ses_${String(index).padStart(3, "0")}`)
+      const fixture = createFixture({ sessions: many.map(id => ({ id, updated: 100 })) })
+      const { reader, rec } = await bind(fixture)
+      const filesBefore = fixture.files()
+      for (const ids of [many.slice(0, 51), [], [""], [5 as unknown as string]]) expectUnavailable(fixture, reader, "invalid-ids", false, ids)
+      expect(rec.opens).toEqual([])
+      expect(fixture.files()).toEqual(filesBefore)
+      expect(Object.keys(rowsOf(reader, many.slice(0, 50)).rows)).toHaveLength(50)
+      expect(rec.rowParams).toEqual([50])
+      const verdict = admission(reader, many, many.map(id => native(id)))
+      expect(verdict).toEqual({ reports: [], admitted: [...many].sort() })
+      expect(rec.rowParams).toEqual([50, 50, 50, 20]) // the earlier 50-ID read, then 50 + 50 + 20
+      expect(rec.opens).toHaveLength(4)
+    })
   })
-})
+}
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // K8-K12 (W2 fixture cases): the refusals that depend only on the reader's own process state

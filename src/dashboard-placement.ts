@@ -15,7 +15,7 @@ import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"
 
 /** The owner's one placement source. `dispose` latches it first thing when the owner stops (ADR-011 section 4, "Stop gate"). */
 export type PlacementAdmission = Readonly<{ check: PlacementCheck; dispose(): void }>
-export type PlacementStarter = (owner: Readonly<{ projectID: string; workspaceID: string | undefined; lifetime: AbortSignal; report(message: string): void }>) => PlacementAdmission
+export type PlacementStarter = (owner: Readonly<{ projectID: string; workspaceID: string | undefined; lifetime: AbortSignal; app: { version: unknown; channel: unknown }; report(message: string): void }>) => PlacementAdmission
 
 /** The reader's own bound on one snapshot (ADR-011 section 4 step 6). A longer list is read in several snapshots, each acquired after the native reads. */
 const SNAPSHOT_IDS = 50
@@ -83,15 +83,15 @@ export function createPlacementCheck(deps: { reader(): PlacementReader | undefin
 }
 
 /**
- * The production source: binds the placement reader for THIS process (ADR-011 section 1: Linux, stock artifact, `serve --stdio`, default path;
- * an owner that is itself in a workspace is refused) without delaying plugin setup. Until the binding settles, and for good when it
- * does not bind, every check is unavailable. It takes no host, path, mode or option: there is nothing to configure, and no service-mode or
+ * The production source: binds the placement reader for THIS process (ADR-012 section 2: Linux, a reviewed build of a profiled version, `serve --stdio`,
+ * default path; an owner that is itself in a workspace is refused) without delaying plugin setup. Until the binding settles, and for good when it
+ * does not bind, every check is unavailable. It takes the owner's facts and the host's own `ctx.app` labels, and no host, path, mode or option: there is nothing to configure, and no service-mode or
  * override variant exists.
  */
 export const startPlacementAdmission: PlacementStarter = owner => {
   let reader: PlacementReader | undefined
   let disposed = false
-  bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime }).then(
+  bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime, app: owner.app }).then(
     binding => {
       if (!binding.bound) { owner.report(`Dashboard placement admission is not supported here (${binding.reason})`); return }
       reader = binding.reader
