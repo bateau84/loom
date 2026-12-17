@@ -3,7 +3,7 @@ type: Design Specification
 title: "DS-004 — Loom Ltd. engineering journal"
 description: "Read a Session across agents and assignments, inspect supporting evidence and compare multiple Action Plans in a local browser."
 tags: [loom, engineering-history, web, accessibility, sessions]
-timestamp: 2026-12-16T00:00:00Z
+timestamp: 2026-12-17T00:00:00Z
 ---
 
 # DS-004 — Loom Ltd. engineering journal
@@ -80,8 +80,7 @@ previous view.
    a Session.” Do not open the first Session by default.
 2. List every admitted Session in participating project scope, even archived,
    inactive, child, unplanned or without records. Do not filter on timeline
-   eligibility. Use distinct, neutral reader-visible labels. Where a richer
-   label is not eligible, do not derive one from a prompt, title or path.
+   eligibility. Use the Session title or **Title unavailable** as below.
    Archive and parent badges in the study are illustrative, not assumed
    catalog metadata.
 3. Group by the Session's own authorized working directory, using distinguishable
@@ -99,6 +98,86 @@ previous view.
    separately supported intent above both views. Without an eligible intent,
    leave it unknown; a current objective is not the original request.
    Browsing never changes the active work in OpenCode.
+
+### Session titles and lookalikes
+
+**Reader goal (Titles B, operator decision `caeaf386`, 17 December 2026).**
+Returning to work they know by its OpenCode title, an engineer wants to
+recognize the Session and verify the choice without losing their place.
+This design replaces numbered Session names in all the slices below. Their
+earlier review results describe the old names, not proof of title handling.
+
+**Example.** Two child links say “Run tests”. The reader opens the second by
+keyboard, checks its journal and finds the wrong run. The return link naming
+the parent **Fix cache expiry** returns to that child link in the original list,
+even if it moved or was renamed. They can now try the other run. If neither
+journal offers distinguishing evidence, the reader can tell which link they
+used, not which run did the work.
+
+**Name and limits.** For an independently eligible Session show **OpenCode
+title:** followed by the exact released native title, including a stored
+default, generated or unknown-origin title. Otherwise show **Title unavailable**
+alone in the title slot, without a reason. The prefix is separate interface
+text, so even a literal title “Title unavailable” differs in sight and speech.
+Use this convention wherever a Session is named, including the rail, heading,
+family, Skill-load records and returns. No placeholder for an omitted Session.
+Do not invent names or fetch context to fill gaps. A title can itself contain
+chat, dispatch, path or identifier text readable by other local programs;
+this grants no separate access to those fields, and overrides no independent
+restriction. It is not proof of intent, authorship or assignment.
+
+**Choosing between links.** Keep the supplied order. In each Session list,
+give every link a secondary visible cue outside the title, also part of its
+accessible name: for example “Sessions · row 2 on this page”, “Child Sessions
+· row 2” or “Skill-load records · child row 2”. Count only displayed choices
+in that group, starting at one. Use “Parent Session” for the single parent.
+These cues describe where to act, never name a Session, travel with it or
+stand for a native rank. Using them consistently also covers visually similar
+but unequal strings without comparing titles. Mark only the selected rail
+link **Current** in text and programmatically. Do not expose handles, add
+dates or imply a stable distinction between identical records.
+
+**Current means at the last applicable read, not live.**
+
+| Situation | What the reader sees |
+| --- | --- |
+| Opening or re-reading | An already displayed title may remain for that same Session in this page while the request is pending. Announce “Opening Session…” or “Opening linked entry…” without repeating a title. Never prefill a different destination with it or replay a view before its access check. |
+| Catalog, selection, retained journal, entry or statistics supplies a Session name | Update every copy for that Session together, including already rendered links, return text, hidden panes and accessible names. Apply each parent or child’s own result separately. A rename alone neither moves focus nor means “This view changed”. |
+| No usable title, or a read reports that Session unavailable | Discard the previous name everywhere immediately. Show **Title unavailable** wherever an independently permitted reference remains. The instance-only journal and its family supply no titles. Keep existing view, error and retry rules; a missing title alone neither disables a link nor hides history. |
+| Actions or Plans identify a Session without reading its title; an entry or report links by reference only | These references supply no title update. Keep the current page’s eligible name if known, otherwise **Title unavailable** where a Session name is needed. Keep existing entry and report link text. No extra lookup. |
+| Reads overlap, fail or are abandoned | A superseded answer never overwrites a newer decision for the same Session, even across views. For example, a delayed entry cannot undo a newer statistics rename, missing title or unavailability. Never use malformed or failed data as a title source. Keep error notices title-free. Discard abandoned navigation results. |
+
+**Return and persistence.** Keep the browser tab **Sessions · Loom Ltd.**
+throughout. The focused heading and page status identify the destination.
+Loom keeps titles only in the current page’s working memory and rendered
+text, never in addresses, fragments, history state (including nested return
+information), browser storage, cookies, caches or logs. Clear them on a fresh
+page or restart. This does not control browser features or extensions that
+can read page text.
+
+Use **Back to Session** followed by the title slot on its own line, or
+**Back to the Answer entry in Session** and the slot for a cross-Session
+answer. Keep **Back to the Plan**, same-Session entry returns and
+**Back to Sessions** distinct. Use concise, title-free live status for
+loading and arrival; the heading supplies the name. Do not announce a
+list of renamed links or move focus on a title update.
+Resolve selection, history and return by handle and originating control,
+never text or position. On return recheck the destination, reopen the narrow
+rail when returning to it and reveal the exact invoking link. If gone, use
+the existing changed-view or nearest-heading recovery, not its namesake.
+For Skill-load records keep the summary fallback and stop waiting if the
+reader moves on. Ordinary Forward still follows the reading-position rules.
+
+**Checks (WCAG 2.2 AA, 1.3.1, 1.4.4, 1.4.10, 2.4.2–4, 2.4.11, 2.5.3,
+4.1.2–3).** Repeat the example with missing names and with the same child
+in both lists. Check visible and spoken link names, current state and focus
+after Back and Forward. Show native text inert, selectable, isolated in
+direction from surrounding labels, with spacing and case intact. Test markup,
+mixed directions and an unbroken maximum-length title at 320 CSS px with
+doubled text. Wrap the whole title and cues, including in the return control,
+without clipping, ellipsis, hover dependence or horizontal scrolling. A late
+change preserves the reader’s visible focus and reading place, including
+while waiting above the first entry or task for **Recorded activity**.
 
 ## Timeline · what happened
 
@@ -284,8 +363,8 @@ behavior are otherwise unchanged.
   this OpenCode instance recorded and could verify, and that earlier work, other
   instances and some later activity may be missing.
 - **Family.** A Session shows its Parent Session and its Child Sessions as links
-  named "Session N". Opening one is a new destination with its own journal and a
-  named return ("Back to Session 2"); Back, Forward and the return put focus back
+  named as under “Session titles and lookalikes”. Opening one is a new
+  destination with its own journal and a named return. Returning puts focus
   on the link that opened it. A link states family only, never which assignment,
   prompt or result produced the child. Links appear only between Sessions this
   instance recorded, on the first page, only on the qualified OpenCode host, and
@@ -386,7 +465,7 @@ limits in the ADR's "Implementation status". It is not activated.
   The task details the reader had expanded in each open Plan come back with the
   panels, for the same revision only: the Plan is read again, and a Plan that
   moved or cannot be read is the changed view with none of it shown. A child Session's
-  views are the child's own, and its named return (“Back to Session N”) leaves
+  views are the child's own, and its named Session return leaves
   all of them at once. Expanding a Plan or a task is not a destination.
 - **Plans by Action.** One readable Plan opens directly under the heading “Plan”.
   Several are separate panels under “Plans by Action”, all closed, each naming
@@ -476,8 +555,8 @@ activated**.
   record: a record to the observations it cites in the same Session ("Only cited
   records from this Session are linked here."), an answer to its question, a
   tool finish to its start and back. Following one is a destination with a named
-  return ("Back to the QA entry", or "Back to the Answer entry in Session 1" when
-  it crosses Sessions). The target opens focused and expanded, reached by reading
+  return ("Back to the QA entry", or the cross-Session answer return above).
+  The target opens focused and expanded, reached by reading
   the journal from its first page for as long as it holds fewer than its bound of
   100,000 facts, however short the pages. The return, Back and Forward read
   everything again and bring back the reading position, the focus on the invoking

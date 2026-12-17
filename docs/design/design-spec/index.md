@@ -1,5 +1,9 @@
 # Design specifications
 
+For Session names, missing titles and returning to the right link, see
+[Session titles and lookalikes (DS-004)](ds-004-loom-ltd-journal.md#session-titles-and-lookalikes).
+This design replaces the numbered names in the historical slices below.
+
 - [Understand a Session and its accumulated learning](ds-001-session-learning.md)
 - [DS-002 — Discover and reuse engineering knowledge (D01)](ds-002-semantic-knowledge-experience.md)
 - [DS-003 — Semantic knowledge interfaces (D02.3 candidate — C02 reconciliation with A02.5)](ds-003-semantic-knowledge-interfaces.md)
