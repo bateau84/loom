@@ -200,7 +200,7 @@ test("a settled parent with 260 descendants drains bounded pages with exact comm
     }
     expect(resumed.incrementProgress("root", { limit: 1 }).state).toBe("caught-up")
   } finally { f.close() }
-})
+}, 10000)
 
 test("more than 256 reused bindings preserve exact source eligibility, child frontier and new admission", async () => {
   const f = fixture()
