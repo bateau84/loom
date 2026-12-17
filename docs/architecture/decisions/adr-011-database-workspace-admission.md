@@ -520,7 +520,7 @@ busy, contradiction). "Refused" means a row failed section 6.
 
 | Route (owner) | Sessions checked | Placement unavailable | Row refused |
 | --- | --- | --- | --- |
-| Catalog page (`src/session-catalog.ts` `page`) | Every row `isLocal` passed, one snapshot per native page | **Whole request unavailable**, so the page shows **Catalog unavailable**. Rows already scanned are dropped. | Row omitted. A page with zero admitted rows keeps today's empty wording, which stays distinct from unavailable. |
+| Catalog page (`src/session-catalog.ts` `page`) | Every row `isLocal` passed, one snapshot per native page | **Whole request unavailable**, so the page shows **Catalog unavailable**. Rows already scanned are dropped. | Row omitted. A page with zero admitted rows keeps today's empty wording, which stays distinct from unavailable. A native page with no `isLocal` row asks for no snapshot (the reader refuses a read of zero IDs), but still needs a source that can answer: an unbound, latched or disposed source makes the request unavailable, never an empty list. A row's title is from the record of the native page whose snapshot admitted it (ARS-022 section 4). |
 | Catalog select (`select`) | The selected Session | Unavailable | Unavailable |
 | Journal (`respond`) | Selected Session; on the first page, parent and child-list rows (batch) | Selected Session: admission failed, so ADR-007's occurrence-bound fallback (ADR-005 §B witnessed facts) or unavailable. Family: links omitted, as for any failed family read. | Same as unavailable |
 | Entry (`entry`) | Selected Session; the answer's question Session if different | Selected: unavailable (no fallback, as today). Question Session: not admitted, so no question link. | Same |
@@ -617,7 +617,7 @@ it, so there is no ungated dashboard.
 
 | Route (section 7) | Composition |
 | --- | --- |
-| Catalog page | One snapshot per native page. Unavailable: the whole request is unavailable and rows already scanned are dropped. Refused rows are omitted; a page of refusals is the ordinary empty page, a different answer from unavailable. No placement read is made for rows the scope check refused. |
+| Catalog page | One snapshot per native page. Unavailable: the whole request is unavailable and rows already scanned are dropped. Refused rows are omitted; a page of refusals is the ordinary empty page, a different answer from unavailable. No placement read is made for rows the scope check refused, and none for a page with no row left to place; that page is still unavailable when the source is unbound, latched or disposed (`reader.state()`, which asks no host). |
 | Catalog select, entry (selected Session), statistics (selected Session) | The Session passes the shared admission (`get`, `sessionIsLocal`, then its own snapshot). Refused and unavailable are the one unavailable answer. No fallback. |
 | Journal | A refused or unavailable placement is a failed admission: the occurrence-bound fallback of ADR-007 (witnessed facts only, no title, no retained substitute) or the one unavailable answer. A parent is admitted like the Session; the children of the first page share one snapshot. A refused one is unlinked. An unavailable children snapshot unlinks the children and does not make the journal unavailable. |
 | Statistics | The children share one snapshot. Refused: omitted from the count. Unavailable: the whole answer is unavailable, never a smaller count. |

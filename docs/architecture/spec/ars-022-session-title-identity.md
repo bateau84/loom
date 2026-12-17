@@ -169,7 +169,7 @@ release waits for this confirmation.
 
 | Route and position | Admitting record that supplies `title` | Notes |
 | --- | --- | --- |
-| `POST /catalog/sessions` → `rows[]` | The native list row for that Session in this response's scan, the same object `sessionIsLocal` admitted in `nativeInventoryPage`. | Each row's title is from its own row. |
+| `POST /catalog/sessions` → `rows[]` | The native list row for that Session on the native page whose placement snapshot (ADR-011 section 6) admitted it, the same object `sessionIsLocal` admitted in `nativeInventoryPage`. | Each row's title is from its own row. A record of an earlier page that refused the Session never names it, even for the same ID; a later page that repeats an already admitted Session does not change its title. |
 | `POST /catalog/session` → body | The `ctx.session.get` record that this `select` admitted (`id` matches, `isLocal` true). | Body becomes `{ "status": "ok", "title": string \| null }`. |
 | `POST /catalog/session/timeline`, `scope: "retained"` → `session` | The record from this request's `createSessionAdmission` call with `admitted: true`. | |
 | same → `parent` | The record from this request's `admit(parentID)` with `admitted: true`. | Only when the link is released under B1. |
