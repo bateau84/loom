@@ -15,7 +15,10 @@ after Critic QA `d17a451a` (concern `0b233678`): the `fileControl` buffer size,
 the W2 replacement claim, the scope of the timestamp check, and explicit
 premises, finalization and a stop gate. Not implemented, not qualified, not
 activated. Critic QA `d17a451a` reviewed stdio with the default path (P1)
-only; service mode and P2 remain unreviewed. Loom Action
+only; service mode and P2 remain unreviewed. A fifth clarification settles the P1 reader
+contract points raised with candidate `923bf6d` (concern `f8ac8bf0`): where
+the version check runs, the complete SQL allowlist and environment list, the
+post-close proof, the complete latch set and the lock-table device rule. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
@@ -126,13 +129,22 @@ makes placement **unavailable** (section 7).
    (Q-D1). Computed once per owner lifetime by streaming read, before the first
    check. This fixes the resolution code (OpenCode `d98c6c18`, tag v2.5.1),
    `OPENCODE_CHANNEL`, and the embedded Bun and SQLite.
-3. **Embedded engine.** `sqlite_version()` on Loom's connection equals the
-   version whose source section 5 cites: `3.53.4`, the amalgamation in Bun
+3. **Embedded engine.** `SELECT sqlite_version()` equals the version whose
+   source section 5 cites. It runs on a **separate in-process `bun:sqlite`
+   `:memory:` connection** (no file opened), never on the placement
+   connection, **once, at owner setup**, after items 1–2 and 4–6 and before
+   any read. It is not repeated per read, because a per-read probe would open a
+   connection before the section 3 proof (see "Per-read order", section 4). A
+   failure latches. This is authoritative for the placement
+   connection: on Linux, Bun links one SQLite amalgamation statically for every
+   connection in the process (Bun `bun-v1.4.4` `scripts/build/config.ts:1051–1056`),
+   and `Database.setCustomSQLite` cannot load another library there (it returns
+   `false` without `LAZY_LOAD_SQLITE`, `src/jsc/bindings/sqlite/JSSQLStatement.cpp:1142–1168`
+   at `38afee6c`). The required version is `3.53.4`, the amalgamation in Bun
    `bun-v1.4.4` (`src/jsc/bindings/sqlite/sqlite3.c`), the version
    `package.json` pins at `d98c6c18` (`packageManager: bun@1.4.4`). Q-W1 W0
    observed the artifact's build metadata report Bun 1.4.4 and SQLite 3.53.4
-   (`a2a0cf90`); an executed `sqlite_version()` on the Loom reader is still
-   unobserved. Any other version requires re-reading the cited functions at that
+   (`a2a0cf90`); the executed check on the Loom reader is still unobserved. Any other version requires re-reading the cited functions at that
    tag before reliance.
 4. **Launch mode.** `/proc/self/cmdline` after the executable is `serve`
    followed by exactly one of `--stdio` or `--service`, optionally
@@ -212,6 +224,12 @@ Synchronous, immediately before each snapshot, with no Loom connection open.
    covering bytes 1073741826–1073742335 (SQLite `SHARED_FIRST`, `SHARED_SIZE`:
    `src/os.h:160–166`), and a POSIX lock on R-shm's inode at byte 128 (the
    dead-man-switch byte, `UNIX_SHM_DMS`: `src/os_unix.c:4602–4603`; `SQLITE_SHM_NLOCK` is 8).
+   `/proc/locks` prints the device as hexadecimal `major:minor` of the inode's
+   superblock (`i_sb->s_dev`; Linux `fs/locks.c:2981–2983` on the current
+   mainline, the running kernel's source not separately pinned). It must equal
+   the `st_dev` from `stat`. Where the two differ (for example btrfs
+   subvolumes or overlay filesystems) the check is unavailable; the supported
+   envelope is a local filesystem where they agree, observed for ext4 in W1.
 
 With no Loom connection open, these locks belong to another SQLite connection in
 this process. That connection has R open in WAL mode and has mapped its shared
@@ -229,6 +247,12 @@ candidate. W2 must show it. The combined case is not defended (section 2 trust
 model).
 
 ### 4. One placement snapshot
+
+**Per-read order.** (1) Gate: not disposed, not latched, lifetime live. (2)
+Section 3 proof. (3) Only then open the placement connection and run steps
+1–8. A read that stops at (1) or (2) creates no SQLite connection of any kind
+and opens no file descriptor; that is what "opens nothing" means in W3.7. The
+engine probe of section 1 item 3 belongs to owner setup, not to a read.
 
 All in one JavaScript turn; no `await` from open to close. The host runs its
 `bun:sqlite` calls on the same thread (`@effect/sql-sqlite-bun` 4.1.0
@@ -273,8 +297,13 @@ while the snapshot runs; WAL readers do not wait for them.
 6. `SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (…)`,
    at most 50 IDs from the native reading.
 7. `PRAGMA journal_mode` must return `wal`.
-8. `COMMIT`. Then repeat section 3 step 1 for all three files: identical
-   identities, `R-journal` absent. Otherwise discard as unavailable.
+8. `COMMIT`. After the connection is closed (finalization below), repeat the
+   **whole** section 3 proof in the same turn: identities, descriptors and lock
+   rows. The host process's lock rows on R and R-shm must equal those sampled
+   before the open. A lost or changed lock row is unavailable **and latches**
+   (it would mean the premise that Loom leaves host locks intact failed). Any
+   other difference (identity, descriptor, `R-journal` present) is unavailable
+   without a latch, and the next read's section 3 decides again.
 
 `SQLITE_BUSY` or any error is unavailable. No retry and no busy wait on the
 host's thread.
@@ -290,6 +319,30 @@ rollback or close throws, the result is unavailable and the placement source
 is **latched unavailable for the rest of the owner's lifetime**: no further
 connection is opened, because an unclosed connection may still hold locks and
 descriptors. A fixed reason code is reported.
+
+**The latch is not the cleanup.** The reader tracks every statement it
+prepared. If `close(true)` fails, it finalizes every tracked statement and
+calls `close(true)` once more, in the same turn. SQLite refuses an immediate
+close only while a statement is unfinalized or a backup is running
+(`src/main.c:1252–1261,1292–1299`), and the reader starts no backup, so this
+second close is expected to succeed. The latch still applies afterwards: it
+governs future opens, not this connection's release. If the second close also
+fails, the connection stays open with its descriptors and its share of the
+`SHARED` count; the host's own shutdown can then no longer checkpoint or
+remove its WAL. That outcome is reported with its own reason code and fails
+W3.8; it is not covered by the latch.
+
+**Complete latch set.** The source latches, for the owner's lifetime, on:
+finalize, rollback or close failure; a lost or changed host lock row after
+close (step 8); and the engine-contract failures, which are properties of the
+linked library and cannot recover by retrying: wrong `sqlite_version()`, a
+`fileControl` call returning non-zero or throwing, a read-back other than `1`,
+and a non-negative `journal_size_limit`. The `fileControl` checks run before
+any statement, so the pager has not taken a lock or opened the WAL when they
+fail (it does so on its first shared lock, `src/pager.c:5318–5482`). Everything
+else (envelope, binding, busy, schema, migration inventory, journal mode,
+timestamp contradiction, identity after close) is unavailable for that read
+only. Owner dispose sets the state to disposed, which is also final.
 
 **Stop gate.** A snapshot starts only if the owner's lifetime is not aborted
 and section 3 passes in the same turn. When the owner is disposed, it latches
@@ -421,11 +474,25 @@ witness exception.
 
 ### 8. What is never read, kept or exposed
 
-Only `migration.id`, the five `session_v2` columns, `pragma_table_info` for
-`session_v2`, and `journal_mode`. No other table: in particular none of
-`credential`, `env_secret`, `account`, `machine`, permission, message or part.
-Fixed strings in one module. Of the process environment, only the five named
-variables are read; `/proc/self/environ` is never read. Nothing is persisted,
+**SQL allowlist, complete.** On the placement connection: exactly the section
+4 statements (the three `PRAGMA` settings and the read-only
+`PRAGMA journal_size_limit` query of step 2, `BEGIN`, the three `SELECT`s,
+`PRAGMA journal_mode`, `COMMIT`) and `ROLLBACK` in finalization. On the
+separate `:memory:` connection: `SELECT sqlite_version()` only. Nothing else,
+fixed strings, one prepare site. Data read: `migration.id`, the five
+`session_v2` columns and `pragma_table_info('session_v2')`. No other table: in
+particular none of `credential`, `env_secret`, `account`, `machine`,
+permission, message or part.
+
+**Environment, complete.** Only these five are read, from `process.env` at
+owner setup: `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB`,
+`OPENCODE_TEST_HOME`, `XDG_DATA_HOME`, and `HOME` through `os.homedir()`
+(which must be absolute). For P1 "unset" means absent: an empty
+`OPENCODE_DB` is refused (the host's `??` would keep it,
+`packages/cli/src/database-path.ts:6`), and an empty `XDG_DATA_HOME` is also
+refused although the host treats it as unset (`packages/util/src/global-roots.ts:5`).
+That second refusal is a deliberate fail-closed narrowing, not a guarantee
+change. `/proc/self/environ` is never read. Nothing is persisted,
 cached across reads, logged, returned or sent. Warnings carry a fixed reason
 code, never a path, ID or handle. The offline recovery scanner
 (`docs/user-docs/experiment-recovery.md`) is a separate case.
@@ -495,7 +562,8 @@ only if every item holds:
 
 - **W0 artifact:** **observed for the artifact** (`a2a0cf90`): digest
   `68a16c6e…`, Bun 1.4.4, SQLite 3.53.4, channel `latest`. Still to record:
-  `sqlite_version()` executed on the Loom reader. If it is not 3.53.4, stop.
+  `sqlite_version()` executed by the Loom reader on its `:memory:` connection
+  in the host process. If it is not 3.53.4, stop.
 - **W1 binding positive:** P1 **observed natively** for a standalone child
   and a direct `serve --stdio`, with `XDG_DATA_HOME` unset and absolute
   (`a2a0cf90`; no Loom candidate). Still to run: the same with the Loom
@@ -532,16 +600,33 @@ only if every item holds:
   in the host process; that is part of the design, not a measurement, and opens
   no database file outside SQLite.
   0. **Before any workload:** record W0 (executed `sqlite_version()` = `3.53.4`
-     on the candidate's reader, reported by the candidate) and confirm the
+     on the candidate's separate `:memory:` connection in the host process,
+     section 1 item 3, reported by the candidate) and confirm the
      binding (section 3 passes and R equals the stock host's descriptor target
-     seen by the observer). If either fails, stop;
+     seen by the observer). If either fails, the **runner** stops the
+     qualification (the candidate's latch is the product behavior and is
+     checked separately, it does not continue the run);
   1. after every check, both `fileControl` calls returned `0`, the query slot
      read `1`, and `PRAGMA journal_size_limit` was negative;
   2. the host process's `/proc/locks` rows for R and R-shm are identical
      before and after every check, and no row ever appears for R-wal;
-  3. Loom opens no `-shm` descriptor; after the first check at most one
-     additional read-only descriptor of R stays open and the count is then
-     constant; every WAL descriptor Loom opened is closed when the check ends;
+  3. **descriptors, persistent and transient**, still without opening the
+     files:
+     - *persistent:* compare the host's descriptor set
+       (`/proc/<host pid>/fd`) before the first check and after each check.
+       At most one added descriptor refers to R, and its access mode in
+       `/proc/<host pid>/fdinfo/<n>` (`flags:` masked with `O_ACCMODE`) is
+       `O_RDONLY`; no added descriptor refers to R-wal or R-shm; the count is
+       constant after the first check. `fdinfo` is a `/proc` file of the
+       descriptor, not the database file;
+     - *transient*, which sampling cannot see: the `inotify` watch of item 4
+       also records `IN_OPEN`, `IN_CLOSE_WRITE` and `IN_CLOSE_NOWRITE`. In a
+       counted window (same control-window rule), per check: R has at most one
+       `IN_OPEN` in the whole run (the first check; later checks reuse the
+       deferred descriptor, which needs no `open`); R-wal has exactly one
+       `IN_OPEN` and one `IN_CLOSE_WRITE` (opened read-write, then closed);
+       R-shm has none. An `IN_Q_OVERFLOW` voids the window. Events carry no
+       PID, so attribution again rests on idle hosts and control windows;
   4. **no write, creation, removal or truncation by a check**, shown without
      opening the files: with both hosts idle (no request in flight), alternate
      a *control window* with no Loom checks and a *check window* of equal
@@ -561,10 +646,27 @@ only if every item holds:
      in W1), and `integrity_check` of a copy is `ok`;
   7. a check run while the host is stopping, after owner dispose, or with
      section 3 failing, is unavailable and opens nothing;
-  8. fault injection in the candidate (a throwing statement, a forced
-     finalize or close failure) leaves no Loom descriptor on R-wal, at most the
-     one deferred read-only R descriptor, unchanged lock rows, and, after a close
-     failure, no further connection for the owner's lifetime.
+  8. **fault cleanup, observed, not inferred from the latch.** Faults come
+     from a test-only injection point that the production wiring cannot
+     enable: (a) a statement that throws; (b) one statement left unfinalized
+     before `close(true)`, which makes the real engine refuse the close. After
+     each fault, the observed state must be clean: no descriptor on R-wal, at
+     most the one deferred `O_RDONLY` R descriptor (item 3), lock rows equal to
+     before (item 2), and for (b) the R-wal `IN_CLOSE_WRITE` of item 3 present.
+     (a) is unavailable for that read only; (b) is latched, and no later read
+     opens a connection. A connection left open after (b) fails W3.8.
+  **What W3 observes and what rests on source.** Observed: lock rows,
+  persistent descriptors and their access mode, file events and metadata,
+  clean state after faults. Source only, not observable without opening live
+  files or tracing the host: the open flags of the transient WAL descriptor
+  beyond write versus read (`src/wal.c:1725`); that Loom does not memory-map R,
+  since writes through a mapping raise no `inotify` event (SQLite's default
+  `mmap_size` is 0, `src/sqliteInt.h:1114–1118`, the Bun build does not change
+  it, and Loom never sets it); temporary files outside the data directory (none
+  expected for these statements); and the in-process lock counting of
+  section 5, which W3 sees only as unchanged lock rows. Tracing the host
+  process (`strace`) is not used: it would record unrelated arguments of the
+  host, which can include credentials.
   **Go for W3** on a disposable stock harness once a candidate implements
   sections 3–5: the excluded effects rest on enforcement or a cited source
   invariant, not on sampling. **No-go** stays only for a live or shared database.
