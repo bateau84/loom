@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-17
 
+- Aligned W3 in [ADR-011](/docs/architecture/decisions/adr-011-database-workspace-admission.md) with assessment `313fc9cc`: the engine probe runs once at owner setup, and a per-read order (gate, section 3 proof, then open) makes "opens nothing" exact; W3.3 shows persistent descriptors' access mode through `/proc/<pid>/fdinfo` and transient opens through directory `inotify` open and close events; W3.8 requires observed clean state after real faults, with a recovery close the latch does not replace; observed versus source-only evidence is listed. No guarantee changed.
+
 - Clarified the P1 reader contract in [ADR-011](/docs/architecture/decisions/adr-011-database-workspace-admission.md) for candidate `923bf6d` (concern `f8ac8bf0`): `sqlite_version()` runs on a separate in-process `:memory:` connection, which is authoritative because Linux Bun links one SQLite statically; the SQL allowlist and the five environment variables are listed completely, with empty values refused; the post-close proof repeats all of section 3 and a changed host lock row latches; the latch set adds the engine-contract failures; `/proc/locks` must report the same device as `stat`. No guarantee changed.
 
 - Clarified the W3 observation boundary in [ADR-011](/docs/architecture/decisions/adr-011-database-workspace-admission.md): while hosts run, the external observer opens no database file and uses only `/proc/<pid>/fd` (descriptors), the system-wide `/proc/locks` (locks), `stat` and a directory `inotify` watch; W3.4's byte comparison during the run is replaced by paused control and check windows with no write events and unchanged inode, size, `mtime` and `ctime`; byte integrity stays after stop. No guarantee changed.
