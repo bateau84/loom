@@ -6,7 +6,9 @@ tags: [architecture, opencode, compatibility, upgrade, dashboard, admission, sql
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed, second revision. Not implemented; the release
+**Status:** Proposed, second revision, approved for design and bounded
+implementation by Critic QA `585f5557`, with a source closure addendum (end of
+this document; not yet critiqued). Not implemented; the release
 candidate (published baseline `449df227c69a4c8339f4a37c5e373c4f173386af`) still
 checks one 2.5.1 digest and refuses 2.6.1. The first revision (`1133f87d`)
 failed Critic QA `a9590c22` (concern `c123d556`): it found the database among
@@ -393,3 +395,80 @@ builds start differing in the runtime only (option G); or the owner decides P-1.
   the single-host policy is proposed for replacement here.
 - [OpenCode 2.6.1 compatibility profile](../qualification/opencode-2.6.1.md):
   the A1–A10 settlement, the build evidence and the remaining gaps.
+
+## Addendum: source closure on `463fd412`
+
+Gaps G1–G3 of [the 2.6.1 profile record](../qualification/opencode-2.6.1.md)
+are closed by source at both tags (researcher report `b9524c53`, architect
+reading of `v2.5.1` `d98c6c18` and `v2.6.1` `a16cfc23`). The decision above is
+unchanged; this addendum records the rulings that follow.
+
+**G1 and G2 need no design change.** Session `list` and `get` fields and
+paging are unchanged. The new `SessionNotFoundError` from the 2.6.1 promise
+adapter is one more thrown error, and Loom's shared admission refuses on any
+thrown error (`src/session-catalog.ts:150–162` at `449df227`). The witness hooks
+carry no new field or phase from the new 2.6.1 producers.
+
+**G3 is adjudicated against ADR-011's stop gate, and the guarantee holds.**
+ADR-011 section 4 promises that a snapshot is one synchronous turn, that the
+owner's dispose latches the source before anything else, and that a check made
+while the host is stopping fails section 3 and opens nothing. Its section 5
+premise 1 needs the host's connection to stay open, holding `SHARED`, while any
+Loom snapshot runs. At both tags the host stops in this order:
+
+1. The location's `LocationLifecycle.shutdown` finalizer closes permissions,
+   forms and RPC (`packages/core/src/instance.ts:213–218`,
+   `location-lifecycle.ts:73–87`).
+2. Plugin finalizers run (`plugin/supervisor.ts:131–133`); Loom's disposer
+   latches placement first (`src/plugin.ts:2736`).
+3. The database, a global node (`database/database.ts:111`), closes last,
+   because global scope is forked first (`location-services.ts:54–55`).
+
+So the host's database connection outlives the placement source at both tags,
+which is stronger than ADR-011 needs. In the window between steps 1 and 2 a
+dashboard request may still arrive. Its native `get` or `list` may then fail
+(for example on the closed location), and the admission refuses it. A placement
+read in that window still finds the host's connection and locks, so ADR-011
+sections 3–5 apply unchanged; the dashboard routes use no permission, form or
+RPC service. The 2.6.1 `Permission.CancelledError` and closed-location changes
+affect tool calls that ask for permission, which the dashboard does not make.
+**Ruling:** no change to ADR-011 or to this decision. The installed W3.6
+normal stop on 2.6.1 remains required: the source order is a prediction, and
+only the stop run shows that the dispose marker precedes the host's database
+close on the reviewed build.
+
+**Installed proof is bounded to what is granted.** The 2.6.1 profile grants
+only `dashboard-placement` and `dashboard-family`. Its required installed proof
+is the dashboard list in the 2.6.1 record (H1–H6, including W3 with the normal
+stop, W4, W5 with the timestamp unit, the browser route smoke, W8, and the G1
+and G2 components). The installed workflows for semantic native read,
+request-local routing, learning, questions, T04 and T05 are not part of it,
+because those capabilities are not granted on 2.6.1 and their gates keep
+refusing it. That is not a waiver: granting any of them later needs that
+capability's own qualification, and no gate of a granted capability is
+skipped.
+
+**Path policy, upstream launch rules and build review are separate rules.**
+
+| Rule | What decides | What Loom reads |
+| --- | --- | --- |
+| Path policy | Nothing: location, file name, symlinks, wrappers, package manager and `PATH` order never decide admission | The executable's location and name are never compared; the first `/proc/self/cmdline` element is read with the rest and ignored |
+| Upstream launch rule | OpenCode's own `selfCommand()` (`util/process.ts:5–11`): an executable whose base name is `bun`, `node` or `nodejs` starts its child with an extra entry-point argument | The arguments after the first element; that child's arguments do not match the launch form, so it is refused as `unsupported-launch`. The refusal comes from the launch form, not from the name |
+| Build review | The content of the running executable | The SHA-256 of `/proc/self/exe`; an unreviewed build is refused as `artifact` wherever it is installed |
+
+**Remaining hard stops** (each stops the dashboard on 2.6.1, or the
+qualification, until resolved; none is waived):
+
+1. The H-items and W-items of the 2.6.1 installed proof are unproven. Any
+   failure, or the W3.6 stop showing the host's database closing before the
+   placement dispose, returns to the architect.
+2. The W5 timestamp-unit assumption is unverified on both versions.
+3. P-1 (anything without a reviewed entry) stays pending; until decided there
+   is no fallback.
+4. The requirements owner has not confirmed that runtime-named executables and
+   rebuilt packages fall outside BR-011's "otherwise compatible host". Until
+   then they stay refused, and that is recorded as a limit, not as path policy.
+5. Implementation does not exist; per Critic QA `585f5557`,
+   `tests/test_host_versions.py:13` and the native test and harness imports of
+   `QUALIFIED_OPENCODE_HOST` move to the profile table as constant changes,
+   with no workflow expansion.
