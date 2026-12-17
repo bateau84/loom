@@ -26,12 +26,16 @@ simulated close refusal. A further clarification (run `2589f91f`, concerns
 `d4c6ca20` and `ce154c42`) separates the database-descriptor gate from a
 whole-process gate in quiet windows, adds a stable two-host baseline and run
 order, defines the normal stdio stop, latches when release cannot be
-verified, and states how W3.8(b) keeps its transaction open. Loom Action
+verified, and states how W3.8(b) keeps its transaction open. The latest
+(runs `74fcecd9`, `8e6f5ddd`) separates the required normal-stop outcome
+from the launch driver and adds a standalone driver that needs no runner
+credential. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
 Q-D1 `c0479b65`, OpenCode 2.6.0 comparison `f85654ad`, Titles B `63fb2495`.
-**Open before activation:** owner questions O1–O3 ("Open owner questions") and
+**Open before activation:** owner questions O1–O3, and the optional
+qualification choice O4 ("Open owner questions") and
 qualification Q-W1. Implementation may be specified against this revision;
 nothing may rely on the first revision's basename binding or helper fallback.
 
@@ -574,6 +578,13 @@ code, never a path, ID or handle. The offline recovery scanner
   operator means otherwise, only that table row changes.
 - **Conditional:** if Q-W1 W4 cannot use a genuine SDK host, a direct fixture
   write into the disposable database needs owner permission.
+- **O4 — qualification driver (optional).** W3 can run with driver S
+  (standalone CLI, no runner credential; W3 item 6). Driver D instead has the
+  runner mint a one-time password for a disposable host and send one
+  authenticated request to activate the project. It keeps runner-owned input
+  and a simpler stop, but the qualification rules currently exclude a runner
+  credential and direct API requests. Only the owner can allow that; without
+  it, driver S is used. Neither choice changes a guarantee or a gate.
 
 ## Consequences
 
@@ -722,24 +733,88 @@ only if every item holds:
   5. no new file appears in the data directory;
   6. after all hosts stop normally, the host's own shutdown leaves R only (as
      in W1), and `integrity_check` of a copy is `ok`. **Normal stop for stdio
-     P1** is the stop the host supports for that mode: the runner closes the
-     host's standard input (a pipe it owns, not a terminal), which ends
-     `serve --stdio` (`packages/cli/src/server-process.ts:229–233,252–265` at
-     `d98c6c18`); the host then closes its scopes, including the plugin scope
-     (`packages/core/src/plugin.ts:257–267`). Evidence of a normal stop, all
-     required: exit code `0`; neither fixed teardown message of
-     `packages/cli/src/shutdown-deadline.ts:26,36` (`shutdown did not finish`,
-     `received … again`) on standard error, matched as fixed strings without
-     retaining the rest of the output; the scratch plugin's dispose marker,
-     written outside the data directory by the plugin's own finalizer and
-     reporting the reader's final state as disposed; and the observer seeing
-     the process gone. `SIGTERM` or `SIGINT` is a supported but different
-     teardown, bounded by a 10-second deadline (`shutdown-deadline.ts:4–5`);
-     a terminal hangup is converted to `SIGTERM` only when a terminal is
-     attached (`:42–55`). A stop that needed a signal, a hangup or a kill is
-     **not** a normal stop: items 6 and 7 are then unproven for that run, and
-     the stop phase is rerun. If a normal stop hangs and the teardown report
-     names Loom, stop W3 and return;
+     P1: required outcome.** The host under test (the `serve --stdio` process
+     that holds R) ends through the stop its mode supports, end of input on
+     its standard input (`packages/cli/src/server-process.ts:229–233,252–265`
+     at `d98c6c18`), with **no signal delivered to it**; it then closes its
+     scopes, including the plugin scope (`packages/core/src/plugin.ts:257–267`).
+     All of this evidence is required, collected by the runner without opening
+     database files:
+     - the host's own wait status, collected by the runner: exited, code `0`,
+       not killed by a signal;
+     - on the host's standard error, captured by the runner, none of the fixed
+       strings `shutdown started` (logged only when a `SIGTERM` or `SIGINT`
+       starts teardown, `packages/cli/src/shutdown-deadline.ts:23`),
+       `shutdown did not finish` or `received … again` (`:26,36`), matched
+       without retaining the rest of the output;
+     - the candidate plugin's dispose marker, with the host's PID, written
+       outside the data directory by the plugin's own finalizer and reporting
+       the reader's final state as disposed;
+     - the observer seeing the process gone, and then only R in the data
+       directory.
+     A host killed by a signal reports it in its wait status; a handled
+     `SIGTERM` or `SIGINT` logs `shutdown started`. So the first two items
+     together show that no signal stopped the host. A stop that needed a
+     signal, a hangup or a kill is **not** a normal stop: items 6 and 7 are
+     unproven for that run, and the stop phase is rerun. If a normal stop
+     hangs and the teardown report names Loom, stop W3 and return.
+
+     **Launch drivers: harness method, not outcome.** A host started directly
+     with `serve --stdio` loads no project, and so no plugin, until an
+     authenticated request names a location (project locations come from
+     request middleware, `packages/server/src/location.ts:57–85`; every
+     `serve --stdio` host has a password, `server-process.ts:85–97`).
+     Run `8e6f5ddd` saw clean end-of-input exits but no plugin start. The
+     public stock workflow that does activate the project is the standalone
+     CLI (`opencode --standalone`), which mints a one-time password, starts
+     `serve --stdio --port 0` as a child and owns its input
+     (`packages/cli/src/services/standalone.ts:17–37`); run `74fcecd9` saw it
+     start and dispose the plugin, but stopped it through a signal path. That
+     CLI's normal exit signals the child (its scope finalizer sends `SIGTERM`,
+     `packages/util/src/cross-spawn-spawner.ts:585`, and an exit hook kills
+     detached groups, `:45–48`), so its own quit can never produce the
+     required outcome. The supported driver is therefore:
+     - **Driver S (standalone, no credential handled by the runner).** The
+       runner makes itself the child subreaper (`PR_SET_CHILD_SUBREAPER`)
+       before launch, so it can collect the host's wait status after the CLI
+       is gone. It starts `opencode --standalone` in the project directory on
+       a terminal it owns, with `OPENCODE_PRINT_LOGS=1`, so the CLI passes its
+       standard error, a pipe the runner owns, to the host, and the host's
+       logs go there (`standalone.ts:29`; `packages/util/src/observability/logging.ts:159–161`).
+       To stop, the runner sends `SIGKILL` to the **CLI only**, never to the
+       host. The kernel then closes the CLI's end of the host's input, which
+       the source names as the end of the lease even when the CLI is killed
+       (`standalone.ts:26–27`); no CLI code runs afterwards, so neither the
+       finalizer's `SIGTERM` nor the exit hook can fire. The runner keeps the
+       terminal open until it has collected the host's wait status.
+       Preconditions, each observed before W3.0 through `/proc` only: the host
+       is a child of the CLI with arguments `serve --stdio --port 0` and the
+       pinned executable hash; the host is in a different session from the
+       CLI and has no controlling terminal (`/proc/<pid>/stat` session and
+       `tty_nr` 0; the spawner starts children detached, `cross-spawn-spawner.ts:573`),
+       so the CLI's death sends it no hangup; and a **positive control** on a
+       separate disposable host under the same driver: a `SIGTERM` sent to
+       that host must produce `shutdown started` on the captured standard
+       error, which shows the channel carries the host's log and that its
+       absence means something. `OPENCODE_PRINT_LOGS=1` changes only where
+       logs are written; it is recorded as a harness variation.
+     - **Driver D (direct, owner choice O4).** The runner starts
+       `serve --stdio --port 0` itself, owns its input and standard error,
+       mints a one-time password into `OPENCODE_PASSWORD` exactly as the
+       standalone CLI does, and makes one authenticated request naming the
+       project directory to activate it; end of input is the stop. This is
+       the stock mechanism without the terminal client, but it makes the
+       runner create and use a credential and send a direct API request, which
+       the qualification's current rules exclude. It is used only if the owner
+       authorizes it.
+     Limits of driver S: the end of input is caused by the kernel when the CLI
+     dies, not written by the runner; "no signal" rests on the wait status
+     plus the absent log line, with the positive control, and on there being
+     no other process in the namespace able to signal the host. The terminal
+     client stays connected during W3 and may keep the host busy; if the
+     quiet windows of item 3 cannot be reached, W3 is **blocked**, not passed.
+     Earlier runs are not passes: `74fcecd9` stopped through `SIGTERM`, and
+     `8e6f5ddd` never started a plugin;
   7. a check run while the host is stopping, after owner dispose, or with
      section 3 failing, is unavailable and opens nothing. "After owner
      dispose" uses the test-only seam to dispose the owner on a running host.
@@ -847,7 +922,8 @@ holding, is recorded, not a stop.
 
 **Run order for stdio P1** (each step gated before the next): verify the
 artifact and candidate hashes; start the reader host and the writer host,
-each with standard input on a runner-owned pipe; complete the writer's setup
+each through driver S (or driver D if O4 authorizes it) of item 6, with its
+preconditions and positive control observed; complete the writer's setup
 (seeded Sessions) with no Loom read; take the **stable two-host baseline** of
 the reader host: three whole-set descriptor samples at least one second apart,
 identical, with the database descriptors and lock rows equal to those recorded at host
