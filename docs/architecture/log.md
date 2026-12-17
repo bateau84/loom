@@ -3,8 +3,12 @@ type: Log
 title: "Architecture documentation history"
 description: "Structural changes to the architecture documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-15T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
+
+## 2026-12-18
+
+- Proposed [ADR-012](/docs/architecture/decisions/adr-012-opencode-host-compatibility-profiles.md) on the user's approval to support OpenCode 2.6.1 and replace the single executable hash, and the user's requirement that no installation path be required. The serving process is judged by exact per-version compatibility profiles (reported version, running `Bun.version`/`Bun.revision` and SQLite, launch arguments after the program name, P1 configuration, the single file in the host's data directory that it holds with SQLite WAL locks, and the profile's migration inventory and `session_v2` columns), so 2.5.1 and 2.6.1 can be supported together and the build channel no longer fixes the database name. Unknown versions, engines and launch modes, overrides and ambiguous bindings fail closed; product decision P-1 (admitting a version without a profile) is open with exact profiles recommended. Added [the OpenCode 2.6.1 compatibility profile](/docs/architecture/qualification/opencode-2.6.1.md) (unproven: observed digest refusal `8e19790d`, baseline `1a124fac`; source-comparison items A1–A11 pending). Pointer notes in [ADR-011](/docs/architecture/decisions/adr-011-database-workspace-admission.md) (status, section 1 item 2, section 2, section 4 step 4, section 8, "Reconsider if"), [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md) "Host version" and [the 2.5.1 adoption candidate](/docs/architecture/qualification/opencode-2.5.1.md) policy. No code changed; ADR-011's guarantees and the implemented 2.5.1 behavior are unchanged.
 
 ## 2026-12-17
 

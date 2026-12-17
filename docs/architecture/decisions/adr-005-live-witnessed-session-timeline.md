@@ -441,7 +441,12 @@ a placeholder. (The accepted text said Loom had no runtime check; the existing
 gate supplies one, and withholding on an unqualified identity is the stricter
 reading of "withhold family links (B1)".) Adopting a new host still needs the
 requalification of the three source points above and a change of that one value.
-The agent label and the timeline do not depend on this.
+The agent label and the timeline do not depend on this. *Proposed by
+[ADR-012](adr-012-opencode-host-compatibility-profiles.md), not implemented: the
+single value becomes a per-version compatibility profile, and family links are
+read only when the profile for the exact reported version lists the
+`dashboard-family` capability, after the same three source points are
+requalified at that version.*
 
 ### Hold through send
 

@@ -65,6 +65,15 @@ readers and fake verdicts; the reader was qualified in isolation on the stock
 and cost are not shown (W8). The code
 implements P1 only (section 1): there is no service-mode, P2 or override variant.
 
+**Proposed amendment (ADR-012, not implemented).** [ADR-012](adr-012-opencode-host-compatibility-profiles.md)
+proposes replacing the executable digest and the single 2.5.1 pin with exact
+per-version compatibility profiles checked against the serving process, so that
+2.5.1 and 2.6.1 can both be supported and no installation path matters. It
+changes section 1 items 2–3, how section 2 finds the file name, the inventory
+of section 4 step 4 and the inputs of section 8; every guarantee, latch and route
+rule here is unchanged. Until ADR-012 is accepted and implemented, the text
+below describes the release candidate as it is.
+
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
 
 ## Decision
@@ -168,7 +177,10 @@ makes placement **unavailable** (section 7).
    2.5.1 Linux artifact: initially `68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b`
    (Q-D1). Computed once per owner lifetime by streaming read, before the first
    check. This fixes the resolution code (OpenCode `d98c6c18`, tag v2.5.1),
-   `OPENCODE_CHANNEL`, and the embedded Bun and SQLite.
+   `OPENCODE_CHANNEL`, and the embedded Bun and SQLite. *ADR-012 (proposed)
+   replaces this item with a profile for the exact reported host version, an
+   architecture check and the running `Bun.version` and `Bun.revision`; no
+   executable is hashed.*
 3. **Embedded engine.** `SELECT sqlite_version()` equals the version whose
    source section 5 cites. It runs on a **separate in-process `bun:sqlite`
    `:memory:` connection** (no file opened), never on the placement
@@ -206,6 +218,11 @@ makes placement **unavailable** (section 7).
 6. The owner is unplaced: `ctx.location.workspaceID === undefined`.
 
 ### 2. The exact host-resolved path
+
+*ADR-012 (proposed) keeps the data-directory derivation below but no longer
+assumes the file name the build channel fixes: R becomes the single file in
+that directory, named by the host's rule, that this process holds with live
+SQLite WAL locks (ADR-012 section 3). Overrides stay refused.*
 
 In stdio and service mode the host resolves the database once, at
 `packages/cli/src/server-process.ts:115`: `databasePath(global.data)`.
@@ -333,7 +350,9 @@ while the snapshot runs; WAL readers do not wait for them.
    Require ≤ 1,000 rows, every ID of the 2.5.1 inventory present (75 IDs of
    `packages/core/src/database/migration.gen.ts` at `d98c6c18`) and none sorting
    after its newest. Older unknown IDs are allowed (legacy seeding,
-   `packages/core/src/database/migration.ts:82–124`).
+   `packages/core/src/database/migration.ts:82–124`). *Under ADR-012
+   (proposed) the inventory and the step 5 columns come from the profile of
+   the reported host version.*
 5. `SELECT name, type, pk FROM pragma_table_info('session_v2')`: `id` `TEXT` primary
    key; `project_id`, `workspace_id`, `directory` `TEXT`; `time_updated` `INTEGER`.
 6. `SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (…)`,
@@ -577,6 +596,9 @@ change. `/proc/self/environ` is never read. Nothing is persisted,
 cached across reads, logged, returned or sent. Warnings carry a fixed reason
 code, never a path, ID or handle. The offline recovery scanner
 (`docs/user-docs/experiment-recovery.md`) is a separate case.
+*ADR-012 (proposed) section 6 adds `ctx.app.version`, `process.arch`,
+`Bun.version`, `Bun.revision` and the link text of `/proc/self/fd` entries
+(compared and dropped), and removes `/proc/self/exe`.*
 
 ## Open owner questions
 
@@ -1310,7 +1332,8 @@ read yet; the database-descriptor gate applies from host start.
 **Reconsider if** OpenCode exposes placement or the resolved database path to
 plugins, the owner wants the background service supported (O1 chose
 `--standalone`), the schema or naming changes, Bun exposes a way to open
-the WAL without `O_CREAT`, or W8 cost is material.
+the WAL without `O_CREAT`, or W8 cost is material. A new host version is
+handled by ADR-012 (proposed), not by changing the digest.
 
 ## Changes to authoritative documents
 
