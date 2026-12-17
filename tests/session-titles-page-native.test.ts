@@ -1,0 +1,414 @@
+import { test, expect } from "bun:test"
+import { CATALOG_HEADER } from "../src/dashboard-listener.js"
+import { cueIn, entriesOf, json, linksIn, named, nameIn, NO_TITLE, openTab, titleOf, until, withinNode, withSite, type Intercept, type Tab } from "./helpers/fake-browser.js"
+import { nativeInventory, type NativeRow } from "./helpers/fake-native-inventory.js"
+
+// ARS-022 "Conformance verification", item 2: the page against the real listener, owner and Store, with a fetch whose completions the TEST
+// releases in a chosen order. Each ordering case is built so that an implementation using arrival order, first answer wins, or one title state
+// per route fails it. A request's number is its place in the order the page SENT its requests, which the gates below count as they pass.
+
+type Held = { n: number; path: string; body: string; resolve: (answer: Response | Promise<Response>) => void }
+const settle = () => new Promise(resolve => setTimeout(resolve, 40))
+const TIMELINE = "/catalog/session/timeline", ENTRY = "/catalog/session/entry", STATISTICS = "/catalog/session/statistics", CATALOG = "/catalog/sessions"
+const headers = (origin: string) => ({ Origin: origin, "Content-Type": "application/json", [CATALOG_HEADER]: "1" })
+
+/** A fetch the test controls: requests the predicate selects are held until released (answered from the real owner, changed, or failed). */
+function gates(origin: string) {
+  let count = 0
+  let wants: (path: string, body: any, n: number) => boolean = () => false
+  const held: Held[] = []
+  const intercept: Intercept = (path, body) => {
+    const n = ++count // Every request passes through here in the order the page sent it: this is its number.
+    if (!wants(path, JSON.parse(body), n)) return
+    return new Promise<Response>(resolve => held.push({ n, path, body, resolve }))
+  }
+  const real = async (request: Held) => (await fetch(`${origin}${request.path}`, { method: "POST", headers: headers(origin), body: request.body })).json() as Promise<any>
+  return {
+    intercept, held,
+    hold: (predicate: (path: string, body: any, n: number) => boolean) => { wants = predicate },
+    /** Completes a held request with the owner's real answer, changed by `change`. */
+    answer: async (request: Held, change?: (body: any) => any) => { const body = await real(request); request.resolve(json(change ? change(body) : body)); await settle() },
+    say: async (request: Held, body: unknown, status = 200) => { request.resolve(json(body, status)); await settle() },
+    fail: async (request: Held) => { request.resolve(Promise.reject(new TypeError("Failed to fetch"))); await settle() },
+  }
+}
+type Gates = ReturnType<typeof gates>
+/** The handles the owner issued for a list of Sessions, in row order (read outside the tab, so it adds no request to it). */
+async function handlesOf(origin: string): Promise<string[]> {
+  const page = await (await fetch(`${origin}${CATALOG}`, { method: "POST", headers: headers(origin), body: "{}" })).json() as { rows: Array<{ handle: string }> }
+  return page.rows.map(row => row.handle)
+}
+const titled = (title: string | null) => (body: any) => ({ ...body, session: { ...body.session, title } })
+const statsHead = (tab: Tab) => tab.dom.get("stats-members").descendants().find(node => node.tag === "h3")
+/** The Session on screen: its rail link (the first), its heading and its records heading. */
+const namesOfOpen = (tab: Tab) => [titleOf(tab.dom.links()[0]!), titleOf(tab.dom.get("h-session")), ...(statsHead(tab) ? [titleOf(statsHead(tab)!)] : [])]
+/** The disclosure button of the nth entry of the journal on screen: opening it reads that entry. */
+const openEntry = (tab: Tab, index: number) => withinNode(entriesOf(tab)[index]!, "button")!.click()
+const moreOf = (path: string, body: any) => path === TIMELINE && body.continuation !== undefined
+
+async function withOpenSession<T>(rows: NativeRow[], body: (tab: Tab, control: Gates, origin: string) => Promise<T>, options: { transform?: (script: string) => string } = {}) {
+  return withSite(nativeInventory(rows), async (origin, site) => {
+    for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+    const control = gates(origin)
+    const tab = await openTab(origin, control.intercept, 1280, options.transform)
+    await until("list", () => tab.dom.labels().length === rows.length)
+    tab.open("Old")
+    await until("session and records", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+    return body(tab, control, origin)
+  })
+}
+const H: NativeRow = { id: "ses_h", title: "Old" }
+
+test("reversed completion after a null title: the older answer's name cannot come back, on any mounted name", async () => {
+  await withOpenSession([H, { id: "ses_j", title: "Jay" }], async (tab, control) => {
+    expect(namesOfOpen(tab)).toEqual(["Old", "Old", "Old"])
+    control.hold((path, body) => moreOf(path, body) || path === ENTRY)
+    tab.click("more")                // r1: the next page of the journal, sent first
+    openEntry(tab, 0)                // r2: an entry's detail, sent second
+    await until("both in flight", () => control.held.length === 2)
+    const [r1, r2] = control.held as [Held, Held]
+    expect(r1.n).toBeLessThan(r2.n)
+    await control.answer(r2, titled(null))                  // r2 completes first: no title
+    expect(namesOfOpen(tab)).toEqual([NO_TITLE, NO_TITLE, NO_TITLE])
+    await control.answer(r1, titled("Old"))                 // r1 completes second, still saying "Old"
+    expect(namesOfOpen(tab)).toEqual([NO_TITLE, NO_TITLE, NO_TITLE])
+    expect(tab.dom.all().join("\n")).not.toContain(named("Old"))
+  })
+})
+
+test("reversed completion after an unavailable answer about the Session: Title unavailable stays, even when the older answer completes after the reader left and came back", async () => {
+  await withOpenSession([H], async (tab, control) => {
+    control.hold(moreOf)
+    tab.click("more")                                       // r1 is in flight when the reader leaves ...
+    await until("r1 in flight", () => control.held.length === 1)
+    const r1 = control.held[0]!
+    tab.history.back()
+    await until("the list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 1)
+    control.hold(path => path === STATISTICS)               // ... and comes back: the records of the new visit are a later request than r1.
+    tab.history.forward()
+    await until("records requested", () => control.held.length === 2)
+    await control.say(control.held[1]!, { status: "unavailable" }) // The one unavailable body about this Session: no title.
+    expect(namesOfOpen(tab).slice(0, 2)).toEqual([NO_TITLE, NO_TITLE])
+    await control.answer(r1, titled("Old"))                 // r1 is older than every read of this visit: it cannot bring "Old" back.
+    expect(namesOfOpen(tab).slice(0, 2)).toEqual([NO_TITLE, NO_TITLE])
+    expect(tab.dom.views()).toEqual(["session"])
+  })
+})
+
+test("reversed completion after a rename: the newer title stays, and the same pair completing in order shows the newer title too", async () => {
+  for (const order of ["reversed", "in order"] as const) {
+    await withOpenSession([H], async (tab, control) => {
+      control.hold((path, body) => moreOf(path, body) || path === ENTRY)
+      tab.click("more")
+      openEntry(tab, 0)
+      await until("both in flight", () => control.held.length === 2)
+      const [r1, r2] = control.held as [Held, Held]
+      for (const [request, title] of order === "reversed" ? [[r2, "New"], [r1, "Old"]] as const : [[r1, "Old"], [r2, "New"]] as const) await control.answer(request, titled(title))
+      expect(namesOfOpen(tab), order).toEqual(["New", "New", "New"])
+      // A rename alone is not "This view changed": the same Session, the same view.
+      expect(tab.dom.views(), order).toEqual(["session"])
+    })
+  }
+})
+
+// The routes that name the Session on screen, in both roles (sent first, sent second). Each builds its own request and says how its answer names H.
+// (The parent, child and member positions name another Session; they have their own cases below.)
+type Source = { name: string; send: (tab: Tab) => void; matches: (path: string, body: any) => boolean; says: (title: string | null) => (body: any) => any }
+const journalSession: Source = { name: "journal session", send: tab => tab.click("more"), matches: moreOf, says: titled }
+const entrySession: Source = { name: "entry session", send: tab => openEntry(tab, 0), matches: path => path === ENTRY, says: titled }
+// The records are asked for when a Session is entered, so they are only ever the older request of a pair here.
+const records: Source = { name: "records session", send: () => {}, matches: path => path === STATISTICS, says: titled }
+
+test("across routes the request sent last decides, in either arrival order: journal, entry and records, in both roles", async () => {
+  const pairs: Array<[Source, Source]> = [[journalSession, entrySession], [entrySession, journalSession], [records, journalSession], [records, entrySession]]
+  for (const [older, newer] of pairs) {
+    for (const completion of ["newer first", "older first"] as const) {
+      const label = `${older.name} (older) against ${newer.name} (newer), ${completion}`
+      await withSite(nativeInventory([H]), async (origin, site) => {
+        for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+        const control = gates(origin)
+        if (older === records) control.hold(older.matches) // Asked on entering the Session: held from the start.
+        const tab = await openTab(origin, control.intercept)
+        await until("list", () => tab.dom.labels().length === 1)
+        tab.open("Old")
+        await until("session", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50)
+        if (older === records) await until("records in flight", () => control.held.length === 1)
+        else { control.hold(older.matches); older.send(tab); await until("older in flight", () => control.held.length === 1) }
+        control.hold(newer.matches)
+        newer.send(tab)
+        await until("newer in flight", () => control.held.length === 2)
+        const [first, second] = control.held as [Held, Held]
+        expect(first.n, label).toBeLessThan(second.n)
+        const answers: Array<[Held, Source, string | null]> = [[first, older, "Old"], [second, newer, null]]
+        for (const [request, source, title] of completion === "newer first" ? [answers[1]!, answers[0]!] : answers) await control.answer(request, source.says(title))
+        // Only the request sent later decides: a null title, whichever completed last.
+        expect(titleOf(tab.dom.links()[0]!), label).toBe(NO_TITLE)
+        expect(titleOf(tab.dom.get("h-session")), label).toBe(NO_TITLE)
+        expect(tab.dom.views(), label).toEqual(["session"])
+      })
+    }
+  }
+})
+
+test("a child's name follows the request sent last on its family link, its records link and its rail row, whichever answer arrives last", async () => {
+  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_c", title: "Kid", parentID: "ses_s" }]
+  for (const completion of ["newer first", "older first"] as const) {
+    await withSite(nativeInventory(rows), async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_s", "reviewer")
+      site.record("ses_c", "coder")
+      const [, kid] = await handlesOf(origin) as [string, string]
+      const control = gates(origin)
+      control.hold(path => path === STATISTICS) // The records name the child "Kid": the older request, asked on entering.
+      const tab = await openTab(origin, control.intercept)
+      await until("list", () => tab.dom.labels().length === 2)
+      tab.open("Parent")
+      await until("session", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && control.held.length === 1)
+      control.hold(moreOf)
+      tab.click("more")                          // The newer request names the child with no title.
+      await until("newer in flight", () => control.held.length === 2)
+      const [older, newer] = control.held as [Held, Held]
+      const newerSays = (body: any) => ({ ...body, children: [{ handle: kid, title: null }] })
+      const olderSays = (body: any) => ({ ...body, members: body.members.map((member: any) => member.session.handle === kid ? { ...member, session: { ...member.session, title: "Kid" } } : member) })
+      for (const [request, change] of completion === "newer first" ? [[newer, newerSays], [older, olderSays]] as const : [[older, olderSays], [newer, newerSays]] as const) await control.answer(request, change)
+      const memberLink = tab.dom.get("stats-members").descendants().find(node => node.tag === "a")
+      expect([titleOf(linksIn(tab, "children")[0]!), memberLink && titleOf(memberLink), tab.dom.labels()[1]], completion).toEqual([NO_TITLE, NO_TITLE, NO_TITLE])
+    })
+  }
+})
+
+test("a catalog page is a title observation of every Session it lists, ordered like any other request: a later page beats an older journal parent, and an older page loses to a later one", async () => {
+  const rows: NativeRow[] = [{ id: "ses_k", title: "Kay" }, { id: "ses_h", title: "Old", parentID: "ses_k" }]
+  for (const completion of ["newer first", "older first"] as const) {
+    await withSite(nativeInventory(rows), async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+      site.record("ses_k", "coder")
+      const [kay] = await handlesOf(origin) as [string, string]
+      const control = gates(origin)
+      const tab = await openTab(origin, control.intercept)
+      await until("list", () => tab.dom.labels().length === 2)
+      tab.open("Old")
+      await until("H", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+      control.hold(moreOf)
+      tab.click("more")                          // older: H's next page says its parent K is "Kay, older"
+      await until("older in flight", () => control.held.length === 1)
+      control.hold(path => path === CATALOG)
+      tab.click("project")                       // newer: the reader starts again, and the list names K with no title
+      await until("newer in flight", () => control.held.length === 2)
+      const [older, newer] = control.held as [Held, Held]
+      const says = (request: Held) => request === older ? (body: any) => ({ ...body, parent: { handle: kay, title: "Kay, older" } })
+        : (body: any) => ({ ...body, rows: body.rows.map((row: any) => row.handle === kay ? { ...row, title: null } : row) })
+      for (const request of completion === "newer first" ? [newer, older] : [older, newer]) await control.answer(request, says(request))
+      await until("list", () => tab.dom.views()[0] === "list")
+      // The list is the newest request: K has no title, and the older parent answer did not bring "Kay, older" back whichever arrived last.
+      expect(tab.dom.labels(), completion).toEqual([NO_TITLE, "Old"])
+    })
+  }
+})
+
+test("every mounted name of a Session updates in place from another route, without navigation or a change of focus: rail, heading, family link and named return", async () => {
+  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_h", title: "Old", parentID: "ses_s" }]
+  const inventory = nativeInventory(rows)
+  await withSite(inventory, async (origin, site) => {
+    for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+    site.record("ses_s", "coder")
+    const [parentHandle] = await handlesOf(origin) as [string, string]
+    const control = gates(origin)
+    const tab = await openTab(origin, control.intercept)
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open("Parent")
+    await until("parent journal", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 1 && tab.dom.visible("stats-body"))
+    linksIn(tab, "children")[0]!.click()                       // Open the child from its parent: a destination with a named return that names the parent.
+    await until("child journal", () => titleOf(tab.dom.get("h-session")) === "Old" && entriesOf(tab).length === 50 && tab.dom.visible("return"))
+    const names = () => ({ rail: tab.dom.labels(), heading: titleOf(tab.dom.get("h-session")), back: titleOf(tab.dom.get("return")), parent: titleOf(linksIn(tab, "parent")[0]!) })
+    expect(names()).toEqual({ rail: ["Parent", "Old"], heading: "Old", back: "Parent", parent: "Parent" })
+    expect(tab.dom.text("return")).toBe("Back to Session " + named("Parent"))
+    const before = { index: tab.history.index, views: tab.dom.views(), entries: JSON.stringify(tab.history.entries) }
+    tab.dom.get("more").focus()
+    // The next page of the child's journal says its PARENT has a new title: every name of the parent changes in place.
+    control.hold(moreOf)
+    tab.click("more")
+    await until("in flight", () => control.held.length === 1)
+    await control.answer(control.held[0]!, body => ({ ...body, parent: { handle: parentHandle, title: "Parent, renamed" } }))
+    control.hold(() => false)
+    expect(names()).toEqual({ rail: ["Parent, renamed", "Old"], heading: "Old", back: "Parent, renamed", parent: "Parent, renamed" })
+    expect(tab.dom.text("return")).toBe("Back to Session " + named("Parent, renamed"))
+    // No navigation, no new history entry and no stolen focus; and the history still names the parent by handle only, never by title.
+    expect([tab.history.index, tab.dom.views()]).toEqual([before.index, before.views])
+    expect(JSON.stringify(tab.history.entries)).not.toMatch(/Parent|renamed|Old/)
+    // The rename really happens in OpenCode: Back and Forward bring the names from reads made now, not from what the history held.
+    inventory.state.rows[0]!.title = "Parent, renamed again"
+    tab.history.back()
+    await until("parent again", () => titleOf(tab.dom.get("h-session")) === "Parent, renamed again")
+    tab.history.forward()
+    await until("child again", () => titleOf(tab.dom.get("h-session")) === "Old" && tab.dom.visible("return"))
+    expect(tab.dom.text("return")).toBe("Back to Session " + named("Parent, renamed again"))
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
+  })
+})
+
+test("a failed or malformed answer is neutral: no title is taken from it, and the names it could have changed stay as they were", async () => {
+  const rows: NativeRow[] = [{ id: "ses_s", title: "Parent" }, { id: "ses_c", title: "Kid", parentID: "ses_s" }]
+  const trials: Array<[string, (control: Gates, request: Held, kid: string) => Promise<void>]> = [
+    ["a network failure", (control, request) => control.fail(request)],
+    ["a 500 that names the child without a title", (control, request, kid) => control.say(request, { session: { handle: kid, title: null }, children_read: true, members: [] }, 500)],
+    ["an answer with an extra key that names the child without a title", (control, request) => control.answer(request, body => ({ ...body, extra: true, members: body.members.map((member: any) => ({ ...member, session: { ...member.session, title: null } })) }))],
+    ["an answer whose counts do not add up", (control, request) => control.answer(request, body => ({ ...body, members: body.members.map((member: any, i: number) => ({ ...member, session: { ...member.session, title: null }, tool_calls_recorded: i === 0 ? -1 : member.tool_calls_recorded })) }))],
+    ["an answer with a title that fails the checks", (control, request) => control.answer(request, body => ({ ...body, members: body.members.map((member: any) => ({ ...member, session: { ...member.session, title: "two\nlines" } })) }))],
+  ]
+  for (const [name, answer] of trials) {
+    await withSite(nativeInventory(rows), async (origin, site) => {
+      site.record("ses_s", "reviewer"); site.record("ses_c", "coder")
+      const [, kid] = await handlesOf(origin) as [string, string]
+      const control = gates(origin)
+      control.hold(path => path === STATISTICS)
+      const tab = await openTab(origin, control.intercept)
+      await until("list", () => tab.dom.labels().length === 2)
+      tab.open("Parent")
+      await until("journal", () => tab.dom.views()[0] === "session" && control.held.length === 1)
+      await answer(control, control.held[0]!, kid)
+      // The family link and the rail still name the child; the failure is said where it belongs, and the journal is still usable.
+      expect(titleOf(linksIn(tab, "children")[0]!), name).toBe("Kid")
+      expect(tab.dom.labels(), name).toEqual(["Parent", "Kid"])
+      expect(titleOf(tab.dom.get("h-session")), name).toBe("Parent")
+      expect(tab.dom.views(), name).toEqual(["session"])
+    })
+  }
+})
+
+test("an accepted answer from an abandoned navigation still applies to every name, and changes neither the view nor focus nor the return; an older one still does not", async () => {
+  for (const finish of ["unavailable", "network failure"] as const) {
+    await withSite(nativeInventory([H, { id: "ses_j", title: "Jay" }]), async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+      site.record("ses_j", "coder")
+      const control = gates(origin)
+      const tab = await openTab(origin, control.intercept)
+      await until("list", () => tab.dom.labels().length === 2)
+      tab.open("Old")
+      await until("H", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+      control.hold((path, body) => moreOf(path, body) || path === ENTRY)
+      tab.click("more")                          // older: the next page of H
+      openEntry(tab, 0)                          // newer: an entry of H
+      await until("both in flight", () => control.held.length === 2)
+      const [older, newer] = control.held as [Held, Held]
+      control.hold(() => false)
+      tab.open("Jay")                            // The reader moves to J before either completes.
+      await until("J", () => titleOf(tab.dom.get("h-session")) === "Jay" && entriesOf(tab).length === 1)
+      const place = { index: tab.history.index, focus: tab.dom.active, views: tab.dom.views(), rail: tab.dom.labels() }
+      expect(place.rail).toEqual(["Old", "Jay"])
+      if (finish === "unavailable") await control.say(newer, { status: "unavailable" }) // H's entry read ends: no title for H.
+      else await control.fail(newer)
+      // The rail's name of H follows the newer observation; J stays selected with focus and the way back unchanged.
+      expect(tab.dom.labels(), finish).toEqual([finish === "unavailable" ? NO_TITLE : "Old", "Jay"])
+      expect([tab.history.index, tab.dom.active, tab.dom.views()], finish).toEqual([place.index, place.focus, place.views])
+      expect(titleOf(tab.dom.get("h-session")), finish).toBe("Jay")
+      await control.answer(older, titled("Old, older"))   // Older than the answer above: it must not bring a name back.
+      expect(tab.dom.labels(), finish).toEqual([finish === "unavailable" ? NO_TITLE : "Old, older", "Jay"])
+      expect([tab.history.index, tab.dom.active], finish).toEqual([place.index, place.focus])
+    })
+  }
+})
+
+test("with the bound reached, the state with the lowest request number is dropped and a late, older answer cannot bring its name back (reduced bound)", async () => {
+  const bound = (script: string) => { expect(script).toContain("const TITLE_BOUND = 2000"); return script.replace("const TITLE_BOUND = 2000", "const TITLE_BOUND = 2") }
+  const rows: NativeRow[] = [{ id: "ses_a", title: "Alpha" }, { id: "ses_h", title: "Beta" }, { id: "ses_c", title: "Gamma" }]
+  await withSite(nativeInventory(rows), async (origin, site) => {
+    for (const id of ["ses_a", "ses_h"]) for (let i = 0; i < 60; i++) site.record(id, "reviewer")
+    const [a, , c] = await handlesOf(origin) as [string, string, string]
+    const control = gates(origin)
+    const tab = await openTab(origin, control.intercept, 1280, bound)
+    await until("list", () => tab.dom.labels().length === 3)
+    // Three Sessions were named by one answer and two states fit: the third has none, so it shows no title (ARS-022 P3 "Bound").
+    expect(tab.dom.labels()).toEqual(["Alpha", "Beta", NO_TITLE])
+    tab.open("Beta")                                        // B's state is set by its own journal and records
+    await until("B", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+    control.hold(moreOf)
+    tab.click("more")                                       // older: a page of B that stays in flight
+    await until("older in flight", () => control.held.length === 1)
+    const late = control.held[0]!
+    control.hold(() => false)
+    openEntry(tab, 0)                                       // B is named again, later than that request
+    await until("entry read", () => tab.dom.visible("return") || entriesOf(tab).length > 0)
+    await settle()
+    tab.open("Alpha")                                       // A is named later still (its journal and records)
+    await until("A", () => titleOf(tab.dom.get("h-session")) === "Alpha" && entriesOf(tab).length === 50 && tab.dom.visible("stats-body"))
+    control.hold(moreOf)
+    tab.click("more")
+    await until("newer in flight", () => control.held.length === 2)
+    // A's next page names C: the table is full, so B (the lowest number) is dropped, and every name of B shows no title.
+    await control.answer(control.held[1]!, body => ({ ...body, parent: { handle: c, title: "Gamma" } }))
+    expect(tab.dom.labels()).toEqual(["Alpha", NO_TITLE, "Gamma"])
+    expect(a).toMatch(/^[a-f0-9]{64}$/)
+    // B's older answer cannot name it again: its number is not above the floor the drop raised.
+    await control.answer(late, titled("Beta, late"))
+    expect(tab.dom.labels()).toEqual(["Alpha", NO_TITLE, "Gamma"])
+    // A later request can: B is named by its next read (its link is the second row; it has no title to find it by).
+    tab.openRow(1)
+    await until("B again", () => titleOf(tab.dom.get("h-session")) === "Beta" && tab.dom.visible("stats-body"))
+    expect(tab.dom.labels()[1]).toBe("Beta")
+  })
+})
+
+test("two Sessions with one title are two Sessions: both listed, both openable, told apart by position, and neither is 'This view changed'", async () => {
+  const rows: NativeRow[] = [{ id: "ses_p", title: "Fix cache" }, { id: "ses_1", title: "Run tests", parentID: "ses_p" }, { id: "ses_2", title: "Run tests", parentID: "ses_p" }, { id: "ses_x", title: "Session 1" }, { id: "ses_y", title: "Session 1" }]
+  await withSite(nativeInventory(rows), async (origin, site) => {
+    for (const id of ["ses_p", "ses_1", "ses_2"]) site.record(id, "coder")
+    const control = gates(origin)
+    const tab = await openTab(origin, control.intercept)
+    await until("list", () => tab.dom.labels().length === 5)
+    // The retired label pattern means nothing now: "Session 1" is only a title, and two of them are two Sessions.
+    expect(tab.dom.labels()).toEqual(["Fix cache", "Run tests", "Run tests", "Session 1", "Session 1"])
+    expect(tab.dom.cues()).toEqual([1, 2, 3, 4, 5].map(row => `Sessions · row ${row} on this page`))
+    tab.openRow(0)
+    await until("parent", () => titleOf(tab.dom.get("h-session")) === "Fix cache" && tab.dom.visible("stats-body"))
+    expect(linksIn(tab, "children").map(titleOf)).toEqual(["Run tests", "Run tests"])
+    expect(linksIn(tab, "children").map(cueIn)).toEqual(["Child Sessions · row 1", "Child Sessions · row 2"])
+    const recordLinks = tab.dom.get("stats-members").descendants().filter(node => node.tag === "a")
+    expect(recordLinks.map(cueIn)).toEqual(["Skill-load records · child row 1", "Skill-load records · child row 2"])
+    // The second of the two opens its own journal, and its return names the parent.
+    linksIn(tab, "children")[1]!.click()
+    await until("second child", () => titleOf(tab.dom.get("h-session")) === "Run tests" && tab.dom.visible("return"))
+    expect(tab.dom.views()).toEqual(["session"])
+    expect(tab.dom.links().map(link => link.getAttribute("aria-current"))).toEqual([null, null, "true", null, null])
+    expect(cueIn(tab.dom.links()[2]!)).toBe("Sessions · row 3 on this page · Current")
+    tab.click("return")
+    await until("back at the parent", () => titleOf(tab.dom.get("h-session")) === "Fix cache")
+    expect(tab.dom.active).toBe(linksIn(tab, "children")[1]!)  // The exact invoking link, not its twin.
+  })
+})
+
+test("a title is only text: markup makes no element, bidirectional controls stay in their own isolate, the whole of a long title is shown, and the tab and history carry none", async () => {
+  const markup = `<img src=x onerror=alert(1)> "quoted" & <b>bold</b>`
+  const rlo = "left \u202eright\u202c \u2066mixed\u2069 end"
+  const long = "€".repeat(512)
+  const rows: NativeRow[] = [{ id: "ses_p", title: markup }, { id: "ses_h", title: rlo, parentID: "ses_p" }, { id: "ses_l", title: long }, { id: "ses_sp", title: "  Two  Spaces, Case " }]
+  await withSite(nativeInventory(rows), async (origin, site) => {
+    for (const id of ["ses_p", "ses_h"]) site.record(id, "coder")
+    const control = gates(origin)
+    const tab = await openTab(origin, control.intercept)
+    await until("list", () => tab.dom.labels().length === 4)
+    // Exact, whole, and nothing made from them.
+    expect(tab.dom.labels()).toEqual([markup, rlo, long, "  Two  Spaces, Case "])
+    expect(tab.dom.root.descendants().filter(node => ["img", "b", "script"].includes(node.tag))).toEqual([])
+    const nameBoxes = tab.dom.links().map(link => nameIn(link)!)
+    for (const box of nameBoxes) expect(box.children.map(child => child.tag)).toEqual(["span", "bdi"]) // The fixed words, then the title in its own isolate.
+    expect(nameBoxes[0]!.children[0]!.textContent).toBe("OpenCode title: ")
+    tab.openRow(0)
+    await until("parent", () => tab.dom.views()[0] === "session" && tab.dom.visible("stats-body"))
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.visible("return") && titleOf(tab.dom.get("h-session")) === rlo)
+    // The return keeps the fixed words in order and the title apart, whatever the title's own direction controls say.
+    const back = tab.dom.get("return")
+    expect(back.children.map(child => child.className === "line" ? "title" : child.textContent)).toEqual(["Back to Session", " ", "title"])
+    expect(back.children[2]!.children[0]!.children.map(child => child.tag)).toEqual(["span", "bdi"])
+    expect(tab.dom.title).toBe("Sessions · Loom Ltd.")
+    // No title reached the history (state or address) or any request body the page sent.
+    for (const title of [markup, rlo, long]) {
+      expect(JSON.stringify(tab.history.entries)).not.toContain(JSON.stringify(title).slice(1, -1))
+      for (const request of tab.sent) expect(request.body).not.toContain(title.slice(0, 24))
+    }
+    // Long titles wrap rather than clip: the served style says so and has no clamp or ellipsis.
+    const style = /<style>([\s\S]*)<\/style>/.exec(tab.html)![1]!
+    expect(style).toMatch(/\.name\{overflow-wrap:anywhere\}/)
+    expect(style).not.toMatch(/ellipsis|line-clamp|text-overflow/)
+  })
+})
