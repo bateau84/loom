@@ -8,6 +8,12 @@ timestamp: 2026-12-17T00:00:00Z
 
 ## 2026-12-17
 
+- Corrected [late title changes in DS-004](design-spec/ds-004-loom-ltd-journal.md#session-titles-and-lookalikes)
+  and its [index entry](design-spec/index.md). Leaving a view cancels its
+  navigation effects, not a completed title observation. For each Session,
+  request send order decides which accepted name or missing title to show.
+  The recovery and Skill-load records passages now make that distinction.
+
 - [Session titles and lookalikes (DS-004)](design-spec/ds-004-loom-ltd-journal.md#session-titles-and-lookalikes)
   replaces numbered Session names with exact eligible native titles or
   **Title unavailable** (operator decision `caeaf386`). The design separates

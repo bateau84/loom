@@ -139,13 +139,30 @@ dates or imply a stable distinction between identical records.
 
 **Current means at the last applicable read, not live.**
 
+For each Session handle separately, consider only completed requests that
+gave an accepted title observation for it. Of those, use the request
+**sent last**, not the answer that arrived last (ARS-022 §6 P3).
+This applies across routes even after the reader leaves a view. A pending
+request is not an observation. An earlier request cannot undo a later
+observation, even after the page drops the name from memory. Without a
+current observation, use **Title unavailable** for a permitted name.
+
 | Situation | What the reader sees |
 | --- | --- |
 | Opening or re-reading | An already displayed title may remain for that same Session in this page while the request is pending. Announce “Opening Session…” or “Opening linked entry…” without repeating a title. Never prefill a different destination with it or replay a view before its access check. |
-| Catalog, selection, retained journal, entry or statistics supplies a Session name | Update every copy for that Session together, including already rendered links, return text, hidden panes and accessible names. Apply each parent or child’s own result separately. A rename alone neither moves focus nor means “This view changed”. |
-| No usable title, or a read reports that Session unavailable | Discard the previous name everywhere immediately. Show **Title unavailable** wherever an independently permitted reference remains. The instance-only journal and its family supply no titles. Keep existing view, error and retry rules; a missing title alone neither disables a link nor hides history. |
+| Catalog, selection, retained journal, entry or statistics supplies a newer name | Update every copy for that Session together, including already rendered links, return text, hidden panes and accessible names. Apply each parent or child’s own result separately. A rename alone neither moves focus nor means “This view changed”. |
+| Accepted missing title, or an accepted “unavailable” answer for the subject of a selection, journal, entry or statistics read | When this observation wins, discard that Session’s previous name everywhere immediately. Show **Title unavailable** wherever an independently permitted reference remains. The instance-only journal explicitly supplies missing titles for itself and its included family links. Keep existing view, error and retry rules; a missing title alone neither disables a link nor hides history. |
 | Actions or Plans identify a Session without reading its title; an entry or report links by reference only | These references supply no title update. Keep the current page’s eligible name if known, otherwise **Title unavailable** where a Session name is needed. Keep existing entry and report link text. No extra lookup. |
-| Reads overlap, fail or are abandoned | A superseded answer never overwrites a newer decision for the same Session, even across views. For example, a delayed entry cannot undo a newer statistics rename, missing title or unavailability. Never use malformed or failed data as a title source. Keep error notices title-free. Discard abandoned navigation results. |
+| Unavailable catalog page, Session absent from a catalog or family list, aborted request, network failure, non-200 status or malformed answer | No title observation. Leave names unchanged. Keep error notices title-free. |
+| The reader leaves before a request completes | Still apply any winning title observation to all mounted names, including named returns. Do not reopen the abandoned view, move focus, alter history or change where a return leads. |
+
+**Check after leaving.** The rail shows “Old” for Session H. The reader
+opens an entry in H, then moves to Session J. J’s reads say nothing about H.
+The entry read completes with an accepted “unavailable” answer newer than
+H’s last title observation. H’s visible rail link now says **Title unavailable**.
+J stays selected with focus and return destination unchanged. An earlier
+request finishing afterwards with “Old” cannot bring it back. If the entry
+read had instead been aborted, it would not have changed the rail name.
 
 **Return and persistence.** Keep the browser tab **Sessions · Loom Ltd.**
 throughout. The focused heading and page status identify the destination.
@@ -269,7 +286,7 @@ than limiting it to the selected Action.
 
 | Condition | Response and way back |
 | --- | --- |
-| Loading or switching scope | Acknowledge the request immediately, announce the pending destination, prevent duplicates and allow leaving. Do not show the old team's data under a new heading. Ignore late results for an abandoned selection. |
+| Loading or switching scope | Acknowledge the request immediately, announce the pending destination, prevent duplicates and allow leaving. Do not show the old team's data under a new heading. Abandoned requests cannot change the view, focus or return state. Apply title observations independently as in “Session titles and lookalikes”. |
 | Confirmed empty | “No Sessions in this project” or “No recorded activity in this range.” Offer another project, Session or available range. Use only when coverage supports absence. |
 | Partial / uncertain | Name the visible range and permitted gaps next to the relevant material. Offer continuation where available. Keep unknown distinct from failed, withheld and not yet expanded. |
 | Read fails or target disappears | “Couldn’t open this entry.” Offer Retry and Back to the last permitted context. A missing original leaves an independently eligible excerpt labelled as such. Never imply an unavailable result failed. |
@@ -754,8 +771,10 @@ treatments are the supporting column's existing ones.
   this page read them and that they do not update while the page is open. While a read
   is outstanding the panel says it is reading and shows no earlier numbers. Leaving the
   Session view for the Sessions list ends the records' work: the panel and its live
-  status are emptied at once, and an answer that arrives later, or one for a Session
-  the reader has since left through a link, is dropped. An answer the page does not accept
+  status are emptied at once. After leaving by any route, a late answer cannot
+  populate the records, summary or live status, or restore focus. Its accepted
+  title observations still follow “Session titles and lookalikes”.
+  An answer the page does not accept
   (any field outside the closed set, a sum that does not add up, a null where a count
   was recorded, a counted child after an uncounted one) is one plain status with no
   numbers; it is not the changed view and the journal stays usable. Unavailable and

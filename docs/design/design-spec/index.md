@@ -1,6 +1,6 @@
 # Design specifications
 
-For Session names, missing titles and returning to the right link, see
+For Session names, late title changes and returning to the right link, see
 [Session titles and lookalikes (DS-004)](ds-004-loom-ltd-journal.md#session-titles-and-lookalikes).
 This design replaces the numbered names in the historical slices below.
 
