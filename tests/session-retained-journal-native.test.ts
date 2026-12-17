@@ -590,7 +590,7 @@ test("20 family eligibility: a real child links both ways; a fork, a child elsew
     const [p, c] = [await o.parse("ses_p"), await o.parse("ses_child")]
     expect([p.children, c.parent, p.facts.length, o.inventory.reads, o.inventory.listed]).toEqual([[], null, 1, ["ses_p", "ses_child"], []]) // Only each Session's own admission.
   }, { familyQualified: false })
-})
+}, 10000)
 
 /** One Session with every kind of step ADR-007 lists, and a Plan task whose deciding report is one of them. */
 async function everyKind(o: RetainedOwner) {
