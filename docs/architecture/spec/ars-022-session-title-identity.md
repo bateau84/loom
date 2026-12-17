@@ -400,13 +400,22 @@ Proved on the local build:
   - A six-character title arriving with the records at 320 px (the title alone
     leaves the control partly visible, the records then push it out): the
     control ends exactly where the reply without a rename leaves it.
-  - A 512-unit title in the first rail link at 1280 px, with the focused second
-    rail link: the rail scrolls, the page does not (scroll position unchanged),
-    and the link ends fully visible in the rail. It is not back at its original
-    place: the rail's own box grows with its content up to the window height, so
-    less can be scrolled than the title added. The Timeline's first entry moves
-    down with the heading's growth because the page is at its top and nothing
-    above the first entry is held.
+  - A 512-unit title in a rail link above the focused row, in a real Chrome
+    with the rail's own scrollport and the window both in play: the rail
+    scrolls, the page does not (a page at its top keeps its scroll position;
+    a scrolled Timeline keeps its first visible entry and offset), and the
+    focused row, its row cue and its painted focus ring end fully inside the
+    intersection of the rail and the window. Measured with two rows (first
+    selected and renamed; second selected with the first seen as its child),
+    five rows and a scrolled Timeline, at 1280x850, 1280x700, 1280x1000 and
+    900x850. The row is not back at its original place: the rail's box grows
+    with its content, so less can be scrolled than the title added. The
+    Timeline's first entry moves down with the heading's growth because the
+    page is at its top and nothing above the first entry is held. The rail's
+    box is no taller than the window below the header
+    (`max-height: calc(100vh - 66px)`, the header's height as in the page
+    shell); a box as tall as the window ended 66 px below it at the top of the
+    page, and the two-row cases then left the row partly out of sight.
   - Exact spacing, as above.
 - **Neutral replies, and the one that is not.** A reply with HTTP status 500, a
   transport failure and a malformed records body (an extra key, counts that do
@@ -428,7 +437,7 @@ Not proved, kept apart from the above:
   about 9 px below the window edge, 35 of its 44 px visible, with or without a
   rename. Only what the title adds is asserted; this clipping is not repaired.
 - Layouts other than the ones listed under late reflow (for example a focused
-  control in the Plan view, or a rail focused at 761 to 1100 px).
+  control in the Plan view, or a rail focused at widths from 761 to 1100 px other than 900, or at window heights other than 700, 850 and 1000).
 - The floor of P3 gives the same result as comparing with the lowest held request
   number once the table is full, so it is not separately observable; it is kept
   as the contract states it.
