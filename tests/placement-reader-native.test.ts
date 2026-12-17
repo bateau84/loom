@@ -272,6 +272,23 @@ describe("one snapshot (ADR section 4)", () => {
     })
   }
 
+  // The ADR requires SQLITE_OK from BOTH calls independently of the read-back value, so these keep the slot at 1.
+  for (const call of ["set", "query"] as const) {
+    test(`a non-zero ${call} status is unavailable even though the flag reads back 1`, async () => {
+      const f = fixture()
+      f.hooks.fileControl = (current, arg) => {
+        if (current !== call) return
+        f.world.persist = true
+        if (current === "query") arg[0] = 1
+        return 12
+      }
+      const reader = await f.bind()
+      const result = unavailable(reader, "persist-wal")
+      expect(result.evidence.persistWal).toEqual(call === "set" ? { setStatus: 12, queryStatus: 0, flag: 1 } : { setStatus: 0, queryStatus: 12, flag: 1 })
+      expect(f.hostSql()).toEqual([])
+    })
+  }
+
   for (const [name, value] of [["zero", 0], ["positive", 1048576], ["missing", undefined], ["a string", "-1"]] as const) {
     test(`a non-negative journal_size_limit (${name}) is unavailable and is never set`, async () => {
       const f = fixture()

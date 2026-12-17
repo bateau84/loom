@@ -9,6 +9,11 @@
  * a live WAL connection through this process's own `/proc/self/fd` and the
  * `/proc/locks` rows owned by `process.pid`. Not service mode, not P2.
  *
+ * Exercise: `const b = await bindPlacementReader({ workspaceID: undefined, lifetime }, realPlacementHost())`,
+ * then `b.bound && b.reader.read(ids)` (synchronous), `reader.dispose()` on owner shutdown. Fault injection: pass
+ * `{ ...realPlacementHost(), sqlite }` whose `openReadOnly` wraps the real Database and throws in
+ * `prepare`, `values`, `finalize` or `close`. The module imports nothing from this repository.
+ *
  * What an external observer can see (no database file is ever opened by the
  * observer; this module never opens R, R-wal or R-shm itself, only SQLite does):
  *   - `bindPlacementReader`: reads `/proc/self/cmdline` and `/proc/self/exe`
