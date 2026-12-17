@@ -3,12 +3,14 @@ type: Log
 title: "Product design documentation history"
 description: "Structural changes to the design documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-15T00:00:00Z
+timestamp: 2026-12-17T00:00:00Z
 ---
 
 ## 2026-12-17
 
 - Corrected "Skill-load records in the supporting column" in [DS-004](design-spec/ds-004-loom-ltd-journal.md) after a targeted independent assessment: while a return is still reading the records, focus rests on a visible control and the place does not move (the heading, or an entry when the restored place has scrolled the heading away), and the wait ends if the reader moves focus, scrolls, presses a key or pointer, or navigates; an unchanged reader still lands on the exact link, or on the summary as before. It also says that the page's hold of the reading place covers the Timeline and that a Plan read while the records arrive relies on the engine's scroll anchoring. No requirement, route, wire shape or ADR rule changed.
+
+- Added the staged own-figures **Recorded activity** summary to "Skill-load records in the supporting column" in [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its [index](design-spec/index.md) entry: the Session's own four recorded figures at the top of the Session, with no descendant figure or total, distinct reading, zero, not counted, unavailable, unreadable and unexpected states, and a late answer that holds a visible Timeline entry or Plan task and leaves a reader still above them where they were. The earlier engine-anchoring-only Plan result is kept as the e8e28e9 baseline. No requirement, route, wire shape or ADR rule changed; the descendant column and subtotal wording of the family amendment are not built.
 
 ## 2026-12-16
 

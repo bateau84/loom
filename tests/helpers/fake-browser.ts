@@ -138,6 +138,8 @@ export class FakeDom {
    * reader's place when the section changed height, as a browser without scroll anchoring would show it.
    */
   modelActivity = false
+  /** Where the journal's first entry starts in the document: a test raises it to put the whole journal below the first screen. */
+  journalBase = 400
   private activityShift() {
     const section = this.byId.get("activity")
     if (!this.modelActivity || !section || !this.rendered(section)) return 0
@@ -150,14 +152,16 @@ export class FakeDom {
     let owner: FakeNode | undefined = node
     while (owner && !entries.includes(owner)) owner = owner.parent
     const index = owner ? entries.indexOf(owner) : -1
-    if (index >= 0) return 400 + this.activityShift() + index * this.rowHeight
+    if (index >= 0) return this.journalBase + this.activityShift() + index * this.rowHeight
     const planned = this.planNodes().indexOf(node)
     if (planned >= 0) return this.planBase + this.activityShift() + planned * 40
-    return ["more", "back", "return"].includes(node.id) ? 400 + this.activityShift() + entries.length * this.rowHeight + 200 : 0
+    return ["more", "back", "return"].includes(node.id) ? this.journalBase + this.activityShift() + entries.length * this.rowHeight + 200 : 0
   }
   private contentHeight() {
     const journal = this.rendered(this.get("journal")) ? this.get("journal").descendants().filter(node => node.tag === "li" && node.parent?.className === "events").length * this.rowHeight : 0
-    return 400 + this.activityShift() + journal + this.planNodes().length * 40 + 400
+    const plan = this.planNodes().length
+    // A Plan that starts lower than its default (planBase) makes the document that much longer.
+    return this.journalBase + this.activityShift() + journal + plan * 40 + (plan > 0 ? Math.max(0, this.planBase - 300) : 0) + 400
   }
   rect(node: FakeNode) { const top = this.docTop(node) - this.scrollY; return { top, bottom: top + (node.tag === "li" ? this.rowHeight : 40) } }
   /** What a browser does for focus(): scroll only when the element is out of view. */

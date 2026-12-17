@@ -231,12 +231,20 @@ Above the Timeline and the Plan, a compact **Recorded activity** summary shows
 only the selected Session's own figures from the same read as the records
 below: skill loads recorded, tool calls recorded (any tool), and skill tool
 calls completed and ended in error. It has no figure for Sessions below it and
-no total, and the records below still list the direct child Sessions. "Not
-counted" (nothing recorded, or over Loom's counting limit) is never 0; 0 loads
-means tool calls were recorded and none was a skill load. It is read when the
-Session is opened and does not update while the page is open. This is a staged
-step toward showing own and descendant statistics separately: the descendant
-figure and the replacement of the records' child details are not built.
+no total, and the records below still list the direct child Sessions. For the
+selected Session, "Not counted" means Loom recorded no finished tool call for
+it; no number is shown, and it is never 0. A Session Loom cannot read as
+eligible or within its reading limit is "Recorded activity unavailable" with no
+number, which says nothing about whether anything was recorded. Only a child
+Session left out because the answer reached Loom's counting limit is "Not
+counted" for that reason, in the records below. "0 skill loads" means Loom
+recorded finished tool calls but no successful skill load; skill tool calls
+may still have run. The summary is read when the Session is opened and does
+not update while the page is open; a late answer does not move a reader who
+is still above the Timeline and the Plan, or the entry or task they are
+reading. This is a staged step toward showing own and descendant statistics
+separately: the descendant figure and the replacement of the records' child
+details are not built.
 
 Beside the journal, a supporting column lists the agents the loaded entries
 name, with how many loaded entries name each, the Related Actions of the

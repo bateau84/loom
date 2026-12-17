@@ -684,9 +684,28 @@ treatments are the supporting column's existing ones.
 - **Focus and reading place.** Reading, success and failure never move focus; the only
   focus the records give is the return to a child's link described under "Hierarchy".
   The records arrive after the Session is shown. When the reader has scrolled, the entry at the top of the
-  window stays where it was when the records change the height above it. That hold
-  covers the Timeline and, since the own-figures summary at the top of the Session, the
-  Plan task at the top of the window, with or without the engine's own scroll anchoring.
+  window stays where it was when the records change the height above it. Only an entry
+  or task the reader can see is held. A reader still above every entry and task, waiting
+  at the summary, is not moved, so the first figures stay in view. Since the
+  own-figures summary below, that hold covers the Plan task as well as the Timeline
+  entry, with or without the engine's own scroll anchoring; at e8e28e9 it covered the
+  Timeline only.
+- **Own-figures summary (staged; built locally, not activated).** Below the Session
+  heading and scope, above the family links, the views, the journal and the supporting
+  column, in both views, a compact **Recorded activity** shows only the selected
+  Session's own four measures from the same answer as the records below: skill loads
+  recorded, tool calls recorded (any tool), and skill tool calls completed and ended in
+  error, with the time read. It has no descendant figure, subtotal or total, and says that
+  Sessions below it are not included; the records still list the direct child Sessions.
+  States: reading; the figures; **0** skill loads (finished tool calls were recorded and no
+  successful skill load; skill tool calls may still have run); **Not counted** with no
+  number (Loom recorded no finished tool call for the Session); **Recorded activity
+  unavailable**, **Couldn't read recorded activity** and **Unexpected answer**, each with
+  no number. The selected Session is never "not counted" for the counting limit: that
+  answer is child-only, and a Session Loom cannot read as eligible or within its reading
+  limit is unavailable. The summary is plain text; the records' one polite status is the
+  only announcement. The separate descendant column, subtotal and coverage wording of the
+  family amendment are not built here.
 - **Evidence.** Page tests over the real listener, owner, statistics projection and
   Store, with targeted breakages each caught; and runs of the real page in Chromium on
   fixture content only, at 1280 px, at 320 CSS px and at 320 CSS px with every font
@@ -697,12 +716,17 @@ treatments are the supporting column's existing ones.
   PageDown, a scrollbar drag, a press, a Tab or a navigation), target size, computed
   text contrast, horizontal overflow, late and stale answers, the reading place of a
   Timeline with a late answer (with and without Chromium's own scroll anchoring), a
-  60-task Plan read with a late answer (held by the engine's anchoring only; without
-  it the task moves), and the accessibility tree of the closed panel at 320 CSS px with doubled
+  60-task Plan read with a late answer (at e8e28e9: held by the engine's anchoring only;
+  without it the task moved; historical, not the current behavior), and the accessibility tree of the closed panel at 320 CSS px with doubled
   text (the live status is a polite status outside the disclosure, not ignored, and its
   text follows the pending, success and failure states while focus stays put). It is
   fixture evidence: not an installed-host proof, a test with a screen reader or other
-  assistive technology, or WCAG certification.
+  assistive technology, or WCAG certification. The own-figures summary was checked the
+  same way in Chromium on fixture content at 1280 px and at 320x800 CSS px with doubled
+  text, with scroll anchoring off and on: late answers keep a visible Timeline entry or
+  Plan task in place, and a reader still above every entry and task, with the summary
+  pending, is not moved. A correction followed an independent finding of exactly that
+  shallow case; it is the same fixture evidence, not an installed-host proof.
 - **Still not built.** Dispatch counts, unique versus resumed dispatches, dispatches by
   agent, time per dispatch, file edits and most-edited files (no source, ADR-008, or no
   accepted capture), and selecting an agent in the supporting column.

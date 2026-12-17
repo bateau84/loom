@@ -776,7 +776,7 @@ test("the top of the Session shows its own recorded measures, zero and not count
     await loaded(zero)
     expect(figures(zero)).toEqual([["Skill loads recorded", "0"], ["Tool calls recorded (any tool)", "1"], ["Skill tool calls completed", "0"], ["Skill tool calls ended in error", "0"]])
     expect(zero.dom.visible("activity-state")).toBe(true)
-    expect(zero.dom.text("activity-state")).toBe("0 skill loads: Loom recorded tool calls for this Session, and none was a skill load.")
+    expect(zero.dom.text("activity-state")).toBe("0 skill loads: Loom recorded tool calls for this Session but no successful skill load. Skill tool calls may still have run.")
     // Nothing recorded: not counted, never 0 and no measure rows.
     const none = await openTab(origin)
     await openSession(none, "Session 4")
@@ -865,5 +865,61 @@ for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320
       expect(tab.dom.rect(boxes()[task]!).top).toBe(where)
       expect(tab.dom.scrollY).toBeGreaterThan(reached) // The page moved with the growth: the place is the task, not the pixel.
     }, { plans: true })
+  })
+  // Still above every entry or task: the reader is waiting at the summary, no anchor is visible, and the viewport must not follow an
+  // unseen one down when the answer grows the summary (the first figures stay where they were awaited).
+  test(`the summary arriving late leaves a reader still above the Timeline where they were, with its first figures in view (${width} px)`, async () => {
+    await withSite(nativeInventory([{ id: "ses_p" }]), async (origin, site) => {
+      seed(site)
+      const gate: Array<() => void> = []
+      const tab = await enter(origin, gate)
+      tab.dom.journalBase = 1800 // The first entry starts below the first screen.
+      tab.dom.window.scrollTo(0, 400)
+      const place = tab.dom.scrollY
+      expect(tab.dom.rect(entriesOf(tab)[0]!).top).toBeGreaterThanOrEqual(tab.dom.viewportHeight) // No entry is on screen.
+      release(gate)
+      await loaded(tab)
+      expect(figures(tab).length).toBe(4)
+      expect(tab.dom.scrollY).toBe(place)
+      expect(tab.dom.rect(entriesOf(tab)[0]!).top).toBeGreaterThanOrEqual(tab.dom.viewportHeight) // Still not pulled to an unseen entry.
+    }, { plans: true })
+  })
+  test(`the summary arriving late leaves a reader still above the Plan where they were, with its first figures in view (${width} px)`, async () => {
+    await withSite(nativeInventory([{ id: "ses_p" }]), async (origin, site) => {
+      seed(site)
+      const gate: Array<() => void> = []
+      const tab = await enter(origin, gate)
+      tab.click("go-plan")
+      const boxes = () => tab.dom.get("plans").descendants().filter(node => node.className === "task")
+      await until("plan", () => tab.dom.visible("plan-view") && boxes().length === 40)
+      tab.dom.planBase = 1800 // The first task starts below the first screen.
+      tab.dom.window.scrollTo(0, 400)
+      const place = tab.dom.scrollY
+      expect(tab.dom.rect(boxes()[0]!).top).toBeGreaterThanOrEqual(tab.dom.viewportHeight)
+      release(gate)
+      await loaded(tab)
+      expect(figures(tab).length).toBe(4)
+      expect(tab.dom.scrollY).toBe(place)
+    }, { plans: true })
+  })
+  // The first entry has just come into view at the bottom of the window: it is a visible anchor and is held.
+  test(`an entry or task that has just come into view at the bottom of the window is still held (${width} px)`, async () => {
+    for (const pane of ["timeline", "plan"] as const) {
+      await withSite(nativeInventory([{ id: "ses_p" }]), async (origin, site) => {
+        seed(site)
+        const gate: Array<() => void> = []
+        const tab = await enter(origin, gate)
+        const boxes = () => tab.dom.get("plans").descendants().filter(node => node.className === "task")
+        if (pane === "plan") { tab.click("go-plan"); await until("plan", () => tab.dom.visible("plan-view") && boxes().length === 40) }
+        const first = () => pane === "plan" ? boxes()[0]! : entriesOf(tab)[0]!
+        if (pane === "plan") tab.dom.planBase = 1800; else tab.dom.journalBase = 1800
+        tab.dom.window.scrollTo(0, tab.dom.rect(first()).top + tab.dom.scrollY - (tab.dom.viewportHeight - 60))
+        const where = tab.dom.rect(first()).top
+        expect(where, pane).toBeGreaterThan(0); expect(where, pane).toBeLessThan(tab.dom.viewportHeight)
+        release(gate)
+        await loaded(tab)
+        expect(tab.dom.rect(first()).top, pane).toBe(where)
+      }, { plans: true })
+    }
   })
 }

@@ -1333,10 +1333,12 @@ const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 
 // Content added above the journal or the Plan, such as the summary at the top of the Session, must not move what the reader is
 // reading, whether or not the engine anchors scrolling itself: when the page is scrolled, the entry (Timeline) or task (Plan) at the
-// top of the window stays where it was.
+// top of the window stays where it was. Only an entry or task the reader can actually see is an anchor: above all of them (the reader
+// is still reading the summary that is about to change) nothing is held, so the viewport stays and the first figures stay in it.
 function holdPlace(change) {
   const items = !el.planView.hidden ? planBoxes() : reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
-  const anchor = window.scrollY > 0 ? items.find(item => item.getBoundingClientRect().bottom > 0) : undefined
+  const shows = item => { const box = item.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
+  const anchor = window.scrollY > 0 ? items.find(shows) : undefined
   const before = anchor ? anchor.getBoundingClientRect().top : 0
   change()
   if (anchor) { const moved = anchor.getBoundingClientRect().top - before; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
@@ -1482,7 +1484,7 @@ function paintActivity(state) {
   // Zero is a recorded answer and not the absence of one: tool calls were recorded and none was a skill load.
   el.activityState.className = "note"
   el.activityState.hidden = own.loads !== 0
-  el.activityState.textContent = own.loads === 0 ? "0 skill loads: Loom recorded tool calls for this Session, and none was a skill load." : ""
+  el.activityState.textContent = own.loads === 0 ? "0 skill loads: Loom recorded tool calls for this Session but no successful skill load. Skill tool calls may still have run." : ""
   el.activityRead.hidden = false
   el.activityRead.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). Not updated while this page is open."
 }
