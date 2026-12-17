@@ -231,6 +231,64 @@ try {
       }
     }
   } finally { await listener2?.close(); inventory2.dispose(); site2.close() }
+
+  // ---- The desktop rail's geometry: a late title above the focused row, with the rail's real scrollport and the window both in play ----
+  // The rail is sticky and scrolls on its own, but at the top of the page it starts below the header, so a box as tall as the window ends below the window.
+  // What the reader sees of it is its intersection with the window: the focused row, its row cue and its painted focus ring must be inside that.
+  const runRail = async (setup: { rows: any[]; facts: string[]; select: number; renamed: number; focusRow: number; scrolled?: boolean }, width: number, height: number, rename: string | null) => {
+    const inv = nativeInventory(setup.rows.map(row => ({ ...row })))
+    const st = witnessedJournal(inv, { familyQualified: true })
+    for (const id of setup.facts) for (let i = 0; i < (id === "ses_h" ? 60 : 3); i++) st.record(id, "reviewer")
+    const probe3 = createServer(); await new Promise<void>(r => probe3.listen(0, "127.0.0.1", r)); const port3 = (probe3.address() as { port: number }).port; await new Promise<void>(r => probe3.close(() => r()))
+    const lst = await startDashboardListener(port3, { catalog: inv.catalog, journal: st.journal })
+    const org = `http://127.0.0.1:${port3}`
+    const context = await browser.newContext({ viewport: { width, height } })
+    try {
+      const page = await context.newPage()
+      let open!: () => void
+      const gate = new Promise<void>(r => { open = r })
+      await page.route("**/catalog/session/statistics", async (request: any) => { await gate; await request.continue() })
+      await page.goto(org + "/")
+      await page.waitForFunction((n: number) => document.querySelectorAll("#sessions a").length === n, setup.rows.length)
+      await page.click(`#sessions li:nth-child(${setup.select + 1}) a`)
+      await page.waitForFunction(() => document.getElementById("view-session")!.hidden === false && document.querySelectorAll("#journal .events > li").length > 0)
+      const entryLink = `#sessions li:nth-child(${setup.focusRow + 1}) a`
+      if (setup.scrolled) await page.evaluate(() => { window.scrollTo(0, 2200) })
+      await page.evaluate((sel: string) => (document.querySelector(sel) as HTMLElement).focus({ preventScroll: true }), entryLink)
+      const mark = () => page.evaluate(() => {
+        const a = document.activeElement as HTMLElement, r = a.getBoundingClientRect(), cs = getComputedStyle(a)
+        const rail = document.getElementById("rail")!, rr = rail.getBoundingClientRect(), cue = a.querySelector(".cue")?.getBoundingClientRect()
+        const items = [...document.querySelectorAll("#journal .events > li")] as HTMLElement[]
+        const first = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
+        return { tag: a.tagName + "#" + (a.id || a.textContent!.slice(0, 20)), top: r.top, bottom: r.bottom, cueBottom: cue ? cue.bottom : r.bottom, ring: (parseFloat(cs.outlineOffset) || 0) + (parseFloat(cs.outlineWidth) || 0),
+          lo: Math.max(0, rr.top), hi: Math.min(window.innerHeight, rr.bottom), railTop: rr.top, railBottom: rr.bottom, scrollY: window.scrollY, railScroll: rail.scrollTop, railMax: rail.scrollHeight - rail.clientHeight, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top }
+      })
+      const before = await mark()
+      if (rename !== null) inv.state.rows[setup.renamed]!.title = rename
+      open()
+      if (rename !== null) await page.waitForFunction((long: string) => [...document.querySelectorAll("#sessions .name")].some(el => el.textContent === "OpenCode title: " + long), rename)
+      await page.waitForFunction(() => !document.getElementById("stats-body")!.hidden)
+      await page.waitForTimeout(250)
+      return { before, after: await mark() }
+    } finally { await context.close(); await lst?.close(); inv.dispose(); st.close() }
+  }
+  const fullyShown = (m: { top: number; bottom: number; cueBottom: number; ring: number; lo: number; hi: number }) => m.top - m.ring >= m.lo - 0.5 && Math.max(m.bottom, m.cueBottom) + m.ring <= m.hi + 0.5
+  const W512 = "W".repeat(512)
+  const railCases: Array<[string, Parameters<typeof runRail>[0]]> = [
+    ["two rows, first selected and renamed", { rows: [{ id: "ses_h", title: "Short" }, { id: "ses_j", title: "Fix cache" }], facts: ["ses_h", "ses_j"], select: 0, renamed: 0, focusRow: 1 }],
+    ["two rows, second selected, first seen as its child and renamed", { rows: [{ id: "ses_h", title: "Short", parentID: "ses_j" }, { id: "ses_j", title: "Fix cache" }], facts: ["ses_h", "ses_j"], select: 1, renamed: 0, focusRow: 1 }],
+    ["five rows, first selected and renamed", { rows: [{ id: "ses_h", title: "Short" }, { id: "ses_a", title: "A" }, { id: "ses_b", title: "B" }, { id: "ses_c", title: "C" }, { id: "ses_d", title: "D" }], facts: ["ses_h", "ses_a"], select: 0, renamed: 0, focusRow: 1 }],
+    ["two rows, Timeline scrolled to an entry", { rows: [{ id: "ses_h", title: "Short" }, { id: "ses_j", title: "Fix cache" }], facts: ["ses_h", "ses_j"], select: 0, renamed: 0, focusRow: 1, scrolled: true }],
+  ]
+  for (const [width, height] of [[1280, 850], [1280, 700], [1280, 1000], [900, 850]] as const) {
+    for (const [name, setup] of railCases) {
+      const control = await runRail(setup, width, height, null), changed = await runRail(setup, width, height, W512)
+      const detail = JSON.stringify({ control: [control.after.top, control.after.bottom, control.after.hi, control.after.railScroll], changed: [changed.after.top, changed.after.bottom, changed.after.cueBottom, changed.after.ring, changed.after.lo, changed.after.hi, changed.after.railScroll, changed.after.railMax, changed.after.scrollY] })
+      check(`[${width}x${height}] rail, ${name}: the focused row, its cue and its focus ring are fully inside the rail and the window, same control, and a page at its top does not scroll`,
+        changed.after.tag === control.after.tag && fullyShown(control.after) && fullyShown(changed.after) && (setup.scrolled || changed.after.scrollY === control.after.scrollY), detail)
+      if (setup.scrolled) check(`[${width}x${height}] rail, ${name}: the Timeline's first visible entry and its offset are unchanged`, changed.after.first === changed.before.first && Math.abs(changed.after.firstTop - changed.before.firstTop) <= 2, JSON.stringify({ before: [changed.before.first, changed.before.firstTop], after: [changed.after.first, changed.after.firstTop] }))
+    }
+  }
 } finally { await browser.close(); await listener?.close(); inventory.dispose(); site.close() }
 const failed = checks.filter(([, ok]) => !ok)
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`)

@@ -496,6 +496,17 @@ test("a late long title above the focused rail link scrolls the rail, not the pa
   expect(renamed).toEqual({ active: true, top: 350, visible: true, railScroll: 834, pageScroll: 0 })
 })
 
+// The sticky rail starts below the header at the top of the page. If its box were as tall as the window it would end below the window's edge, and a scroll of the
+// rail could not reveal a row that sits in that last stretch: the focused row, its cue and its focus ring would stay partly out of sight (measured in a real
+// browser by tests/session-titles-browser/qualify.ts; this keeps the rule that makes it possible).
+test("the sticky rail is no taller than the window below the header, so it can always be scrolled far enough to reveal a focused row", async () => {
+  await withSite(nativeInventory([{ ...H }]), async origin => {
+    const style = /<style>([\s\S]*)<\/style>/.exec(await (await fetch(`${origin}/`)).text())![1]!
+    const header = /\.shell\{[^}]*min-height:calc\(100vh - (\d+)px\)/.exec(style)![1]
+    expect(/\.rail\{[^}]*position:sticky[^}]*max-height:calc\(100vh - (\d+)px\)/.exec(style)?.[1]).toBe(header)
+  })
+})
+
 test("with the bound reached, the state with the lowest request number is dropped and a late, older answer cannot bring its name back (reduced bound)", async () => {
   const bound = (script: string) => { expect(script).toContain("const TITLE_BOUND = 2000"); return script.replace("const TITLE_BOUND = 2000", "const TITLE_BOUND = 2") }
   const rows: NativeRow[] = [{ id: "ses_a", title: "Alpha" }, { id: "ses_h", title: "Beta" }, { id: "ses_c", title: "Gamma" }]
