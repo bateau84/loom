@@ -162,24 +162,31 @@ try {
         await context.close()
       }
       // A late title above a focused control: the control keeps its place in the window.
-      const cases: Array<[string, (page: any) => Promise<void>, string, string]> = [
-        ["shallow", async page => { for (let i = 0; i < 60; i++) { await page.keyboard.press("Tab"); if (await page.evaluate(() => document.activeElement?.id === "stats-summary")) break } }, "**/catalog/session/statistics", "records summary above the first entry"],
-        ["deep", async page => {
+      type Case = { kind: string; title: string; focusIt: (page: any) => Promise<void>; route: string; what: string; widths?: number[]; rail?: boolean }
+      const tabTo = (test: string) => async (page: any) => { for (let i = 0; i < 60; i++) { await page.keyboard.press("Tab"); if (await page.evaluate(`(${test})()`)) break } }
+      const cases: Case[] = [
+        { kind: "shallow", title: grown, focusIt: tabTo("() => document.activeElement?.id === 'stats-summary'"), route: "**/catalog/session/statistics", what: "records summary above the first entry" },
+        // A title of a few lines does not by itself push the control out of the window; the records of the same reply do the rest, so what counts is the end of the reply.
+        { kind: "shallow, six W", title: "WWWWWW", focusIt: tabTo("() => document.activeElement?.id === 'stats-summary'"), route: "**/catalog/session/statistics", what: "records summary after a six-character title and the records" },
+        { kind: "deep", title: grown, focusIt: async page => {
           await page.evaluate(() => { const item = document.querySelectorAll("#journal .events > li")[25] as HTMLElement; item.scrollIntoView({ block: "center" }); (item.querySelector("button") as HTMLElement).focus({ preventScroll: true }) })
-        }, "**/catalog/session/entry", "entry disclosure deep in the journal"],
+        }, route: "**/catalog/session/entry", what: "entry disclosure deep in the journal" },
+        // The desktop rail is sticky and scrolls on its own: the focused SECOND link moves inside it when the first link's title grows.
+        { kind: "rail", title: "W".repeat(512), focusIt: tabTo("() => document.activeElement === document.querySelectorAll('#sessions a')[1]"), route: "**/catalog/session/statistics", what: "second rail link", widths: [1280], rail: true },
       ]
-      for (const [kind, focusIt, route, what] of cases) {
+      for (const { kind, title, focusIt, route, what, widths, rail } of cases) {
+        if (widths && !widths.includes(width)) continue
         // Each case runs twice from the same place: once with the title unchanged (what the late reply does to the page by itself, such as the records
-        // arriving above the control at 320 px, which is the existing own-statistics behavior) and once with a 512-unit title arriving in that reply.
-        // The title must add nothing to where the control sits, and the control must be in the window.
-        const run = async (rename: boolean) => {
+        // arriving above the control at 320 px, which is the existing own-statistics behavior) and once with the title arriving in that reply. Both are measured
+        // after the WHOLE reply has been applied (title and records). The title must add nothing to where the control sits, and the control must be in the window.
+        const run = async (rename: string | null) => {
           inventory2.state.rows[0]!.title = "Short"
           const context = await browser.newContext({ viewport: { width, height: 850 } })
           const page = await context.newPage()
           let open!: () => void
           const gate = new Promise<void>(r => { open = r })
           let held = 0
-          await page.route(route, async (request: any) => { if (kind === "shallow" || held++ === 0) await gate; await request.continue() })
+          await page.route(route, async (request: any) => { if (kind !== "deep" || held++ === 0) await gate; await request.continue() })
           await page.goto(origin2 + "/")
           await page.waitForFunction(() => document.querySelectorAll("#sessions a").length === 5)
           await page.click("#sessions li:nth-child(1) a")
@@ -190,26 +197,36 @@ try {
           const mark = () => page.evaluate(() => {
             const active = document.activeElement as HTMLElement
             const box = active.getBoundingClientRect()
+            const railBox = document.getElementById("rail")!
+            const railRect = railBox.getBoundingClientRect()
             const items = [...document.querySelectorAll("#journal .events > li")] as HTMLElement[]
             const first = items.findIndex(item => item.getBoundingClientRect().bottom > 0)
-            return { tag: active.tagName + "#" + (active.id || active.className), top: box.top, bottom: box.bottom, height: window.innerHeight, scrollY: window.scrollY, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top }
+            return { tag: active.tagName + "#" + (active.id || active.className), top: box.top, bottom: box.bottom, height: window.innerHeight, scrollY: window.scrollY, first, firstTop: first < 0 ? 0 : items[first]!.getBoundingClientRect().top,
+              railTop: railRect.top, railBottom: railRect.bottom, railScroll: railBox.scrollTop }
           })
           const before = await mark()
-          if (rename) inventory2.state.rows[0]!.title = grown
+          if (rename !== null) inventory2.state.rows[0]!.title = rename
           open()
-          if (rename) await page.waitForFunction((long: string) => document.getElementById("h-session")?.textContent === "OpenCode title: " + long, grown)
-          else await page.waitForFunction(() => !document.getElementById("stats-body")!.hidden || !!document.querySelector("#journal .detail:not([hidden]):not([aria-busy])"))
-          await page.waitForTimeout(150)
+          if (rename !== null) await page.waitForFunction((long: string) => document.getElementById("h-session")?.textContent === "OpenCode title: " + long, rename)
+          if (kind !== "deep") await page.waitForFunction(() => !document.getElementById("stats-body")!.hidden)
+          else await page.waitForFunction(() => !!document.querySelector("#journal .detail:not([hidden]):not([aria-busy])"))
+          await page.waitForTimeout(200)
           const after = await mark()
           await context.close()
           return { before, after }
         }
-        const control = await run(false), changed = await run(true)
-        const intersects = changed.after.bottom > 0 && changed.after.top < changed.after.height
+        const control = await run(null), changed = await run(title)
+        const seen = (m: { top: number; bottom: number; height: number }) => Math.max(0, Math.min(m.bottom, m.height) - Math.max(m.top, 0))
         // "Displacement" is how far the control moved in the window across the reply. The title may add none to what the reply does by itself.
-        const moved = (run: { before: { top: number }; after: { top: number } }) => Math.abs(run.after.top - run.before.top)
-        check(tag + `${kind}: a late 512-unit title keeps the focused ${what} in the window, the same control, moved no more than the reply alone moves it`,
-          changed.after.tag === control.after.tag && moved(changed) <= moved(control) + 2 && intersects, JSON.stringify({ control: [control.before.top, control.after.top, control.after.scrollY], changed: [changed.before.top, changed.after.top, changed.after.scrollY, changed.after.bottom, changed.after.height] }))
+        const moved = (r: { before: { top: number }; after: { top: number } }) => Math.abs(r.after.top - r.before.top)
+        const inRail = !rail || (changed.after.top >= changed.after.railTop - 1 && changed.after.bottom <= changed.after.railBottom + 1)
+        check(tag + `${kind}: a late title keeps the focused ${what} in the window${rail ? " and in the rail" : ""}, the same control, as visible and as placed as the reply alone leaves it`,
+          changed.after.tag === control.after.tag && seen(changed.after) >= seen(control.after) - 1 && seen(changed.after) > 0 && inRail &&
+            // Placement: exact in the page. In the rail the exact place cannot always be restored, because the rail's own box grows with its content (up to the window's
+            // height) and so leaves less to scroll than the title added: it must be fully visible in the rail, the rail must have scrolled and the page must not have moved.
+            (rail ? changed.after.railScroll > control.after.railScroll && changed.after.scrollY === control.after.scrollY && seen(changed.after) >= changed.after.bottom - changed.after.top - 1
+              : moved(changed) <= moved(control) + 2),
+          JSON.stringify({ control: [control.before.top, control.after.top, control.after.bottom, control.after.scrollY, control.after.railScroll], changed: [changed.before.top, changed.after.top, changed.after.bottom, changed.after.scrollY, changed.after.railScroll], visiblePx: [seen(control.after), seen(changed.after)], firstEntryTop: [control.after.firstTop, changed.after.firstTop], height: changed.after.height }))
         if (kind === "deep") check(tag + "deep: the reading place (first visible entry and its offset) is unchanged by the title", changed.after.first === control.after.first && Math.abs(changed.after.firstTop - changed.before.firstTop) <= 2, JSON.stringify({ control: [control.after.first, control.after.firstTop], changed: [changed.after.first, changed.after.firstTop] }))
       }
     }

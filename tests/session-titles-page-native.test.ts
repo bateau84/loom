@@ -358,15 +358,16 @@ for (const [name, route, reply] of mismatches) {
 // reading place, where the reader sees them. The measurements in a real browser are in tests/session-titles-browser/qualify.ts.
 const LONG_TITLE = "Long title ".repeat(30)
 const SHIFT = 1900
-function modelReflow(tab: Tab) {
+type Model = { /** How far everything but the heading and the rail moves down for a heading of this many characters. */ title: (length: number) => number
+  /** How far the same things move once the records are painted. */ records?: number; /** Where a node starts, by id, before any shift. */ place?: Record<string, number> }
+function modelReflow(tab: Tab, model: Model = { title: length => length > 100 ? SHIFT : 0 }) {
   const base = tab.dom.rect.bind(tab.dom)
-  const grown = () => titleOf(tab.dom.get("h-session")).length > 100
   tab.dom.rect = node => {
     let owner: typeof node | undefined = node, fixed = false
     while (owner) { if (owner.id === "h-session" || owner.id === "rail") fixed = true; owner = owner.parent }
-    const moved = grown() && !fixed ? SHIFT : 0
-    const box = base(node)
-    return { top: box.top + moved, bottom: box.bottom + moved }
+    const moved = fixed ? 0 : model.title(titleOf(tab.dom.get("h-session")).length) + (model.records && tab.dom.visible("stats-body") ? model.records : 0)
+    const box = base(node), start = model.place?.[node.id] ?? 0
+    return { top: box.top + start + moved, bottom: box.bottom + start + moved }
   }
   tab.dom.scrollTo = y => { tab.dom.scrollY = Math.max(0, y) }
 }
@@ -422,6 +423,78 @@ for (const width of [1280, 320]) {
     })
   })
 }
+
+// What matters is where the control is when the WHOLE reply has been applied: the title can be only a few lines, still leave the control in the window, and
+// then the records of the same reply (which the title does not control) push it out. A modest title therefore must hold the control exactly.
+for (const width of [1280, 320]) {
+  test(`a modest late title plus the records of the same reply leave the focused control in the window, no worse than without the rename (${width} px)`, async () => {
+    const after = async (rename: string | null) => {
+      const inventory = nativeInventory([{ ...H }])
+      return withSite(inventory, async (origin, site) => {
+        for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+        const control = gates(origin)
+        control.hold(path => path === STATISTICS)
+        const tab = await openTab(origin, control.intercept, width)
+        await until("list", () => tab.dom.labels().length === 1)
+        tab.open("Old")
+        await until("held records", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && control.held.length === 1)
+        // The control sits 100 px above the window's end; a six-character title adds 70 px, the records 31 px (the reported 320 px case).
+        tab.dom.journalBase = 1100 // the first entry starts below the window, as at 320 px: no entry anchor, so the records do not hold the page themselves
+        modelReflow(tab, { title: length => length > 5 ? 70 : 0, records: 31, place: { "stats-summary": 560 } })
+        const summary = tab.dom.get("stats-summary")
+        summary.focus()
+        if (rename !== null) inventory.state.rows[0]!.title = rename
+        await control.answer(control.held[0]!)
+        await until("records painted", () => tab.dom.visible("stats-body"))
+        const box = tab.dom.rect(summary)
+        return { active: tab.dom.active === summary, top: box.top, visible: box.bottom > 0 && box.top < tab.dom.viewportHeight, scrollY: tab.dom.scrollY, heading: titleOf(tab.dom.get("h-session")) }
+      })
+    }
+    const without = await after(null), renamed = await after("WWWWWW")
+    expect(without).toEqual({ active: true, top: 591, visible: true, scrollY: 0, heading: "Old" })
+    // The title moved everything by 70 and the page scrolled by exactly that; the records then did to the control what they do without a rename.
+    expect(renamed).toEqual({ active: true, top: 591, visible: true, scrollY: 70, heading: "WWWWWW" })
+  })
+}
+
+// At desktop widths the rail is sticky and scrolls on its own. A late long title in its first link pushes the focused second link down INSIDE the rail, so
+// the rail is what must scroll, and the page's reading place must not move for it.
+test("a late long title above the focused rail link scrolls the rail, not the page (1280 px)", async () => {
+  const after = async (rename: string | null) => {
+    const inventory = nativeInventory([{ ...H }, { id: "ses_j", title: "Jay" }])
+    return withSite(inventory, async (origin, site) => {
+      for (let i = 0; i < 60; i++) site.record("ses_h", "reviewer")
+      const control = gates(origin)
+      control.hold(path => path === STATISTICS)
+      const tab = await openTab(origin, control.intercept, 1280)
+      await until("list", () => tab.dom.labels().length === 2)
+      tab.open("Old")
+      await until("held records", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 50 && control.held.length === 1)
+      const rail = tab.dom.get("rail"), link = tab.dom.links()[1]!
+      ;(tab.dom.window as any).getComputedStyle = (node: { id: string }) => ({ overflowY: node.id === "rail" ? "auto" : "visible" })
+      // The rail's links are laid out inside it: the first link grows with its title and the container is scrolled by rail.scrollTop. Everything else in the page
+      // (heading, entries) moves with the main column's own shifts.
+      const base = tab.dom.rect.bind(tab.dom)
+      const grownTitle = () => titleOf(tab.dom.links()[0]!).length > 100
+      tab.dom.rect = node => {
+        if (node === link) { const top = 350 + (grownTitle() ? 834 : 0) - rail.scrollTop; return { top, bottom: top + 60 } }
+        const moved = rail.contains(node) || node.id === "h-session" ? 0 : titleOf(tab.dom.get("h-session")).length > 100 ? SHIFT : 0
+        const box = base(node)
+        return { top: box.top + moved, bottom: box.bottom + moved }
+      }
+      tab.dom.scrollTo = y => { tab.dom.scrollY = Math.max(0, y) }
+      link.focus()
+      if (rename !== null) inventory.state.rows[0]!.title = rename
+      await control.answer(control.held[0]!)
+      await until("records painted", () => tab.dom.visible("stats-body"))
+      const box = tab.dom.rect(link)
+      return { active: tab.dom.active === link, top: box.top, visible: box.bottom > 0 && box.top < tab.dom.viewportHeight, railScroll: rail.scrollTop, pageScroll: tab.dom.scrollY }
+    })
+  }
+  const without = await after(null), renamed = await after("W".repeat(512))
+  expect(without).toEqual({ active: true, top: 350, visible: true, railScroll: 0, pageScroll: 0 })
+  expect(renamed).toEqual({ active: true, top: 350, visible: true, railScroll: 834, pageScroll: 0 })
+})
 
 test("with the bound reached, the state with the lowest request number is dropped and a late, older answer cannot bring its name back (reduced bound)", async () => {
   const bound = (script: string) => { expect(script).toContain("const TITLE_BOUND = 2000"); return script.replace("const TITLE_BOUND = 2000", "const TITLE_BOUND = 2") }

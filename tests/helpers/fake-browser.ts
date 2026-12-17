@@ -63,6 +63,10 @@ export class FakeNode extends Events {
   }
   getBoundingClientRect() { return this.dom.rect(this) }
   contains(other: FakeNode | undefined): boolean { return !!other && (other === this || this.contains(other.parent)) }
+  /** The parent element, as a browser's `parentElement`. */
+  get parentElement(): FakeNode | undefined { return this.parent }
+  /** How far an independently scrolling container has scrolled. The fake lays nothing out by it; a test that models such a container reads it. */
+  scrollTop = 0
   /** Whether the node is still part of the page (attached through its parents to the root), as a browser's `isConnected`. */
   get isConnected(): boolean { return this.tag === "#root" || (!!this.parent && this.parent.isConnected) }
   click() {

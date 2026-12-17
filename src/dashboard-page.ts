@@ -1496,7 +1496,9 @@ const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 // top of the window stays where it was. Only an entry or task the reader can actually see is an anchor: above all of them (the reader
 // is still reading the summary that is about to change) nothing is held, so the viewport stays and the first figures stay in it.
 // With "keepFocus" (a repaint of Session names, which can be far taller than what they replace) the control that has focus is held too when
-// the reader can see it, even above the first entry: the reading place first, and focus whenever that alone would leave it out of the window.
+// the reader can see it, wherever it is: the reading place first (when the window is scrolled), then the focused control's own place, held exactly
+// rather than only once it has left the window, because later changes of the same reply (the records) can still move it. A control inside an
+// independently scrolling container, the desktop rail, is held by scrolling that container, never the window, so the reading place does not jump.
 function holdPlace(change, keepFocus) {
   const items = !el.planView.hidden ? planBoxes() : reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
   const shows = item => { const box = item.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
@@ -1504,10 +1506,24 @@ function holdPlace(change, keepFocus) {
   const anchor = window.scrollY > 0 ? items.find(shows) : undefined
   const active = keepFocus ? document.activeElement : null
   const focus = active && active !== document.body && typeof active.getBoundingClientRect === "function" && shows(active) ? active : undefined
+  const box = focus ? scrollerOf(focus) : null
   const before = { anchor: anchor ? top(anchor) : 0, focus: focus ? top(focus) : 0 }
   change()
   if (anchor) { const moved = top(anchor) - before.anchor; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
-  if (focus && !shows(focus)) { const moved = top(focus) - before.focus; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
+  if (!focus) return
+  const moved = top(focus) - before.focus
+  if (moved === 0) return
+  if (box) box.scrollTop += moved
+  else if (!anchor || !shows(focus)) window.scrollTo(0, window.scrollY + moved)
+}
+// The nearest ancestor that scrolls on its own (an overflow of auto or scroll), or null when the window does the scrolling.
+function scrollerOf(node) {
+  if (typeof window.getComputedStyle !== "function") return null
+  for (let at = node.parentElement; at; at = at.parentElement) {
+    const flow = window.getComputedStyle(at).overflowY
+    if (flow === "auto" || flow === "scroll") return at
+  }
+  return null
 }
 
 // Loads summed over the groups that share one skill (or one shown agent). Each group has exactly one of each, so the sums are exact.
