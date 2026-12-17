@@ -16,6 +16,7 @@ const INO = { main: 101n, wal: 102n, shm: 103n }
 const facts = (ino: bigint): FileFacts => ({ dev: DEV, ino, regular: true, uid: 1000, mode: 0o100600, size: 4096n })
 const MAIN_LOCK = "1: POSIX  ADVISORY  READ  4242 fc:01:101 1073741826 1073742335"
 const SHM_LOCK = "2: POSIX  ADVISORY  READ  4242 fc:01:103 128 128"
+const waiting = (line: string) => line.replace(": POSIX", ": -> POSIX")
 const HOST_SQL = [
   PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit,
   PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.sessionColumns, "ROWS", PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit,
@@ -430,8 +431,31 @@ describe("proof of a live WAL connection (ADR section 3)", () => {
     ["the R-shm lock is on byte 129", w => { w.locks = [MAIN_LOCK, SHM_LOCK.replace("128 128", "129 129")] }, "locks"],
     ["the R-shm lock covers a range", w => { w.locks = [MAIN_LOCK, SHM_LOCK.replace("128 128", "128 135")] }, "locks"],
     ["the R-shm lock is on R-wal's inode", w => { w.locks = [MAIN_LOCK, SHM_LOCK.replace(":103", ":102")] }, "locks"],
+    // A "->" row is a blocked request: it holds nothing. Each file's granted row is replaced, independently, by an otherwise identical waiter.
+    ["the R lock is only a pending request (matching waiter, same pid, mode, range)", w => { w.locks = [waiting(MAIN_LOCK), SHM_LOCK] }, "locks"],
+    ["the R-shm lock is only a pending request (matching waiter, same pid, mode, range)", w => { w.locks = [MAIN_LOCK, waiting(SHM_LOCK)] }, "locks"],
+    ["both locks are only pending requests", w => { w.locks = [waiting(MAIN_LOCK), waiting(SHM_LOCK)] }, "locks"],
   ]
   for (const [name, change, reason] of cases) test(`unavailable (${reason}) and opens no host database when ${name}`, edit(change, reason))
+  // Positive controls for the negatives above: the same rows, granted, pass, and matching waiters beside them change nothing.
+  for (const [name, locks] of [
+    ["granted rows only", [MAIN_LOCK, SHM_LOCK]],
+    ["granted rows with matching waiters before and after them", [waiting(MAIN_LOCK), MAIN_LOCK, waiting(SHM_LOCK), SHM_LOCK, waiting(MAIN_LOCK)]],
+  ] as const) {
+    test(`passes with ${name}`, async () => {
+      const f = fixture()
+      f.world.locks = [...locks]
+      expect((await f.bind()).read(IDS).available).toBe(true)
+      expect(f.log).toContain("open:host")
+    })
+  }
+  test("a granted lock that becomes a pending request while the connection is open is detected after close and latches", async () => {
+    const f = fixture()
+    f.hooks.close = conn => { if (conn === "host") f.world.locks = [waiting(MAIN_LOCK), SHM_LOCK] }
+    const reader = await f.bind()
+    unavailable(reader, "post-close-locks", true)
+    unavailable(reader, "latched", true)
+  })
   test("the lock rows may carry waiter prefixes and other lock kinds without confusing the proof", async () => {
     const f = fixture()
     f.world.locks = ["9: -> POSIX  ADVISORY  WRITE 4242 fc:01:555 0 EOF", MAIN_LOCK, "5: OFDLCK ADVISORY READ -1 fc:01:101 0 EOF", SHM_LOCK, "6: LEASE  ACTIVE  READ  4242 fc:01:101 0 EOF"]

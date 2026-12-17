@@ -246,17 +246,18 @@ const identityText = (id: FileIdentity) => {
   return `${major.toString(16).padStart(2, "0")}:${minor.toString(16).padStart(2, "0")}:${id.ino}`
 }
 const same = (left: FileIdentity, right: FileIdentity) => left.dev === right.dev && left.ino === right.ino
-type LockRow = Readonly<{ pid: number; id: FileIdentity; kind: string; mode: string; start: number; end: number }>
-const LOCK_LINE = /^\s*\d+:\s+(?:->\s+)?(\S+)\s+\S+\s+(\S+)\s+(\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s+(\d+)\s+(\d+|EOF)\s*$/i
+/** `waiting` is the `->` prefix: a blocked request that holds nothing and must never count as a held lock. */
+type LockRow = Readonly<{ waiting: boolean; pid: number; id: FileIdentity; kind: string; mode: string; start: number; end: number }>
+const LOCK_LINE = /^\s*\d+:\s+(->\s+)?(\S+)\s+\S+\s+(\S+)\s+(\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s+(\d+)\s+(\d+|EOF)\s*$/i
 function parseLocks(text: string): LockRow[] {
   const rows: LockRow[] = []
   for (const line of text.split("\n")) {
     const match = LOCK_LINE.exec(line)
     if (!match) continue
     rows.push({
-      kind: match[1]!, mode: match[2]!, pid: Number(match[3]),
-      id: { dev: makedev(BigInt(`0x${match[4]}`), BigInt(`0x${match[5]}`)), ino: BigInt(match[6]!) },
-      start: Number(match[7]), end: match[8]!.toUpperCase() === "EOF" ? Infinity : Number(match[8]),
+      waiting: match[1] !== undefined, kind: match[2]!, mode: match[3]!, pid: Number(match[4]),
+      id: { dev: makedev(BigInt(`0x${match[5]}`), BigInt(`0x${match[6]}`)), ino: BigInt(match[7]!) },
+      start: Number(match[8]), end: match[9]!.toUpperCase() === "EOF" ? Infinity : Number(match[9]),
     })
   }
   return rows
@@ -275,7 +276,7 @@ function prove(host: PlacementHost, path: string): Proof | ProofRefusal {
   let targets: readonly FileIdentity[], lockText: string
   try { targets = host.descriptorTargets(); lockText = host.locks() } catch { return "proc-unreadable" }
   if (![main, wal, shm].every(file => targets.some(target => same(target, file)))) return "descriptors"
-  const own = parseLocks(lockText).filter(row => row.pid === host.pid)
+  const own = parseLocks(lockText).filter(row => row.pid === host.pid && !row.waiting)
   const onMain = own.filter(row => same(row.id, main)), onShm = own.filter(row => same(row.id, shm))
   if (!onMain.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHARED_FIRST && row.end === SHARED_LAST)) return "locks"
   if (!onShm.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHM_DMS_BYTE && row.end === SHM_DMS_BYTE)) return "locks"
