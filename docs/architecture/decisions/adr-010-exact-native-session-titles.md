@@ -82,14 +82,16 @@ from becoming identity, persisted state or a stale fallback?**
   store and never written. The disclosure of title text itself is the user's
   explicit release (Titles B). See "Independent restrictions" for why no
   separately protected title class exists today.
-- [DS-004](../../design/design-spec/ds-004-loom-ltd-journal.md): the
-  presentation intent in the pending amendment `3fec1958` (branch
-  `design/ds004-family-8183`, "Names and family navigation"): exact title as
+- [DS-004](../../design/design-spec/ds-004-loom-ltd-journal.md): the title-only
+  amendment "Session titles and lookalikes" (commits `5b71c61` and `2dfbb6f` of
+  branch `design/titles-b-e3d57090`, composed on this base): exact title as
   inert text, **Title unavailable** otherwise, the same rule for headings,
   links and named returns, no numbered names, a title is not identity, long
-  titles wrap. That amendment is not on this base; this decision supplies its
-  source rules. The reconciliations it still needs are listed under
-  Consequences.
+  titles wrap, and accepted title observations apply even after the reader
+  leaves a view without reviving it. This decision supplies its source rules.
+  The family and descendant amendment `3fec1958` (branch
+  `design/ds004-family-8183`) is not part of this release and is not a
+  dependency.
 
 ## Depends on
 
@@ -270,7 +272,7 @@ owners; this decision does not make them.
 
 | Item | Owner | Why |
 | --- | --- | --- |
-| DS-004: integrate amendment `3fec1958` and the Titles B handoff authorized by General's answer `4462fe74` (isolated branch `design/titles-b-e3d57090`; no commit there at this revision, so alignment is **pending**). It must state: the browser tab title is fixed text; a newer accepted `null`, unavailable answer or rename updates mounted names and named returns and older replies never restore stale text (ordering mechanics are ARS-022 P3); visible list positions are context only, not names or identity; identical titles cannot be told apart by meaning. The architecture supplies no extra context: no times, paths or numbers. | Designer | The page cannot implement headings, returns or `document.title` without the wording. |
+| DS-004: the title-only amendment is integrated on this line (`5b71c61`, `2dfbb6f`, branch `design/titles-b-e3d57090`, authorized by General's answer `4462fe74`). It states the fixed browser tab title, that a newer accepted `null`, unavailable answer or rename updates mounted names and named returns while older replies never restore stale text (ordering mechanics are ARS-022 P3), that abandoned navigation cannot change the view, focus or return but does not discard an accepted title observation, that visible list positions are context only, and that identical titles cannot be told apart by meaning. It does not depend on `3fec1958`; family and descendant work is separate. The architecture supplies no extra context: no times, paths or numbers. | Designer (done) | Dependency retired for Titles B; remaining DS-004 wording stays with its owner. |
 | "No raw identifiers" in the grant `caeaf386`: confirm the field-provenance reading, or put ARS-022's precise question to the user. | General | Blocks activation of the title release, not implementation. |
 | BR-010: its account of the first slice ("releases no history, title or path") stays true as history; confirm no requirement now reads it as a standing prohibition. | Requirements owner | Avoids an apparent conflict with this release. |
 | ARS-021 (proposed hierarchy routes, branch `arch/adr-009-hierarchy-stats-e3d57090`): its `identity(native)` seam must use ARS-022's identity function with the admitting record. | Architect at integration | One title source for every route. |
