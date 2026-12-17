@@ -9,5 +9,5 @@
 - [BR-007 — Prioritize whole-work and longitudinal learning](br-007-prioritize-whole-work-learning.md)
 - [BR-008 — Persist revisable evaluation history](br-008-persist-revisable-evaluation-history.md)
 - [BR-009 — Present controlled system-improvement recommendations](br-009-present-controlled-system-improvements.md)
-- [BR-010 — Navigate layered engineering history](br-010-layered-engineering-history.md)
+- [BR-010 — Navigate layered engineering history](br-010-layered-engineering-history.md), including [which Session titles the local site may show](br-010-layered-engineering-history.md#session-titles).
 - [BR-011 — Start one local history website](br-011-local-history-startup.md)

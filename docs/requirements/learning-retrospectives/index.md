@@ -4,6 +4,15 @@
 
 **Later authority:** The accepted [native evidence specification](../../architecture/spec/ars-001-learning-native-evidence-spec.md) records acceptance of the original BR/QS/OC baseline; earlier proposed labels remain historical. The operator's 2026-11-26 #227 assignment adds BR-010 and QS-006 for shared layered engineering history. These are accepted product targets, not a claim that every layer or original-source boundary is implemented. See the [bounded architecture and delivery mapping](../../architecture/design/ard-008-learning-engineering-history.md).
 
+## How will I recognize a Session on the local history site?
+
+The [accepted Session title rule (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#session-titles)
+lets a loopback reader recognize already eligible work by its OpenCode title.
+For example, a Session titled “Fix cache expiry” shows that name; an eligible
+Session with no available title shows “Title unavailable”, not “Session 3”.
+Titles do not widen access. For navigation and disclosure under change, see
+[QS-006 — Progressive history navigation](../quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md).
+
 ## Intended behavior
 
 Loom should record permitted work evidence with the correct Session, agent, dispatch and historical Task scope, so a later Reviewer knows what it really assessed—even when one review covers 100 tasks or multiple Sessions. While engineering proceeds, Loom should opportunistically process new evidence, retain attributable provisional reports, and build **whole-objective and multi-Session retrospectives** automatically. The overall history matters more than local Task success claims.

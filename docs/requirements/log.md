@@ -3,8 +3,12 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-15T00:10:00Z
+timestamp: 2026-12-17T00:00:00Z
 ---
+
+## 2026-12-17
+
+**Update**: `docs/requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md` — Recorded the [Session title amendment](requirements/learning-retrospectives/br-010-layered-engineering-history.md#session-titles) and linked it from the learning requirements indexes. See the [topic change log](learning-retrospectives/log.md#2026-12-17) for the decision source and scope.
 
 ## 2026-12-16
 

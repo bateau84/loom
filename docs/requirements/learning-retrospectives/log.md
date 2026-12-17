@@ -3,9 +3,13 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-12-15T00:00:00Z
+timestamp: 2026-12-17T00:00:00Z
 ---
 # Change log
+
+## 2026-12-17
+
+**Update**: `docs/requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md` — The operator's Titles B choice (`caeaf386-af94-4036-bb21-aa24f9c8f7dc`) establishes the [exact Session title rule](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#session-titles) for already eligible Sessions on the local site. The first catalog's neutral names remain slice history. No new access, capture, retention, hierarchy or statistics obligation.
 
 ## 2026-12-15
 

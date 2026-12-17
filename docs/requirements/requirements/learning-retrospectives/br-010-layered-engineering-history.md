@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-010 — Navigate layered engineering history
 description: Shared progressive navigation for humans and agents over authoritative engineering evidence.
 tags: [learning, history, navigation, dashboard, requirements]
-timestamp: 2026-12-16T00:00:00Z
+timestamp: 2026-12-17T00:00:00Z
 ---
 
 # BR-010 — Navigate layered engineering history
@@ -130,12 +130,13 @@ Without a readable match, keep the independently permitted timeline usable.
 Do not expose protected associations through switch availability, labels or
 counts, or assert that no Plan exists when availability is unknown.
 
-**Bounded first step:** Listing the Sessions of one OpenCode instance's own
-scope to the local host, as neutral names with “History isn't available”,
-satisfies only part of choosing a Session. It needs no pairing, because the
-operator withdrew that requirement (`a47d738d`; local programs may read the
-same eligible representation). It is not the Session timeline, other instances
-or working-directory groups, and it releases no history, title or path.
+**Earlier bounded first step:** The first catalog slice listed the Sessions of
+one OpenCode instance's own scope to the local host using neutral names and
+“History isn't available”. It covered only part of choosing a Session, not the
+timeline, other instances or working-directory groups. The operator withdrew
+pairing (`a47d738d`; local programs could read the same eligible representation).
+That slice released no history, title or path. Its neutral names are historical,
+not a fallback or a restriction on the [current title rule](#session-titles).
 
 **Increment verification:** An independent reviewer uses the ordinary installed
 plugin in a desktop browser. Demonstrate genuine planned and unplanned work,
@@ -181,8 +182,66 @@ named bounded subset only, not parent completion.
 This does not complete all #227 or QS-006 qualification, certify accessibility,
 run Evaluator, expand semantic capture or confer authoritative disposition.
 
+## Session titles
+
+Where the local site already names a Session, show that Session's exact current
+OpenCode title as plain text, but only when the Session is independently eligible
+for that read and the title can be established and disclosed for it from OpenCode.
+This applies to the existing unpaired loopback audience, including local programs.
+A title may contain conversation or dispatch excerpts; being generated or of
+unknown origin does not in itself make it ineligible.
+
+- When an eligible Session can still be named but its current title is missing,
+  cannot be established, or cannot be disclosed safely and intact, display
+  **Title unavailable** without revealing the reason. Do not substitute
+  a numbered, derived or last-known title. This fallback does not make an
+  ineligible Session or relationship visible.
+- This release is for the native title text only. Text inside the title is not
+  a separate identifier, path, conversation or dispatch field. Do not disclose
+  those fields under this grant, and do not disclose a title field or value
+  that is independently restricted. The title grants no access to the Session,
+  its relationships or other content. Existing local-access and protected-source
+  restrictions still apply.
+- A title is not identity: two Sessions with the same title stay distinct, and
+  a rename alone does not change the selected Session or break an existing
+  reference. The next eligible read reflects the new title. Once a newer read
+  establishes a changed or unavailable title, every displayed name for that
+  Session must respect that result; an older result must not restore the
+  superseded title. A result that only identifies the Session without reading
+  its title does not establish a title update. No live rename notifications
+  are required.
+- The site and equivalent local reads must not add title capture, retention
+  or disclosure outside the existing admitted read. This feature must not
+  write titles into Loom's records or logs, URLs, application-controlled
+  browser history or persistent browser state.
+
+**Title verification:** Compare browser names and equivalent permitted local
+reads with the current native titles of independently eligible Sessions.
+Include a generated title, an unknown-origin title, and two distinct Sessions
+with the same title. Check exact, inert text using a title with punctuation
+and markup-like text. Rename an open Session in OpenCode and re-read it:
+the same Session and references remain usable with the new title. Exercise a
+late older result after a newer rename or unavailable result; it must not
+restore the old title. For a missing title and a title unavailable for
+disclosure, check the same fixed fallback, no derived substitute and no
+reason; an ineligible Session is not revealed by title or fallback. Compare
+authorized responses and browser output for extra fields or protected hints,
+and check that title text was not written to Loom or to URLs or browser state
+by the site.
+
+## Depends on
+
+- [BR-011 — Local read-only access](br-011-local-history-startup.md): the title
+  release uses the existing loopback and cross-site access restrictions.
+
 ## Derived from
 
+- Operator's 2026-12-17 choice to release exact current OpenCode titles to the
+  existing unpaired loopback audience (“Titles B”), recorded by General on
+  Action `e3d57090-6332-4e77-9edf-b81ef452a3a5` in
+  `caeaf386-af94-4036-bb21-aa24f9c8f7dc`. This supersedes the interim
+  origin restriction `d827effe-4ceb-4cec-a3a5-fd208c9f1f17`, not any
+  independent disclosure or retention restriction.
 - Operator's 2026-12-15 installed timeline objective, completion criteria and
   Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`: same-Session view switch
   `5ed61997-2eec-48af-9cf4-bb8070f1de2f` and multiple Actions and Plans
