@@ -685,9 +685,8 @@ treatments are the supporting column's existing ones.
   focus the records give is the return to a child's link described under "Hierarchy".
   The records arrive after the Session is shown. When the reader has scrolled, the entry at the top of the
   window stays where it was when the records change the height above it. That hold
-  covers the Timeline; a Plan being read when the records arrive keeps its place only
-  through the engine's own scroll anchoring (Chromium has it; an engine without it
-  moves the Plan, and the page does not yet hold a Plan task).
+  covers the Timeline and, since the own-figures summary at the top of the Session, the
+  Plan task at the top of the window, with or without the engine's own scroll anchoring.
 - **Evidence.** Page tests over the real listener, owner, statistics projection and
   Store, with targeted breakages each caught; and runs of the real page in Chromium on
   fixture content only, at 1280 px, at 320 CSS px and at 320 CSS px with every font

@@ -75,6 +75,8 @@ async function openSession(tab: Tab, label: string) {
   tab.open(label)
   await until(`${label} journal`, () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === label)
 }
+/** The summary's measure rows at the top of the Session: [name, value] pairs, none while it is reading or has nothing to count. */
+const figures = (tab: Tab) => tab.dom.get("activity-figures").children.map(row => [row.children[0]!.textContent, row.children[1]!.textContent])
 const loaded = (tab: Tab) => until("statistics", () => tab.dom.text("stats-status").startsWith("Read by this page"))
 const mutate = (origin: string, route: string, change: (body: any) => any): Intercept => (path, body) => {
   if (path !== route) return
@@ -232,6 +234,11 @@ test("unavailable, unreachable and malformed answers show one plain status with 
       expect(members(tab), variant.label).toEqual([])
       expect(tab.dom.text("stats-summary"), variant.label).toBe("Skill-load records · unexpected answer")
       expect(tab.dom.text("stats-live"), variant.label).toBe(tab.dom.text("stats-status"))
+      // The summary at the top says the same in its own words and shows no number.
+      expect(tab.dom.text("activity-state"), variant.label).toBe("Unexpected answer. No recorded activity is shown.")
+      expect(figures(tab), variant.label).toEqual([])
+      expect(tab.dom.visible("activity-figures"), variant.label).toBe(false)
+      expect(tab.dom.visible("activity-read"), variant.label).toBe(false)
       // The journal is untouched: this is not the changed view.
       expect(tab.dom.views(), variant.label).toEqual(["session"])
       expect(tab.dom.visible("journal-view"), variant.label).toBe(true)
@@ -243,6 +250,8 @@ test("unavailable, unreachable and malformed answers show one plain status with 
     expect(unavailable.dom.text("stats-status")).toBe("Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
     expect(unavailable.dom.text("stats-summary")).toBe("Skill-load records · not available")
     expect(unavailable.dom.text("stats-live")).toBe(unavailable.dom.text("stats-status"))
+    expect(unavailable.dom.text("activity-state")).toBe("Recorded activity unavailable. That is not a statement that nothing was recorded.")
+    expect(figures(unavailable)).toEqual([])
     expect(unavailable.dom.visible("stats-body")).toBe(false)
     expect(unavailable.dom.visible("journal-view")).toBe(true)
     // Unreachable: a named failure, the journal still shown.
@@ -252,6 +261,8 @@ test("unavailable, unreachable and malformed answers show one plain status with 
     expect(unreachable.dom.text("stats-status")).toMatch(/^Skill-load records couldn't be read\. Loom's local site couldn't be reached\./)
     expect(unreachable.dom.text("stats-summary")).toBe("Skill-load records · couldn't be read")
     expect(unreachable.dom.text("stats-live")).toBe(unreachable.dom.text("stats-status"))
+    expect(unreachable.dom.text("activity-state")).toMatch(/^Couldn't read recorded activity\. Loom's local site couldn't be reached\./)
+    expect(figures(unreachable)).toEqual([])
     expect(members(unreachable)).toEqual([])
     expect(unreachable.dom.views()).toEqual(["session"])
   }, { plans: true })
@@ -278,11 +289,14 @@ test("an answer for a Session that is no longer on screen is dropped, and the pa
     await until("Session 3", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 3")
     await until("Session 3 records", () => tab.dom.text("stats-status").startsWith("Read by this page"))
     const shown = members(tab).map(textOf)
+    const summary = figures(tab)
     expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 3", "Skill loads recorded: 0"])
+    expect(summary[0]).toEqual(["Skill loads recorded", "0"])
     // Now the first answer arrives. It is for Session 1 and is dropped.
     held.forEach(release => release())
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(members(tab).map(textOf)).toEqual(shown)
+    expect(figures(tab)).toEqual(summary)
     expect(tab.dom.text("h-session")).toBe("Session 3")
     expect(tab.dom.text("stats-body")).not.toContain("systematic-debugging")
   }, { plans: true })
@@ -308,6 +322,7 @@ test("a reply for the Session the reader left through a family link, with no lis
     expect(members(tab).map(textOf)).toEqual(shown)
     expect(own(members(tab)[0]!).slice(0, 3)).toEqual(["This Session", "Session 2", "Skill loads recorded: 1"])
     expect(tab.dom.text("stats-live")).toBe("Skill-load records: 1 load in this Session.")
+    expect(figures(tab)[0]).toEqual(["Skill loads recorded", "1"]) // The summary is Session 2's, not the late Session 1 answer's 5.
   }, { plans: true })
 })
 
@@ -635,9 +650,12 @@ test("leaving for the Sessions list retires the records: a reply still outstandi
     await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels().length === 4)
     // Retired the moment the list is shown: no panel, no live text, no member.
     expect(tab.dom.visible("stats")).toBe(false)
+    expect(tab.dom.visible("activity")).toBe(false)
     expect(tab.dom.text("stats-live")).toBe("")
     release(gate)
     await new Promise(resolve => setTimeout(resolve, 50))
+    expect(tab.dom.visible("activity")).toBe(false)
+    expect(figures(tab)).toEqual([])
     expect(panel(tab).hidden).toBe(true)
     expect(tab.dom.get("stats-body").hidden).toBe(true)
     expect(members(tab)).toEqual([])
@@ -703,3 +721,149 @@ test("the Plan view keeps the Session's records on screen and Timeline reads the
     expect(within(tab.dom.get("stats-body"), "ul")).toBeDefined()
   }, { plans: true })
 })
+
+// BR-012 own figures, staged: the top of the Session shows this Session's own measures from the same answer as the records below.
+// There is no descendant figure or total (the answer cannot support one), and nothing here speaks for any Session below this one.
+test("the top of the Session shows its own recorded measures, zero and not counted apart, with no total and no word about descendants", async () => {
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    const html = await (await fetch(`${origin}/`)).text()
+    const markup = html.replace(/<script>[\s\S]*<\/script>/, "").replace(/<style>[\s\S]*<\/style>/, "")
+    const section = /<section id="activity"[\s\S]*?<\/section>/.exec(markup)![0]
+    // Plain text with no live region of its own (the records' one polite status is the only announcement), above the family links, the
+    // views and both the journal and the supporting column.
+    expect(section).not.toMatch(/role=|aria-live|stats-live/)
+    for (const later of ['id="family"', 'id="views"', 'id="columns"']) expect(markup.indexOf('id="activity"')).toBeLessThan(markup.indexOf(later))
+    expect(markup.indexOf('id="h-session"')).toBeLessThan(markup.indexOf('id="activity"'))
+    const gate: Array<() => void> = []
+    const tab = await openTab(origin, held(origin, gate))
+    await until("list", () => tab.dom.labels().length === 4)
+    expect(tab.dom.visible("activity")).toBe(false) // Not on the Sessions list.
+    tab.open("Session 1")
+    await until("session", () => tab.dom.views()[0] === "session" && tab.dom.text("h-session") === "Session 1")
+    // Reading: a plain status, no figure, nothing invented.
+    expect(tab.dom.visible("activity")).toBe(true)
+    expect(tab.dom.text("activity-state")).toBe("Reading recorded activity…")
+    expect(figures(tab)).toEqual([])
+    expect(tab.dom.visible("activity-figures")).toBe(false)
+    release(gate)
+    await loaded(tab)
+    expect(tab.dom.text("h-activity")).toBe("Recorded activity")
+    expect(tab.dom.get("activity").children.map(node => node.textContent).slice(1, 2)).toEqual(["This Session"])
+    // Exactly the selected Session's own four measures, equal to the ones in the records below, in a definition list.
+    expect(figures(tab)).toEqual([["Skill loads recorded", "5"], ["Tool calls recorded (any tool)", "6"], ["Skill tool calls completed", "2"], ["Skill tool calls ended in error", "1"]])
+    expect(own(members(tab)[0]!).slice(2, 5)).toEqual(["Skill loads recorded: 5", "Tool calls recorded: 6 (any tool)", "Skill tool calls: 2 completed, 1 ended in error"])
+    expect(tab.dom.get("activity-figures").tag).toBe("dl")
+    expect(tab.dom.visible("activity-state")).toBe(false) // Nothing to qualify when there is a load.
+    expect(tab.dom.text("activity-read")).toMatch(/^Read by this page at .+ \(.+\)\. Not updated while this page is open\.$/)
+    // Its words claim nothing about Sessions below: no descendant figure, subtotal, total or child name, and the child's numbers are not in it.
+    const text = tab.dom.get("activity").textContent
+    expect(text).not.toMatch(/Descendant|descendant|subtotal|total|Child|Session [2-9]/)
+    expect(text).toContain("This Session's own records. Sessions below it are not included.")
+    // The records below are untouched: the same hierarchy, children and breakdowns.
+    expect(members(tab).map(item => item.children[1]!.textContent)).toEqual(["Session 1", "Session 2", "Session 3", "Session 4"])
+    // No role, live region or tab stop was added in the summary; the one polite status still carries the outcome once.
+    for (const node of tab.dom.get("activity").descendants()) {
+      expect(node.attributes.has("role") || node.attributes.has("aria-live") || node.attributes.has("tabindex")).toBe(false)
+    }
+    expect(tab.dom.text("stats-live")).toBe("Skill-load records: 5 loads in this Session · 3 child Sessions.")
+  }, { plans: true })
+  await withSite(nativeInventory(SESSIONS), async (origin, site) => {
+    family(site)
+    // Recorded zero: tool calls recorded and no load. It is a number, and it says what it means.
+    const zero = await openTab(origin)
+    await openSession(zero, "Session 3")
+    await loaded(zero)
+    expect(figures(zero)).toEqual([["Skill loads recorded", "0"], ["Tool calls recorded (any tool)", "1"], ["Skill tool calls completed", "0"], ["Skill tool calls ended in error", "0"]])
+    expect(zero.dom.visible("activity-state")).toBe(true)
+    expect(zero.dom.text("activity-state")).toBe("0 skill loads: Loom recorded tool calls for this Session, and none was a skill load.")
+    // Nothing recorded: not counted, never 0 and no measure rows.
+    const none = await openTab(origin)
+    await openSession(none, "Session 4")
+    await loaded(none)
+    expect(figures(none)).toEqual([])
+    expect(none.dom.visible("activity-figures")).toBe(false)
+    expect(none.dom.text("activity-state")).toBe("Not counted: Loom recorded no tool calls for this Session")
+    expect(none.dom.get("activity").textContent).not.toMatch(/: 0|\b0\b/)
+    expect(none.dom.visible("activity-read")).toBe(false)
+    // A late answer after zero is not stale text: moving to another Session replaces it, and a Session with figures hides the zero line.
+    const back = await openTab(origin)
+    await openSession(back, "Session 3")
+    await loaded(back)
+    back.click("back")
+    await until("list", () => back.dom.views()[0] === "list")
+    back.open("Session 1")
+    await until("Session 1", () => back.dom.views()[0] === "session" && back.dom.text("h-session") === "Session 1")
+    await loaded(back)
+    expect(back.dom.visible("activity-state")).toBe(false)
+    expect(figures(back)[0]).toEqual(["Skill loads recorded", "5"])
+  }, { plans: true })
+})
+
+// The summary is above the journal and the Plan and arrives after the Session is shown, so it changes the height above what is being read.
+// A browser may anchor scrolling itself, or not (it can be turned off, and an engine may not do it for a Plan); the page holds the
+// place on its own. The fake layout models the section's height only for these tests; without the page's hold the place moves.
+for (const { width, rowHeight } of [{ width: 1280, rowHeight: 80 }, { width: 320, rowHeight: 200 }]) {
+  const seed = (site: WitnessedJournal) => {
+    call(site, "ses_p", "coder", "c1", "bash", 0)
+    call(site, "ses_p", "coder", "c2", "skill", 2)
+    load(site, "ses_p", "coder", "software-engineering", 4, undefined, true)
+    for (let i = 0; i < 70; i++) site.record("ses_p", "reviewer")
+    action(site, "ses_p", "Long plan", Array.from({ length: 40 }, (_, i) => `t${i}`))
+  }
+  const enter = async (origin: string, gate: Array<() => void>) => {
+    const tab = await openTab(origin, held(origin, gate), width)
+    tab.dom.rowHeight = rowHeight
+    tab.dom.modelActivity = true
+    await until("list", () => tab.dom.labels().length === 1)
+    tab.open("Session 1")
+    await until("journal", () => tab.dom.views()[0] === "session" && tab.dom.visible("journal-view") && entriesOf(tab).length > 0)
+    expect(tab.dom.text("activity-state")).toBe("Reading recorded activity…")
+    expect(gate.length).toBe(1)
+    return tab
+  }
+  test(`the summary arriving late does not move the Timeline entry being read (${width} px)`, async () => {
+    await withSite(nativeInventory([{ id: "ses_p" }]), async (origin, site) => {
+      seed(site)
+      const gate: Array<() => void> = []
+      const tab = await enter(origin, gate)
+      const topEntry = () => entriesOf(tab).findIndex(item => tab.dom.rect(item).bottom > 0)
+      tab.click("more")
+      await until("later page", () => entriesOf(tab).length > 50)
+      // Deep in the Timeline, with the summary still reading: it grows by four rows and a line when the answer arrives.
+      tab.dom.window.scrollTo(0, 400 + 120 + 55 * rowHeight - 30)
+      const index = topEntry(), offset = tab.dom.rect(entriesOf(tab)[index]!).top
+      expect(index).toBeGreaterThan(40)
+      release(gate)
+      await loaded(tab)
+      expect(figures(tab).length).toBe(4)
+      expect(topEntry()).toBe(index)
+      expect(tab.dom.rect(entriesOf(tab)[index]!).top).toBe(offset)
+      expect(tab.dom.scrollY).toBeGreaterThan(400 + 120 + 55 * rowHeight - 30) // The page moved with the growth: the place is the entry, not the pixel.
+    }, { plans: true })
+  })
+  test(`the summary arriving late does not move the Plan task being read, without help from the engine (${width} px)`, async () => {
+    await withSite(nativeInventory([{ id: "ses_p" }]), async (origin, site) => {
+      seed(site)
+      const gate: Array<() => void> = []
+      const tab = await enter(origin, gate)
+      // The Plan is chosen while the summary is still being read; its read is not the summary's, which stays outstanding.
+      tab.click("go-plan")
+      const boxes = () => tab.dom.get("plans").descendants().filter(node => node.className === "task")
+      await until("plan", () => tab.dom.visible("plan-view") && boxes().length === 40)
+      expect(gate.length).toBe(1)
+      expect(posts(tab).length).toBe(1)
+      tab.dom.window.scrollTo(0, tab.dom.rect(boxes()[20]!).top + tab.dom.scrollY - 10)
+      const reached = tab.dom.scrollY
+      const first = () => boxes().findIndex(box => tab.dom.rect(box).bottom > 0)
+      const task = first(), where = tab.dom.rect(boxes()[task]!).top
+      expect(task).toBeGreaterThan(15)
+      release(gate)
+      await loaded(tab)
+      expect(figures(tab).length).toBe(4)
+      expect(first()).toBe(task)
+      expect(tab.dom.rect(boxes()[task]!).top).toBe(where)
+      expect(tab.dom.scrollY).toBeGreaterThan(reached) // The page moved with the growth: the place is the task, not the pixel.
+    }, { plans: true })
+  })
+}

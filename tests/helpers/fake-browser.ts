@@ -132,6 +132,17 @@ export class FakeDom {
   // The Plan view's elements stack below the same header at 40 px each, in document order, while it is displayed.
   /** Where the Plan view starts in the document: a test changes it to model layout above the Plan changing (an expanded or collapsed rail). */
   planBase = 300
+  /**
+   * Opt in to modelling the Recorded activity section's height: while it is rendered, every row of it (a paragraph or a measure
+   * row, 40 px each) pushes the journal, the Plan and what follows them down. A test then sees whether the page kept the
+   * reader's place when the section changed height, as a browser without scroll anchoring would show it.
+   */
+  modelActivity = false
+  private activityShift() {
+    const section = this.byId.get("activity")
+    if (!this.modelActivity || !section || !this.rendered(section)) return 0
+    return section.descendants().filter(node => (node.tag === "p" || node.className === "m") && this.rendered(node)).length * 40
+  }
   private planNodes() { const view = this.get("plan-view"); return this.rendered(view) ? view.descendants() : [] }
   private docTop(node: FakeNode): number {
     const entries = this.get("journal").descendants().filter(candidate => candidate.tag === "li" && candidate.parent?.className === "events")
@@ -139,14 +150,14 @@ export class FakeDom {
     let owner: FakeNode | undefined = node
     while (owner && !entries.includes(owner)) owner = owner.parent
     const index = owner ? entries.indexOf(owner) : -1
-    if (index >= 0) return 400 + index * this.rowHeight
+    if (index >= 0) return 400 + this.activityShift() + index * this.rowHeight
     const planned = this.planNodes().indexOf(node)
-    if (planned >= 0) return this.planBase + planned * 40
-    return ["more", "back", "return"].includes(node.id) ? 400 + entries.length * this.rowHeight + 200 : 0
+    if (planned >= 0) return this.planBase + this.activityShift() + planned * 40
+    return ["more", "back", "return"].includes(node.id) ? 400 + this.activityShift() + entries.length * this.rowHeight + 200 : 0
   }
   private contentHeight() {
     const journal = this.rendered(this.get("journal")) ? this.get("journal").descendants().filter(node => node.tag === "li" && node.parent?.className === "events").length * this.rowHeight : 0
-    return 400 + journal + this.planNodes().length * 40 + 400
+    return 400 + this.activityShift() + journal + this.planNodes().length * 40 + 400
   }
   rect(node: FakeNode) { const top = this.docTop(node) - this.scrollY; return { top, bottom: top + (node.tag === "li" ? this.rowHeight : 40) } }
   /** What a browser does for focus(): scroll only when the element is out of view. */

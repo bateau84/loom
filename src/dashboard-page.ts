@@ -128,7 +128,14 @@ h2.view{font:normal 26px/1.2 Georgia,serif;margin:6px 0 10px}
 .stats h3 a{display:inline-block;min-height:32px;padding:4px 0}
 .stats .rel{font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262;margin:0}
 .stats .n{font-size:14px;margin:2px 0}
-.stats .miss{font-size:14px;margin:4px 0;padding:6px 10px;border-left:3px solid #b35425;background:#faeee2;color:#973b17}
+.stats .miss,.activity .miss{font-size:14px;margin:4px 0;padding:6px 10px;border-left:3px solid #b35425;background:#faeee2;color:#973b17}
+.activity{margin:0 0 18px;padding:12px 16px 10px;border:1px solid #c6cec6;border-top:3px solid #316960;background:#fffef9}
+.activity h2{font:700 17px/1.3 system-ui,sans-serif;margin:0 0 4px}
+.activity .label{margin:0 0 2px}
+.activity .m{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;padding:4px 0;border-top:1px solid #e3e6df;font-size:14px}
+.activity dt{flex:1 1 6em;min-width:0}
+.activity dd{flex:0 0 auto;max-width:100%;font-weight:700;font-variant-numeric:tabular-nums}
+.activity .note{margin:6px 0 0}
 .stats .split{margin:8px 0 0}
 .stats .tag{margin:8px 0 2px}
 .stats .rows li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid #e3e6df;font-size:14px}
@@ -203,6 +210,7 @@ const el = {
   timelineHeading: $("h-timeline"), planView: $("plan-view"), planHeading: $("h-plan"), planTime: $("plan-time"),
   planStatus: $("plan-status"), plans: $("plans"), scopeNote: $("scope-note"),
   limits: $("coverage-limits"), columns: $("columns"), desk: $("desk"), teamBlock: $("team-block"), team: $("team"), timeLabel: $("time-label"),
+  activity: $("activity"), activityFigures: $("activity-figures"), activityState: $("activity-state"), activityRead: $("activity-read"),
   statsLive: $("stats-live"), stats: $("stats"), statsSummary: $("stats-summary"), statsStatus: $("stats-status"), statsBody: $("stats-body"), statsMembers: $("stats-members"), statsChildren: $("stats-children"),
 }
 const views = {
@@ -1323,10 +1331,11 @@ const narrow = () => typeof window.matchMedia === "function" && window.matchMedi
 const plural = (count, one, many) => count + " " + (count === 1 ? one : many)
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 
-// Content added above the journal must not move what the reader is reading: when the page is scrolled, the entry at the top of the
-// window stays where it was.
+// Content added above the journal or the Plan, such as the summary at the top of the Session, must not move what the reader is
+// reading, whether or not the engine anchors scrolling itself: when the page is scrolled, the entry (Timeline) or task (Plan) at the
+// top of the window stays where it was.
 function holdPlace(change) {
-  const items = reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
+  const items = !el.planView.hidden ? planBoxes() : reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
   const anchor = window.scrollY > 0 ? items.find(item => item.getBoundingClientRect().bottom > 0) : undefined
   const before = anchor ? anchor.getBoundingClientRect().top : 0
   change()
@@ -1392,18 +1401,22 @@ function childLink(session) {
   return anchor
 }
 
+// Why a Session has no number, in the words the records and the summary share: over the budget, or no tool call recorded. Never zero.
+function notCounted(member) {
+  if (!member.counted) return "Not counted: this answer reached the most records Loom adds up at once, so no number is shown for this Session. That is not zero."
+  if (member.loads === null) return "Not counted: Loom recorded no tool calls for this Session"
+  return null
+}
+
 function memberItem(member) {
   const item = make("li", "member")
   item.appendChild(make("p", "rel", member.selected ? "This Session" : "Child Session"))
   const head = make("h3")
   if (member.selected) head.appendChild(make("bdi", "", member.session.label)); else head.appendChild(childLink(member.session))
   item.appendChild(head)
-  if (!member.counted) {
-    item.appendChild(make("p", "miss", "Not counted: this answer reached the most records Loom adds up at once, so no number is shown for this Session. That is not zero."))
-    return item
-  }
-  if (member.loads === null) {
-    item.appendChild(make("p", "miss", "Not counted: Loom recorded no tool calls for this Session"))
+  const missing = notCounted(member)
+  if (missing) {
+    item.appendChild(make("p", "miss", missing))
     return item
   }
   item.appendChild(make("p", "n", "Skill loads recorded: " + member.loads))
@@ -1428,6 +1441,7 @@ function memberItem(member) {
 // the journal and closes them where it sits above it, so the journal stays first on a narrow screen.
 function renderStatistics(kept) {
   screen.stats = { phase: "reading" }
+  el.activity.hidden = false
   el.stats.hidden = false
   el.stats.open = kept && kept.records !== undefined ? kept.records === true : !narrow()
   paintStatistics(screen)
@@ -1440,9 +1454,43 @@ function announceStatistics(text) {
   el.statsLive.textContent = text
 }
 
+// The summary at the top of the Session: this Session's own figures from the same answer as the records below, and nothing else. It
+// has no total and says nothing of Sessions below this one. It is plain text, not a live region: the records' one polite status
+// (announceStatistics) is the only announcement, so nothing is announced twice.
+function paintActivity(state) {
+  const status = (text, className) => {
+    el.activityFigures.replaceChildren()
+    el.activityFigures.hidden = true
+    el.activityRead.hidden = true
+    el.activityState.hidden = false
+    el.activityState.className = className
+    el.activityState.textContent = text
+  }
+  if (state.phase === "reading") { status("Reading recorded activity…", "note"); return }
+  if (state.phase === "down") { status(state.activity, "miss"); return }
+  const own = state.members[0]
+  const missing = notCounted(own)
+  if (missing) { status(missing, "miss"); return }
+  const figures = [["Skill loads recorded", own.loads], ["Tool calls recorded (any tool)", own.tools], ["Skill tool calls completed", own.calls.completed], ["Skill tool calls ended in error", own.calls.error]]
+  el.activityFigures.replaceChildren(...figures.map(([name, value]) => {
+    const row = make("div", "m")
+    row.appendChild(make("dt", "", name))
+    row.appendChild(make("dd", "", String(value)))
+    return row
+  }))
+  el.activityFigures.hidden = false
+  // Zero is a recorded answer and not the absence of one: tool calls were recorded and none was a skill load.
+  el.activityState.className = "note"
+  el.activityState.hidden = own.loads !== 0
+  el.activityState.textContent = own.loads === 0 ? "0 skill loads: Loom recorded tool calls for this Session, and none was a skill load." : ""
+  el.activityRead.hidden = false
+  el.activityRead.textContent = "Read by this page at " + clock.format(state.read) + " (" + zone + "). Not updated while this page is open."
+}
+
 // Paints one Session's records; only the Session on screen is ever painted (loadStatistics drops an answer for any other).
 function paintStatistics(owner) {
   const state = owner.stats
+  paintActivity(state)
   el.statsMembers.replaceChildren()
   el.statsBody.hidden = state.phase !== "ok"
   el.statsChildren.hidden = true
@@ -1479,11 +1527,12 @@ async function loadStatistics(owner) {
   if (screen !== owner || owner.retired) return
   const read = result.status === 0 ? undefined : readStatistics(result, owner.target)
   // The summary says why too: with the disclosure closed it is all the reader sees.
-  const down = (short, text) => ({ phase: "down", short, text })
+  // "activity" is the summary's own wording of the same outcome.
+  const down = (short, text, activity) => ({ phase: "down", short, text, activity })
   holdPlace(() => {
-    owner.stats = result.status === 0 ? down("couldn't be read", "Skill-load records couldn't be read. " + noAnswer(result))
-      : !read ? down("unexpected answer", "Loom gave an unexpected answer (status " + result.status + "), so no skill-load records are shown.")
-      : read.unavailable ? down("not available", "Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.")
+    owner.stats = result.status === 0 ? down("couldn't be read", "Skill-load records couldn't be read. " + noAnswer(result), "Couldn't read recorded activity. " + noAnswer(result))
+      : !read ? down("unexpected answer", "Loom gave an unexpected answer (status " + result.status + "), so no skill-load records are shown.", "Unexpected answer. No recorded activity is shown.")
+      : read.unavailable ? down("not available", "Skill-load records aren't available for this Session right now. That is not a statement that it loaded no skills.", "Recorded activity unavailable. That is not a statement that nothing was recorded.")
       : { phase: "ok", read: new Date(), childrenRead: read.childrenRead, members: read.members }
     paintStatistics(owner)
   })
@@ -1494,6 +1543,8 @@ async function loadStatistics(owner) {
 // outstanding is dropped by loadStatistics.
 function retireStatistics() {
   if (screen) screen.retired = true
+  el.activityFigures.replaceChildren()
+  el.activity.hidden = true
   el.statsMembers.replaceChildren()
   el.statsBody.hidden = true
   el.stats.hidden = true
@@ -2269,6 +2320,8 @@ const planNote = "Intended work, as saved. Completion reports are not independen
 // about work-less groups is this page's own and follows the work sentence.
 const statsNoteLoads = "Counts are Loom's records of completed native skill tool calls that returned skill text. A load is not proof that the skill was applied."
 const statsNoteWork = "Work is the Action and task selected in the Session when the call started. A row with no work shown is not a statement that none was selected, and rows that look alike can be different work; they are not merged."
+// The summary at the top shows only this Session's own figures. It says so, and does not speak for any Session below it.
+const activityNote = "This Session's own records. Sessions below it are not included. A load is not proof the skill was applied."
 const statsNoteChild = "A child is OpenCode's creation-time child of the Session. It is not proof which call started it."
 const statsNoteBounds = "Children this site cannot read, children beyond 50, and a child's own children are not included, and their number is not shown."
 
@@ -2322,6 +2375,14 @@ ${sprite}
 <h1 id="h-session" tabindex="-1"></h1>
 <p class="note">${scope}</p>
 <p id="open-status" class="notice warn" role="status" hidden></p>
+<section id="activity" class="activity" aria-labelledby="h-activity" hidden>
+<h2 id="h-activity">Recorded activity</h2>
+<p class="label">This Session</p>
+<dl id="activity-figures" hidden></dl>
+<p id="activity-state" class="note"></p>
+<p id="activity-read" class="note" hidden></p>
+<p class="note">${activityNote}</p>
+</section>
 <nav id="family" class="family" aria-label="Related Sessions" hidden>
 <div id="parent-row" hidden><p>Parent Session</p><ul id="parent"></ul></div>
 <div id="children-row" hidden><p>Child Sessions</p><ul id="children"></ul></div>

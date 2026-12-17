@@ -227,6 +227,17 @@ the agent reported it. A tool call adds the tool name and the host's status
 record adds its verdict, as the agent's own, and the first 200 characters of its
 text.
 
+Above the Timeline and the Plan, a compact **Recorded activity** summary shows
+only the selected Session's own figures from the same read as the records
+below: skill loads recorded, tool calls recorded (any tool), and skill tool
+calls completed and ended in error. It has no figure for Sessions below it and
+no total, and the records below still list the direct child Sessions. "Not
+counted" (nothing recorded, or over Loom's counting limit) is never 0; 0 loads
+means tool calls were recorded and none was a skill load. It is read when the
+Session is opened and does not update while the page is open. This is a staged
+step toward showing own and descendant statistics separately: the descendant
+figure and the replacement of the records' child details are not built.
+
 Beside the journal, a supporting column lists the agents the loaded entries
 name, with how many loaded entries name each, the Related Actions of the
 Session and its **Skill-load records** (below about 1100 px the column becomes a
