@@ -8,16 +8,18 @@ timestamp: 2026-12-17T00:00:00Z
 
 # ARS-022 — Session identity with the exact native title
 
-**Status:** Accepted contract for implementation (realizes ADR-010). Not
-implemented. Base: local `83564f1b5ca44afad4f5a428acaecf1493b8b568`.
+**Status:** Accepted contract for implementation (realizes ADR-010), second
+revision after Critic QA `b86db0a8` (concern `75a2b3dc`). Not implemented.
+Base: local `83564f1b5ca44afad4f5a428acaecf1493b8b568`.
 
 The owner and the page must agree on one thing: how a Session is named in
 every dashboard response. Today it is `{ handle, label: "Session N" }`. After
 this change it is `{ handle, title }`, where `title` is either the exact
 current OpenCode title, read from the native record that admitted the Session
 in that same request, or `null`. The page shows `null` as **Title
-unavailable**, identifies Sessions by handle only, and never stores a title
-anywhere the browser keeps.
+unavailable**, identifies Sessions by handle only, orders title information
+per handle by when each request was sent, and never writes a title to an
+application-controlled destination such as the address or `history.state`.
 
 **Example (success).** The catalog lists a native row `{ id: "ses_a", title:
 "Fix cache expiry", … }` that `sessionIsLocal` admits. The response row is `{
@@ -75,7 +77,10 @@ SessionIdentity = { "handle": string, "title": string | null }
   table (ADR-004).
 - `title`: the result of `releasedTitle` (section 2) applied to the admitting
   record (section 3), or `null`.
-- The key `label` no longer exists anywhere in dashboard responses.
+- No Session identity carries a `label` key: the Session label and its
+  counter are retired. This concerns Session names only. Other `label`
+  keys, such as a question's choices `{ id, label }` in entry details
+  (ADR-007), are unchanged.
 
 ### 2. `releasedTitle(record)`
 
@@ -100,10 +105,45 @@ formatting characters (`Cf`) pass and are contained by the page (section 6).
 The function never inspects title content for meaning; it has no allow or
 deny list of words, agents or origins.
 
+### Title text versus independently withheld fields
+
+ADR-003, ADR-004, ARD-021 and DS-004 (addresses) keep native Session IDs,
+Location and working-directory paths and other native identifiers out of the
+site. Those are **field-provenance** rules, and they stay in force unchanged:
+no response key or value, other than a `title` value, is sourced from such a
+native field, and nothing on the site uses title text as an identifier,
+address, group, key or handle.
+
+A title is released as text under the user's grant `caeaf386`, which covers
+generated and unknown-origin titles that may contain conversation or dispatch
+excerpts. If that text itself contains something that looks like a Session
+ID, a path or a secret, it is part of the exact title and is sent as such.
+Loom neither detects nor redacts it and gives **no guarantee** that a title is
+free of identifiers, paths or secrets. This grants nothing new: the only field
+affected is `title`, and its content is exactly what the grant released.
+
+So a "no native ID or path" check is a provenance check. Test fixtures give
+native IDs and paths unique canaries that do not occur in titles; a separate
+case gives a Session a title that contains its own ID canary and the directory
+canary, and both may then appear only inside that `title` value.
+
+**Interpretation for General to confirm.** The grant also says "no raw
+identifiers". This specification reads it as "no identifier released as an
+identifier field", which the provenance rule enforces. If General or the user
+reads it as also covering text inside a title, the smallest precise decision
+is: *"When a Session's exact title contains, as text, that Session's own
+native ID or the serving instance's directory path, should the site show the
+exact title or Title unavailable?"* Only those exact values can be recognized
+deterministically; anything broader needs content heuristics, which this
+design excludes, so neither answer yields a general redaction guarantee.
+Either answer changes only `releasedTitle` (one added exact-substring step).
+Implementation may proceed on the reading above; activation of the title
+release waits for this confirmation.
+
 ### 3. Owner seam
 
 - **Handle table** (`createSessionHandles`): stores handles only. `issue(native)`
-  and `entry(native)` return `{ handle } | undefined`. The label counter is
+  and `entry(native)` return `{ handle } | undefined`. The Session-label counter is
   removed. Bounds, lifetime and disposal are unchanged.
 - **One identity function** in the owner, used by every route:
   `identity(native, admitted)` returns `SessionIdentity | undefined`.
@@ -168,24 +208,70 @@ The unavailable body stays `{"status":"unavailable"}` byte for byte.
 - **P1 Identity.** A Session is its handle. The page never compares, keys,
   sorts, deduplicates, validates consistency or builds element IDs, anchors or
   selectors from a title. Two identities with equal titles are two Sessions.
-  The `LABEL` pattern and every `label` equality check are removed; where the
-  page checked that a response belongs to the expected Session, it checks the
-  handle only. A changed title is never "This view changed".
+  The Session-label pattern (`LABEL`) and every Session-label equality check
+  are removed; where the page checked that a response belongs to the
+  expected Session, it checks the handle only. A changed title is never
+  "This view changed". Question choice labels are not Session labels and
+  are unchanged. A visible list position is context only: it is not a name,
+  not an identity and not a substitute for a missing title, and Sessions
+  with identical titles cannot be told apart by meaning.
 - **P2 Closed wire.** A response is accepted only if every `SessionIdentity`
   has exactly `handle` and `title`, and `title` is `null` or a string that
   passes steps 3–6 of section 2; Plans routes' `session` has exactly `handle`.
   Anything else is a malformed answer, handled as today.
-- **P3 Which title is shown.** Every place that names a Session with handle H
-  (rail, heading, family and statistics links, named returns such as "Back to
-  …" and "… in [title]", announcements) shows the `title` from the most recent
-  response in this page instance that carried H's `SessionIdentity`. `null`
-  shows **Title unavailable**. When a response for H is unavailable, or later
-  carries `null`, the page discards any title it held for H and every later
-  rendering for H shows **Title unavailable** until an eligible response
-  carries a title again. Titles are held only in page memory, keyed by handle,
-  at most `HANDLE_BOUND` (2000) entries, and cleared when the page's epoch
-  changes. A title from one response may be shown while a re-read of H is
-  pending; the re-read's result then replaces it.
+- **P3 One title state per handle, ordered by when requests were sent.**
+  Several requests about the same Session can be in flight at once, on
+  different routes (for example up to four entry reads, a journal read and a
+  statistics read) and they can complete in any order. The page therefore
+  orders title information by **request number**, never by arrival:
+  - **Request numbers.** One page-wide counter gives every request to a route
+    of section 4 the next integer when the page sends it. Numbers strictly
+    increase within a page instance and are never reused.
+  - **Title state.** For each handle H the page keeps one state `{ n, title }`:
+    the request number of the observation that set it and its value (a string
+    or `null`).
+  - **Observations.** A completed request with number n *observes* H when:
+    1. it is accepted under P2 and carries H's `SessionIdentity`: the value is
+       that `title`. A catalog page observes every handle it lists; a journal
+       its `session`, `parent` and `children`; an entry answer its `session`;
+       statistics its `session` and every member; `select` its subject.
+    2. it returns the unavailable body and H is its subject handle (the
+       request's `handle`) on a route that admits H natively:
+       `/catalog/session`, `/catalog/session/timeline`,
+       `/catalog/session/entry` or `/catalog/session/statistics`. The value is
+       `null`, because that body cannot be told apart from "not admitted".
+  - **Title-neutral** (no observation, state unchanged): an unavailable
+    catalog page; H's absence from a catalog page or a family list; the Plans
+    routes; handle-only links (entry links, `last_report`); a network failure;
+    a non-200 status; a malformed answer.
+  - **Apply rule.** An observation with number n replaces H's state only if n
+    is greater than H's current n; otherwise it is ignored for titles, and the
+    rest of the response is handled by the existing rules. It applies whether
+    or not the navigation that sent the request is still current.
+  - **Bound.** States are held only in page memory and cleared with the page
+    epoch. At most `HANDLE_BOUND` (2000) handles have a state. To admit a new
+    handle when full, the page drops the state with the lowest n and raises a
+    page-wide `floor` to that n. An observation for a handle without a state
+    applies only if its n is greater than `floor`. A handle without a state
+    shows **Title unavailable**.
+  - **What this guarantees.** After an observation from request m is applied
+    (a title, `null` or a rename), no answer to a request numbered below m can
+    bring back an earlier value, whatever the order of completion. A request
+    sent after request m completed reads host state at least as new as m's
+    read, assuming the host serves its own committed Session state to later
+    reads (`[unverified]` beyond the local store design; covered by the
+    installed rename proof). Two requests in flight at the same time may each
+    reflect either state, and the higher number wins until the next read. That
+    is the existing no-fence rule of ADR-005 and ADR-007: no answer claims to
+    be current when sent.
+  - **Mounted names.** Every rendered name of H (rail row, heading, family and
+    statistics links, named returns such as "Back to …" and "… in [title]",
+    and any other mounted occurrence) shows H's current state and is updated
+    in place when that state changes, whichever route or view caused the
+    change. `null` shows **Title unavailable**. An announcement uses the state
+    when it is made; spoken text is not retracted.
+  - **Named returns** keep the return target's handle (in `history.state`),
+    never its title; their text is that handle's current state.
 - **P4 Inert and isolated.** A title is inserted only as text
   (`textContent`, `createTextNode`, or a DOM property or `setAttribute` value
   such as an accessible name), never through `innerHTML`, `outerHTML`,
@@ -197,11 +283,18 @@ The unavailable body stays `{"status":"unavailable"}` byte for byte.
   (`overflow-wrap: anywhere`). No truncation, ellipsis or clamp hides part of
   it. Wording and styling of **Title unavailable**, and how lookalike links are
   distinguished, are DS-004's.
-- **P6 Not persisted by the browser.** No title is placed in the address, the
-  fragment, `history.state`, `document.title`, Web Storage, IndexedDB, cookies
-  or a cache. `history.state` keeps handles and the existing non-title fields;
-  `document.title` uses fixed text. Restoring a history entry renders titles
-  only from page memory (P3) or the entry's re-read.
+- **P6 Application-controlled destinations only.** The page never writes a
+  title to: the address or its fragment; the `history.pushState` and
+  `history.replaceState` payloads (`history.state`); `document.title`; Web
+  Storage; IndexedDB; cookies; the Cache API; or any request it sends.
+  `history.state` keeps handles and the existing non-title fields;
+  `document.title` is fixed text. Restoring a history entry renders names only
+  from the title states of P3 or from that entry's re-read. This is the whole
+  guarantee. What the browser itself keeps or exposes from page content (the
+  back-forward cache, restoring a live document, tab previews, crash reports,
+  accessibility services, extensions, translation) is outside the page's
+  control and is not claimed. `Cache-Control: no-store` governs only the HTTP
+  cache.
 
 ### 7. Persistence and logs (owner)
 
@@ -219,7 +312,9 @@ response headers. Responses keep `Cache-Control: no-store` and
 | Empty, over 512 units, lone surrogate, any `Cc`/`Zl`/`Zp`, only white space or default-ignorable characters | `null`; no reason anywhere. |
 | Markup, quotes, `&`, emoji, combining marks, bidi controls, the literal text "Title unavailable" | Exact string; rendered as inert isolated text. |
 | Stored OpenCode fallback such as `New session - 2026-12-17T09:00:00.000Z` | Exact string (it is the stored title). |
-| Session renamed since an earlier response | Next response that admits it carries the new title. |
+| Session renamed since an earlier response | Next response that admits it carries the new title; the page applies it per P3. |
+| Older answer for H completes after a newer `null`, unavailable answer or rename was applied | Ignored for titles (P3); mounted names keep the newer value. |
+| Title text contains something that looks like an ID, path or secret | Sent as part of the exact title; not detected or redacted ("Title text versus independently withheld fields"). |
 | Session moved out of scope or deleted | It is not admitted; existing rules decide unavailable or `this-instance`; never its old title. |
 | `this-instance` journal, its family links | `null`. |
 | Plans routes | `{ handle }` only. |
@@ -231,8 +326,9 @@ response headers. Responses keep `Cache-Control: no-store` and
 The owner and the page are served by the same process and change together; no
 version negotiation exists or is added. A tab loaded before an upgrade fails
 closed: the restart retires its handles (ADR-004), and its closed wire rejects
-the new shape as malformed. No persisted state carries a label, so nothing
-migrates. ARS-020's member shape and ADR-005/006/007 examples change only in
+the new shape as malformed. A `history.state` entry from before the upgrade
+that still carries a Session label belongs to an earlier page epoch and is
+rejected as today, so nothing migrates. ARS-020's member shape and ADR-005/006/007 examples change only in
 the `session` objects listed in section 5.
 
 ## Security
@@ -249,7 +345,9 @@ the `session` objects listed in section 5.
   catalog page has at most 69 rows, so title bytes stay under about 106 KB.
 - **Residual, accepted (Titles B):** title text is readable by every local
   program and every OS account that can reach loopback, and by the reader's
-  browser features and extensions like any page text.
+  browser features and extensions like any page text. Whatever the title
+  text contains is released with it (no redaction). What the browser itself
+  retains from page content is not controlled by the site (P6).
 
 ## Conformance verification
 
@@ -280,15 +378,52 @@ Implementation proof owed (not run):
      route, and assert a canary appears only in allowed positions of
      responses for admitted Sessions, never in `report()` calls, handles,
      continuations, entry handles, Store files or the ledger.
+   - Provenance guard: native IDs and paths carry their own canaries that
+     no fixture title contains, and appear in no response byte. A separate
+     Session titled with its own ID canary and the directory canary shows
+     both only inside its `title` value.
+   - Question choice `{ id, label }` in entry details is unchanged.
    - Size bound: a catalog page of 69 rows of 512-unit titles serializes
      within the computed bound.
-2. **Page tests (real page against real listener and owner).** P1–P6: no
-   "This view changed" from a rename alone; named returns and headings follow
-   P3, including discard after an unavailable answer; titles inserted as text
-   in an isolate (markup creates no element, no CSP violation, an RLO title
-   leaves "Back to …" in order); after browsing, Back/Forward, rename and
-   reload, the canary is absent from `location.href`, `history.state`,
-   `document.title`, Web Storage, IndexedDB and cookies.
+2. **Page tests (real page against real listener and owner, with a fetch
+   whose completions the test releases in a chosen order).** Each ordering
+   case is chosen so that an implementation using arrival order, first answer
+   wins, or one title state per route fails it:
+   - **Reversed completion after `null`:** send r1 (journal for H), then r2
+     (statistics for H). r2 answers `title: null` and completes first; r1
+     answers "Old" and completes second. Every mounted name of H shows
+     **Title unavailable**.
+   - **Reversed completion after unavailable:** as above with r2 an
+     unavailable answer on `/catalog/session/entry` for H. **Title
+     unavailable** stays.
+   - **Reversed completion after rename:** r1 answers "Old", r2 answers "New",
+     r2 completes first. "New" stays.
+   - **In-order control:** the same pairs completing r1 then r2 show r2's
+     value.
+   - **Across routes:** the pairs above over catalog page, journal (`session`,
+     `parent`, `children` positions), entry and statistics (`session` and a
+     member), in both roles.
+   - **Mounted update:** with H shown at once in the rail, the heading, a
+     statistics member and a named return, an observation from another route
+     updates all of them in place without navigation.
+   - **Neutral answers:** Plans answers, a network failure, a 500, a malformed
+     answer, an unavailable catalog page and H's absence from a later catalog
+     page leave H's name unchanged.
+   - **Abandoned navigation:** a higher-numbered answer from an abandoned
+     navigation still applies; a lower-numbered one still does not.
+   - **Bound and floor:** with a reduced test bound, after H's state is
+     dropped, a late lower-numbered answer for H does not apply.
+   - **Returns and history:** after Back/Forward, a named return's text comes
+     from the current state; no `history.pushState`/`replaceState` payload
+     holds a title.
+   - P1, P2, P4, P5: no "This view changed" from a rename alone; duplicate
+     titles accepted as two Sessions; a Session-label pattern no longer
+     exists while question choice labels still render; markup creates no
+     element and no CSP violation; an RLO title leaves "Back to …" in order.
+   - P6: after browsing, rename, Back/Forward and reload, a title canary is
+     absent from `location.href`, every `history.state` payload,
+     `document.title`, Web Storage, IndexedDB, cookies and the Cache API, and
+     from every request body the page sent.
 3. **Installed proof (independent reviewer, genuine host; a stub cannot
    qualify).** The ordinary installed plugin on the qualified OpenCode host, in
    an isolated disposable OpenCode data directory:
@@ -304,12 +439,17 @@ Implementation proof owed (not run):
      (over 512 units, control characters, bidi controls, markup): observed
      withheld or inert as specified; a case the host rejects is recorded as
      such, not as a pass.
-   - Canary scan of the Loom state directory, logs and the browser profile's
-     history and session files after browsing.
+   - Canary scan of the Loom state directory and logs after browsing.
+   - In a real browser, the P6 destinations (address, `history.state`
+     payloads, `document.title`, Web Storage, IndexedDB, cookies, Cache
+     API) hold no title canary after browsing, rename, Back/Forward and
+     reload. Browser-owned retention is not a pass criterion and is not
+     claimed.
    - Existing cross-origin denial and unchanged native rows, permissions and
      Loom state around browsing.
 
-Open dependency: the reconciliations listed in ADR-010 "Consequences" and in
-the handback (DS-004 wording, BR-010 slice wording, ARS-021 composition) must
-be settled by their owners before the page or the hierarchy routes depend on
-them.
+Open dependencies: the reconciliations listed in ADR-010 "Reconciliations
+needed before dependent work" (DS-004 alignment, BR-010 slice wording,
+ARS-021 composition, and General's confirmation of the "no raw identifiers"
+reading) must be settled by their owners before the page, the hierarchy
+routes or activation depend on them.

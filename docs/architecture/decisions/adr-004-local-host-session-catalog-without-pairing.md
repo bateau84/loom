@@ -157,7 +157,7 @@ eligible visibility `cbbab647`, all Sessions discoverable `26d7a2da`, grouping
   - Session handles are random and at least 128 bits. Map them to the native
     ID inside the owner and remove duplicate native IDs.
   - Name each row through ARS-022's `identity` function, with the title read
-    from the same admitted list row. No label counter and no stored title
+    from the same admitted list row. No Session-label counter and no stored title
     (ADR-010; first shipped as "Session N", stable for the owner generation).
   - Cap the map. Report `scan-incomplete` rather than evicting live handles.
     Clear the map on dispose.
@@ -261,8 +261,10 @@ the operator needs several projects in one view.
    - Sparse and empty pages are followed. The scan bound yields
      `scan-incomplete`.
    - Duplicate IDs get one handle.
-   - Paths are absent from every serialized byte. Titles follow ARS-022:
-     exact when they pass its checks, otherwise `null` (first shipped: absent).
+   - No response field other than a `title` value is sourced from a native
+     path or ID (canary provenance check). Titles follow ARS-022: exact
+     when they pass its checks, otherwise `null`; text inside a title is
+     not redacted (first shipped: no titles).
    - Selection after a Session moves away returns unavailable.
    - Handles stay stable across pages (first shipped: labels).
 3. **Installed (genuine; owner: reviewer; a stub cannot qualify):**

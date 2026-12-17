@@ -8,7 +8,8 @@ timestamp: 2026-12-17T00:00:00Z
 
 **Status:** Accepted on the user's decision (Titles B, recorded as
 `caeaf386-af94-4036-bb21-aa24f9c8f7dc` on Timeline Action
-`e3d57090-6332-4e77-9edf-b81ef452a3a5`). Not implemented. The exact contract is
+`e3d57090-6332-4e77-9edf-b81ef452a3a5`). Second revision after Critic QA
+`b86db0a8` (concern `75a2b3dc`). Not implemented. The exact contract is
 [ARS-022](../spec/ars-022-session-title-identity.md). Architecture base: local
 `83564f1b5ca44afad4f5a428acaecf1493b8b568` (published `e8e28e9`); OpenCode
 source cited at v2.5.1 `d98c6c183c72d0f9aa66108721b2a27c04936df2`.
@@ -112,10 +113,20 @@ from becoming identity, persisted state or a stale fallback?**
    unit. Bounds and hostile-input rules may withhold a title, never rewrite it.
 4. **Identity is the handle.** Titles repeat, change and can be absent.
 5. **No new persistence.** Titles must not reach Loom's disk, logs, handles or
-   continuations, nor browser state that the browser persists or syncs
-   (address, `history.state`, `document.title`, storage).
+   continuations, nor any application-controlled browser destination that
+   the browser may persist or sync (address, `history.state` payloads,
+   `document.title`, storage). What the browser itself retains from page
+   content is outside the site's control and is not claimed.
 6. **Bounded responses.** A title is arbitrary host text; one plugin rename
    must not make a page response or the DOM unbounded.
+7. **No revival.** Requests about one Session run concurrently on several
+   routes. An older answer must never bring back a title that a newer
+   `null`, unavailable answer or rename replaced, on any mounted name or
+   named return.
+8. **Release fields, not text policing.** Existing rules that keep native
+   IDs and paths out of the site govern where a field comes from. They do
+   not turn into a content filter on titles, and the site gives no
+   redaction guarantee.
 
 ## Options and comparison
 
@@ -142,6 +153,15 @@ from becoming identity, persisted state or a stale fallback?**
 | **H1. Withhold (send `null`) unless the title passes fixed checks; otherwise send it unchanged (chosen)** | Exactness holds for every title shown. A withheld title looks like any other unavailable title: no reason is disclosed. |
 | H2. Truncate, trim, normalize or replace controls | Rewrites the title; a shown string would no longer be the exact title. Truncation can split surrogate pairs. Rejected. |
 | H3. No bound | A plugin rename of megabytes would inflate every page that lists the Session. Rejected. |
+
+**How the page orders title information for one Session.**
+
+| Option | Outcome |
+| --- | --- |
+| **O1. One title state per handle, replaced only by an observation from a later-sent request (chosen)** | Page-only; no wire or owner change. Completion order cannot revive an older value. An unavailable answer about the Session counts as `null`. Overlapping requests settle on the higher number until the next read, which is ADR-005/007's existing no-fence rule. |
+| O2. Owner stamps each identity with an observation sequence | Cannot be carried by the unavailable body, which must stay byte-identical; adds owner state; exposes a request counter; still only orders reads partially when they overlap. Rejected. |
+| O3. Last arrival wins, or one state per route | Revives stale titles after `null`, unavailable or rename (Critic concern `75a2b3dc`). Rejected. |
+| O4. Serialize all requests about one Session | Delays independent reads (the page reads up to four entries at once) without improving on O1. Rejected. |
 
 The checks are fixed in ARS-022: a string of 1–512 UTF-16 code units, well
 formed (no lone surrogates), with no control characters (`Cc`) or line and
@@ -177,6 +197,23 @@ always `null`: the Session's current native state belongs to a scope this site
 cannot vouch for, and that view must name no reason. Entry links into other
 Sessions keep carrying only a handle (ADR-007).
 
+## Title text and withheld fields
+
+The rules that keep native Session IDs, Location and working-directory
+paths and other native identifiers off the site (ADR-003, ADR-004,
+ARD-021, DS-004 addresses) stay in force as **field-provenance** rules: no
+response value other than a `title` is sourced from such a field, and
+title text is never used as an identifier, address, group or key. Text
+inside an exact title is released as part of it under `caeaf386`, which
+covers excerpts of conversation and dispatch text. Loom neither detects
+nor redacts such text and gives no guarantee that a title is free of
+identifiers, paths or secrets. No new permission follows: the only field
+affected is the one the grant released. The grant's phrase "no raw
+identifiers" is read as "no identifier released as an identifier field";
+General confirms this reading or puts the precise question in ARS-022
+("Title text versus independently withheld fields") to the user before
+activation.
+
 ## Independent restrictions
 
 The user's release covers titles of individually eligible Sessions; it does
@@ -206,9 +243,9 @@ site.
 ## Consequences
 
 - **Positive:** Sessions become distinguishable. Rename shows up on the next
-  read without a "changed" interruption. The owner loses its label counter and
-  the page loses label-based consistency checks, which were proxies for handle
-  identity.
+  read without a "changed" interruption. The owner loses its Session-label
+  counter and the page loses Session-label consistency checks, which were
+  proxies for handle identity.
 - **Negative:** chat and dispatch excerpts, including anything sensitive a user
   typed into a first message, are readable by any local program and any other
   OS account that can reach loopback (ADR-004 already assumes a single-user
@@ -217,7 +254,7 @@ site.
   fixed text. Titles appear in the page DOM, so the reader's own browser
   features and extensions (translation, page capture) see them like any other
   page text.
-- **Meaning changes:** "label" (neutral, stable for the owner generation,
+- **Meaning changes:** the Session label (neutral, stable for the owner generation,
   unique) is retired. "Title" is native, mutable, non-unique display text.
   Identity is the handle alone; a title change is never "This view changed".
 - **Power and other uses:** no reader gains write or control. A local program
@@ -233,7 +270,8 @@ owners; this decision does not make them.
 
 | Item | Owner | Why |
 | --- | --- | --- |
-| DS-004: integrate amendment `3fec1958` and state that the browser tab title is fixed text, that a title from page memory may show while a re-read is pending, and what distinguishes lookalike links (the architecture supplies no extra context: no times, paths or numbers). | Designer | The page cannot implement headings, returns or `document.title` without the wording. |
+| DS-004: integrate amendment `3fec1958` and the Titles B handoff authorized by General's answer `4462fe74` (isolated branch `design/titles-b-e3d57090`; no commit there at this revision, so alignment is **pending**). It must state: the browser tab title is fixed text; a newer accepted `null`, unavailable answer or rename updates mounted names and named returns and older replies never restore stale text (ordering mechanics are ARS-022 P3); visible list positions are context only, not names or identity; identical titles cannot be told apart by meaning. The architecture supplies no extra context: no times, paths or numbers. | Designer | The page cannot implement headings, returns or `document.title` without the wording. |
+| "No raw identifiers" in the grant `caeaf386`: confirm the field-provenance reading, or put ARS-022's precise question to the user. | General | Blocks activation of the title release, not implementation. |
 | BR-010: its account of the first slice ("releases no history, title or path") stays true as history; confirm no requirement now reads it as a standing prohibition. | Requirements owner | Avoids an apparent conflict with this release. |
 | ARS-021 (proposed hierarchy routes, branch `arch/adr-009-hierarchy-stats-e3d57090`): its `identity(native)` seam must use ARS-022's identity function with the admitting record. | Architect at integration | One title source for every route. |
 
@@ -243,7 +281,9 @@ owners; this decision does not make them.
 | --- | --- | --- |
 | A title is released only for a Session the same request admitted. | The identity function takes the admitting record or nothing (ARS-022 "Source per position"). | Fake-host tests with differing records per read; installed canary scan. |
 | A hostile title cannot run script, change structure or reorder surrounding text. | Text-only insertion, closed wire validation, existing hash-based CSP, one bidirectional isolate per title. | Page tests with markup, RLO and isolate cases; installed browser run. |
-| No title is persisted by Loom or put where the browser persists or syncs it. | Exclusions in ARS-022 "Persistence and logs". | Canary scans of Store files, logs, `history.state`, address, `document.title` and storage. |
+| No title is persisted by Loom or written to an application-controlled browser destination. | ARS-022 section 7 and P6. | Canary scans of Store files and logs; checks of the address, `history.state` payloads, `document.title`, storage, cookies and Cache API. Browser-owned retention is not claimed. |
+| An older answer cannot revive a superseded title. | ARS-022 P3: per-handle state replaced only by a later-sent request's observation, with a floor for dropped states. | Reversed-completion page tests across routes (ARS-022 Conformance item 2). |
+| No field other than `title` carries a native ID or path. | Field-provenance rule ("Title text and withheld fields"). | Provenance canary tests, including a title that contains its own ID. |
 | Responses stay bounded. | 512-unit cap and fixed row bounds. | Size test at the bound. |
 | Cross-site reading is still impossible. | Listener gate unchanged (ADR-004). | Regression of the existing cross-origin tests. |
 
@@ -257,11 +297,16 @@ This decision is falsified if any of the following is observed:
 2. A shown title differs from the native string by any code unit, or a title
    failing the ARS-022 checks is sent.
 3. A title appears in Loom's Store, ledger, logs, handles, continuations or
-   entry handles, or in the browser address, `history.state`,
-   `document.title`, Web Storage, IndexedDB or cookies.
+   entry handles, or the page writes one to the address, a `history.state`
+   payload, `document.title`, Web Storage, IndexedDB, cookies or the Cache
+   API.
 4. A rename alone produces "This view changed", or two Sessions with one title
    are merged, rejected or confused.
 5. After a rename, a read of an admitted Session returns the old title.
+6. A mounted name or named return shows a value from a lower-numbered
+   request after a higher-numbered observation for that Session was
+   applied.
+7. A response field other than `title` carries a native ID or path.
 
 The proof obligations, including a real native rename in an isolated OpenCode
 data directory and hostile-title coverage guards, are listed in
