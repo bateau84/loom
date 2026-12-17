@@ -15,8 +15,8 @@ neutral catalog only; see Confirmation, item 3, for what it did and did not
 show. Grants neutral Session identities only. Grants no history content.
 
 **Workspace enforcement: see [ADR-011](adr-011-database-workspace-admission.md)
-(proposed; its route composition exists only on an isolated, unintegrated
-work branch and is not activated).** On stock 2.5.1 the native rows carry no
+(proposed; its route composition exists only on a local, unpublished
+release-candidate branch and is not activated or qualified on a real host).** On stock 2.5.1 the native rows carry no
 workspace, so `sessionIsLocal` enforces project and real path only (`dbf8781c`).
 ADR-011 adds a read-only placement snapshot of the serving host's own database
 to every admission below, and makes the catalog unavailable where that

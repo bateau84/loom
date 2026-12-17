@@ -40,14 +40,19 @@ qualification choice O4 ("Open owner questions") and
 qualification Q-W1. Implementation may be specified against this revision;
 nothing may rely on the first revision's basename binding or helper fallback.
 
-**Stage of the code (isolated, not deployed).** The reader candidate (`1d199c5`,
-section 4 reader) and the route composition below exist only as local,
-unintegrated work: the reader on branch `w3-placement-reader-candidate-e3d57090`
-and the route composition on the managed work branch
-`w6w7-route-composition-e3d57090`, which starts from that reader unchanged. Nothing
-is pushed, merged, installed or activated. The composition was tested against fake
-readers and fake verdicts only, with no database and no OpenCode host. W6 and W7
-(Confirmation) are therefore **not qualified**, and W8 has not been run here; see
+**Stage of the code (local release candidate, not deployed).** The reader
+candidate (`1d199c5`, section 4 reader), the route composition below, the
+page-scoped catalog title and unavailable-empty-scan correction (`7862b53`;
+review `0460f095`, pass for that isolated run only), the K1–K12 real-SQLite
+fixture cases (`5390aaf`, `a281948`; fixture qualification `ddb7ae69`, pass for
+`tests/placement-reader-wal-fixture-native.test.ts` only) and a test-only
+isolation of global configuration in the failed-startup tests (`9de4bc8`) are
+composed on the local branch `rc/startup-test-adr011-e3d57090`. Earlier work
+branches were `w3-placement-reader-candidate-e3d57090` (reader) and
+`w6w7-route-composition-e3d57090`. Nothing is pushed, installed or activated. The
+composition was tested against fake readers and fake verdicts; the fixture cases
+exercise the reader against real SQLite files, with no OpenCode host. W6 and W7
+(Confirmation) are therefore **not qualified**, and W8 has not been run; see
 "Implementation status (isolated route composition)".
 
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
@@ -602,10 +607,12 @@ code, never a path, ID or handle. The offline recovery scanner
 
 ## Implementation status (isolated route composition)
 
-**Stage:** local work on `w6w7-route-composition-e3d57090`, based on the reader
-candidate `1d199c5` with this decision at `21e5de8`. The reader
+**Stage:** local work, first on `w6w7-route-composition-e3d57090` (based on the
+reader candidate `1d199c5` with this decision at `21e5de8`), now composed with the
+later corrections listed under "Stage of the code" on the local release-candidate
+branch `rc/startup-test-adr011-e3d57090`. The reader
 (`src/placement-reader.ts`, `src/placement-qualification.ts`) is byte-for-byte
-unchanged. Not integrated, not deployed, not activated, not qualified.
+unchanged from `1d199c5`. Local only; not deployed, not activated, not qualified.
 
 **What exists.** One new module, `src/dashboard-placement.ts`, and a required
 `placement` dependency on the three route owners. A route cannot be built without
@@ -655,15 +662,21 @@ check behind the real catalog), and `tests/dashboard-placement-plugin-native.tes
 These show the composition, not the engine: the reader's own checks stay in
 `tests/placement-reader-native.test.ts`, whose one static assertion now names the
 dashboard's placement module as the only production importer.
+`tests/placement-reader-wal-fixture-native.test.ts` runs cases K1–K12 of the
+W2 and W7 evidence classes against real SQLite files built on the engine pinned
+in the test environment (fixture qualification `ddb7ae69`, the whole file
+only). It is fixture evidence and never stands in for a native item.
 
 **Still unproven (not claimed).**
 
 - W6 on a real host: every route against a genuine workspace row (W4's stub
   workspace provider), through the installed plugin and a browser.
-- W7 at runtime: a missing or newer migration, a changed column type and a
-  database upgraded from 2.4.2 are covered only by the reader's fake-database
-  tests; the older-`time_updated` contradiction only by the fake-reader tests
-  here, not by a genuine altered database or clock.
+- W7 at runtime: a missing or newer migration and a changed column type are
+  covered by the reader's fake-database tests and by the K1–K12 real-SQLite
+  fixture cases, not by a stock host. A database upgraded from 2.4.2 by a stock
+  2.5.1 host is not covered at all. The older-`time_updated` contradiction is
+  covered at the reader by fixture case K6 (with a supplied native reading) and
+  at the routes by the fake-reader tests, not by a stock host's database or clock.
 - W8: nothing was timed or run. The scale hold is unchanged, and so is the cost of
   one synchronous snapshot per native page and per family read on the host's thread.
 - The reader's header still says "UNCONNECTED CANDIDATE. Nothing imports this

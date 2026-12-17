@@ -69,8 +69,8 @@ Never silently declare complete coverage when membership cannot be established.
 The workspace part of this check cannot be made from native plugin reads at
 the 2.5.1 pin; for the local site it is made by the placement snapshot of
 [ADR-011](adr-011-database-workspace-admission.md) (proposed; its route
-composition exists only on an isolated, unintegrated work branch and is not
-activated).
+composition exists only on a local, unpublished release-candidate branch and is
+not activated or qualified on a real host).
 
 `core/src/plugin/host.ts:608–610`, `core/src/session/store.ts:160–201` and
 `core/src/session.ts:440–461` show optional filters and live updated-time/ID

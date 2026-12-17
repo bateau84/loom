@@ -2,6 +2,34 @@
 
 **Breaking redesign draft. Not a drop-in replacement for the old Loom bundle.**
 
+> **Experimental local release candidate. Not fully qualified, not activated.**
+> The local site admits a Session only after checking its workspace placement in
+> the serving OpenCode host's own database ([ADR-011](docs/architecture/decisions/adr-011-database-workspace-admission.md)).
+> That check works only in one narrow case, called "P1" there: **Linux x86_64,
+> the stock OpenCode 2.5.1 executable (the one SHA-256 recorded in the ADR), run
+> as `serve --stdio` with the default data path.** `OPENCODE_DB`,
+> `OPENCODE_DISABLE_CHANNEL_DB` and `OPENCODE_TEST_HOME` must be unset, and
+> `XDG_DATA_HOME` unset or absolute.
+>
+> - **Unsupported:** the background service (including with the default data
+>   path), any `OPENCODE_DB` or other data-path override (including an absolute
+>   `OPENCODE_DB` for the service), `--standalone`, any other operating system,
+>   architecture, executable or OpenCode version, and an OpenCode instance
+>   running inside a workspace. The reader has no variant for these. In each of
+>   them the placement check is unavailable, so the site does not admit Sessions
+>   from the host's records. It shows its unavailable answer, apart from the
+>   narrow fallback for facts this instance itself recorded (ADR-011 O3,
+>   unchanged and still an open owner question).
+> - **Not claimed:** the placement check has not been qualified on a real host
+>   (ADR-011 W6, W7 at runtime and W8 are not shown). The route composition was
+>   tested against fake readers and fake verdicts; the reader was additionally
+>   exercised against real SQLite fixtures (cases K1–K12), which are not a
+>   native-host result. Installed-host behavior, performance on a large Session
+>   set, and the owner questions O1 to O4 in the ADR remain open.
+> - **No activation:** this branch has not been published, installed or enabled in
+>   any normal OpenCode configuration. Do not treat it as a released or
+>   qualified build.
+
 Loom helps agents organize work, recover its context and manage owned scratch and
 work directories. OpenCode retains native permission and execution authority.
 Loom does not own agent definitions, general engineering skills, models, general
