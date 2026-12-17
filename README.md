@@ -5,9 +5,15 @@
 > **Experimental release candidate. Not fully qualified, not activated.**
 > The local site admits a Session only after checking its workspace placement in
 > the serving OpenCode host's own database ([ADR-011](docs/architecture/decisions/adr-011-database-workspace-admission.md)).
-> That check supports exactly one launch, called "P1" there: **Linux x86_64, the
-> stock OpenCode 2.5.1 executable (the one SHA-256 recorded in the ADR) running
-> `serve --stdio` with the default data path.** Stock `opencode --standalone`
+> That check supports exactly one launch, called "P1" there: **Linux x86_64, a
+> reviewed stock OpenCode build running `serve --stdio` with the default data
+> path.** The reviewed builds are listed in `src/host-version.ts`, one per
+> version profile ([ADR-012](docs/architecture/decisions/adr-012-opencode-host-compatibility-profiles.md)):
+> the stock 2.5.1 executable and, as an unreleased candidate, the npm
+> `@opencode/cli-linux-x64@2.6.1` executable, which is profiled for the
+> dashboard only. The serving process is recognised by the SHA-256 of the
+> executable it actually runs, so its location, file name, symlinks, wrapper,
+> package manager and `PATH` order do not matter. Stock `opencode --standalone`
 > starts that server, so it is supported. `OPENCODE_DB`,
 > `OPENCODE_DISABLE_CHANNEL_DB` and `OPENCODE_TEST_HOME` must be unset, and
 > `XDG_DATA_HOME` unset or absolute. The owner must not be inside a workspace.
@@ -15,8 +21,10 @@
 > - **Not supported:** the background service, with the default data path (a
 >   stock service was observed to be refused as `unsupported-launch`) or with an
 >   absolute `OPENCODE_DB`; any `OPENCODE_DB` or other data-path override; any
->   other executable (the stock 2.6.0 artifact was observed to be refused as
->   `artifact`); any other operating system or architecture; and an owner inside
+>   other build (a version without a profile, such as 2.6.0, is refused as
+>   `unsupported-host`, and a build of a profiled version with an unreviewed
+>   digest as `artifact`); any other operating system or
+>   architecture; and an owner inside
 >   a workspace. The reader has no variant for these. There the placement check
 >   is unavailable, so the site does not admit Sessions from the host's records;
 >   it shows its unavailable answer, apart from the narrow fallback for facts
@@ -161,9 +169,14 @@ agent cleanup behavior; those remain separate acceptance evidence.
 
 Qualified host: **OpenCode 2.5.1** (adoption candidate), with the plugin SDK
 kept at `@opencode/plugin@2.4.2` in `package.json` and `bun.lock`. Host and
-SDK are separate identities. Host-gated native capabilities accept exactly the
-version in `src/host-version.ts` and fail closed on any other host, including
-2.4.2 and 2.5.0. Isolated native installation, scripted-provider, question,
+SDK are separate identities. Every host-gated capability asks the frozen
+profile table in `src/host-version.ts` whether the profile of the exact
+reported version lists it, and fails closed on any other host, including
+2.4.2, 2.5.0 and 2.6.0. 2.5.1 has all four capabilities. A 2.6.1 profile exists
+as an unreleased candidate for the dashboard (workspace-placement admission and
+family links) only: semantic native read and request-local routing stay
+refused on 2.6.1, and its qualification (ADR-012 Q-H1 and the open source gaps
+G1–G3) is not complete. Isolated native installation, scripted-provider, question,
 routing guard, recovery and Stage 3/4 CI target CLI 2.5.1 with SDK 2.4.2.
 **The candidate is not permission to enable new host capabilities.**
 Qualification requires terminal checks against the exact released candidate.
@@ -317,9 +330,10 @@ exactly as recorded, its references, and links along relations Loom validated
 when it wrote the record. A record links to the observations it cites in the
 same Session, an answer to its question, and a tool finish to its start. A
 followed link has a named return to the same entry. Parent and Child Sessions
-appear as links with a named return, only on the exact OpenCode version Loom is
-qualified for (2.5.1). On any other version, family links and the journal's
-family reads are withheld, and the site does not substitute a guess.
+appear as links with a named return, only on an OpenCode version whose profile
+lists family links (2.5.1, and the 2.6.1 candidate profile). On any other
+version, family links and the journal's family reads are withheld, and the site
+does not substitute a guess.
 
 When a Session is tied to an Action with a saved Plan, a **Plan** view appears
 beside Timeline: the saved Plan as written, each task's status (Open, Reported
