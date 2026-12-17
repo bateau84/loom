@@ -21,7 +21,7 @@ An operator watching a Session asks how much skill use it recorded and how it sp
 ## Depends on
 
 - [ADR-007](/docs/architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md): the fact rule, the row bound, admission, family eligibility and the single synchronous release block.
-- [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md): the neutral catalog's handles and labels.
+- [ADR-005](/docs/architecture/decisions/adr-005-live-witnessed-session-timeline.md): the catalog's handles; Session titles follow [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md).
 - [ADR-008](/docs/architecture/decisions/adr-008-assignment-prompt-launch-and-return-sources.md): why dispatch identity, target agent and return time are unavailable.
 
 ## Scope
@@ -43,17 +43,19 @@ In: recorded successful native skill-load receipts and recorded finished tool ca
 `POST /catalog/session/statistics`, body `{ "handle": string }`, the same loopback, Origin, header and 1 KiB gate as the other routes. A missing or non-string handle is 400. Anything else that cannot be answered is the one unavailable body.
 
 ```
-{ session: { handle, label },
+{ session: { handle, title },
   children_read: boolean,            // false only when the host is not qualified; constant for a site
   members: [
-    { session: { handle, label }, relation: "selected" | "child", counted: true,
+    { session: { handle, title }, relation: "selected" | "child", counted: true,
       tool_calls_recorded: int,      // tool-finished facts, any tool
       skill_tool_calls: { completed: int, error: int },   // tool-finished facts whose tool is "skill"
       skill_loads: int | null,       // skill-loaded facts; null only when tool_calls_recorded is 0 and no skill-loaded fact exists
       groups: [ { skill, agent, work: { action, task: string | null } | null, count: int >= 1,
                   content_check: { included, not_included, not_checked } } ] }
-    | { session: { handle, label }, relation: "child", counted: false } ] }
+    | { session: { handle, title }, relation: "child", counted: false } ] }
 ```
+
+Each `session` is an ARS-022 identity: its `title` comes from this request's admission record for the selected Session and from the admitted child-list row for a child (first shipped as `label`).
 
 The groups of a member add up to its `skill_loads` and are empty when it is null. The three `content_check` values add up to the group's count. A group is one skill, one shown agent label and the Action and task the row **recorded**. That recorded identity keys and orders the groups but is never sent, and `work` is only what may be shown. So two Actions with one title stay two groups. Unscoped work, work recorded under an Action that cannot be shown, and the same Action with two tasks are also separate groups, and every group with no Action shown has `work: null`. Several groups can therefore look alike on the wire; the wire does not say which is unscoped and which is unavailable, and a reader must not merge or compare them. Order: skill, agent (by code unit), work null last, then Action title, recorded Action identity (none first), recorded task (none first). No record ID, ledger position, digest, native identifier, entry handle or skill text is sent.
 
@@ -84,7 +86,7 @@ The cases are in `tests/dashboard-statistics-native.test.ts` (with `tests/helper
 | S3 | Null, zero, error and completed-without-receipt are four different answers. |
 | S1b | Unscoped, missing-Action and same-title work are separate groups, work-less groups sort last, and no recorded identity is sent. |
 | S4 | A fork, a child elsewhere and an over-bound child are omitted and the answer equals a native list without them; a grandchild's facts are never counted; an unadmitted classification makes the answer unavailable. |
-| S4b | An ineligible child, even the first in native order, takes no handle slot or label number, before or after the selected Session's check, and a child that cannot be issued a handle spends no budget. |
+| S4b | An ineligible child, even the first in native order, takes no handle slot (no label number exists since ARS-022), before or after the selected Session's check, and a child that cannot be issued a handle spends no budget. |
 | S5 | An unqualified host reads no children and says so. |
 | S6 | An unadmitted Session has no statistics even with witnessed rows; a stale or forged handle gives the same bytes. |
 | S7 | The budget cuts in native order; hidden rows move nothing. |

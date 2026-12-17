@@ -14,6 +14,13 @@ supersedes its earlier fail `0c02f783`). The pass covers this single-owner
 neutral catalog only; see Confirmation, item 3, for what it did and did not
 show. Grants neutral Session identities only. Grants no history content.
 
+**Amended by [ADR-010](adr-010-exact-native-session-titles.md) (accepted, not
+implemented).** The user released exact current native titles for admitted
+Sessions (Titles B, `caeaf386`). The "Session N" label is replaced by the
+Session's exact current OpenCode title, or **Title unavailable**, under the
+contract in [ARS-022](../spec/ars-022-session-title-identity.md). The rules
+below say where. The installed pass above covers the neutral labels only.
+
 **Correction after installed review.** The independent installed run of
 `8d33a69` found two page defects (concern `5d03caba`): at 320 px, returning to
 the list left the opened Session's link hidden and focus on the page body; and
@@ -61,15 +68,16 @@ Opening `http://127.0.0.1:<port>/` shows the Session catalog straight away,
 with no pairing step. The catalog comes from the plugin instance that won the
 listener bind. The browser gets a project entry, one **Unknown working
 directory** group and the Sessions admitted in that instance's own live scope.
-Each Session appears only as an opaque handle with a neutral label such as
-"Session 7". Selecting a Session shows its header and says that history is not
+Each Session appears only as an opaque handle, named since ADR-010 by its
+exact current OpenCode title from the admitted row, or **Title unavailable**
+(first shipped with a neutral label such as "Session 7"). Selecting a Session shows its header and says that history is not
 available in this version. Remove the dormant pairing routes and the pairing
 page. Git history (`b0dafc7`, `3461a97`) keeps them.
 
 This is the smallest real step towards the timeline. It runs against the real
 native inventory, it proves the listener-to-owner seam that every later view
-will use, and it needs no new source authority. **Price:** the labels do not
-tell a person which Session is which. Only one OpenCode instance contributes.
+will use, and it needs no new source authority. **Price (as first shipped):** the labels did
+not tell a person which Session is which; ADR-010 replaces them with titles. Only one OpenCode instance contributes.
 Working-directory grouping and all history content remain unavailable.
 
 Example: the operator starts OpenCode in `~/src/atlas`, opens the local site
@@ -109,7 +117,7 @@ eligible visibility `cbbab647`, all Sessions discoverable `26d7a2da`, grouping
 
 | Representation | Status under the local-host audience | Why |
 | --- | --- | --- |
-| Neutral Session identities (handle, neutral label, Unknown group, continuation) | **Eligible now.** | Earlier, the blocker was binding a *paired human operator* to authority over the native inventory (ARD-021 "Which owner can say yes?"). `a47d738d` makes the recipient class the local host, and the product rule (`cbbab647`, `26d7a2da`) admits every current Session of a participating scope for identity-only browsing. The owner is the live plugin setup closure. Its scope comes from host-supplied `ctx.location` (project, workspace, directory) and it admits rows with the existing `sessionIsLocal` (`src/plugin.ts:470–474` at `3461a97`). It releases no title, path, time, parent, archive flag, activity, Action, selection or count. Software on the same account can already read the native store directly, so this adds no new reader. |
+| Session identities (handle, title per ADR-010 (first shipped as a neutral label), Unknown group, continuation) | **Eligible now.** | Earlier, the blocker was binding a *paired human operator* to authority over the native inventory (ARD-021 "Which owner can say yes?"). `a47d738d` makes the recipient class the local host, and the product rule (`cbbab647`, `26d7a2da`) admits every current Session of a participating scope for identity-only browsing. The owner is the live plugin setup closure. Its scope comes from host-supplied `ctx.location` (project, workspace, directory) and it admits rows with the existing `sessionIsLocal` (`src/plugin.ts:470–474` at `3461a97`). It releases no path, time, parent, archive flag, activity, Action, selection or count. **Title:** since ADR-010, the exact current native title of the admitted row, or `null` (ARS-022); first shipped without it. Software on the same account can already read the native store directly, so this adds no new reader. |
 | Working-directory groups | **Not supported.** All rows go under **Unknown working directory**. | Native Location is not execution cwd (ADR-003; OpenCode `schema/src/session.ts:32–62`, `core/src/session/cwd.ts:33–50`). Every admitted row already shares the owner's Location, so grouping by it would add nothing and would mislabel it. Missing capability: a host-supplied per-Session execution working directory that plugins can read `[unverified that any plugin API exposes it]`. |
 | Ordinary history, including the closed recording-fact view | **Release contract accepted; implemented, installed-reviewed (E2E-001 `46c372b5`), integrated locally and not activated.** [ADR-005](adr-005-live-witnessed-session-timeline.md) supplies the origin mechanism (host Location-bound events and an exact committed-writer witness), a private projection and the accepted release contract (§B: configured agent IDs and native Parent/Child Session links). Its route (`POST /catalog/session/timeline`) sits behind this catalog's gate and shares its handle table; the owner may issue a handle for a Session with witnessed facts without listing it in catalog pages. This catalog's listing and `select` rules are otherwise unchanged, but the page no longer calls `select` to open a Session: the journal is read for the handle alone. **Retained history:** [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md) extends the same route for an admitted Session so that it reads the Session's own retained Loom rows (`scope: retained`), with this witnessed journal kept as the fallback; implemented, passed the controlled installed review E2E-003 (assessment `8b81450e`), integrated into the local line, not activated. | The audience change removes the operator binding, not the origin requirement (`a47d738d` keeps it). The physical Store is shared across locations, and Sessions can move. So a row can be released for scope A only if its location at the time it was recorded, and the continuity of that row, are established at commit. The current recording facts do not establish this (`5317309e`; `src/store.ts:364–365,462–474`). Missing capability: **commit-time origin witness** for ordinary observations. The next independently useful slice is the one `5317309e` named: the live writer keeps an in-memory, post-commit witness of rows it committed for its own scope during this process lifetime, with no backfill and disposal on teardown. That slice gets its own decision. It is not part of this milestone. |
 | Plans and the Actions a Session is tied to | **Released by [ADR-006](adr-006-session-action-associations-and-plans.md); built; passed the controlled installed review (E2E-002); not activated.** | Replaces the earlier "Not released"; the project's own Loom Store is the source, not the native inventory. |
@@ -127,9 +135,9 @@ eligible visibility `cbbab647`, all Sessions discoverable `26d7a2da`, grouping
   A setup that loses the bind contributes nothing. Neither do other
   processes.
 - **Provider contract (in process):**
-  - `page(continuation?)` returns `{ rows: [{ handle, label }], continuation | null, coverage }`.
+  - `page(continuation?)` returns `{ rows: [{ handle, title }], continuation | null, coverage }` (ARS-022; first shipped with `label`).
   - `coverage` is one of `end-reached`, `more-available` or `scan-incomplete`.
-  - `select(handle)` returns `{ label } | unavailable`.
+  - `select(handle)` returns `{ title } | unavailable` (ARS-022; first shipped with `label`).
   - `live()` is true until `lifetime` is aborted. The listener checks it again
     when it writes a response.
   - `page` and `select` return `unavailable` once `lifetime` is aborted, and
@@ -148,8 +156,9 @@ eligible visibility `cbbab647`, all Sessions discoverable `26d7a2da`, grouping
     from the browser.
   - Session handles are random and at least 128 bits. Map them to the native
     ID inside the owner and remove duplicate native IDs.
-  - Assign the label "Session N" at first admission. It stays stable for the
-    owner generation.
+  - Name each row through ARS-022's `identity` function, with the title read
+    from the same admitted list row. No label counter and no stored title
+    (ADR-010; first shipped as "Session N", stable for the owner generation).
   - Cap the map. Report `scan-incomplete` rather than evicting live handles.
     Clear the map on dispose.
   - `select` rechecks `ctx.session.get` and `sessionIsLocal` before answering.
@@ -174,7 +183,8 @@ eligible visibility `cbbab647`, all Sessions discoverable `26d7a2da`, grouping
   `/` and carries no handle. On reload, or when a stale handle is used, start
   a fresh read at the root ("This view changed"). Show the scope note "Sessions
   from the OpenCode instance serving this page; other open instances aren't
-  included." Show labels as inert text.
+  included." Show titles as inert, isolated text and keep them out of the
+  address, `history.state` and `document.title` (ARS-022 section 6).
 
 ## Options considered
 
@@ -251,9 +261,10 @@ the operator needs several projects in one view.
    - Sparse and empty pages are followed. The scan bound yields
      `scan-incomplete`.
    - Duplicate IDs get one handle.
-   - Hostile titles and paths are absent from every serialized byte.
+   - Paths are absent from every serialized byte. Titles follow ARS-022:
+     exact when they pass its checks, otherwise `null` (first shipped: absent).
    - Selection after a Session moves away returns unavailable.
-   - Labels stay stable across pages.
+   - Handles stay stable across pages (first shipped: labels).
 3. **Installed (genuine; owner: reviewer; a stub cannot qualify):**
    - Run the ordinary installed plugin in a disposable OpenCode data
      directory with created, archived, child and unlinked Sessions.

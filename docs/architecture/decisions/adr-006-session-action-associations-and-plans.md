@@ -163,9 +163,13 @@ gate gets an empty 400.
 
 **`POST /catalog/session/actions`** `{ "handle": string, "continuation"?: string }`
 
+In both routes `session` carries the handle only: they make no native read of
+the Session, so they carry no title ([ARS-022](../spec/ars-022-session-title-identity.md)
+section 4; first shipped with the "Session N" label).
+
 ```json
 {
-  "session": { "handle": "…", "label": "Session 4" },
+  "session": { "handle": "…" },
   "actions": [
     { "handle": "…", "title": "Fix cache expiry", "goal": "…", "state": "active",
       "ties": ["plan-save", "selection"], "plan": { "state": "saved", "revision": 3 } },
@@ -189,7 +193,7 @@ gate gets an empty 400.
 
 ```json
 {
-  "session": { "handle": "…", "label": "Session 4" },
+  "session": { "handle": "…" },
   "action": { "handle": "…", "title": "Fix cache expiry" },
   "plan": {
     "state": "saved", "revision": 3, "saved_by": "planner", "progress": "shown",
@@ -503,7 +507,7 @@ the Loom Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
 | --- | --- |
 | Owner module `src/session-actions.ts`, the two `EngineeringHistory` projections and the two gated routes | Built. Reviewed on its own at `45907cd` (PASS `46a0bf26`), at the local boundary of the real Store, owner module, projection and listener. Exercised on the installed plugin through the page during the controlled installed review at `8a19251` (E2E-002, assessment `f0eddd16`, evidence `4b87696a`): the installed browser reached the real routes, and so the same owner module and projection, which are unchanged since `45907cd`. That run used a scripted model provider and no live data. |
 | The page: view links, Related Actions, Plan panels, task details, statuses, changed-view and unavailable states, Back and Forward across views | Built in t2-3 on top of `45907cd`. Passed the independent controlled installed review (E2E-002, assessment `f0eddd16`, evidence `4b87696a`) at `8a19251`, assembled with the real owner module, projection and routes; see DS-004 "Third slice". Not activated. |
-| Closed wire on the page | The page accepts only the exact answers described under "Routes and wire". Anything else (an extra key, an unknown tie, state or kind, a repeated handle, another Session's label, a revision that is not a positive integer, a parent that is not of a higher level, a dependency outside the revision) is one plain failure and nothing is rendered. |
+| Closed wire on the page | The page accepts only the exact answers described under "Routes and wire". Anything else (an extra key, an unknown tie, state or kind, a repeated handle, another Session's handle, a revision that is not a positive integer, a parent that is not of a higher level, a dependency outside the revision) is one plain failure and nothing is rendered. |
 | History entries | A Session entry records its view and, for a Plan entry, the Plans the reader had open with their revisions and which of their task details were expanded (as positions in that revision, never text), plus how many Actions had been read. Back re-reads all of it through the same routes and opens the remembered details only in a Plan whose revision is the one read. A Plan or Action that moved since, or is no longer listed, is the changed view and nothing of the old Plan is shown. No handle, title or text goes into an address. |
 | Report times | The Plan view says "Times are when Loom recorded each report". A report retained from an earlier process is shown under that wording; the Timeline's own wording about this OpenCode instance stays on the journal. |
 | Task links (Part B) | Built through ADR-007 section 4 (owner, `last_report.entry`, and the page's report link with its named return to the Plan). Passed the controlled installed review E2E-003 (assessment `8b81450e`, candidate `92e702e`: the saved Plan's task link opened the exact entry and Back returned to the task); integrated into the local line, not activated. The installed review E2E-002 above was of the Plan view without them. |

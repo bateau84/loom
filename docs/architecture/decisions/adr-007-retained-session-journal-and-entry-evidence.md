@@ -539,7 +539,7 @@ string }`, unchanged.
 
 ```json
 {
-  "session": { "handle": "…", "label": "Session 12" },
+  "session": { "handle": "…", "title": "Fix cache expiry" },
   "scope": "retained",
   "parent": null,
   "children": [],
@@ -579,7 +579,7 @@ or answer text, and `truncated` says whether it was cut. `parent` and
 
 ```json
 {
-  "session": { "handle": "…", "label": "Session 12" },
+  "session": { "handle": "…", "title": "Fix cache expiry" },
   "entry": {
     "kind": "qa", "recorded_at": "2026-12-15T12:20:00.000Z", "agent": "reviewer",
     "work": { "action": "Fix cache expiry", "task": "repro", "task_title": null, "revision": null },
@@ -661,6 +661,11 @@ entry unavailable on open, and the page shows "This view changed".
 - **Inert text:** text nodes only, never HTML, link targets or automatic links.
   Each field is bidirectionally isolated and wraps at any character, with no
   page-wide horizontal scroll at 320 CSS px with doubled text.
+- **Session names:** every `session`, `parent` and `children` identity is
+  ARS-022's `{ handle, title }`: the exact native title from this request's
+  admitting record, or `null` shown as **Title unavailable** (always `null`
+  with `this-instance`). Handles alone identify Sessions (ADR-010; first
+  shipped as "Session N" labels).
 - **Labels from the kind alone:**
   - "Observed by Loom" or "Reported by the agent, not independently checked".
   - "Reported complete" is never verified. "Host status: error" is the host's

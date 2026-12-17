@@ -27,3 +27,4 @@
 - [ARS-018 — Semantic engineering public interfaces](ars-018-semantic-engineering-interfaces.md)
 - [ARS-019 — Independent non-interactive permission admission](ars-019-independent-permission-admission.md)
 - [ARS-020 — Session skill-load statistics](ars-020-session-skill-load-statistics.md)
+- [ARS-022 — Session identity with the exact native title](ars-022-session-title-identity.md)

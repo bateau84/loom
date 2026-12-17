@@ -75,10 +75,15 @@ empty filtered pages until no continuation. Recheck scope at release and on
 selection. Never expose foreign counts or accept a browser's native cursor.
 
 Require an enforceable live owner decision for the local catalog page.
-Return only scoped selectable identities with distinct neutral labels, permitted
-directory grouping and scoped continuation. No title, path, parent, selection,
-Plan hints or activity by default. Titles can encode conversation or dispatch
-text (`core/src/session/title.ts:40–47,150–190`, `tool/plugin/subagent.ts:148`).
+Return only scoped selectable identities, permitted directory grouping and
+scoped continuation. An identity is an opaque handle named by the Session's
+exact current native title, or **Title unavailable**, taken from the record
+that admitted it ([ADR-010](adr-010-exact-native-session-titles.md); first
+shipped with distinct neutral labels). No path, parent, selection, Plan hints
+or activity by default. Titles can encode conversation or dispatch text
+(`core/src/session/title.ts:40–47,150–190`, `tool/plugin/subagent.ts:148`);
+the user released them to the local-host audience knowing this (Titles B,
+`caeaf386`).
 `schema/src/session.ts:32–62` supplies Location, not separate execution cwd
 (`core/src/session/cwd.ts:33–50`). Group by authorized working directory only;
 label Location as such if presented. Use **Unknown** for unavailable working
@@ -132,7 +137,7 @@ cannot select a non-loopback address.
 Compare the installed picker with a stable native inventory across multiple
 participating directories, including archived, inactive, child and unlinked
 rows without shares. Exercise aliases, filtered pages, changed ownership,
-foreign cursors and sensitive titles. Verify no content from listing alone.
+foreign cursors and hostile titles (ARS-022). Verify no content from listing alone.
 Test a reused child and delayed report without false call attribution. Require
 independent installed proof of the real recipient and final release, including
 revocation, changed Plan and newly denied contributor, before claiming access.

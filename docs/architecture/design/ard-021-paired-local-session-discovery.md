@@ -70,8 +70,9 @@ human input or disable later instances.
    ambiguous Host, missing or foreign Origin on POST, cross-site initiation,
    upgrades outside the private owner channel, CORS and redirects. Use
    no-store, no-referrer, no framing and a restrictive self-contained content
-   security policy. No credentials, native identifiers or labels in URLs,
-   cookies, durable browser storage, logs, tool output or evidence.
+   security policy. No credentials, native identifiers, labels or titles in URLs,
+   cookies, durable browser storage, `history.state`, `document.title`, logs,
+   tool output or evidence (titles: ARS-022).
 2. *(Withdrawn.)* The pairing exchange and desktop confirmation are removed
    (`a47d738d`). Git history (`b0dafc7`, `3461a97`) keeps them.
 3. Show **Catalog unavailable** when the owner cannot provide Sessions, not an
@@ -111,14 +112,16 @@ without exposing foreign page boundaries; bound work per request and report
 only neutral incomplete coverage if the scan cannot finish. Live order is
 not a snapshot. Recheck exact Session identity and location on selection.
 
-Return only opaque handles and distinct neutral labels for
-admitted projects and Sessions, **Unknown** and scoped navigation. No raw
-IDs, titles, parentage, archive flags, paths, timestamps, totals, activity
+Return only opaque handles for admitted projects and Sessions, a Session
+named by its exact current native title or **Title unavailable** under
+[ADR-010](../decisions/adr-010-exact-native-session-titles.md) (first shipped
+as distinct neutral labels), **Unknown** and scoped navigation. No raw
+IDs, parentage, archive flags, paths, timestamps, totals, activity
 or Plan hints. Group by a neutral directory handle only if the owner can
 authorize both actual working-directory identity and its equality relation;
 native Location alone is not execution cwd. Unknown cannot repair missing
 membership. Deduplicate by authoritative source namespace, project and
-Session identity, not by label or directory. Incomplete owner coverage is
+Session identity, never by title, label or directory. Incomplete owner coverage is
 not a complete project inventory.
 
 **Ordinary history decision, not a catalog operation.** [ADR-005](../decisions/adr-005-live-witnessed-session-timeline.md)
@@ -191,7 +194,8 @@ Observe the actual socket and process across concurrent and later starts
 and an unrelated occupant. Open the site with no pairing step and verify
 keyboard focus, selection, Back and Forward, and a fresh restart. Reject
 cross-origin requests, wrong Host and any request after disposal. Inspect
-complete responses, logs and state: no native identifiers, titles or paths,
+complete responses, logs and state: no native identifiers or paths, titles
+only as ARS-022 allows,
 no changed work, permissions, dispatch or Loom selection. The checks listed in
 [ADR-004](../decisions/adr-004-local-host-session-catalog-without-pairing.md)
 "Confirmation" are the current release criteria for the catalog slice.
@@ -200,7 +204,7 @@ For release, require a real bound owner as a positive control. Compare the
 native inventory of that scope with the browser: aliases, archived children,
 unplanned work and sparse pages. Verify genuine keyboard selection, Unknown
 grouping and no content. Challenge a foreign location, forged handle, stale
-page, owner exit and hostile title. Inspect headers, bytes, errors and
+page, owner exit and hostile title (withheld or inert per ARS-022). Inspect headers, bytes, errors and
 continuations for leaks. For history separately compare the authorized shared
 projection and deny a changed contributor, missing provenance or enriched
 input. A universal denial cannot pass either positive control. Revisit the

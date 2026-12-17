@@ -321,7 +321,7 @@ be planned, so the user chose the occurrence-bound rule.
   is needed to follow the rule.
 - The catalog is unchanged (ADR-004). A fresh catalog page lists only Sessions
   currently in this instance's scope, and `select` still rechecks the current
-  location for the label (`src/session-catalog.ts:116–131`). So after a move or
+  location for the label, now the title under ADR-010 (`src/session-catalog.ts:116–131`). So after a move or
   deletion the Session is reachable only through a handle the browser already
   holds from this owner generation. Whether a moved or deleted Session should
   stay discoverable in a fresh catalog is a separate, open product question; the
@@ -353,12 +353,14 @@ adds no capture, no persistence, no Store schema change and no change to witness
 admission. No installed Loom serves it until General activates it.
 
 **What a reader sees.** For one Session reached by a catalog handle: its
-neutral label, an ordered list of facts (fixed kind, recorded time and agent),
+name (in this scope always **Title unavailable**, ADR-010; first shipped as a
+neutral label), an ordered list of facts (fixed kind, recorded time and agent),
 at most one Parent Session link, and Child Session links. One fixed coverage
 note, identical for every Session, is part of the page, not the response:
 "Shows only activity this OpenCode instance recorded and could verify. Earlier
 work, other instances and some later activity may be missing." Example: a
-reviewer's journal shows "Session 4 · Parent: Session 2", then
+reviewer's journal shows "Session 4 · Parent: Session 2" (neutral labels as
+first shipped; under ADR-010 both read **Title unavailable** in this scope), then
 "tool started · 12:01 · reviewer", "review lens loaded · 12:02 · reviewer",
 "assessment · 12:07 · reviewer".
 
@@ -372,14 +374,15 @@ sent). This section describes `scope: this-instance`, the fallback.*
 
 | Field | Source | Rule |
 | --- | --- | --- |
-| Session label and handle | The catalog's existing handle map (ADR-004) | Same random handle and "Session N" label. |
+| Session handle and title | The catalog's existing handle map (ADR-004); title per [ARS-022](../spec/ars-022-session-title-identity.md) | Same random handle. The title is always `null` in this scope (ADR-010); first shipped as the "Session N" label. |
 | Fact kind | Witness admitted row, kind reported at INSERT and compared across the verified prefix | The closed list in "Private projection". Rows of other kinds or phases are left out. |
 | Recorded time | `created_at` of the verified row | ISO-8601 as stored. No other time. |
 | Agent (A1) | The top-level `agent` string in the same stored row bytes that `sessionTimeline` hashed and parsed (`src/engineering-history.ts:422` at `19268df`). The bound routes write it from host input at occurrence: tool hooks `event.agent` (`packages/core/src/tool.ts:247–256`), Loom tools `toolContext.agent` (`src/plugin.ts:683`), companions `tool.agent` (`src/review-companions.ts:166`), skill receipts the paired start's agent. | Show the exact string when it matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, otherwise the fixed label `Agent`. No trimming, case folding or normalization. It is the configured agent definition that executed the call, not a person or model, and not the Session's current agent. |
-| Parent / Child link (B1) | OpenCode Session `parentID` and `fork` (`schema/src/session.ts:32–38`) | See "Family links". Labels are only "Parent Session" / "Child Session" plus the target's "Session N". |
+| Parent / Child link (B1) | OpenCode Session `parentID` and `fork` (`schema/src/session.ts:32–38`) | See "Family links". Labels are only "Parent Session" / "Child Session" plus the target's name, which in this scope is always **Title unavailable** (ARS-022; first shipped as "Session N"). |
 
 **Never in the response:** record IDs, ledger sequence numbers, Store IDs,
-native Session IDs, tool names, skill names, lens names, tool outcome, titles,
+native Session IDs, tool names, skill names, lens names, tool outcome, titles
+(the identity `title` of ARS-022 is always `null` here),
 paths, authored text, questions, answers, verdicts, counts, gaps, per-row
 placeholders, assignment, dispatch, completion or return claims. Paging uses an
 opaque continuation like the catalog's, bound to the owner generation, the
@@ -395,7 +398,7 @@ A link from child C to parent P exists only when all of these hold:
    so each journal is independently eligible here.
 3. Both have a handle in the catalog's handle map. The owner may issue a handle
    for a Session with admitted rows through the catalog's own map (same handle
-   and label rules, same bound); this does not add it to catalog pages. If the
+   rules, same bound; no title in this scope, ARS-022); this does not add it to catalog pages. If the
    bound is reached, omit the link.
 
 The child's view shows its Parent link; the parent's view lists Child links for
@@ -471,9 +474,9 @@ Response:
 
 ```json
 {
-  "session": { "handle": "…", "label": "Session 4" },
-  "parent": { "handle": "…", "label": "Session 2" },
-  "children": [{ "handle": "…", "label": "Session 7" }],
+  "session": { "handle": "…", "title": null },
+  "parent": { "handle": "…", "title": null },
+  "children": [{ "handle": "…", "title": null }],
   "facts": [{ "kind": "tool-started", "recorded_at": "2026-12-15T12:01:00.000Z", "agent": "reviewer" }],
   "continuation": null
 }
