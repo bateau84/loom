@@ -6,7 +6,7 @@
 // the candidate reader (see `evaluateGate` in the helper). On any other engine these cases are skipped, or, with LOOM_ADR011_K_REHEARSAL=1,
 // run as a REHEARSAL whose titles say "NOT EVIDENCE". The only always-run tests are the gate itself and cross-checks of the test constants.
 import { afterEach, describe, expect, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
@@ -61,9 +61,10 @@ function expectUnavailable(fixture: Fixture, reader: PlacementReader, reason: Pl
 }
 
 /** The positive control, in the same run: available, the pinned reads, the expected rows, the expected admissions. */
-async function expectPositive(options: FixtureOptions | undefined, bound?: { fixture: Fixture; reader: PlacementReader }) {
+async function expectPositive(options: FixtureOptions | undefined, bound?: { fixture: Fixture; reader: PlacementReader }, arm?: (fixture: Fixture) => void) {
   const fixture = bound?.fixture ?? createFixture(options)
   const reader = bound?.reader ?? (await bind(fixture)).reader
+  arm?.(fixture) // the positive's own one-property setup (K12 symlink: a hard link to the same held inode)
   expect(reader.engine).toEqual({ sqliteVersion: PIN.sqlite })
   const { result, rows } = rowsOf(reader)
   expect(Object.keys(rows).sort()).toEqual(["ses_foreign", "ses_moved", "ses_new", "ses_ok", "ses_placed"]) // ses_gone has no row
@@ -83,6 +84,8 @@ async function expectPositive(options: FixtureOptions | undefined, bound?: { fix
 type Negative = Readonly<{
   /** The positive control's fixture (default fixture when omitted). */
   positive?: FixtureOptions
+  /** Applied to the positive control before its read, for a positive that differs from the negative only by what `arm` does. */
+  positiveArm?: (fixture: Fixture) => void
   /** The negative fixture: differs from the positive in ONE property. Defaults to the positive. */
   negative?: FixtureOptions
   /** A one-property change to the negative's files after it was built and the reader was bound, before the read. */
@@ -94,7 +97,7 @@ type Negative = Readonly<{
   host?: Parameters<Fixture["host"]>[0]
 }>
 async function discriminate(c: Negative) {
-  await expectPositive(c.positive)
+  await expectPositive(c.positive, undefined, c.positiveArm)
   disposeAllFixtures()
   const fixture = createFixture(c.negative ?? c.positive)
   const { reader, rec } = await bind(fixture, c.host)
@@ -185,17 +188,18 @@ suite(`K1-K5 migration inventory and schema (W7, fixture)${TAG}`, () => {
   const COLUMNS: Column[] = ["id", "project_id", "workspace_id", "directory", "time_updated"]
   // `id` becomes BLOB (its seeds are text, which an INTEGER primary key would refuse); the others swap TEXT and INTEGER.
   const CHANGED: Record<Column, string> = { id: "BLOB", project_id: "INTEGER", workspace_id: "INTEGER", directory: "INTEGER", time_updated: "TEXT" }
+  // Each K5 negative seeds the same Sessions as its positive (a missing column keeps the rows of the remaining columns), so only the schema differs.
+  const sameRows = (fixture: Fixture) => expect(fixture.holder().query("SELECT count(*) AS n FROM session_v2").get()).toEqual({ n: DEFAULT_SESSIONS.length })
   for (const column of COLUMNS) {
     test(`K5 ${column} declared ${CHANGED[column]} instead of its pinned type is a schema refusal, not latched${TAG}`, async () => {
-      await discriminate({ negative: { schema: { types: { [column]: CHANGED[column] } } }, reason: "schema" })
+      sameRows((await discriminate({ negative: { schema: { types: { [column]: CHANGED[column] } } }, reason: "schema" })).fixture)
     })
-    // A missing column cannot keep the seeded Sessions (their INSERT names the column), so this fixture also has no rows; the schema decision never reads them.
     test(`K5 ${column} missing is a schema refusal, not latched${TAG}`, async () => {
-      await discriminate({ negative: { schema: { types: { [column]: null } }, sessions: [] }, reason: "schema" })
+      sameRows((await discriminate({ negative: { schema: { types: { [column]: null } } }, reason: "schema" })).fixture)
     })
   }
   test(`K5 id declared TEXT but not the primary key is a schema refusal, not latched${TAG}`, async () => {
-    await discriminate({ negative: { schema: { idPrimaryKey: false } }, reason: "schema" })
+    sameRows((await discriminate({ negative: { schema: { idPrimaryKey: false } }, reason: "schema" })).fixture)
   })
   test(`K5 (positive variant) lower-case declared types are the same types and are available${TAG}`, async () => {
     const fixture = createFixture({ schema: { types: { id: "text", project_id: "text", workspace_id: "text", directory: "text", time_updated: "integer" } } })
@@ -227,22 +231,35 @@ consumerSuite(`K6-K7 eligibility over a real snapshot (section 6, fixture)${TAG}
   })
 
   // One property per deviating Session; the control row of the same fixture stays eligible, and a fixture without the deviation admits both.
-  const deviations: [string, SessionSeed | undefined][] = [
-    ["a non-null workspace_id", { id: "ses_x", updated: 100, workspace: "wrk_1" }],
-    ["an empty-string workspace_id (typeof text, not null)", { id: "ses_x", updated: 100, workspace: "" }],
-    ["another directory", { id: "ses_x", updated: 100, directory: "/work/elsewhere" }],
-    ["another project", { id: "ses_x", updated: 100, project: "prj_other" }],
-    ["no row at all (deleted)", undefined],
+  // `row` is what the snapshot must show for the deviating Session (undefined: no row), so the refusal is the consumer's verdict on a READY, AVAILABLE snapshot.
+  const deviations: [string, SessionSeed | undefined, Record<string, unknown> | undefined][] = [
+    ["a non-null workspace_id", { id: "ses_x", updated: 100, workspace: "wrk_1" }, { workspaceType: "text", projectID: PROJECT, directory: WORK }],
+    ["an empty-string workspace_id (typeof text, not null)", { id: "ses_x", updated: 100, workspace: "" }, { workspaceType: "text", projectID: PROJECT, directory: WORK }],
+    ["another directory", { id: "ses_x", updated: 100, directory: "/work/elsewhere" }, { workspaceType: "null", projectID: PROJECT, directory: "/work/elsewhere" }],
+    ["another project", { id: "ses_x", updated: 100, project: "prj_other" }, { workspaceType: "null", projectID: "prj_other", directory: WORK }],
+    ["no row at all (deleted)", undefined, undefined],
   ]
-  for (const [name, deviating] of deviations) {
-    test(`K7 ${name}: that Session is refused and the other in the same snapshot is unaffected${TAG}`, async () => {
+  const expectReady = (reader: PlacementReader, rec: Recorder, snapshots: number) => {
+    expect(reader.state()).toBe("ready") // not latched, not disposed
+    expect(rec.opens).toHaveLength(snapshots) // one snapshot per admission, each of which opened and closed cleanly
+    expect(rec.closes).toBe(snapshots)
+  }
+  for (const [name, deviating, row] of deviations) {
+    test(`K7 ${name}: that Session is refused and the other in the same snapshot is unaffected, on a ready reader and an available snapshot${TAG}`, async () => {
       const control = createFixture({ sessions: [{ id: "ses_ok", updated: 100 }, { id: "ses_x", updated: 100 }] })
-      const { reader: controlReader } = await bind(control)
-      expect(admission(controlReader, ["ses_ok", "ses_x"]).admitted).toEqual(["ses_ok", "ses_x"])
+      const { reader: controlReader, rec: controlRec } = await bind(control)
+      expect(admission(controlReader, ["ses_ok", "ses_x"])).toEqual({ reports: [], admitted: ["ses_ok", "ses_x"] })
+      expectReady(controlReader, controlRec, 1)
       const fixture = createFixture({ sessions: [{ id: "ses_ok", updated: 100 }, ...(deviating ? [deviating] : [])] })
       const { reader, rec } = await bind(fixture)
-      expect(admission(reader, ["ses_ok", "ses_x"])).toEqual({ reports: [], admitted: ["ses_ok"] })
-      expect(rec.opens).toHaveLength(1) // one snapshot for both
+      // The reader's own answer first: available, ready, with the deviating row exactly as seeded.
+      const seen = rowsOf(reader, ["ses_ok", "ses_x"])
+      expect(seen.rows.ses_ok).toMatchObject({ workspaceType: "null", projectID: PROJECT, directory: WORK })
+      if (row) expect(seen.rows.ses_x).toMatchObject(row)
+      else expect(seen.rows.ses_x).toBeUndefined()
+      expectReady(reader, rec, 1)
+      expect(admission(reader, ["ses_ok", "ses_x"])).toEqual({ reports: [], admitted: ["ses_ok"] }) // an available verdict that omits only the deviating Session
+      expectReady(reader, rec, 2)
     })
   }
 
@@ -318,8 +335,45 @@ suite(`K8-K12 section 3 refusals on real files, descriptors and lock rows (W2, f
     expect(ownLocks(fixture.R)).toEqual([])
   })
 
-  test(`K12 R a symlink to the database is refused (file-identity) before any open${TAG}`, async () => {
-    await discriminate({ negative: { symlinkR: true }, reason: "file-identity", opensNothing: true })
+  // R is renamed AFTER the holder opened it, so the holder keeps the inode and R-wal / R-shm stay at their names. The negative then puts a symlink at R;
+  // the positive puts a hard link to the same inode there. Both leave every sidecar, descriptor and lock row intact and R's target regular, sound and held,
+  // so the symlink is the only difference.
+  const target = (fixture: Fixture) => join(fixture.data, "real.db")
+  const moveHeldR = (fixture: Fixture) => renameSync(fixture.R, target(fixture))
+  test(`K12 R a symlink to the held database, with intact sidecars, is refused (file-identity) before any open; a hard link to the same inode is the matching positive${TAG}`, async () => {
+    const { fixture, reader } = await discriminate({
+      positiveArm: fixture => {
+        moveHeldR(fixture)
+        linkSync(target(fixture), fixture.R)
+        expect(lstatSync(fixture.R).isSymbolicLink()).toBe(false)
+        expect(statSync(fixture.R).ino).toBe(statSync(target(fixture)).ino)
+      },
+      arm: fixture => {
+        moveHeldR(fixture)
+        symlinkSync("real.db", fixture.R)
+        expect(lstatSync(fixture.R).isSymbolicLink()).toBe(true)
+        // The target is not the reason: regular, ours, not group- or other-writable, non-empty, held by this process with the SHARED lock.
+        const facts = lstatSync(target(fixture), { bigint: true })
+        expect(facts.isFile()).toBe(true)
+        expect(Number(facts.mode) & 0o022).toBe(0)
+        expect(facts.size > 0n).toBe(true)
+        expect(statSync(fixture.R, { bigint: true }).ino).toBe(facts.ino) // R resolves to the very inode the holder keeps
+        expect(descriptorsOf(target(fixture))).toHaveLength(1)
+        expect(ownLocks(target(fixture))).toEqual(["POSIX READ 1073741826-1073742335"])
+        // The sidecars are intact at R's names: regular, held, with the byte-128 lock; nothing is absent.
+        for (const sidecar of [fixture.wal, fixture.shm]) {
+          expect(lstatSync(sidecar).isFile()).toBe(true)
+          expect(descriptorsOf(sidecar).length).toBeGreaterThan(0)
+        }
+        expect(ownLocks(fixture.shm)).toContain("POSIX READ 128-128")
+        expect(fixture.files()).toEqual(["opencode.db", "opencode.db-shm", "opencode.db-wal", "real.db"])
+      },
+      reason: "file-identity", opensNothing: true,
+    })
+    // The symlink alone caused it: replacing it by a hard link to the same inode recovers on the same reader.
+    rmSync(fixture.R)
+    linkSync(target(fixture), fixture.R)
+    expect(rowsOf(reader).result.available).toBe(true)
   })
 
   for (const [name, path, mode] of [

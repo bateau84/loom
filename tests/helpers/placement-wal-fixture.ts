@@ -12,7 +12,7 @@
 // probe's answer is replaced (see `recorder`); the engine under test is otherwise the real one, which is why a rehearsal is no evidence for 3.53.4.
 import { Database, constants } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { bindPlacementReaderOnHost, PLACEMENT_SQL, realPlacementHost, type PlacementHost, type PlacementReader, type PlacementSqlite, type PlacementStatement } from "../../src/placement-reader.js"
@@ -181,8 +181,6 @@ export type FixtureOptions = Readonly<{
    * `descriptors-only`: persistent WAL sidecars exist and this process holds plain read-only descriptors of all three files, but no SQLite connection, so no lock rows.
    */
   holder?: Holder
-  /** R is a symlink to the database file in the same directory (the holder opened it through R). */
-  symlinkR?: boolean
 }>
 const PERSIST_WAL = constants.SQLITE_FCNTL_PERSIST_WAL
 
@@ -228,14 +226,15 @@ function populate(db: Database, options: FixtureOptions) {
   db.run(sessionsDdl(options.schema))
   db.run("BEGIN")
   for (const id of options.migrations ?? MIGRATION_IDS) db.query("INSERT INTO migration (id) VALUES (?)").run(id)
+  // Every Session is seeded into whatever columns the table has, so a fixture with a missing column keeps the same rows as its positive.
   const present = (Object.keys(PINNED_TYPES) as Column[]).filter(name => !(options.schema?.types && options.schema.types[name] === null))
-  if (present.length === 5) {
-    for (const seed of options.sessions ?? DEFAULT_SESSIONS) {
-      db.query("INSERT INTO session_v2 (id, project_id, workspace_id, directory, time_updated) VALUES (?, ?, ?, ?, ?)").run(
-        seed.id, seed.project === undefined ? PROJECT : seed.project, seed.workspace === undefined ? null : seed.workspace,
-        seed.directory === undefined ? WORK : seed.directory, seed.updated ?? 100,
-      )
+  const insert = db.query(`INSERT INTO session_v2 (${present.join(", ")}) VALUES (${present.map(() => "?").join(", ")})`)
+  for (const seed of options.sessions ?? DEFAULT_SESSIONS) {
+    const values: Record<Column, string | number | null> = {
+      id: seed.id, project_id: seed.project === undefined ? PROJECT : seed.project, workspace_id: seed.workspace === undefined ? null : seed.workspace,
+      directory: seed.directory === undefined ? WORK : seed.directory, time_updated: seed.updated ?? 100,
     }
+    insert.run(...present.map(name => values[name]))
   }
   db.run("COMMIT")
 }
@@ -252,7 +251,6 @@ export function createFixture(options: FixtureOptions = {}): Fixture {
   let holder: Database | undefined
   let disposed = false
 
-  if (options.symlinkR) symlinkSync(join(data, "real.db"), R)
   let creator: Database | undefined = new Database(R, { create: true })
   opened.add(creator)
   populate(creator, options)
