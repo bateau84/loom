@@ -1,0 +1,650 @@
+// Mock-only checks of the ADR-011 sections 3-5 candidate. No database is opened: the host is a fake that
+// reproduces the Bun/SQLite contracts the module depends on (typed-array size, status codes, close(true)
+// refusing unfinalized statements) and records every effect.
+import { test, expect, describe } from "bun:test"
+import { readFileSync } from "node:fs"
+import {
+  bindPlacementReader, isPlacementSql, PLACEMENT_QUALIFICATION, PLACEMENT_SQL, placementRowsSql,
+  type FileFacts, type FileIdentity, type PlacementDatabase, type PlacementHost, type PlacementReader,
+} from "../src/placement-reader.js"
+
+const PERSIST_WAL_OP = 10
+const HOME = "/home/fixture"
+const R = `${HOME}/.local/share/opencode/opencode.db`
+const DEV = (0xfcn << 8n) | 1n // major fc, minor 01, as W1 observed
+const INO = { main: 101n, wal: 102n, shm: 103n }
+const facts = (ino: bigint): FileFacts => ({ dev: DEV, ino, regular: true, uid: 1000, mode: 0o100600, size: 4096n })
+const MAIN_LOCK = "1: POSIX  ADVISORY  READ  4242 fc:01:101 1073741826 1073742335"
+const SHM_LOCK = "2: POSIX  ADVISORY  READ  4242 fc:01:103 128 128"
+const HOST_SQL = [
+  PLACEMENT_SQL.queryOnly, PLACEMENT_SQL.busyTimeout, PLACEMENT_SQL.trustedSchema, PLACEMENT_SQL.journalSizeLimit,
+  PLACEMENT_SQL.begin, PLACEMENT_SQL.migrations, PLACEMENT_SQL.sessionColumns, "ROWS", PLACEMENT_SQL.journalMode, PLACEMENT_SQL.commit,
+]
+type Conn = "memory" | "host"
+type Hooks = Partial<{
+  open(conn: Conn): void
+  prepare(conn: Conn, sql: string): void
+  values(conn: Conn, sql: string): void
+  finalize(conn: Conn, sql: string): void
+  close(conn: Conn): void
+  fileControl(call: "set" | "query", arg: Int32Array): number | void
+  lstat(path: string): void
+}>
+const columns = (): unknown[][] => [["id", "text", 1], ["project_id", "text", 0], ["workspace_id", "text", 0], ["directory", "text", 0], ["time_updated", "integer", 0], ["title", "text", 0]]
+
+function fixture(options: { cmdline?: string[]; env?: Record<string, string>; digest?: string } = {}) {
+  const log: string[] = []
+  const calls = { lstat: 0, descriptors: 0, locks: 0, hash: 0, envNames: new Set<string>() }
+  const hooks: Hooks = {}
+  const world = {
+    files: new Map<string, FileFacts | undefined>([[R, facts(INO.main)], [`${R}-wal`, facts(INO.wal)], [`${R}-shm`, facts(INO.shm)]]),
+    fds: [{ dev: DEV, ino: 7n }, { dev: DEV, ino: INO.main }, { dev: DEV, ino: INO.wal }, { dev: DEV, ino: INO.shm }] as FileIdentity[],
+    locks: [MAIN_LOCK, SHM_LOCK, "3: FLOCK  ADVISORY  WRITE 4242 fc:01:9 0 EOF", "4: POSIX  ADVISORY  READ  777 fc:01:101 1073741826 1073742335", "garbled"],
+    realpath: (path: string) => path,
+    version: "3.53.4" as unknown,
+    journalSizeLimit: -1 as unknown,
+    journalMode: "wal" as unknown,
+    migrations: [...PLACEMENT_QUALIFICATION.migrationIDs] as unknown[],
+    columns: columns(),
+    sessions: new Map<string, unknown[]>([["ses_a", ["prj_1", "null", "/work/a", 5]], ["ses_b", ["prj_1", "null", "/work/b", 6]], ["ses_c", ["prj_1", "text", "/work/c", 7]]]),
+    rowsOverride: undefined as unknown[][] | undefined,
+    descriptorsThrow: false,
+    locksThrow: false,
+    persist: false,
+    paramsSeen: [] as string[][],
+  }
+  const respond = (sql: string, params: string[]): unknown[][] => {
+    switch (sql) {
+      case PLACEMENT_SQL.engineVersion: return [[world.version]]
+      case PLACEMENT_SQL.busyTimeout: return [[0]]
+      case PLACEMENT_SQL.journalSizeLimit: return [[world.journalSizeLimit]]
+      case PLACEMENT_SQL.migrations: return world.migrations.map(id => [id])
+      case PLACEMENT_SQL.sessionColumns: return world.columns
+      case PLACEMENT_SQL.journalMode: return [[world.journalMode]]
+      case PLACEMENT_SQL.queryOnly: case PLACEMENT_SQL.trustedSchema: case PLACEMENT_SQL.begin: case PLACEMENT_SQL.commit: case PLACEMENT_SQL.rollback: return []
+      default:
+        world.paramsSeen.push(params)
+        return world.rowsOverride ?? params.flatMap(id => (world.sessions.has(id) ? [[id, ...world.sessions.get(id)!]] : []))
+    }
+  }
+  const database = (conn: Conn): PlacementDatabase => {
+    hooks.open?.(conn)
+    log.push(`open:${conn}`)
+    let pending = 0
+    return {
+      prepare(sql) {
+        log.push(`prepare:${conn}:${sql}`)
+        hooks.prepare?.(conn, sql)
+        pending++
+        return {
+          values: (...params) => { log.push(`values:${conn}:${sql}`); hooks.values?.(conn, sql); return respond(sql, params) },
+          finalize: () => { log.push(`finalize:${conn}:${sql}`); pending--; hooks.finalize?.(conn, sql) },
+        }
+      },
+      // Bun 38afee6c JSSQLStatement.cpp:1936-1960: a typed array under 8 bytes throws; SQLite reads/writes the first int; status 0 = SQLITE_OK.
+      fileControl(op, arg) {
+        if (arg.byteLength < 8) throw new Error("TypedArray must be at least 8 bytes")
+        const call = arg[0]! < 0 ? "query" : "set"
+        log.push(`fileControl:${call}:${op}`)
+        const forced = hooks.fileControl?.(call, arg)
+        if (forced !== undefined) return forced
+        if (op !== PERSIST_WAL_OP) return 12
+        if (call === "query") arg[0] = world.persist ? 1 : 0
+        else world.persist = arg[0] !== 0
+        return 0
+      },
+      close(throwOnError) {
+        log.push(`close:${conn}:${throwOnError}`)
+        if (pending > 0 && throwOnError) throw new Error("cannot close with unfinalized statements")
+        hooks.close?.(conn)
+      },
+    }
+  }
+  const host: PlacementHost = {
+    platform: "linux", pid: 4242, uid: 1000,
+    homedir: () => HOME,
+    env: name => { calls.envNames.add(name); return options.env?.[name] },
+    cmdline: () => options.cmdline ?? ["/opt/opencode", "serve", "--stdio", "--port", "0"],
+    executableSha256: async () => { calls.hash++; return options.digest ?? PLACEMENT_QUALIFICATION.artifactSha256 },
+    realpath: path => world.realpath(path),
+    lstat: path => { calls.lstat++; hooks.lstat?.(path); return world.files.get(path) },
+    descriptorTargets: () => { calls.descriptors++; if (world.descriptorsThrow) throw new Error("fd table unreadable"); return world.fds },
+    locks: () => { calls.locks++; if (world.locksThrow) throw new Error("locks unreadable"); return world.locks.join("\n") },
+    sqlite: { persistWalOp: PERSIST_WAL_OP, openReadOnly: path => { log.push(`path:${path}`); return database("host") }, openMemory: () => database("memory") },
+  }
+  const count = (prefix: string) => log.filter(entry => entry.startsWith(prefix)).length
+  const hostSql = () => log.filter(entry => entry.startsWith("prepare:host:")).map(entry => entry.slice("prepare:host:".length))
+  const bind = async (lifetime = new AbortController().signal) => {
+    const binding = await bindPlacementReader({ workspaceID: undefined, lifetime }, host)
+    if (!binding.bound) throw new Error(`unbound: ${binding.reason}`)
+    return binding.reader
+  }
+  return { host, world, hooks, log, calls, count, hostSql, bind }
+}
+const IDS = ["ses_a", "ses_b", "ses_c"]
+const unavailable = (reader: PlacementReader, reason: string, latched = false) => {
+  const result = reader.read(IDS)
+  expect(result).toMatchObject({ available: false, reason, latched })
+  return result
+}
+
+describe("binding (ADR section 1 and 2, P1 only)", () => {
+  test("a stock stdio launch with the default path binds, hashing the executable once and reading no database file", async () => {
+    const f = fixture()
+    const reader = await f.bind()
+    expect(f.calls).toMatchObject({ hash: 1, lstat: 0, descriptors: 0, locks: 0 })
+    expect(f.log).toEqual([])
+    expect(reader.read(IDS).available).toBe(true)
+    expect(reader.read(IDS).available).toBe(true)
+    expect(f.calls.hash).toBe(1)
+    expect([...f.calls.envNames].sort()).toEqual(["OPENCODE_DB", "OPENCODE_DISABLE_CHANNEL_DB", "OPENCODE_TEST_HOME", "XDG_DATA_HOME"])
+    expect(f.log.filter(entry => entry.startsWith("path:"))).toEqual([`path:${R}`, `path:${R}`])
+  })
+
+  test("an absolute XDG_DATA_HOME moves the derived path with it and is normalized as the host does", async () => {
+    const f = fixture({ env: { XDG_DATA_HOME: "/srv/data/../xdg/" } })
+    f.world.files = new Map([["/srv/xdg/opencode/opencode.db", facts(INO.main)], ["/srv/xdg/opencode/opencode.db-wal", facts(INO.wal)], ["/srv/xdg/opencode/opencode.db-shm", facts(INO.shm)]])
+    expect((await f.bind()).read(IDS).available).toBe(true)
+    expect(f.log).toContain("path:/srv/xdg/opencode/opencode.db")
+  })
+
+  const launches: [string, string[]][] = [
+    ["a bare executable", ["/opt/opencode"]], ["foreground serve", ["/opt/opencode", "serve", "--port", "0"]],
+    ["service mode", ["/opt/opencode", "serve", "--service"]], ["stdio and service", ["/opt/opencode", "serve", "--stdio", "--service"]],
+    ["another command", ["/opt/opencode", "run", "--stdio"]], ["an extra flag", ["/opt/opencode", "serve", "--stdio", "--extra"]],
+    ["a repeated stdio", ["/opt/opencode", "serve", "--stdio", "--stdio"]], ["a repeated port", ["/opt/opencode", "serve", "--stdio", "--port", "1", "--port", "2"]],
+    ["a non-numeric port", ["/opt/opencode", "serve", "--stdio", "--port", "x"]], ["a port without a value", ["/opt/opencode", "serve", "--stdio", "--port"]],
+    ["a hostname that is a flag", ["/opt/opencode", "serve", "--stdio", "--hostname", "--stdio"]], ["flags before serve", ["/opt/opencode", "--stdio", "serve"]],
+  ]
+  for (const [name, cmdline] of launches) {
+    test(`refuses ${name}`, async () => {
+      const f = fixture({ cmdline })
+      expect(await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-launch" })
+      expect(f.calls.hash).toBe(0)
+    })
+  }
+  for (const cmdline of [["/opt/opencode", "serve", "--stdio"], ["/opt/opencode", "serve", "--stdio", "--port=0", "--hostname=127.0.0.1"], ["/opt/opencode", "serve", "--hostname", "127.0.0.1", "--stdio", "--port", "4096"]]) {
+    test(`accepts ${cmdline.slice(1).join(" ")}`, async () => {
+      expect((await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, fixture({ cmdline }).host)).bound).toBe(true)
+    })
+  }
+
+  const configs: [string, Record<string, string>][] = [
+    ["OPENCODE_DB set", { OPENCODE_DB: "/tmp/x.db" }], ["OPENCODE_DB set but empty", { OPENCODE_DB: "" }],
+    ["OPENCODE_DISABLE_CHANNEL_DB set", { OPENCODE_DISABLE_CHANNEL_DB: "1" }], ["OPENCODE_TEST_HOME set", { OPENCODE_TEST_HOME: "/tmp/h" }],
+    ["a relative XDG_DATA_HOME", { XDG_DATA_HOME: "relative-data" }], ["an empty XDG_DATA_HOME", { XDG_DATA_HOME: "" }],
+  ]
+  for (const [name, env] of configs) {
+    test(`refuses ${name}`, async () => {
+      const f = fixture({ env })
+      expect(await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-config" })
+      expect(f.calls.hash).toBe(0)
+    })
+  }
+
+  test("refuses a relative home directory, a non-linux platform, a placed owner, an aborted lifetime, a symlinked data directory and a foreign or unreadable executable", async () => {
+    const bind = (host: PlacementHost, workspaceID?: string, lifetime = new AbortController().signal) => bindPlacementReader({ workspaceID, lifetime }, host)
+    const base = fixture().host
+    expect(await bind({ ...base, homedir: () => "relative/home" })).toEqual({ bound: false, reason: "unsupported-config" })
+    expect(await bind({ ...base, platform: "darwin" })).toEqual({ bound: false, reason: "platform" })
+    expect(await bind(base, "wrk_1")).toEqual({ bound: false, reason: "owner-placed" })
+    const aborted = new AbortController()
+    aborted.abort()
+    expect(await bind(base, undefined, aborted.signal)).toEqual({ bound: false, reason: "stopped" })
+    expect(await bind({ ...base, realpath: () => "/elsewhere" })).toEqual({ bound: false, reason: "data-directory" })
+    expect(await bind({ ...base, realpath: () => { throw new Error("ENOENT") } })).toEqual({ bound: false, reason: "data-directory" })
+    expect(await bind(fixture({ digest: "0".repeat(64) }).host)).toEqual({ bound: false, reason: "artifact" })
+    expect(await bind({ ...base, executableSha256: async () => { throw new Error("EACCES") } })).toEqual({ bound: false, reason: "artifact" })
+  })
+
+  test("a lifetime aborted while the executable is being hashed does not bind", async () => {
+    const controller = new AbortController()
+    const host = { ...fixture().host, executableSha256: async () => { controller.abort(); return PLACEMENT_QUALIFICATION.artifactSha256 } }
+    expect(await bindPlacementReader({ workspaceID: undefined, lifetime: controller.signal }, host)).toEqual({ bound: false, reason: "stopped" })
+  })
+})
+
+describe("one snapshot (ADR section 4)", () => {
+  test("returns the placement rows with the evidence a W3 observer compares, and a clean connection lifecycle", async () => {
+    const f = fixture()
+    const result = (await f.bind()).read(IDS)
+    expect(result).toEqual({
+      available: true,
+      rows: [
+        { id: "ses_a", projectID: "prj_1", workspaceType: "null", directory: "/work/a", timeUpdated: 5 },
+        { id: "ses_b", projectID: "prj_1", workspaceType: "null", directory: "/work/b", timeUpdated: 6 },
+        { id: "ses_c", projectID: "prj_1", workspaceType: "text", directory: "/work/c", timeUpdated: 7 },
+      ],
+      evidence: {
+        sqliteVersion: "3.53.4", persistWal: { setStatus: 0, queryStatus: 0, flag: 1 }, journalSizeLimit: -1,
+        files: { main: "fc:01:101", wal: "fc:01:102", shm: "fc:01:103" },
+      },
+    })
+    expect(f.hostSql()).toEqual(HOST_SQL.map(sql => (sql === "ROWS" ? placementRowsSql(3) : sql)))
+    expect(f.world.paramsSeen).toEqual([IDS])
+    // Every statement is prepared, executed and finalized before the next; each connection ends with close(true).
+    const perStatement = (conn: Conn) => f.log.filter(entry => /^(prepare|values|finalize):/.test(entry) && entry.includes(`:${conn}:`))
+    for (const conn of ["memory", "host"] as const) {
+      const events = perStatement(conn).map(entry => entry.split(":")[0])
+      expect(events.length % 3).toBe(0)
+      for (let index = 0; index < events.length; index += 3) expect(events.slice(index, index + 3)).toEqual(["prepare", "values", "finalize"])
+    }
+    expect(f.log.filter(entry => entry.startsWith("close:"))).toEqual(["close:memory:true", "close:host:true"])
+  })
+
+  test("the engine version is executed on a :memory: connection, never on the host database, before the host database opens", async () => {
+    const f = fixture()
+    ;(await f.bind()).read(IDS)
+    expect(f.log.slice(0, 5)).toEqual(["open:memory", `prepare:memory:${PLACEMENT_SQL.engineVersion}`, `values:memory:${PLACEMENT_SQL.engineVersion}`, `finalize:memory:${PLACEMENT_SQL.engineVersion}`, "close:memory:true"])
+    expect(f.hostSql()).not.toContain(PLACEMENT_SQL.engineVersion)
+  })
+
+  test("persistent WAL is set and read back through 8-byte buffers (set [1,0], query [-1,0]) before any host statement", async () => {
+    const f = fixture()
+    const seen: number[][] = []
+    f.hooks.fileControl = (_call, arg) => { seen.push([arg.byteLength, arg[0]!, arg[1]!]) }
+    ;(await f.bind()).read(IDS)
+    expect(seen).toEqual([[8, 1, 0], [8, -1, 0]])
+    const hostLog = f.log.slice(f.log.indexOf("open:host"))
+    expect(hostLog.slice(0, 3)).toEqual(["open:host", `fileControl:set:${PERSIST_WAL_OP}`, `fileControl:query:${PERSIST_WAL_OP}`])
+    expect(f.world.persist).toBe(true)
+  })
+
+  const persistFailures: [string, NonNullable<Hooks["fileControl"]> | (() => never)][] = [
+    ["the set call throws", call => { if (call === "set") throw new Error("SQLITE_ERROR /home/fixture/opencode.db secret") }],
+    ["the query call throws", call => { if (call === "query") throw new Error("boom") }],
+    ["the set call returns SQLITE_NOTFOUND", call => (call === "set" ? 12 : undefined)],
+    ["the query call returns a non-zero status", call => (call === "query" ? 1 : undefined)],
+    ["the read-back slot is 0", (call, arg) => { if (call === "query") { arg[0] = 0; return 0 } }],
+    ["the read-back slot is 2", (call, arg) => { if (call === "query") { arg[0] = 2; return 0 } }],
+  ]
+  for (const [name, hook] of persistFailures) {
+    test(`is unavailable, runs no host statement and still closes, when ${name}`, async () => {
+      const f = fixture()
+      f.hooks.fileControl = hook as NonNullable<Hooks["fileControl"]>
+      const reader = await f.bind()
+      const result = unavailable(reader, "persist-wal")
+      expect(f.hostSql()).toEqual([])
+      expect(f.log).toContain("close:host:true")
+      expect(JSON.stringify(result)).not.toMatch(/fixture|secret|boom/)
+      f.hooks.fileControl = undefined
+      expect(reader.read(IDS).available).toBe(true) // ADR: unavailable, not latched
+    })
+  }
+
+  for (const [name, value] of [["zero", 0], ["positive", 1048576], ["missing", undefined], ["a string", "-1"]] as const) {
+    test(`a non-negative journal_size_limit (${name}) is unavailable and is never set`, async () => {
+      const f = fixture()
+      f.world.journalSizeLimit = value
+      const reader = await f.bind()
+      unavailable(reader, "journal-size-limit")
+      expect(f.hostSql().at(-1)).toBe(PLACEMENT_SQL.journalSizeLimit)
+      expect(f.hostSql().some(sql => /journal_size_limit\s*=/.test(sql))).toBe(false)
+      expect(f.log).toContain("close:host:true")
+    })
+  }
+
+  test("up to 50 IDs are bound as parameters, never interpolated; anything else is refused before any effect", async () => {
+    const f = fixture()
+    const reader = await f.bind()
+    const fifty = Array.from({ length: 50 }, (_, index) => `ses_${index}`)
+    expect(reader.read(fifty).available).toBe(true)
+    const sql = f.hostSql().find(entry => entry.startsWith("SELECT id, project_id"))!
+    expect(sql).toBe(placementRowsSql(50))
+    expect(sql.match(/\?/g)).toHaveLength(50)
+    expect(sql).not.toContain("ses_")
+    expect(f.world.paramsSeen).toEqual([fifty])
+    const before = f.log.length
+    for (const ids of [[], [...fifty, "ses_50"], [""], [5 as unknown as string]]) expect(reader.read(ids)).toMatchObject({ available: false, reason: "invalid-ids", latched: false })
+    expect(f.log).toHaveLength(before)
+    expect(f.calls.lstat).toBe(4 * 2) // the one successful read: R, -wal, -shm and -journal, before and after the connection
+  })
+
+  test("a version other than 3.53.4 is unavailable, reports the observed version and never opens the host database", async () => {
+    const f = fixture()
+    f.world.version = "3.54.1"
+    expect(unavailable(await f.bind(), "engine-version")).toMatchObject({ evidence: { sqliteVersion: "3.54.1" } })
+    expect(f.log).not.toContain("open:host")
+    expect(f.calls.lstat).toBe(0)
+  })
+})
+
+describe("snapshot validation (ADR section 4 steps 4-7)", () => {
+  const present = (id: string) => PLACEMENT_QUALIFICATION.migrationIDs.filter(entry => entry !== id)
+  const migrationCases: [string, () => unknown[], string][] = [
+    ["a missing inventory ID", () => present("20260823191254_nullable_workspace_binding"), "migration-inventory"],
+    ["an ID newer than the inventory", () => [...PLACEMENT_QUALIFICATION.migrationIDs, "20270101000000_future"], "migration-inventory"],
+    ["a non-string ID", () => [...PLACEMENT_QUALIFICATION.migrationIDs, 7], "migration-inventory"],
+    ["more than 1,000 rows", () => [...PLACEMENT_QUALIFICATION.migrationIDs, ...Array.from({ length: 926 }, (_, index) => `2025${String(index).padStart(10, "0")}_legacy`)], "migration-inventory"],
+  ]
+  for (const [name, ids, reason] of migrationCases) {
+    test(`${name} is unavailable and rolled back`, async () => {
+      const f = fixture()
+      f.world.migrations = ids()
+      unavailable(await f.bind(), reason)
+      expect(f.hostSql().slice(-2)).toEqual([PLACEMENT_SQL.migrations, PLACEMENT_SQL.rollback])
+    })
+  }
+  test("older unknown legacy IDs are allowed (database upgraded from earlier releases)", async () => {
+    const f = fixture()
+    f.world.migrations = ["20250101000000_legacy", ...PLACEMENT_QUALIFICATION.migrationIDs, "0001_older"]
+    expect((await f.bind()).read(IDS).available).toBe(true)
+  })
+
+  const schemaCases: [string, (rows: unknown[][]) => unknown[][]][] = [
+    ["id is INTEGER", rows => rows.map(row => (row[0] === "id" ? ["id", "integer", 1] : row))],
+    ["id is not the primary key", rows => rows.map(row => (row[0] === "id" ? ["id", "text", 0] : row))],
+    ["workspace_id is missing", rows => rows.filter(row => row[0] !== "workspace_id")],
+    ["time_updated is TEXT", rows => rows.map(row => (row[0] === "time_updated" ? ["time_updated", "text", 0] : row))],
+    ["a column type is not a string", rows => rows.map(row => (row[0] === "directory" ? ["directory", null, 0] : row))],
+  ]
+  for (const [name, change] of schemaCases) {
+    test(`unavailable when ${name}`, async () => {
+      const f = fixture()
+      f.world.columns = change(columns())
+      unavailable(await f.bind(), "schema")
+    })
+  }
+
+  test("unavailable unless the journal mode is wal", async () => {
+    const f = fixture()
+    f.world.journalMode = "delete"
+    unavailable(await f.bind(), "journal-mode")
+    f.world.journalMode = "WAL"
+    expect((await f.bind()).read(IDS).available).toBe(true)
+  })
+
+  const rowCases: [string, unknown[][]][] = [
+    ["a row for an ID that was not requested", [["ses_x", "prj_1", "null", "/d", 1]]],
+    ["a repeated row", [["ses_a", "prj_1", "null", "/d", 1], ["ses_a", "prj_1", "null", "/d", 1]]],
+    ["a non-integer time_updated", [["ses_a", "prj_1", "null", "/d", "5"]]],
+    ["a fractional time_updated", [["ses_a", "prj_1", "null", "/d", 1.5]]],
+    ["a non-string typeof", [["ses_a", "prj_1", null, "/d", 1]]],
+    ["a numeric project", [["ses_a", 3, "null", "/d", 1]]],
+  ]
+  for (const [name, rows] of rowCases) {
+    test(`${name} is unavailable`, async () => {
+      const f = fixture()
+      f.world.rowsOverride = rows
+      unavailable(await f.bind(), "row-shape")
+    })
+  }
+  test("NULL project and directory are returned as null, a deleted Session simply has no row", async () => {
+    const f = fixture()
+    f.world.sessions.set("ses_a", [null, "null", null, 9])
+    expect((await f.bind()).read(["ses_a", "ses_gone"])).toMatchObject({ available: true, rows: [{ id: "ses_a", projectID: null, directory: null, timeUpdated: 9 }] })
+  })
+})
+
+describe("proof of a live WAL connection (ADR section 3)", () => {
+  const edit = (change: (world: ReturnType<typeof fixture>["world"]) => void, reason: string) => async () => {
+    const f = fixture()
+    change(f.world)
+    unavailable(await f.bind(), reason)
+    expect(f.log).not.toContain("open:host")
+  }
+  const without = (ino: bigint) => (world: ReturnType<typeof fixture>["world"]) => { world.fds = world.fds.filter(fd => fd.ino !== ino) }
+  const cases: [string, Parameters<typeof edit>[0], string][] = [
+    ["R is a symlink", w => w.files.set(R, { ...facts(INO.main), regular: false }), "file-identity"],
+    ["R is missing", w => w.files.set(R, undefined), "file-identity"],
+    ["R is empty", w => w.files.set(R, { ...facts(INO.main), size: 0n }), "file-identity"],
+    ["R-wal is missing", w => w.files.set(`${R}-wal`, undefined), "file-identity"],
+    ["R-shm is missing", w => w.files.set(`${R}-shm`, undefined), "file-identity"],
+    ["R-wal is not a regular file", w => w.files.set(`${R}-wal`, { ...facts(INO.wal), regular: false }), "file-identity"],
+    ["R belongs to another user", w => w.files.set(R, { ...facts(INO.main), uid: 0 }), "file-identity"],
+    ["R-shm is group-writable", w => w.files.set(`${R}-shm`, { ...facts(INO.shm), mode: 0o100620 }), "file-identity"],
+    ["R-wal is world-writable", w => w.files.set(`${R}-wal`, { ...facts(INO.wal), mode: 0o100602 }), "file-identity"],
+    ["a rollback journal exists", w => w.files.set(`${R}-journal`, facts(104n)), "file-identity"],
+    ["this process holds no descriptor of R", without(INO.main), "descriptors"],
+    ["this process holds no descriptor of R-wal", without(INO.wal), "descriptors"],
+    ["this process holds no descriptor of R-shm", without(INO.shm), "descriptors"],
+    ["a descriptor has the right inode on another device", w => { w.fds = [...w.fds.filter(fd => fd.ino !== INO.main), { dev: DEV + 1n, ino: INO.main }] }, "descriptors"],
+    ["the descriptor table is unreadable", w => { w.descriptorsThrow = true }, "proc-unreadable"],
+    ["/proc/locks is unreadable", w => { w.locksThrow = true }, "proc-unreadable"],
+    ["no lock row exists", w => { w.locks = [] }, "locks"],
+    ["the R lock belongs to another process", w => { w.locks = [MAIN_LOCK.replace("4242", "999"), SHM_LOCK] }, "locks"],
+    ["the R lock is on another inode", w => { w.locks = [MAIN_LOCK.replace(":101", ":555"), SHM_LOCK] }, "locks"],
+    ["the R lock is on another device", w => { w.locks = [MAIN_LOCK.replace("fc:01", "fc:02"), SHM_LOCK] }, "locks"],
+    ["the R lock is a WRITE lock", w => { w.locks = [MAIN_LOCK.replace("READ ", "WRITE"), SHM_LOCK] }, "locks"],
+    ["the R lock covers other bytes", w => { w.locks = [MAIN_LOCK.replace("1073741826", "1073741827"), SHM_LOCK] }, "locks"],
+    ["the R lock ends early", w => { w.locks = [MAIN_LOCK.replace("1073742335", "1073742334"), SHM_LOCK] }, "locks"],
+    ["the R lock is a FLOCK", w => { w.locks = [MAIN_LOCK.replace("POSIX ", "FLOCK "), SHM_LOCK] }, "locks"],
+    ["the R-shm lock is missing", w => { w.locks = [MAIN_LOCK] }, "locks"],
+    ["the R-shm lock is on byte 129", w => { w.locks = [MAIN_LOCK, SHM_LOCK.replace("128 128", "129 129")] }, "locks"],
+    ["the R-shm lock covers a range", w => { w.locks = [MAIN_LOCK, SHM_LOCK.replace("128 128", "128 135")] }, "locks"],
+    ["the R-shm lock is on R-wal's inode", w => { w.locks = [MAIN_LOCK, SHM_LOCK.replace(":103", ":102")] }, "locks"],
+  ]
+  for (const [name, change, reason] of cases) test(`unavailable (${reason}) and opens no host database when ${name}`, edit(change, reason))
+  test("the lock rows may carry waiter prefixes and other lock kinds without confusing the proof", async () => {
+    const f = fixture()
+    f.world.locks = ["9: -> POSIX  ADVISORY  WRITE 4242 fc:01:555 0 EOF", MAIN_LOCK, "5: OFDLCK ADVISORY READ -1 fc:01:101 0 EOF", SHM_LOCK, "6: LEASE  ACTIVE  READ  4242 fc:01:101 0 EOF"]
+    expect((await f.bind()).read(IDS).available).toBe(true)
+  })
+})
+
+describe("failure lifecycle (ADR section 4)", () => {
+  const rolledBack = (index: number) => index > HOST_SQL.indexOf(PLACEMENT_SQL.begin)
+  for (const [index, expected] of HOST_SQL.entries()) {
+    const sqlOf = (ids: string[]) => (expected === "ROWS" ? placementRowsSql(ids.length) : expected)
+    test(`a statement that throws at step ${index + 1} (${expected === "ROWS" ? "session rows" : expected}) finalizes everything, rolls back an open transaction, closes with close(true) and does not latch`, async () => {
+      const f = fixture()
+      let armed = true
+      f.hooks.values = (conn, sql) => { if (armed && conn === "host" && sql === sqlOf(IDS)) { armed = false; throw Object.assign(new Error("failure at /home/fixture/opencode.db secret"), { code: "SQLITE_BUSY" }) } }
+      const reader = await f.bind()
+      const result = unavailable(reader, "busy")
+      expect(JSON.stringify(result)).not.toMatch(/fixture|secret/)
+      const prepared = f.log.filter(entry => entry.startsWith("prepare:host:")), finalized = f.log.filter(entry => entry.startsWith("finalize:host:"))
+      expect(finalized.map(entry => entry.replace("finalize", "prepare"))).toEqual(prepared)
+      expect(f.hostSql().includes(PLACEMENT_SQL.rollback)).toBe(rolledBack(index) && index < HOST_SQL.length)
+      expect(f.log.filter(entry => entry === "close:host:true")).toHaveLength(1)
+      expect(f.log.at(-1)).toBe("close:host:true")
+      expect(reader.state()).toBe("ready")
+      expect(reader.read(IDS).available).toBe(true) // the next read starts from nothing
+    })
+  }
+
+  test("a generic statement error is a fixed code that carries no message", async () => {
+    const f = fixture()
+    f.hooks.values = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.migrations) throw Object.assign(new Error("no such table: migration in /home/fixture"), { code: "SQLITE_ERROR" }) }
+    expect(JSON.stringify(unavailable(await f.bind(), "sqlite-error"))).not.toContain("fixture")
+    f.hooks.values = () => { throw new TypeError("secret") }
+    expect(JSON.stringify(unavailable(await f.bind(), "internal-error"))).not.toContain("secret")
+  })
+
+  test("a prepare that throws leaves nothing to finalize and still closes", async () => {
+    const f = fixture()
+    f.hooks.prepare = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.migrations) throw new Error("prepare failed") }
+    unavailable(await f.bind(), "internal-error")
+    expect(f.hostSql().slice(-2)).toEqual([PLACEMENT_SQL.migrations, PLACEMENT_SQL.rollback])
+    expect(f.log.at(-1)).toBe("close:host:true")
+  })
+
+  test("an open failure is unavailable with nothing to close and no latch", async () => {
+    const f = fixture()
+    f.hooks.open = conn => { if (conn === "host") throw new Error("unable to open /home/fixture/opencode.db") }
+    const reader = await f.bind()
+    expect(JSON.stringify(unavailable(reader, "open-failed"))).not.toContain("fixture")
+    expect(f.log.filter(entry => entry.startsWith("close:host"))).toEqual([])
+    f.hooks.open = undefined
+    expect(reader.read(IDS).available).toBe(true)
+  })
+
+  const latching: [string, Hooks, string][] = [
+    ...HOST_SQL.map((expected): [string, Hooks, string] => [`finalize of ${expected === "ROWS" ? "the session rows statement" : expected} throws`, { finalize: (conn, sql) => { if (conn === "host" && sql === (expected === "ROWS" ? placementRowsSql(3) : expected)) throw new Error("finalize") } }, "host"]),
+    ["finalize of the version query throws", { finalize: conn => { if (conn === "memory") throw new Error("finalize") } }, "memory"],
+    ["close of the host connection throws", { close: conn => { if (conn === "host") throw new Error("close") } }, "host"],
+    ["close of the version connection throws", { close: conn => { if (conn === "memory") throw new Error("close") } }, "memory"],
+  ]
+  for (const [name, hooks, where] of latching) {
+    test(`${name}: lifecycle-failure, latched for the owner's lifetime, no further connection`, async () => {
+      const f = fixture()
+      Object.assign(f.hooks, hooks)
+      const reader = await f.bind()
+      unavailable(reader, "lifecycle-failure", true)
+      expect(reader.state()).toBe("latched")
+      expect(f.log.filter(entry => entry.startsWith("close:")).at(-1)).toBe(`close:${where}:true`) // closure was still attempted
+      if (where === "memory") expect(f.log).not.toContain("open:host")
+      const opened = f.log.filter(entry => entry.startsWith("open:")).length
+      for (const _ of [1, 2]) expect(reader.read(IDS)).toMatchObject({ available: false, reason: "latched", latched: true })
+      expect(f.log.filter(entry => entry.startsWith("open:")).length).toBe(opened)
+      f.hooks.finalize = f.hooks.close = undefined
+      expect(reader.read(IDS)).toMatchObject({ reason: "latched" }) // not cleared by recovery
+    })
+  }
+
+  test("a failing ROLLBACK latches too, and the original failure is not what is reported", async () => {
+    const f = fixture()
+    f.hooks.values = (conn, sql) => { if (conn === "host" && (sql === PLACEMENT_SQL.migrations || sql === PLACEMENT_SQL.rollback)) throw new Error("x") }
+    const reader = await f.bind()
+    unavailable(reader, "lifecycle-failure", true)
+    expect(f.log.at(-1)).toBe("close:host:true")
+  })
+
+  test("a close(true) that sees an unfinalized statement is a lifecycle failure (the fake mirrors Bun's refusal)", async () => {
+    const f = fixture()
+    const original = f.host.sqlite.openReadOnly
+    const leaking: PlacementHost = { ...f.host, sqlite: { ...f.host.sqlite, openReadOnly: path => { const db = original(path); return { ...db, prepare: sql => { const statement = db.prepare(sql); return { values: (...params) => statement.values(...params), finalize: () => { if (sql !== PLACEMENT_SQL.commit) statement.finalize() } } } } } } }
+    const binding = await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, leaking)
+    if (!binding.bound) throw new Error("unbound")
+    expect(binding.reader.read(IDS)).toMatchObject({ available: false, reason: "lifecycle-failure", latched: true })
+  })
+
+  test("a read started from inside a snapshot is refused", async () => {
+    const f = fixture()
+    let reader: PlacementReader | undefined, inner: unknown
+    f.hooks.values = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.begin) inner = reader!.read(IDS) }
+    reader = await f.bind()
+    expect(reader.read(IDS).available).toBe(true)
+    expect(inner).toMatchObject({ available: false, reason: "reentrant" })
+  })
+})
+
+describe("retained host locks and identities (ADR section 4 step 8)", () => {
+  test("identical identities and lock rows after the connection closes", async () => {
+    const f = fixture()
+    expect((await f.bind()).read(IDS).available).toBe(true)
+    expect(f.calls).toMatchObject({ descriptors: 2, locks: 2 }) // before and after
+  })
+  test("a close that drops the host's lock rows is detected, discards the rows and latches", async () => {
+    const f = fixture()
+    f.hooks.close = conn => { if (conn === "host") f.world.locks = [SHM_LOCK] }
+    const reader = await f.bind()
+    expect(unavailable(reader, "post-close-locks", true)).not.toHaveProperty("rows")
+    unavailable(reader, "latched", true)
+  })
+  test("a changed set of lock rows (even an extra one) after close latches", async () => {
+    const f = fixture()
+    f.hooks.close = conn => { if (conn === "host") f.world.locks = [...f.world.locks, "8: POSIX  ADVISORY  READ  4242 fc:01:101 5 6"] }
+    unavailable(await f.bind(), "post-close-locks", true)
+  })
+  const identity: [string, (world: ReturnType<typeof fixture>["world"]) => void][] = [
+    ["R-wal is replaced by another file", w => { w.files.set(`${R}-wal`, facts(902n)) }],
+    ["R is replaced by another file", w => { w.files.set(R, facts(901n)) }],
+    ["R-shm disappears", w => { w.files.set(`${R}-shm`, undefined) }],
+    ["a rollback journal appears", w => { w.files.set(`${R}-journal`, facts(904n)) }],
+    ["a descriptor of R-wal disappears", w => { w.fds = w.fds.filter(fd => fd.ino !== INO.wal) }],
+  ]
+  for (const [name, change] of identity) {
+    test(`discards the snapshot when ${name} while it was open, without latching`, async () => {
+      const f = fixture()
+      f.hooks.close = conn => { if (conn === "host") change(f.world) }
+      const reader = await f.bind()
+      expect(unavailable(reader, "post-close-identity")).not.toHaveProperty("rows")
+      expect(reader.state()).toBe("ready")
+    })
+  }
+  test("a failed snapshot still has its locks re-verified, and lock loss outranks the snapshot failure", async () => {
+    const f = fixture()
+    f.world.journalMode = "delete"
+    f.hooks.close = conn => { if (conn === "host") f.world.locks = [] }
+    unavailable(await f.bind(), "post-close-locks", true)
+  })
+})
+
+describe("stop gate (ADR section 4)", () => {
+  const untouched = (f: ReturnType<typeof fixture>) => { expect(f.log).toEqual([]); expect(f.calls).toMatchObject({ lstat: 0, descriptors: 0, locks: 0 }) }
+  test("after dispose every read is unavailable and touches nothing", async () => {
+    const f = fixture()
+    const reader = await f.bind()
+    reader.dispose()
+    expect(reader.state()).toBe("disposed")
+    for (const _ of [1, 2]) expect(reader.read(IDS)).toMatchObject({ available: false, reason: "disposed", latched: true })
+    untouched(f)
+  })
+  test("an aborted owner lifetime refuses before any effect and stays refused", async () => {
+    const f = fixture()
+    const controller = new AbortController()
+    const reader = await f.bind(controller.signal)
+    expect(reader.read(IDS).available).toBe(true)
+    f.log.length = 0
+    controller.abort()
+    expect(reader.read(IDS)).toMatchObject({ available: false, reason: "disposed", latched: true })
+    expect(reader.state()).toBe("disposed")
+    expect(f.log).toEqual([])
+  })
+  test("a stop that arrives while section 3 is running prevents the host database from opening", async () => {
+    const f = fixture()
+    const controller = new AbortController()
+    f.hooks.lstat = () => controller.abort()
+    unavailable(await f.bind(controller.signal), "disposed", true)
+    expect(f.log).not.toContain("open:host")
+  })
+  test("dispose wins over a latch and a latch survives dispose", async () => {
+    const f = fixture()
+    const reader = await f.bind()
+    f.hooks.close = conn => { if (conn === "host") throw new Error("close") }
+    unavailable(reader, "lifecycle-failure", true)
+    reader.dispose()
+    expect(reader.read(IDS)).toMatchObject({ reason: "disposed" })
+  })
+})
+
+describe("static constraints on the module", () => {
+  const source = readFileSync(new URL("../src/placement-reader.ts", import.meta.url), "utf8")
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
+
+  test("the SQL allowlist is exactly ADR section 4 plus its read-only journal_size_limit, ROLLBACK and the :memory: version query", () => {
+    expect(PLACEMENT_SQL).toEqual({
+      engineVersion: "SELECT sqlite_version()", queryOnly: "PRAGMA query_only = 1", busyTimeout: "PRAGMA busy_timeout = 0", trustedSchema: "PRAGMA trusted_schema = 0",
+      journalSizeLimit: "PRAGMA journal_size_limit", begin: "BEGIN", migrations: "SELECT id FROM migration LIMIT 1001",
+      sessionColumns: "SELECT name, type, pk FROM pragma_table_info('session_v2')", journalMode: "PRAGMA journal_mode", commit: "COMMIT", rollback: "ROLLBACK",
+    })
+    expect(placementRowsSql(2)).toBe("SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (?, ?)")
+    for (const sql of Object.values(PLACEMENT_SQL)) expect(isPlacementSql(sql)).toBe(true)
+    for (let count = 1; count <= 50; count++) expect(isPlacementSql(placementRowsSql(count))).toBe(true)
+    for (const sql of [
+      placementRowsSql(0), placementRowsSql(51), "SELECT * FROM session_v2", "SELECT id FROM migration", "PRAGMA journal_size_limit = 0", "PRAGMA journal_size_limit=-1",
+      "PRAGMA journal_mode = DELETE", "PRAGMA journal_mode = wal", "PRAGMA query_only = 0", "PRAGMA wal_checkpoint(TRUNCATE)", "PRAGMA wal_autocheckpoint = 0",
+      "select sqlite_version()", "BEGIN IMMEDIATE", "SELECT id FROM migration LIMIT 1001 ", "SELECT name FROM credential", "INSERT INTO session_v2 VALUES (1)", "ATTACH 'x' AS y",
+    ]) expect(isPlacementSql(sql)).toBe(false)
+  })
+
+  test("every statement is prepared in one place, through the allowlist, and nothing else can run SQL, write, delete or open files", () => {
+    expect(code.match(/\.prepare\(/g)).toHaveLength(1)
+    expect(code).toContain("if (!isPlacementSql(sql)) throw")
+    for (const forbidden of [/\.query\(/, /\.run\(/, /\.serialize\(/, /Database\.deserialize/, /openSync|readFile\(|\.promises|writeFile|appendFile|unlink|rename|truncate|mkdir|chmod|copyFile|createWriteStream|\bfs\.open/, /immutable|nolock|ATTACH|wal_checkpoint|wal_autocheckpoint/, /environ/]) expect(code).not.toMatch(forbidden)
+    expect(code.match(/new Database\(/g)).toHaveLength(2)
+    expect(code).toContain('{ readonly: true, create: false }')
+    expect([...code.matchAll(/readFileSync\(([^,)]*)/g)].map(match => match[1])).toEqual(['"/proc/self/cmdline"', '"/proc/locks"'])
+    expect(code.match(/process\.env/g)).toHaveLength(1)
+  })
+
+  test("the snapshot path is synchronous: read is not async and the only awaits are the one-time executable hash", async () => {
+    const reader = await fixture().bind()
+    expect(Object.prototype.toString.call(reader.read)).toBe("[object Function]")
+    const snapshot = code.slice(code.indexOf("const read = "), code.indexOf("const reader: PlacementReader"))
+    expect(snapshot.length).toBeGreaterThan(500)
+    expect(snapshot).not.toMatch(/\bawait\b|\basync\b|\.then\(|setTimeout|queueMicrotask|Promise/)
+    expect(code.match(/\bawait\b/g)).toHaveLength(2) // bind's digest, and the digest stream inside the real host
+  })
+
+  test("the qualified inventory is the 75 IDs of migration.gen.ts at d98c6c18, strictly increasing", () => {
+    const ids = PLACEMENT_QUALIFICATION.migrationIDs
+    expect(ids).toHaveLength(75)
+    expect(new Set(ids).size).toBe(75)
+    expect([...ids].sort()).toEqual([...ids])
+    expect(ids.at(-1)).toBe("20261209143635_add_env_secret")
+    expect(PLACEMENT_QUALIFICATION.sqliteVersion).toBe("3.53.4")
+    expect(PLACEMENT_QUALIFICATION.artifactSha256).toBe("68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b")
+  })
+})
