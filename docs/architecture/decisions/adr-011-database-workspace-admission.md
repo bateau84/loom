@@ -29,7 +29,8 @@ order, defines the normal stdio stop, latches when release cannot be
 verified, and states how W3.8(b) keeps its transaction open. The latest
 (runs `74fcecd9`, `8e6f5ddd`) separates the required normal-stop outcome
 from the launch driver and adds a standalone driver that needs no runner
-credential. Loom Action
+credential. The W2 and W7 confirmation now names an evidence class per case,
+with rules for real SQLite fixtures built from scratch. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
@@ -594,7 +595,10 @@ code, never a path, ID or handle. The offline recovery scanner
   authenticated request to activate the project. It keeps runner-owned input
   and a simpler stop, but the qualification rules currently exclude a runner
   credential and direct API requests. Only the owner can allow that; without
-  it, driver S is used. Neither choice changes a guarantee or a gate.
+  it, driver S is used. Neither choice changes a guarantee or a gate. The
+  same authorization decides whether W2's default-foreground case (and the
+  service case, if no stock client opens a project on the service) can be
+  observed natively; without it those cases stay unproven.
 
 ## Implementation status (isolated route composition)
 
@@ -707,13 +711,36 @@ only if every item holds:
   (`a2a0cf90`; no Loom candidate). Still to run: the same with the Loom
   candidate binding R, and P2 in stdio and service mode, with `OPENCODE_DB` in
   the launch environment and, for service, in the configuration's `env`.
-- **W2 binding negative (each unavailable from the Loom candidate):** service
-  mode with P1; default foreground mode; relative `OPENCODE_DB`;
-  `XDG_DATA_HOME` relative or through a symlink; modified executable; R
-  replaced while the host runs (no live lock on the new inode); a sidecar
-  replaced between check and close; `R-journal` present. The prerequisite run
-  only showed that the native host accepts three of these launches. Loom's
-  refusal is unobserved for all of them, and no replacement case was exercised.
+- **W2 binding negative (each unavailable from the Loom candidate).** Each
+  case has one evidence class (see "Evidence classes" below); a case cannot
+  move to a weaker class because its stronger proof failed or is awkward.
+  - **Native, observed** (assessment `97451e58`, driver S, candidate
+    `1d199c5`): relative `OPENCODE_DB`, relative `XDG_DATA_HOME`, and
+    `XDG_DATA_HOME` through a symlink, each refused at owner setup.
+  - **Native, still required:**
+    - *service mode with P1*: a stock `serve --service` host with the default
+      path, with the project opened by a stock client, the runner handling no
+      password. If no stock client can open a project on the service without
+      the runner holding its password, the case falls under O4;
+    - *default foreground mode*: `serve` without `--stdio` or `--service`
+      prints its password and opens a project only for an authenticated
+      request (`server-process.ts:85–97,227–228`), so it needs O4. Without
+      O4 it stays **unproven**, not passed; the launch-mode rule is still
+      covered by component cases;
+    - *unqualified executable*: a genuine stock artifact with a different
+      digest (the 2.6.0 Linux artifact of comparison `f85654ad`, digest
+      recorded) in stdio P1. This replaces "modified executable": the check
+      is a digest comparison, so a genuine other artifact tests it without
+      altering any file. If that artifact cannot load the candidate plugin,
+      the case is **unproven** natively and the digest rule rests on
+      component cases.
+  - **Fixture, on the pinned engine:** R replaced while a connection holds
+    the old inode; a sidecar replaced between check and close; `R-journal`
+    present. Producing these under a stock host means altering its files,
+    which is excluded. The refusal depends only on the reader's own process
+    state (`/proc/self/fd`, `/proc/locks`, `lstat`), which a fixture holder
+    connection reproduces with real files, descriptors and locks
+    (component cases K9–K11). Residual: not observed inside a stock host.
 - **W3 effects (stdio P1 first; repeat for any mode W1 admits):** across
   1,000 checks while a second host writes the same database:
   **Observation boundary (all of W3).** A separate observer process, in the
@@ -974,9 +1001,28 @@ only if every item holds:
   columns, and each following fresh read shows the later state.
 - **W6 coverage:** every route row of section 7, including catalog unavailable
   versus empty, statistics unavailable, and the unchanged O2 and O3 behavior.
-- **W7 schema and contradiction:** missing pinned migration, newer migration,
-  changed column type, older `time_updated` → unavailable. A database upgraded
-  from 2.4.2 is accepted.
+  For O3 this is the user's answer `8ae14312` (choice A): facts this instance
+  verified stay where they were recorded for the serving process's lifetime,
+  even after move, archive, rename or deletion; nothing new from the moved
+  Session, no backfill, nothing kept across restart.
+- **W7 schema and contradiction.**
+  - **Fixture, on the pinned engine** (component cases K1–K7): missing pinned
+    migration, newer migration, more than 1,000 migration rows, changed column
+    type, older `time_updated` → unavailable. A stock 2.5.1 host applies every
+    migration when it starts, so it cannot present these databases, and
+    editing a native database is excluded. The reader decides them only from
+    what SQLite returns for the section 4 statements, so a fixture built from
+    scratch on the same engine exercises the same decision.
+  - **Native, required:** the positive form of each check, on a database the
+    stock host created (all 75 IDs, the pinned column types, a reading
+    available); W3.0 and the W3 reads supply it.
+  - **Native, required: upgrade from 2.4.2.** A stock 2.4.2 artifact (digest
+    recorded) creates a disposable profile with synthetic Sessions; the stock
+    2.5.1 host then starts on the same profile and migrates it itself; the
+    candidate's reading is available and admits a 2.4.2-created unplaced
+    Session. Only the stock hosts write; Loom writes nothing. If 2.4.2 keeps
+    its data somewhere 2.5.1 does not resolve as R, stop and return to the
+    architect rather than copying files.
 - **W8 cost and retention:** per-check synchronous time (median, 95th
   percentile, maximum) at 1k/10k/50k rows with a writer, and busy counts,
   reported. No Loom state, log or response contains fixture placement values.
@@ -985,6 +1031,55 @@ only if every item holds:
 `/proc/locks` parsing through a test-only reader; every section 4–7 case on
 real synthetic WAL files; a static test that the module's SQL is exactly
 section 4.
+
+**Evidence classes.** *Native* means the stock 2.5.1 artifact (or the named
+stock artifact) runs the candidate in Q-W1. *Fixture* means a component case
+on real SQLite files built from scratch by the test. A fixture case is valid
+evidence only for a decision the reader makes from its own process state and
+the section 4 results; it never stands in for a case listed as native, and a
+native case that fails is a failure, not a reason to fall back. Fixture rules:
+- **Engine and code.** Run under Bun 1.4.4 with `sqlite_version()` 3.53.4
+  recorded, on Linux, on a local filesystem where `/proc/locks` and `stat`
+  report the same device (section 3); the reader module's hash equals the
+  candidate's. Another engine version makes the run not evidence.
+- **Built from scratch.** Test code creates the database with only the tables
+  and columns section 4 reads (`migration(id)`, and `session_v2` with the five
+  columns and their pinned types); the 75 migration IDs come from a test
+  constant recorded with the source path and commit (`migration.gen.ts` at
+  `d98c6c18`). No OpenCode file is copied, opened or edited.
+- **Holder connection.** A second connection in the test process opens the
+  fixture in WAL mode and runs a read, so it holds `SHARED` and the `-shm`
+  byte-128 lock, as the host does; section 3 then runs on real descriptors
+  and lock rows. The candidate is bound through the test-only seam with an
+  injected envelope (artifact digest, launch mode, environment), because the
+  test runner is not the stock artifact; the seam stays unreachable from
+  production.
+- **Discriminating.** Every negative differs from a positive fixture in one
+  property, and the positive fixture must be available and admit the expected
+  Sessions in the same run, so a negative cannot pass by failing for an
+  unrelated reason. Each case asserts the exact reason code and latch state.
+
+Required fixture cases (expected result: unavailable, no latch, unless stated):
+- **K1** one pinned migration ID missing; **K2** one ID sorting after the
+  newest; **K3** 1,001 migration rows; **K4** older unknown IDs present →
+  available (positive).
+- **K5** a changed type for each of the five columns, a missing column, and
+  `id` not the primary key, one fixture each.
+- **K6** `time_updated` older than the supplied native reading → the whole
+  snapshot unavailable.
+- **K7** eligibility: non-null `workspace_id`, other directory, other
+  project, missing row → that Session refused; the others in the same
+  snapshot unaffected; more than 50 IDs handled as section 4 step 6 states.
+- **K8** journal mode not WAL (fixture in rollback mode; no `-wal` or `-shm`)
+  → refused by section 3 before any open.
+- **K9** `R-journal` present; **K10** R replaced by rename while the holder
+  keeps the old inode; **K11** a sidecar replaced between check and close
+  through a test-only pause → unavailable after close, no latch.
+- **K12** no live lock (holder closed); R a symlink; R group- or
+  other-writable. File-owner mismatch needs privileges the test does not
+  have; it is covered through the test-only `lstat` reader only, and stated
+  as such.
+Component evidence never satisfies W3, W3.8 or any native item above.
 
 **If a premise fails** (W0 version, W3 effects): stop and return to the
 architect. There is no automatic switch to another mechanism. In W3 the runner
