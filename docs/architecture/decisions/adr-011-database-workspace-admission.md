@@ -30,7 +30,9 @@ verified, and states how W3.8(b) keeps its transaction open. The latest
 (runs `74fcecd9`, `8e6f5ddd`) separates the required normal-stop outcome
 from the launch driver and adds a standalone driver that needs no runner
 credential. The W2 and W7 confirmation now names an evidence class per case,
-with rules for real SQLite fixtures built from scratch. Loom Action
+with rules for real SQLite fixtures built from scratch. W6 now separates
+natural from controlled evidence and maps each route branch to its
+evidence, and W2 records the observed service refusal (`unsupported-launch`). Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
@@ -730,16 +732,34 @@ only if every item holds:
   - **Native, observed** (assessment `97451e58`, driver S, candidate
     `1d199c5`): relative `OPENCODE_DB`, relative `XDG_DATA_HOME`, and
     `XDG_DATA_HOME` through a symlink, each refused at owner setup.
+  - **Native, observed: service mode with the default path** (assessment
+    `6cfc7dbe`, reader identical in `1d199c5` and `4e86c19a`). The stock CLI
+    without `--standalone` started `serve --service` itself and opened the
+    project with its own stored password; the runner read no configuration.
+    The candidate refused with **`unsupported-launch`**, not
+    `unsupported-config`: the qualified candidate implements P1 only, so its
+    launch check (section 1 item 4, `src/placement-reader.ts:482`) accepts
+    only the stdio form and runs before the configuration check of item 5.
+    This shows that a P1-only reader refuses every service launch. It does
+    **not** exercise item 5's rule "service with P1 refused, service with P2
+    accepted", which a P1-only reader cannot reach; that becomes a required
+    native case if P2 is ever implemented. The service was stopped through
+    the stock `service stop`, which signals the service host; that is
+    adequate for a refusal case and is not a W3.6 normal stop.
   - **Native, still required:**
-    - *service mode with P1*: a stock `serve --service` host with the default
-      path, with the project opened by a stock client, the runner handling no
-      password. If no stock client can open a project on the service without
-      the runner holding its password, the case falls under O4;
-    - *default foreground mode*: `serve` without `--stdio` or `--service`
-      prints its password and opens a project only for an authenticated
-      request (`server-process.ts:85–97,227–228`), so it needs O4. Without
-      O4 it stays **unproven**, not passed; the launch-mode rule is still
-      covered by component cases;
+    - *default foreground mode*: no documented stock workflow opens a project
+      on a foreground `serve` without the runner holding a credential. The
+      host prints its password on standard output (`server-process.ts:227–228`)
+      and loads plugins only for an authenticated request that names a
+      location (`server/src/location.ts:57–85`); the stock CLI reaches a given
+      server only through `--server` with `OPENCODE_PASSWORD`
+      (`cli/src/services/server-connection.ts:34–38`), otherwise it uses the
+      background service or a standalone child (`:51–60`); pairing links exist
+      only for the background service (`cli/src/commands/handlers/pair.ts:16–20,29`).
+      So the case needs O4. Without O4 it stays **unproven**. The service
+      observation runs the same refusal branch with a different argument
+      list; counting it for foreground would change this requirement and is
+      not done here;
     - *unqualified executable*: a genuine stock artifact with a different
       digest (the 2.6.0 Linux artifact of comparison `f85654ad`, digest
       recorded) in stdio P1. This replaces "modified executable": the check
@@ -1014,6 +1034,44 @@ only if every item holds:
   columns, and each following fresh read shows the later state.
 - **W6 coverage:** every route row of section 7, including catalog unavailable
   versus empty, statistics unavailable, and the unchanged O2 and O3 behavior.
+  **Natural versus controlled.** A route sees only "available with these IDs"
+  or "unavailable": `createPlacementCheck` returns `{ available: false }`
+  with no reason (`src/dashboard-placement.ts`, reason codes go only to the
+  fixed report). So a route's handling of "unavailable" does not depend on
+  the cause, and is proven once per route branch by any cause. Whether each
+  cause really makes the reader unavailable is proven separately, by W2, W3,
+  W7 and the fixture cases. After handles exist, no ordinary stock workflow
+  makes the source unavailable inside a request: schema, files and locks are
+  fixed while the host runs, `busy` is not controllable, a latch or dispose
+  would refuse the first admission too or make the whole response
+  unavailable (`handles.live()`), and the window between two snapshots of
+  one request is not reachable from outside. The only natural unavailability
+  is before the reader binds, when no handle exists yet. Therefore:
+  *natural* evidence is required where a natural cause reaches the branch
+  (the catalog at startup); *controlled* evidence, through the qualification
+  seam on the real stock host, is required for branches only a failure after
+  admission reaches. A controlled run must show the fault fired (`fired()`),
+  the per-call reader log (which call was available, which unavailable), no
+  latch, an available repeat on the same owner, and the refused contrast. It
+  is labelled controlled, never installed-unmodified, and it proves the
+  route's handling, not that the failure occurs naturally.
+  **Evidence map for candidate `4e86c19a`** (assessments `dc353e5e`,
+  `d8d7eebb`, `7968d00f`; agent-reported):
+
+  | Section 7 row | Placement unavailable | Row refused |
+  | --- | --- | --- |
+  | Catalog page | Natural at startup: whole page unavailable, distinct from a later empty page (`dc353e5e`; startup reason consistent with source, not logged). Not shown: rows already scanned dropped when a later snapshot of the same request fails (controlled) | Observed: placed Session omitted; empty wording distinct (`dc353e5e`) |
+  | Catalog select | Not shown (controlled) | Observed: moved child's handle unavailable (`dc353e5e`) |
+  | Journal, selected | Not shown (controlled) | Observed: O3 fallback to this instance's own witnessed facts after a move (`d8d7eebb`) |
+  | Journal, family links | Not shown (controlled) | Observed: moved child omitted, other child kept (`dc353e5e`) |
+  | Entry | Not shown (controlled) | Observed: child report and question entries unavailable, cross-Session link omitted (`d8d7eebb`) |
+  | Statistics | **Controlled, observed** (`7968d00f`): parent admitted, children snapshot unavailable, whole body unavailable, no latch, same-owner repeat counts both children. Natural occurrence: not shown and not reachable | Observed: moved child not counted (`dc353e5e`, `7968d00f`); placed selected Session unavailable (`d8d7eebb`) |
+  | Plan reporter links | Not shown (controlled) | Observed: reporter links omitted after the move (`d8d7eebb`) |
+  | Actions and Plan body (O2) | Not checked by design | Observed: issued Actions and Plan still visible after the move (`d8d7eebb`) |
+  | Witness fallback and links (O3, answer `8ae14312`) | Unaffected by design | Observed: own-journal facts kept at the original handle after a move (`d8d7eebb`). Not shown: witness family links; nothing kept after restart |
+
+  W6 passes only when every "Not shown" cell above is observed in its stated
+  class. Each controlled run follows the statistics run's pattern.
   For O3 this is the user's answer `8ae14312` (choice A): facts this instance
   verified stay where they were recorded for the serving process's lifetime,
   even after move, archive, rename or deletion; nothing new from the moved
