@@ -18,7 +18,11 @@ activated. Critic QA `d17a451a` reviewed stdio with the default path (P1)
 only; service mode and P2 remain unreviewed. A fifth clarification settles the P1 reader
 contract points raised with candidate `923bf6d` (concern `f8ac8bf0`): where
 the version check runs, the complete SQL allowlist and environment list, the
-post-close proof, the complete latch set and the lock-table device rule. Loom Action
+post-close proof, the complete latch set and the lock-table device rule. A later
+clarification (concern `a8499a18`) states what `close(true)` does in the
+pinned Bun, adds a release check after close, and splits the W3.8 fault cases
+so that a real unfinalized-statement cleanup is proven separately from a
+simulated close refusal. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
@@ -301,8 +305,13 @@ while the snapshot runs; WAL readers do not wait for them.
    **whole** section 3 proof in the same turn: identities, descriptors and lock
    rows. The host process's lock rows on R and R-shm must equal those sampled
    before the open. A lost or changed lock row is unavailable **and latches**
-   (it would mean the premise that Loom leaves host locks intact failed). Any
-   other difference (identity, descriptor, `R-journal` present) is unavailable
+   (it would mean the premise that Loom leaves host locks intact failed).
+   **Release check:** the number of `/proc/self/fd` entries whose identity is
+   R-wal, and the number whose identity is R-shm, must equal the counts sampled
+   before the open. Only Loom's code runs during the synchronous turn, so an
+   extra entry is Loom's connection still holding the WAL; that is unavailable
+   **and latches** with its own reason code (`close-residue`). Any other
+   difference (identity, descriptor, `R-journal` present) is unavailable
    without a latch, and the next read's section 3 decides again.
 
 `SQLITE_BUSY` or any error is unavailable. No retry and no busy wait on the
@@ -314,27 +323,52 @@ finalized in a `finally`. If a transaction is open, `ROLLBACK` runs in that
 `finally` (a read transaction holds nothing to undo). The connection is then
 closed with `db.close(true)`, which finalizes and closes now rather than
 deferring to finalizers (Loom already relies on this, `src/plugin.ts`
-dispose, `src/plugin.ts:2574` at `397a8bf`). All of this happens before the synchronous turn ends. If finalize,
+dispose, `src/plugin.ts:2574` at `397a8bf`).
+
+**What `close(true)` does at the pin** (Bun `38afee6c` = `bun-v1.4.4`). The
+argument is passed to the native close as `force` (`src/js/bun/sqlite.ts:504–509`;
+`src/jsc/bindings/sqlite/JSSQLStatement.cpp:1675–1688`). The forced close
+(`JSSQLStatement.cpp:2680–2707`) first finalizes **every statement Bun tracks
+for the connection**, including any the reader failed to finalize, then calls
+`sqlite3_close`. If that returns `SQLITE_BUSY`, Bun calls `sqlite3_close_v2`
+and reports `SQLITE_OK`. It clears its handle before returning and throws only
+for another code; `sqlite3_close` returns only `SQLITE_OK`, `SQLITE_BUSY` or,
+for an invalid handle, `SQLITE_MISUSE` (`src/main.c:1266–1300`). Consequences:
+- An unfinalized reader statement does **not** make the close fail. Bun
+  finalizes it, the close succeeds, and nothing latches. This is expected.
+- A connection SQLite still finds busy after Bun's finalization (a statement
+  Bun does not track, or an unfinished backup) becomes a "zombie": Bun reports
+  success, but SQLite keeps the connection, its descriptors and its locks
+  until it drains (`src/main.c:1319–1320,1375–1383`). The return value cannot
+  show this. The reader creates none of those: only `db.prepare` statements
+  (all tracked), no `db.run` or `db.exec`, no user functions, no backup, and
+  its only virtual table, the built-in `pragma_table_info`, finalizes its
+  internal statement when its cursor closes (`src/pragma.c:2939–2953`), which
+  happens when Bun finalizes the outer statement. So no zombie is expected;
+  the release check of step 8 detects one if it happens. All of this happens before the synchronous turn ends. If finalize,
 rollback or close throws, the result is unavailable and the placement source
 is **latched unavailable for the rest of the owner's lifetime**: no further
 connection is opened, because an unclosed connection may still hold locks and
 descriptors. A fixed reason code is reported.
 
-**The latch is not the cleanup.** The reader tracks every statement it
-prepared. If `close(true)` fails, it finalizes every tracked statement and
-calls `close(true)` once more, in the same turn. SQLite refuses an immediate
-close only while a statement is unfinalized or a backup is running
-(`src/main.c:1252–1261,1292–1299`), and the reader starts no backup, so this
-second close is expected to succeed. The latch still applies afterwards: it
-governs future opens, not this connection's release. If the second close also
-fails, the connection stays open with its descriptors and its share of the
-`SHARED` count; the host's own shutdown can then no longer checkpoint or
-remove its WAL. That outcome is reported with its own reason code and fails
-W3.8; it is not covered by the latch.
+**The latch is not the cleanup.** The latch governs future opens; it does not
+release this connection. The reader tracks every statement it prepared. If
+`close(true)` throws, it finalizes every tracked statement and calls
+`close(true)` once more, in the same turn, and the source latches (reason: close
+failed). At the pin this second call is a no-op if the native close had already
+run, because Bun clears its handle first (`JSSQLStatement.cpp:1678,2705`); it is
+the real release only if the throw happened before the native close ran. So
+neither call's return value is evidence of release. **Release is decided only
+by the step 8 release check and lock comparison**, and in W3 by the external
+observation. A connection still holding R-wal or R-shm after this (reason
+`close-residue`) keeps its descriptors and its share of the `SHARED` count, so
+the host's own shutdown can no longer checkpoint or remove its WAL. That
+outcome latches and fails W3; the latch prevents more such connections but does
+not undo this one.
 
 **Complete latch set.** The source latches, for the owner's lifetime, on:
-finalize, rollback or close failure; a lost or changed host lock row after
-close (step 8); and the engine-contract failures, which are properties of the
+a finalize, rollback or close call that throws; a lost or changed host lock
+row after close, or a `close-residue` (step 8); and the engine-contract failures, which are properties of the
 linked library and cannot recover by retrying: wrong `sqlite_version()`, a
 `fileControl` call returning non-zero or throwing, a read-back other than `1`,
 and a non-negative `journal_size_limit`. The `fileControl` checks run before
@@ -646,15 +680,41 @@ only if every item holds:
      in W1), and `integrity_check` of a copy is `ok`;
   7. a check run while the host is stopping, after owner dispose, or with
      section 3 failing, is unavailable and opens nothing;
-  8. **fault cleanup, observed, not inferred from the latch.** Faults come
-     from a test-only injection point that the production wiring cannot
-     enable: (a) a statement that throws; (b) one statement left unfinalized
-     before `close(true)`, which makes the real engine refuse the close. After
-     each fault, the observed state must be clean: no descriptor on R-wal, at
-     most the one deferred `O_RDONLY` R descriptor (item 3), lock rows equal to
-     before (item 2), and for (b) the R-wal `IN_CLOSE_WRITE` of item 3 present.
-     (a) is unavailable for that read only; (b) is latched, and no later read
-     opens a connection. A connection left open after (b) fails W3.8.
+  8. **fault cleanup, observed on the real engine, not inferred from a return
+     value or the latch.** Faults come from a test-only injection point that
+     the production wiring cannot enable. Each fault runs in its own counted
+     window (item 4 rules) on a fresh owner, and each is judged by the same
+     observed clean state: after the read, no Loom descriptor on R-wal or
+     R-shm, at most the one deferred `O_RDONLY` R descriptor (item 3), lock
+     rows equal to before (item 2), one R-wal `IN_OPEN` matched by one
+     `IN_CLOSE_WRITE` (item 3), and the in-process release check of section 4
+     step 8 passed. The three faults are separate cases; none stands in for
+     another:
+     - **(a) throwing statement** (real engine): a statement call throws after
+       the read transaction started. Expected: unavailable for that read, **no
+       latch**, clean state, and the next read on the same owner is available.
+     - **(b) real unfinalized-statement cleanup** (real engine, no simulated
+       refusal): the step 4 `SELECT` is stepped once and then neither reset nor
+       finalized, the transaction is left open, and the real `close(true)` is
+       called. Expected from the pinned source: the close does not throw, the
+       recovery path does not run, **no latch** (the read itself is reported
+       unavailable with the injection's reason), clean state, and the next read
+       on the same owner is available. This is the case that proves real file
+       and lock release for an unfinalized statement.
+     - **(c) simulated close refusal** (reader logic only): the injection makes
+       the first `close(true)` call throw before it reaches Bun, so the
+       connection is really still open. Expected: the recovery close of
+       section 4 runs and really releases it, **latched** with the close-failed
+       reason, clean state, and no later read on that owner creates a
+       connection. (c) shows the reader's recovery and latch; it is not evidence
+       that the engine refuses or releases anything on its own.
+     A zombie connection (`close-residue`) cannot be produced on the real
+     reader, because it creates nothing that keeps the connection busy
+     (section 4); its detection is covered by component tests only, and its
+     absence in production rests on the cited source plus the release check.
+     **W3.8 passes only when (a), (b) and (c) each pass with external
+     observation.** A pass from (c), from a component test or from a mock never
+     substitutes for (b).
   **What W3 observes and what rests on source.** Observed: lock rows,
   persistent descriptors and their access mode, file events and metadata,
   clean state after faults. Source only, not observable without opening live
@@ -691,7 +751,14 @@ real synthetic WAL files; a static test that the module's SQL is exactly
 section 4.
 
 **If a premise fails** (W0 version, W3 effects): stop and return to the
-architect. There is no automatic switch to another mechanism.
+architect. There is no automatic switch to another mechanism. In W3 the runner
+stops on any of: a W3.0 failure; any observed Loom descriptor on R-wal or R-shm
+after a read ends; a changed host lock row; an added R descriptor that is not
+`O_RDONLY`; an R-wal `IN_OPEN` without a matching `IN_CLOSE_WRITE`; any
+`close-residue`; in (b), a throw, a recovery close or a latch (the pinned Bun
+contract above would then be wrong); in (a) or (b), a latch or an unavailable
+next read; in (c), no latch, a later connection on the latched owner, or an
+unclean state. A void window is repeated, not a stop.
 
 **Reconsider if** OpenCode exposes placement or the resolved database path to
 plugins, O1 is decided, the schema or naming changes, Bun exposes a way to open
