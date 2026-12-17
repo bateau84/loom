@@ -207,11 +207,21 @@ than adding a second entry, for example:
 
 Open `http://127.0.0.1:4319/` (or your port) in a browser on the same computer.
 There is no pairing step. The site is read-only. It lists the Sessions of the
-OpenCode instance that started it as opaque names (“Session 1”, “Session 2”, …),
-including archived, child and unplanned Sessions, and does not list other open
-OpenCode instances. Loom adds no Session titles, file paths or native
-identifiers of its own to the Session list or the journal. Text that agents
-wrote is a separate matter; see the warning below the limits.
+OpenCode instance that started it, including archived, child and unplanned
+Sessions, and does not list other open OpenCode instances. Each Session is
+named by its exact current OpenCode title, read from the same OpenCode record
+that admitted the Session for that request and shown as plain text after the
+words “OpenCode title:”; a Session whose title is missing, or cannot be shown
+whole, says “Title unavailable” with no reason and no number. A title can be
+changed in OpenCode and can be the same as another Session's, so a Session is
+identified by Loom's opaque handle, not by its title; each link also says where
+it is among its group (for example “Sessions · row 2 on this page”). Loom
+never writes a title anywhere: not to Loom's records or logs, the address, the
+browser's history state or tab title, or any browser storage. A rename shows on
+the next read and does not interrupt the view you are in. The site adds no file
+paths or native identifiers of its own to the Session list or the journal. Text
+that agents wrote, and the text of a title, is a separate matter; see the
+warning below the limits.
 
 Selecting a Session opens its **Timeline**, the default view: a dated journal,
 oldest recorded time first (entries sharing a time are marked as relative order
@@ -308,7 +318,11 @@ Limits of what the site shows:
 **Warning: local readers, and text agents wrote.** Programs on the same computer
 can read what the site serves, and an unrelated website cannot. Leaving out
 Loom's structured fields (above) does not make what is shown free of sensitive
-material. Eligible authored text and references are shown exactly as stored and
+material. A Session's OpenCode title can be generated from the first message
+and recent conversation, can be named after a dispatch description, and can be
+set by any plugin, so it can contain chat or dispatch text, file paths, native
+IDs or secrets. It is shown exactly as OpenCode holds it (or not at all) and is
+neither detected nor redacted. Eligible authored text and references are shown exactly as stored and
 unredacted (the list shows the first 200 characters, and Entry details shows
 the whole text): record statements, questions with their context and choices,
 answers, artifact references and attachments, and the Plan names, goals and

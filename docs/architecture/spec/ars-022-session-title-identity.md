@@ -9,8 +9,10 @@ timestamp: 2026-12-17T00:00:00Z
 # ARS-022 — Session identity with the exact native title
 
 **Status:** Accepted contract for implementation (realizes ADR-010), second
-revision after Critic QA `b86db0a8` (concern `75a2b3dc`). Not implemented.
-Base: local `83564f1b5ca44afad4f5a428acaecf1493b8b568`.
+revision after Critic QA `b86db0a8` (concern `75a2b3dc`). Built in the local
+site (owner and page) on the title-only increment; the fake-host and fixture
+proofs below ran, the installed proof and independent review are owed, and it is
+not activated. Base: local `83564f1b5ca44afad4f5a428acaecf1493b8b568`.
 
 The owner and the page must agree on one thing: how a Session is named in
 every dashboard response. Today it is `{ handle, label: "Session N" }`. After
@@ -356,7 +358,31 @@ listed in section 4 (from `src/session-catalog.ts`, `src/session-journal.ts`,
 `src/retained-journal.ts`, `src/session-actions.ts` and
 `src/dashboard-listener.ts` at the base).
 
-Implementation proof owed (not run):
+Implementation proof as run on the local build. Items 1 and 2 ran against a
+fake host with the real owner, Store, listener and page
+(`tests/session-titles-native.test.ts`, `tests/session-titles-page-native.test.ts`
+and the migrated owner and page suites); a Chrome run over synthetic fixtures
+(`tests/session-titles-browser/qualify.ts`, opt-in) covered the 320 px, keyboard,
+duplicate, rename-in-place and P6 checks. Item 3 is **not run** and stays owed to
+the independent installed review. What the page proofs do and do not show:
+
+- The "reversed completion after unavailable" case uses the records route
+  (`/catalog/session/statistics`), not the entry route: an unavailable entry
+  answer is already the changed view, which removes every name from the screen,
+  so nothing could be observed afterwards. The records route can only be the
+  older request of a pair (it is asked when a Session is entered), so the
+  "both roles" requirement is met for the journal and entry routes and for the
+  catalog page, and the records route is exercised as the older request.
+- A neutral answer that replaces the view with a failure (a malformed journal or
+  entry answer, an unavailable catalog page) leaves no name to observe; the
+  neutral cases that can be seen (network failure, 500, extra key, bad counts,
+  invalid title, on the records route) are asserted, and the others rest on the
+  closed-wire rule that only an accepted answer observes anything. A Session's
+  absence from a list is not observable either: only identities that are listed
+  are ever observed.
+- The floor of P3 gives the same result as comparing with the lowest held request
+  number once the table is full, so it is not separately observable; it is kept
+  as the contract states it.
 
 1. **Owner unit and composition tests (fake host).**
    - Each row of section 4: the title comes from the admitting record. Give

@@ -9,7 +9,9 @@ timestamp: 2026-12-17T00:00:00Z
 **Status:** Accepted on the user's decision (Titles B, recorded as
 `caeaf386-af94-4036-bb21-aa24f9c8f7dc` on Timeline Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`). Second revision after Critic QA
-`b86db0a8` (concern `75a2b3dc`). Not implemented. The exact contract is
+`b86db0a8` (concern `75a2b3dc`). Built in the local site (owner and page) on the
+title-only increment; not independently reviewed, not proven on an installed
+host and not activated. The exact contract is
 [ARS-022](../spec/ars-022-session-title-identity.md). Architecture base: local
 `83564f1b5ca44afad4f5a428acaecf1493b8b568` (published `e8e28e9`); OpenCode
 source cited at v2.5.1 `d98c6c183c72d0f9aa66108721b2a27c04936df2`.
