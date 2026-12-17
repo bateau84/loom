@@ -1,6 +1,7 @@
 // Mock-only checks of the ADR-011 sections 3-5 candidate. No database is opened: the host is a fake that
 // reproduces the Bun/SQLite contracts the module depends on (typed-array size, status codes, close(true)
-// refusing unfinalized statements) and records every effect.
+// force-finalizing every tracked statement, a connection holding R-wal and R-shm descriptors until it is really closed)
+// and records every effect.
 import { test, expect, describe } from "bun:test"
 import { readFileSync } from "node:fs"
 import { injectPlacementFault } from "../src/placement-qualification.js"
@@ -53,9 +54,14 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
     descriptorsThrow: false,
     locksThrow: false,
     persist: false,
-    // Bun 38afee6c (JSSQLStatement.cpp:2680-2707): close(true) force-finalizes every statement, so an unfinalized one does NOT make it refuse.
-    // The ADR's W3.8(b) premise is the opposite; set this to model that premise explicitly. It is not engine evidence either way.
-    refuseUnfinalizedClose: false,
+    // The placement connection holds one R-wal and one R-shm descriptor from open until the native close runs. A zombie (sqlite3_close_v2
+    // that could not finish) reports success but keeps them; `throwAfterNativeClose` models Bun clearing its handle and then throwing.
+    zombie: false,
+    throwAfterNativeClose: false,
+    // Per host connection: what the native close found, for the W3.8(b) assertions.
+    closes: [] as { unfinalized: number; transactionOpen: boolean }[],
+    transactionOpen: false,
+    loomFds: [] as FileIdentity[],
     paramsSeen: [] as string[][],
   }
   const respond = (sql: string, params: string[]): unknown[][] => {
@@ -75,15 +81,33 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
   const database = (conn: Conn): PlacementDatabase => {
     hooks.open?.(conn)
     log.push(`open:${conn}`)
-    let pending = 0
+    const statements = new Set<{ sql: string; busy: boolean }>()
+    let closed = false
+    if (conn === "host") {
+      world.loomFds = [{ dev: DEV, ino: INO.wal }, { dev: DEV, ino: INO.shm }]
+      world.fds = [...world.fds, ...world.loomFds]
+    }
+    const release = () => {
+      if (conn !== "host" || world.zombie) return
+      for (const fd of world.loomFds) { const index = world.fds.indexOf(fd); if (index >= 0) world.fds.splice(index, 1) }
+      world.loomFds = []
+    }
     return {
       prepare(sql) {
         log.push(`prepare:${conn}:${sql}`)
         hooks.prepare?.(conn, sql)
-        pending++
+        const tracked = { sql, busy: false }
+        statements.add(tracked)
+        const track = () => {
+          if (conn !== "host") return
+          if (sql === PLACEMENT_SQL.begin) world.transactionOpen = true
+          if (sql === PLACEMENT_SQL.commit || sql === PLACEMENT_SQL.rollback) world.transactionOpen = false
+        }
         return {
-          values: (...params) => { log.push(`values:${conn}:${sql}`); hooks.values?.(conn, sql); return respond(sql, params) },
-          finalize: () => { log.push(`finalize:${conn}:${sql}`); pending--; hooks.finalize?.(conn, sql) },
+          values: (...params) => { log.push(`values:${conn}:${sql}`); hooks.values?.(conn, sql); track(); return respond(sql, params) },
+          // Bun's statement.iterate(): one real step, the statement stays busy until it is finalized, reset or run again.
+          iterate: (...params: string[]) => { log.push(`iterate:${conn}:${sql}`); tracked.busy = true; const rows = respond(sql, params); return { next: () => ({ done: false, value: rows[0] }) } },
+          finalize: () => { log.push(`finalize:${conn}:${sql}`); statements.delete(tracked); hooks.finalize?.(conn, sql) },
         }
       },
       // Bun 38afee6c JSSQLStatement.cpp:1936-1960: a typed array under 8 bytes throws; SQLite reads/writes the first int; status 0 = SQLITE_OK.
@@ -98,11 +122,18 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
         else world.persist = arg[0] !== 0
         return 0
       },
+      // Bun 38afee6c JSSQLStatement.cpp:1675-1688,2680-2707: a repeat close is a no-op; close(true) finalizes every tracked statement, then
+      // closes (close_v2 on BUSY, reported as OK). The hook runs first: a throwing hook models a close refused before the native close.
       close(throwOnError) {
         log.push(`close:${conn}:${throwOnError}`)
-        if (pending > 0 && throwOnError && world.refuseUnfinalizedClose) throw new Error("cannot close with unfinalized statements")
-        pending = 0
+        if (closed) return
         hooks.close?.(conn)
+        if (conn === "host") world.closes.push({ unfinalized: [...statements].length, transactionOpen: world.transactionOpen })
+        statements.clear()
+        world.transactionOpen = false
+        closed = true
+        release()
+        if (conn === "host" && world.throwAfterNativeClose) throw new Error("native close reported an error after releasing")
       },
     }
   }
@@ -241,6 +272,7 @@ describe("one snapshot (ADR section 4)", () => {
       evidence: {
         sqliteVersion: "3.53.4", persistWal: { setStatus: 0, queryStatus: 0, flag: 1 }, journalSizeLimit: -1,
         files: { main: "fc:01:101", wal: "fc:01:102", shm: "fc:01:103" },
+        release: { wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } },
       },
     })
     expect(f.hostSql()).toEqual(HOST_SQL.map(sql => (sql === "ROWS" ? placementRowsSql(3) : sql)))
@@ -367,7 +399,7 @@ describe("one snapshot (ADR section 4)", () => {
     ["its :memory: connection cannot be opened", { open: conn => { if (conn === "memory") throw new Error("no memory /home/fixture") } }, "open-failed"],
     ["the probe statement throws", { values: conn => { if (conn === "memory") throw Object.assign(new Error("x"), { code: "SQLITE_ERROR" }) } }, "sqlite-error"],
     ["the probe statement cannot be finalized", { finalize: conn => { if (conn === "memory") throw new Error("finalize") } }, "lifecycle-failure"],
-    ["the probe connection cannot be closed even on the second try", { close: conn => { if (conn === "memory") throw new Error("close") } }, "close-unrecovered"],
+    ["the probe connection cannot be closed even on the second try", { close: conn => { if (conn === "memory") throw new Error("close") } }, "close-failed"],
   ]
   for (const [name, hooks, failure] of probeFailures) {
     test(`a latched reader is bound when ${name}; no host file is read and no placement connection opens`, async () => {
@@ -615,74 +647,242 @@ describe("failure lifecycle (ADR section 4)", () => {
     expect(f.log.at(-1)).toBe("close:host:true")
   })
 
-  describe("tracked cleanup and the one retry after a failed close (ADR section 4: the latch is not the cleanup)", () => {
-    const closeCalls = (f: ReturnType<typeof fixture>) => f.log.filter(entry => entry === "close:host:true").length
-    const finalizes = (f: ReturnType<typeof fixture>) => f.log.filter(entry => entry.startsWith("finalize:host:")).length
-    const prepares = (f: ReturnType<typeof fixture>) => f.log.filter(entry => entry.startsWith("prepare:host:")).length
+  describe("cleanup is proven by the descriptor release check, never by a return value (ADR section 4 step 8)", () => {
+    type F = ReturnType<typeof fixture>
+    const closeCalls = (f: F) => f.log.filter(entry => entry === "close:host:true").length
+    const finalizes = (f: F) => f.log.filter(entry => entry.startsWith("finalize:host:")).length
+    const prepares = (f: F) => f.log.filter(entry => entry.startsWith("prepare:host:")).length
+    const loomFdsLeft = (f: F) => f.world.fds.filter(fd => (fd.ino === INO.wal || fd.ino === INO.shm)).length - 2 // the host's own R-wal and R-shm
+    const refuseOnce = (f: F) => { let armed = true; f.hooks.close = conn => { if (conn === "host" && armed) { armed = false; throw new Error("first close refused") } } }
 
-    test("a first close that fails is followed, in the same turn, by a finalize of every prepared statement and one more close(true); the source latches", async () => {
+    test("a clean read records the release check: the same R-wal and R-shm descriptor counts before the open and after the close", async () => {
       const f = fixture()
-      let armed = true
-      f.hooks.close = conn => { if (conn === "host" && armed) { armed = false; throw new Error("first close refused") } }
+      const result = (await f.bind()).read(IDS)
+      expect(result).toMatchObject({ available: true, evidence: { release: { wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } } } })
+      expect(loomFdsLeft(f)).toBe(0)
+    })
+
+    test("a first close that throws before the native close: finalize every prepared statement, close once more; the recovery really releases; latched close-failed", async () => {
+      const f = fixture()
+      refuseOnce(f)
       const reader = await f.bind()
-      const result = unavailable(reader, "lifecycle-failure", true)
+      const result = unavailable(reader, "close-failed", true)
       expect(result).not.toHaveProperty("rows")
+      expect(result.evidence.release).toEqual({ wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } })
       expect(closeCalls(f)).toBe(2)
-      expect(finalizes(f)).toBe(2 * prepares(f)) // each statement finalized after use, and again before the second close
+      expect(finalizes(f)).toBe(2 * prepares(f))
       const secondClose = f.log.lastIndexOf("close:host:true")
       expect(f.log.slice(f.log.indexOf("close:host:true") + 1, secondClose).every(entry => entry.startsWith("finalize:host:"))).toBe(true)
+      expect(f.world.closes).toHaveLength(1) // the native close ran once, in the recovery
+      expect(loomFdsLeft(f)).toBe(0)
       expectLatchedForGood(f, reader)
     })
 
-    test("a second close that also fails is its own outcome (close-unrecovered), attempted exactly twice, and latches", async () => {
+    test("a close that throws after the native close ran: the recovery close is a no-op (Bun clears its handle first); close-failed, latched, nothing left open", async () => {
+      const f = fixture()
+      f.world.throwAfterNativeClose = true
+      const reader = await f.bind()
+      unavailable(reader, "close-failed", true)
+      expect(closeCalls(f)).toBe(2)
+      expect(f.world.closes).toHaveLength(1)
+      expect(loomFdsLeft(f)).toBe(0)
+      expectLatchedForGood(f, reader)
+    })
+
+    test("both closes throw before the native close: the connection is still open, so the outcome is close-residue (not decided by the second return), latched", async () => {
       const f = fixture()
       f.hooks.close = conn => { if (conn === "host") throw new Error("close refused") }
       const reader = await f.bind()
-      expect(unavailable(reader, "close-unrecovered", true)).not.toHaveProperty("rows")
+      const result = unavailable(reader, "close-residue", true)
+      expect(result.evidence.release).toEqual({ wal: { before: 1, after: 2 }, shm: { before: 1, after: 2 } })
       expect(closeCalls(f)).toBe(2)
       f.hooks.close = undefined
       expectLatchedForGood(f, reader)
       expect(closeCalls(f)).toBe(2)
     })
 
-    test("a finalize that throws during the snapshot and a close that succeeds is lifecycle-failure, not close-unrecovered, and closes once", async () => {
+    test("a recovery close that RETURNS normally while the connection still holds the WAL (zombie after a refused first close) is close-residue, not success", async () => {
+      const f = fixture()
+      f.world.zombie = true
+      refuseOnce(f)
+      const reader = await f.bind()
+      unavailable(reader, "close-residue", true)
+      expect(closeCalls(f)).toBe(2)
+      expectLatchedForGood(f, reader)
+    })
+
+    test("a zombie that reports a successful close (sqlite3_close_v2 deferred): no throw anywhere, still close-residue and latched", async () => {
+      const f = fixture()
+      f.world.zombie = true
+      const reader = await f.bind()
+      const result = unavailable(reader, "close-residue", true)
+      expect(result).not.toHaveProperty("rows")
+      expect(closeCalls(f)).toBe(1)
+      f.world.zombie = false
+      expectLatchedForGood(f, reader)
+    })
+
+    for (const [name, extra] of [["R-wal", INO.wal], ["R-shm", INO.shm]] as const) {
+      test(`one extra ${name} descriptor after the close is close-residue and latches`, async () => {
+        const f = fixture()
+        f.hooks.close = conn => { if (conn === "host") f.world.fds.push({ dev: DEV, ino: extra }) }
+        const reader = await f.bind()
+        unavailable(reader, "close-residue", true)
+        f.hooks.close = undefined
+        expectLatchedForGood(f, reader)
+      })
+    }
+
+    test("fewer descriptors than before the open is a difference without a residue: unavailable, not latched", async () => {
+      const f = fixture()
+      f.hooks.close = conn => { if (conn === "host") f.world.fds = f.world.fds.filter(fd => fd.ino !== INO.shm).concat([{ dev: DEV, ino: INO.main }]) }
+      unavailable(await f.bind(), "post-close-identity", false)
+    })
+
+    test("a finalize that throws during the snapshot while the close succeeds is lifecycle-failure, latched, and closes once", async () => {
       const f = fixture()
       f.hooks.finalize = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.commit) throw new Error("finalize") }
       unavailable(await f.bind(), "lifecycle-failure", true)
       expect(closeCalls(f)).toBe(1)
+      expect(loomFdsLeft(f)).toBe(0)
     })
 
-    test("a statement whose finalize silently never ran is finalized by the retry (the ADR's premise: the engine refuses close until it is)", async () => {
-      const f = fixture()
-      f.world.refuseUnfinalizedClose = true
-      const sqlite = injectPlacementFault(f.host.sqlite, { kind: "unfinalized-statement", sql: PLACEMENT_SQL.migrations })
-      const reader = await bindOn(f, sqlite)
-      unavailable(reader, "lifecycle-failure", true)
-      expect(closeCalls(f)).toBe(2)
-      // The skipped finalize never reached the engine; the only one it saw for that statement is the retry's, after the first close failed.
-      expect(f.log.filter(entry => entry === `finalize:host:${PLACEMENT_SQL.migrations}`)).toHaveLength(1)
-    })
+    describe("compound findings keep every latch", () => {
+      // Faults of the host's state happen while the connection closes; flags of the fake engine are set once the owner is bound.
+      const atClose = (f: F, change: () => void) => { const previous = f.hooks.close; f.hooks.close = conn => { previous?.(conn); if (conn === "host") change() } }
+      const lockLoss = (f: F) => atClose(f, () => { f.world.locks = [SHM_LOCK] })
+      const identityChange = (f: F) => atClose(f, () => { f.world.files.set(`${R}-wal`, facts(902n)) })
+      const procUnreadable = (f: F) => atClose(f, () => { f.world.locksThrow = true })
+      const compounds: [string, (f: F) => void, string, boolean][] = [
+        ["a lost lock row and a replaced R-wal", f => { lockLoss(f); identityChange(f) }, "post-close-locks", true],
+        ["a lost lock row and an unreadable descriptor table", f => { lockLoss(f); atClose(f, () => { f.world.descriptorsThrow = true }) }, "post-close-locks", true],
+        ["a residue and a lost lock row", f => { f.world.zombie = true; lockLoss(f) }, "close-residue", true],
+        ["a residue and a replaced R-wal", f => { f.world.zombie = true; identityChange(f) }, "close-residue", true],
+        ["a residue and unreadable /proc/locks", f => { f.world.zombie = true; procUnreadable(f) }, "close-residue", true],
+        ["a residue and a rollback journal", f => { f.world.zombie = true; atClose(f, () => { f.world.files.set(`${R}-journal`, facts(904n)) }) }, "close-residue", true],
+        ["a native close that throws afterwards and a lost lock row", f => { f.world.throwAfterNativeClose = true; lockLoss(f) }, "close-failed", true],
+        ["a refused first close and a replaced R-wal", f => { refuseOnce(f); identityChange(f) }, "close-failed", true],
+        ["a refused first close and an unreadable /proc/locks", f => { refuseOnce(f); procUnreadable(f) }, "close-failed", true],
+      ]
+      for (const [name, arm, reason, latched] of compounds) {
+        test(`${name}: reports ${reason}, latched, never reopens`, async () => {
+          const f = fixture()
+          const reader = await f.bind()
+          arm(f)
+          unavailable(reader, reason, latched)
+          const opens = f.log.filter(entry => entry === "open:host").length
+          f.hooks.close = undefined
+          f.world.zombie = false; f.world.throwAfterNativeClose = false; f.world.locksThrow = false; f.world.descriptorsThrow = false
+          f.world.files = new Map([[R, facts(INO.main)], [`${R}-wal`, facts(INO.wal)], [`${R}-shm`, facts(INO.shm)]])
+          f.world.locks = [MAIN_LOCK, SHM_LOCK]
+          f.world.fds = [{ dev: DEV, ino: 7n }, { dev: DEV, ino: INO.main }, { dev: DEV, ino: INO.wal }, { dev: DEV, ino: INO.shm }]
+          expectLatchedForGood(f, reader)
+          expect(f.log.filter(entry => entry === "open:host")).toHaveLength(opens)
+        })
+      }
 
-    test("PIN SEMANTICS (Bun 38afee6c close(true) force-finalizes): the same skipped finalize is absorbed by the first close, so nothing is refused and nothing latches", async () => {
-      const f = fixture() // refuseUnfinalizedClose stays false
-      const sqlite = injectPlacementFault(f.host.sqlite, { kind: "unfinalized-statement", sql: PLACEMENT_SQL.migrations })
-      const reader = await bindOn(f, sqlite)
-      expect(reader.read(IDS).available).toBe(true)
-      expect(closeCalls(f)).toBe(1)
-      expect(reader.state()).toBe("ready")
+      for (const [engineName, arm] of [
+        ["fileControl set returns non-zero", (f: F) => { f.hooks.fileControl = (call, arg) => { if (call === "set") { f.world.persist = true; return 12 } if (call === "query") arg[0] = 1 } }],
+        ["the read-back is not 1", (f: F) => { f.hooks.fileControl = (call, arg) => { if (call === "query") { arg[0] = 2; return 0 } } }],
+        ["journal_size_limit is non-negative", (f: F) => { f.world.journalSizeLimit = 0 }],
+      ] as const) {
+        for (const [cleanupName, cleanup, reason] of [
+          ["a zombie close", (f: F) => { f.world.zombie = true }, "close-residue"],
+          ["a refused first close", refuseOnce, "close-failed"],
+          ["a native close that throws afterwards", (f: F) => { f.world.throwAfterNativeClose = true }, "close-failed"],
+        ] as const) {
+          test(`${engineName}, then ${cleanupName}: the cleanup outcome is reported and the engine latch survives`, async () => {
+            const f = fixture()
+            const reader = await f.bind()
+            arm(f); cleanup(f)
+            unavailable(reader, reason, true)
+            f.hooks.fileControl = undefined; f.hooks.close = undefined; f.world.zombie = false; f.world.throwAfterNativeClose = false
+            f.world.persist = false; f.world.journalSizeLimit = -1
+            expectLatchedForGood(f, reader)
+          })
+        }
+      }
     })
   })
 
-  describe("the qualification seam (injectPlacementFault)", () => {
-    test("a throwing statement is unavailable for that read only; the fault fires once; the :memory: probe is never faulted", async () => {
+  describe("ADR-011 W3.8 cases on the qualification seam (a), (b), (c); mock only, no engine is observed here", () => {
+    type F = ReturnType<typeof fixture>
+    const closeCalls = (f: F) => f.log.filter(entry => entry === "close:host:true").length
+    const cleanState = (f: F) => {
+      expect(f.world.fds.filter(fd => fd.ino === INO.wal)).toHaveLength(1)
+      expect(f.world.fds.filter(fd => fd.ino === INO.shm)).toHaveLength(1)
+      expect(f.world.locks).toEqual([MAIN_LOCK, SHM_LOCK, "3: FLOCK  ADVISORY  WRITE 4242 fc:01:9 0 EOF", "4: POSIX  ADVISORY  READ  777 fc:01:101 1073741826 1073742335", "garbled"])
+    }
+
+    test("(a) a statement that throws after BEGIN: unavailable for that read only, rolled back, finalized, closed once, clean, next read available; the :memory: probe is never faulted", async () => {
       const f = fixture()
-      const reader = await bindOn(f, injectPlacementFault(f.host.sqlite, { kind: "throwing-statement", sql: PLACEMENT_SQL.migrations }))
+      const seam = injectPlacementFault(f.host.sqlite, { kind: "throwing-statement", sql: PLACEMENT_SQL.migrations })
+      const reader = await bindOn(f, seam)
       expect(reader.engine).toEqual({ sqliteVersion: "3.53.4" })
-      unavailable(reader, "internal-error")
+      const result = unavailable(reader, "internal-error")
+      expect(result.evidence.release).toEqual({ wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } })
+      expect(seam.fired()).toBe(true)
       expect(f.hostSql().slice(-2)).toEqual([PLACEMENT_SQL.migrations, PLACEMENT_SQL.rollback])
-      expect(f.log.at(-1)).toBe("close:host:true")
+      expect(closeCalls(f)).toBe(1)
+      cleanState(f)
+      expect(reader.read(IDS).available).toBe(true)
+      expect(reader.state()).toBe("ready")
+    })
+
+    test("(b) the step 4 SELECT is stepped once, left unfinalized with the transaction open, and the real close(true) force-finalizes: no throw, no recovery, no latch, clean, next read available", async () => {
+      const f = fixture()
+      const seam = injectPlacementFault(f.host.sqlite, { kind: "stepped-unfinalized" })
+      const reader = await bindOn(f, seam)
+      const result = unavailable(reader, "internal-error", false) // the injection's own reason
+      expect(seam.fired()).toBe(true)
+      expect(result.evidence.release).toEqual({ wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } })
+      // What the native close saw: the stepped statement still unfinalized and the read transaction still open.
+      expect(f.world.closes).toEqual([{ unfinalized: 1, transactionOpen: true }])
+      expect(f.log).toContain(`iterate:host:${PLACEMENT_SQL.migrations}`)
+      expect(f.log.filter(entry => entry === `finalize:host:${PLACEMENT_SQL.migrations}`)).toHaveLength(0) // neither reset nor finalized by the reader
+      expect(f.log.filter(entry => entry === `values:host:${PLACEMENT_SQL.rollback}`)).toHaveLength(0) // the transaction was left open
+      expect(closeCalls(f)).toBe(1) // no recovery close
+      cleanState(f)
+      expect(reader.state()).toBe("ready")
       expect(reader.read(IDS).available).toBe(true)
     })
+
+    test("(b) is judged by observed release, not by the injection: if the real close left the WAL held (the pinned contract wrong), the outcome is close-residue and latched", async () => {
+      const f = fixture()
+      f.world.zombie = true
+      const reader = await bindOn(f, injectPlacementFault(f.host.sqlite, { kind: "stepped-unfinalized" }))
+      unavailable(reader, "close-residue", true)
+    })
+
+    test("(b) on a statement that cannot be stepped the seam fails loudly: fired() stays false and no statement is faked as stepped", async () => {
+      const f = fixture()
+      const inner = f.host.sqlite
+      const noIterate: PlacementHost["sqlite"] = {
+        ...inner,
+        openReadOnly: path => {
+          const db = inner.openReadOnly(path)
+          return { ...db, prepare: sql => { const { values, finalize } = db.prepare(sql); return { values, finalize } } }
+        },
+      }
+      const seam = injectPlacementFault(noIterate, { kind: "stepped-unfinalized" })
+      const reader = await bindOn(f, seam)
+      unavailable(reader, "internal-error")
+      expect(seam.fired()).toBe(false)
+    })
+
+    test("(c) a refused first close that never reaches the engine: the recovery close really releases it; latched close-failed; clean; no later connection", async () => {
+      const f = fixture()
+      const seam = injectPlacementFault(f.host.sqlite, { kind: "refused-close" })
+      const reader = await bindOn(f, seam)
+      const result = unavailable(reader, "close-failed", true)
+      expect(seam.fired()).toBe(true)
+      expect(result.evidence.release).toEqual({ wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } })
+      expect(closeCalls(f)).toBe(1) // the first close never reached the (fake) engine; only the recovery did
+      expect(f.world.closes).toHaveLength(1)
+      cleanState(f)
+      expectLatchedForGood(f, reader)
+    })
+
     test("afterOpens arms the fault after that many healthy placement connections", async () => {
       const f = fixture()
       const reader = await bindOn(f, injectPlacementFault(f.host.sqlite, { kind: "throwing-statement", sql: PLACEMENT_SQL.journalMode, afterOpens: 2 }))
@@ -690,13 +890,6 @@ describe("failure lifecycle (ADR section 4)", () => {
       expect(reader.read(IDS).available).toBe(true)
       unavailable(reader, "internal-error")
       expect(reader.read(IDS).available).toBe(true)
-    })
-    test("a simulated refused close exercises the recovery and then latches", async () => {
-      const f = fixture()
-      const reader = await bindOn(f, injectPlacementFault(f.host.sqlite, { kind: "refused-close" }))
-      unavailable(reader, "lifecycle-failure", true)
-      expect(f.log.filter(entry => entry === "close:host:true")).toHaveLength(1) // the first close never reached the (fake) engine; the retry did
-      expect(f.log.at(-1)).toBe("close:host:true")
     })
   })
 
@@ -807,7 +1000,7 @@ describe("an engine-contract failure keeps its latch when the post-close proof a
     f.world.journalSizeLimit = 0
     f.hooks.close = conn => { if (conn === "host") throw new Error("refused") }
     const reader = await f.bind()
-    unavailable(reader, "close-unrecovered", true)
+    unavailable(reader, "close-residue", true)
     f.hooks.close = undefined
     expectLatchedForGood(f, reader)
   })
@@ -847,7 +1040,7 @@ describe("stop gate (ADR section 4)", () => {
     const reader = await f.bind()
     let armed = true
     f.hooks.close = conn => { if (conn === "host" && armed) { armed = false; throw new Error("close") } }
-    unavailable(reader, "lifecycle-failure", true)
+    unavailable(reader, "close-failed", true)
     reader.dispose()
     expect(reader.read(IDS)).toMatchObject({ reason: "disposed" })
   })

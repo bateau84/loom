@@ -23,7 +23,10 @@
  *     (readdir + stat through each link); `/proc/locks`; only then one bun:sqlite
  *     connection on R (O_RDONLY), finalized and closed with `close(true)` before
  *     `read` returns; `read` is synchronous (no `await`). A read that stops at the
- *     gate or at the proof creates no connection of any kind.
+ *     gate or at the proof creates no connection of any kind. After the close the
+ *     proof is repeated and the `/proc/self/fd` entries of R-wal and R-shm are
+ *     counted again: an extra entry is `close-residue` (latched). No close return
+ *     value is evidence of release.
  *   - results carry only fixed reason codes and non-path evidence
  *     (`PlacementEvidence`): the executed SQLite version, the two `fileControl`
  *     statuses and the read-back slot, the `journal_size_limit` value, and the
@@ -182,7 +185,7 @@ export type PlacementUnavailable =
   | "file-identity" | "descriptors" | "locks" | "proc-unreadable"
   | "open-failed" | "busy" | "persist-wal" | "journal-size-limit"
   | "migration-inventory" | "schema" | "journal-mode" | "row-shape" | "sqlite-error" | "internal-error"
-  | "lifecycle-failure" | "close-unrecovered" | "post-close-identity" | "post-close-locks"
+  | "lifecycle-failure" | "close-failed" | "close-residue" | "post-close-identity" | "post-close-locks"
 export type PlacementRow = Readonly<{
   id: string
   projectID: string | null
@@ -197,6 +200,8 @@ export type PlacementEvidence = Readonly<{
   journalSizeLimit?: number
   /** `major:minor:inode`, as `/proc/locks` prints them. */
   files?: Readonly<{ main: string; wal: string; shm: string }>
+  /** Release check (section 4 step 8): `/proc/self/fd` entries whose identity is R-wal / R-shm, sampled before the open and after the close. */
+  release?: Readonly<{ wal: Readonly<{ before: number; after: number }>; shm: Readonly<{ before: number; after: number }> }>
 }>
 export type PlacementResult =
   | Readonly<{ available: true; rows: readonly PlacementRow[]; evidence: PlacementEvidence }>
@@ -268,24 +273,77 @@ function parseLocks(text: string): LockRow[] {
 }
 
 type Files = Readonly<{ main: FileIdentity; wal: FileIdentity; shm: FileIdentity }>
-type Proof = Readonly<{ files: Files; rows: readonly string[] }>
+/** `/proc/self/fd` entries per file, for the release check of section 4 step 8. */
+type Counts = Readonly<{ wal: number; shm: number }>
+type Proof = Readonly<{ files: Files; rows: readonly string[]; counts: Counts }>
 type ProofRefusal = "file-identity" | "descriptors" | "locks" | "proc-unreadable"
+
+/** Section 3 file facts: R, R-wal and R-shm are regular, ours, not group/world-writable, R is not empty, and no rollback journal exists. */
+function filesAreSound(main: FileFacts | undefined, wal: FileFacts | undefined, shm: FileFacts | undefined, journal: FileFacts | undefined, uid: number): boolean {
+  if (!main || !wal || !shm || journal) return false
+  for (const file of [main, wal, shm]) if (!file.regular || file.uid !== uid || (file.mode & 0o022) !== 0) return false
+  return main.size > 0n
+}
+function readFacts(host: PlacementHost, path: string): readonly [FileFacts | undefined, FileFacts | undefined, FileFacts | undefined, FileFacts | undefined] | undefined {
+  try { return [host.lstat(path), host.lstat(`${path}-wal`), host.lstat(`${path}-shm`), host.lstat(`${path}-journal`)] } catch { return undefined }
+}
+function descriptorCounts(targets: readonly FileIdentity[], files: Files): Counts {
+  return { wal: targets.filter(target => same(target, files.wal)).length, shm: targets.filter(target => same(target, files.shm)).length }
+}
+/** This process's held (not waiting) lock rows on R and R-shm, as stable text, or `undefined` when either required row is missing. */
+function ownLockRows(lockText: string, host: PlacementHost, files: Files): readonly string[] | undefined {
+  const own = parseLocks(lockText).filter(row => row.pid === host.pid && !row.waiting)
+  const onMain = own.filter(row => same(row.id, files.main)), onShm = own.filter(row => same(row.id, files.shm))
+  if (!onMain.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHARED_FIRST && row.end === SHARED_LAST)) return undefined
+  if (!onShm.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHM_DMS_BYTE && row.end === SHM_DMS_BYTE)) return undefined
+  return [...onMain, ...onShm].map(row => `${row.kind} ${row.mode} ${row.start}-${row.end} ${identityText(row.id)}`).sort()
+}
+
 /** Section 3, synchronous, with no Loom connection open. */
 function prove(host: PlacementHost, path: string): Proof | ProofRefusal {
-  let main: FileFacts | undefined, wal: FileFacts | undefined, shm: FileFacts | undefined, journal: FileFacts | undefined
-  try { main = host.lstat(path); wal = host.lstat(`${path}-wal`); shm = host.lstat(`${path}-shm`); journal = host.lstat(`${path}-journal`) } catch { return "file-identity" }
-  if (!main || !wal || !shm || journal) return "file-identity"
-  for (const file of [main, wal, shm]) if (!file.regular || file.uid !== host.uid || (file.mode & 0o022) !== 0) return "file-identity"
-  if (main.size <= 0n) return "file-identity"
+  const facts = readFacts(host, path)
+  if (!facts || !filesAreSound(...facts, host.uid)) return "file-identity"
+  const [main, wal, shm] = facts as readonly [FileFacts, FileFacts, FileFacts, undefined]
   let targets: readonly FileIdentity[], lockText: string
   try { targets = host.descriptorTargets(); lockText = host.locks() } catch { return "proc-unreadable" }
   if (![main, wal, shm].every(file => targets.some(target => same(target, file)))) return "descriptors"
-  const own = parseLocks(lockText).filter(row => row.pid === host.pid && !row.waiting)
-  const onMain = own.filter(row => same(row.id, main)), onShm = own.filter(row => same(row.id, shm))
-  if (!onMain.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHARED_FIRST && row.end === SHARED_LAST)) return "locks"
-  if (!onShm.some(row => row.kind === "POSIX" && row.mode === "READ" && row.start === SHM_DMS_BYTE && row.end === SHM_DMS_BYTE)) return "locks"
-  const rows = [...onMain, ...onShm].map(row => `${row.kind} ${row.mode} ${row.start}-${row.end} ${identityText(row.id)}`).sort()
-  return { files: { main, wal, shm }, rows }
+  const files: Files = { main, wal, shm }
+  const rows = ownLockRows(lockText, host, files)
+  if (!rows) return "locks"
+  return { files, rows, counts: descriptorCounts(targets, files) }
+}
+
+/**
+ * Section 4 step 8, after the connection is closed: every independent finding is evaluated on its own, so a finding that does not
+ * latch can never hide one that does. Identities, descriptors and lock rows are those sampled before the open (`before`), not whatever
+ * now sits at the path.
+ */
+type Aftermath = Readonly<{
+  /** More `/proc/self/fd` entries on R-wal or R-shm than before the open: Loom's connection still holds the WAL. */
+  residue: boolean
+  /** A lost or changed host lock row on R or R-shm. */
+  locksChanged: boolean
+  /** Any other difference, or any evidence that could not be read: identity, journal, descriptors, `/proc`. */
+  otherDifference: boolean
+  counts?: Counts
+}>
+function inspectAfter(host: PlacementHost, path: string, before: Proof): Aftermath {
+  let otherDifference = false, residue = false, locksChanged = false, counts: Counts | undefined
+  const facts = readFacts(host, path)
+  if (!facts || !filesAreSound(...facts, host.uid)) otherDifference = true
+  else if (!same(facts[0]!, before.files.main) || !same(facts[1]!, before.files.wal) || !same(facts[2]!, before.files.shm)) otherDifference = true
+  try {
+    const targets = host.descriptorTargets()
+    counts = descriptorCounts(targets, before.files)
+    residue = counts.wal > before.counts.wal || counts.shm > before.counts.shm
+    if (![before.files.main, before.files.wal, before.files.shm].every(file => targets.some(target => same(target, file)))) otherDifference = true
+    else if (counts.wal !== before.counts.wal || counts.shm !== before.counts.shm) otherDifference = true
+  } catch { otherDifference = true }
+  try {
+    const rows = ownLockRows(host.locks(), host, before.files)
+    locksChanged = rows === undefined || rows.length !== before.rows.length || rows.some((row, index) => row !== before.rows[index])
+  } catch { otherDifference = true }
+  return { residue, locksChanged, otherDifference, ...(counts !== undefined && { counts }) }
 }
 
 class Refusal extends Error {
@@ -299,8 +357,11 @@ function classify(error: unknown, stage: "open" | "use"): PlacementUnavailable {
   return typeof code === "string" && code.startsWith("SQLITE") ? "sqlite-error" : "internal-error"
 }
 
-/** `clean`; `faulted`: a finalize, rollback or close failed (the connection is closed unless `unrecovered`); `unrecovered`: the second close failed too. */
-type Closure = "clean" | "faulted" | "unrecovered"
+/**
+ * `clean`; `faulted`: a finalize or rollback threw but the close did not; `close-failed`: `close(true)` threw, so the recovery ran.
+ * Neither outcome says whether the connection was released: only the descriptor check after the close decides that (`close-residue`).
+ */
+type Closure = "clean" | "faulted" | "close-failed"
 type Connection = Readonly<{ db: PlacementDatabase; exec(sql: string, params?: readonly string[]): unknown[][]; end(): Closure }>
 /** Statements come from `db.prepare` (not the cached `db.query`), are checked against the allowlist, and are finalized right after use. */
 function connect(open: () => PlacementDatabase): Connection {
@@ -322,15 +383,17 @@ function connect(open: () => PlacementDatabase): Connection {
   }
   /**
    * ROLLBACK if a transaction is open, then `close(true)`. Never throws. The latch is not the cleanup (ADR-011 section 4): if the close
-   * fails, finalize every statement prepared on the connection (repeating a finalize is safe) and close once more in the same turn.
+   * throws, finalize every statement prepared on the connection (repeating a finalize is safe) and close once more in the same turn.
+   * At the pinned Bun that second call is a no-op when the native close already ran, so neither return value is evidence of release.
    */
   const end = (): Closure => {
     if (transactionOpen) try { exec(PLACEMENT_SQL.rollback) } catch { faulted = true }
-    try { db.close(true); return faulted ? "faulted" : "clean" } catch { faulted = true }
+    try { db.close(true); return faulted ? "faulted" : "clean" } catch { /* recovery below */ }
     for (const statement of prepared) {
-      try { statement.finalize() } catch { /* finalize is safe to repeat; the second close decides */ }
+      try { statement.finalize() } catch { /* finalize is safe to repeat */ }
     }
-    try { db.close(true); return "faulted" } catch { return "unrecovered" }
+    try { db.close(true) } catch { /* what remains open is found by the descriptor check, not by this call */ }
+    return "close-failed"
   }
   return { db, exec, end }
 }
@@ -420,7 +483,7 @@ export async function bindPlacementReaderOnHost(
   const probe = withConnection(host.sqlite.openMemory, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
   const sqliteVersion = probe.ok && typeof probe.value === "string" ? probe.value : undefined
   const failure: PlacementUnavailable | undefined =
-    probe.closure === "unrecovered" ? "close-unrecovered"
+    probe.closure === "close-failed" ? "close-failed"
     : probe.closure === "faulted" ? "lifecycle-failure"
     : !probe.ok ? probe.reason
     : sqliteVersion !== PLACEMENT_QUALIFICATION.sqliteVersion ? "engine-version"
@@ -451,18 +514,22 @@ export async function bindPlacementReaderOnHost(
       evidence.files = { main: identityText(before.files.main), wal: identityText(before.files.wal), shm: identityText(before.files.shm) }
       if (stopped()) return refuse("disposed")
       const snapshot = withConnection(() => host.sqlite.openReadOnly(path), connection => readSnapshot(host, connection, ids, evidence))
-      if (snapshot.closure === "unrecovered") return refuse("close-unrecovered", true)
-      if (snapshot.closure === "faulted") return refuse("lifecycle-failure", true)
-      // An engine-contract failure latches now, before the post-close proof: whatever that proof finds (identity, /proc, descriptors,
-      // locks) may change the reported reason but never un-latches the source.
-      if (!snapshot.ok && CONTRACT.has(snapshot.reason)) latched = true
-      // The host's descriptors, identities and lock rows must be exactly as before the connection closed.
-      const after = prove(host, path)
-      if (after === "locks") return refuse("post-close-locks", true)
-      if (typeof after === "string" || !same(after.files.main, before.files.main) || !same(after.files.wal, before.files.wal) || !same(after.files.shm, before.files.shm)) return refuse("post-close-identity")
-      if (after.rows.length !== before.rows.length || after.rows.some((row, index) => row !== before.rows[index])) return refuse("post-close-locks", true)
-      if (!snapshot.ok) return refuse(snapshot.reason)
-      return { available: true, rows: snapshot.value, evidence: { ...evidence } }
+      // Everything below is evaluated whatever was found first, then combined: a finding that latches is never lost to one that does not.
+      const after = inspectAfter(host, path, before)
+      if (after.counts) evidence.release = { wal: { before: before.counts.wal, after: after.counts.wal }, shm: { before: before.counts.shm, after: after.counts.shm } }
+      const contract = !snapshot.ok && CONTRACT.has(snapshot.reason)
+      const latch = contract || snapshot.closure !== "clean" || after.residue || after.locksChanged
+      // Reported reason, most serious first: a connection still holding the WAL, a close that threw, a finalize/rollback that threw, a lost host lock, any other difference.
+      const reason: PlacementUnavailable | undefined =
+        after.residue ? "close-residue"
+        : snapshot.closure === "close-failed" ? "close-failed"
+        : snapshot.closure === "faulted" ? "lifecycle-failure"
+        : after.locksChanged ? "post-close-locks"
+        : after.otherDifference ? "post-close-identity"
+        : !snapshot.ok ? snapshot.reason
+        : undefined
+      if (reason === undefined && snapshot.ok) return { available: true, rows: snapshot.value, evidence: { ...evidence } }
+      return refuse(reason ?? "internal-error", latch) // a failed snapshot always has a reason; the fallback only keeps `read` total
     } finally {
       running = false
     }
