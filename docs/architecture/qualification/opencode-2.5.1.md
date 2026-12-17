@@ -21,9 +21,10 @@ against 2.4.2 remain historical records.
   fail closed on any other reported `ctx.app.version`, including 2.4.2 and
   2.5.0. Loom does not support two host versions at once. *Proposed for
   replacement by [ADR-012](../decisions/adr-012-opencode-host-compatibility-profiles.md)
-  (not implemented): exact per-version compatibility profiles, each listing
-  the capabilities qualified for it, so that 2.5.1 and 2.6.1 can be supported
-  together. Until then this policy is what the code does.*
+  (not implemented): exact per-version profiles of reviewed builds, each
+  listing the capabilities qualified for it, so that 2.5.1 (all capabilities)
+  and 2.6.1 (dashboard only) can be supported together. Until then this policy
+  is what the code does.*
 - The plugin SDK stays at `@opencode/plugin@2.4.2`; no incompatibility has been
   found that requires a change. The host version and the SDK version are
   separate identities.

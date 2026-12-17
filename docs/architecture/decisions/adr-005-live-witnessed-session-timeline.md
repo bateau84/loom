@@ -443,10 +443,10 @@ reading of "withhold family links (B1)".) Adopting a new host still needs the
 requalification of the three source points above and a change of that one value.
 The agent label and the timeline do not depend on this. *Proposed by
 [ADR-012](adr-012-opencode-host-compatibility-profiles.md), not implemented: the
-single value becomes a per-version compatibility profile, and family links are
-read only when the profile for the exact reported version lists the
-`dashboard-family` capability, after the same three source points are
-requalified at that version.*
+single value becomes a per-version profile, and family links are read only
+when the profile for the exact reported version lists the `dashboard-family`
+capability. The three source points are re-read at `v2.6.1` (unchanged; see
+the OpenCode 2.6.1 compatibility profile, A9).*
 
 ### Hold through send
 

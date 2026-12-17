@@ -66,12 +66,13 @@ and cost are not shown (W8). The code
 implements P1 only (section 1): there is no service-mode, P2 or override variant.
 
 **Proposed amendment (ADR-012, not implemented).** [ADR-012](adr-012-opencode-host-compatibility-profiles.md)
-proposes replacing the executable digest and the single 2.5.1 pin with exact
-per-version compatibility profiles checked against the serving process, so that
-2.5.1 and 2.6.1 can both be supported and no installation path matters. It
-changes section 1 items 2–3, how section 2 finds the file name, the inventory
-of section 4 step 4 and the inputs of section 8; every guarantee, latch and route
-rule here is unchanged. Until ADR-012 is accepted and implemented, the text
+proposes replacing the single executable digest and the single 2.5.1 pin with
+exact per-version profiles, each listing reviewed builds by executable digest,
+so that 2.5.1 and 2.6.1 (dashboard only) can both be supported and no
+installation path, name, launcher or `PATH` order matters. It changes section 1
+item 2, the channel input of section 2 (now the verified build's channel), the
+inventory of section 4 step 4 and the inputs of section 8; the section 3 proof
+and every guarantee, latch and route rule here are unchanged. Until ADR-012 is accepted and implemented, the text
 below describes the release candidate as it is.
 
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
@@ -178,9 +179,9 @@ makes placement **unavailable** (section 7).
    (Q-D1). Computed once per owner lifetime by streaming read, before the first
    check. This fixes the resolution code (OpenCode `d98c6c18`, tag v2.5.1),
    `OPENCODE_CHANNEL`, and the embedded Bun and SQLite. *ADR-012 (proposed)
-   replaces this item with a profile for the exact reported host version, an
-   architecture check and the running `Bun.version` and `Bun.revision`; no
-   executable is hashed.*
+   replaces the single digest with the reviewed builds of the profile for the
+   exact reported host version; the digest is still of `/proc/self/exe`, so
+   location, name and launcher do not matter.*
 3. **Embedded engine.** `SELECT sqlite_version()` equals the version whose
    source section 5 cites. It runs on a **separate in-process `bun:sqlite`
    `:memory:` connection** (no file opened), never on the placement
@@ -219,10 +220,10 @@ makes placement **unavailable** (section 7).
 
 ### 2. The exact host-resolved path
 
-*ADR-012 (proposed) keeps the data-directory derivation below but no longer
-assumes the file name the build channel fixes: R becomes the single file in
-that directory, named by the host's rule, that this process holds with live
-SQLite WAL locks (ADR-012 section 3). Overrides stay refused.*
+*ADR-012 (proposed) keeps this derivation exactly, taking the channel from the
+matched reviewed build (which must equal `ctx.app.channel`) and applying the
+host's full channel rule (`database-path.ts:4–13`: the five release channels,
+including `beta`, give `opencode.db`). Overrides stay refused.*
 
 In stdio and service mode the host resolves the database once, at
 `packages/cli/src/server-process.ts:115`: `databasePath(global.data)`.
@@ -596,9 +597,8 @@ change. `/proc/self/environ` is never read. Nothing is persisted,
 cached across reads, logged, returned or sent. Warnings carry a fixed reason
 code, never a path, ID or handle. The offline recovery scanner
 (`docs/user-docs/experiment-recovery.md`) is a separate case.
-*ADR-012 (proposed) section 6 adds `ctx.app.version`, `process.arch`,
-`Bun.version`, `Bun.revision` and the link text of `/proc/self/fd` entries
-(compared and dropped), and removes `/proc/self/exe`.*
+*ADR-012 (proposed) section 5 adds `ctx.app.version` and `ctx.app.channel`;
+everything else read here is unchanged.*
 
 ## Open owner questions
 

@@ -1,7 +1,7 @@
 ---
 type: Qualification Report
 title: OpenCode 2.6.1 compatibility profile
-description: The profile values Loom needs to admit OpenCode 2.6.1 under ADR-012, the source-comparison items that must settle them, and what has been observed so far. Unproven; no profile exists in code.
+description: The source settlement (A1–A10), the reviewed-build evidence and the remaining gaps for the OpenCode 2.6.1 dashboard profile under ADR-012. Dashboard capabilities only. Unproven; no profile exists in code.
 tags: [opencode, upgrade, compatibility, qualification]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -9,73 +9,77 @@ timestamp: 2026-12-18T00:00:00Z
 # OpenCode 2.6.1 compatibility profile
 
 Status: **UNPROVEN. No 2.6.1 profile exists in code, and Loom refuses 2.6.1
-today.** This record holds the values a 2.6.1 profile needs under the proposed
-[per-version compatibility profiles decision (ADR-012)](../decisions/adr-012-opencode-host-compatibility-profiles.md)
-and what must be shown before they are used. Loom Action
-`e3d57090-6332-4e77-9edf-b81ef452a3a5`.
+today.** This record supports the proposed
+[per-version profiles of reviewed builds (ADR-012)](../decisions/adr-012-opencode-host-compatibility-profiles.md).
+The 2.6.1 profile is for the **dashboard only** (`dashboard-placement`,
+`dashboard-family`); semantic native read and request-local routing are not
+qualified for 2.6.1 and keep refusing it. The plugin SDK stays at 2.4.2. Loom
+Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`.
 
-## What is observed
+## Reviewed build
 
-From the installed baseline `1a124fac` and reviewer assessment `8e19790d`, on
-the published candidate `449df227c69a4c8339f4a37c5e373c4f173386af`:
-
-- The executable comes from npm `@opencode/cli-linux-x64@2.6.1` (package
-  digest `d757e7082fcd6f5490f9af54ec253cfb733b1e176e9fc565abb5baec1575bbae`,
-  verified against its published integrity values). Its SHA-256 is
-  `25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6`, the same as
-  the user's listener process.
-- Started with `--standalone` through a symlink (`/tmp/links/opencode` →
-  `/custom tools/stock261`) in an isolated sandbox, the CLI and its
-  `serve --stdio --port 0` child ran the same executable. Plugin setup saw app
-  version 2.6.1, Bun 1.4.4 and `process.versions.sqlite` 3.53.4.
-- The ADR-011 candidate refused it as `artifact` before the engine check and
-  stayed unbound; the browser showed **Catalog unavailable**.
-
-Not observed: the full `Bun.revision`, an executed `sqlite_version()` probe,
-any SQL against a 2.6.1 database, and any binding. The retained artifact and
-harness are in workspace `3bc2928a-f9c5-4622-b293-dd70b7c48efe`.
-
-## Items the source comparison must settle
-
-Each item compares 2.5.1 (`v2.5.1`, `d98c6c183c72d0f9aa66108721b2a27c04936df2`)
-with the exact 2.6.1 tag and commit, and gives the 2.6.1 file and line. "Same"
-must be shown from source, not assumed from the version number. Any "changed"
-answer goes back to the architect before a profile is written (ADR-012 section 8).
-
-| # | Question | Profile field or document affected |
+| Fact | Value | Evidence |
 | --- | --- | --- |
-| A1 | Tag and full commit of 2.6.1; Bun version pinned (`packageManager`); does the build still link one SQLite statically on Linux? | `source`, `engines` |
-| A2 | Data-directory rule (`global-roots.ts`, `global.ts`) and file-name rule (`database-path.ts`), including the allowed channel characters | `dataDirectory`, `databaseName` |
-| A3 | Every environment input that changes database resolution, including any new one | `configuration` |
-| A4 | `serve` argument handling and what `--standalone` starts (arguments, and whether the child is the same executable or found another way) | `launch`; ADR-012 section 7 |
-| A5 | Environment handling before the database opens (`server-process.ts`: password removal, service merge, line numbers) | ADR-011 sections 1 and 2 |
-| A6 | How the host opens its database: one connection per process, WAL mode, read lock held for the connection's life, no second database in the data directory | ADR-011 sections 3 and 5 premises; ADR-012 section 3 |
-| A7 | Complete migration inventory, and every migration after 2.5.1's newest with what it changes; the `session_v2` definition | `migrations`, `sessionColumns` |
-| A8 | Where a Session's workspace placement is written and read; whether any new concept (for example `space`) also isolates Sessions; whether plugin Session `get` and `list` now return the workspace | `placementSource`; ADR-011 sections 6 and "Problem" |
-| A9 | ADR-005 §B: the three `parentID` source points and the witness hooks | `dashboard-family` capability |
-| A10 | ADR-010 title source and ADR-004 native `list`, `get` and location facts | `dashboard-placement` capability |
-| A11 | Native `session.get` read behavior relied on by the installed questions harness, and the semantic-native-read and request-local-routing facts | `semantic-native-read`, `request-local-routing` capabilities (separate qualification) |
+| Origin | npm `@opencode/cli-linux-x64@2.6.1`, `package/bin/opencode` | `8e19790d`, `e0b6780b` |
+| Package | tarball SHA-256 `d757e7082fcd6f5490f9af54ec253cfb733b1e176e9fc565abb5baec1575bbae`, matching the registry's published integrity values | `8e19790d` |
+| Executable SHA-256 | `25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6` | `8e19790d`, `e0b6780b`, H0 `b6fc144e` |
+| Reported labels | `ctx.app.version` 2.6.1, `ctx.app.channel` `latest` | H0 `b6fc144e` |
+| Engine | Bun 1.4.4, revision `38afee6c84fcf48c0edb2466aa4b27d287a59c30`; executed `sqlite_version()` 3.53.4 on a fresh `:memory:` connection | H0 `b6fc144e` |
+| Database held | `<data>/opencode/opencode.db` with `-wal` and `-shm`; `SHARED` read lock on bytes 1073741826–1073742335, `-shm` read lock on byte 128, no WAL lock | H0 `b6fc144e` (observer, not the candidate reader) |
+| Launch | symlinked `--standalone` CLI and its `serve --stdio --port 0` child, same executable, from `/custom tools/stock261` | `1a124fac`, H0 `b6fc144e` |
 
-## Proposed profile values
+No other official 2.6.1 build (baseline or musl variant, release archive) has
+been obtained or reviewed; each would need its own entry.
 
-To be filled from A1–A10. Until then this table states only the 2.5.1 value
-for comparison.
+## Source settlement, `v2.5.1` → `v2.6.1`
 
-| Field | 2.5.1 | 2.6.1 |
-| --- | --- | --- |
-| `source` | `v2.5.1`, `d98c6c18…` | pending A1 |
-| `engines` | Bun 1.4.4, `38afee6c…`, SQLite 3.53.4 | pending A1 and H0 (metadata observed: Bun 1.4.4, SQLite 3.53.4) |
-| `launch` | `serve --stdio [--port <digits>] [--hostname <value>]` | pending A4 |
-| `configuration` | `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB`, `OPENCODE_TEST_HOME` absent; `XDG_DATA_HOME` absent or absolute | pending A3, A5 |
-| `dataDirectory`, `databaseName` | `<data>/opencode`, `opencode.db` or `opencode-<channel>.db` | pending A2 |
-| `migrations`, `sessionColumns` | 75 IDs; five columns | pending A7 |
-| `placementSource` | `database` | pending A8 |
-| `capabilities` | all four | `dashboard-placement`, `dashboard-family` after A9, A10 and Q-H1; the other two only after their own qualification |
+Tags: `v2.5.1` = `d98c6c183c72d0f9aa66108721b2a27c04936df2`; `v2.6.1` =
+`a16cfc2336b4e7a1f9ce2f0f9b218eb35c22a222`. Read by the architect for ADR-012's
+second revision and by the researcher (`e0b6780b`, final handback in session
+`ses_d79c2b786ffeKeX3WidDev5cwb`).
 
-## Required before a 2.6.1 profile is used
+| # | Question | Finding | Status |
+| --- | --- | --- | --- |
+| A1 | Tag, Bun pin, engine | `package.json:8` `bun@1.4.4` at both tags; H0 executed engine above | Settled |
+| A2 | Data directory and file-name rule | `packages/cli/src/database-path.ts`, `packages/util/src/global-roots.ts`, `packages/util/src/global.ts` byte-identical. Release channels `latest`, `dev`, `beta`, `next`, `prod` → `opencode.db`; others → `opencode-<sanitised channel>.db` (`database-path.ts:4–13`). Channel and version are build-time defines (`packages/cli/src/version.ts:8–9`, `packages/cli/script/build.ts:242–246`, `packages/script/src/index.ts:20–40`) | Settled |
+| A3 | Resolution environment inputs | `OPENCODE_DB`, `OPENCODE_DISABLE_CHANNEL_DB` (`database-path.ts:6–9`) and the data-root inputs; unchanged | Settled |
+| A4 | Launch | `commands/handlers/serve.ts`, `services/standalone.ts` and `util/process.ts` byte-identical; `--standalone` starts `process.execPath serve --stdio --port 0` unless the executable's base name is `bun`, `node` or `nodejs` (`util/process.ts:5–11`) | Settled; the runtime-name case is an ADR-012 open question |
+| A5 | Environment handling before the database opens | `server-process.ts` differs only in the comment at lines 79–80; `app` labels at 104–108, `databasePath(global.data)` at 116 (2.5.1: 103–107, 115) | Settled |
+| A6 | How the host opens its database | `packages/core/src/database/database.ts` and `sqlite.bun.ts` unchanged (researcher; `database.ts` byte-identical); H0 observed the locks | Settled |
+| A7 | Migrations and `session_v2` | 78 IDs: the 75 of 2.5.1 plus `20261209191917_session_media_blobs` (new table `blob_ref_v2`, indexes), `20261210063519_automation_timeout` (`automation.timeout`), `20261211112203_session_asset` (new table `session_asset`); none alters `session_v2`; `migration.ts` byte-identical | Settled |
+| A8 | Placement writes and native exposure | `session_v2.workspace_id` written on create (`projector.ts:1023`), move (`:1050`) and fork from the parent (`:192`), the same sites as 2.5.1 (`:995`, `:1022`, `:191`). Plugin `get` and `list` exposure of the workspace not re-read for 2.6.1; the profile uses the database, so this only affects ADR-012's reconsider trigger | Settled for the database source |
+| A9 | ADR-005 §B family facts | `parent_id` set only at creation (`projector.ts:1024`); a fork stores `parent_id: null` (`:188–189`); `session.update` has no parent field (`server/src/handlers/session.ts:296–324`); a client may set `parentID` at create (`:159–161`); the subagent tool still reuses an existing child (`core/src/tool/plugin/subagent.ts:123–161`); list `parentID` filter unchanged (researcher) | Settled for the three source points; witness hooks are gap G2 |
+| A10 | ADR-010 titles and ADR-004 native catalog facts | Plugin `promise/session.ts` changes are additive only (an experimental `SessionStep` hook); the researcher reports a new folder-missing create error and a changed `Session.NotFoundError` mapping | Gap G1 |
 
-ADR-012 Q-H1 items H0–H6 for 2.6.1, an independent critique of ADR-012, and
-independent review of the implementation. Installed workflows that pin
-`@opencode/cli@2.5.1` (`tests/host_versions.py`, the workflow files) stay as
-they are until the non-dashboard capabilities are qualified; how they run
-against two host versions is part of that separate work.
+## Remaining gaps before the 2.6.1 profile is used
+
+The ADR-012 mechanism and the 2.5.1 profile can be implemented now. The 2.6.1
+entry may be written with these marked open, but it must not be part of a
+release candidate until each is closed with a source citation at `a16cfc23` or
+a qualification observation:
+
+- **G1 — native records the dashboard reads (A10).** The Session record fields
+  ADR-004, ADR-010 and ARS-022 rely on (`id`, `title`, `projectID`,
+  `location.directory`, `time.updated`, `parentID`) and the `list` cursor
+  paging at 2.6.1; and how a missing Session now fails from plugin `get`, so
+  that Loom's admission still treats every such failure as not admitted. A
+  component case with the 2.6.1 error shape is required.
+- **G2 — witness hooks (A9).** The host events and tool parts ADR-005 §B's
+  witness records, at 2.6.1, given the reported changes (synthetic
+  `wake_on_restart`, subagent join and wait with a default depth of 2,
+  cross-Session tools, Code Mode run state). The witness must still record only
+  the facts its rules allow; any new shape it cannot classify is left out.
+- **G3 — location closing (A5, A6).** The researcher reports changed
+  closed-location semantics. Show that the plugin owner's dispose and ADR-011's
+  stop gate still precede the host's database close for a stdio host, or
+  return to the architect.
+- **Carried from ADR-011, both versions:** the native `time.updated` and the
+  column `time_updated` are assumed to share a unit (ADR-011 implementation
+  choice 5). At 2.6.1 the projector writes `time_updated: event.created` on
+  move (`projector.ts:1051`). W5 on 2.6.1 must show it.
+
+## Required before a 2.6.1 profile is relied on
+
+G1–G3 closed; ADR-012 Q-H1 H1–H6 for this build; independent critique of
+ADR-012's second revision; independent review of the implementation. Installed
+workflows pinned to `@opencode/cli@2.5.1` stay as they are.
