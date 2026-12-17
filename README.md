@@ -20,9 +20,9 @@
 >   a workspace. The reader has no variant for these. There the placement check
 >   is unavailable, so the site does not admit Sessions from the host's records;
 >   it shows its unavailable answer, apart from the narrow fallback for facts
->   this instance itself recorded (ADR-011 O3, an open owner question).
->   Default foreground `serve` is not proven, because no credential-free stock
->   workflow reaches it (ADR-011 O4).
+>   this instance itself recorded (ADR-011 O3, settled: that witness exception
+>   only). A foreground `serve` without `--stdio` is not supported either: one
+>   was observed to be refused as `unsupported-launch` (ADR-011 W2).
 > - **Evidence so far** (reviewed records, each for its stated case only; see
 >   ADR-011 "Evidence to date"): W3 reader effects passed on the stock host; W4
 >   (a genuine workspace row), W5 (consistency) and the W7 upgrade from 2.4.2
@@ -33,9 +33,11 @@
 >   stated class: the unavailable-verdict branches of six routes by controlled
 >   fault injection (route handling, not natural occurrence) and the O3 cases on
 >   the unmodified installed package. No overall W6 or full-qualification verdict
->   is recorded, route-level cost and non-retention are not shown, and owner
->   questions O3 and O4 remain open (O1, the background service,
->   is decided in favor of `--standalone`; the service stays unsupported).
+>   is recorded, and route-level cost and non-retention are not shown. The four
+>   owner questions (O1 to O4) are decided; those are permissions, not test
+>   results, and the evidence still outstanding is listed in ADR-011 "Still
+>   unproven or open". O1 chose `opencode --standalone`, so the background
+>   service stays unsupported.
 > - **No activation:** this is a candidate, not a released or qualified build,
 >   and nothing here promises that it will be installed or enabled in any
 >   OpenCode configuration.

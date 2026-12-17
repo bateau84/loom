@@ -39,11 +39,13 @@ evidence, and W2 records the observed service refusal (`unsupported-launch`). Lo
 operator decision `47e370ca` ("Read from the database. eventual-consistent is
 acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
 Q-D1 `c0479b65`, OpenCode 2.6.0 comparison `f85654ad`, Titles B `63fb2495`.
-**Open before activation:** owner questions O2 and O3 (O1 is decided, see
-"Open owner questions"), and the optional
-qualification choice O4 ("Open owner questions") and
-qualification Q-W1. Implementation may be specified against this revision;
-nothing may rely on the first revision's basename binding or helper fallback.
+**Owner questions are settled; qualification evidence is still pending.** O1 to
+O4 are decided (record `1b97b43a`; see "Open owner questions"). Those decisions
+are permissions and rulings, not test results. What is still outstanding before
+any activation is the test evidence listed under "Still unproven or open", and
+the separate activation decision, which this document does not make.
+Implementation may be specified against this revision; nothing may rely on the
+first revision's basename binding or helper fallback.
 
 **Stage of the code (release candidate; not activated).** The reader
 candidate (`1d199c5`, section 4 reader), the route composition below, the
@@ -578,6 +580,12 @@ code, never a path, ID or handle. The offline recovery scanner
 
 ## Open owner questions
 
+All four questions below are now settled (record `1b97b43a`, the operator's
+replies as relayed by the Action's General agent). The heading keeps its name
+because other sections cite it. Each entry says what was decided; the test
+evidence that still has to be collected is a separate matter, listed under
+"Still unproven or open".
+
 - **O1 — service mode with the default path (decided: choice (b)).** Static
   source settles service mode only when `OPENCODE_DB` is absolute (P2, section
   2). With the default path, the host fixed its data directory from the
@@ -596,23 +604,29 @@ code, never a path, ID or handle. The offline recovery scanner
   (b) use `opencode --standalone` with the default path; or
   (c) authorize reading only the `env` field of the service configuration,
   which is a credential-bearing file (a new design would follow).
-  **Decision:** the user confirmed (b), as reported to this change by the
-  Action's dispatcher (no Loom record is cited). No service is enabled and no
-  OpenCode configuration or service setting is changed or recommended; the
-  dashboard stays unavailable under the default-path service, and (a) and (c)
-  are not pursued.
+  **Decision:** the operator chose (b), `opencode --standalone` (record
+  `1b97b43a`: the intended test configuration is standalone). No service is
+  enabled and no OpenCode configuration or service setting is changed or
+  recommended; the dashboard stays unavailable under the default-path service,
+  and (a) and (c) are not pursued.
 - **O2 — existing ADR-006 rule.** The Actions list and Plan body for a handle
   already issued are released without a fresh admission
   (`src/session-actions.ts:103–160`), so placement is enforced at issuance only.
   A Session placed into a workspace later keeps its Actions and Plan visible
   until restart, exactly as a directory move does today. This decision does
   not change ADR-006. Requiring fresh admission there is an ADR-006 change.
+  **Settled** (`1b97b43a`, by existing authority): ADR-006 stands. The Actions
+  and Plan of a valid issued handle, each independently eligible, stay
+  title-neutral; a reporter link created fresh still needs a current admission.
 - **O3 — literal tension.** `47e370ca` says not to serve "when … admission is
   unknown". The ADR-005 §B witness fallback (user rule `8ae14312`) serves an
   instance's own witnessed facts when admission fails or is unavailable. Those
   facts were recorded at this unplaced owner's Location, so they are not
   foreign-workspace content. This decision keeps `8ae14312` unchanged. If the
-  operator means otherwise, only that table row changes.
+  operator means otherwise, only that table row changes. **Settled**
+  (`1b97b43a`, by existing authority): the only exception left when admission
+  fails is the original-occurrence witness exception of ADR-005 and ADR-007
+  (`8ae14312`): no title, no retained content and no new grant.
 - **Conditional:** if Q-W1 W4 cannot use a genuine SDK host, a direct fixture
   write into the disposable database needs owner permission.
 - **O4 — qualification driver (optional).** W3 can run with driver S
@@ -621,10 +635,13 @@ code, never a path, ID or handle. The offline recovery scanner
   authenticated request to activate the project. It keeps runner-owned input
   and a simpler stop, but the qualification rules currently exclude a runner
   credential and direct API requests. Only the owner can allow that; without
-  it, driver S is used. Neither choice changes a guarantee or a gate. The
-  same authorization decides whether W2's default-foreground case (and the
-  service case, if no stock client opens a project on the service) can be
-  observed natively; without it those cases stay unproven.
+  it, driver S is used. Neither choice changes a guarantee or a gate.
+  **Settled** (`1b97b43a`): the operator authorized a single-use password
+  solely for an isolated, disposable foreground refusal test. It is not
+  permission for live credentials, installation or activation, and not general
+  driver D authority; W3 stays on driver S. The permission is separate from
+  the result: the foreground refusal was then observed (`e5235788`, "Evidence
+  to date"). The service case needed no credential (`6cfc7dbe`).
 
 ## Implementation status (isolated route composition)
 
@@ -651,8 +668,9 @@ precedes the configuration check, so the code refuses a service with an absolute
 `OPENCODE_DB` or other data-path override, any other executable (the stock 2.6.0
 artifact was observed to be refused as `artifact`), another operating system or
 architecture, and an owner inside a workspace. `--standalone` is supported in
-the sense above and is not excluded. Default foreground `serve` is not proven
-(O4). Where the check is unsupported it is unavailable, as the route table
+the sense above and is not excluded. A default foreground `serve` (without
+`--stdio`) is not supported: it was observed once to be refused as
+`unsupported-launch` before any placement read (`e5235788`). Where the check is unsupported it is unavailable, as the route table
 below says.
 
 **What exists.** One new module, `src/dashboard-placement.ts`, and a required
@@ -707,7 +725,7 @@ item.
 | --- | --- | --- |
 | W2 service refusal | `6cfc7dbe` (reviewer, pass) | The stock CLI without `--standalone` started `serve --service` with the default path; the P1-only candidate refused it as `unsupported-launch` before any configuration check or read. That case only. Item 5's service P1-versus-P2 rule is unreachable until P2 exists. The service was stopped by the stock `service stop`; that is not a W3.6 normal stop. |
 | W2 unqualified executable | `b33753fc` (reviewer, pass) | The stock 2.6.0 artifact (digest `ec9508cf…`) started with `--standalone` (detached `serve --stdio --port 0`) loaded the plugin; the candidate refused it as `artifact` and made no read. That case only. |
-| W2 default foreground | none | **Unproven.** No credential-free stock workflow opens a project on a foreground `serve` (O4). The service observation is not counted for it. |
+| W2 default foreground | `e5235788` (reviewer, pass) | Refusal case only. One foreground `serve --hostname 127.0.0.1 --port 4096` on the stock 2.5.1 artifact was activated by the stock `models --server` client, using the one-case disposable credential that O4 authorized (supplied through the child's environment, not printed). The candidate in the same process refused it as `unsupported-launch` before any configuration, hash or engine check and made no placement read; SIGTERM ended it with the normal exit 143 and the disposal marker. This shows the P1-only candidate refuses a foreground launch. It is not a supported mode, not general driver D authority, and not the service observation counted twice. |
 | W3 effects (W3.0–W3.8) | `0f574c37` (reviewer, pass) | Combined result for the exact reader on stock 2.5.1, Driver S only (the `--standalone` CLI and its `serve --stdio` child). It includes the reader's own in-host `sqlite_version()` reading of 3.53.4. It rests on the original observations plus one separately authorized supplemental bracket that closed the stopping-read descriptor gap (`55f23172`). It is **not** one continuous run, not product wiring, not the full Q-W1 result and not approval to activate. |
 | W4 genuine workspace row | `c8768b9a` (reviewer, pass for W4) | An SDK-embedded 2.5.1 fixture host with a stub workspace provider wrote the same default database; the candidate's snapshot showed the placed Session's workspace as text and the default Session's as null, with the stock plugin's own native record omitting the workspace. The admission verdict there is a test-only oracle, not the product route. |
 | W5 consistency | `c8768b9a`, then `5925cdb2` (reviewer, pass) | The first run proved only default-to-placed with commit before acquisition and stopped on a fixture no-outbound guard (concern `9a2d0859`). After the fixture was corrected, `5925cdb2` observed the 11 remaining cases (22 snapshots); with the first run's case they complete W5. Verdicts are the test-only oracle's on native reads and the real reader's rows, not a fabricated or integrated production route. |
@@ -729,10 +747,11 @@ dashboard's placement module as the only production importer.
 
 **Still unproven or open (not claimed).**
 
-- Support beyond P1: the background service, P2 and any override are not
-  implemented. Only the default-path service refusal was run (`6cfc7dbe`); a
-  service with an absolute `OPENCODE_DB`, P2 and the overrides were not run.
-  Default foreground `serve` is unproven (O4).
+- Support beyond P1: the background service, a foreground `serve`, P2 and any
+  override are not implemented. Only two refusals were run: the default-path
+  service (`6cfc7dbe`) and one default-path foreground `serve` (`e5235788`). A
+  service with an absolute `OPENCODE_DB`, a foreground `serve` with other
+  arguments, P2 and the overrides were not run.
 - W3 as one continuous run, W3 in any mode other than Driver S, and any
   product-wiring or activation decision.
 - W6 as an overall verdict, the natural occurrence of the controlled branches
@@ -741,8 +760,8 @@ dashboard's placement module as the only production importer.
 - W8 beyond the reader: the cost of one synchronous snapshot per native page and
   per family read on the host's thread through the routes, and non-retention
   through the Loom Store.
-- Owner questions O3 (the literal tension) and O4 stay open as written in
-  "Open owner questions"; O1 is decided as (b).
+- Owner questions are not on this list: O1 to O4 are settled (`1b97b43a`).
+  This list is test evidence only.
 - The reader's header still says "UNCONNECTED CANDIDATE. Nothing imports this
   module". That is no longer true on this branch. The reader is unchanged by
   instruction, so the comment stays until its next revision.
@@ -751,7 +770,7 @@ dashboard's placement module as the only production importer.
 
 - **Positive:** the workspace guarantee is enforced for dashboard admission, at
   a stated instant, against any writer of the shared database, inside the envelope.
-- **Negative:** narrow support (O1, decided as (b)). Per-version pinning of the artifact digest,
+- **Negative:** narrow support (O1, settled as (b)). Per-version pinning of the artifact digest,
   SQLite version, migration inventory and schema. A once-per-lifetime hash of
   the executable. A brief synchronous read on the host thread each check.
 - **Changed meaning:** "admitted" means "eligible at the placement snapshot's
@@ -821,10 +840,10 @@ only if every item holds:
       (`cli/src/services/server-connection.ts:34–38`), otherwise it uses the
       background service or a standalone child (`:51–60`); pairing links exist
       only for the background service (`cli/src/commands/handlers/pair.ts:16–20,29`).
-      So the case needs O4. Without O4 it stays **unproven**. The service
-      observation runs the same refusal branch with a different argument
-      list; counting it for foreground would change this requirement and is
-      not done here;
+      So the case needed O4, which the operator granted for this one case
+      (`1b97b43a`). **Observed** (assessment `e5235788`): the foreground launch
+      was refused as `unsupported-launch`, as for the service, but by its own
+      run; counting the service observation for it was not done;
     - *unqualified executable*: a genuine stock artifact with a different
       digest (the 2.6.0 Linux artifact of comparison `f85654ad`, digest
       recorded) in stdio P1. This replaces "modified executable": the check
@@ -1276,7 +1295,8 @@ holding, is recorded, not a stop.
 
 **Run order for stdio P1** (each step gated before the next): verify the
 artifact and candidate hashes; start the reader host and the writer host,
-each through driver S (or driver D if O4 authorizes it) of item 6, with its
+each through driver S of item 6 (driver D is not authorized; O4 covered only
+the one foreground refusal test), with its
 preconditions and positive control observed; complete the writer's setup
 (seeded Sessions) with no Loom read; take the **stable two-host baseline** of
 the reader host: three whole-set descriptor samples at least one second apart,
@@ -1288,7 +1308,8 @@ Changes before the baseline are not attributed to Loom, because Loom has not
 read yet; the database-descriptor gate applies from host start.
 
 **Reconsider if** OpenCode exposes placement or the resolved database path to
-plugins, O1 is decided, the schema or naming changes, Bun exposes a way to open
+plugins, the owner wants the background service supported (O1 chose
+`--standalone`), the schema or naming changes, Bun exposes a way to open
 the WAL without `O_CREAT`, or W8 cost is material.
 
 ## Changes to authoritative documents
