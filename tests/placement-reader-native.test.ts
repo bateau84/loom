@@ -92,7 +92,7 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
       for (const fd of world.loomFds) { const index = world.fds.indexOf(fd); if (index >= 0) world.fds.splice(index, 1) }
       world.loomFds = []
     }
-    return {
+    const api: PlacementDatabase = {
       prepare(sql) {
         log.push(`prepare:${conn}:${sql}`)
         hooks.prepare?.(conn, sql)
@@ -136,6 +136,9 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
         if (conn === "host" && world.throwAfterNativeClose) throw new Error("native close reported an error after releasing")
       },
     }
+    // Bun sqlite.ts:455: `db.inTransaction` is `!sqlite3_get_autocommit`; the placement connection is in a transaction between BEGIN and COMMIT/ROLLBACK.
+    Object.defineProperty(api, "inTransaction", { get: () => conn === "host" && !closed && world.transactionOpen })
+    return api
   }
   const host: PlacementHost = {
     platform: "linux", pid: 4242, uid: 1000,
@@ -733,10 +736,37 @@ describe("failure lifecycle (ADR section 4)", () => {
       })
     }
 
-    test("fewer descriptors than before the open is a difference without a residue: unavailable, not latched", async () => {
+    // ADR-011 cf367cf section 4 step 8: release that cannot be shown latches, because the next read's pre-open sample would absorb a leak.
+    for (const [name, change, evidence] of [
+      ["R-shm has fewer descriptors than before the open", (f: F) => { f.world.fds = f.world.fds.filter(fd => fd.ino !== INO.shm) }, { wal: { before: 1, after: 1 }, shm: { before: 1, after: 0 } }],
+      ["R-wal has fewer descriptors than before the open", (f: F) => { f.world.fds = f.world.fds.filter(fd => fd.ino !== INO.wal) }, { wal: { before: 1, after: 0 }, shm: { before: 1, after: 1 } }],
+      ["the descriptor table cannot be read after the close", (f: F) => { f.world.descriptorsThrow = true }, undefined],
+    ] as const) {
+      test(`${name}: release-unverifiable, latched, and the next reads refuse without any effect`, async () => {
+        const f = fixture()
+        const reader = await f.bind()
+        f.hooks.close = conn => { if (conn === "host") change(f) }
+        const result = unavailable(reader, "release-unverifiable", true)
+        expect(result).not.toHaveProperty("rows")
+        expect(result.evidence.release).toEqual(evidence)
+        f.hooks.close = undefined
+        f.world.descriptorsThrow = false
+        f.world.fds = [{ dev: DEV, ino: 7n }, { dev: DEV, ino: INO.main }, { dev: DEV, ino: INO.wal }, { dev: DEV, ino: INO.shm }]
+        expectLatchedForGood(f, reader)
+      })
+    }
+
+    test("a lower count on one sidecar while the other has a residue reports the residue (both latch)", async () => {
       const f = fixture()
-      f.hooks.close = conn => { if (conn === "host") f.world.fds = f.world.fds.filter(fd => fd.ino !== INO.shm).concat([{ dev: DEV, ino: INO.main }]) }
-      unavailable(await f.bind(), "post-close-identity", false)
+      f.hooks.close = conn => { if (conn === "host") f.world.fds = f.world.fds.filter(fd => fd.ino !== INO.shm).concat([{ dev: DEV, ino: INO.wal }]) }
+      unavailable(await f.bind(), "close-residue", true)
+    })
+
+    test("a read whose descriptor table was readable after a clean close stays verified: the next read starts from an unchanged baseline", async () => {
+      const f = fixture()
+      const reader = await f.bind()
+      expect(reader.read(IDS)).toMatchObject({ available: true, evidence: { release: { wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } } } })
+      expect(reader.read(IDS)).toMatchObject({ available: true, evidence: { release: { wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } } } })
     })
 
     test("a finalize that throws during the snapshot while the close succeeds is lifecycle-failure, latched, and closes once", async () => {
@@ -755,7 +785,10 @@ describe("failure lifecycle (ADR section 4)", () => {
       const procUnreadable = (f: F) => atClose(f, () => { f.world.locksThrow = true })
       const compounds: [string, (f: F) => void, string, boolean][] = [
         ["a lost lock row and a replaced R-wal", f => { lockLoss(f); identityChange(f) }, "post-close-locks", true],
-        ["a lost lock row and an unreadable descriptor table", f => { lockLoss(f); atClose(f, () => { f.world.descriptorsThrow = true }) }, "post-close-locks", true],
+        ["a lost lock row and an unreadable descriptor table", f => { lockLoss(f); atClose(f, () => { f.world.descriptorsThrow = true }) }, "release-unverifiable", true],
+        ["an unreadable descriptor table and a replaced R-wal", f => { identityChange(f); atClose(f, () => { f.world.descriptorsThrow = true }) }, "release-unverifiable", true],
+        ["a lower sidecar count and a rollback journal", f => atClose(f, () => { f.world.files.set(`${R}-journal`, facts(904n)); f.world.fds = f.world.fds.filter(fd => fd.ino !== INO.shm) }), "release-unverifiable", true],
+        ["a lower count, a refused first close and a lost lock row", f => { refuseOnce(f); lockLoss(f); atClose(f, () => { f.world.fds = f.world.fds.filter(fd => fd.ino !== INO.wal) }) }, "release-unverifiable", true],
         ["a residue and a lost lock row", f => { f.world.zombie = true; lockLoss(f) }, "close-residue", true],
         ["a residue and a replaced R-wal", f => { f.world.zombie = true; identityChange(f) }, "close-residue", true],
         ["a residue and unreadable /proc/locks", f => { f.world.zombie = true; procUnreadable(f) }, "close-residue", true],
@@ -790,6 +823,7 @@ describe("failure lifecycle (ADR section 4)", () => {
           ["a zombie close", (f: F) => { f.world.zombie = true }, "close-residue"],
           ["a refused first close", refuseOnce, "close-failed"],
           ["a native close that throws afterwards", (f: F) => { f.world.throwAfterNativeClose = true }, "close-failed"],
+          ["an unreadable descriptor table after the close", (f: F) => { const previous = f.hooks.close; f.hooks.close = conn => { previous?.(conn); if (conn === "host") f.world.descriptorsThrow = true } }, "release-unverifiable"],
         ] as const) {
           test(`${engineName}, then ${cleanupName}: the cleanup outcome is reported and the engine latch survives`, async () => {
             const f = fixture()
@@ -797,6 +831,7 @@ describe("failure lifecycle (ADR section 4)", () => {
             arm(f); cleanup(f)
             unavailable(reader, reason, true)
             f.hooks.fileControl = undefined; f.hooks.close = undefined; f.world.zombie = false; f.world.throwAfterNativeClose = false
+            f.world.descriptorsThrow = false
             f.world.persist = false; f.world.journalSizeLimit = -1
             expectLatchedForGood(f, reader)
           })
@@ -835,6 +870,7 @@ describe("failure lifecycle (ADR section 4)", () => {
       const reader = await bindOn(f, seam)
       const result = unavailable(reader, "internal-error", false) // the injection's own reason
       expect(seam.fired()).toBe(true)
+      expect(seam.observed()).toEqual({ stepped: true, statementNotFinalized: true, rollbackNotRun: true, inTransaction: true })
       expect(result.evidence.release).toEqual({ wal: { before: 1, after: 1 }, shm: { before: 1, after: 1 } })
       // What the native close saw: the stepped statement still unfinalized and the read transaction still open.
       expect(f.world.closes).toEqual([{ unfinalized: 1, transactionOpen: true }])
@@ -845,6 +881,35 @@ describe("failure lifecycle (ADR section 4)", () => {
       cleanState(f)
       expect(reader.state()).toBe("ready")
       expect(reader.read(IDS).available).toBe(true)
+    })
+
+    test("(b) is invalid, not passed, when any of the three pre-close observations is missing: fired() stays false", async () => {
+      // db.inTransaction not reported by the database
+      const a = fixture()
+      const bare: PlacementHost["sqlite"] = { ...a.host.sqlite, openReadOnly: path => { const db = a.host.sqlite.openReadOnly(path); return { prepare: sql => db.prepare(sql), fileControl: (op, arg) => db.fileControl(op, arg), close: flag => db.close(flag) } } }
+      const seamA = injectPlacementFault(bare, { kind: "stepped-unfinalized" })
+      unavailable(await bindOn(a, seamA), "internal-error")
+      expect(seamA.observed()).toEqual({ stepped: true, statementNotFinalized: true, rollbackNotRun: true, inTransaction: undefined })
+      expect(seamA.fired()).toBe(false)
+      // the transaction is already over when the close is reached
+      const b = fixture()
+      b.hooks.prepare = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.rollback) b.world.transactionOpen = false }
+      const seamB = injectPlacementFault(b.host.sqlite, { kind: "stepped-unfinalized" })
+      unavailable(await bindOn(b, seamB), "internal-error")
+      expect(seamB.observed()?.inTransaction).toBe(false)
+      expect(seamB.fired()).toBe(false)
+      // the seam did not itself suppress the ROLLBACK (here the reader could not even prepare it): not shown, so not passed
+      const d = fixture()
+      d.hooks.prepare = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.rollback) throw new Error("rollback not prepared") }
+      const seamD = injectPlacementFault(d.host.sqlite, { kind: "stepped-unfinalized" })
+      unavailable(await bindOn(d, seamD), "lifecycle-failure", true)
+      expect(seamD.observed()).toMatchObject({ stepped: true, rollbackNotRun: false })
+      expect(seamD.fired()).toBe(false)
+      // the throwing kind never reports observations
+      const c = fixture()
+      const seamC = injectPlacementFault(c.host.sqlite, { kind: "throwing-statement", sql: PLACEMENT_SQL.migrations })
+      unavailable(await bindOn(c, seamC), "internal-error")
+      expect(seamC.observed()).toBeUndefined()
     })
 
     test("(b) is judged by observed release, not by the injection: if the real close left the WAL held (the pinned contract wrong), the outcome is close-residue and latched", async () => {
@@ -926,7 +991,6 @@ describe("retained host locks and identities (ADR section 4 step 8)", () => {
     ["R is replaced by another file", w => { w.files.set(R, facts(901n)) }],
     ["R-shm disappears", w => { w.files.set(`${R}-shm`, undefined) }],
     ["a rollback journal appears", w => { w.files.set(`${R}-journal`, facts(904n)) }],
-    ["a descriptor of R-wal disappears", w => { w.fds = w.fds.filter(fd => fd.ino !== INO.wal) }],
   ]
   for (const [name, change] of identity) {
     test(`discards the snapshot when ${name} while it was open, without latching`, async () => {
@@ -958,8 +1022,8 @@ describe("an engine-contract failure keeps its latch when the post-close proof a
     ["R-wal is replaced", w => { w.files.set(`${R}-wal`, facts(902n)) }, "post-close-identity"],
     ["R is replaced", w => { w.files.set(R, facts(901n)) }, "post-close-identity"],
     ["a rollback journal appears", w => { w.files.set(`${R}-journal`, facts(904n)) }, "post-close-identity"],
-    ["a descriptor of R-wal disappears (descriptors)", w => { w.fds = w.fds.filter(fd => fd.ino !== INO.wal) }, "post-close-identity"],
-    ["the descriptor table becomes unreadable (proc-unreadable)", w => { w.descriptorsThrow = true }, "post-close-identity"],
+    ["a descriptor of R-wal disappears (a lower count)", w => { w.fds = w.fds.filter(fd => fd.ino !== INO.wal) }, "release-unverifiable"],
+    ["the descriptor table becomes unreadable", w => { w.descriptorsThrow = true }, "release-unverifiable"],
     ["/proc/locks becomes unreadable (proc-unreadable)", w => { w.locksThrow = true }, "post-close-identity"],
     ["the lock rows are lost", w => { w.locks = [SHM_LOCK] }, "post-close-locks"],
   ]
@@ -1085,6 +1149,33 @@ describe("static constraints on the module", () => {
     expect(snapshot.indexOf("prove(host, path)")).toBeLessThan(snapshot.indexOf("openReadOnly")) // gate, proof, then the connection
     expect(snapshot).not.toMatch(/\bawait\b|\basync\b|\.then\(|setTimeout|queueMicrotask|Promise/)
     expect(code.match(/\bawait\b/g)).toHaveLength(2) // bind's digest, and the digest stream inside the real host
+  })
+
+  test("no I/O outside owner setup and reads: no timer, listener, watcher, worker or background task exists in the module, and the owner lifetime is only inspected", () => {
+    expect(code).not.toMatch(/setTimeout|setInterval|setImmediate|queueMicrotask|addEventListener|\.on\(|\.once\(|\.watch\(|watchFile|\bWorker\b|Bun\.(spawn|serve|sleep)|\.unref\(|requestAnimationFrame/)
+    expect([...code.matchAll(/lifetime\.(\w+)/g)].map(match => match[1])).toEqual(["aborted", "aborted", "aborted"]) // setup twice and the stop gate
+    // The production cleanup has no skip path: ROLLBACK runs whenever a transaction is open, and the reader never asks the database about it.
+    expect(code).not.toMatch(/inTransaction/)
+    expect(code.match(/exec\(PLACEMENT_SQL\.rollback\)/g)).toHaveLength(1)
+    expect(code).toContain("if (transactionOpen) try { exec(PLACEMENT_SQL.rollback) }")
+  })
+
+  test("after the owner is bound the reader does nothing by itself: no host call from time passing, a lifetime abort, dispose or state", async () => {
+    const f = fixture()
+    const lifetime = new AbortController()
+    const reader = await f.bind(lifetime.signal)
+    const snapshot = () => JSON.stringify([f.log, f.calls.lstat, f.calls.descriptors, f.calls.locks, f.calls.hash, [...f.calls.envNames].sort()])
+    const settled = snapshot()
+    for (const _ of [1, 2, 3]) await new Promise<void>(resolve => setTimeout(resolve, 5))
+    expect(snapshot()).toBe(settled)
+    expect(reader.state()).toBe("ready")
+    expect(snapshot()).toBe(settled)
+    lifetime.abort()
+    for (const _ of [1, 2]) await Promise.resolve()
+    expect(snapshot()).toBe(settled)
+    expect(reader.state()).toBe("disposed")
+    reader.dispose()
+    expect(snapshot()).toBe(settled)
   })
 
   test("the fault seam cannot be reached from production: only tests and the seam import it, the production binder takes no host, and the reader carries no fault hooks", () => {

@@ -25,8 +25,11 @@
  *     `read` returns; `read` is synchronous (no `await`). A read that stops at the
  *     gate or at the proof creates no connection of any kind. After the close the
  *     proof is repeated and the `/proc/self/fd` entries of R-wal and R-shm are
- *     counted again: an extra entry is `close-residue` (latched). No close return
- *     value is evidence of release.
+ *     counted again: an extra entry is `close-residue`, an unreadable table or a
+ *     lower count is `release-unverifiable` (both latched). No close return value
+ *     is evidence of release.
+ *   - nothing else: no timer, listener, background task or `await` after
+ *     `bindPlacementReader` resolves; `dispose` and `state` touch no host.
  *   - results carry only fixed reason codes and non-path evidence
  *     (`PlacementEvidence`): the executed SQLite version, the two `fileControl`
  *     statuses and the read-back slot, the `journal_size_limit` value, and the
@@ -185,7 +188,7 @@ export type PlacementUnavailable =
   | "file-identity" | "descriptors" | "locks" | "proc-unreadable"
   | "open-failed" | "busy" | "persist-wal" | "journal-size-limit"
   | "migration-inventory" | "schema" | "journal-mode" | "row-shape" | "sqlite-error" | "internal-error"
-  | "lifecycle-failure" | "close-failed" | "close-residue" | "post-close-identity" | "post-close-locks"
+  | "lifecycle-failure" | "close-failed" | "close-residue" | "release-unverifiable" | "post-close-identity" | "post-close-locks"
 export type PlacementRow = Readonly<{
   id: string
   projectID: string | null
@@ -321,6 +324,11 @@ function prove(host: PlacementHost, path: string): Proof | ProofRefusal {
 type Aftermath = Readonly<{
   /** More `/proc/self/fd` entries on R-wal or R-shm than before the open: Loom's connection still holds the WAL. */
   residue: boolean
+  /**
+   * Release cannot be shown: `/proc/self/fd` is unreadable after the close, or either count is lower than before the open (impossible under
+   * the premises). Left to the next read, its pre-open sample would take a leaked descriptor as the baseline, so this latches too.
+   */
+  unverifiable: boolean
   /** A lost or changed host lock row on R or R-shm. */
   locksChanged: boolean
   /** Any other difference, or any evidence that could not be read: identity, journal, descriptors, `/proc`. */
@@ -328,7 +336,7 @@ type Aftermath = Readonly<{
   counts?: Counts
 }>
 function inspectAfter(host: PlacementHost, path: string, before: Proof): Aftermath {
-  let otherDifference = false, residue = false, locksChanged = false, counts: Counts | undefined
+  let otherDifference = false, residue = false, unverifiable = false, locksChanged = false, counts: Counts | undefined
   const facts = readFacts(host, path)
   if (!facts || !filesAreSound(...facts, host.uid)) otherDifference = true
   else if (!same(facts[0]!, before.files.main) || !same(facts[1]!, before.files.wal) || !same(facts[2]!, before.files.shm)) otherDifference = true
@@ -336,14 +344,14 @@ function inspectAfter(host: PlacementHost, path: string, before: Proof): Afterma
     const targets = host.descriptorTargets()
     counts = descriptorCounts(targets, before.files)
     residue = counts.wal > before.counts.wal || counts.shm > before.counts.shm
-    if (![before.files.main, before.files.wal, before.files.shm].every(file => targets.some(target => same(target, file)))) otherDifference = true
-    else if (counts.wal !== before.counts.wal || counts.shm !== before.counts.shm) otherDifference = true
-  } catch { otherDifference = true }
+    unverifiable = counts.wal < before.counts.wal || counts.shm < before.counts.shm
+    if (!targets.some(target => same(target, before.files.main))) otherDifference = true
+  } catch { unverifiable = true }
   try {
     const rows = ownLockRows(host.locks(), host, before.files)
     locksChanged = rows === undefined || rows.length !== before.rows.length || rows.some((row, index) => row !== before.rows[index])
   } catch { otherDifference = true }
-  return { residue, locksChanged, otherDifference, ...(counts !== undefined && { counts }) }
+  return { residue, unverifiable, locksChanged, otherDifference, ...(counts !== undefined && { counts }) }
 }
 
 class Refusal extends Error {
@@ -518,10 +526,11 @@ export async function bindPlacementReaderOnHost(
       const after = inspectAfter(host, path, before)
       if (after.counts) evidence.release = { wal: { before: before.counts.wal, after: after.counts.wal }, shm: { before: before.counts.shm, after: after.counts.shm } }
       const contract = !snapshot.ok && CONTRACT.has(snapshot.reason)
-      const latch = contract || snapshot.closure !== "clean" || after.residue || after.locksChanged
-      // Reported reason, most serious first: a connection still holding the WAL, a close that threw, a finalize/rollback that threw, a lost host lock, any other difference.
+      const latch = contract || snapshot.closure !== "clean" || after.residue || after.unverifiable || after.locksChanged
+      // Reported reason, most serious first: a connection still holding the WAL, release that cannot be shown, a close that threw, a finalize/rollback that threw, a lost host lock, any other difference.
       const reason: PlacementUnavailable | undefined =
         after.residue ? "close-residue"
+        : after.unverifiable ? "release-unverifiable"
         : snapshot.closure === "close-failed" ? "close-failed"
         : snapshot.closure === "faulted" ? "lifecycle-failure"
         : after.locksChanged ? "post-close-locks"
