@@ -3,9 +3,10 @@
 // refusing unfinalized statements) and records every effect.
 import { test, expect, describe } from "bun:test"
 import { readFileSync } from "node:fs"
+import { injectPlacementFault } from "../src/placement-qualification.js"
 import {
-  bindPlacementReader, isPlacementSql, PLACEMENT_QUALIFICATION, PLACEMENT_SQL, placementRowsSql,
-  type FileFacts, type FileIdentity, type PlacementDatabase, type PlacementHost, type PlacementReader,
+  bindPlacementReader, bindPlacementReaderOnHost, isPlacementSql, PLACEMENT_QUALIFICATION, PLACEMENT_SQL, placementRowsSql,
+  type FileFacts, type FileIdentity, type PlacementDatabase, type PlacementHost, type PlacementReader, type PlacementUnavailable,
 } from "../src/placement-reader.js"
 
 const PERSIST_WAL_OP = 10
@@ -52,6 +53,9 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
     descriptorsThrow: false,
     locksThrow: false,
     persist: false,
+    // Bun 38afee6c (JSSQLStatement.cpp:2680-2707): close(true) force-finalizes every statement, so an unfinalized one does NOT make it refuse.
+    // The ADR's W3.8(b) premise is the opposite; set this to model that premise explicitly. It is not engine evidence either way.
+    refuseUnfinalizedClose: false,
     paramsSeen: [] as string[][],
   }
   const respond = (sql: string, params: string[]): unknown[][] => {
@@ -96,7 +100,8 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
       },
       close(throwOnError) {
         log.push(`close:${conn}:${throwOnError}`)
-        if (pending > 0 && throwOnError) throw new Error("cannot close with unfinalized statements")
+        if (pending > 0 && throwOnError && world.refuseUnfinalizedClose) throw new Error("cannot close with unfinalized statements")
+        pending = 0
         hooks.close?.(conn)
       },
     }
@@ -116,13 +121,18 @@ function fixture(options: { cmdline?: string[]; env?: Record<string, string>; di
   const count = (prefix: string) => log.filter(entry => entry.startsWith(prefix)).length
   const hostSql = () => log.filter(entry => entry.startsWith("prepare:host:")).map(entry => entry.slice("prepare:host:".length))
   const bind = async (lifetime = new AbortController().signal) => {
-    const binding = await bindPlacementReader({ workspaceID: undefined, lifetime }, host)
+    const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime }, host)
     if (!binding.bound) throw new Error(`unbound: ${binding.reason}`)
     return binding.reader
   }
   return { host, world, hooks, log, calls, count, hostSql, bind }
 }
 const IDS = ["ses_a", "ses_b", "ses_c"]
+const bindOn = async (f: ReturnType<typeof fixture>, sqlite: PlacementHost["sqlite"]) => {
+  const binding = await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, { ...f.host, sqlite })
+  if (!binding.bound) throw new Error(`unbound: ${binding.reason}`)
+  return binding.reader
+}
 const unavailable = (reader: PlacementReader, reason: string, latched = false) => {
   const result = reader.read(IDS)
   expect(result).toMatchObject({ available: false, reason, latched })
@@ -144,7 +154,9 @@ describe("binding (ADR section 1 and 2, P1 only)", () => {
     const f = fixture()
     const reader = await f.bind()
     expect(f.calls).toMatchObject({ hash: 1, lstat: 0, descriptors: 0, locks: 0 })
-    expect(f.log).toEqual([])
+    // Owner setup runs the engine probe once, on :memory:; no file is touched and no placement connection exists yet.
+    expect(f.log).toEqual(["open:memory", `prepare:memory:${PLACEMENT_SQL.engineVersion}`, `values:memory:${PLACEMENT_SQL.engineVersion}`, `finalize:memory:${PLACEMENT_SQL.engineVersion}`, "close:memory:true"])
+    expect(reader.engine).toEqual({ sqliteVersion: "3.53.4" })
     expect(reader.read(IDS).available).toBe(true)
     expect(reader.read(IDS).available).toBe(true)
     expect(f.calls.hash).toBe(1)
@@ -170,13 +182,13 @@ describe("binding (ADR section 1 and 2, P1 only)", () => {
   for (const [name, cmdline] of launches) {
     test(`refuses ${name}`, async () => {
       const f = fixture({ cmdline })
-      expect(await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-launch" })
+      expect(await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-launch" })
       expect(f.calls.hash).toBe(0)
     })
   }
   for (const cmdline of [["/opt/opencode", "serve", "--stdio"], ["/opt/opencode", "serve", "--stdio", "--port=0", "--hostname=127.0.0.1"], ["/opt/opencode", "serve", "--hostname", "127.0.0.1", "--stdio", "--port", "4096"]]) {
     test(`accepts ${cmdline.slice(1).join(" ")}`, async () => {
-      expect((await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, fixture({ cmdline }).host)).bound).toBe(true)
+      expect((await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, fixture({ cmdline }).host)).bound).toBe(true)
     })
   }
 
@@ -188,13 +200,13 @@ describe("binding (ADR section 1 and 2, P1 only)", () => {
   for (const [name, env] of configs) {
     test(`refuses ${name}`, async () => {
       const f = fixture({ env })
-      expect(await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-config" })
+      expect(await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: new AbortController().signal }, f.host)).toEqual({ bound: false, reason: "unsupported-config" })
       expect(f.calls.hash).toBe(0)
     })
   }
 
   test("refuses a relative home directory, a non-linux platform, a placed owner, an aborted lifetime, a symlinked data directory and a foreign or unreadable executable", async () => {
-    const bind = (host: PlacementHost, workspaceID?: string, lifetime = new AbortController().signal) => bindPlacementReader({ workspaceID, lifetime }, host)
+    const bind = (host: PlacementHost, workspaceID?: string, lifetime = new AbortController().signal) => bindPlacementReaderOnHost({ workspaceID, lifetime }, host)
     const base = fixture().host
     expect(await bind({ ...base, homedir: () => "relative/home" })).toEqual({ bound: false, reason: "unsupported-config" })
     expect(await bind({ ...base, platform: "darwin" })).toEqual({ bound: false, reason: "platform" })
@@ -211,7 +223,7 @@ describe("binding (ADR section 1 and 2, P1 only)", () => {
   test("a lifetime aborted while the executable is being hashed does not bind", async () => {
     const controller = new AbortController()
     const host = { ...fixture().host, executableSha256: async () => { controller.abort(); return PLACEMENT_QUALIFICATION.artifactSha256 } }
-    expect(await bindPlacementReader({ workspaceID: undefined, lifetime: controller.signal }, host)).toEqual({ bound: false, reason: "stopped" })
+    expect(await bindPlacementReaderOnHost({ workspaceID: undefined, lifetime: controller.signal }, host)).toEqual({ bound: false, reason: "stopped" })
   })
 })
 
@@ -243,11 +255,15 @@ describe("one snapshot (ADR section 4)", () => {
     expect(f.log.filter(entry => entry.startsWith("close:"))).toEqual(["close:memory:true", "close:host:true"])
   })
 
-  test("the engine version is executed on a :memory: connection, never on the host database, before the host database opens", async () => {
+  test("the engine probe runs once at owner setup on :memory:, never per read and never on the placement connection", async () => {
     const f = fixture()
-    ;(await f.bind()).read(IDS)
-    expect(f.log.slice(0, 5)).toEqual(["open:memory", `prepare:memory:${PLACEMENT_SQL.engineVersion}`, `values:memory:${PLACEMENT_SQL.engineVersion}`, `finalize:memory:${PLACEMENT_SQL.engineVersion}`, "close:memory:true"])
+    const reader = await f.bind()
+    expect(f.log).toEqual(["open:memory", `prepare:memory:${PLACEMENT_SQL.engineVersion}`, `values:memory:${PLACEMENT_SQL.engineVersion}`, `finalize:memory:${PLACEMENT_SQL.engineVersion}`, "close:memory:true"])
+    for (const _ of [1, 2, 3]) expect(reader.read(IDS).available).toBe(true)
+    expect(f.log.filter(entry => entry === "open:memory")).toHaveLength(1)
+    expect(f.log.filter(entry => entry.startsWith("prepare:memory:"))).toHaveLength(1)
     expect(f.hostSql()).not.toContain(PLACEMENT_SQL.engineVersion)
+    expect(reader.read(IDS)).toMatchObject({ available: true, evidence: { sqliteVersion: "3.53.4" } })
   })
 
   test("persistent WAL is set and read back through 8-byte buffers (set [1,0], query [-1,0]) before any host statement", async () => {
@@ -335,18 +351,36 @@ describe("one snapshot (ADR section 4)", () => {
     expect(f.calls.lstat).toBe(4 * 2) // the one successful read: R, -wal, -shm and -journal, before and after the connection
   })
 
-  test("a version other than 3.53.4 is unavailable and latched, reports the observed version and never opens the host database", async () => {
+  test("a version other than 3.53.4 binds a reader that is latched at birth: no placement connection, no proof, no second probe", async () => {
     const f = fixture()
     f.world.version = "3.54.1"
     const reader = await f.bind()
-    expect(unavailable(reader, "engine-version", true)).toMatchObject({ evidence: { sqliteVersion: "3.54.1" } })
-    expect(f.log).not.toContain("open:host")
-    expect(f.calls.lstat).toBe(0)
-    f.world.version = "3.53.4"
+    expect(reader.engine).toEqual({ sqliteVersion: "3.54.1", failure: "engine-version" })
+    expect(reader.state()).toBe("latched")
+    f.world.version = "3.53.4" // the cause goes away; the latch does not
     expectLatchedForGood(f, reader)
-    expect(f.log).not.toContain("open:host")
-    expect(f.log.filter(entry => entry === "open:memory")).toHaveLength(1) // no second version probe either
+    expect(f.log).toEqual(["open:memory", `prepare:memory:${PLACEMENT_SQL.engineVersion}`, `values:memory:${PLACEMENT_SQL.engineVersion}`, `finalize:memory:${PLACEMENT_SQL.engineVersion}`, "close:memory:true"])
+    expect(f.calls).toMatchObject({ lstat: 0, descriptors: 0, locks: 0 })
   })
+
+  const probeFailures: [string, Hooks, PlacementUnavailable][] = [
+    ["its :memory: connection cannot be opened", { open: conn => { if (conn === "memory") throw new Error("no memory /home/fixture") } }, "open-failed"],
+    ["the probe statement throws", { values: conn => { if (conn === "memory") throw Object.assign(new Error("x"), { code: "SQLITE_ERROR" }) } }, "sqlite-error"],
+    ["the probe statement cannot be finalized", { finalize: conn => { if (conn === "memory") throw new Error("finalize") } }, "lifecycle-failure"],
+    ["the probe connection cannot be closed even on the second try", { close: conn => { if (conn === "memory") throw new Error("close") } }, "close-unrecovered"],
+  ]
+  for (const [name, hooks, failure] of probeFailures) {
+    test(`a latched reader is bound when ${name}; no host file is read and no placement connection opens`, async () => {
+      const f = fixture()
+      Object.assign(f.hooks, hooks)
+      const reader = await f.bind()
+      expect(reader.engine.failure).toBe(failure)
+      expect(JSON.stringify(reader.engine)).not.toContain("fixture")
+      expectLatchedForGood(f, reader)
+      expect(f.log).not.toContain("open:host")
+      expect(f.calls).toMatchObject({ lstat: 0, descriptors: 0, locks: 0 })
+    })
+  }
 
   test("only engine-contract failures latch: busy, schema, inventory, journal mode and lock-proof failures recover on the next read", async () => {
     const f = fixture()
@@ -438,8 +472,11 @@ describe("proof of a live WAL connection (ADR section 3)", () => {
   const edit = (change: (world: ReturnType<typeof fixture>["world"]) => void, reason: string) => async () => {
     const f = fixture()
     change(f.world)
-    unavailable(await f.bind(), reason)
-    expect(f.log).not.toContain("open:host")
+    const reader = await f.bind()
+    const baseline = f.log.length // owner setup's engine probe
+    unavailable(reader, reason)
+    // W3.7: a read that stops at the proof creates no SQLite connection of any kind (and so no descriptor).
+    expect(f.log.slice(baseline)).toEqual([])
   }
   const without = (ino: bigint) => (world: ReturnType<typeof fixture>["world"]) => { world.fds = world.fds.filter(fd => fd.ino !== ino) }
   const cases: [string, Parameters<typeof edit>[0], string][] = [
@@ -526,10 +563,11 @@ describe("failure lifecycle (ADR section 4)", () => {
 
   test("a generic statement error is a fixed code that carries no message", async () => {
     const f = fixture()
+    const reader = await f.bind()
     f.hooks.values = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.migrations) throw Object.assign(new Error("no such table: migration in /home/fixture"), { code: "SQLITE_ERROR" }) }
-    expect(JSON.stringify(unavailable(await f.bind(), "sqlite-error"))).not.toContain("fixture")
-    f.hooks.values = () => { throw new TypeError("secret") }
-    expect(JSON.stringify(unavailable(await f.bind(), "internal-error"))).not.toContain("secret")
+    expect(JSON.stringify(unavailable(reader, "sqlite-error"))).not.toContain("fixture")
+    f.hooks.values = conn => { if (conn === "host") throw new TypeError("secret") }
+    expect(JSON.stringify(unavailable(reader, "internal-error"))).not.toContain("secret")
   })
 
   test("a prepare that throws leaves nothing to finalize and still closes", async () => {
@@ -552,9 +590,6 @@ describe("failure lifecycle (ADR section 4)", () => {
 
   const latching: [string, Hooks, string][] = [
     ...HOST_SQL.map((expected): [string, Hooks, string] => [`finalize of ${expected === "ROWS" ? "the session rows statement" : expected} throws`, { finalize: (conn, sql) => { if (conn === "host" && sql === (expected === "ROWS" ? placementRowsSql(3) : expected)) throw new Error("finalize") } }, "host"]),
-    ["finalize of the version query throws", { finalize: conn => { if (conn === "memory") throw new Error("finalize") } }, "memory"],
-    ["close of the host connection throws", { close: conn => { if (conn === "host") throw new Error("close") } }, "host"],
-    ["close of the version connection throws", { close: conn => { if (conn === "memory") throw new Error("close") } }, "memory"],
   ]
   for (const [name, hooks, where] of latching) {
     test(`${name}: lifecycle-failure, latched for the owner's lifetime, no further connection`, async () => {
@@ -564,7 +599,6 @@ describe("failure lifecycle (ADR section 4)", () => {
       unavailable(reader, "lifecycle-failure", true)
       expect(reader.state()).toBe("latched")
       expect(f.log.filter(entry => entry.startsWith("close:")).at(-1)).toBe(`close:${where}:true`) // closure was still attempted
-      if (where === "memory") expect(f.log).not.toContain("open:host")
       const opened = f.log.filter(entry => entry.startsWith("open:")).length
       for (const _ of [1, 2]) expect(reader.read(IDS)).toMatchObject({ available: false, reason: "latched", latched: true })
       expect(f.log.filter(entry => entry.startsWith("open:")).length).toBe(opened)
@@ -581,13 +615,89 @@ describe("failure lifecycle (ADR section 4)", () => {
     expect(f.log.at(-1)).toBe("close:host:true")
   })
 
-  test("a close(true) that sees an unfinalized statement is a lifecycle failure (the fake mirrors Bun's refusal)", async () => {
-    const f = fixture()
-    const original = f.host.sqlite.openReadOnly
-    const leaking: PlacementHost = { ...f.host, sqlite: { ...f.host.sqlite, openReadOnly: path => { const db = original(path); return { ...db, prepare: sql => { const statement = db.prepare(sql); return { values: (...params) => statement.values(...params), finalize: () => { if (sql !== PLACEMENT_SQL.commit) statement.finalize() } } } } } } }
-    const binding = await bindPlacementReader({ workspaceID: undefined, lifetime: new AbortController().signal }, leaking)
-    if (!binding.bound) throw new Error("unbound")
-    expect(binding.reader.read(IDS)).toMatchObject({ available: false, reason: "lifecycle-failure", latched: true })
+  describe("tracked cleanup and the one retry after a failed close (ADR section 4: the latch is not the cleanup)", () => {
+    const closeCalls = (f: ReturnType<typeof fixture>) => f.log.filter(entry => entry === "close:host:true").length
+    const finalizes = (f: ReturnType<typeof fixture>) => f.log.filter(entry => entry.startsWith("finalize:host:")).length
+    const prepares = (f: ReturnType<typeof fixture>) => f.log.filter(entry => entry.startsWith("prepare:host:")).length
+
+    test("a first close that fails is followed, in the same turn, by a finalize of every prepared statement and one more close(true); the source latches", async () => {
+      const f = fixture()
+      let armed = true
+      f.hooks.close = conn => { if (conn === "host" && armed) { armed = false; throw new Error("first close refused") } }
+      const reader = await f.bind()
+      const result = unavailable(reader, "lifecycle-failure", true)
+      expect(result).not.toHaveProperty("rows")
+      expect(closeCalls(f)).toBe(2)
+      expect(finalizes(f)).toBe(2 * prepares(f)) // each statement finalized after use, and again before the second close
+      const secondClose = f.log.lastIndexOf("close:host:true")
+      expect(f.log.slice(f.log.indexOf("close:host:true") + 1, secondClose).every(entry => entry.startsWith("finalize:host:"))).toBe(true)
+      expectLatchedForGood(f, reader)
+    })
+
+    test("a second close that also fails is its own outcome (close-unrecovered), attempted exactly twice, and latches", async () => {
+      const f = fixture()
+      f.hooks.close = conn => { if (conn === "host") throw new Error("close refused") }
+      const reader = await f.bind()
+      expect(unavailable(reader, "close-unrecovered", true)).not.toHaveProperty("rows")
+      expect(closeCalls(f)).toBe(2)
+      f.hooks.close = undefined
+      expectLatchedForGood(f, reader)
+      expect(closeCalls(f)).toBe(2)
+    })
+
+    test("a finalize that throws during the snapshot and a close that succeeds is lifecycle-failure, not close-unrecovered, and closes once", async () => {
+      const f = fixture()
+      f.hooks.finalize = (conn, sql) => { if (conn === "host" && sql === PLACEMENT_SQL.commit) throw new Error("finalize") }
+      unavailable(await f.bind(), "lifecycle-failure", true)
+      expect(closeCalls(f)).toBe(1)
+    })
+
+    test("a statement whose finalize silently never ran is finalized by the retry (the ADR's premise: the engine refuses close until it is)", async () => {
+      const f = fixture()
+      f.world.refuseUnfinalizedClose = true
+      const sqlite = injectPlacementFault(f.host.sqlite, { kind: "unfinalized-statement", sql: PLACEMENT_SQL.migrations })
+      const reader = await bindOn(f, sqlite)
+      unavailable(reader, "lifecycle-failure", true)
+      expect(closeCalls(f)).toBe(2)
+      // The skipped finalize never reached the engine; the only one it saw for that statement is the retry's, after the first close failed.
+      expect(f.log.filter(entry => entry === `finalize:host:${PLACEMENT_SQL.migrations}`)).toHaveLength(1)
+    })
+
+    test("PIN SEMANTICS (Bun 38afee6c close(true) force-finalizes): the same skipped finalize is absorbed by the first close, so nothing is refused and nothing latches", async () => {
+      const f = fixture() // refuseUnfinalizedClose stays false
+      const sqlite = injectPlacementFault(f.host.sqlite, { kind: "unfinalized-statement", sql: PLACEMENT_SQL.migrations })
+      const reader = await bindOn(f, sqlite)
+      expect(reader.read(IDS).available).toBe(true)
+      expect(closeCalls(f)).toBe(1)
+      expect(reader.state()).toBe("ready")
+    })
+  })
+
+  describe("the qualification seam (injectPlacementFault)", () => {
+    test("a throwing statement is unavailable for that read only; the fault fires once; the :memory: probe is never faulted", async () => {
+      const f = fixture()
+      const reader = await bindOn(f, injectPlacementFault(f.host.sqlite, { kind: "throwing-statement", sql: PLACEMENT_SQL.migrations }))
+      expect(reader.engine).toEqual({ sqliteVersion: "3.53.4" })
+      unavailable(reader, "internal-error")
+      expect(f.hostSql().slice(-2)).toEqual([PLACEMENT_SQL.migrations, PLACEMENT_SQL.rollback])
+      expect(f.log.at(-1)).toBe("close:host:true")
+      expect(reader.read(IDS).available).toBe(true)
+    })
+    test("afterOpens arms the fault after that many healthy placement connections", async () => {
+      const f = fixture()
+      const reader = await bindOn(f, injectPlacementFault(f.host.sqlite, { kind: "throwing-statement", sql: PLACEMENT_SQL.journalMode, afterOpens: 2 }))
+      expect(reader.read(IDS).available).toBe(true)
+      expect(reader.read(IDS).available).toBe(true)
+      unavailable(reader, "internal-error")
+      expect(reader.read(IDS).available).toBe(true)
+    })
+    test("a simulated refused close exercises the recovery and then latches", async () => {
+      const f = fixture()
+      const reader = await bindOn(f, injectPlacementFault(f.host.sqlite, { kind: "refused-close" }))
+      unavailable(reader, "lifecycle-failure", true)
+      expect(f.log.filter(entry => entry === "close:host:true")).toHaveLength(1) // the first close never reached the (fake) engine; the retry did
+      expect(f.log.at(-1)).toBe("close:host:true")
+    })
   })
 
   test("a read started from inside a snapshot is refused", async () => {
@@ -643,14 +753,15 @@ describe("retained host locks and identities (ADR section 4 step 8)", () => {
 })
 
 describe("stop gate (ADR section 4)", () => {
-  const untouched = (f: ReturnType<typeof fixture>) => { expect(f.log).toEqual([]); expect(f.calls).toMatchObject({ lstat: 0, descriptors: 0, locks: 0 }) }
+  const untouched = (f: ReturnType<typeof fixture>, baseline: number) => { expect(f.log.slice(baseline)).toEqual([]); expect(f.calls).toMatchObject({ lstat: 0, descriptors: 0, locks: 0 }) }
   test("after dispose every read is unavailable and touches nothing", async () => {
     const f = fixture()
     const reader = await f.bind()
+    const baseline = f.log.length // owner setup's :memory: probe
     reader.dispose()
     expect(reader.state()).toBe("disposed")
     for (const _ of [1, 2]) expect(reader.read(IDS)).toMatchObject({ available: false, reason: "disposed", latched: true })
-    untouched(f)
+    untouched(f, baseline)
   })
   test("an aborted owner lifetime refuses before any effect and stays refused", async () => {
     const f = fixture()
@@ -673,7 +784,8 @@ describe("stop gate (ADR section 4)", () => {
   test("dispose wins over a latch and a latch survives dispose", async () => {
     const f = fixture()
     const reader = await f.bind()
-    f.hooks.close = conn => { if (conn === "host") throw new Error("close") }
+    let armed = true
+    f.hooks.close = conn => { if (conn === "host" && armed) { armed = false; throw new Error("close") } }
     unavailable(reader, "lifecycle-failure", true)
     reader.dispose()
     expect(reader.read(IDS)).toMatchObject({ reason: "disposed" })
@@ -715,8 +827,23 @@ describe("static constraints on the module", () => {
     expect(Object.prototype.toString.call(reader.read)).toBe("[object Function]")
     const snapshot = code.slice(code.indexOf("const read = "), code.indexOf("const reader: PlacementReader"))
     expect(snapshot.length).toBeGreaterThan(500)
+    expect(snapshot).not.toMatch(/openMemory|engineVersion/) // no per-read engine probe
+    expect(snapshot.indexOf("prove(host, path)")).toBeLessThan(snapshot.indexOf("openReadOnly")) // gate, proof, then the connection
     expect(snapshot).not.toMatch(/\bawait\b|\basync\b|\.then\(|setTimeout|queueMicrotask|Promise/)
     expect(code.match(/\bawait\b/g)).toHaveLength(2) // bind's digest, and the digest stream inside the real host
+  })
+
+  test("the fault seam cannot be reached from production: only tests and the seam import it, the production binder takes no host, and the reader carries no fault hooks", () => {
+    const root = new URL("..", import.meta.url).pathname
+    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"]
+    // Import statements only: the module header and comments may name the seam.
+    const importing = (module: string) => files.filter(file => new RegExp(`from\\s+"[^"]*${module}(\\.js)?"`).test(readFileSync(root + file, "utf8"))).sort()
+    expect(importing("placement-qualification")).toEqual([])
+    expect(importing("placement-reader")).toEqual(["src/placement-qualification.ts"])
+    expect(files.filter(file => /bindPlacementReaderOnHost/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-qualification.ts", "src/placement-reader.ts"])
+    expect(bindPlacementReader.length).toBe(1)
+    expect(code).not.toMatch(/placement-qualification|injectPlacementFault|PlacementFault/)
+    expect(JSON.parse(readFileSync(root + "package.json", "utf8")).exports).toEqual({ ".": "./server.ts", "./server": "./server.ts" })
   })
 
   test("the qualified inventory is the 75 IDs of migration.gen.ts at d98c6c18, strictly increasing", () => {

@@ -9,20 +9,21 @@
  * a live WAL connection through this process's own `/proc/self/fd` and the
  * `/proc/locks` rows owned by `process.pid`. Not service mode, not P2.
  *
- * Exercise: `const b = await bindPlacementReader({ workspaceID: undefined, lifetime }, realPlacementHost())`,
- * then `b.bound && b.reader.read(ids)` (synchronous), `reader.dispose()` on owner shutdown. Fault injection: pass
- * `{ ...realPlacementHost(), sqlite }` whose `openReadOnly` wraps the real Database and throws in
- * `prepare`, `values`, `finalize` or `close`. The module imports nothing from this repository.
+ * Exercise: `const b = await bindPlacementReader({ workspaceID: undefined, lifetime })`, then `b.bound && b.reader.read(ids)`
+ * (synchronous), `reader.dispose()` on owner shutdown, `reader.engine` for the executed SQLite version. Fault injection for
+ * qualification lives in `placement-qualification.ts`, which production code must not import. The module imports nothing
+ * from this repository.
  *
  * What an external observer can see (no database file is ever opened by the
  * observer; this module never opens R, R-wal or R-shm itself, only SQLite does):
  *   - `bindPlacementReader`: reads `/proc/self/cmdline` and `/proc/self/exe`
- *     (one streaming SHA-256, once). Never `/proc/self/environ`.
- *   - each `read`: `lstat` of R, R-wal, R-shm, R-journal; `/proc/self/fd`
- *     (readdir + stat through each link); `/proc/locks`. Then one bun:sqlite
- *     connection on R (O_RDONLY) and one `:memory:` connection for
- *     `sqlite_version()`. Both are finalized and closed with `close(true)`
- *     before `read` returns; `read` is synchronous (no `await`).
+ *     (one streaming SHA-256, once), then runs `SELECT sqlite_version()` once on a
+ *     `:memory:` connection (no file). Never `/proc/self/environ`.
+ *   - each `read`: gate, then `lstat` of R, R-wal, R-shm, R-journal; `/proc/self/fd`
+ *     (readdir + stat through each link); `/proc/locks`; only then one bun:sqlite
+ *     connection on R (O_RDONLY), finalized and closed with `close(true)` before
+ *     `read` returns; `read` is synchronous (no `await`). A read that stops at the
+ *     gate or at the proof creates no connection of any kind.
  *   - results carry only fixed reason codes and non-path evidence
  *     (`PlacementEvidence`): the executed SQLite version, the two `fileControl`
  *     statuses and the read-back slot, the `journal_size_limit` value, and the
@@ -181,7 +182,7 @@ export type PlacementUnavailable =
   | "file-identity" | "descriptors" | "locks" | "proc-unreadable"
   | "open-failed" | "busy" | "persist-wal" | "journal-size-limit"
   | "migration-inventory" | "schema" | "journal-mode" | "row-shape" | "sqlite-error" | "internal-error"
-  | "lifecycle-failure" | "post-close-identity" | "post-close-locks"
+  | "lifecycle-failure" | "close-unrecovered" | "post-close-identity" | "post-close-locks"
 export type PlacementRow = Readonly<{
   id: string
   projectID: string | null
@@ -200,7 +201,10 @@ export type PlacementEvidence = Readonly<{
 export type PlacementResult =
   | Readonly<{ available: true; rows: readonly PlacementRow[]; evidence: PlacementEvidence }>
   | Readonly<{ available: false; reason: PlacementUnavailable; latched: boolean; evidence: PlacementEvidence }>
+/** The owner-setup engine probe (ADR-011 section 1 item 3): the executed `sqlite_version()`, or why the source latched at birth. */
+export type PlacementEngine = Readonly<{ sqliteVersion?: string; failure?: PlacementUnavailable }>
 export type PlacementReader = Readonly<{
+  engine: PlacementEngine
   /** One synchronous snapshot of at most 50 Session IDs. Never throws. */
   read(ids: readonly string[]): PlacementResult
   /** Latches the source unavailable for the owner's lifetime, before anything else. */
@@ -295,14 +299,18 @@ function classify(error: unknown, stage: "open" | "use"): PlacementUnavailable {
   return typeof code === "string" && code.startsWith("SQLITE") ? "sqlite-error" : "internal-error"
 }
 
-type Connection = Readonly<{ db: PlacementDatabase; exec(sql: string, params?: readonly string[]): unknown[][]; end(): boolean }>
+/** `clean`; `faulted`: a finalize, rollback or close failed (the connection is closed unless `unrecovered`); `unrecovered`: the second close failed too. */
+type Closure = "clean" | "faulted" | "unrecovered"
+type Connection = Readonly<{ db: PlacementDatabase; exec(sql: string, params?: readonly string[]): unknown[][]; end(): Closure }>
 /** Statements come from `db.prepare` (not the cached `db.query`), are checked against the allowlist, and are finalized right after use. */
 function connect(open: () => PlacementDatabase): Connection {
   const db = open()
+  const prepared: PlacementStatement[] = [] // every statement prepared on this connection, whether or not its finalize reported success
   let transactionOpen = false, faulted = false
   const exec = (sql: string, params: readonly string[] = []) => {
     if (!isPlacementSql(sql)) throw new Error("SQL is not on the placement allowlist")
     const statement = db.prepare(sql)
+    prepared.push(statement)
     try {
       const rows = statement.values(...params)
       if (sql === PLACEMENT_SQL.begin) transactionOpen = true
@@ -312,21 +320,27 @@ function connect(open: () => PlacementDatabase): Connection {
       try { statement.finalize() } catch { faulted = true }
     }
   }
-  /** ROLLBACK if a transaction is open, then `close(true)`. Never throws; returns true when any finalize, rollback or close failed. */
-  const end = () => {
+  /**
+   * ROLLBACK if a transaction is open, then `close(true)`. Never throws. The latch is not the cleanup (ADR-011 section 4): if the close
+   * fails, finalize every statement prepared on the connection (repeating a finalize is safe) and close once more in the same turn.
+   */
+  const end = (): Closure => {
     if (transactionOpen) try { exec(PLACEMENT_SQL.rollback) } catch { faulted = true }
-    try { db.close(true) } catch { faulted = true }
-    return faulted
+    try { db.close(true); return faulted ? "faulted" : "clean" } catch { faulted = true }
+    for (const statement of prepared) {
+      try { statement.finalize() } catch { /* finalize is safe to repeat; the second close decides */ }
+    }
+    try { db.close(true); return "faulted" } catch { return "unrecovered" }
   }
   return { db, exec, end }
 }
-type Used<T> = Readonly<{ faulted: boolean }> & ({ ok: true; value: T } | { ok: false; reason: PlacementUnavailable })
+type Used<T> = Readonly<{ closure: Closure }> & ({ ok: true; value: T } | { ok: false; reason: PlacementUnavailable })
 function withConnection<T>(open: () => PlacementDatabase, body: (connection: Connection) => T): Used<T> {
   let connection: Connection
-  try { connection = connect(open) } catch (error) { return { ok: false, reason: classify(error, "open"), faulted: false } }
+  try { connection = connect(open) } catch (error) { return { ok: false, reason: classify(error, "open"), closure: "clean" } }
   let outcome: { ok: true; value: T } | { ok: false; reason: PlacementUnavailable }
   try { outcome = { ok: true, value: body(connection) } } catch (error) { outcome = { ok: false, reason: classify(error, "use") } }
-  return { ...outcome, faulted: connection.end() }
+  return { ...outcome, closure: connection.end() }
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
@@ -372,13 +386,23 @@ function readSnapshot(host: PlacementHost, connection: Connection, ids: readonly
   return rows
 }
 
+/** Production binding: always the real host. There is deliberately no host parameter here; see `bindPlacementReaderOnHost`. */
+export function bindPlacementReader(owner: Readonly<{ workspaceID: string | undefined; lifetime: AbortSignal }>): Promise<PlacementBinding> {
+  return bindPlacementReaderOnHost(owner, realPlacementHost())
+}
+
 /**
- * Owner setup (ADR section 1 parts 1-2 and 4-6, section 2 for P1), once. The
- * environment is read once, here; the executable is hashed once, here.
+ * QUALIFICATION AND TESTS ONLY. Binds on a caller-supplied host, which is the only way to inject faults. Nothing in `src/` except
+ * `placement-qualification.ts` may import this (a test enforces it), and no configuration, environment variable or option of
+ * `bindPlacementReader` reaches it.
+ *
+ * Owner setup (ADR section 1 parts 1-2 and 4-6, section 2 for P1), once. The environment is read once, here; the executable is
+ * hashed once, here; then the engine probe of part 3 runs once, on a `:memory:` connection, before any read. A probe failure
+ * binds a reader that is already latched.
  */
-export async function bindPlacementReader(
+export async function bindPlacementReaderOnHost(
   owner: Readonly<{ workspaceID: string | undefined; lifetime: AbortSignal }>,
-  host: PlacementHost = realPlacementHost(),
+  host: PlacementHost,
 ): Promise<PlacementBinding> {
   const unbound = (reason: PlacementUnbound): PlacementBinding => ({ bound: false, reason })
   if (owner.lifetime.aborted) return unbound("stopped")
@@ -393,16 +417,27 @@ export async function bindPlacementReader(
   if (digest !== PLACEMENT_QUALIFICATION.artifactSha256) return unbound("artifact")
   if (owner.lifetime.aborted) return unbound("stopped")
 
-  let latched = false, disposed = false, running = false
+  const probe = withConnection(host.sqlite.openMemory, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
+  const sqliteVersion = probe.ok && typeof probe.value === "string" ? probe.value : undefined
+  const failure: PlacementUnavailable | undefined =
+    probe.closure === "unrecovered" ? "close-unrecovered"
+    : probe.closure === "faulted" ? "lifecycle-failure"
+    : !probe.ok ? probe.reason
+    : sqliteVersion !== PLACEMENT_QUALIFICATION.sqliteVersion ? "engine-version"
+    : undefined
+  const engine: PlacementEngine = Object.freeze({ ...(sqliteVersion !== undefined && { sqliteVersion }), ...(failure !== undefined && { failure }) })
+
+  let latched = failure !== undefined, disposed = false, running = false
   // Engine-contract failures are properties of the linked library and cannot recover by retrying (ADR-011 "Complete latch set").
-  const CONTRACT: ReadonlySet<PlacementUnavailable> = new Set(["engine-version", "persist-wal", "journal-size-limit"])
+  const CONTRACT: ReadonlySet<PlacementUnavailable> = new Set(["persist-wal", "journal-size-limit"])
   const stopped = () => disposed || (owner.lifetime.aborted && (disposed = true))
   const read = (ids: readonly string[]): PlacementResult => {
-    const evidence: Mutable<PlacementEvidence> = {}
+    const evidence: Mutable<PlacementEvidence> = sqliteVersion === undefined ? {} : { sqliteVersion }
     const refuse = (reason: PlacementUnavailable, latch = false): PlacementResult => {
       if (latch) latched = true
       return { available: false, reason, latched: latched || disposed, evidence: { ...evidence } }
     }
+    // Per-read order (ADR section 4): gate, then the section 3 proof, then the placement connection. A read that stops before the last opens no connection.
     if (stopped()) return refuse("disposed")
     if (latched) return refuse("latched")
     if (running) return refuse("reentrant")
@@ -410,18 +445,14 @@ export async function bindPlacementReader(
     running = true
     try {
       if (host.platform !== "linux") return refuse("platform")
-      const engine = withConnection(host.sqlite.openMemory, connection => connection.exec(PLACEMENT_SQL.engineVersion)[0]?.[0])
-      if (engine.faulted) return refuse("lifecycle-failure", true)
-      if (!engine.ok) return refuse(engine.reason)
-      if (typeof engine.value === "string") evidence.sqliteVersion = engine.value
-      if (engine.value !== PLACEMENT_QUALIFICATION.sqliteVersion) return refuse("engine-version", true)
       if (!canonicalDirectory(host, path)) return refuse("data-directory")
       const before = prove(host, path)
       if (typeof before === "string") return refuse(before)
       evidence.files = { main: identityText(before.files.main), wal: identityText(before.files.wal), shm: identityText(before.files.shm) }
       if (stopped()) return refuse("disposed")
       const snapshot = withConnection(() => host.sqlite.openReadOnly(path), connection => readSnapshot(host, connection, ids, evidence))
-      if (snapshot.faulted) return refuse("lifecycle-failure", true)
+      if (snapshot.closure === "unrecovered") return refuse("close-unrecovered", true)
+      if (snapshot.closure === "faulted") return refuse("lifecycle-failure", true)
       // The host's descriptors, identities and lock rows must be exactly as before the connection closed.
       const after = prove(host, path)
       if (after === "locks") return refuse("post-close-locks", true)
@@ -434,6 +465,7 @@ export async function bindPlacementReader(
     }
   }
   const reader: PlacementReader = {
+    engine,
     read,
     dispose: () => { disposed = true },
     state: () => (stopped() ? "disposed" : latched ? "latched" : "ready"),
