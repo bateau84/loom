@@ -4,6 +4,13 @@
 
 **Later authority:** The accepted [native evidence specification](../../architecture/spec/ars-001-learning-native-evidence-spec.md) records acceptance of the original BR/QS/OC baseline; earlier proposed labels remain historical. The operator's 2026-11-26 #227 assignment adds BR-010 and QS-006 for shared layered engineering history. These are accepted product targets, not a claim that every layer or original-source boundary is implemented. See the [bounded architecture and delivery mapping](../../architecture/design/ard-008-learning-engineering-history.md).
 
+## Must I install OpenCode at a particular path?
+
+No. The [accepted compatibility rule (BR-011)](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility)
+requires the standalone site to work with either 2.5.1 or 2.6.1 even when
+another installation comes first on `PATH`. Database location and workspace
+checks still apply. This is a requirement, not a release qualification.
+
 ## How will I recognize a Session on the local history site?
 
 The [accepted Session title rule (BR-010)](../requirements/learning-retrospectives/br-010-layered-engineering-history.md#session-titles)

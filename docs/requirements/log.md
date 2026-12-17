@@ -3,8 +3,12 @@ type: Log
 title: "Requirements documentation history"
 description: "Structural changes to the requirements documentation bundle."
 tags: [loom, documentation, history]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
+
+## 2026-12-18
+
+**Update**: Recorded [OpenCode compatibility in BR-011](requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility) and updated the [learning requirements indexes](learning-retrospectives/log.md#2026-12-18).
 
 ## 2026-12-17
 

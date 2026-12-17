@@ -3,9 +3,13 @@ type: Log
 title: Automatic learning requirements change log
 description: History of the proposed source-linked review and retrospective behavioral baseline.
 tags: [learning, requirements]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 # Change log
+
+## 2026-12-18
+
+**Update**: [BR-011 and its index entries](../requirements/learning-retrospectives/br-011-local-history-startup.md#opencode-compatibility) now cover the operator's installation-independent 2.6.1 and 2.5.1 target without relaxing workspace or database safeguards.
 
 ## 2026-12-17
 
