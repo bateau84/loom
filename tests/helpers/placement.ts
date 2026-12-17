@@ -23,7 +23,8 @@ export function fakePlacement() {
   }
   const check: PlacementCheck = records => {
     const ids = records.flatMap(record => (typeof record.id === "string" ? [record.id] : []))
-    if (ids.length === 0) return { available: true, admitted: new Set() } // As the real check: no Session, no snapshot.
+    // As the real check (ADR-011 section 7): no Session means no snapshot, but a source that cannot answer is still unavailable, not "none".
+    if (ids.length === 0) return state.unavailable ? { available: false } : { available: true, admitted: new Set() }
     state.calls.push(ids)
     state.onCheck?.(ids)
     if (state.unavailable || ids.some(id => state.unavailableFor.has(id))) return { available: false }

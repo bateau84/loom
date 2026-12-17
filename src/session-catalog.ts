@@ -254,9 +254,6 @@ export function createSessionCatalog(deps: {
       }
       const rows: CatalogPage["rows"] = []
       const seen = new Set<string>()
-      // The native rows `isLocal` admitted in THIS response's scan, by Session; each row's title comes from its own row (ARS-022 section 4).
-      // They live for this call only.
-      const admittedRows = new Map<string, Record<string, unknown>>()
       let coverage: CatalogCoverage
       let next: string | null
       try {
@@ -265,6 +262,10 @@ export function createSessionCatalog(deps: {
           deps.signal.throwIfAborted()
           if (!Array.isArray(native.data) || native.data.length > NATIVE_PAGE_LIMIT) throw new Error("Native Session page is not bounded")
           const pageRecords: Record<string, unknown>[] = []
+          // The rows `isLocal` admitted on THIS native page, by Session. The page's own placement snapshot is the one that admits a row, so its
+          // title may come only from a record of that same page: a Session refused on an earlier page and admitted on this one is named by this
+          // page's record, never by the earlier one (ADR-011 section 6, ARS-022 section 4). Nothing carries over to the next page or request.
+          const admittedRows = new Map<string, Record<string, unknown>>()
           const admitted = await nativeInventoryPage(native.data, native.next, deps.isLocal, row => {
             if (typeof row.id === "string" && !admittedRows.has(row.id)) admittedRows.set(row.id, row)
             pageRecords.push(row)

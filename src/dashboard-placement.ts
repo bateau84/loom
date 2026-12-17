@@ -55,9 +55,14 @@ export function createPlacementCheck(deps: { reader(): PlacementReader | undefin
     }
     const admitted = new Set<string>()
     const ids = [...facts.keys()]
-    if (ids.length === 0) return { available: true, admitted } // Nothing to place: no snapshot, nothing admitted.
     const reader = deps.reader()
     if (!reader) return unavailable("unbound")
+    if (ids.length === 0) {
+      // Nothing to place needs no snapshot, and the reader refuses a read of zero IDs, so none is made. It still needs a source that can
+      // answer: "no eligible Session" from an unbound, latched or disposed source is not a confirmed empty answer (section 7).
+      const state = reader.state()
+      return state === "ready" ? { available: true, admitted } : unavailable(state)
+    }
     for (let start = 0; start < ids.length; start += SNAPSHOT_IDS) {
       const snapshot = reader.read(ids.slice(start, start + SNAPSHOT_IDS))
       if (!snapshot.available) return unavailable(snapshot.reason)

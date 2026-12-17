@@ -1,6 +1,8 @@
-import { test, expect, spyOn } from "bun:test"
+import { test, expect, spyOn, describe } from "bun:test"
 import { rm, symlink } from "node:fs/promises"
-import { createSessionCatalog, createSessionHandles, HANDLE_BOUND, NATIVE_PAGE_LIMIT, releasedTitle, ROW_TARGET, SCAN_PAGE_BOUND, TITLE_MAX_UNITS, type CatalogPage } from "../src/session-catalog.js"
+import { createPlacementCheck } from "../src/dashboard-placement.js"
+import type { PlacementReader, PlacementRow } from "../src/placement-reader.js"
+import { createSessionCatalog, createSessionHandles, HANDLE_BOUND, NATIVE_PAGE_LIMIT, releasedTitle, ROW_TARGET, SCAN_PAGE_BOUND, TITLE_MAX_UNITS, type CatalogPage, type PlacementCheck } from "../src/session-catalog.js"
 import { admitAllPlacement, coreWithPlacement } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
@@ -253,6 +255,92 @@ test("the catalog and the journal share one handle table: one handle per Session
   abort.abort()
   expect([handles.live(), handles.issue("ses_late"), handles.issue("ses_linked"), handles.nativeOf(issued.handle), handles.entry("ses_linked"), handles.identity("ses_linked", { id: "ses_linked", title: "Late" })])
     .toEqual([false, undefined, undefined, undefined, undefined, undefined])
+})
+
+// ADR-011 sections 6 and 7 at the catalog seam: which record names a Session after placement, and what "nothing to place" means.
+const nativeRow = (id: string, title: string, over: Record<string, unknown> = {}) =>
+  ({ id, title, local: true, projectID: "prj_owner", location: { directory: "/work/atlas" }, time: { created: 1, updated: 100 }, ...over })
+
+function pagedCatalog(pages: Record<string, { data: unknown[]; next: string | null }>, placement: PlacementCheck) {
+  const abort = new AbortController()
+  const requests: Array<string | undefined> = []
+  const catalog = createSessionCatalog({
+    signal: abort.signal, report: () => {}, placement,
+    list: async cursor => { requests.push(cursor); return pages[cursor ?? ""]! },
+    get: async id => ({ id }), isLocal: async session => session.local === true,
+  })
+  return { catalog, requests }
+}
+/** The placement snapshot of the n-th native page admits exactly the Sessions listed for it; a snapshot past the script admits none. */
+const snapshotsAdmitting = (script: string[][]): PlacementCheck => { let n = 0; return () => ({ available: true, admitted: new Set(script[n++] ?? []) }) }
+
+test("a Session's title comes from the record of the page whose placement snapshot admitted it, not from an earlier page that refused it", async () => {
+  // Page one lists ses_a and its snapshot refuses it; page two lists ses_a again (renamed) and its snapshot admits it.
+  const { catalog, requests } = pagedCatalog({
+    "": { data: [nativeRow("ses_a", "Title of the refusing page")], next: "n1" },
+    n1: { data: [nativeRow("ses_a", "Title of the admitting page"), nativeRow("ses_b", "Title of ses_b")], next: "n2" },
+    n2: { data: [], next: null },
+  }, snapshotsAdmitting([[], ["ses_a", "ses_b"]]))
+  const page = await catalog.page()
+  if (page === "unavailable") throw new Error("catalog unavailable")
+  expect(requests).toEqual([undefined, "n1", "n2"])
+  expect(page.rows.map(row => row.title)).toEqual(["Title of the admitting page", "Title of ses_b"])
+  expect(JSON.stringify(page)).not.toContain("refusing")
+})
+
+test("a Session admitted on an earlier page keeps that page's title when a later page repeats it", async () => {
+  const { catalog } = pagedCatalog({
+    "": { data: [nativeRow("ses_a", "Title of the admitting page")], next: "n1" },
+    n1: { data: [nativeRow("ses_a", "Title of the repeating page")], next: "n2" },
+    n2: { data: [], next: null },
+  }, snapshotsAdmitting([["ses_a"], ["ses_a"]]))
+  const page = await catalog.page()
+  if (page === "unavailable") throw new Error("catalog unavailable")
+  expect(page.rows.map(row => row.title)).toEqual(["Title of the admitting page"])
+})
+
+describe("an empty scan is a confirmed empty list only from a placement source that can answer (ADR-011 section 7)", () => {
+  type Source = "ready" | "latched" | "disposed" | "unbound"
+  // The REAL section 6 check over a fake reader: it only reports its state and records any read, so a zero-ID query would be seen.
+  function realCheckOver(source: Source, rows: PlacementRow[] = []) {
+    const reads: string[][] = [], reports: string[] = []
+    const reader: PlacementReader = {
+      engine: {}, dispose() {}, state: () => (source === "unbound" ? "ready" : source),
+      read(ids) { reads.push([...ids]); return { available: true, rows, evidence: {} } },
+    }
+    return { reads, reports, check: createPlacementCheck({ reader: () => (source === "unbound" ? undefined : reader), projectID: "prj_owner", report: message => reports.push(message) }) }
+  }
+  const layouts: Array<[string, Record<string, { data: unknown[]; next: string | null }>]> = [
+    ["an empty project", { "": { data: [], next: null } }],
+    ["only Sessions this site's checks refuse before placement", { "": { data: [nativeRow("ses_foreign", "Foreign", { local: false })], next: null } }],
+    ["a sparse first page and an empty end", { "": { data: [nativeRow("ses_foreign", "Foreign", { local: false })], next: "n1" }, n1: { data: [], next: null } }],
+  ]
+
+  for (const source of ["unbound", "latched", "disposed"] as const) {
+    test.each(layouts)(`${source} source: ${"%s"} is unavailable, not an empty list, and no zero-ID read is made`, async (_name, pages) => {
+      const placement = realCheckOver(source)
+      const { catalog } = pagedCatalog(pages, placement.check)
+      expect(await catalog.page()).toBe("unavailable")
+      expect(placement.reads).toEqual([])
+      expect(placement.reports.length).toBeGreaterThan(0)
+      for (const message of placement.reports) expect(message).toBe(`Dashboard placement admission unavailable (${source})`)
+    })
+  }
+
+  test.each(layouts)("a ready source: %s is the confirmed empty list, still with no zero-ID read", async (_name, pages) => {
+    const placement = realCheckOver("ready")
+    const { catalog } = pagedCatalog(pages, placement.check)
+    expect(await catalog.page()).toEqual({ rows: [], continuation: null, coverage: "end-reached" })
+    expect(placement.reads).toEqual([])
+    expect(placement.reports).toEqual([])
+  })
+
+  test("a ready source that refuses every listed row is the empty list too, not unavailable", async () => {
+    const placement = realCheckOver("ready", []) // The snapshot has no row for ses_a: refused, as a Session that is deleted or placed.
+    const { catalog } = pagedCatalog({ "": { data: [nativeRow("ses_a", "Refused")], next: null } }, placement.check)
+    expect(await catalog.page()).toEqual({ rows: [], continuation: null, coverage: "end-reached" })
+    expect(placement.reads).toEqual([["ses_a"]])
+  })
 })
 
 test("the handle table is bounded and never evicts a live handle", async () => {

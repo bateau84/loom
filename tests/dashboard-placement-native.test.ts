@@ -13,9 +13,9 @@ const WORK = "/work/atlas"
 type Stored = { project?: string | null; workspace?: string; directory?: string | null; updated: number }
 const native = (id: string, over: Record<string, unknown> = {}) => ({ id, projectID: PROJECT, location: { directory: WORK }, time: { created: 1, updated: 100 }, title: "SECRET-TITLE", ...over })
 
-/** A reader over a map of stored rows. Records every read; `unavailable` makes it refuse, `onRead` runs before each answer. */
+/** A reader over a map of stored rows. Records every read; `unavailable` makes it refuse; `state` is what `state()` reports (it asks no host). */
 function fakeReader(rows: Record<string, Stored>) {
-  const world = { rows, unavailable: undefined as PlacementUnavailable | undefined, calls: [] as string[][], extra: [] as PlacementRow[] }
+  const world = { rows, unavailable: undefined as PlacementUnavailable | undefined, state: "ready" as ReturnType<PlacementReader["state"]>, calls: [] as string[][], extra: [] as PlacementRow[] }
   const reader: { -readonly [K in keyof PlacementReader]: PlacementReader[K] } = {
     engine: { sqliteVersion: "3.53.4" },
     read(ids): PlacementResult {
@@ -28,7 +28,7 @@ function fakeReader(rows: Record<string, Stored>) {
       return { available: true, rows: [...found, ...world.extra], evidence: {} }
     },
     dispose() {},
-    state: () => "ready",
+    state: () => world.state,
   }
   return { world, reader }
 }
@@ -58,8 +58,8 @@ describe("one snapshot decides each Session (section 6 item 2)", () => {
     expect(admittedOf(g.check([native("ses_a", { projectID: "prj_other" })]))).toEqual([])
   })
 
-  test("no records means no snapshot and nothing admitted, even with no source at all", () => {
-    const g = gate({}, { bound: false })
+  test("no Session to place needs no snapshot: a source that can answer confirms an empty verdict, and no zero-ID read is made", () => {
+    const g = gate({})
     expect(admittedOf(g.check([]))).toEqual([])
     expect(admittedOf(g.check([{ title: "not a session" }, { id: 7 }]))).toEqual([]) // Records with no string ID are not Sessions.
     expect(g.world.calls).toEqual([])
@@ -112,6 +112,23 @@ describe("unknown and contradictory are unavailable, never empty (section 6 'Bin
     expect(g.reports).toEqual(reasons.map(reason => `Dashboard placement admission unavailable (${reason})`))
     g.world.unavailable = undefined
     expect(admittedOf(g.check([native("ses_a")]))).toEqual(["ses_a"]) // The reader recovering is seen at once: nothing was remembered.
+  })
+
+  test("a source that cannot answer is unavailable even with no Session to place, and still makes no zero-ID read (section 7)", () => {
+    const nothing: Record<string, unknown>[][] = [[], [{ title: "not a session" }, { id: 7 }]]
+    const unbound = gate({}, { bound: false })
+    for (const records of nothing) expect(admittedOf(unbound.check(records))).toBe("unavailable")
+    expect(unbound.reports).toEqual(Array(nothing.length).fill("Dashboard placement admission unavailable (unbound)"))
+    const g = gate({})
+    for (const state of ["latched", "disposed"] as const) {
+      g.world.state = state
+      for (const records of nothing) expect(admittedOf(g.check(records)), state).toBe("unavailable")
+    }
+    expect(g.reports).toEqual(["latched", "latched", "disposed", "disposed"].map(reason => `Dashboard placement admission unavailable (${reason})`))
+    g.world.state = "ready"
+    expect(admittedOf(g.check([]))).toEqual([]) // The same source, ready again, confirms nothing to place.
+    expect(g.world.calls).toEqual([]) // No state asked the reader for a snapshot of zero IDs.
+    expect(unbound.world.calls).toEqual([])
   })
 
   test("a native record that cannot be compared is unknown, not refused: no update time, a fractional one, no project, no directory", () => {
@@ -178,10 +195,11 @@ describe("the production source binds the reader and nothing else", () => {
     expect(reports).toHaveLength(1)
     expect(reports[0]).toMatch(/^Dashboard placement admission is not supported here \([a-z-]+\)$/)
     expect(admittedOf(admission.check([complete]))).toBe("unavailable")
-    expect(admission.check([]).available).toBe(true) // No Session, nothing to place.
+    expect(admittedOf(admission.check([]))).toBe("unavailable") // Nothing to place is not "none eligible" from a source that never bound.
     admission.dispose()
     admission.dispose()
     expect(admittedOf(admission.check([complete]))).toBe("unavailable")
+    expect(admittedOf(admission.check([]))).toBe("unavailable")
   })
 
   test("an owner that is itself in a workspace, and one that has already stopped, never bind", async () => {
