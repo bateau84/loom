@@ -510,23 +510,52 @@ only if every item holds:
   refusal is unobserved for all of them, and no replacement case was exercised.
 - **W3 effects (stdio P1 first; repeat for any mode W1 admits):** across
   1,000 checks while a second host writes the same database:
-  0. **Before any workload**, from a separate observer process: record W0
-     (executed `sqlite_version()` = `3.53.4` on the candidate's reader) and
-     confirm the binding (section 3 passes and R equals the stock host's
-     descriptor target). If either fails, stop. The observer reads
-     `/proc/<host pid>/{fd,locks}` and `stat` results only; it never opens the
-     database files inside the host process, and outside it only after all
-     hosts stop (item 6);
+  **Observation boundary (all of W3).** A separate observer process, in the
+  same PID namespace and `/proc` mount as the hosts, collects every measurement.
+  While any host runs it opens **none** of R, R-wal or R-shm, in or outside the
+  host; it uses only:
+  - `/proc/<host pid>/fd/<n>`: `readlink` for the path and `stat` through the
+    link for device and inode. This is the per-process descriptor table; it
+    shows which files a process holds open, not locks.
+  - `/proc/locks`: the kernel's single system-wide lock table. Each row gives
+    the lock kind (`POSIX`), mode (`READ` or `WRITE`), owner PID (as seen from
+    the reader's PID namespace), `major:minor:inode` and byte range. There is no
+    per-process `/proc/<pid>/locks`. Rows are matched to a host by PID and to a
+    file by the device and inode from the descriptor `stat`.
+  - `stat` of the three paths (inode, size, `mtime`, `ctime`).
+  - An `inotify` watch on the data directory for `IN_MODIFY`, `IN_ATTRIB`,
+    `IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM` and `IN_MOVED_TO`. A directory
+    watch opens no file inside it. Events carry no PID; attribution comes from
+    the paused windows and control windows in item 4.
+  The observer opens database files only after every host has stopped (item 6).
+  The candidate's own section 3 check reads `/proc/self/fd` and `/proc/locks`
+  in the host process; that is part of the design, not a measurement, and opens
+  no database file outside SQLite.
+  0. **Before any workload:** record W0 (executed `sqlite_version()` = `3.53.4`
+     on the candidate's reader, reported by the candidate) and confirm the
+     binding (section 3 passes and R equals the stock host's descriptor target
+     seen by the observer). If either fails, stop;
   1. after every check, both `fileControl` calls returned `0`, the query slot
      read `1`, and `PRAGMA journal_size_limit` was negative;
-  2. this process's `/proc/locks` rows for R and R-shm are identical before
-     and after every check, and no row ever appears for R-wal;
+  2. the host process's `/proc/locks` rows for R and R-shm are identical
+     before and after every check, and no row ever appears for R-wal;
   3. Loom opens no `-shm` descriptor; after the first check at most one
      additional read-only descriptor of R stays open and the count is then
      constant; every WAL descriptor Loom opened is closed when the check ends;
-  4. with all writers paused, the bytes of R and R-wal are identical before and
-     after a block of checks; R-wal and R-shm are never created, removed or
-     truncated by a check, observed by inode and size;
+  4. **no write, creation, removal or truncation by a check**, shown without
+     opening the files: with both hosts idle (no request in flight), alternate
+     a *control window* with no Loom checks and a *check window* of equal
+     length containing a block of checks. A window counts only if the
+     preceding control window had no `inotify` event and no `stat` change for
+     R and R-wal; otherwise it is void and repeated, not failed. In a counted
+     check window: no `IN_MODIFY`, `IN_ATTRIB`, create, delete or move event
+     for R or R-wal; no create, delete or move for R-shm; and inode, size,
+     `mtime` and `ctime` of R and R-wal unchanged. Writes into the mapped
+     `-shm` are allowed coordination (section 5) and raise no `inotify` event.
+     This replaces the earlier byte comparison during the run, which would have
+     required opening live files; byte-level integrity is checked after stop
+     (item 6). The evidence is that no write system call changed those files
+     during the window; it is not a byte hash;
   5. no new file appears in the data directory;
   6. after all hosts stop normally, the host's own shutdown leaves R only (as
      in W1), and `integrity_check` of a copy is `ok`;
