@@ -38,11 +38,11 @@ export function openOwner(file: string, rows: NativeRow[], options: { familyQual
     sessionEntry: retained.entry.bind(retained), answerQuestionSession: retained.answerQuestionSession.bind(retained), sessionSkillStatistics: retained.skillStatistics.bind(retained) }
   const journal: SessionJournal = createSessionJournal({
     handles: inventory.handles, entries: inventory.entries, witness, history, get: inventory.read,
-    children: inventory.children, isLocal: inventory.isLocal, signal: inventory.signal, familyQualified: options.familyQualified ?? true,
+    children: inventory.children, isLocal: inventory.isLocal, placement: inventory.placement.check, signal: inventory.signal, familyQualified: options.familyQualified ?? true,
     report: message => inventory.reports.push(message),
   })
   const actions: SessionActions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: store.engineeringHistory,
-    get: inventory.read, isLocal: inventory.isLocal, signal: inventory.signal, report: message => inventory.reports.push(message) })
+    get: inventory.read, isLocal: inventory.isLocal, placement: inventory.placement.check, signal: inventory.signal, report: message => inventory.reports.push(message) })
   const handles = new Map<string, { handle: string; title: string | null }>()
   const listed = async () => {
     let continuation: string | undefined

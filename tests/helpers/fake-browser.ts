@@ -359,7 +359,7 @@ export async function withSite<T>(inventory: ReturnType<typeof nativeInventory> 
   const site = inventory ? witnessedJournal(inventory, options) : undefined
   // `plans` serves the Actions and saved Plans of the same real Store through the real owner module and projection (ADR-006).
   const actions = options.plans && inventory && site
-    ? createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: site.store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal,
+    ? createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: site.store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal, placement: inventory.placement.check,
       signal: inventory.signal, report: message => inventory.reports.push(message) })
     : undefined
   const listener = await startDashboardListener(port, { catalog: inventory?.catalog, journal: site?.journal, actions })

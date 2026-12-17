@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import type { EngineeringHistory, SessionActionsPosition } from "./engineering-history.js"
 import { releasedPlan, type PlanRoster } from "./retained-journal.js"
-import { createSessionAdmission, type EntryHandles, type SessionHandles } from "./session-catalog.js"
+import { createSessionAdmission, type EntryHandles, type PlacementCheck, type SessionHandles } from "./session-catalog.js"
 import { UNAVAILABLE_BODY } from "./session-journal.js"
 
 // The Session–Action associations and saved Plans one live plugin instance
@@ -24,6 +24,12 @@ import { UNAVAILABLE_BODY } from "./session-journal.js"
 // Eligibility is never remembered: a handle names a Session and an Action, and
 // every request re-derives the tie and re-reads the Store, so a restriction
 // that appears later withholds the next answer.
+//
+// Placement (ADR-011 section 7, open question O2): the list and the Plan body of an
+// already-issued handle are released without a fresh admission, exactly as ADR-006
+// decided, so they do not depend on the placement source. Only a reporter link
+// does: each reporting Session passes the full admission, placement included,
+// or its tasks get no link.
 
 /** Times the Plan route re-reads a deciding-report roster that moved while its admission reads were in flight, before answering unavailable. */
 export const PLAN_ROSTER_ATTEMPTS = 3
@@ -50,9 +56,10 @@ export function createSessionActions(deps: {
   history: Pick<EngineeringHistory, "sessionActions" | "sessionPlan" | "planRoster" | "ledgerBoundary">
   /** The owner's one entry codec; the journal and the Plan route share it. */
   entries: EntryHandles
-  /** One native Session read, and the scope check, for the reporting Sessions' admission (ADR-007). */
+  /** One native Session read, the scope check and the placement check, for the reporting Sessions' admission (ADR-007, ADR-011 section 7). */
   get(sessionID: string): Promise<Record<string, unknown>>
   isLocal(session: Record<string, unknown>): Promise<boolean>
+  placement: PlacementCheck
   signal: AbortSignal
   /** Receives a fixed message only; never native text, identifiers or paths. */
   report(message: string): void

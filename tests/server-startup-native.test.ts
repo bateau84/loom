@@ -233,7 +233,7 @@ async function liveCoreFixture(options: { corruptLearning?: boolean; dashboardPo
   }
 }
 
-test("public plugin serves the live owner's neutral Session catalog with no pairing and releases its loopback listener", async () => {
+test("public plugin serves the loopback page, and without a bound placement source every data route is the one unavailable answer", async () => {
   const probe = createServer()
   await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
   const port = (probe.address() as { port: number }).port
@@ -250,23 +250,19 @@ test("public plugin serves the live owner's neutral Session catalog with no pair
     expect(html).toContain("Skip to Sessions")
     expect(html.toLowerCase()).not.toContain("pair")
     expect((await post("/pair/challenge", {})).status).toBe(404)
-    // The ordinary entrypoint reaches the real core owner: its native list is read with the project filter only.
-    const sessions = await (await post("/catalog/sessions", {})).json() as { status: string; rows: Array<{ handle: string; title: string | null }>; coverage: string }
-    expect(sessions).toMatchObject({ status: "ok", rows: [{ title: "private title ses_native_one" }], coverage: "end-reached", continuation: null })
-    expect(sessions.rows).toHaveLength(1)
-    expect(fixture.nativeListRequests).toEqual([{ project: "replay-206", limit: 50 }, { project: "replay-206", limit: 50, cursor: "after-one" }])
-    // The exact title is the one released field; the native ID inside this fixture's title is part of that text, and the foreign Session is not here.
-    expect(JSON.stringify(sessions)).not.toMatch(/ses_native_foreign|archived/)
-    expect(JSON.stringify({ ...sessions, rows: sessions.rows.map(row => row.handle) })).not.toMatch(/ses_native|private title/)
-    expect(await (await post("/catalog/session", { handle: sessions.rows[0]!.handle })).json()).toEqual({ status: "ok", title: "private title ses_native_one" })
-    // The same entry point serves the live owner's Session journal behind the same gate (ADR-005 section B, ADR-007): the Session is
-    // admitted and has no retained rows, so an empty retained journal; this fixture's host is not the qualified one, so no family.
-    // A forged handle is the one unavailable answer.
-    expect(await (await post("/catalog/session/timeline", { handle: sessions.rows[0]!.handle })).json()).toEqual({
-      session: sessions.rows[0], scope: "retained", parent: null, children: [], facts: [], continuation: null })
-    expect(await (await post("/catalog/session/timeline", { handle: "f".repeat(64) })).json()).toEqual({ status: "unavailable" })
+    // The ordinary entrypoint reaches the real core owner with the PRODUCTION placement source (ADR-011). This process is no qualified
+    // `serve --stdio` host, so the source never binds and the catalog is unavailable, not empty: its native list is read, and nothing is released.
+    const sessions = await (await post("/catalog/sessions", {})).json()
+    expect(sessions).toEqual({ status: "unavailable" })
+    expect(fixture.nativeListRequests).toEqual([{ project: "replay-206", limit: 50 }])
+    expect(JSON.stringify(sessions)).not.toMatch(/ses_native|private title/)
+    // Every other data route answers the same, for a forged handle and for one that was never issued because nothing was admitted.
+    const forged = { handle: "f".repeat(64) }
+    for (const [path, body] of [["/catalog/session", forged], ["/catalog/session/timeline", forged], ["/catalog/session/statistics", forged],
+      ["/catalog/session/entry", { ...forged, entry: "e".repeat(64) }], ["/catalog/session/actions", forged], ["/catalog/session/plan", { ...forged, action: "a".repeat(64) }]] as const)
+      expect(await (await post(path, body)).json(), path).toEqual({ status: "unavailable" })
     expect((await fetch(`${origin}/catalog/session/timeline`, { method: "POST", headers: { "Content-Type": "application/json", "X-Loom-Catalog": "1" }, body: "{}" })).status).toBe(404)
-    // Core is disposed before the listener closes: the listener then answers unavailable, never stale data.
+    // The positive path through the real plugin and routes, with a placement verdict supplied, is covered in the plugin-level route tests.
   } finally {
     await fixture.shutdown()
   }

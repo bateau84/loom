@@ -2,18 +2,20 @@ import { randomBytes } from "node:crypto"
 import type { EngineeringHistory, SessionTimelinePosition } from "./engineering-history.js"
 import { releasedFact, SESSION_TIMELINE_LIMITS } from "./engineering-history.js"
 import { releasedEntry, releasedRetainedFact, releasedSkillStatistics, type JournalPosition, type JournalTarget, type WireLink } from "./retained-journal.js"
-import { createSessionAdmission, type EntryHandles, type SessionHandles, type SessionIdentity } from "./session-catalog.js"
+import { createSessionAdmission, type EntryHandles, type PlacementCheck, type SessionHandles, type SessionIdentity } from "./session-catalog.js"
 import type { SessionWitness } from "./session-witness.js"
 
 // The Session journal of ONE live plugin instance (ADR-005 section B, ADR-007).
 //
 // For a handle the catalog issued, ADMISSION IS CHECKED ON EVERY READ: the owner takes a
 // read boundary M (the Store's largest ledger sequence), then asks the host whether the Session is
-// in this site's scope now, then releases in one synchronous block.
+// in this site's scope now, then releases in one synchronous block. "In scope" includes ADR-011's
+// placement: the host's own database must show the Session unplaced, in one snapshot acquired after the
+// native reads. An unavailable placement source and a refused row are failed admissions like any other.
 //  - Admitted: the Session's own retained rows at or before M (`scope: "retained"`), with
 //    who acted, the tool, skill or lens, the host status, the agent's records and one sealed
 //    entry handle per fact. A row committed after M is never in that answer.
-//  - Not admitted (moved, deleted, unreadable) but this instance itself witnessed rows for it:
+//  - Not admitted (moved, deleted, unreadable, refused or placement unavailable) but this instance itself witnessed rows for it:
 //    exactly the witnessed facts of ADR-005 section B (`scope: "this-instance"`, user rule
 //    8ae14312), with kind, recorded time and agent only. It names no reason.
 //  - Otherwise the one unavailable answer.
@@ -71,6 +73,8 @@ export function createSessionJournal(deps: {
   children(sessionID: string): Promise<unknown[]>
   /** Whether a native Session is in this site's scope: same project and workspace, and this owner's directory. */
   isLocal(session: Record<string, unknown>): Promise<boolean>
+  /** ADR-011 placement admission, asked after the native reads of the records it is given. Required: there is no journal without it. */
+  placement: PlacementCheck
   /** True only on the exact qualified OpenCode host; otherwise family links are withheld and nothing is read. */
   familyQualified: boolean
   signal: AbortSignal
@@ -111,23 +115,27 @@ export function createSessionJournal(deps: {
 
   // Retained family reads (ADR-007 "Family links", B1): a parent or child counts only when it is admitted in THIS request,
   // is no fork and is local. Whether the native child list is complete on the qualified host is unverified: no completeness is claimed.
-  const readRetainedChildren = async (native: string): Promise<Named[]> => {
-    const children: Named[] = []
+  // The children are placed by ONE snapshot (ADR-011 section 7), acquired after the whole native child list and every `isLocal` read of it. An
+  // unavailable placement source is "unavailable", not an empty list: statistics must not report a smaller count, and the journal omits its links.
+  const readRetainedChildren = async (native: string): Promise<Named[] | "unavailable"> => {
+    const candidates: Named[] = []
     try {
       for (const row of (await deps.children(native)).slice(0, 50)) {
         const child = row && typeof row === "object" ? row as Record<string, unknown> : undefined
         // The child-list row that passed these checks and `isLocal` is the record that admitted the child (ARS-022 section 4).
         if (child && typeof child.id === "string" && child.id !== native && child.parentID === native && (child.fork === undefined || child.fork === null)
-          && !children.some(known => known.id === child.id) && await deps.isLocal(child)) children.push({ id: child.id, admitted: child })
+          && !candidates.some(known => known.id === child.id) && await deps.isLocal(child)) candidates.push({ id: child.id, admitted: child })
       }
     } catch { /* A failed read omits only the links it would have made. */ }
-    return children
+    const placed = deps.placement(candidates.map(child => child.admitted!))
+    return placed.available ? candidates.filter(child => placed.admitted.has(child.id)) : "unavailable"
   }
   const readRetainedFamily = async (native: string, session: Record<string, unknown>): Promise<Family> => {
     const parentID = parentOfRecord(native, session)
     const parentAdmission = parentID === undefined ? undefined : await admit(parentID)
     const parent = parentID !== undefined && parentAdmission?.admitted ? { id: parentID, admitted: parentAdmission.session } : undefined
-    return { scope: "retained", parent, children: await readRetainedChildren(native) }
+    const children = await readRetainedChildren(native)
+    return { scope: "retained", parent, children: children === "unavailable" ? [] : children }
   }
 
   // The identity of a Session named in a response: with the record that admitted it in this request, if any.
@@ -215,7 +223,7 @@ export function createSessionJournal(deps: {
 
   return {
     async statistics(handle, send) {
-      let read: { boundary: number; admitted: boolean; session?: Record<string, unknown>; children: Named[] } | undefined
+      let read: { boundary: number; admitted: boolean; session?: Record<string, unknown>; children: Named[] | "unavailable" } | undefined
       try {
         const native = deps.handles.nativeOf(handle)
         if (native !== undefined && deps.handles.live()) {
@@ -232,15 +240,18 @@ export function createSessionJournal(deps: {
       }
       finish(send, () => {
         if (!deps.handles.live() || !read?.admitted) return UNAVAILABLE_BODY
+        // Children whose placement could not be established are unknown, not absent: never a smaller count (ADR-011 section 7).
+        if (read.children === "unavailable") return UNAVAILABLE_BODY
+        const children = read.children
         const native = deps.handles.nativeOf(handle)
         const self = native === undefined || !deps.handles.entry(native) ? undefined : deps.handles.identity(native, read.session)
         if (native === undefined || !self) return UNAVAILABLE_BODY
         // A child is issued its handle only once it is eligible in the SAME snapshot that counts it (and the selected Session is eligible), so
         // an omitted child takes no handle slot, and a child that cannot be issued one is never counted or charged to the budget.
         // Each member is named from the record that admitted it in this request: the Session's own read, or its child-list row.
-        const admitted = new Map<string, Record<string, unknown> | undefined>([[native, read.session], ...read.children.map(child => [child.id, child.admitted] as const)])
+        const admitted = new Map<string, Record<string, unknown> | undefined>([[native, read.session], ...children.map(child => [child.id, child.admitted] as const)])
         const handleOf = new Map<string, Link>()
-        const answer = deps.history.sessionSkillStatistics({ members: [native, ...read.children.map(child => child.id)], boundary: read.boundary, issue: id => {
+        const answer = deps.history.sessionSkillStatistics({ members: [native, ...children.map(child => child.id)], boundary: read.boundary, issue: id => {
           const issued = deps.handles.identity(id, admitted.get(id))
           if (issued) handleOf.set(id, issued)
           return issued !== undefined

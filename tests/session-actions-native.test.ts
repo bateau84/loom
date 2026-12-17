@@ -41,7 +41,7 @@ function open(file: string, sessions: string[]) {
   const db = new Database(file)
   const store = new Store(sqliteConnection(db))
   const inventory = nativeInventory(sessions.map(id => ({ id, title: `TITLE-OF-${id}` })))
-  const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal,
+  const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal, placement: inventory.placement.check,
     signal: inventory.signal, report: m => inventory.reports.push(m) })
   const handles = new Map<string, string>()
   const ready = inventory.catalog.page().then(page => {
@@ -158,7 +158,7 @@ test("forged, stale, malformed and Session-only handles all give the one unavail
     expect((await s.planBody(s.handle("ses_s"), a.id))).toBe(UNAVAILABLE_BODY)
     // A handle of an earlier owner generation names nothing in the next one.
     const next = createSessionActions({ handles: s.inventory.handles, entries: s.inventory.entries, history: s.store.engineeringHistory, get: s.inventory.read,
-      isLocal: s.inventory.isLocal, signal: new AbortController().signal, report: () => {} })
+      isLocal: s.inventory.isLocal, placement: s.inventory.placement.check, signal: new AbortController().signal, report: () => {} })
     expect(await planBodyOf(next, s.handle("ses_s"), real)).toBe(UNAVAILABLE_BODY)
     expect(JSON.parse(next.list(s.handle("ses_s"))).actions[0].handle).not.toBe(real)
     expect(s.inventory.reports).toEqual([])
@@ -252,7 +252,7 @@ test("a row that is only independently restricted creates no tie and no hint, an
   const inventory = nativeInventory([{ id: "ses_s" }])
   const j = witnessedJournal(inventory)
   const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: j.store.engineeringHistory, get: inventory.read,
-    isLocal: inventory.isLocal, signal: inventory.signal, report: m => inventory.reports.push(m) })
+    isLocal: inventory.isLocal, placement: inventory.placement.check, signal: inventory.signal, report: m => inventory.reports.push(m) })
   const s = { db: j.db, store: j.store } as unknown as Site
   try {
     const page = await inventory.catalog.page(); if (page === "unavailable") throw new Error("catalog unavailable")
@@ -549,7 +549,7 @@ test("nothing in a read yields between the Store read and the hand-over, and an 
     const out = s.actions.list(s.handle("ses_s"))
     expect(typeof out).toBe("string")
     expect(typeof (await s.planBody(s.handle("ses_s"), JSON.parse(out).actions[0].handle))).toBe("string")
-    const broken = createSessionActions({ handles: s.inventory.handles, entries: s.inventory.entries, get: s.inventory.read, isLocal: s.inventory.isLocal,
+    const broken = createSessionActions({ handles: s.inventory.handles, entries: s.inventory.entries, get: s.inventory.read, isLocal: s.inventory.isLocal, placement: s.inventory.placement.check,
       signal: s.inventory.signal, report: m => s.inventory.reports.push(m),
       history: { sessionActions: () => { throw new TypeError("native detail ses_secret /home/x") }, sessionPlan: () => { throw new Error("x") },
         planRoster: () => undefined, ledgerBoundary: () => 0 } })

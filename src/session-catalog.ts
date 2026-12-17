@@ -9,7 +9,9 @@ import { nativeInventoryPage } from "./native-inventory.js"
 // between requests. It never authorizes anything natively: no permission assertion,
 // no Session or agent identity supplied for the browser, no Store access. A handle
 // or continuation is valid only for this owner's lifetime and fails closed
-// (`unavailable`) once it is disposed.
+// (`unavailable`) once it is disposed. Every Session it names was also found
+// unplaced by one placement snapshot (ADR-011): the page is unavailable, as a
+// whole, when that source is, and is merely shorter when a row is refused.
 
 export const NATIVE_PAGE_LIMIT = 50
 /** Native pages read for one browser request. Sparse pages are followed up to this bound. */
@@ -123,13 +125,25 @@ const SEAL_AAD = Buffer.from("loom-entry-handle/v1")
 export const ENTRY_RECORD_ID_BYTES = Math.floor(ENTRY_HANDLE_CHARS * 3 / 4) - (12 + 16 + 1 + 8 + 32 + 16)
 
 /**
- * Whether a native Session is in this site's scope NOW (ADR-007 "Admission"): the host returns it, it is the Session asked for, and it is
- * local (same project, same workspace, this owner's directory). A handle only names a Session; this is the check, made on every read.
- * It is not a fence: the host offers no synchronous current-location read. A read error is "not admitted" and keeps no reason.
+ * What admission asks of the workspace-placement source (ADR-011, `dashboard-placement.ts`), SYNCHRONOUSLY and only after the native reads of
+ * `records` have completed: the snapshot must be acquired after them. A verdict is `available` with the IDs eligible in that snapshot, or
+ * unavailable. Unavailable and refused differ: a refused Session is simply absent from `admitted`, while unavailable says the source could not
+ * answer, so a route must not read it as "none" (a shorter or empty list, a smaller count).
+ */
+export type PlacementCheck = (records: readonly Record<string, unknown>[]) => PlacementVerdict
+export type PlacementVerdict = Readonly<{ available: true; admitted: ReadonlySet<string> }> | Readonly<{ available: false }>
+
+/**
+ * Whether a native Session is in this site's scope NOW (ADR-007 "Admission"): the host returns it, it is the Session asked for, it is
+ * local (same project, same workspace, this owner's directory), and ONE placement snapshot acquired after those native reads shows it
+ * unplaced and agreeing with them (ADR-011 sections 6 and 7). A handle only names a Session; this is the check, made on every read.
+ * It is not a fence: the host offers no synchronous current-location read. A read error, an unavailable placement source and a refused
+ * row are all "not admitted" and keep no reason.
  */
 export function createSessionAdmission(deps: {
   get(sessionID: string): Promise<Record<string, unknown>>
   isLocal(session: Record<string, unknown>): Promise<boolean>
+  placement: PlacementCheck
   signal: AbortSignal
 }): (sessionID: string) => Promise<{ admitted: boolean; session?: Record<string, unknown> }> {
   return async sessionID => {
@@ -141,7 +155,8 @@ export function createSessionAdmission(deps: {
       if (session.id !== sessionID) return { admitted: false }
       if (!await deps.isLocal(session)) return { admitted: false, session }
       deps.signal.throwIfAborted()
-      return { admitted: true, session }
+      const placed = deps.placement([session])
+      return placed.available && placed.admitted.has(sessionID) ? { admitted: true, session } : { admitted: false, session }
     } catch {
       return { admitted: false } // Moved, deleted and unreadable look the same.
     }
@@ -202,6 +217,8 @@ export function createSessionCatalog(deps: {
   list(cursor: string | undefined): Promise<{ data: unknown[]; next: string | null }>
   get(sessionID: string): Promise<Record<string, unknown>>
   isLocal(session: Record<string, unknown>): Promise<boolean>
+  /** ADR-011 placement admission, asked after the native reads of the records it is given. Required: there is no catalog without it. */
+  placement: PlacementCheck
   signal: AbortSignal
   /** The owner's handle table; the catalog makes its own when it has no other user. */
   handles?: SessionHandles
@@ -209,6 +226,7 @@ export function createSessionCatalog(deps: {
   report(message: string): void
 }): SessionCatalog {
   const handles = deps.handles ?? createSessionHandles(deps.signal)
+  const admit = createSessionAdmission(deps)
   const continuations = new Map<string, string>()
   const live = () => !deps.signal.aborted
   if (deps.signal.aborted) continuations.clear()
@@ -246,12 +264,18 @@ export function createSessionCatalog(deps: {
           const native = await deps.list(cursor)
           deps.signal.throwIfAborted()
           if (!Array.isArray(native.data) || native.data.length > NATIVE_PAGE_LIMIT) throw new Error("Native Session page is not bounded")
+          const pageRecords: Record<string, unknown>[] = []
           const admitted = await nativeInventoryPage(native.data, native.next, deps.isLocal, row => {
             if (typeof row.id === "string" && !admittedRows.has(row.id)) admittedRows.set(row.id, row)
+            pageRecords.push(row)
           })
           deps.signal.throwIfAborted()
+          // One placement snapshot per native page, acquired after every native read of it (ADR-011 section 7). An unavailable source makes the
+          // WHOLE request unavailable and drops the rows already scanned: a shorter list would read as a complete one. A refused row is only omitted.
+          const placed = deps.placement(pageRecords)
+          if (!placed.available) return "unavailable"
           for (const row of admitted.rows) {
-            if (seen.has(row.id)) continue
+            if (seen.has(row.id) || !placed.admitted.has(row.id)) continue
             seen.add(row.id)
             const identity = handles.identity(row.id, admittedRows.get(row.id))
             // No continuation can make progress past a full handle table.
@@ -275,18 +299,11 @@ export function createSessionCatalog(deps: {
       if (!live() || typeof handle !== "string") return "unavailable"
       const nativeID = handles.nativeOf(handle)
       if (nativeID === undefined) return "unavailable"
-      let admitted: Record<string, unknown>
-      try {
-        admitted = await deps.get(nativeID)
-        deps.signal.throwIfAborted()
-        if (admitted.id !== nativeID || !await deps.isLocal(admitted)) return "unavailable"
-        deps.signal.throwIfAborted()
-      } catch {
-        // A Session that disappeared or cannot be read now is simply unavailable;
-        // the browser must not learn which, and an expected miss is not a warning.
-        return "unavailable"
-      }
-      return handles.entry(nativeID) && live() ? { title: releasedTitle(admitted) } : "unavailable"
+      // A Session that disappeared, cannot be read, left this scope or has no available placement is simply unavailable;
+      // the browser must not learn which, and an expected miss is not a warning.
+      const admission = await admit(nativeID)
+      if (!admission.admitted) return "unavailable"
+      return handles.entry(nativeID) && live() ? { title: releasedTitle(admission.session) } : "unavailable"
     },
   }
 }

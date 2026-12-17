@@ -34,7 +34,7 @@ const rows = [
 const inventory = nativeInventory(rows)
 const site = witnessedJournal(inventory, { familyQualified: true })
 for (const id of ["ses_parent", "ses_run1", "ses_run2", "ses_markup", "ses_long", "ses_rlo"]) for (let i = 0; i < 3; i++) site.record(id, "reviewer")
-const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: site.store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal, signal: inventory.signal, report: () => {} })
+const actions = createSessionActions({ handles: inventory.handles, entries: inventory.entries, history: site.store.engineeringHistory, get: inventory.read, isLocal: inventory.isLocal, placement: inventory.placement.check, signal: inventory.signal, report: () => {} })
 const probe = createServer(); await new Promise<void>(r => probe.listen(0, "127.0.0.1", r)); const port = (probe.address() as { port: number }).port; await new Promise<void>(r => probe.close(() => r()))
 const listener = await startDashboardListener(port, { catalog: inventory.catalog, journal: site.journal, actions })
 const origin = `http://127.0.0.1:${port}`

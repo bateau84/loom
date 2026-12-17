@@ -3,11 +3,11 @@ import { createServer } from "node:net"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import core from "../src/plugin.js"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import type { SessionActions } from "../src/session-actions.js"
 import type { SessionCatalog } from "../src/session-catalog.js"
 import { UNAVAILABLE_BODY } from "../src/session-journal.js"
+import { coreWithPlacement } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 // ADR-006 through the REAL core setup closure, the REAL listener and the REAL
@@ -28,7 +28,7 @@ async function freePort() {
 }
 
 async function owner(directory: string) {
-  const f = await registeredLoom([], { core, versionedHost: true, hostVersion: "2.5.1", directory, beforeSetup: async dir => { await writeFile(join(dir, ".loom.yaml"), config) } })
+  const f = await registeredLoom([], { core: coreWithPlacement().core, versionedHost: true, hostVersion: "2.5.1", directory, beforeSetup: async dir => { await writeFile(join(dir, ".loom.yaml"), config) } })
   const cleanup = f.cleanup as unknown as { dashboardCatalog: SessionCatalog; dashboardActions: SessionActions }
   const port = await freePort()
   const listener = await startDashboardListener(port, { catalog: cleanup.dashboardCatalog, actions: cleanup.dashboardActions })

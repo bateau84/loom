@@ -1,6 +1,7 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { nativeInventoryPage } from "./native-inventory.js"
 import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
+import { startPlacementAdmission, type PlacementStarter } from "./dashboard-placement.js"
 import { createSessionActions } from "./session-actions.js"
 import { createSessionJournal } from "./session-journal.js"
 import { QUALIFIED_OPENCODE_HOST } from "./host-version.js"
@@ -384,8 +385,10 @@ const specs = [
 ] as const
 
 // Only trusted code composition supplies an owner. The packaged plugin below
-// always constructs the default unavailable semantic route.
-export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticReadOwner?:NativeLedgerReadOwner){return Plugin.define({
+// always constructs the default unavailable semantic route. `dashboardPlacement` is
+// the same kind of seam for the local site's placement source (ADR-011): the packaged
+// plugin always uses the production source, which binds the placement reader.
+export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticReadOwner?:NativeLedgerReadOwner,dashboardPlacement:PlacementStarter=startPlacementAdmission){return Plugin.define({
   id: "loom",
   async setup(ctx) {
     // A real OpenCode host may keep running after plugin setup fails.
@@ -2669,6 +2672,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         learningRuntime?.notify(receipt.sessionID)
       } catch (error) { warn(error) }
     }
+    // Workspace placement (ADR-011): the one source every dashboard route asks before it admits a Session. It never delays setup; until it binds,
+    // and whenever it does not, the routes answer unavailable.
+    const placement = dashboardPlacement({ projectID: ctx.location.project.id, workspaceID: ctx.location.workspaceID, lifetime: lifetime.signal, report: message => warn(message) })
     // Neutral Session identities of this instance's own scope for the local site
     // (ADR-004). Project filter only: archived, child and unlinked Sessions are
     // included, and sessionIsLocal (real paths) decides admission, so aliases
@@ -2689,6 +2695,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       },
       get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
       isLocal: sessionIsLocal,
+      placement: placement.check,
       report: message => warn(message),
     })
     // The Session journal (ADR-007): for a handle this catalog issued, the Session's own retained rows in the project Store,
@@ -2709,6 +2716,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         return native.data
       },
       isLocal: sessionIsLocal,
+      placement: placement.check,
       report: message => warn(message),
     })
     // Session–Action associations and saved Plans (ADR-006): the project Store's own ties, read through the owner's
@@ -2720,10 +2728,12 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       history: store.engineeringHistory,
       get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
       isLocal: sessionIsLocal,
+      placement: placement.check,
       report: message => warn(message),
     })
     return Object.assign(async () => {
       startupDispatch = "deny"
+      placement.dispose() // Latches the placement source before anything else stops (ADR-011 section 4, "Stop gate").
       lifetime.abort()
       semanticAcknowledgements?.clear()
       await Promise.allSettled(disposers.map(d => d.dispose()))

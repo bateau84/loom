@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite"
 import { readdirSync } from "node:fs"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import core from "../src/plugin.js"
+import { coreWithPlacement } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 import type { SessionWitness } from "../src/session-witness.js"
 import type { SessionTimeline } from "../src/engineering-history.js"
@@ -18,7 +18,7 @@ const config = "agents:\n  author:\n    roles: [implementation]\n  investigator:
 
 async function host(skills: any[] = [], yaml = config) {
   // The core setup closure itself: the packaged entry (server.ts) never forwards the witness.
-  const f = await registeredLoom(skills, { core, beforeSetup: async directory => { await writeFile(join(directory, ".loom.yaml"), yaml) } })
+  const f = await registeredLoom(skills, { core: coreWithPlacement().core, beforeSetup: async directory => { await writeFile(join(directory, ".loom.yaml"), yaml) } })
   // The packaged entry registers the native skill transform; the bare core does not, so seed the registry the hook samples.
   for (const skill of skills) f.skills.set(skill.id, { ...skill })
   const witness = (f.cleanup as unknown as { sessionWitness: SessionWitness }).sessionWitness

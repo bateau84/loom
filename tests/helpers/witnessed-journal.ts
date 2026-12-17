@@ -24,7 +24,7 @@ export function witnessedJournal(inventory: ReturnType<typeof nativeInventory>, 
   const witness = SessionWitness.start(store)
   const journal: SessionJournal = createSessionJournal({
     handles: inventory.handles, entries: inventory.entries, witness, history: store.engineeringHistory, get: options.get ?? inventory.read,
-    children: inventory.children, isLocal: inventory.isLocal, signal: inventory.signal,
+    children: inventory.children, isLocal: inventory.isLocal, placement: inventory.placement.check, signal: inventory.signal,
     familyQualified: options.familyQualified ?? true, report: message => inventory.reports.push(message),
   })
   const sent: string[] = []

@@ -170,7 +170,7 @@ function interleaved(s: Built, onRoster: (call: number, other: Store) => void, p
   const db = new Database(s.f.file), other = new Store(sqliteConnection(db))
   const history = s.o.store.engineeringHistory
   let calls = 0
-  const actions = createSessionActions({ handles: s.o.inventory.handles, entries: s.o.inventory.entries, get: s.o.inventory.read, isLocal: s.o.inventory.isLocal,
+  const actions = createSessionActions({ handles: s.o.inventory.handles, entries: s.o.inventory.entries, get: s.o.inventory.read, isLocal: s.o.inventory.isLocal, placement: s.o.inventory.placement.check,
     signal: s.o.inventory.signal, report: () => {},
     history: { sessionActions: input => history.sessionActions(input), sessionPlan: input => history.sessionPlan(input), ledgerBoundary: () => history.ledgerBoundary(),
       planRoster: input => {

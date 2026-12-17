@@ -1,7 +1,7 @@
 import { test, expect, spyOn } from "bun:test"
 import { rm, symlink } from "node:fs/promises"
-import core from "../src/plugin.js"
 import { createSessionCatalog, createSessionHandles, HANDLE_BOUND, NATIVE_PAGE_LIMIT, releasedTitle, ROW_TARGET, SCAN_PAGE_BOUND, TITLE_MAX_UNITS, type CatalogPage } from "../src/session-catalog.js"
+import { admitAllPlacement, coreWithPlacement } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 // The owner is the real core setup closure (not the listener, not a stub): its
@@ -11,7 +11,7 @@ import { registeredLoom } from "./helpers/registered-loom.js"
 const pageOf = (data: unknown[], next: string | null = null) => ({ data, cursor: { next } })
 
 async function ownerFixture() {
-  const f = await registeredLoom([], { core })
+  const f = await registeredLoom([], { core: coreWithPlacement().core })
   const catalog = f.cleanup.dashboardCatalog!
   const local = (id: string, extra: Record<string, unknown> = {}) => ({
     id, projectID: "tool-help", location: { directory: f.directory }, title: `title of ${id}`, time: { created: 1 }, ...extra,
@@ -228,7 +228,7 @@ test("the catalog and the journal share one handle table: one handle per Session
   const catalog = createSessionCatalog({
     signal: abort.signal, handles, report: () => {},
     list: async () => ({ data: [{ id: "ses_listed", title: "Listed", local: true }], next: null }),
-    get: async id => ({ id, title: `Read ${id}`, local: true }), isLocal: async session => session.local === true,
+    get: async id => ({ id, title: `Read ${id}`, local: true }), isLocal: async session => session.local === true, placement: admitAllPlacement,
   })
   const page = await catalog.page()
   if (page === "unavailable") throw new Error("unavailable")

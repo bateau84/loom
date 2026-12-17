@@ -368,7 +368,7 @@ test("S9 an owner that ended after the admission read, or while the children wer
     load(o, "ses_p", "coder", "tdd", 0)
     // The owner ends while the child list is read: the answer is built from nothing the ended owner issued.
     const journal = createSessionJournal({ handles: o.inventory.handles, entries: o.inventory.entries, witness: o.witness, history: o.store.engineeringHistory, get: o.inventory.read,
-      children: async id => { const listed = await o.inventory.children(id); o.inventory.dispose(); return listed }, isLocal: o.inventory.isLocal, signal: o.inventory.signal,
+      children: async id => { const listed = await o.inventory.children(id); o.inventory.dispose(); return listed }, isLocal: o.inventory.isLocal, placement: o.inventory.placement.check, signal: o.inventory.signal,
       familyQualified: true, report: message => o.inventory.reports.push(message) })
     const sent: string[] = []
     await journal.statistics(o.handle("ses_p").handle, json => sent.push(json))

@@ -2,12 +2,12 @@ import { test, expect } from "bun:test"
 import { createServer } from "node:net"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import core from "../src/plugin.js"
 import { CATALOG_HEADER, startDashboardListener } from "../src/dashboard-listener.js"
 import { releasedFact } from "../src/engineering-history.js"
 import type { SessionJournal } from "../src/session-journal.js"
 import type { SessionCatalog } from "../src/session-catalog.js"
 import type { SessionWitness } from "../src/session-witness.js"
+import { coreWithPlacement } from "./helpers/placement.js"
 import { registeredLoom } from "./helpers/registered-loom.js"
 
 // ADR-005 section B and ADR-007 through the REAL core setup closure, the REAL listener and
@@ -27,7 +27,7 @@ async function freePort() {
 
 async function owner(hostVersion = "2.5.1") {
   const f = await registeredLoom([{ id: "alpha", name: "alpha", description: "d", content: "Alpha body" }], {
-    core, versionedHost: true, hostVersion, beforeSetup: async directory => { await writeFile(join(directory, ".loom.yaml"), config) },
+    core: coreWithPlacement().core, versionedHost: true, hostVersion, beforeSetup: async directory => { await writeFile(join(directory, ".loom.yaml"), config) },
   })
   f.skills.set("alpha", { id: "alpha", name: "alpha", description: "d", content: "Alpha body" })
   const handles = f.cleanup as unknown as { dashboardCatalog: SessionCatalog; dashboardJournal: SessionJournal; sessionWitness: SessionWitness }

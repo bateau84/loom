@@ -1,4 +1,5 @@
 import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "../../src/session-catalog.js"
+import { fakePlacement } from "./placement.js"
 
 export type NativeRow = { id: string; title?: string; parentID?: string; fork?: boolean; archived?: boolean; local?: boolean; directory?: string }
 
@@ -55,6 +56,7 @@ export function nativeInventory(rows: NativeRow[]) {
   }
   /** Stands in for the plugin's real-path membership check; the core owner tests exercise that separately. */
   const isLocal = async (session: Record<string, unknown>) => session.local === true
+  const placement = fakePlacement()
   const catalog = createSessionCatalog({
     signal: abort.signal,
     handles,
@@ -68,9 +70,10 @@ export function nativeInventory(rows: NativeRow[]) {
     },
     get,
     isLocal,
+    placement: placement.check,
     report: message => reports.push(message),
   })
-  return { catalog, handles, entries, read, children, isLocal, state, requests, reads, listed, reports, signal: abort.signal, dispose: () => abort.abort() }
+  return { catalog, handles, placement, entries, read, children, isLocal, state, requests, reads, listed, reports, signal: abort.signal, dispose: () => abort.abort() }
 }
 
 export const hostile = {
