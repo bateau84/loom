@@ -191,6 +191,10 @@ entry read and task-link check first establishes admission for that read:
 2. **Admission.** Asynchronously, `ctx.session.get(S)` must return S, and
    `sessionIsLocal` must accept it: same project, same workspace, and the
    current directory is this owner's directory (`src/plugin.ts:501–505`).
+   The "same workspace" clause is not enforced by native reads at the 2.5.1
+   pin (`dbf8781c`); [ADR-011](adr-011-database-workspace-admission.md)
+   (proposed, not implemented) adds a placement snapshot after this `get`,
+   and an unavailable snapshot counts as a failed admission (read error).
 3. **Release block.** Synchronously: if admission held, the answer includes
    only S's rows with `seq ≤ M`. If admission failed (moved, deleted, read
    error), see "The occurrence-bound fallback".

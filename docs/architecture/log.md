@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-17
 
+- Added [ADR-011](/docs/architecture/decisions/adr-011-database-workspace-admission.md) on the operator's decision `47e370ca`: dashboard admission reads a Session's workspace placement from the serving OpenCode process's own database (read-only, four columns, one synchronous snapshot, bound through the files the process holds open), with exact eventual consistency, a Linux/2.5.1 envelope and fail-closed outcomes; decisive qualification Q-W1 defined. Pointer notes added to [ADR-003](/docs/architecture/decisions/adr-003-session-catalog-and-content-authority.md), [ADR-004](/docs/architecture/decisions/adr-004-local-host-session-catalog-without-pairing.md) and [ADR-007](/docs/architecture/decisions/adr-007-retained-session-journal-and-entry-evidence.md); the ADR-009 correction is listed for when that branch integrates. No code, database access or qualification run.
+
 - Reworked the ARS-022 rail evidence after the targeted review `1446b7ad`: the rail is fitted to the room the window actually has for it as the masthead, the window and the scroll change (a fixed 66 px offset failed for a taller masthead), and the evidence lists the measured masthead heights and sizes and states that the text-size and spacing settings are synthetic. No contract change.
 
 - Corrected the ARS-022 rail evidence after the targeted review `77c9fc40`: the sticky rail is now no taller than the window below the header, and the late-title proof for a focused rail row (its cue and focus ring included) is stated for the measured row counts and window sizes only. No contract change.

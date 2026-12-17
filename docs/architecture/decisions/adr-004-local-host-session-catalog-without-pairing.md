@@ -14,6 +14,14 @@ supersedes its earlier fail `0c02f783`). The pass covers this single-owner
 neutral catalog only; see Confirmation, item 3, for what it did and did not
 show. Grants neutral Session identities only. Grants no history content.
 
+**Workspace enforcement: see [ADR-011](adr-011-database-workspace-admission.md)
+(proposed, not implemented).** On stock 2.5.1 the native rows carry no
+workspace, so `sessionIsLocal` enforces project and real path only (`dbf8781c`).
+ADR-011 adds a read-only placement snapshot of the serving host's own database
+to every admission below, and makes the catalog unavailable where that
+snapshot cannot be taken. Until it is built, "Foreign workspace … rows are
+excluded" (Confirmation, item 2) was shown with fake rows only.
+
 **Amended by [ADR-010](adr-010-exact-native-session-titles.md) (accepted, not
 implemented).** The user released exact current native titles for admitted
 Sessions (Titles B, `caeaf386`). The "Session N" label is replaced by the
