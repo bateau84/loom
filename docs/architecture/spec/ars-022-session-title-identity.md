@@ -405,17 +405,35 @@ Proved on the local build:
     scrolls, the page does not (a page at its top keeps its scroll position;
     a scrolled Timeline keeps its first visible entry and offset), and the
     focused row, its row cue and its painted focus ring end fully inside the
-    intersection of the rail and the window. Measured with two rows (first
-    selected and renamed; second selected with the first seen as its child),
-    five rows and a scrolled Timeline, at 1280x850, 1280x700, 1280x1000 and
-    900x850. The row is not back at its original place: the rail's box grows
-    with its content, so less can be scrolled than the title added. The
-    Timeline's first entry moves down with the heading's growth because the
-    page is at its top and nothing above the first entry is held. The rail's
-    box is no taller than the window below the header
-    (`max-height: calc(100vh - 66px)`, the header's height as in the page
-    shell); a box as tall as the window ended 66 px below it at the top of the
-    page, and the two-row cases then left the row partly out of sight.
+    intersection of the rail and the window (control with no rename, then the
+    rename, held genuine statistics, after the records are painted). Measured:
+    - two rows, first selected and renamed, and second selected with the first
+      seen as its child; five rows; a scrolled Timeline, at 1280x850, 1280x700,
+      1280x1000 and 900x850;
+    - a masthead 120 px taller than the default (158 px), set before the page is
+      read and while the row has focus, at 761x1600, 1280x850 and 1280x700,
+      with two rows, with five rows and with a scrolled Timeline;
+    - at 761x1600, every font size doubled, line height 1.5, letter spacing
+      .12em and word spacing .16em, and the masthead's padding and gaps doubled,
+      which made the masthead 209 px (the reviewer's setting made it 169 px; this
+      is an analogue of it, not the same setting).
+    These text-size and spacing settings are synthetic overrides, not browser
+    zoom, assistive technology or an installed host. The row is not back at
+    its original place: the rail's box grows with its content, so less can be
+    scrolled than the title added. The Timeline's first entry moves down with
+    the heading's growth because the page is at its top and nothing above the
+    first entry is held.
+  - **How the rail is fitted.** The sticky rail starts below the masthead at the
+    top of the page, and the masthead's height varies. The page therefore gives
+    the rail the room the window actually has for it (the window's height less the
+    part of the masthead still on screen, so the whole window once the page has
+    scrolled past it) and keeps it current when the window, the masthead (observed
+    by its whole box) or the scroll position changes; a window narrower than the
+    rail's breakpoint has no limit. A fixed offset equal to the default masthead
+    (66 px) was tried first; it failed whenever the masthead was taller. The
+    fake-browser test models where the shell starts and checks the room follows
+    the masthead, the window size and the scroll; the layout itself is measured
+    in Chrome only.
   - Exact spacing, as above.
 - **Neutral replies, and the one that is not.** A reply with HTTP status 500, a
   transport failure and a malformed records body (an extra key, counts that do
@@ -437,7 +455,7 @@ Not proved, kept apart from the above:
   about 9 px below the window edge, 35 of its 44 px visible, with or without a
   rename. Only what the title adds is asserted; this clipping is not repaired.
 - Layouts other than the ones listed under late reflow (for example a focused
-  control in the Plan view, or a rail focused at widths from 761 to 1100 px other than 900, or at window heights other than 700, 850 and 1000).
+  control in the Plan view, or a rail focused at widths and heights other than those measured above).
 - The floor of P3 gives the same result as comparing with the lowest held request
   number once the table is full, so it is not separately observable; it is kept
   as the contract states it.
