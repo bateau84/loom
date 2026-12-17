@@ -358,28 +358,59 @@ listed in section 4 (from `src/session-catalog.ts`, `src/session-journal.ts`,
 `src/retained-journal.ts`, `src/session-actions.ts` and
 `src/dashboard-listener.ts` at the base).
 
-Implementation proof as run on the local build. Items 1 and 2 ran against a
-fake host with the real owner, Store, listener and page
-(`tests/session-titles-native.test.ts`, `tests/session-titles-page-native.test.ts`
-and the migrated owner and page suites); a Chrome run over synthetic fixtures
-(`tests/session-titles-browser/qualify.ts`, opt-in) covered the 320 px, keyboard,
-duplicate, rename-in-place and P6 checks. Item 3 is **not run** and stays owed to
-the independent installed review. What the page proofs do and do not show:
+Implementation proof as run on the local build, revised after the independent
+review `256f2445`. Items 1 and 2 ran against a fake host with the real owner,
+Store, listener and page (`tests/session-titles-native.test.ts`,
+`tests/session-titles-page-native.test.ts` and the migrated owner and page
+suites). An opt-in script over synthetic fixtures in a real Chrome
+(`tests/session-titles-browser/qualify.ts`) measures what the fake browser
+cannot: wrapping at 320 px and a 160 px layout, exact spacing, keyboard focus,
+and where a focused control and the reading place sit after a late title. Item 3
+is **not run** and stays owed to the independent installed review.
 
-- The "reversed completion after unavailable" case uses the records route
-  (`/catalog/session/statistics`), not the entry route: an unavailable entry
-  answer is already the changed view, which removes every name from the screen,
-  so nothing could be observed afterwards. The records route can only be the
-  older request of a pair (it is asked when a Session is entered), so the
-  "both roles" requirement is met for the journal and entry routes and for the
-  catalog page, and the records route is exercised as the older request.
-- A neutral answer that replaces the view with a failure (a malformed journal or
-  entry answer, an unavailable catalog page) leaves no name to observe; the
-  neutral cases that can be seen (network failure, 500, extra key, bad counts,
-  invalid title, on the records route) are asserted, and the others rest on the
-  closed-wire rule that only an accepted answer observes anything. A Session's
-  absence from a list is not observable either: only identities that are listed
-  are ever observed.
+Proved on the local build:
+
+- **Ordering.** Reversed completion after a null title, after an unavailable
+  answer about the Session and after a rename, each with its in-order control;
+  the request sent last deciding across the journal, entry, records and
+  catalog routes, and for a child, a parent and a records member.
+- **Abandoned navigation (the H to J case).** After the reader leaves H for J,
+  an accepted unavailable entry reply for H clears H's name on the rail while J's focus, heading, selection and history
+  payload stay as they were; an older journal reply cannot bring H's name back;
+  a network failure in the same place is neutral. The records route can also be
+  the newer request, on a return to a Session (a later visit's records answer
+  supersedes an older outstanding journal page); it cannot be asked while the
+  Session is open, so within one visit it is only the older request of a pair.
+- **Request correlation.** A reply is observed only if it is the answer to its
+  request: it names the Session asked about, is of the scope the earlier pages
+  were, and for an entry is the entry the list showed (kind, agent, recorded
+  time). Four synthetic replies shaped like the wire but not that answer (another
+  entry, another Session in an entry reply, another Session in a journal page,
+  the other scope) are not observed even after the reader left, and do not
+  supersede a valid older reply. The unavailable body about the request's own
+  subject is unchanged.
+- **Late reflow.** A long title arriving late keeps the focused control and the
+  reading place where the reader sees them, above the first entry and deep in a
+  journal, at 1280 and 320 px; the fake-browser tests model the reflow and the
+  Chrome script measures it (a title adds no displacement beyond what the reply
+  alone causes).
+- **Exact spacing.** Every title is rendered with `white-space: pre-wrap`:
+  repeated and edge spaces are kept and the title still wraps, in the rail, the
+  heading and the named return.
+- Unavailable replies, network failure, an extra key, counts that do not add up
+  and an invalid title on the records route are neutral.
+
+Not proved, kept apart from the above:
+
+- A malformed or context-rejected journal or entry reply that replaces the view
+  with a failure state, an unavailable catalog page, and a Session's absence from
+  a list leave no name on screen to observe; they rest on the closed-wire rule
+  and on the correlation check above, not on a visible assertion.
+- Spoken output of assistive technology; production-host behavior; the installed
+  rename and capture-to-render proof.
+- At 320 px the records arriving above a focused summary move it by their own
+  height (the existing own-statistics behavior, unchanged); the summary then
+  sits partly below the window edge. Only what the title adds is asserted.
 - The floor of P3 gives the same result as comparing with the lowest held request
   number once the table is full, so it is not separately observable; it is kept
   as the contract states it.

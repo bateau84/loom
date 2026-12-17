@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-17
 
+- Corrected the conformance evidence in [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) after the independent review `256f2445`: the abandoned-navigation reversal on the entry route is proved, the records route can be the newer request on a return, and what is proved is now listed apart from what is not. The build gained request correlation before a title is observed, focus and reading-place anchoring for a late title, and exact title spacing; no contract change.
+
 - Recorded the local build of [ADR-010](/docs/architecture/decisions/adr-010-exact-native-session-titles.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) in their status lines and in the ARS-022 conformance section: the owner names each Session from its admitting record and the page orders title observations by request number, with the fake-host owner tests, the page tests and a fixture Chrome run done and the installed proof and independent review still owed. No contract change.
 
 - Corrected the DS-004 dependency of [ADR-010](/docs/architecture/decisions/adr-010-exact-native-session-titles.md) when the title-only commits were composed: it now names the title-only DS-004 amendment (`5b71c61`, `2dfbb6f`, branch `design/titles-b-e3d57090`) instead of the pending family and descendant amendment `3fec1958`, which is not a dependency of Titles B. No wire shape, rule or conformance obligation changed.
