@@ -389,16 +389,31 @@ Proved on the local build:
   the other scope) are not observed even after the reader left, and do not
   supersede a valid older reply. The unavailable body about the request's own
   subject is unchanged.
-- **Late reflow.** A long title arriving late keeps the focused control and the
-  reading place where the reader sees them, above the first entry and deep in a
-  journal, at 1280 and 320 px; the fake-browser tests model the reflow and the
-  Chrome script measures it (a title adds no displacement beyond what the reply
-  alone causes).
-- **Exact spacing.** Every title is rendered with `white-space: pre-wrap`:
-  repeated and edge spaces are kept and the title still wraps, in the rail, the
-  heading and the named return.
-- Unavailable replies, network failure, an extra key, counts that do not add up
-  and an invalid title on the records route are neutral.
+- **Late reflow.** Measured in a real Chrome over synthetic fixtures, after the
+  whole reply (title and records) has been applied, against a control run with
+  no rename (`tests/session-titles-browser/qualify.ts`), and modelled in the
+  fake browser:
+  - A 512-unit title arriving with the records: the focused records summary above
+    the first entry, and a focused entry disclosure deep in a journal, at 1280
+    and 320 px. Same element, in the window, no further from where the reply
+    alone leaves it; deep, the first visible entry and its offset are unchanged.
+  - A six-character title arriving with the records at 320 px (the title alone
+    leaves the control partly visible, the records then push it out): the
+    control ends exactly where the reply without a rename leaves it.
+  - A 512-unit title in the first rail link at 1280 px, with the focused second
+    rail link: the rail scrolls, the page does not (scroll position unchanged),
+    and the link ends fully visible in the rail. It is not back at its original
+    place: the rail's own box grows with its content up to the window height, so
+    less can be scrolled than the title added. The Timeline's first entry moves
+    down with the heading's growth because the page is at its top and nothing
+    above the first entry is held.
+  - Exact spacing, as above.
+- **Neutral replies, and the one that is not.** A reply with HTTP status 500, a
+  transport failure and a malformed records body (an extra key, counts that do
+  not add up, an invalid title) are title-neutral on the records route. The
+  exact subject-unavailable reply (status 200, body `{"status":"unavailable"}`)
+  is not neutral: it is a null observation and clears the Session's name
+  (the reversed-completion cases above).
 
 Not proved, kept apart from the above:
 
@@ -409,8 +424,11 @@ Not proved, kept apart from the above:
 - Spoken output of assistive technology; production-host behavior; the installed
   rename and capture-to-render proof.
 - At 320 px the records arriving above a focused summary move it by their own
-  height (the existing own-statistics behavior, unchanged); the summary then
-  sits partly below the window edge. Only what the title adds is asserted.
+  height (the existing own-statistics behavior, unchanged): the summary ends
+  about 9 px below the window edge, 35 of its 44 px visible, with or without a
+  rename. Only what the title adds is asserted; this clipping is not repaired.
+- Layouts other than the ones listed under late reflow (for example a focused
+  control in the Plan view, or a rail focused at 761 to 1100 px).
 - The floor of P3 gives the same result as comparing with the lowest held request
   number once the table is full, so it is not separately observable; it is kept
   as the contract states it.

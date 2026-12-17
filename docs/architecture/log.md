@@ -8,6 +8,8 @@ timestamp: 2026-12-15T00:00:00Z
 
 ## 2026-12-17
 
+- Corrected the ARS-022 conformance evidence again after the targeted review `f8c71d2e`: the subject-unavailable reply is a null observation, not neutral (HTTP 500, transport failure and malformed bodies are the neutral cases tested), and the late-reflow claims are limited to the cases measured after the whole reply, now including a modest title with the records at 320 px and a focused rail link at 1280 px. No contract change.
+
 - Corrected the conformance evidence in [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) after the independent review `256f2445`: the abandoned-navigation reversal on the entry route is proved, the records route can be the newer request on a return, and what is proved is now listed apart from what is not. The build gained request correlation before a title is observed, focus and reading-place anchoring for a late title, and exact title spacing; no contract change.
 
 - Recorded the local build of [ADR-010](/docs/architecture/decisions/adr-010-exact-native-session-titles.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) in their status lines and in the ARS-022 conformance section: the owner names each Session from its admitting record and the page orders title observations by request number, with the fake-host owner tests, the page tests and a fixture Chrome run done and the installed proof and independent review still owed. No contract change.
