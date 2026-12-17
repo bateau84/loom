@@ -1,391 +1,441 @@
 ---
 type: Architectural Decision
 title: ADR-011 — Check a Session's workspace placement in the serving host's own database before the local site admits it
-description: "Dashboard admission adds one read-only, short SQLite snapshot of four session_v2 columns from the database file the serving OpenCode process itself holds open; Linux, stock 2.5.1 and an unplaced owner only; eventual consistency as of the snapshot; fail closed everywhere else."
+description: "Dashboard admission adds one read-only SQLite snapshot of five session_v2 columns from the exact database path a stock OpenCode 2.5.1 stdio-mode server resolves, verified as held by a live WAL connection in that process; placement is judged at snapshot acquisition; fail closed everywhere else; per-route coverage and open owner questions."
 tags: [architecture, history, dashboard, sessions, admission, sqlite, opencode]
 timestamp: 2026-12-17T00:00:00Z
 ---
 
-**Status:** Proposed; ready for qualification Q-W1 and isolated
-implementation. Not implemented, not qualified, not activated. Loom Action
-`e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on the local title line at
-`397a8bf`. Authority: operator decision `47e370ca` ("Read from the database.
-eventual-consistent is acceptable in this scenario"), which replaces the
-upstream-first path. Governing findings: workspace gap `dbf8781c`, Q-D1
-assessment `c0479b65`, OpenCode 2.6.0 source comparison `f85654ad`, Titles B
-local acceptance `63fb2495`. An independent critique is recommended before
-implementation relies on this record.
+**Status:** Proposed, second revision after Critic QA `913b24a9` (concern
+`54a562c8`), which failed the first revision (`6080d18`). Not implemented,
+not qualified, not activated. Loom Action
+`e3d57090-6332-4e77-9edf-b81ef452a3a5`, based on `397a8bf`. Authority:
+operator decision `47e370ca` ("Read from the database. eventual-consistent is
+acceptable in this scenario"). Governing findings: workspace gap `dbf8781c`,
+Q-D1 `c0479b65`, OpenCode 2.6.0 comparison `f85654ad`, Titles B `63fb2495`.
+**Open before activation:** owner questions O1–O3 ("Open owner questions") and
+qualification Q-W1. Implementation may be specified against this revision;
+nothing may rely on the first revision's basename binding or helper fallback.
 
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
 
 ## Decision
 
 Before the local site releases anything about a Session, the dashboard owner
-reads that Session's **workspace placement** from the OpenCode database that
-the serving process itself has open. It reads four columns of one table in a
-short read-only SQLite snapshot, and admits the Session only if the database
-says it has **no workspace** (an SQL `NULL`), and its project and directory
-match the native record that the existing check already admitted.
+reads that Session's **workspace placement** from the OpenCode database the
+serving process uses. It reads five columns of one table in one short read-only
+SQLite snapshot. A Session is admitted only if, **in that snapshot**, its row has
+no workspace (SQL `NULL`), belongs to the owner's project, and has the same
+directory as the native record the existing check admitted.
 
-Everything else about admission stays native: the catalog is still listed
-through `ctx.session.list`, a selection is still checked with
-`ctx.session.get`, the real-path rule of `sessionIsLocal` still applies, and
-titles still come from the native record (ADR-010, ARS-022). The database adds
-exactly one fact the native plugin reads remove: whether the row is
-workspace-placed.
+**What changed from the first revision.** The database is no longer found by
+matching a file name among open files. Its path is **derived**, as the host
+derives it, for exactly one stock launch mode and configuration whose inputs the
+pinned source fixes (section 2). The process is then required to hold a live
+SQLite WAL connection on that exact file (section 3). Lock and write behavior
+rests on cited SQLite source, not on test samples (section 5).
 
-**Why this option.** On stock OpenCode 2.5.1 and 2.6.0 the Promise plugin's
-Session `list` and `get` strip `workspaceID` (`f85654ad`; ADR-009 "Q-D1 result
-and workspace disposition"), so ADR-004's "foreign workspace rows are excluded"
-and ADR-007's "same project, same workspace" are not enforced (`dbf8781c`).
-The operator rejected waiting for upstream and rejected accepting the gap. The
-`session_v2.workspace_id` column is the very value native `get` and `list`
-decode into `Location.Ref` (`packages/core/src/session/store.ts:156–201`,
-`packages/core/src/session/sql.ts:28–41` at OpenCode `d98c6c18`). Reading it is
-the smallest change that enforces the accepted guarantee.
+Native reads still list the catalog, check real paths and supply titles
+(ADR-004, ADR-010). The database adds only placement.
 
-**Price.** Loom now depends on a private OpenCode storage layout, pinned per
-host version: an OpenCode upgrade makes the local site unavailable until the
-new version is qualified. The check runs only on Linux, inside a stock CLI-family
-server process, for an owner that is itself not in a workspace. Everywhere
-else the site says **Catalog unavailable** rather than serving rows whose
-workspace is unknown. Each check briefly blocks the host's JavaScript thread
-while the snapshot runs.
+**Price.** Support is narrow: Linux, the stock 2.5.1 binary, its `serve --stdio`
+mode (which OpenCode itself uses for `--standalone`), the default database path,
+and an owner that is not itself in a workspace. The TUI's normal connection to
+the background service is **outside** (O1). Everywhere else the site is
+unavailable. Loom depends on OpenCode's private schema per version.
 
-**Example.** The operator runs `opencode serve` on Linux in `~/src/atlas`. A
-separate SDK host on the same database has placed Session `ses_W` in workspace
-`wrk_1` with the same directory. The catalog's native page returns `ses_A`,
-`ses_B` and `ses_W`, all with project `atlas` and directory `~/src/atlas`. The
-owner takes one snapshot of those three IDs: `ses_A` and `ses_B` have
-`workspace_id` `NULL`, `ses_W` has `wrk_1`. The page shows `ses_A` and `ses_B`
-only. If `ses_B` is moved into `wrk_1` a second later, the page already shown
-is not corrected, and the next read (a select, a journal read or the next page)
-refuses it.
+**Example.** The operator runs `opencode --standalone` in `~/src/atlas` on
+Linux. The TUI starts `opencode serve --stdio --port 0`, whose database is
+`~/.local/share/opencode/opencode.db`. An SDK host sharing that database has
+placed `ses_W` in workspace `wrk_1` with the same directory. The native page
+returns `ses_A`, `ses_B`, `ses_W`. One snapshot shows `ses_W` with a workspace,
+so the page lists `ses_A` and `ses_B`. If `ses_B` is placed into `wrk_1` after
+that snapshot was acquired, this page still lists it; the next read refuses it.
 
 ## Satisfies
 
-- [BR-010: layered history](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
-  restores the participating-scope boundary that discovery and history
-  navigation assume (ADR-004, ADR-007). Coverage remains partial and is stated.
-- [BR-011: local startup](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md):
-  the site remains read-only. The database is opened read-only and the
-  procedure below never writes to the database or its WAL.
-- [OC-003: source restrictions](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
-  no new capture, retention or export. The four columns are compared in memory
-  and discarded; no title, path or other text is read from the database.
-- [QS-006: progressive navigation](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md):
-  not addressed here beyond keeping bounded paging; the snapshot is bounded by
-  the existing native page size.
+- [BR-010](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md):
+  restores the participating-scope boundary assumed by ADR-004 and ADR-007,
+  within the envelope. Coverage stays partial and stated.
+- [BR-011](../../requirements/requirements/learning-retrospectives/br-011-local-history-startup.md):
+  read-only. No write to the database or its WAL, no sidecar creation (section 5).
+- [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
+  no text, credential or retention. Five metadata columns, compared and dropped.
+- [QS-006](../../requirements/quality-scenarios/learning-retrospectives/qs-006-progressive-history-navigation.md):
+  bounded paging kept; no other claim.
 
-Not satisfied here: activation, the parent increment's installed acceptance,
-and Family D (ADR-009), whose release and indexing are unchanged.
+Not satisfied: activation, the parent increment's installed acceptance, Family D.
 
 ## Problem
 
-Dashboard admission must refuse a Session of the owner's project and directory
-that is placed in a different workspace. No supported plugin read can tell such
-a row from an unplaced one at the 2.5.1 pin (ADR-009 table "Is there a
-supported authoritative read"). Such rows can exist only if another host
-process with a workspace provider shares the database. None has been observed,
-and the accepted lifecycle does not exclude it (Q-D1 `c0479b65`, item f).
+Native plugin `list` and `get` remove `workspaceID` at 2.5.1 and 2.6.0
+(`f85654ad`), so dashboard admission cannot refuse a same-project,
+same-directory Session placed in a workspace (`dbf8781c`). Such a row needs
+another host with a workspace provider on the shared database. None has been
+observed; the lifecycle does not exclude it (Q-D1 item f).
 
-The decision question: **which read gives the dashboard owner the
-workspace placement of a Session, bound to the database the serving host
-actually uses, without writes, new text capture or a guessed source?**
+**Question:** how does the dashboard owner read a Session's placement from the
+database the serving host actually resolved and keeps open, without writes,
+sidecar creation, credential reads or new text?
 
-Outside this decision: native tool paths that also use `sessionIsLocal`
-(questions, delivery, workspace reminders, `src/review-companions.ts:115`);
-Family D; title behavior; working-directory grouping; other platforms.
+Outside: native tool paths using `sessionIsLocal` (questions, delivery,
+reminders, `src/review-companions.ts:115`), Family D, titles, other platforms.
 
 ## Decision drivers
 
-1. **The accepted guarantee holds** within the supported envelope, and nothing
-   is served where it cannot be established (`47e370ca`: no serving with
-   unknown database identity, schema or admission).
-2. **Bound to the serving host's database,** not to a path Loom reconstructs.
-   A wrong, stale or copied file must produce *unavailable*, never an answer.
-3. **No harm to OpenCode:** no write, migration, checkpoint, lock disruption
-   or WAL deletion, and no material stall of the host.
-4. **Minimum data:** placement metadata only. No credential tables, no text.
-5. **Eventual consistency as accepted,** stated exactly, no stronger promise.
-6. **Least machinery:** reuse native reads and `bun:sqlite`, which Loom already
-   uses (`src/plugin.ts:13`).
+1. The accepted guarantee holds inside the envelope; outside it nothing is
+   served on an unknown placement (`47e370ca`).
+2. **Positive binding** to the host-resolved database, not a search.
+3. No write to the database or WAL, no sidecar creation, no lock disruption;
+   only SQLite's own reader coordination (section 5).
+4. Minimum metadata; no credential read, including the process environment
+   record that holds the server password.
+5. Consistency stated at the point SQLite fixes it, with no historical claim.
 
 ## Options and comparison
 
-| Option | Mechanism | Outcome |
-| --- | --- | --- |
-| **A. In-process read-only placement snapshot, bound by the files the process holds open (chosen)** | Same `bun:sqlite` library as the host; per check, find the host's database through `/proc/self/fd`, open it read-only, read four columns for the IDs in hand inside one synchronous transaction, close. | Enforces the guarantee on Linux. Pinned to the storage layout. |
-| B. Accept the gap | Correct ADR-004/007 to say workspace is not enforced; operator accepts the risk. | Rejected by the operator (`47e370ca`). |
-| C. Wait for an upstream read or filter | ADR-009's reopen list. | Rejected by the operator. |
-| D. Read the catalog from the database | Replace `ctx.session.list` with SQL over `session_v2`. | Loses: reads title text from the database (forbidden by `47e370ca`), re-implements native paging and filters, couples more columns. Adds nothing to A's guarantee. |
-| E. Copy the database files and read the copy | The pattern of the offline recovery scanner (`docs/user-docs/experiment-recovery.md`). | Loses: in-process `open`/`close` of the live file releases the host's POSIX locks (OpenCode warns of this at `packages/core/src/database/database.ts:88`); a copy of a live WAL database can be torn; it puts credential tables on disk. |
-| F. Separate helper process | A subprocess with its own SQLite reads `/proc/<host pid>/fd` and the database. | Safe for locks, but adds a binary dependency, spawn latency per check and an asynchronous gap between the native read and the snapshot. **Kept as the fallback** if Q-W1 shows in-process reading is unsafe. |
-| G. Reconstruct the path from the environment | Mirror `databasePath` (`packages/cli/src/database-path.ts:4–13`). | Loses as a binding: in service mode the host computes its data directory *before* merging the service environment, then reads `OPENCODE_DB` *after* (`packages/cli/src/server-process.ts:61,80,115`), so a plugin can compute a different file than the host opened. Used only as a name filter in A. |
-
-A wins because it is the only option that enforces the guarantee, reads no
-text, and binds to what the host actually opened. Its main risk, in-process
-lock safety, is specific and testable (Q-W1, W3), with F as a fallback that
-keeps the rest of this decision.
+| Option | Outcome |
+| --- | --- |
+| **A. Derive the host path for one qualified launch, prove a live WAL connection on it, read placement in-process (chosen)** | Positive binding within a narrow envelope; source-backed effects. |
+| A′. Basename search among open files (first revision) | Rejected by QA `54a562c8`: cannot identify the host's connection when the real file is renamed or replaced and another triplet matches. |
+| B. Accept the gap / C. wait for upstream | Rejected by the operator. |
+| D. Read the catalog from the database | Reads title text; forbidden by `47e370ca`. |
+| E. Copy the files | Plain file opens drop the host's POSIX locks (`packages/core/src/database/database.ts:88`); torn copies; credentials on disk. |
+| F. Helper process | Not adopted and **not an automatic fallback**. It would need its own decision: it loses in-process lock sharing and the same-turn ordering. |
+| G. Read `/proc/self/environ` for the launch environment | Rejected: in stdio mode it still contains `OPENCODE_PASSWORD`, which the host removes only from `process.env` (`packages/cli/src/server-process.ts:87–90`); reading it is a credential read. |
 
 ## The contract
 
 ### 1. Supported envelope
 
-All must hold, at every check. Otherwise the placement source is
-**unavailable** (section 5).
+Checked at owner setup, and parts 1–3 again before every snapshot. Any miss
+makes placement **unavailable** (section 7).
 
-- `process.platform === "linux"` and the Bun runtime that provides `bun:sqlite`.
-- `ctx.app.version` is in Loom's qualified placement set, initially exactly
-  `"2.5.1"`. 2.6.0 joins only after Q-W1 passes on it and its migration
-  inventory is pinned. The Loom SDK pin (2.4.2) is unchanged.
-- The owner is unplaced: `ctx.location.workspaceID === undefined`. An owner in a
-  workspace keeps today's behavior (every row refused) by being unavailable.
-- `OPENCODE_DB` is not `":memory:"`.
-- The plugin runs inside the OpenCode server process that opened the database
-  (stock `serve`, `serve --stdio`, service mode and the TUI's server; each mode
-  is supported only once Q-W1 W1 has shown it). Plugins are loaded in that
-  process (`packages/plugin/src/runtime-modules.ts:88–105`).
-  SDK-embedded hosts, injected database clients and workerd are not supported;
-  their database is not found by the binding and they are unavailable.
-- Local filesystem only. Network filesystems are unsupported for WAL by SQLite
-  itself; no detection is added.
+1. `process.platform === "linux"`.
+2. **Stock artifact.** SHA-256 of `/proc/self/exe` equals a qualified stock
+   2.5.1 Linux artifact: initially `68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b`
+   (Q-D1). Computed once per owner lifetime by streaming read, before the first
+   check. This fixes the resolution code (OpenCode `d98c6c18`, tag v2.5.1),
+   `OPENCODE_CHANNEL`, and the embedded Bun and SQLite.
+3. **Embedded engine.** `sqlite_version()` on Loom's connection equals the
+   version whose source section 5 cites: `3.53.4`, the amalgamation in Bun
+   `bun-v1.4.4` (`src/jsc/bindings/sqlite/sqlite3.c`), the version
+   `package.json` pins at `d98c6c18` (`packageManager: bun@1.4.4`). That the
+   release artifact embeds it is `[unverified]` until Q-W1 W0. Any other version
+   requires re-reading the cited functions at that tag before reliance.
+4. **Launch mode.** `/proc/self/cmdline` after the executable is `serve`
+   followed by `--stdio`, optionally `--port <digits>` and `--hostname <value>`,
+   and nothing else. That is mode `stdio` (`packages/cli/src/commands/handlers/serve.ts:9–11`).
+   OpenCode starts this form itself for `--standalone`
+   (`packages/cli/src/services/standalone.ts:18–20`). `--service`, the default
+   foreground mode and every other command are unsupported.
+5. **Configuration.** In `process.env` captured at owner setup: `OPENCODE_DB`
+   unset; `OPENCODE_DISABLE_CHANNEL_DB` unset; `XDG_DATA_HOME` unset or
+   absolute; `OPENCODE_TEST_HOME` unset.
+6. The owner is unplaced: `ctx.location.workspaceID === undefined`.
 
-### 2. Binding to the serving host's database
+### 2. The exact host-resolved path
 
-Done synchronously, immediately before each snapshot, with no Loom connection
-to the file open.
+In stdio mode the host resolves the database once, at
+`packages/cli/src/server-process.ts:115`: `databasePath(global.data)`.
 
-1. **Expected file name** `N`, following the host's own rule
-   (`packages/cli/src/database-path.ts:4–13`): the base name of `OPENCODE_DB`
-   when it is set and non-empty; otherwise `opencode.db` when `ctx.app.channel`
-   is one of `latest`, `dev`, `beta`, `next`, `prod`, or
-   `OPENCODE_DISABLE_CHANNEL_DB` is `1` or `true`; otherwise
-   `opencode-<channel with [^a-zA-Z0-9._-] replaced by ->.db`.
-2. **Held files.** Enumerate `/proc/self/fd`. For each entry, `readlink` and
-   `stat` through the descriptor. Keep absolute paths of regular files; ignore
-   sockets, pipes, anonymous inodes and paths ending in ` (deleted)`.
-3. **Exactly one main file.** Among held regular files whose base name is `N`,
-   there must be exactly one device-and-inode pair, at one path `P`. If
-   `OPENCODE_DB` is absolute, `P` must also equal it after resolving its parent
-   directory with `realpath`. Zero or several → unavailable.
-4. **Live WAL sidecars.** `P-wal` and `P-shm` must also be held open as regular
-   files. `lstat` of `P`, `P-wal` and `P-shm` must give regular files (not
-   symlinks) whose device and inode equal the held ones, owned by the process's
-   user, not group- or other-writable. `P-journal` must not exist.
+- `Object.assign(process.env, ServiceConfig.processEnv(config.env))` at line 80
+  is a no-op outside service mode: `config` is `{}` (line 71) and
+  `processEnv(undefined)` returns `undefined`
+  (`packages/cli/src/services/service-config.ts:139–140`). Before line 115 the
+  host removes only `OPENCODE_PTY_HANDOFF` and the two password variables
+  (lines 49–50, 87–90).
+- `global.data` is `join(XDG_DATA_HOME || join(os.homedir(), ".local", "share"), "opencode")`,
+  fixed at module load (`packages/util/src/global-roots.ts:5,13`;
+  `packages/util/src/global.ts:12–13`).
+- With `OPENCODE_DB` and `OPENCODE_DISABLE_CHANNEL_DB` unset, the name is
+  `opencode.db` if the binary's channel is one of `latest`, `dev`, `beta`,
+  `next`, `prod`, else `opencode-<channel>.db`
+  (`packages/cli/src/database-path.ts:4–13`). The channel is fixed by the
+  artifact digest; Q-W1 W0 records it.
+- `Database.layer` opens that absolute path verbatim
+  (`packages/core/src/database/database.ts:75–79`) once for the process.
 
-**Why this is a credible binding.** The serving process holds its database and
-both WAL sidecars open for as long as it runs (WAL mode is set at
-`packages/core/src/database/database.ts:42`). A stale copy, a wrong channel
-file, a default-path file left over from before `OPENCODE_DB` was set, or a
-file Loom's environment would compute after environment drift is not held open
-with live sidecars by this process, so it is never chosen. The **threat model**
-is accidental misbinding. Same-account software is already trusted with the
-native store (ADR-004; ARD-021 "A local program on the same account can already
-read the native store"); defending against it is not a requirement.
+Loom computes **R** with the same rule from the same process's `os.homedir()` and
+the captured variables. R must be canonical: `realpath(dirname(R)) === dirname(R)`.
+Otherwise the kernel's descriptor path would differ from R, so the check is
+unavailable.
 
-### 3. One placement snapshot
+**What this derivation rests on, and its residual.** The host reads these
+inputs once, before plugins load, and the pinned source changes none of them.
+A component loaded before Loom that rewrote `HOME` or `XDG_DATA_HOME` would make
+Loom compute a different R. Section 3 then refuses unless that other file is
+also held by a live WAL connection in this process. Same-account software and
+other plugins are trusted with the native store (ADR-004; ARD-021); defending
+against them is not a requirement. Accidental cases (a stale copy, another
+channel's file, a file at another path) can never be chosen, because no search
+takes place.
 
-All steps run synchronously in one JavaScript turn: no `await` from opening to
-closing. The host's own database calls run on the same thread
-(`@effect/sql-sqlite-bun`, `packages/core/src/database/sqlite.bun.ts`), so the
-snapshot never interleaves with the host's in-process transactions.
+### 3. Proof of a live WAL connection on R
 
-1. `new Database(P, { readonly: true, create: false })` from `bun:sqlite`,
-   the same library instance the host uses. Never a second SQLite library
-   (`better-sqlite3`, `node:sqlite`, a subprocess in-process), and never
-   `immutable`, `nolock`, shared cache or a `/proc/self/fd/…` path.
-2. Read-only settings: `PRAGMA query_only = 1`, `PRAGMA busy_timeout = 0`,
-   `PRAGMA trusted_schema = 0`. No statement that changes the database, its
-   journal mode or its WAL (no `journal_mode = …`, `wal_checkpoint`,
-   `optimize`, `ANALYZE`, `VACUUM`).
-3. `BEGIN` (deferred), then these fixed statements only:
-   - `PRAGMA journal_mode` must return `wal`.
-   - `SELECT id FROM migration LIMIT 1001`: at most 1,000 rows; every ID of
-     the pinned inventory for `ctx.app.version` must be present (2.5.1: the
-     75 IDs of `packages/core/src/database/migration.gen.ts` at `d98c6c18`), and
-     no ID may sort after the newest pinned ID. Older unknown IDs are tolerated
-     because legacy installs seed this table from the Drizzle journal
-     (`packages/core/src/database/migration.ts:82–124`).
-   - `SELECT name, type, pk FROM pragma_table_info('session_v2')` must contain
-     `id` (`TEXT`, primary key), `project_id`, `workspace_id` and `directory`
-     (all `TEXT`).
-   - `SELECT id, project_id, typeof(workspace_id) AS workspace_type, directory
-     FROM session_v2 WHERE id IN (?, …)` with at most 50 bound IDs (the native
-     page size), each an ID from the native reading.
-4. `COMMIT`, then close the connection, in a `finally`.
-5. After closing, `lstat(P)` must still give the bound device and inode;
-   otherwise discard the result as unavailable.
+Synchronous, immediately before each snapshot, with no Loom connection open.
 
-`SQLITE_BUSY` or any other error is **unavailable for this check**; there is
-no retry inside the check and no busy wait on the host's thread.
+1. `lstat` of `R`, `R-wal` and `R-shm`: regular files, not symlinks, owned by
+   the process's user, not group- or other-writable. `R` has non-zero size.
+   `R-journal` does not exist.
+2. `/proc/self/fd` holds a descriptor whose target identity (device, inode)
+   equals each of the three.
+3. `/proc/locks` lists, for this process ID, a POSIX `READ` lock on R's inode
+   covering bytes 1073741826–1073742335 (SQLite `SHARED_FIRST`, `SHARED_SIZE`:
+   `src/os.h:160–166`), and a POSIX lock on R-shm's inode at byte 128 (the
+   dead-man-switch byte, `UNIX_SHM_DMS`: `src/os_unix.c:4602–4603`; `SQLITE_SHM_NLOCK` is 8).
 
-### 4. The admission rule and exact consistency
+With no Loom connection open, these locks belong to another SQLite connection in
+this process. That connection has R open in WAL mode and has mapped its shared
+memory. In WAL mode a connection keeps its database `SHARED` lock until it
+closes (`src/pager.c:1863–1875` ends a read without unlocking the database).
+This is the premise section 5 depends on, checked rather than assumed.
 
-A dashboard answer may include Session `S` only if all of these hold:
+**Residual, stated.** If R were renamed or replaced after the host opened it,
+and another in-process SQLite connection held the new file at R in WAL mode, the
+check would pass against a file the host does not use. Q-W1 W2 shows the
+ordinary case (replacement without such a connection) is refused. The combined
+case is not defended (section 2 trust model).
 
-1. **Native reading.** A native list row or `get` of `S` passes the existing
-   `sessionIsLocal` project and real-path check.
-2. **Later placement snapshot.** After that native reading completed, and
-   before the answer is released, one snapshot (section 3) of the same owner
-   operation returned a row for `S` with `project_id` equal to the owner's
-   project and to the native row's `projectID`, `directory` exactly equal to
-   the native row's `location.directory`, and `workspace_type` `null`. An empty
-   string or any workspace ID refuses.
-3. **Unplaced owner** (section 1).
+### 4. One placement snapshot
 
-**What this guarantees.** A snapshot that starts after a native read sees every
-commit that native read saw (same file, WAL read snapshot semantics). So any
-workspace placement, move or deletion committed **before the snapshot starts**
-is honored by that answer. One committed **after** it starts is not detected
-by that answer and is honored by the next read that takes a new snapshot.
-Staleness is bounded by the owner operation (one browser request), not by a
-timer. There is still no fence between admission and the release (ADR-007
-"There is no fence"); no answer claims to be current when sent.
+All in one JavaScript turn; no `await` from open to close. The host runs its
+`bun:sqlite` calls on the same thread (`@effect/sql-sqlite-bun` 4.1.0
+`SqliteClient`: "Busy waits block the event loop because `bun:sqlite` is
+synchronous"). Host transactions that span its own fiber yields can be open
+while the snapshot runs; WAL readers do not wait for them.
 
-**Per case.** Delete: no row, refused. Move to another directory or project:
-mismatch or the native check refuses. Move into a workspace at the same
-directory: `workspace_type` is `text`, refused. Fork: inherits its parent's
-workspace (`packages/core/src/session/projector.ts:191`), checked like any row.
-Rename and archive: not placement; unchanged. A row that changes between the
-native read and the snapshot is refused for that answer, never admitted on a
-mix of states.
+1. `new Database(R, { readonly: true, create: false })` from `bun:sqlite`. On
+   Linux, Bun links one SQLite amalgamation for `bun:sqlite` and `node:sqlite`,
+   "one library, one POSIX-lock inode map" (Bun `bun-v1.4.4`
+   `scripts/build/config.ts:1051–1056`; `scripts/build/deps/sqlite.ts` header).
+   Never another SQLite library, `immutable`, `nolock`, shared cache or a
+   `/proc` path.
+2. `PRAGMA query_only = 1`, `PRAGMA busy_timeout = 0`, `PRAGMA trusted_schema = 0`.
+3. `BEGIN` (deferred: **no snapshot yet**).
+4. `SELECT id FROM migration LIMIT 1001`. **This statement acquires the read
+   snapshot**: its first database access runs `sqlite3PagerSharedLock` →
+   `pagerBeginReadTransaction` → `sqlite3WalBeginReadTransaction`
+   (`src/pager.c:5488–5491`), which fixes the WAL frame bound at that instant.
+   Require ≤ 1,000 rows, every ID of the 2.5.1 inventory present (75 IDs of
+   `packages/core/src/database/migration.gen.ts` at `d98c6c18`) and none sorting
+   after its newest. Older unknown IDs are allowed (legacy seeding,
+   `packages/core/src/database/migration.ts:82–124`).
+5. `SELECT name, type, pk FROM pragma_table_info('session_v2')`: `id` `TEXT` primary
+   key; `project_id`, `workspace_id`, `directory` `TEXT`; `time_updated` `INTEGER`.
+6. `SELECT id, project_id, typeof(workspace_id), directory, time_updated FROM session_v2 WHERE id IN (…)`,
+   at most 50 IDs from the native reading.
+7. `PRAGMA journal_mode` must return `wal`.
+8. `COMMIT`; close in `finally`. Then repeat section 3 step 1 for all three
+   files: identical identities, `R-journal` absent. Otherwise discard as unavailable.
 
-**Where it applies.** One predicate shared by every dashboard read that admits
-a Session: the catalog page and `select` (ADR-004), titles (ADR-010, unchanged
-source), journal and entry reads and task links (ADR-007), family links
-(ADR-005 §B), and the Plan route's reporter admission (ADR-006). Snapshots are
-batched per native page or `get`. The ADR-005 witness and its fallback are
-unchanged.
+`SQLITE_BUSY` or any error is unavailable. No retry and no busy wait on the
+host's thread.
 
-### 5. Failure outcomes
+### 5. Effects on the host's files (source: SQLite 3.53.4)
 
-| Situation | Answer |
+**Allowed coordination**, which every SQLite reader performs and which changes
+no database or WAL content:
+
+- Advisory locks through the process-wide inode table keyed by device and inode
+  (`src/os_unix.c:1527–1586`). Loom's `SHARED` acquire and release only adjust
+  the in-process count while the host holds `SHARED`; the OS lock changes only
+  when the count reaches zero (`src/os_unix.c:2240–2250`). WAL read-slot locks
+  in shared memory are taken briefly.
+- Writes into the mapped `-shm` wal-index: a read mark (`src/wal.c:3190–3199`)
+  and, only if the wal-index header is invalid, its rebuild from the WAL.
+- Descriptors on `R` and `R-wal`. Loom opens **no** `-shm` descriptor, because
+  the host's shared-memory node for that inode already exists and is reused
+  (`src/os_unix.c:4971–4973`; the DMS lock in section 3 shows it exists). On
+  close, Loom's descriptors are deferred, not closed, while the host holds
+  locks, because closing would drop them (`src/os_unix.c:1246–1255,2357–2364`).
+  They are reused on the next open (`findReusableFd`, `src/os_unix.c:6369`).
+
+**Excluded, and why:**
+
+| Effect | Prevention |
 | --- | --- |
-| A row fails rule 2 | That row is refused, like any other refusal; the scan continues. |
-| Placement source unavailable (envelope, binding, schema, journal mode, busy, error) on a catalog page or `select` | The single unavailable answer, so the page shows **Catalog unavailable**, never an empty list (ARD-021 item 3). |
-| Unavailable during a journal, entry or task-link read | Admission failed (read error): ADR-007's occurrence-bound fallback applies unchanged. |
-| Unavailable | One warning with a fixed reason code, no path, Session ID or handle (ADR-004 owner rules). |
+| Write to R or R-wal | Read-only open, `query_only`, fixed `SELECT`s. |
+| Checkpoint, WAL truncate or delete on Loom's close | Needs an `EXCLUSIVE` database lock (`src/wal.c:2520–2546`); refused while another connection in the process holds `SHARED` (`src/os_unix.c:2030–2033`). |
+| WAL delete at open | Happens only for a zero-page database (`src/pager.c:3401–3402`); R's size is checked non-zero. |
+| `-shm` creation | No `-shm` open occurs (shared-memory node reused). |
+| `-wal` creation | The WAL is opened with create flags (`src/wal.c:1725`) only after it is found to exist (`src/pager.c:3392–3407`). SQLite removes a WAL only under `EXCLUSIVE`, impossible while the host holds `SHARED`. An external unlink between section 3 and the open is outside the contract. If it happened, the post-close identity check discards the result, but an empty `-wal` could remain. That is the only residual filesystem effect, and it needs outside tampering. |
+| Hot-journal rollback | `R-journal` must be absent; the database is in WAL mode. |
 
-### 6. What is never read, kept or exposed
+Sampled evidence (Q-W1) confirms these on the artifact; it does not replace them.
 
-- Only the `migration.id` column, the four `session_v2` columns above and the
-  two pragmas. No other table, in particular none of `credential`,
-  `env_secret`, `account`, `machine`, permission, message or part tables. The
-  statements are fixed strings in one module; no dynamic table or column names.
-- Nothing from the database is persisted, cached across operations, logged,
-  placed in a response or sent anywhere. The values are compared and dropped.
-- No new file is created in the OpenCode data directory, and the database file
-  is never opened with ordinary file APIs (that would drop the host's locks).
+### 6. Eligibility and consistency
 
-### 7. Separate from offline recovery
+A dashboard answer may include Session `S` only if:
 
-`tools/inspect_experiment_recovery.py` reads **private copies** of **stopped**
-databases for an explicit operator recovery action
-(`docs/user-docs/experiment-recovery.md`). This decision covers a different
-case: a live, read-only, in-place placement read by the serving process for
-dashboard admission only. Neither grants anything to the other.
+1. a native reading `N` (list row or `get`) of `S` passed the existing
+   project and real-path check; **and**
+2. a snapshot acquired after `N` completed (section 4, step 4) contains `S`'s
+   row with `project_id` = owner project = `N.projectID`, `directory` = `N.location.directory`,
+   `typeof(workspace_id)` = `null`, and `time_updated` ≥ `N`'s update time; **and**
+3. the owner is unplaced.
+
+**Eligibility is judged at snapshot acquisition, and only there.** All five
+values come from one snapshot. `N` supplies only the title and the real path of
+the same directory string; when `N` and the snapshot disagree, `S` is refused,
+so no decision mixes two states. No claim is made about earlier placement. A
+Session that was in a workspace and left it before acquisition is eligible, and
+ADR-007's retained journal then shows all its own rows, as it already does for
+earlier directories ("No origin claim").
+
+**Binding contradiction.** A `time_updated` older than `N`'s cannot occur for the
+file the host read. It makes the whole snapshot unavailable, not just the row.
+A backward clock step can cause a false alarm, which fails closed.
+
+**Fresh reads.** Every route read takes its own snapshot. Nothing is cached
+between reads, pages or continuations.
+
+| Change committed | Before acquisition | After acquisition |
+| --- | --- | --- |
+| Placed into a workspace | Refused | Shown in this answer; refused by the next read |
+| Removed from a workspace | Admitted | Refused in this answer; admitted by the next read |
+| Deleted | Refused | Shown in this answer; refused by the next read |
+| Moved to another directory or project | Refused | Shown in this answer; refused by the next read |
+| Renamed or archived | Not placement; unchanged | Unchanged |
+
+There is still no fence between acquisition and release (ADR-007).
+
+### 7. Route and release coverage
+
+"Unavailable" means the placement source failed (envelope, binding, schema,
+busy, contradiction). "Refused" means a row failed section 6.
+
+| Route (owner) | Sessions checked | Placement unavailable | Row refused |
+| --- | --- | --- | --- |
+| Catalog page (`src/session-catalog.ts` `page`) | Every row `isLocal` passed, one snapshot per native page | **Whole request unavailable**, so the page shows **Catalog unavailable**. Rows already scanned are dropped. | Row omitted. A page with zero admitted rows keeps today's empty wording, which stays distinct from unavailable. |
+| Catalog select (`select`) | The selected Session | Unavailable | Unavailable |
+| Journal (`respond`) | Selected Session; on the first page, parent and child-list rows (batch) | Selected Session: admission failed, so ADR-007's occurrence-bound fallback (ADR-005 §B witnessed facts) or unavailable. Family: links omitted, as for any failed family read. | Same as unavailable |
+| Entry (`entry`) | Selected Session; the answer's question Session if different | Selected: unavailable (no fallback, as today). Question Session: not admitted, so no question link. | Same |
+| Statistics (`statistics`, ARS-020) | Selected Session and child-list rows | **Unavailable**, not a smaller count | Child omitted from the count |
+| Plan reporter links (`src/session-actions.ts` `plan`) | Each reporting Session, admitted before the block | Reporter not admitted, so no link for its tasks | Same |
+| Actions list and Plan body for the selected handle (`list`, `plan`) | **None today:** released for any issued handle without fresh admission | Not checked (O2) | Not checked (O2) |
+| Witness fallback and witness family links (ADR-005 §B) | None: facts this instance witnessed stay eligible where recorded (user rule `8ae14312`) | Unaffected (O3) | Unaffected |
+| Cross-Session citations | Not linked (ADR-007) | — | — |
+
+Handles are issued only for Sessions admitted under this rule, or under the
+witness exception.
+
+### 8. What is never read, kept or exposed
+
+Only `migration.id`, the five `session_v2` columns, `pragma_table_info` for
+`session_v2`, and `journal_mode`. No other table: in particular none of
+`credential`, `env_secret`, `account`, `machine`, permission, message or part.
+Fixed strings in one module. Of the process environment, only the five named
+variables are read; `/proc/self/environ` is never read. Nothing is persisted,
+cached across reads, logged, returned or sent. Warnings carry a fixed reason
+code, never a path, ID or handle. The offline recovery scanner
+(`docs/user-docs/experiment-recovery.md`) is a separate case.
+
+## Open owner questions
+
+- **O1 — support narrowing (blocks usefulness, not implementation).** The
+  supported launch is `serve --stdio` with the default path, for example
+  `opencode --standalone`. The TUI's normal connection to the background
+  service (`serve --service`, started by `packages/cli/src/services/service-config.ts:156`)
+  is **unsupported**. In service mode the host merges `env` from the service
+  configuration (server-process line 80), and that file also holds the service
+  password. Loom has no positive source for the merged values without reading
+  it, and `/proc/self/environ` does not contain them. `OPENCODE_DB` overrides
+  are also unsupported. If the operator's daily launch is service mode, the
+  dashboard is unavailable there. **Changed by:** a host read of the resolved
+  database path, or an owner decision on reading only the service
+  configuration's `env` field.
+- **O2 — existing ADR-006 rule.** The Actions list and Plan body for a handle
+  already issued are released without a fresh admission
+  (`src/session-actions.ts:103–160`), so placement is enforced at issuance only.
+  A Session placed into a workspace later keeps its Actions and Plan visible
+  until restart, exactly as a directory move does today. This decision does
+  not change ADR-006. Requiring fresh admission there is an ADR-006 change.
+- **O3 — literal tension.** `47e370ca` says not to serve "when … admission is
+  unknown". The ADR-005 §B witness fallback (user rule `8ae14312`) serves an
+  instance's own witnessed facts when admission fails or is unavailable. Those
+  facts were recorded at this unplaced owner's Location, so they are not
+  foreign-workspace content. This decision keeps `8ae14312` unchanged. If the
+  operator means otherwise, only that table row changes.
+- **Conditional:** if Q-W1 W4 cannot use a genuine SDK host, a direct fixture
+  write into the disposable database needs owner permission.
 
 ## Consequences
 
-- **Positive.** The accepted workspace guarantee is enforced for every
-  dashboard read within the envelope, against any writer of the shared
-  database. ADR-004 and ADR-007 become true as written, within that envelope.
-- **Negative.** Loom depends on OpenCode's private schema, migration IDs,
-  file naming and WAL mode; each upgrade needs Q-W1 before the site works on
-  it. On macOS, Windows, SDK-embedded hosts and workspace-placed owners the
-  dashboard is unavailable. Each check blocks the host thread briefly; the
-  cost is unmeasured until Q-W1 (W7).
-- **Changed meaning.** "Admitted" for the dashboard now means "admitted as of
-  the placement snapshot", stated above. Native tool paths keep the old
-  predicate, whose workspace clause is still unenforced; they are outside this
-  decision.
-- **Reversible.** Removing the module restores today's behavior. Nothing is
-  migrated or stored.
+- **Positive:** the workspace guarantee is enforced for dashboard admission, at
+  a stated instant, against any writer of the shared database, inside the envelope.
+- **Negative:** narrow support (O1). Per-version pinning of the artifact digest,
+  SQLite version, migration inventory and schema. A once-per-lifetime hash of
+  the executable. A brief synchronous read on the host thread each check.
+- **Changed meaning:** "admitted" means "eligible at the placement snapshot's
+  acquisition".
+- **Reversible:** nothing is stored or migrated.
 
-**Technology impact.** The beneficiary is the operator, who gets the scope the
-site promises. The new burden falls on maintainers (version pinning and
-qualification per OpenCode release) and on the host (brief synchronous
-reads). Control does not shift: Loom gains no write path and no new data, and
-the operator can disable the site. A plausible misuse is widening the reader
-to other tables or columns; section 6 and the static test in Confirmation keep
-that a visible code change, not a configuration.
+**Security assessment (design adequacy; not implementation proof).**
 
-**Security assessment (design adequacy, not implementation proof).**
-
-| Claim | Basis | Finding | Remaining check |
+| Claim | Basis | Finding | Check |
 | --- | --- | --- | --- |
-| The file read is the serving host's database | Held-descriptor binding with live sidecars and name rule (section 2) | Adequate against accidental misbinding under the stated threat model | Q-W1 W1, W2 |
-| Reading does not disturb the host | Same SQLite library in-process (shared lock bookkeeping), read-only flags, no plain file opens, no checkpoint | Adequate if the library is shared; this is the main premise | Q-W1 W3 |
-| No credential or text exposure | Fixed four-column allowlist, nothing retained | Adequate by construction | Static test and W8 |
-| Workspace-placed rows are refused | Reads the column native reads decode | Adequate by source | Q-W1 W4, W5 (first genuine workspace row) |
+| The file is the one the host resolved | Pinned resolution source for one mode plus artifact digest (sections 1–2) | Adequate; residual of section 2 stated | W1, W2 |
+| A live connection holds it | Kernel descriptors and locks (section 3) | Adequate; residual of section 3 stated | W2 |
+| No write or sidecar creation | SQLite 3.53.4 source (section 5) | Adequate if the engine version matches | W0, W3 |
+| No credential or text read | Allowlist; no environ read | Adequate by construction | Static test, W8 |
+
+**Technology impact.** The operator benefits; maintainers carry per-release
+qualification; the host carries a short synchronous read. No new authority or
+data. Widening the reader is a visible code change (static test).
 
 ## Confirmation
 
-**Decisive experiment Q-W1** (owner: qualification reviewer; isolated, Linux,
-disposable profile and database, synthetic data only, stock 2.5.1 binary
-SHA-256 `68a16c6e…` as in Q-D1, the Loom candidate build; no live database).
-The decision is feasible as written if all pass:
+**One synthetic qualification, Q-W1** (owner: qualification reviewer). It runs
+on Linux, with disposable profiles and synthetic data, against the stock 2.5.1
+artifact in `serve --stdio` and the Loom candidate. No live database. **Pass**
+only if every item holds:
 
-- **W1 binding positive:** each supported launch mode, with the default path
-  and with absolute and relative `OPENCODE_DB`, binds the file the host opened.
-- **W2 binding negative:** `OPENCODE_DB=:memory:`, a symlinked `OPENCODE_DB`, a
-  stale copy at the default path while the host uses `OPENCODE_DB`, service
-  environment drift of `XDG_DATA_HOME`, and a second held file with the same
-  name each give unavailable, never another file's rows.
-- **W3 host safety:** across 1,000 check cycles while a second host process
-  writes: the host's POSIX locks in `/proc/locks` are unchanged, neither host
-  sees errors or `SQLITE_BUSY` it would not see without Loom, the descriptor
-  count is stable, and with writers paused the database and WAL bytes are
-  unchanged and the WAL is not removed. `PRAGMA integrity_check` on a copy taken
-  after both hosts stop is `ok`.
+- **W0 artifact:** record the digest, `process.versions.bun`, `sqlite_version()`
+  and channel. If SQLite ≠ 3.53.4, stop: section 5 must be re-cited first.
+- **W1 binding positive:** a standalone child and a directly launched
+  `serve --stdio` bind R with `XDG_DATA_HOME` unset and set to an absolute path.
+- **W2 binding negative (each unavailable):** service mode; default foreground
+  mode; `OPENCODE_DB` set; `XDG_DATA_HOME` relative or through a symlink;
+  modified executable; R replaced while the host runs (no live lock on the new
+  inode); a sidecar replaced between check and close; `R-journal` present.
+- **W3 effects:** across 1,000 checks while a second host writes: this
+  process's `/proc/locks` entries for R and R-shm are unchanged before and after
+  each check; no `-shm` descriptor is opened by Loom; descriptor count is
+  stable; with writers paused, R and R-wal bytes are unchanged and R-wal is
+  never removed or created by Loom; no new file appears in the data directory;
+  `integrity_check` of a copy taken after all hosts stop is `ok`.
 - **W4 genuine workspace row:** an SDK-embedded 2.5.1 host with a stub workspace
-  provider, sharing the database, creates a Session in a workspace at the
-  owner's directory and moves an unplaced Session into it and back. The catalog,
-  `select`, journal and links refuse while placed and readmit on the next read
-  after it is moved back. This is the first runtime proof Q-D1(f) lacked.
-- **W5 consistency boundary:** with a test-only pause between native read and
-  snapshot, a move into a workspace, a deletion and a move out committed in the
-  pause are refused; the same changes committed after the snapshot appear in
-  that answer and are refused on the next read.
-- **W6 schema guard:** a database upgraded from 2.4.2 by 2.5.1 is accepted; a
-  missing pinned migration, an extra newer migration and a changed column type
-  give unavailable.
-- **W7 cost:** per-check synchronous time (median, 95th percentile, maximum)
-  with 1,000, 10,000 and 50,000 Session rows while another host writes, and the
-  number of busy outcomes. Reported, not pre-judged.
-- **W8 no retention:** no file is created in the OpenCode data directory; no
-  Loom state file, log or response contains the fixture's workspace ID or
-  database directory values.
+  provider, writing the same database, places Sessions at the owner's directory.
+- **W5 consistency, both directions:** a test-only pause between `N` and
+  acquisition, and between acquisition and release. Every row of the section 6
+  table, including removal from a workspace, behaves as stated in both
+  columns, and each following fresh read shows the later state.
+- **W6 coverage:** every route row of section 7, including catalog unavailable
+  versus empty, statistics unavailable, and the unchanged O2 and O3 behavior.
+- **W7 schema and contradiction:** missing pinned migration, newer migration,
+  changed column type, older `time_updated` → unavailable. A database upgraded
+  from 2.4.2 is accepted.
+- **W8 cost and retention:** per-check synchronous time (median, 95th
+  percentile, maximum) at 1k/10k/50k rows with a writer, and busy counts,
+  reported. No Loom state, log or response contains fixture placement values.
 
-**Component tests** (implementer): the name rule; the descriptor parser through
-a test-only table; real synthetic WAL SQLite files for every section 3 and 4
-case (`NULL`, `''`, `wrk_x`, missing row, project or directory mismatch,
-journal mode not WAL, `-journal` present, symlink, busy); catalog unavailable
-versus empty; journal fallback; and a static test that the module's SQL is
-exactly the section 3 statements.
+**Component tests** (implementer): the path rule and envelope; descriptor and
+`/proc/locks` parsing through a test-only reader; every section 4–7 case on
+real synthetic WAL files; a static test that the module's SQL is exactly
+section 4.
 
-If W4 cannot be produced with a genuine SDK host, stop and return to General:
-a direct fixture write into the disposable database needs the owner's explicit
-permission (`47e370ca` lists database writes as not authorized). If W3 fails,
-switch the mechanism to option F and repeat W1–W8.
+**If a premise fails** (W0 version, W3 effects): stop and return to the
+architect. There is no automatic switch to another mechanism.
 
-**Reconsider if** OpenCode exposes workspace placement through a supported
-plugin read or filter (retire this module), the schema or file naming changes,
-another platform is needed, or W7 shows a cost the owner finds material.
+**Reconsider if** OpenCode exposes placement or the resolved database path to
+plugins, O1 is decided, the schema or naming changes, or W8 cost is material.
 
 ## Changes to authoritative documents
 
-Applied with this record, as pointers (the bodies change when this is
-implemented):
-
-- **ADR-003, ADR-004, ADR-007:** a note at each workspace rule that dashboard
-  enforcement of the workspace clause depends on this decision.
-
-To apply when ADR-009 is integrated (it is on branch
-`arch/adr-009-family-d-investigation-e3d57090`, `6207e92`): in the table "Is
-there a supported authoritative read", replace "Reading the native database
-directly — Excluded by the brief and by ADR-004" with a pointer to this
-decision (operator decision `47e370ca`, dashboard admission only); in
-"Disposition", record that admission is resolved by this decision within its
-envelope and that Family D's readiness, indexing and release are unchanged.
+ADR-003, ADR-004 and ADR-007 carry pointer notes to this decision (first
+revision). When ADR-009 integrates (branch
+`arch/adr-009-family-d-investigation-e3d57090`, `6207e92`), replace its row
+"Reading the native database directly — Excluded by the brief and by ADR-004"
+with a pointer here (dashboard admission only), and record that Family D's
+indexing and release are unchanged.
