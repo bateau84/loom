@@ -1,0 +1,40 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "tracking": true,
+  "action": {
+    "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "title": "Regression coverage",
+    "attribution": "provisional"
+  },
+  "plan": {
+    "state": "saved",
+    "revision": 2,
+    "saved_by": "planner",
+    "progress": "withheld",
+    "nodes": [
+      {
+        "id": "m1",
+        "kind": "phase",
+        "title": "Cache correctness"
+      },
+      {
+        "id": "cover",
+        "kind": "task",
+        "title": "Cover the TTL path",
+        "parent": "m1",
+        "depends_on": []
+      },
+      {
+        "id": "edge",
+        "kind": "task",
+        "title": "Cover expiry at the edge",
+        "parent": "m1",
+        "depends_on": [
+          "cover"
+        ]
+      }
+    ]
+  }
+}

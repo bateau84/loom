@@ -62,6 +62,8 @@ export class FakeNode extends Events {
     if (!options?.preventScroll) this.dom.reveal(this)
   }
   getBoundingClientRect() { return this.dom.rect(this) }
+  /** A browser's `getClientRects`: no boxes for a node that is not rendered. */
+  getClientRects() { return this.dom.rendered(this) ? [this.dom.rect(this)] : [] }
   contains(other: FakeNode | undefined): boolean { return !!other && (other === this || this.contains(other.parent)) }
   /** The parent element, as a browser's `parentElement`. */
   get parentElement(): FakeNode | undefined { return this.parent }
@@ -177,7 +179,7 @@ export class FakeDom {
     if (index >= 0) return this.journalBase + this.activityShift() + index * this.rowHeight
     const planned = this.planNodes().indexOf(node)
     if (planned >= 0) return this.planBase + this.activityShift() + planned * 40
-    return ["more", "back", "return"].includes(node.id) ? this.journalBase + this.activityShift() + entries.length * this.rowHeight + 200 : 0
+    return ["more", "back"].includes(node.id) ? this.journalBase + this.activityShift() + entries.length * this.rowHeight + 200 : 0
   }
   private contentHeight() {
     const journal = this.rendered(this.get("journal")) ? this.get("journal").descendants().filter(node => node.tag === "li" && node.parent?.className === "events").length * this.rowHeight : 0
@@ -315,9 +317,90 @@ export async function until(label: string, ready: () => boolean) {
 
 export type Intercept = (path: string, body: string) => Promise<Response> | Response | void
 
+/**
+ * TRANSITIONAL, tests only. The page reads the ARS-025 wire (merged occurrences, roots pages with `empty`, the witnessed body with `tracking` and `attribution`);
+ * the real owner at this commit still sends the earlier shapes. Until the owner side lands, this restates the owner's real answers in the new wire, mechanically and
+ * without adding information, so the page's existing behaviour (entries, titles, Plans, records) stays exercised against the real catalog, journal and Store:
+ *  - roots page: adds `empty` (true only for a first read with no row, no continuation);
+ *  - retained journal: facts become dated fact occurrences (tied by equal neighbouring times, no attribution), `children` become undated family notes on the LAST page
+ *    (placement unknown), `parent` is dropped, `tracking` is false and `family` is "links";
+ *  - witnessed journal: `tracking` false, `attribution` null on every fact;
+ *  - entry detail: `attribution` null after `work` (ARS-025 section 4.4, tracking off), and nothing else, on the earlier body exactly;
+ *  - Related Actions: `tracking` false, each tie an object with `attribution` null, in the section 11.2 key order, on the earlier body exactly;
+ *  - Plan: `tracking` false and `attribution` null on the Action, in the section 11.2 key order; the Plan body is untouched except that it carries NO task link: the earlier owner
+ *    linked the viewer's own reports, and an untracked answer never links (section 11.3), so a link here would be false.
+ * A test whose subject is a task link through the real owner and Store opts in with `openTab(..., { tracked: true })`: both routes are then restated as a TRACKED answer with
+ * every tie and the Action "provisional" (the weakest claim, the only one that adds no information), and the links the earlier owner sent are kept.
+ * It is not evidence of the owner's behaviour. Delete it when the owner emits ARS-025 itself; fixture tests (family-fixtures) do not use it.
+ */
+const lastTimes = new Map<string, string | undefined>()
+export function bridgeOwnerWire(path: string, request: string, data: any, children: Map<string, any[]> = new Map(), tracked = false): any {
+  if (!data || typeof data !== "object" || data.status === "unavailable") return data
+  if (path === "/catalog/session/entry") return bridgeEntryWire(data)
+  if (path === "/catalog/session/actions") return bridgeActionsWire(data, tracked)
+  if (path === "/catalog/session/plan") return bridgePlanWire(data, tracked)
+  // Only the earlier roots page exactly (its four keys, a handle-form continuation) is restated; anything else stays as it is.
+  if (path === "/catalog/sessions" && Object.keys(data).sort().join() === "continuation,coverage,rows,status" && data.status === "ok" && Array.isArray(data.rows)
+      && (data.continuation === null || /^[a-f0-9]{64}$/.test(data.continuation))) {
+    const first = JSON.parse(request || "{}").continuation === undefined
+    return { status: data.status, rows: data.rows, continuation: data.continuation, coverage: data.coverage, empty: first && data.rows.length === 0 && data.continuation === null && data.coverage === "end-reached" }
+  }
+  // Only the earlier body exactly (every key, no other) is restated: anything else is left as it is, so a malformed answer stays malformed.
+  if (path !== "/catalog/session/timeline" || Object.keys(data).sort().join() !== "children,continuation,facts,parent,scope,session" || !Array.isArray(data.facts) || !Array.isArray(data.children)) return data
+  if (data.scope !== "retained" && data.scope !== "this-instance") return data
+  if (data.scope === "this-instance") {
+    return { session: data.session, scope: data.scope, tracking: false, parent: data.parent, children: data.children,
+      facts: data.facts.map((fact: any) => ({ kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent, attribution: null })), continuation: data.continuation }
+  }
+  // A tie group longer than a page continues on the next page: its first fact shares the time the previous page ended on.
+  const previous = lastTimes.get(data.session.handle)
+  const facts = data.facts.map((fact: any, index: number, all: any[]) => ({ occurrence: "fact", dated: true,
+    tied: [all[index - 1], all[index + 1]].some(other => other && other.recorded_at === fact.recorded_at) || (index === 0 && JSON.parse(request || "{}").continuation !== undefined && previous === fact.recorded_at), attribution: null, fact }))
+  lastTimes.set(data.session.handle, data.facts.at(-1)?.recorded_at)
+  // The earlier owner sends a Session's children with its first page only; they become undated notes, at the end (the last page).
+  if (JSON.parse(request || "{}").continuation === undefined || data.children.length > 0) children.set(data.session.handle, data.children)
+  const notes = data.continuation === null ? (children.get(data.session.handle) ?? []).map((child: any) => ({ occurrence: "note", dated: false, tied: false, attribution: null, created_at: null, child })) : []
+  return { session: data.session, scope: data.scope, tracking: false, family: "links", occurrences: [...facts, ...notes], continuation: data.continuation }
+}
+
+/** The earlier entry body exactly (its Session and an entry with kind, recorded_at, agent and work, and no attribution) gains `attribution: null` after `work`; anything else is left as it is. */
+function bridgeEntryWire(data: any): any {
+  const entry = data.entry
+  if (Object.keys(data).sort().join() !== "entry,session" || !entry || typeof entry !== "object" || Array.isArray(entry) || "attribution" in entry
+      || !["kind", "recorded_at", "agent", "work"].every(key => key in entry)) return data
+  const { kind, recorded_at, agent, work, ...rest } = entry
+  return { ...data, entry: { kind, recorded_at, agent, work, attribution: null, ...rest } }
+}
+
+/** The earlier Actions body exactly (three keys; every Action with six keys and its ties as names) is restated untracked: `tracking` false and every tie `{ tie, attribution: null }`. */
+function bridgeActionsWire(data: any, tracked: boolean): any {
+  const plain = (value: any) => value && typeof value === "object" && !Array.isArray(value)
+  if (Object.keys(data).sort().join() !== "actions,continuation,session" || !Array.isArray(data.actions)
+      || !data.actions.every((item: any) => plain(item) && Object.keys(item).sort().join() === "goal,handle,plan,state,ties,title" && Array.isArray(item.ties) && item.ties.every((tie: unknown) => typeof tie === "string") && plain(item.plan))) return data
+  // The Plan summary keeps every key it had (state first, as the new wire lists it), so a malformed one stays malformed.
+  const actions = data.actions.map((item: any) => ({ handle: item.handle, title: item.title, goal: item.goal, state: item.state,
+    ties: item.ties.map((tie: string) => ({ tie, attribution: tracked ? "provisional" : null })), plan: { state: item.plan.state, ...item.plan } }))
+  return { session: data.session, tracking: tracked, actions, continuation: data.continuation }
+}
+
+/** The earlier Plan body exactly (`action`, `plan`, `session`; the Action with a handle and a title only) is restated untracked: `tracking` false and `attribution` null on the Action, and no task link (see below). */
+function bridgePlanWire(data: any, tracked: boolean): any {
+  const action = data.action
+  if (Object.keys(data).sort().join() !== "action,plan,session" || !action || typeof action !== "object" || Array.isArray(action) || Object.keys(action).sort().join() !== "handle,title") return data
+  // The earlier owner linked the viewer's own reports, without admission (ARS-025 section 11.3: "Both stop"); the new wire sends no task link without tracking, so this restatement
+  // never carries one: it would be a false link on an untracked answer, and the page refuses it. Every other key of the Plan, malformed ones included, stays as it was.
+  const unlinked = (plan: any) => !plan || !Array.isArray(plan.nodes) ? plan : { ...plan, nodes: plan.nodes.map((node: any) => {
+    const report = node?.progress?.last_report
+    if (!report || typeof report !== "object" || !("entry" in report)) return node
+    const { entry: _entry, ...rest } = report
+    return { ...node, progress: { ...node.progress, last_report: rest } }
+  }) }
+  return { session: data.session, tracking: tracked, action: { handle: action.handle, title: action.title, attribution: tracked ? "provisional" : null }, plan: tracked ? data.plan : unlinked(data.plan) }
+}
+
 // Opens the site the way a tab would: GET the root, then run its inline script.
 // Browsers add Origin to same-origin POSTs; Bun's fetch does not, so add it here.
-export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script) {
+export async function openTab(origin: string, intercept?: Intercept, viewport = 1280, transform: (script: string) => string = script => script, options: { bridge?: boolean; tracked?: boolean } = {}) {
   const page = await fetch(`${origin}/`)
   expect(page.status).toBe(200)
   const html = await page.text()
@@ -326,13 +409,23 @@ export async function openTab(origin: string, intercept?: Intercept, viewport = 
   const history = new FakeHistory(dom.window)
   const sent: Sent[] = []
   let fail = false
+  const remembered = new Map<string, any[]>()
   const tabFetch = (path: string, init: RequestInit & { headers: Record<string, string> }) => {
     const body = String(init.body ?? "")
     sent.push({ path, headers: { ...init.headers }, body, init })
     if (fail) return Promise.reject(new TypeError("Failed to fetch"))
+    // The reply is read here, so a test that waits for "the page read the reply" (bodyUsed) still sees it consumed; the page gets an equal reply.
+    const bridge = async (response: Response) => {
+      if (options.bridge === false || !["/catalog/sessions", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan"].includes(path)) return response
+      const text = await response.text()
+      let data: unknown
+      try { data = JSON.parse(text) } catch { data = undefined }
+      const bridged = response.status === 200 && data !== undefined ? bridgeOwnerWire(path, body, data, remembered, options.tracked === true) : data
+      return new Response(bridged === data || bridged === undefined ? text : JSON.stringify(bridged), { status: response.status, headers: { "Content-Type": "application/json" } })
+    }
     const injected = intercept?.(path, body)
-    if (injected) return Promise.resolve(injected)
-    return fetch(`${origin}${path}`, { ...init, headers: { ...init.headers, Origin: origin } })
+    if (injected) return Promise.resolve(injected).then(bridge)
+    return fetch(`${origin}${path}`, { ...init, headers: { ...init.headers, Origin: origin } }).then(bridge)
   }
   new Function("document", "window", "location", "history", "fetch", "AbortController", "setTimeout", "clearTimeout", "crypto", script)(
     dom.document, dom.window, { origin }, history, tabFetch, AbortController, setTimeout, clearTimeout, crypto)
@@ -369,8 +462,23 @@ export async function withSite<T>(inventory: ReturnType<typeof nativeInventory> 
 export type Tab = Awaited<ReturnType<typeof openTab>>
 export const hex = (c: string) => c.repeat(64)
 export const json = (body: unknown, status = 200) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
-/** The journal's entries: the items of its date lists, not the list items an opened entry's detail holds. */
-export const isEntry = (node: FakeNode) => node.tag === "li" && node.parent?.className === "events"
+/** The journal's entries: the items of its date lists, not the list items an opened entry's detail holds and not the Child Session notes (which are not entries). */
+export const isEntry = (node: FakeNode) => node.tag === "li" && node.parent?.className === "events" && !node.className.split(" ").includes("note")
 export const entriesOf = (tab: Tab) => tab.dom.get("journal").descendants().filter(isEntry)
 export const withinNode = (node: FakeNode, tag: string, cls = "") => node.descendants().find(child => child.tag === tag && (!cls || child.className === cls))
-export const linksIn = (tab: Tab, id: "parent" | "children") => tab.dom.get(id).descendants().filter(node => node.tag === "a")
+/**
+ * "children": the Timeline's child controls (family notes and reported recipients), in reading order. "family": the witnessed (O3) answer's compact
+ * "Family links" list in the Timeline, and "parent" its Open parent Session link alone; a retained Timeline has none.
+ */
+export const linksIn = (tab: Tab, id: "parent" | "children" | "family") => id === "children"
+  ? tab.dom.get("journal").descendants().filter(node => node.tag === "a" && node.parent?.className === "child")
+  : tab.dom.get("family-list").descendants().filter(node => node.tag === "a" && (id === "family" || node.textContent.includes("Open parent Session")))
+
+/** Reads a Timeline on to its end: "Show later activity" until it is gone, waiting for each page. Family notes of the transitional bridge arrive with the last one. */
+export async function loadRest(tab: Tab) {
+  for (let pages = 0; pages < 200 && tab.dom.visible("more"); pages++) {
+    const before = tab.dom.get("journal").descendants().filter(node => node.tag === "li" && node.parent?.className.includes("events")).length
+    tab.click("more")
+    await until("a later page", () => tab.dom.get("journal").descendants().filter(node => node.tag === "li" && node.parent?.className.includes("events")).length > before)
+  }
+}

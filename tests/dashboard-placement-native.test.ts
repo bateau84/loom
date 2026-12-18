@@ -321,7 +321,9 @@ describe("static constraints", () => {
     // The core test build (`tsconfig.core.json`) reaches the route modules through the Store; they must not pull `bun:sqlite` in again.
     expect(code("session-catalog.ts")).toContain("export type PlacementCheck =")
     expect(code("dashboard-listener.ts")).not.toMatch(/placement/i)
-    expect(code("dashboard-page.ts")).not.toMatch(/placement/i)
+    // Two words of the page's copy contain the letters: "replacement" (a replacement Session) and the label ARS-025 section 3 gives an undated Child Session
+    // note. Neither says anything of the mechanism, so the test looks for the word itself and without that label.
+    expect(code("dashboard-page.ts").replaceAll("Child Session · placement unknown", "")).not.toMatch(/\bplacement/i)
   })
 
   test("only the plugin composes the production source, once, and disposes it before the owner's lifetime ends", () => {

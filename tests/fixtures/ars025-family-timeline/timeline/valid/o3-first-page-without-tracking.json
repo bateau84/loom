@@ -1,0 +1,25 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111",
+    "title": null
+  },
+  "scope": "this-instance",
+  "tracking": false,
+  "parent": null,
+  "children": [],
+  "facts": [
+    {
+      "kind": "tool-started",
+      "recorded_at": "2026-12-18T10:00:00.000Z",
+      "agent": "coder",
+      "attribution": null
+    },
+    {
+      "kind": "claim",
+      "recorded_at": "2026-12-18T10:01:00.000Z",
+      "agent": "coder",
+      "attribution": null
+    }
+  ],
+  "continuation": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+}

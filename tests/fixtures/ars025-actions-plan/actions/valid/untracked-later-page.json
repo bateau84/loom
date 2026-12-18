@@ -1,0 +1,28 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "tracking": false,
+  "actions": [
+    {
+      "handle": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "title": "Retire the old cache",
+      "goal": "Remove the legacy layer",
+      "state": "active",
+      "ties": [
+        {
+          "tie": "activity",
+          "attribution": null
+        },
+        {
+          "tie": "selection",
+          "attribution": null
+        }
+      ],
+      "plan": {
+        "state": "none"
+      }
+    }
+  ],
+  "continuation": null
+}

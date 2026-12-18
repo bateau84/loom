@@ -1,0 +1,59 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "tracking": false,
+  "action": {
+    "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Fix cache expiry",
+    "attribution": null
+  },
+  "plan": {
+    "state": "saved",
+    "revision": 3,
+    "saved_by": "planner",
+    "progress": "shown",
+    "nodes": [
+      {
+        "id": "m1",
+        "kind": "phase",
+        "title": "Cache correctness"
+      },
+      {
+        "id": "repro",
+        "kind": "task",
+        "title": "Reproduce stale reads",
+        "parent": "m1",
+        "depends_on": [],
+        "progress": {
+          "state": "open",
+          "last_report": {
+            "kind": "reopen",
+            "revision": 2,
+            "agent": "reviewer",
+            "recorded_at": "2026-12-15T12:30:00.000Z"
+          }
+        }
+      },
+      {
+        "id": "fix",
+        "kind": "task",
+        "title": "Correct TTL (v2)",
+        "parent": "m1",
+        "depends_on": [
+          "repro"
+        ],
+        "outcome": "TTL is honoured",
+        "progress": {
+          "state": "needs-reconfirmation",
+          "last_report": {
+            "kind": "completion",
+            "revision": 2,
+            "agent": "coder",
+            "recorded_at": "2026-12-15T12:07:00.000Z"
+          }
+        }
+      }
+    ]
+  }
+}

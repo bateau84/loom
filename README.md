@@ -310,34 +310,46 @@ record adds its verdict, as the agent's own, and the first 200 characters of its
 text.
 
 Above the Timeline and the Plan, a compact **Recorded activity** summary shows
-only the selected Session's own figures from the same read as the records
-below: skill loads recorded, tool calls recorded (any tool), and skill tool
-calls completed and ended in error. It has no figure for Sessions below it and
-no total, and the records below still list the direct child Sessions. For the
-selected Session, "Not counted" means Loom recorded no finished tool call for
-it; no number is shown, and it is never 0. A Session Loom cannot read as
-eligible or within its reading limit is "Recorded activity unavailable" with no
-number, which says nothing about whether anything was recorded. Only a child
-Session left out because the answer reached Loom's counting limit is "Not
-counted" for that reason, in the records below. "0 skill loads" means Loom
-recorded finished tool calls but no successful skill load; skill tool calls
-may still have run. The summary is read when the Session is opened and does
-not update while the page is open; a late answer does not move a reader who
-is still above the Timeline and the Plan, or the entry or task they are
-reading. This is a staged step toward showing own and descendant statistics
-separately: the descendant figure and the replacement of the records' child
-details are not built.
+the figures of one answer about the selected Session, the same answer that
+feeds the **Session team** and the **Skill-load records** in the supporting
+column: skill loads recorded, finished tool calls (all tools), and skill tool
+calls completed and ended in error. The answer is for this Session and its
+eligible descendants ("Subtotal · counted Sessions only"), or, when the
+combined figures cannot be given, for this Session alone: then the summary
+says "Combined figures unavailable" and "This Session only · descendant
+coverage unknown", and no descendant figure or total is shown. When Loom
+attributes activity to Sessions best effort, every figure is shown in two
+partitions that are never added together, "Attributed · best effort" and
+"Provisional · Session attribution not established". A recorded zero is shown
+as 0; "Not counted" (nothing counted in that scope) is a different state with no
+number and is never 0; "Recorded activity unavailable" says nothing about
+whether anything was recorded. "0 recorded loads" means Loom counted finished
+tool calls but no successful skill load; skill tool calls may still have run.
+A read that fails says "Couldn't read recorded activity" and offers **Retry**; an
+answer that is not the expected one says "Unexpected answer" and shows no
+number. An answer that says the link names a superseded lifetime ("changed", the
+same body the Timeline uses) says "This view changed" in the panel, the team and
+the records, with no figure, team count or Retry; it is not read again, it names
+no title, the rest of the view stays, and the Session view's own Back to Sessions
+(and named return) are the way back. The summary is read when the Session is opened and does not update
+while the page is open; a late answer does not move the control a reader is on.
+**Current limit:** the page reads the new answer shape (ARS-025 section 7), but
+the local site's statistics route still answers its earlier shape and is not
+activated for it, so against this revision's route these places say "Unexpected
+answer" until that route is switched over.
 
-Beside the journal, a supporting column lists the agents the loaded entries
-name, with how many loaded entries name each, the Related Actions of the
-Session and its **Skill-load records** (below about 1100 px the column becomes a
-row above the journal, with the records closed until opened). The records are
-Loom's counts of completed native skill tool calls that returned skill text, for
-the Session and its direct child Sessions it could read, by skill, agent and the
-work recorded. A count is a record, not proof the skill was applied; "Not counted"
-is never 0; children Loom cannot read and a child's own children are not included
-and no total is shown. They are read when the Session is opened and do not update
-while the page is open. A portrait is
+Beside the journal, a supporting column holds the **Session team**, the
+Related Actions of the Session and its **Skill-load records** (below about 1100 px
+the column becomes a row above the journal, with the team and the records
+closed until opened). The team is Loom's count of recorded entries, by the agent
+that acted, across every page and every counted Session of the answer: entries,
+not people, and not only the entries loaded so far. The records are Loom's counts
+of completed native skill tool calls that returned skill text, by skill, agent
+and the work recorded, one row per recorded group (equal-looking rows are not
+merged; an Action's title is shown only when it may be). Rows are listed by count,
+most first, and equal counts keep the order Loom sent. A count is a record, not
+proof the skill was applied. Both are read when the Session is opened and do not
+update while the page is open. A portrait is
 shown only for a configured agent named exactly General, Coder, Reviewer,
 Debugger or Researcher; anyone else gets a plain monogram. A portrait says
 nothing about role or authority. The fixed coverage note, with its list of what
@@ -348,7 +360,25 @@ visible line that says the records are Loom's own and can be incomplete.
 exactly as recorded, its references, and links along relations Loom validated
 when it wrote the record. A record links to the observations it cites in the
 same Session, an answer to its question, and a tool finish to its start. A
-followed link has a named return to the same entry. Parent and Child Sessions
+followed link has a named return to the same entry. An opened entry shows its own
+attribution in the Timeline's words ("Session attribution: best effort" or
+"Provisional · Session attribution not established"), and nothing when the owner
+does not track. A link the owner does not give is not shown at all: the entry
+still shows what it recorded, without a control and without a reason. An entry
+answer that says the link names a superseded lifetime ("changed", the Timeline's
+own body) turns the Session view into "This view changed" in place, with the Session's
+name unchanged, no Retry, and the Session view's named return and Back to
+Sessions as the way back; the handle is not asked about again. The same view
+is shown when the entry answers "changed" while the Session is redisplayed with
+Back, Forward or a switch from Plan to Timeline; an "unavailable" answer there is
+still the page-level "This view changed" with Start again. From then on, for as long
+as the page lives (nothing is stored), nothing more is asked about that Session's
+handle: not its Actions, Plans, entries or Timeline, whether by a link, Back, Forward
+or reads still queued; its Plan view and Plan links are gone, and Back to Sessions and
+any named return stay. An answer that links to its own Session is refused wherever it
+arrives, so it observes no title even after the entry was closed. **Current limit:**
+the page reads this shape (ARS-025 section 4.4) but the entry route does not send
+it yet, so it is not activated. Parent and Child Sessions
 appear as links with a named return, only on an OpenCode version whose profile
 lists family links (2.5.1, and the 2.6.1 candidate profile). On any other
 version, family links and the journal's family reads are withheld, and the site
@@ -365,6 +395,28 @@ every task of a Plan when more than 50 tasks have reports. A report is the
 agent's own claim and is not independently checked. A Session with no
 readable Plan shows Timeline alone, and a read that fails says so without
 claiming that the Session has no Plans.
+
+Where the owner tracks Session identity, Related Actions and the Plan view say how
+well each Action is tied to the Session being read, in visible text and in the
+Timeline's words. Each tie of an Action (recorded activity, saved the Plan, current
+selection) shows its own label beside it, "Session attribution: best effort" or
+"Provisional · Session attribution not established"; an Action whose ties all agree
+shows that label once after its ties. Each Plan panel's heading, closed or open,
+carries the label for its Action, which is the best of its ties. The label qualifies
+the association, never the Plan's text, progress or a task. Without tracking there
+is no label and the tie line is the earlier one. A Plan whose answer describes the
+association differently from the list it was offered by (another attribution for the
+same Action, or another revision) is "This view changed", and starting again reads the
+list afresh. A tracking decision that differs between a Plan and its list, or between
+the pages of one list, is not an answer the contract allows: it is "Unexpected answer",
+as is a Plan that links a task while tracking is off and a task link whose keys are not
+`session` then `entry`. Where the owner
+withholds progress the page says "Progress isn't available for this Plan" once and
+still shows the saved Plan; a task whose report has no link just shows the report,
+with no control and no reason. Neither route is a title observation. **Current
+limit:** the page reads these shapes (ARS-025 section 11) but the Actions and Plan
+routes do not send them yet (they still send ADR-006's bodies, without tracking or
+attribution), so it is not activated for them.
 
 Limits of what the site shows:
 

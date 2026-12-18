@@ -3,15 +3,26 @@
 Reference bodies of `POST /catalog/session/statistics` for ARS-025 sections 7 and 10, as ruled at `433ced8` (recorded task IDs, ruling
 `093fdec4`). They are the bodies the **calculation and its wire projection** give, for page and route work to share.
 
-**What checks them today.** Only `tests/consolidated-statistics-fixtures-native.test.ts`. It builds the facts below, runs
-`consolidateStatistics` and `recordedActivity` (`src/consolidated-statistics.ts`), and requires
-`JSON.stringify({ session, ...recordedActivity(result) })` to equal the file, key order included. It also holds a test-local copy of the
-page's section 7 checks, used to confirm that every `valid/` body passes and every `invalid/` body fails for its own reason. That copy is
-**not** the page's validator.
+**What checks them.**
 
-**What does not check them yet.** No route test and no page test reads these files at this revision, and no route, listener or page uses
-`recordedActivity`. Nothing here proves a route sends these bytes or that the page renders them. When route and page tests exist they
-should read these same files; until then these are reference bodies, not shared evidence.
+- `tests/consolidated-statistics-fixtures-native.test.ts` builds the facts below, runs `consolidateStatistics` and `recordedActivity`
+  (`src/consolidated-statistics.ts`), and requires `JSON.stringify({ session, ...recordedActivity(result) })` to equal the file, key
+  order included. It also holds a test-local copy of the page's section 7 checks, used to confirm that every `valid/` body passes and every
+  `invalid/` body fails for its own reason. That copy is **not** the page's validator.
+- `tests/dashboard-statistics-page-native.test.ts` serves these files, byte for byte, to the real page script (no bridge, no owner) and
+  requires every `valid/` body to be accepted and rendered without a raw identifier, and every `invalid/` body to read as one plain
+  **Unexpected answer** with no number. Where a test needs the page to ask about a Session it chose at run time, only the Session's identity
+  (handle, title) is set; every count stays the file's (`tests/helpers/recorded-activity-fixtures.ts`).
+- The statistics `changed` answer (ARS-025 section 7) is not a file here: it is the Timeline's `../ars025-family-timeline/timeline/valid/status-changed.json`, byte
+  for byte, which the page tests and the Chrome harness serve for it.
+- `tests/session-titles-browser/qualify.ts` builds its statistics answers from `valid/inclusive-tracking.json` and `valid/not-counted.json` (under the identity of
+  the Session it asked about) to measure reflow with the records shown and with the records saying Not counted.
+- `tests/recorded-activity-browser/qualify.ts` serves the same files to the real page in Chrome at 1280 and 320 CSS px and at 320 with the
+  page's text doubled (see the file's header for the command). It is not part of the default test run.
+
+**What does not check them.** No route test reads these files, and no route or listener sends `recordedActivity` at this revision: the
+owner's route still answers its earlier wire, so nothing here proves a route sends these bytes. The page tests prove what the page does
+with them.
 
 - `valid/` bodies are the answers the calculation gives. `invalid/` bodies each break one section 7 rule and should be refused as
   **Unexpected answer**. `valid/unavailable.json` is the one unavailable body, byte for byte.

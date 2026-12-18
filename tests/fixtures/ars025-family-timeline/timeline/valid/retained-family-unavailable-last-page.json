@@ -1,0 +1,26 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111",
+    "title": "Fix cache expiry"
+  },
+  "scope": "retained",
+  "tracking": false,
+  "family": "unavailable",
+  "occurrences": [
+    {
+      "occurrence": "fact",
+      "dated": true,
+      "tied": false,
+      "attribution": null,
+      "fact": {
+        "kind": "claim",
+        "recorded_at": "2026-12-18T10:06:00.000Z",
+        "agent": "coder",
+        "entry": "e5_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "excerpt": "Done",
+        "truncated": false
+      }
+    }
+  ],
+  "continuation": null
+}

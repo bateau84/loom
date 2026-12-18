@@ -1,0 +1,21 @@
+{
+  "session": {
+    "handle": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "actions": [
+    {
+      "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "Fix cache expiry",
+      "goal": "Stale reads stop after TTL",
+      "state": "active",
+      "ties": [
+        "plan-save"
+      ],
+      "plan": {
+        "state": "saved",
+        "revision": 3
+      }
+    }
+  ],
+  "continuation": null
+}
