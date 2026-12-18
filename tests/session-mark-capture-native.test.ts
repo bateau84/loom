@@ -1181,7 +1181,9 @@ test("the Store constructor creates no private object by default and no producti
   expect(importers("family-statistics")).toEqual([join("src", "session-statistics-owner.ts")])
   expect(importers("session-statistics-owner")).toEqual([])
   expect(importers("session-reference-marks")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-reference-ties.ts"), join("src", "session-witness-access.ts")])
-  for (const isolated of ["session-reference-controls", "session-reference-ties", "session-witness-access"]) expect(importers(isolated)).toEqual([])
+  // The Actions and Plan owner is the one importer of the tie and control modules, and itself imported by nothing (no route, listener or page uses it yet).
+  for (const composed of ["session-reference-controls", "session-reference-ties"]) expect(importers(composed)).toEqual([join("src", "session-reference-actions.ts")])
+  for (const isolated of ["session-reference-actions", "session-witness-access"]) expect(importers(isolated)).toEqual([])
   // The one shared helper of the reporter-controls and O3 modules (exact repeats of one read) is imported by those two alone.
   expect(importers("session-reference-reads")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-witness-access.ts")])
   // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.

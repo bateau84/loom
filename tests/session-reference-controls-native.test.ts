@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { createReporterControls, type ReporterCandidate } from "../src/session-reference-controls.js"
+import { marksSinceFromStore } from "../src/session-reference-marks.js"
 import { distinctReads } from "../src/session-reference-reads.js"
 import { createSessionReferenceTies } from "../src/session-reference-ties.js"
 import { actor, authorOf, finishData, lifetime, openWorld, startData, type World } from "./helpers/reference-world.js"
@@ -211,5 +212,43 @@ test("every Store read of a control decision runs inside one owner snapshot, and
     expect(stored.length).toBeGreaterThanOrEqual(4)
     expect(stored.filter(statement => !statement.inTransaction).map(statement => statement.sql)).toEqual([])
     expect(f.connection.inTransaction).toBe(false)
+  } finally { f.close() }
+})
+
+test("issue then decideIssued, inside the caller's ONE owned read, decide exactly as `decide` does; outside one, every control is withheld and no snapshot is opened", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100)
+    const r = report(f, T, A)
+    const controls = createReporterControls({ db: f.connection, store: f.store, registry: f.registry })
+    const candidates = [candidate(f, T, 100, A, r)], hPost = f.boundary()
+    const within = f.store.ownerRead(() => {
+      const issuance = controls.issue({ reads: candidates.map(c => c.read), hPost, marksSince: marksSinceFromStore(f.connection) })
+      expect(issuance.byId?.get(T)).toMatchObject({ kind: "issued", transition: "T1" })
+      return controls.decideIssued({ issuance, candidates })
+    })
+    expect(within).toMatchObject([{ kind: "decided", id: T, g: 0 }])
+    expect(controls.release(within[0]!)).toBe("released")
+    // Without the caller's read there is no snapshot to decide from: the same issuance is not released as a decision.
+    const issuance = controls.issue({ reads: candidates.map(c => c.read), hPost, marksSince: marksSinceFromStore(f.connection) })
+    const { value, statements } = f.watch(() => controls.decideIssued({ issuance, candidates }))
+    expect(value).toEqual([{ kind: "withheld", reason: "answer-unavailable" }])
+    expect(statements).toEqual([])
+  } finally { f.close() }
+})
+
+test("an issuance that the registry refused (conflicting reads of one Session) or that threw has no outcome, and withholds every control without changing the registry", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100)
+    const r = report(f, T, A)
+    const controls = createReporterControls({ db: f.connection, store: f.store, registry: f.registry })
+    const good = candidate(f, T, 100, A, r)
+    const conflicting = { ...good.read, created: 101 } // the same observation, another native record
+    const issuance = f.store.ownerRead(() => controls.issue({ reads: [good.read, conflicting], hPost: f.boundary(), marksSince: marksSinceFromStore(f.connection) }))
+    expect(issuance.byId).toBeNull()
+    expect(f.store.ownerRead(() => controls.decideIssued({ issuance, candidates: [good] }))).toEqual([{ kind: "withheld", reason: "answer-unavailable" }])
+    const throwing = createReporterControls({ db: f.connection, store: f.store, registry: { ...f.registry, issueAnswer: () => { throw new Error("registry") } } })
+    expect(throwing.issue({ reads: [good.read], hPost: f.boundary(), marksSince: marksSinceFromStore(f.connection) }).byId).toBeNull()
   } finally { f.close() }
 })

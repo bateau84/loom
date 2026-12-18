@@ -1,6 +1,6 @@
 /**
  * Fresh Plan-reporter controls, owner side (ARS-024 section 9, rules 2 and 5): the cross-Session control from a Plan task to the Session
- * that reported it. ISOLATED OWNER MODULE: no route, handler or page imports it, and it writes nothing but the registry's own issuance.
+ * that reported it. ISOLATED OWNER MODULE: no route, handler or page imports it (only `session-reference-actions.ts`, itself imported by nothing yet, composes it), and it writes nothing but the registry's own issuance.
  *
  * This is deliberately NOT part of O2. The Plan body of an issued handle is released without a fresh admission, and its tie is classified by
  * `session-reference-ties` under the viewer's reference. A reporter is a different Session: it is evaluated here, in the answer that
@@ -31,7 +31,7 @@
  */
 import { directAuthorMarks, ledgerAuthorMark, marksSinceFromStore } from "./session-reference-marks.js"
 import { distinctReads } from "./session-reference-reads.js"
-import type { AdmittedRead, Handle64, SessionRegistry } from "./session-registry.js"
+import type { AdmittedRead, Handle64, IssueOutcome, MarksSince, SessionRegistry } from "./session-registry.js"
 import { decideControl, prepareSession, releaseControl, type ControlDecision, type ControlWithheld } from "./session-window.js"
 import type { SQL, Store } from "./store.js"
 
@@ -42,9 +42,27 @@ export type ReporterDecision =
   | Readonly<{ kind: "decided"; handle: Handle64; id: string; g: number }>
   | Readonly<{ kind: "withheld"; reason: ReporterWithheld }>
 
+/**
+ * The one issuance of an answer (ARS-024 I3b), as `issue` made it. `byId` is null when no read was issued: the registry refused the reads, the owner
+ * lifetime ended or the registry threw. The registry checks and decides every ID before it writes, so such an issuance changed nothing, and
+ * `decideIssued` withholds every control for it.
+ */
+export type ReporterIssuance = Readonly<{ byId: ReadonlyMap<string, IssueOutcome> | null }>
+
 export interface ReporterControls {
   /** One decision per candidate, in order. Synchronous. A `decided` control is not released until `release` agrees. */
   decide(input: Readonly<{ candidates: readonly ReporterCandidate[]; hPost: number }>): readonly ReporterDecision[]
+  /**
+   * The answer's one `issueAnswer` over `reads`, for a caller that is already INSIDE its one owned read (ARS-025 section 11.3 step 7.1: the Plan
+   * answer's final `bridge.source.decide`, whose `hPost` and `marksSince` are passed in). Exact repeats of one read are issued once. Never throws.
+   */
+  issue(input: Readonly<{ reads: readonly AdmittedRead[]; hPost: number; marksSince: MarksSince }>): ReporterIssuance
+  /**
+   * One decision per candidate, in order, from the issuance `issue` made earlier in the SAME owned read (section 11.3 step 7.4): it issues nothing and
+   * opens no read of its own. Each candidate is decided on its own, from its own admitted read. Outside a transaction every control is withheld
+   * (`answer-unavailable`): a decision from several snapshots is never released.
+   */
+  decideIssued(input: Readonly<{ issuance: ReporterIssuance; candidates: readonly ReporterCandidate[] }>): readonly ReporterDecision[]
   /** The final supersession guard, in the same synchronous block as the release: the decided generation must still be its Session's last. */
   release(decision: ReporterDecision): "released" | "withheld"
 }
@@ -52,12 +70,17 @@ export interface ReporterControls {
 /** `store` is the Store whose connection is `db`: its `ownerRead` is the answer's one outermost read (ADR-016). */
 export function createReporterControls(deps: { db: SQL; store: Pick<Store, "ownerRead">; registry: SessionRegistry }): ReporterControls {
   const withheld = (reason: ReporterWithheld): ReporterDecision => ({ kind: "withheld", reason })
-  const decideInSnapshot = (candidates: readonly ReporterCandidate[], hPost: number): readonly ReporterDecision[] => {
-    let answer: ReturnType<SessionRegistry["issueAnswer"]>
-    try { answer = deps.registry.issueAnswer({ reads: distinctReads(candidates.map(candidate => candidate.read)), hPost, marksSince: marksSinceFromStore(deps.db) }) } catch { return candidates.map(() => withheld("answer-unavailable")) }
-    if (answer.kind !== "issued") return candidates.map(() => withheld("answer-unavailable"))
+  const issue: ReporterControls["issue"] = ({ reads, hPost, marksSince }) => {
+    try {
+      const answer = deps.registry.issueAnswer({ reads: distinctReads(reads), hPost, marksSince })
+      return { byId: answer.kind === "issued" ? answer.byId : null }
+    } catch { return { byId: null } }
+  }
+  const decideIssued: ReporterControls["decideIssued"] = ({ issuance, candidates }) => {
+    const { byId } = issuance
+    if (byId === null || deps.db.inTransaction !== true) return candidates.map(() => withheld("answer-unavailable"))
     return candidates.map((candidate): ReporterDecision => {
-      const issued = answer.byId.get(candidate.read.id)
+      const issued = byId.get(candidate.read.id)
       if (issued === undefined) return withheld("answer-unavailable")
       if (issued.kind !== "issued") return withheld("issue-not-T1-T2-T4")
       const reference = deps.registry.resolve(issued.handle)
@@ -75,8 +98,12 @@ export function createReporterControls(deps: { db: SQL; store: Pick<Store, "owne
   return {
     decide({ candidates, hPost }) {
       if (candidates.length === 0) return []
-      try { return deps.store.ownerRead(() => decideInSnapshot(candidates, hPost)) } catch { return candidates.map(() => withheld("answer-unavailable")) }
+      try {
+        return deps.store.ownerRead(() => decideIssued({ issuance: issue({ reads: candidates.map(candidate => candidate.read), hPost, marksSince: marksSinceFromStore(deps.db) }), candidates }))
+      } catch { return candidates.map(() => withheld("answer-unavailable")) }
     },
+    issue,
+    decideIssued,
     release: decision => (decision.kind === "decided" && releaseControl(decision, handle => deps.registry.current(handle)) === "released" ? "released" : "withheld"),
   }
 }
