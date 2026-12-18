@@ -10,8 +10,9 @@ timestamp: 2026-12-18T00:00:00Z
 
 **Status:** Proposed contract for parallel page and owner work, revised
 for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
-by sections 11 and 12 for the route composition handoff (review
-pending). Not implemented. It adds no route, gate or scope. Integration stays under
+by sections 11 and 12 for the route composition handoff, then corrected
+for critic QA `a4779e9c` findings 4 and 5 (review pending; the O3
+conflict `0c357582` is open). Not implemented. It adds no route, gate or scope. Integration stays under
 ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
 
 **Revision for `5f192d30` and `df7d70e8`.**
@@ -35,6 +36,17 @@ is implemented, and no grant is added.
 | --- | --- | --- |
 | The Actions and Plan routes had no wire for O2: ADR-014 section 5 and DS-004 require qualified Action ties and Plan context to be labelled, and ADR-006's body has no attribution | The list sends each kept tie with its attribution; the Plan sends the Action's association attribution; both send `tracking`. Progress withholding is unchanged. A Plan task link is released only as an ARS-024 section 9 rule 2 reporter control | 11 |
 | The interface rulings for one registry lifetime were not recorded | One registry, bridge, reader slot, entry codec and EngineeringHistory per plugin lifetime; one handle space switched at once; one tracking decision; which table owns an O3 continuation; who reads the O3 first page's family and how its parent evidence is guarded; the entry route's reads; the statistics journal; the family capability assumption | 12 |
+
+**Correction for critic QA `a4779e9c`, findings 4 and 5 only** (critic
+Session `ses_d758e6cafffeVocqtZbgTPUGTS`, on `3540b0e`). It adds no access,
+relaxes nothing and wires nothing. The O3 conflict of concern `0c357582`
+is not addressed here. Sections 4.2, 12.4 and 12.5 are unchanged and wait
+for a separate ruling (Confirmation).
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| 4: reporter issuance ran after the viewer's tie classification, so a T4 from this answer's own read could leave a new-lifetime tie inside the old window. The roster preflight and the final read were not separated. Only linked, eligible reporters reached issuance, so admitted reads were dropped. The release guard and the write could be split by a Promise | A preflight that releases nothing, then one final `bridge.source.decide`: issuance over every admitted read first, then `tiesOf`, `sessionPlan` and the per-task decisions. The release guard (V27b), serialization and `send` run in one synchronous block, and the same holds for every non-O3 owner | 11.3, 12.9 |
+| 5: handles could be accepted by native ID, and fall back, before exact binding was checked. The question target's identity and path check were not required. Supplying the reader with the gate off would run the F2 lookup without a successful binding | Action handles and retained continuations open only with the exact Session handle, decided before any read or fallback. Both the entry route's X and its question target t need `id` and `isLocal`. The optional lookup runs only while `lend()` is non-null; otherwise reads are placement-only | 11.1, 4.1, 5, 12.1, 12.3, 12.6 |
 
 ## What this does and why
 
@@ -440,7 +452,7 @@ established loss and a transient failure; steps 6–10 are ARS-024 section 9
 
 | # | Condition | Body |
 | --- | --- | --- |
-| 1 | The handle is unknown (malformed, never issued, another owner instance, or the owner has already ended), or the continuation is unknown or evicted | unavailable |
+| 1 | The handle is unknown (malformed, never issued, another owner instance, or the owner has already ended), or the continuation is unknown or evicted, or a **retained** continuation was issued under another Session handle than the request's (section 5) | unavailable. This is decided before any read and before every later step, so a mis-bound retained continuation never reaches the journal rule or a fallback |
 | 2 | X's `issue` in this request gives T6 or T7 | unavailable (the page retries) |
 | 3 | The continuation is an O3 continuation and X is admitted now (a scope switch) | `changed` |
 | 4 | X is admitted now, and the handle is **superseded**, or superseded by T4 in this request | `changed`. The body carries no handle; the new generation's handle appears only in later answers that name X |
@@ -645,8 +657,13 @@ not-different check.
 - A later page recomputes the whole sequence in its own snapshot. The
   module decides `page`, `changed` or `interrupted` (ARS-023 B8). The
   release mapping decides the body (section 4).
-- `lifetime` differing from X's current generation is an established loss
-  (`readDispatchPage`: `owner.lifetime !== after.lifetime`).
+- **Exact binding first.** A retained continuation opens only with exactly
+  the Session handle it was issued under, which is its `lifetime`. Any
+  other request handle, even one for the same Session, gives step 1 of 4.1
+  (unavailable). It is never read as a loss or a fallback.
+- For a continuation bound to the request handle, `lifetime` differing
+  from X's current generation is an established loss (`readDispatchPage`:
+  `owner.lifetime !== after.lifetime`), decided by 4.1 as before.
 - An evicted or unknown continuation gives the unavailable body, as today.
 
 ## 6. Handles, titles and return (page)
@@ -1193,16 +1210,19 @@ a link.
   section 5, "Missing marks alone never revoke O2").
 - An Action left with no kept tie is not sent. Nothing says that a tie or
   an Action was dropped.
-- **Action handles** stay keyed by (native ID, Action ID), with
-  `ACTION_HANDLE_BOUND`. A Plan request is accepted only when its Session
-  handle resolves to that native ID, and it is always classified under the
-  **request's own** handle. So the same Action handle, posted with an old
-  and a new generation handle for one Session, gives each its own
-  reference's answer.
+- **Action handles** are keyed by (Session handle, Action ID), with
+  `ACTION_HANDLE_BOUND`. The Session handle is the exact one the list
+  answer was given. A Plan request is accepted only when its Session handle
+  is **exactly** the one the Action handle was issued for. Resolving to the
+  same native ID is not enough. Any other pairing is unavailable before any
+  read, and it never falls back to another handle's answer. So one Action
+  listed under an old and a new generation handle has two Action handles,
+  each classified under its own reference.
 - **List continuations** are bound to the request's Session **handle**,
   not to the native ID, and to the position. A continuation posted with any
-  other handle, even one for the same Session, is unavailable. One list
-  chain therefore never mixes two references' classifications.
+  other handle, even one for the same Session, is unavailable, decided
+  before any read. One list chain therefore never mixes two references'
+  classifications.
 
 ### 11.2 Wire
 
@@ -1254,48 +1274,83 @@ type PlanAnswer = {                      // /catalog/session/plan; no "status" k
 
 ### 11.3 Plan answer: reads, task links and release
 
-**Order of one Plan answer.** It keeps the roster loop of ADR-007 section
-4 and of `src/session-actions.ts` (`PLAN_ROSTER_ATTEMPTS`).
+**Two phases.** A Plan answer has a **preflight**, which only gathers
+inputs and releases nothing, and **one final owned read**, from which
+everything sent is taken. It keeps the roster loop of ADR-007 section 4
+and of `src/session-actions.ts` (`PLAN_ROSTER_ATTEMPTS`).
 
-1. Owner live; the Session handle resolves; the Action handle is in the
-   table and names the same native ID. Otherwise unavailable.
-2. `planRoster` in one `Store.ownerRead`: the deciding-report roster and
-   its distinct reporters. None are given beyond `TASK_LINK_POSITIONS`.
-3. For each reporter t: t's boundary read (ADR-007 section 4 condition
-   2), then `registry.observe()`, then `get(t)` and `isLocal`, with no
-   await between the observation and the `get` (ARS-024 I3a).
-4. One `bridge.source.snapshot` for every reporter whose read returned a
-   record. A reporter whose read, path check or snapshot failed is not
-   admitted. Only its positions lose their link (ADR-007 section 4).
-5. `hPost = bridge.ledgerBoundary()`, after the snapshot.
-6. One synchronous block, with no `await`, callback or timer:
-   1. the owner is live and the Session handle still resolves to the same
-      reference;
-   2. **one** `Store.ownerRead` (ADR-016) holds, in this order:
-      - `tiesOf({ handle, actionId })`: the gate and the Action's
-        attribution;
-      - `sessionPlan({ session_id, action_id, probed })`, with the
-        roster key and the boundaries of the admitted reporters;
-      - only when progress is shown and the Plan names task links:
-        `controls.decide({ candidates, hPost })`, with one candidate per
-        linked task (the reporter's read from step 4, the report's `seq`
-        and its eligibility in this read);
-   3. after the owned read has ended and been confirmed: `controls.release`
-      for each decided candidate, then serialize and write (12.9).
-7. `sessionPlan` answering `drift` restarts from step 2, at most
-   `PLAN_ROSTER_ATTEMPTS` times in all; after that the answer is
-   unavailable.
+**Preflight** (no part of it is sent, and nothing in it is a release):
+1. Owner live; the Session handle resolves (`registry.resolve`); the
+   Action handle was issued for **exactly this Session handle** (11.1).
+   Otherwise unavailable, with no read.
+2. `planRoster` in its own `Store.ownerRead`: the roster key and the
+   distinct reporters. None are given beyond `TASK_LINK_POSITIONS`. A
+   failed roster read is retried like a moved roster (step 8).
+3. For each reporter t: `registry.observe()`, then `get(t)`, with no
+   await between them (ARS-024 I3a). The observation's `hPre` is t's
+   ADR-007 boundary ("R's boundary read first"); no second boundary
+   read is taken. Then the record must have `id === t`, and `isLocal`
+   must pass.
+4. One `bridge.source.snapshot` for every reporter that passed step 3:
+   placement, and the optional lookup only as 12.3 allows.
+5. The preflight's result is, for each reporter that the snapshot
+   admitted, its **whole `AdmittedRead`** (`id`, `created`, `cur`,
+   `lookup` and its `observation`), kept unchanged. A reporter whose read,
+   identity, path check or placement failed has no admitted read, and only
+   its positions lose their link (ADR-007 section 4).
+
+**Final owned read.** One synchronous block, with no `await`, callback,
+timer or Promise resolution from its first statement to `send`:
+6. The owner is live, the Session handle still resolves to the same
+   reference, and the Action handle still belongs to it.
+7. **One** `bridge.source.decide` (ADR-016: the owned read for a
+   registry decision; its first read is `hPost`, and it supplies
+   `marksSince`). Inside it, in this order:
+   1. **Issuance first.** One `registry.issueAnswer` over **every**
+      admitted read from step 5, whether or not its reports will be
+      linked or are eligible (ARS-024 I3b, and section 9 rule 3:
+      "`issue` has already run (T1–T4) for the admitted target"). It runs
+      before any classification of the viewed Session, because a reporter
+      with the viewed Session's ID can give T4. T4 closes the current
+      generation, and W(G) reads that server state. Classifying first
+      could place a tie of the new lifetime inside the old reference's
+      window. Issuance can only close the viewer's window, never widen it
+      (rule 5).
+   2. `tiesOf({ handle, actionId })`: the gate and the Action's
+      attribution, under the reference as it stands after 7.1.
+   3. `sessionPlan({ session_id, action_id, probed })`, with the roster
+      key and, per admitted reporter, its step 3 boundary.
+   4. Only when progress is shown and the Plan names task links: the
+      control decision for each linked task, from 7.1's issued answer,
+      that task's reporter's admitted read from step 5 (the same value,
+      never a re-read), the report's `seq` and its eligibility in 7.3.
+      Every task decides alone (ARS-024 section 9 rule 2).
+8. `sessionPlan` answering `drift` ends this attempt with nothing sent,
+   and the answer restarts at step 2, at most `PLAN_ROSTER_ATTEMPTS`
+   times in all. After that it is unavailable. The issuance of a dropped
+   attempt stays (ADR-016).
+9. After the owned read has ended and been confirmed, still in the same
+   synchronous block:
+   - `controls.release` for each decided control: the generation must
+     still be its Session's last (V27b);
+   - the request handle still resolves to the same reference;
+   - serialize, then `send(bytes)` (12.9).
+
+   Any failure gives the unavailable body, and a refused or failed owned
+   read sends nothing decided in it.
 
 **One snapshot, one outermost owned read.** ADR-006's release block
 requires the tie gate and the Plan read in one read snapshot. ADR-016
-makes the answer's outermost Store read a `Store.ownerRead`, which
-refuses a connection that is already in a transaction. So inside this
-answer `tiesOf`, `sessionPlan` and `controls.decide` run in the route's
-one owned read through forms that open only a nested `withOwnerSnapshots`
-(as `EngineeringHistory` does today), never a second `Store.ownerRead`.
-Called alone, `tiesOf` and `list` keep their own outermost owned read
-(ADR-016, table of sites). Registry issuance inside a dropped answer
-stays (ADR-016), and the release in step 6.3 never runs for it.
+refuses a second owned read on a connection that is already in one. So
+`tiesOf`, `sessionPlan` and the control decision run inside step 7
+through forms that open only a nested `withOwnerSnapshots` (as
+`EngineeringHistory` does today). The controls owner is split into its
+issuance (7.1) and its per-candidate decision (7.4), which takes the
+issued answer instead of issuing again. Called alone, `tiesOf` and
+`list` keep their own outermost `Store.ownerRead` (ADR-016, table of
+sites). The preflight's roster read in step 2 is outside the final read
+and decides nothing sent: the final `sessionPlan` checks the roster key
+again (`drift`).
 
 **Task links.** `progress.last_report.entry` is `{ "session": <handle>,
 "entry": <entry handle> }`. It is sent only when ARS-024 section 9 rule 2
@@ -1442,7 +1497,8 @@ every route that needs it:
 
 - When F4 is wired, the placement `bound` callback is always passed. It
   fills the reader slot, and it forwards to `bindMarkOwner` only when the
-  mark gate (`marksGate`) admits this host.
+  mark gate (`marksGate`) admits this host. With the gate off, the reader
+  serves placement-only reads; 12.3 says when the optional lookup may run.
 - No route creates, replaces, resets or caches a second instance of any
   row above, or looks up "the current one" later.
 - The capture corrections recorded after `4416f5e` (C2, C5 and C7) do not
@@ -1477,6 +1533,28 @@ every route that needs it:
   The key is still lent per snapshot. If `lend()` later returns null,
   `cur` is null, so items are unestablished and shown provisional; the
   presentation does not flip.
+- **The optional lookup needs a successful binding**, decided
+  independently of placement. The bridge reads `lend()` once per snapshot.
+  Only when it is non-null does the snapshot use the reader's
+  `readLookup` (placement plus the F2 lookup, ARS-024 section 8). That
+  means the mark owner bound under its qualification (ADR-012
+  `session-fingerprint-read`, which no profile lists today) and is on.
+  Otherwise the snapshot uses the placement-only `read(ids)`:
+  - covered cases: the mark gate is off, the host is
+    capability-negative, the binding is pending or failed, or the owner
+    is off;
+  - every admitted ID then gets `lookup: "absent"` and `cur: null`
+    (ARS-024 section 8 rule 8: unread is treated as absent);
+  - placement decides admission exactly as the placement-only read does,
+    and no lookup failure can make that snapshot unavailable;
+  - the slug statement never runs.
+  So filling the reader slot with the gate off (12.1) gives the routes
+  only the placement read they already use under ADR-011. At `35a03b8`
+  the bridge always calls `readLookup` (`src/roots-source-bridge.ts:234`).
+  That is safe there only because the reader is supplied when the gate is
+  on, so this gate must land with 12.1's reader supply. Capture is
+  unchanged: it calls the bridge only while the owner is on (ARS-024
+  section 14.6).
 - The entry owner is built after the reader binding settles. Until then
   every F4 route answers unavailable. Nothing observable is lost: with no
   bound reader the bridge has no snapshot (ARS-024 section 14.1), so no
@@ -1569,18 +1647,31 @@ admitted from revealing ancestry that is not eligible here.
 ### 12.6 Entry route reads (R4)
 
 Before the entry owner's answer, the route reads in this order:
-1. `registry.resolve(handle)`, then `entries.open(entry, id)`.
+1. `registry.resolve(handle)`, then `entries.open(entry, id)` for the
+   resolved ID. If either fails, the answer is unavailable, with no read.
 2. One `Store.ownerRead`. It takes the boundary and
    `answerQuestionSession`, which says which Session asked the question.
-3. For X: `observe`, `get`, `isLocal`, and the bridge snapshot.
+3. For X: `observe`, then `get(X)`, with no await between them. The
+   record must have `id === X` and must pass `isLocal`; then comes the
+   bridge snapshot. If the identity check, the path check or placement
+   fails, X is not admitted (section 4.4 step 4).
 4. Only when another Session t asked the question: t's boundary through
-   `Store.ownerRead`, then `observe`, `get` and the snapshot for t.
-5. `answer(...)`, inside the bridge's `decide` (ADR-016).
+   `Store.ownerRead`, then `observe`, `get(t)`, the identity check
+   `id === t`, `isLocal`, and the snapshot for t. t is the Session that
+   `answerQuestionSession` named in step 2, never another. If any of
+   these fails, t has no `admission`. The link is then withheld (ARS-024
+   section 9 rule 3), and X's answer is unaffected.
+5. `answer(...)`, inside the bridge's `decide` (ADR-016). Its issuance,
+   decision and V27b guard run in that one synchronous call.
 
-Then:
+Then, in the same synchronous block as `answer(...)`, with no await (12.9):
 - A released entry is wrapped as `{ handle, title: releasedTitle(record) }`,
-  using X's record from step 3 (section 1, "Title observations").
+  using X's record from step 3 (section 1, "Title observations"). It is
+  then serialized and sent.
 - `abandoned` and unavailable both give the one unavailable body.
+- Both snapshots follow 12.3: without a successful binding they are
+  placement-only, `cur` is null, and no question link can be released
+  (ARS-024 section 9 rule 3).
 
 ### 12.7 Statistics journal (R5)
 
@@ -1604,12 +1695,33 @@ defined in one place.
 
 ### 12.9 Write timing
 
-- Owners return Promises. The route serializes the answer and writes it
-  in the same continuation that receives the owner's result, with no
-  further `await`.
-- Before writing, the route checks `owner.live()` again. An owner that has
-  ended leaves the request to the route's existing abort handling
-  (section 4.1).
+- **The final guard and the write are one synchronous block.** These run
+  with no `await`, callback, timer or Promise resolution between them:
+  - each answer's final release guards: owner live; the request handle
+    still resolving as decided; `controls.release` or the entry owner's
+    `releaseControl` for every cross-Session control (V27b); and the
+    Timeline release table and `GenerationGuard.callerCurrent()`
+    (section 4.1);
+  - serialization;
+  - `send(bytes)`.
+
+  Otherwise a capture or another route's issuance could supersede a
+  generation between the guard and the write.
+- **Who holds `send`:**
+  - **Plan:** the route's own block (11.3 step 9), as the existing
+    `plan(handle, action, send)` already does.
+  - **Entry:** `answer(...)` is synchronous, and the route wraps and sends
+    in the same block (12.6).
+  - **Timeline (retained answer) and statistics:** their owners return
+    Promises today, so the release guard would run before a microtask
+    gap. Their final release takes the route's `send` and calls it inside
+    the guarded block. The route does not write a body that crossed an
+    `await` or a Promise resolution after its guard.
+  - **O3 is not changed by this revision.** `WitnessAccess.page` is
+    synchronous. Its route ordering waits for the separate O3 ruling
+    (Confirmation).
+- An owner that has ended before the block leaves the request to the
+  route's existing abort handling (section 4.1).
 - Continuations and Action handles are written to their owner tables only
   after the owned read has ended and been confirmed (ADR-016).
 
@@ -1621,14 +1733,21 @@ defined in one place.
 | `SessionMarkOwner.lend()` and the exported `keyId` derivation | 12.3 |
 | The Timeline owner hands X's refused admission record beside `journal-rule` (route-only) | 12.5 |
 | `EngineeringHistory`'s read-only journal accessor | 12.7 |
-| `tiesOf`, `sessionPlan` and `controls.decide` callable inside the Plan answer's one owned read | 11.3 |
+| `tiesOf`, `sessionPlan` and the control decision callable inside the Plan answer's one final owned read (`bridge.source.decide`) | 11.3 |
+| `ReporterControls` split into one issuance over every admitted read, and a per-candidate decision that takes the issued answer | 11.3 |
+| Action handles keyed by (Session handle, Action ID) | 11.1 |
+| The bridge's lookup gate: `readLookup` only while `lend()` is non-null, otherwise placement-only `read` | 12.3 |
+| The Timeline (retained) and statistics owners release through the route's `send` | 12.9 |
 | The capability pin test | 12.8 |
 | Removal of the legacy handle table and owners from the listener | 12.2 |
 
 No other component interface changes. The ADR-016 rewiring of the O2 sites
 (`src/session-reference-ties.ts:152,180`,
 `src/session-reference-controls.ts:75`) is separate work. It must keep the
-in-snapshot forms that 11.3 needs.
+in-snapshot forms that 11.3 needs. The bridge and the reader supply are
+the F5 capture seam's (ARS-024 section 14.1). Their changes in 12.1 and
+12.3 are made by, or agreed with, that seam's owner, and are reviewed
+with F4.
 
 ## Confirmation
 
@@ -1636,6 +1755,12 @@ in-snapshot forms that 11.3 needs.
 and owner can then build in isolation against sections 1–8 and 11, and
 the composition against section 12. Review of sections 11 and 12 is
 pending; it does not lift ADR-014's F4 and F5 holds.
+
+**Open, not decided here: the O3 conflict** (critic concern `0c357582`).
+Sections 4.2, 12.4 and 12.5 are unchanged by the correction for QA
+`a4779e9c` findings 4 and 5. They wait for a separate ruling. Until that
+ruling, O3 route wiring is not ready for downstream work. Sections 11,
+12.1–12.3 and 12.6–12.10 do not depend on it.
 
 **Implemented conformance** needs:
 - owner route tests, for each body above, that the bytes have exactly the
@@ -1661,10 +1786,34 @@ pending; it does not lift ADR-014's F4 and F5 holds.
     reporter's generation is superseded before the release (V27b);
   - a roster that moves on every attempt is unavailable after
     `PLAN_ROSTER_ATTEMPTS`;
-  - inside the Plan answer, the Store sees exactly one outermost owned
-    read, with the tie gate, the Plan read and the control decision
-    inside it.
+  - the preflight's roster read releases nothing. Everything sent comes
+    from one final `bridge.source.decide`, with the issuance, the tie
+    gate, the Plan read and the control decisions inside it, in that
+    order;
+  - a reporter that is the viewed Session's ID and gives T4 in this
+    answer closes the viewer's window **before** `tiesOf` classifies. A
+    tie recorded after the close is not shown under the old reference;
+  - every admitted reporter read is in the one issuance, including one
+    whose report is not eligible or not linked, and each control decides
+    from the same `AdmittedRead` the preflight produced;
+  - a reporter generation superseded after its decision and before
+    `release` withholds the link (V27b). No `await`, callback or Promise
+    resolution separates `release` from `send`;
+  - an Action handle posted with another Session handle, even one for the
+    same Session, is unavailable with no read.
 - **Composition (section 12):**
+  - with the mark gate off, a capability-negative host, a pending or
+    failed binding, or an owner that is off: the reader runs no F2 slug
+    statement, placement still admits, and every `lookup` is `absent`.
+    With a successful binding, `readLookup` runs (12.3);
+  - a retained Timeline continuation posted with another handle for the
+    same Session is unavailable at step 1. It is never a loss, a
+    `changed` or an O3 fallback (section 5);
+  - the entry route withholds the question link when t's record has
+    another ID or fails `isLocal`, and X's own record must pass both
+    (12.6);
+  - the Timeline (retained) and statistics answers are written by `send`
+    inside their owner's guarded block (12.9);
   - one registry, bridge, entry codec and `EngineeringHistory` are
     reachable through the composition's internal seam, and every route
     holds the same instances;
@@ -1689,6 +1838,8 @@ pending; it does not lift ADR-014's F4 and F5 holds.
 - ARS-024 section 9's release mapping changes;
 - ADR-016's rewiring cannot keep the in-snapshot forms that section 11.3
   needs;
+- the F5 seam owner cannot gate the optional lookup on `lend()` (12.3);
+- the O3 ruling changes how an O3 page meets sections 11 or 12;
 - a host profile separates `dashboard-placement` from `dashboard-family`
   (12.8);
 - DS-004 changes where the Plan-context label sits.
