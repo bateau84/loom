@@ -157,10 +157,13 @@ for human inspection, not an empty-database boot check.
 revision does not create them; the verifier handles them in advance so that
 privacy never depends on a table happening to be empty. When either table is
 present, the verifier still checks its schema and integrity and compares every
-row between the two copies. It prints only `TABLE <name> <count> private`, never
-a row, key, fingerprint or Session value, and a mismatch names the table without
-content. The match is by table name, not by column type, so printable values are
-suppressed too. Stores without these tables verify and print exactly as before.
+row between the two copies by SQLite storage type and exact bytes, so text that
+is not valid UTF-8 is compared exactly, not decoded. It prints only
+`TABLE <name> <count> private`, never a row, key, fingerprint or Session value.
+A mismatch names the table without content, and no error or traceback quotes a
+stored value. The match is by table name, not by column type, so printable
+values are suppressed too. Stores without these tables verify and print exactly
+as before.
 
 **A verifier saved before this change must not be used on a Store that has
 either table, whatever it prints.** The earlier block prints every row of every
@@ -182,8 +185,9 @@ def require(condition, message):
         raise SystemExit(message)
 
 # Private tables are verified like every other table, but only their names and
-# row counts are ever printed. Matching is by table name (SQLite names are
-# case-insensitive), never by column type or by a serialization failure.
+# row counts are ever printed, and their values are never decoded to text.
+# Matching is by table name (SQLite names are case-insensitive), never by column
+# type or by a serialization failure.
 PRIVATE_TABLES = frozenset({"session_fingerprint_key", "session_lifetime_mark"})
 
 require(len(sys.argv) == 3, "usage: verify-ledger.py REFERENCE_DB CHECK_DB")
@@ -221,9 +225,17 @@ with ExitStack() as stack:
     for table in tables:
         # Quote identifiers discovered from sqlite_schema, never interpolate raw input.
         quoted = '"' + table.replace('"', '""') + '"'
-        cursors = [db.execute("SELECT * FROM " + quoted + " ORDER BY rowid") for db in databases]
-        columns = [column[0] for column in cursors[0].description]
+        columns = [column[0] for column in databases[0].execute("SELECT * FROM " + quoted + " LIMIT 0").description]
         private = table.casefold() in PRIVATE_TABLES
+        if private:
+            # Compare storage type and raw bytes as ASCII hex. A value is never
+            # decoded to text, so malformed UTF-8 can neither fail the read with
+            # the value in Python's error nor compare equal after a lossy decode.
+            names = ['"' + column.replace('"', '""') + '"' for column in columns]
+            projection = ", ".join("typeof(" + name + "), hex(" + name + ")" for name in names)
+        else:
+            projection = "*"
+        cursors = [db.execute("SELECT " + projection + " FROM " + quoted + " ORDER BY rowid") for db in databases]
         count = 0
         for original, restored in zip_longest(*cursors):
             # The message names the table only, never a row, key or value.
@@ -294,8 +306,8 @@ under the host temporary directory (`TMPDIR` if set), with `ALP02-*` names. It
 checks a clean close and stopped-process residual WAL, preserved originals,
 meaningful restored records/relationships, and refusal to overwrite existing
 destinations. It also adds **synthetic** private tables to disposable copies
-(absent, empty, non-empty with binary or printable values, upper-case names,
-and several mismatches) and checks that the audit and every error contain
+(absent, empty, non-empty with binary, printable or malformed non-UTF-8 text
+values, upper-case names, and several mismatches) and checks that the audit and every error contain
 counts only. The production Store does not create those tables. The test is not
 evidence from a production Store, an online-backup claim, native-host continuity
 proof or overall alpha acceptance.

@@ -248,16 +248,26 @@ test("manual copy refuses overwrites and invalid sources; SQL verification detec
 // copies so the published verifier is proven before any such table can exist.
 // Suppression must be by table name, not by column type or an encoding error.
 // ---------------------------------------------------------------------------
-type Shape = "blob" | "printable" | "uppercase-name"
+type Shape = "blob" | "printable" | "uppercase-name" | "malformed-text"
 type Side = "A" | "B"
-const shapes: Shape[] = ["blob", "printable", "uppercase-name"]
+const shapes: Shape[] = ["blob", "printable", "uppercase-name", "malformed-text"]
 const tableNames = (shape: Shape) => shape === "uppercase-name"
   ? { key: "SESSION_FINGERPRINT_KEY", mark: "SESSION_LIFETIME_MARK" }
   : { key: "session_fingerprint_key", mark: "session_lifetime_mark" }
 const CONTROL_SENTINEL = "CONTROLSENT-visible"
 
+// An ASCII marker followed by bytes that are not valid UTF-8. SQLite stores it
+// as TEXT (CAST ... AS TEXT), and Python's sqlite3 cannot decode it to str.
+const invalidUTF8 = [0xff, 0xfe, 0xc3, 0x28, 0x80]
+const malformed = (marker: string, tail = invalidUTF8) => Buffer.concat([Buffer.from(marker), Buffer.from(tail)])
+
 // Distinct, recognisable secrets per side so a leak of either copy is detected.
 function secretsFor(shape: Shape, side: Side) {
+  if (shape === "malformed-text") {
+    const key = malformed(`keysent-${side}-`), keyID = malformed(`kidsent-${side}`)
+    const fingerprints = [1, 2].map(n => malformed(`fpsent-${side}-${n}`)), sessionID = malformed(`ses_SESSSENT_${side}`)
+    return { key, keyID, fingerprints, sessionID, all: [key, keyID, ...fingerprints, sessionID] as (string | Buffer)[] }
+  }
   const text = shape === "printable"
   const key = text ? `keysent-${side}-`.padEnd(64, "0") : Buffer.concat([Buffer.from(`KEYSENT-${side}-`), Buffer.alloc(22, 0xa7)])
   const keyID = text ? `kidsent-${side}` : Buffer.from(`KID-${side}-xx`)
@@ -269,8 +279,10 @@ function secretsFor(shape: Shape, side: Side) {
 function needles(shape: Shape) {
   return (["A", "B"] as Side[]).flatMap(side => secretsFor(shape, side).all).flatMap(value => {
     const bytes = Buffer.from(value)
+    // The leading ASCII run also catches a partial or re-decoded rendering of the value.
+    const ascii = bytes.subarray(0, Math.max(0, bytes.findIndex(byte => byte >= 0x80 || byte < 0x20))).toString("latin1")
     return [bytes.toString("latin1"), bytes.toString("hex"), bytes.toString("hex").toUpperCase(), bytes.toString("base64"),
-      Array.from(bytes).join(", "), Array.from(bytes).join(",")]
+      Array.from(bytes).join(", "), Array.from(bytes).join(","), ...(ascii.length >= 6 ? [ascii] : [])]
   })
 }
 function leaked(shape: Shape, ...channels: string[]) {
@@ -281,7 +293,8 @@ function addPrivateTables(filename: string, shape: Shape, options: { side?: Side
   const side = options.side ?? "A", names = tableNames(shape), secret = secretsFor(shape, side)
   const db = new Database(filename)
   try {
-    db.exec(shape === "printable"
+    const text = shape === "printable" || shape === "malformed-text"
+    db.exec(text
       ? `CREATE TABLE ${names.key}(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), key TEXT NOT NULL, key_id TEXT NOT NULL);
          CREATE TABLE ${names.mark}(subject TEXT NOT NULL, subject_id TEXT NOT NULL, role TEXT NOT NULL, session_id TEXT, fp TEXT NOT NULL, key_id TEXT NOT NULL, kind TEXT NOT NULL)`
       : `CREATE TABLE ${names.key}(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), key BLOB NOT NULL CHECK (length(key) = 32), key_id BLOB NOT NULL CHECK (length(key_id) = 8));
@@ -290,8 +303,10 @@ function addPrivateTables(filename: string, shape: Shape, options: { side?: Side
     db.exec(`CREATE TABLE loom_synthetic_control(id INTEGER PRIMARY KEY, note TEXT NOT NULL);
       INSERT INTO loom_synthetic_control VALUES (1, '${CONTROL_SENTINEL}')`)
     if (options.rows !== false) {
-      db.query(`INSERT INTO ${names.key} VALUES (1, ?, ?)`).run(secret.key, secret.keyID)
-      const mark = db.query(`INSERT INTO ${names.mark} VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      // CAST keeps invalid UTF-8 bytes as TEXT; for every other shape it is a no-op on text.
+      const asText = shape === "malformed-text" ? "CAST(? AS TEXT)" : "?"
+      db.query(`INSERT INTO ${names.key} VALUES (1, ${asText}, ${asText})`).run(secret.key, secret.keyID)
+      const mark = db.query(`INSERT INTO ${names.mark} VALUES (?, ?, ?, ${asText}, ${asText}, ${asText}, ?)`)
       mark.run("ledger", "1", "author", secret.sessionID, secret.fingerprints[0], secret.keyID, "direct")
       mark.run("ledger", "2", "reported-child", null, secret.fingerprints[1], secret.keyID, "copied")
     }
@@ -366,7 +381,7 @@ test("empty private tables are named and counted as private, not silently passed
   } finally { rmSync(run.root, { recursive: true, force: true }) }
 })
 
-const mismatches: { name: string; message: string; change: (db: Database, names: ReturnType<typeof tableNames>) => void }[] = [
+const mismatches: { name: string; message: string; shape?: Shape; change: (db: Database, names: ReturnType<typeof tableNames>) => void }[] = [
   { name: "key value differs", message: "SQL content differs in session_fingerprint_key",
     change: (db, n) => db.query(`UPDATE ${n.key} SET key=?`).run(secretsFor("blob", "B").key as Buffer) },
   { name: "key identifier differs", message: "SQL content differs in session_fingerprint_key",
@@ -388,17 +403,28 @@ const mismatches: { name: string; message: string; change: (db: Database, names:
     change: (db, n) => db.exec(`CREATE INDEX synthetic_private_index ON ${n.mark}(session_id)`) },
   { name: "private row violates its constraint", message: "Integrity check failed",
     change: (db, n) => { db.exec("PRAGMA ignore_check_constraints=ON"); db.query(`UPDATE ${n.key} SET key=?`).run(Buffer.from("SHORT")) } },
+  // Malformed (non-UTF-8) TEXT must compare byte-exactly, not through a lossy decode.
+  { name: "malformed text: invalid bytes differ where a lossy decode would match", shape: "malformed-text", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.query(`UPDATE ${n.mark} SET fp=CAST(? AS TEXT) WHERE subject_id='1'`).run(malformed("fpsent-A-1", [0xfe, 0xff, 0xc3, 0x28, 0x80])) },
+  { name: "malformed text: key differs only in its invalid bytes", shape: "malformed-text", message: "SQL content differs in session_fingerprint_key",
+    change: (db, n) => db.query(`UPDATE ${n.key} SET key=CAST(? AS TEXT)`).run(malformed("keysent-A-", [0xfe, 0xfe])) },
+  { name: "malformed text: replaced by valid text", shape: "malformed-text", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.exec(`UPDATE ${n.mark} SET session_id='ses_SESSSENT_A' WHERE subject_id='1'`) },
+  { name: "malformed text: TEXT replaced by a BLOB with the same bytes", shape: "malformed-text", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.exec(`UPDATE ${n.mark} SET fp=CAST(fp AS BLOB) WHERE subject_id='1'`) },
+  { name: "malformed text: row missing", shape: "malformed-text", message: "SQL content differs in session_lifetime_mark",
+    change: (db, n) => db.exec(`DELETE FROM ${n.mark} WHERE subject_id='2'`) },
 ]
 for (const mismatch of mismatches) test(`private table mismatch is rejected without disclosure: ${mismatch.name}`, () => {
-  const run = stage("mismatch", "blob")
+  const shape = mismatch.shape ?? "blob", run = stage("mismatch", shape)
   try {
-    run.edit(db => mismatch.change(db, tableNames("blob")))
+    run.edit(db => mismatch.change(db, tableNames(shape)))
     const result = run.verify(), stdout = result.stdout.toString(), stderr = result.stderr.toString()
     expect(result.exitCode).not.toBe(0)
     expect(stderr).toContain(mismatch.message)
     expect(stdout).not.toContain("PASS")
     expect(stdout.split("\n").filter(line => line.toLowerCase().startsWith("row session_"))).toEqual([])
-    expect(leaked("blob", stdout, stderr)).toEqual([])
+    expect(leaked(shape, stdout, stderr)).toEqual([])
     // Python must fail through the verifier's own message, not an unhandled traceback.
     expect(stderr).not.toContain("Traceback")
   } finally { rmSync(run.root, { recursive: true, force: true }) }
