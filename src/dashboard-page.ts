@@ -589,10 +589,14 @@ function endRailTrip() {
   window.scrollTo(0, Math.max(0, window.scrollY + trip.node.getBoundingClientRect().top - trip.offset))
   calmY = window.scrollY
   travelling = false
-  if (inView(el.browse)) return   // the button the reader pressed is still where they can see it: it keeps focus
+  // The button the reader pressed keeps focus only while its whole focus indicator is on screen; one cut by the window's edge is no indicator, and the place has been put back exactly.
+  if (ringed(el.browse)) return
+  // Focus goes, without moving the place, to the control the reader had in the pane if they can see it, else the first entry (or the Plan's task) or the heading they can see.
   const had = trip.focus
-  if (had && had.isConnected && views.session[0].contains(had) && had.getClientRects().length > 0 && inView(had)) had.focus({ preventScroll: true })
-  else keepSight()
+  const items = !el.planView.hidden ? planBoxes() : reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
+  const nodes = [...(had && had.isConnected && views.session[0].contains(had) && had.getClientRects().length > 0 && inView(had) ? [had] : []), ...items, el.sessionHeading]
+  const whole = nodes.find(node => node.getClientRects().length > 0 && ringed(node))
+  if (whole) whole.focus({ preventScroll: true }); else focusVisible(nodes)
 }
 
 function setBusy(on) {
@@ -2367,8 +2371,21 @@ function keepSight() {
   const near = [...document.querySelectorAll("#view-session a[href], #view-session button, #view-session summary")].find(node => typeof node.getClientRects === "function" && node.getClientRects().length > 0 && starts(node))
   if (near) near.focus({ preventScroll: true }); else focusVisible([])
 }
-// A focused control is wholly on screen when it fits: the browser leaves one that is only partly shown where it is, and its focus ring would be cut.
-const reveal = node => { const box = node.getBoundingClientRect(); if ((box.top < 0 || box.bottom > window.innerHeight) && box.height <= window.innerHeight) node.scrollIntoView({ block: "nearest" }) }
+// The focus indicator is an outline 3px wide drawn 3px outside its control (":focus-visible" above), so it reaches 6px beyond the control's box.
+const RING = 6
+// A focused control that fits needs its whole outline on screen, moved as little as that takes: the browser leaves one that is only partly shown where it is, and the outline would be cut.
+// One taller than the window keeps the part of it the reader has (the outline runs along it) and moves only when none of it shows.
+const reveal = node => {
+  const box = node.getBoundingClientRect(), room = window.innerHeight
+  if (box.height + 2 * RING <= room ? box.top < RING || box.bottom > room - RING : box.bottom <= 0 || box.top >= room) {
+    const margin = node.style.scrollMarginBlock
+    node.style.scrollMarginBlock = RING + "px"
+    node.scrollIntoView({ block: "nearest" })
+    node.style.scrollMarginBlock = margin
+  }
+}
+// The control's whole outline is on screen: what a button that keeps focus must have.
+const ringed = node => { const box = node.getBoundingClientRect(); return box.top >= RING && box.bottom <= window.innerHeight - RING }
 const inView = node => { const box = node.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
 const starts = node => { const top = node.getBoundingClientRect().top; return top >= 0 && top < window.innerHeight }
 // Focus on a control the reader can see, without moving the reading place: the one asked for when it starts on screen, else the

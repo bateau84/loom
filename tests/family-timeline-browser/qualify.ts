@@ -164,15 +164,19 @@ async function ringOfActive(page: any) {
     const e = document.activeElement as HTMLElement, cs = getComputedStyle(e), r = e.getBoundingClientRect()
     return { id: e.id, focusVisible: e.matches(":focus-visible"), style: cs.outlineStyle, width: parseFloat(cs.outlineWidth), offset: parseFloat(cs.outlineOffset), box: { x: r.left, y: r.top, w: r.width, h: r.height }, vw: innerWidth, vh: innerHeight }
   })
-  const pad = Math.ceil(info.width + info.offset) + 3, box = info.box
-  const onScreen = box.w > 0 && box.h > 0 && box.x >= 0 && box.y >= 0 && box.x + box.w <= info.vw && box.y + box.h <= info.vh+0.5
+  const reach = info.width + info.offset   // the outline is drawn this far outside the control's box (DS-004: the whole indicator, not only the box, is on screen)
+  const pad = Math.ceil(reach) + 3, box = info.box
+  const clipped = { top: box.y - reach < -0.5, bottom: box.y + box.h + reach > info.vh + 0.5, left: box.x - reach < -0.5, right: box.x + box.w + reach > info.vw + 0.5 }
+  // "onScreen" is the control's box (what a control the browser itself scrolled to, by Tab or a click, is held to); the cases the page itself moves focus to or keeps focus on at the window's
+  // edge (Browse Sessions closing) also assert that no edge of the outline is cut: `clipped`.
+  const onScreen = box.w > 0 && box.h > 0 && box.x >= 0 && box.y >= 0 && box.x + box.w <= info.vw && box.y + box.h <= info.vh + 0.5
   let ring = 0
   if (onScreen) {
     const x0 = Math.max(0, Math.floor(box.x - pad)), y0 = Math.max(0, Math.floor(box.y - pad)), x1 = Math.min(info.vw, Math.ceil(box.x + box.w + pad)), y1 = Math.min(info.vh, Math.ceil(box.y + box.h + pad))
     const shot = decodePng(await page.screenshot({ clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } }))
     for (let i = 0; i < shot.data.length; i += shot.bpp) if (Math.abs(shot.data[i]! - 172) < 30 && Math.abs(shot.data[i + 1]! - 71) < 30 && Math.abs(shot.data[i + 2]! - 12) < 30) ring++
   }
-  return { ...info, onScreen, ring, ok: info.focusVisible && info.style !== "none" && info.width >= 2 && onScreen && ring >= 20 }
+  return { ...info, reach, clipped, onScreen, ring, ok: info.focusVisible && info.style !== "none" && info.width >= 2 && onScreen && ring >= 20 }
 }
 
 type Mode = { width: number; height: number; double: boolean; tag: string }
@@ -482,6 +486,62 @@ async function railTripCase({ width, height, double, tag }: Mode, problems: stri
   check(tag + "no console or CSP error (switch)", errs.length === 0, errs.join(" | "))
 }
 
+/**
+ * Browse Sessions closing with the button at the window's edge (DS-004: a focus indicator cut by the window's edge is no indicator). The reader's place is put back exactly (the same
+ * entry at the same distance from the top). If the button's whole outline (its box and the 6 px the outline is drawn outside it) is on screen it keeps focus; if the window's top edge
+ * cuts it, focus goes without moving the place to the control the reader had in the pane when they can see it, else to an entry or the heading they can see, with its whole outline on screen.
+ */
+async function browseEdgeCase({ width, height, double, tag }: Mode) {
+  if (width >= 700) return
+  state.hold = null
+  state.rail = () => "rail/valid/first-page.json"
+  state.timeline = request => request.handle !== X ? own(request.handle) : withHandle(load(request.continuation === undefined ? "timeline/valid/retained-tracking-page-1.json" : "timeline/valid/retained-tracking-page-2.json"), X, "Fix cache expiry")
+  const read = (page: any) => page.evaluate(() => {
+    const rows = [...document.querySelectorAll("#journal .events > li")], at = rows.findIndex(row => row.getBoundingClientRect().bottom > 0), a = document.activeElement as HTMLElement
+    const browse = document.getElementById("browse")!.getBoundingClientRect()
+    return { y: Math.round(window.scrollY), entry: at, top: Math.round(at < 0 ? 0 : rows[at]!.getBoundingClientRect().top), active: a?.id ?? "", tag: a?.tagName ?? "", inPane: !!a && document.getElementById("view-session")!.contains(a),
+      child: [...document.querySelectorAll("#journal .child a")].indexOf(a), browse: { top: Math.round(browse.top * 10) / 10, bottom: Math.round(browse.bottom * 10) / 10 }, vh: innerHeight,
+      expanded: document.getElementById("browse")!.getAttribute("aria-expanded") }
+  })
+  for (const edge of ["partly", "wholly"] as const) {
+    const label = `${tag}Browse Sessions ${edge} in the window when the list closes: `
+    const { context, page, problems: errs } = await openPage(width, double, height)
+    try {
+      await openSelf(page)
+      await page.click("#more")
+      await page.waitForFunction(() => document.querySelectorAll("#journal .events > li").length === 6 && document.querySelectorAll("#journal .child a").length === 3)
+      await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+      check(label + "Tab reaches the last child control", await tabToChild(page, 2))
+      await settle(page)
+      // The reader reads with the button cut by the top edge of the window (20 px of it above the edge), or with it wholly shown at the top of the page.
+      await page.evaluate((cut: boolean) => { const top = document.getElementById("browse")!.getBoundingClientRect().top; window.scrollTo(0, cut ? window.scrollY + top + 20 : 0) }, edge === "partly")
+      await settle(page)
+      const before = await read(page)
+      const shown = before.browse.top >= 6 && before.browse.bottom <= before.vh - 6
+      check(label + "the reader's window shows the button " + edge + " (its top edge " + before.browse.top + ", its bottom edge " + before.browse.bottom + ") and an entry",
+        before.entry >= 0 && (edge === "partly" ? before.browse.top < 0 && before.browse.bottom > 0 : shown), JSON.stringify(before))
+      check(label + "Shift+Tab reaches Browse Sessions", await keyUntil(page, "Shift+Tab", "browse"))
+      await page.keyboard.press("Enter")
+      await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "true")
+      await settle(page)
+      await page.keyboard.press("Enter")
+      await page.waitForFunction(() => document.getElementById("browse")!.getAttribute("aria-expanded") === "false")
+      await settle(page)
+      const after = await read(page), ring = await ringOfActive(page)
+      check(label + "after closing, the same entry is at the same distance from the top of the window, and the page is where it was",
+        after.expanded === "false" && after.entry === before.entry && Math.abs(after.top - before.top) <= 1 && Math.abs(after.y - before.y) <= 1, JSON.stringify({ before, after }))
+      if (edge === "partly") {
+        check(label + "the button is still cut by the window's edge, so this is the case under test (its outline's top edge " + (after.browse.top - ring.reach) + ")", after.browse.top - ring.reach < 0 && after.browse.bottom > 0, JSON.stringify(after.browse))
+        check(label + "focus left the button for a control of the pane, with its whole outline on screen and drawn (no edge of it cut)",
+          after.active !== "browse" && after.inPane && ring.ok && !ring.clipped.top && !ring.clipped.bottom && !ring.clipped.left && !ring.clipped.right, JSON.stringify({ after, ring }))
+      } else {
+        check(label + "the button keeps focus, its whole outline on screen and drawn (no edge of it cut)", after.active === "browse" && ring.ok && !ring.clipped.top && !ring.clipped.bottom && !ring.clipped.left && !ring.clipped.right, JSON.stringify({ after, ring }))
+      }
+    } finally { await context.close() }
+    check(label + "no console or CSP error", errs.length === 0, errs.join(" | "))
+  }
+}
+
 try {
   for (const mode of [{ width: 1280, height: 800, double: false, tag: "[1280x800] " }, { width: 320, height: 800, double: false, tag: "[320x800] " }, { width: 320, height: 800, double: true, tag: "[320x800, text doubled] " },
     { width: 320, height: 2600, double: false, tag: "[320x2600] " }, { width: 320, height: 2600, double: true, tag: "[320x2600, text doubled] " }]) {
@@ -737,6 +797,7 @@ try {
 
     // 10. Browse Sessions at a narrow width: the reading place and focus come back.
     await railTripCase(mode, problems)
+    await browseEdgeCase(mode)
   }
 } finally {
   await browser.close()

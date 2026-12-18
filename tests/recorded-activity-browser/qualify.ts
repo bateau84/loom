@@ -128,16 +128,21 @@ const focusSeen = (page: any, id: string) => page.evaluate((target: string) => {
   const inside = box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < window.innerHeight
   return { ok: inside && el.matches(":focus-visible"), why: JSON.stringify({ top: box.top, bottom: box.bottom, win: window.innerHeight, visible: el.matches(":focus-visible") }) }
 }, id)
+/** The focus outline is 3 px wide and drawn 3 px outside its control (the page's ":focus-visible"): 6 px beyond the box on every side. */
+const RING = 6
 /**
- * Where a control the reader is on may be after an answer lands above it, in a window `windowHeight` high: exactly where they saw it (within 2 px) while all of it still fits in the
- * window there, and otherwise moved only as far as keeps all of it in the window (its bottom edge on the window's), never anywhere else. The first is the holding of the reading
- * place, the second the Timeline page's rule that a focused control that was wholly on screen stays wholly on screen; where they meet, the control grew too tall to stay put.
+ * Where a control the reader is on may be after an answer lands above it, in a window `windowHeight` high (DS-004). A control that fits, with its whole outline, stays exactly where the
+ * reader saw it (within 2 px) when its whole outline is on screen there; when it cannot stay (the answer made it taller than the room beneath it, or it was not wholly shown), it moves
+ * only as far as puts its whole outline on screen: its outline's edge on the window's. A control taller than the window (with its outline) is not reset: it stays where it was and
+ * some of it, with the outline along it, is in the window.
  */
 const placeKept = (at: number, now: { top: number; bottom: number }, windowHeight: number) => {
-  const whole = now.top >= 0 && now.bottom <= windowHeight + 1
-  const stayed = Math.abs(now.top - at) <= 2
-  const grewPastTheEdge = at + (now.bottom - now.top) > windowHeight + 1
-  return whole && (stayed || (grewPastTheEdge && Math.abs(now.bottom - windowHeight) <= 1))
+  const height = now.bottom - now.top
+  if (height + 2 * RING > windowHeight) return now.bottom > 0 && now.top < windowHeight && Math.abs(now.top - at) <= 2
+  const outlined = now.top >= RING - 1 && now.bottom <= windowHeight - RING + 1
+  const canStay = at >= RING && at + height <= windowHeight - RING
+  if (canStay) return outlined && Math.abs(now.top - at) <= 2
+  return outlined && (at + height > windowHeight - RING ? Math.abs(now.bottom - (windowHeight - RING)) <= 1 : Math.abs(now.top - RING) <= 1)
 }
 const sizes: Record<string, number[]> = {}
 
@@ -229,11 +234,12 @@ try {
       if (out) await page.screenshot({ path: `${out}/retry-success-${label.replace(/[^0-9a-z]/g, "")}.png` })
       await context.close()
     }
-    // 4b. A reader who moved on while Retry read is not given focus and is not moved: the control they are on stays exactly where they saw it.
-    {
+    // 4b. A reader who moved on while Retry read is not given focus and is not moved: the control they are on stays where they saw it, or moves only as far as its whole outline needs; one
+    // taller than the window (second window height) is not reset. The control that fits is in a window 480 px high; the oversized case needs one shorter than the summary and its outline.
+    for (const windowHeight of [480, 130]) {
       state.handle = X; state.title = "Release preparation"; state.gate = null
       state.statistics = () => ({ status: 503, body: JSON.stringify({ status: "down" }) })
-      const { context, page } = await openPage(width, { double, height: 480 })
+      const { context, page } = await openPage(width, { double, height: windowHeight })
       await openSelf(page)
       await page.waitForFunction(() => !document.getElementById("activity-retry")!.hidden)
       await tabTo(page, "activity-retry")
@@ -249,7 +255,9 @@ try {
       state.gate = null; release()
       await page.waitForFunction(() => document.getElementById("activity-retry")!.hidden && document.getElementById("activity-figures")!.children.length === 4)
       const now = await page.evaluate(() => { const box = (document.activeElement as HTMLElement).getBoundingClientRect(); return { id: document.activeElement?.id || document.activeElement?.tagName, top: box.top, bottom: box.bottom } })
-      check(tag + "a reader who moved on keeps their focus and its place when the answer arrives (exactly, or only as far as keeps the control wholly in the window); focus is not taken to the heading", now.id === on && on !== "h-activity" && placeKept(at, now, 480), JSON.stringify({ on, at, now }))
+      const oversized = now.bottom - now.top + 2 * RING > windowHeight
+      check(tag + `a reader who moved on keeps their focus and its place when the answer arrives (${windowHeight} px window: ${oversized ? "a control taller than the window with its outline is not reset" : "exactly, or only as far as its whole outline needs"}); focus is not taken to the heading`, now.id === on && on !== "h-activity" && placeKept(at, now, windowHeight), JSON.stringify({ on, at, now, windowHeight, oversized }))
+      if (width === 1280) check(tag + `the ${windowHeight} px window is ${windowHeight === 130 ? "shorter" : "taller"} than the summary with its outline, so the ${windowHeight === 130 ? "oversized" : "fitting"} branch is the one under test`, oversized === (windowHeight === 130), JSON.stringify({ height: now.bottom - now.top, oversized }))
       await context.close()
     }
     // 4c. The changed answer: This view changed in the panel, with no figure, breakdown, Team count or Retry; read once; the way back stays and works by keyboard.
