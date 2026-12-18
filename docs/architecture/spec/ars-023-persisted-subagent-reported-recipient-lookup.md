@@ -9,6 +9,23 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Amendment 6 (stock lifecycle evidence, on `79d6c05`): reconciles the
+  stock proofs with observations `1047e6a6`, `728dc70a`, `76b8a66e` and
+  source research `67dbfc39`.
+  - On 2.6.1 the default depth limit **hides** `subagent`. A call by that
+    name reaches only Loom's before-hook, so it is a **start without a
+    finish**, not a paired error (H16).
+  - On 2.5.1 the depth refusal runs the tool and gives a paired `error`
+    finish.
+  - A failure after progress has a deterministic stock trigger on both
+    pins only under the non-default `experimental.codemode_agents=true`
+    (H17). It is used in a disposable proof and makes that configuration
+    neither supported nor qualified.
+  - No rule of Part B changes. No finish is fabricated, and nothing is
+    relaxed. Adds H16 and H17, and corrects "Failed calls versus
+    pre-progress refusals", the coverage table, D2, S1 and S-C1e.
+  - Adds "Observed stock evidence and remaining proof" to the Part B
+    stock proof.
 - Family composition (Action `e3d57090`): read together with ADR-014 at
   `e6be130`, which settles I8. ADR-014 section 7 rule 1 now reads only a
   completed finish's `result.metadata.sessionID`, and its confirmation
@@ -249,6 +266,8 @@ stock proofs S1–S6 and S-C1e do that.
 | H12 | Parts are rewritten or deleted when content is replaced | `projector.ts:544–559,788` | `:548–559,789` |
 | H13 | `subagent` has `codemode: false`; nested calls have their own IDs and no part | `subagent.ts:76`; `tool.ts:389–407` | `:88`; `tool.ts:829–841` |
 | H15 | **No stock failure carries `error.metadata`.** `Tool.Error` has an optional `metadata`. Every `ToolFailure` the subagent tool constructs has only `message` and, sometimes, `error`; only the success path adds `metadata: { sessionID, status }`. The runtime's error path passes the tool's own failure to the after-hook. `normalizeToolError` and `settleError` keep `metadata` only if it is already present. The bundled after-hooks either replace `error` without metadata (Plan, tool-input repair) or redact metadata that already exists (env-secret); none adds a `sessionID`. So, in these sources, `error.metadata.sessionID` is never a string at any after-hook of a stock subagent call. **Scope:** read only in the `@opencode/core` and `@opencode/schema` package builds of each version listed here. H15 makes **no claim about the reviewed binaries' bytes**, other builds, or non-stock plugins. S-C1e records what the installed binaries showed for the failures it exercised, and nothing more. B1 condition 2 does not depend on H15; H15 only explains why no supported link is lost | `schema/dist/tool.js:24–28`; subagent section of `dist/chunks/project-mhd7he0a.js:104–162` (prompt failure `:149`, success metadata `:162`); `project-29xt24vf.js:184–191,606–616`; `project-a5xdngd6.js:65–80` | `schema/dist/tool.js:24–28`; `pdf-2r7htmdp.js:113–175` (`:162`, `:175`); `pdf-t64s95ez.js:188–195,621–632`; `pdf-4xcmkk24.js:65–80` |
+| H16 | **The depth limit differs by build.** On 2.6.1, `SessionContext.select` hides `subagent` at the depth limit, and the registry snapshot drops hidden tools. A call by that name triggers `tool.execute.before`, then returns `Tool.Error` "No tool named …" without `executeTool`, completion or failure, so `tool.execute.after` is not invoked. With a static configuration, the subagent tool's own depth branch is unreachable. Only a configuration change between selection and execution could reach it; that race is untested and not deterministic. On 2.5.1 nothing is hidden: the depth refusal runs inside the tool and reaches the after-hook. Code Mode's `agent()` / `agent.start` depth refusal runs inside `execute` and is no subagent hook event on either build. Read in the `@opencode/core` package builds (`67dbfc39`); observed on the stock binaries in `1047e6a6` (2.5.1) and `728dc70a` (2.6.1) | no hiding in `SessionContext.select`; depth refusal inside the tool | `pdf-0h570kba.js:277–279`; `pdf-t64s95ez.js:436–444,547–549`; tool branch `pdf-2r7htmdp.js:114–118` |
+| H17 | **A failure after progress has one deterministic stock trigger, and it is non-default.** With `experimental.codemode_agents=true` (default off in release builds), a Code Mode `execute` script creates a worker child with `agent.start`, keeps its ID, awaits `close()` (which marks the child closed) and returns the ID. An ordinary `subagent` follow-up to that child then passes the parent and child checks, publishes progress, and fails in `sessions.prompt` (`requireOpen`, `ClosedError`). The tool maps this to a `ToolFailure` without `metadata`. The persisted failure metadata carries the progress `sessionID` (H8), and Loom's after-hook sees no `error.metadata.sessionID` (H15). Read in the package builds (`67dbfc39`); observed on both stock binaries in `728dc70a` | `project-y9hefp5z.js:167–180,311–340,416–419`; `project-1cdmfdeq.js:90,154–183`; `project-mhd7he0a.js:144–149` | `pdf-geqqjk2e.js:353–366,557–586,697–700`; `pdf-pm8rwgdb.js:75,155–184`; `pdf-2r7htmdp.js:157–162` |
 | H14 | Progress is published as the ephemeral server event `session.tool.progress` `{ sessionID, assistantMessageID, id, metadata }`. It is in `SessionEvent.Definitions`, so a plugin can subscribe to it through `event.subscribe`. Delivery is an asynchronous stream, not ordered against the after-hook | `runner/publish-stream-event.ts:585–596`; `schema/src/session-event.ts:550–557,722`; `plugin/host.ts:706–722` | `schema/src/session-event.ts:551–558,724`; `plugin/host.ts:710` |
 
 Paths in H14 under `schema/` are under `packages/schema/src/`, not
@@ -267,12 +286,19 @@ after all of them (H6). So:
 | To text that is not a Session ID | that text (not a child) or none | not a child | Unbound |
 
 **Failed calls versus pre-progress refusals.**
-- **Pre-progress refusal.** This covers the depth limit (2.5.1 default 1,
-  2.6.1 default 2), an unknown or primary agent, a permission denial, a
-  missing Session, and a Session that is not X's child (H9). No child was
+- **Pre-progress refusal.** This covers an unknown or primary agent, a
+  permission denial, a missing Session, a Session that is not X's child,
+  and, **on 2.5.1 only**, the depth limit (default 1) (H9). No child was
   created or selected. The persisted failure metadata has no
-  progress-derived `sessionID`.
-- **Failure after progress.** For example, prompting the child fails. The
+  progress-derived `sessionID`. Each gives a paired `error` finish.
+- **Depth limit on 2.6.1 (default 2): a start without a finish** (H16).
+  The tool is hidden, so only Loom's before-hook runs. Loom records the
+  start and no finish, so there is no candidate and A1's outcome is
+  `null`. No child is created, and there is no mark, no binding and no
+  note. A proof never fabricates a finish for it.
+- **Failure after progress.** For example, prompting the child fails. On
+  the pinned stock builds the only deterministic trigger is H17's
+  non-default Code Mode sequence. The
   persisted failure metadata carries the progress `sessionID` unless
   `error.metadata` overrides it (H8). Loom's after-hook sees only `error`
   (H9). Capturing the progress value (H14) is not granted (B9, C2). So
@@ -1431,7 +1457,8 @@ dispatch: null | { outcome: "completed" | "error" | null,
 | Child replaced between selection and the finish hook | Mark describes the replacement (ADR-014 L4); residual |
 | Failed call, any kind, even with a reported-child mark | Not a candidate (B1 condition 2); unbound; family navigation. The inspected stock sources of either pin produce no string `error.metadata.sessionID` (H15) |
 | Failed call after progress | Persisted progress `sessionID`, no mark, unbound (C2 rejected) |
-| Pre-progress refusal | Unbound; no child |
+| Pre-progress refusal (both pins; the depth limit on 2.5.1 only) | Paired `error` finish; unbound; no child |
+| Depth limit on 2.6.1 (hidden tool, H16) | Start without finish: no candidate, A1 outcome `null`, no mark; no child |
 | Start without finish; unpaired; other observer epoch | No candidate; A1 outcome `null` |
 | Finish without start | No dispatch; shown as a finish |
 | Loom key or part key not unique in P(b) | Unbound (`NULL` in-engine for the part key) |
@@ -1524,7 +1551,10 @@ These are obligations; none has run.
     ADR-013;
   - a failure after progress with a persisted report and no mark is
     unbound;
-  - a depth refusal is unbound;
+  - a 2.5.1-shaped depth refusal (a paired `error` finish) is unbound,
+    with A1 `error`;
+  - a 2.6.1-shaped depth call (a start, no finish, H16) is unbound, with
+    A1 `null` and no mark;
   - a synthetic `error` finish that carries author marks and a
     reported-child mark equal to c, with every other condition holding,
     is not a candidate, reaches no R4 batch, and is unbound; c keeps its
@@ -1948,9 +1978,13 @@ component. Until then, `dispatch-input` is the component's only defence.
   - a new child;
   - a follow-up;
   - a follow-up to a running child;
-  - a prompt failure after progress, if a supported trigger exists:
-    persisted `sessionID`, no mark, unbound (amendment 5);
-  - a depth refusal: neither;
+  - a prompt failure after progress through H17's non-default Code Mode
+    sequence, recorded as non-default, in a disposable proof only: the
+    persisted part's `state.metadata.sessionID` names the child, Loom's
+    after-hook flag is false, the finish is paired with status `error`,
+    there is no mark, and the call is unbound (amendment 5);
+  - a depth call: on 2.5.1 a paired `error` finish with no mark; on 2.6.1
+    a start with no finish and no mark (H16). Neither is fabricated;
   - an abort: record whether a Loom finish exists;
   - Code Mode in the same message.
 - **S-C1e failed calls (amendment 5), per build, at Loom's shipped
@@ -1967,10 +2001,10 @@ component. Until then, `dispatch-input` is the component's only defence.
     result is recorded for that binary only. If the bundle cannot be
     inspected, the reviewer records that. H15 then stays a statement about
     the package sources, with no binary claim.
-  - **Genuine failures.** Each supported pre-progress refusal (depth limit,
-    unknown agent, primary agent, permission denial, missing Session, not
-    X's child), and a failure after progress if a supported trigger
-    exists. For each, record the following:
+  - **Genuine failures.** Each supported pre-progress refusal (unknown
+    agent, primary agent, permission denial, missing Session, not X's
+    child, and the depth limit on 2.5.1), and a failure after progress
+    through H17's non-default sequence. For each, record the following:
     - at Loom's own after-hook, one flag: whether
       `error.metadata.sessionID` is a string. The value itself is never
       retained;
@@ -1979,6 +2013,11 @@ component. Until then, `dispatch-input` is the component's only defence.
       marks on that row. These are counts, not values;
     - in the answer: the start is unbound, A1 shows `error`, and the
       child, where one exists, keeps its family note.
+  - **2.6.1 depth limit (H16), recorded separately.** It has no
+    after-hook, so the flag does not apply. Record one `started` row with
+    the hook's key, 0 `finished` rows for that key and 0 reported-child
+    marks. In the answer, the start is unbound with A1 outcome `null`, and
+    no note arises from it.
   - **Pass.** The flag is false on every genuine failure, and every other
     item holds. A true flag on a genuine stock failure is a host-fact
     defect. It goes back to the architect (the H15 revisit trigger), and
@@ -2009,6 +2048,43 @@ component. Until then, `dispatch-input` is the component's only defence.
   page, Loom memory and host request p99. The proposed per-turn p99 target
   is 25 ms. A miss in (c) returns to the architect for batch shaping; an
   unacceptable total goes to the operator. No cutoff is assumed.
+
+### Observed stock evidence and remaining proof (amendment 6)
+
+All of the following is capture-level evidence on the stock binaries
+(`68a16c6e…`, `25c545e4…`), reported by the reviewer and not independently
+validated by Loom. None of it is downstream or release evidence.
+
+| Case | 2.5.1 | 2.6.1 | Record |
+| --- | --- | --- | --- |
+| Completed new child and follow-up | Flag string, 1 reported-child mark per completed finish | Same | `1047e6a6` |
+| Pre-progress refusals (unknown or primary agent, missing Session, not X's child, permission denial) | Flag false, paired `error` finish, 0 marks | Same | `1047e6a6` |
+| Depth limit | Flag false, paired `error` finish, 0 marks | Start only: 1 `started` row, no after-hook and no finish, 0 marks (H16) | `1047e6a6`; `728dc70a`, `76b8a66e`, `67dbfc39` |
+| Failure after progress (non-default Code Mode, H17) | Part metadata names the child, flag false, paired `error` finish, 0 marks | Same | `728dc70a`, `67dbfc39` |
+
+`1047e6a6` was inconclusive only because it lacked the 2.6.1 depth case
+and a failure after progress. `728dc70a` supplies both.
+
+**Downstream Timeline proof still required** (composition, after the F4
+and F5 integration holds of ADR-014 lift). The same cases, through the
+real owner and route, must give:
+
+| Case | Timeline answer |
+| --- | --- |
+| Completed call | `dispatch.outcome: "completed"`; `reported_recipient` is the child only when B6 holds with a usable control, otherwise `null`, and the child keeps its note |
+| Pre-progress refusal; 2.5.1 depth | `dispatch.outcome: "error"`, `reported_recipient: null`; no note arises from the call |
+| 2.6.1 depth | A dispatch start with `dispatch.outcome: null` and `reported_recipient: null`; no finish fact and no note from the call |
+| Failure after progress | `dispatch.outcome: "error"`, `reported_recipient: null`; the closed child keeps its family note when it is an eligible member of F |
+
+**Remaining mandatory stock gaps.**
+- S1: a follow-up to a running child, an abort (whether a Loom finish
+  exists), and Code Mode in the same message.
+- S-C1e: the static check of each binary by SHA-256 is not recorded.
+  Until it is, H15 stays a statement about the package sources only.
+- S2–S6 and S-D: not covered by these records.
+- The 2.6.1 configuration-change race between selection and execution
+  (H16) is untested. It is a residual, not a supported trigger, and no
+  proof depends on it.
 
 ### Composition (independent reviewer)
 
