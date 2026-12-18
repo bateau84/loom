@@ -8,6 +8,13 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Corrected the O3 portions of [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) at `08840ce` for critic QA `3df72cb9` finding 2, concern `0696e570` (review pending; no permission, access, retention or configuration).
+  - Evidence: X's refusal evidence (`refused`) is handed beside every `journal-rule` and reaches `WitnessAccess` on the first page, continuation and retained fallback, independent of `family`, with no second read of X.
+  - Tracking on: target handles are pinned before the first native await and never re-selected.
+  - Tracking off: placement and issuance cover genuine family targets only, and zero admitted targets still use a confirmed `Store.ownerRead`.
+  - Both modes: H-current guards links only, and an O3 answer makes at most `FAMILY_READ_BOUND` native Session reads, X's included.
+  - Finding 1, the contrary-evidence check at both link ends, is requested from the ARS-024 owner. O3 links are not ready until it is written.
+
 - Amended the O3 portions of [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md) (sections 4.2, 12.4, 12.5, 12.9, 12.10, Confirmation) at `687447b` for critic QA `a4779e9c` findings 1–3, concern `0c357582` (review pending; no activation, permission, access, retention or shared configuration).
   - Tracking on: ARS-024 section 7.4 at `3899d94`. Targets get no fresh placement or issuance, their evidence is their own binding through `handleOf`, the tests are equality only, and moved targets keep links.
   - Tracking off: the user's Option A (`7a815ba3`). Unbound rows inside the live window are sent with `attribution: null`, except on a refused replacement. Links go only to targets admitted fresh and issued in the same answer, so moved targets stay unlinked. There is no `handleOf` or fingerprint lookup.

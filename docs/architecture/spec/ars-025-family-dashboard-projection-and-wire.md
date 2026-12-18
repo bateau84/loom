@@ -70,6 +70,20 @@ configuration.
 | With tracking off, the V17b rule excluded every witness row | The user's Option A, as ARS-024 at `7bb8e39` realizes it. Unbound rows inside the live window are sent with `attribution: null`. On a refused replacement no row is left, and the answer is unavailable. Links go only to targets admitted fresh, issued in the same answer and with a row shown, so moved targets stay unlinked | 4.2, 12.5 |
 | (with the above) | Guard and `send` in one synchronous block; O3 tokens bound exactly to their handle; no fallback substitution between modes, generations or tables | 4.2, 12.4, 12.5, 12.9 |
 
+**O3 correction for critic QA `3df72cb9` finding 2** (concern `0696e570`)
+on `08840ce`. It adds no permission, access, retention or configuration.
+Finding 1, the contrary-evidence check, is ARS-024's and is owed
+(Confirmation).
+
+| Finding | Change | Where |
+| --- | --- | --- |
+| X's refused-replacement evidence rode the nullable first-page family input. So it was missing exactly on a mismatch, a retained fallback and a continuation | A separate `refused` input on every O3 entry, handed beside every `journal-rule`, independent of `family`, with no second read of X | 4.2, 12.5, 12.10 |
+| A target's handle could be re-selected after the native awaits | Pin `{T, gT, HT}` before the first await, and use only that pin. A same-time generation that becomes current meanwhile is never chosen | 12.5 |
+| With tracking off, placement and issuance ran for every candidate | Only genuine family targets get the path check, placement and issuance | 12.5 |
+| With tracking off and no admitted target, no owned read was named | `WitnessAccess.page`'s own `Store.ownerRead` with a confirmed end, also for zero candidates, a continuation and a fallback | 12.5 |
+| H-current was not scoped | It is a link guard only: a superseded H drops links and keeps its rows | 12.5 |
+| The read ceiling was stated only for candidates | At most `FAMILY_READ_BOUND` native Session reads per O3 answer, X's included | 12.5 |
+
 **Consumer clarification for the page at `06cf0ce`**, which also aligns the
 summary flagged by minor concern `e6ac940e`. This changes no access or
 server behavior and no O3 section.
@@ -561,6 +575,9 @@ type WitnessFact = {
   - **Refused replacement** (ARS-024 section 7.2, "Refused replacement
     (O3)"): the request's own completed admission read of X returned a
     record with `id = X` and a `time.created` different from `G.created`.
+    That record reaches `WitnessAccess` as `refused` on **every** O3 entry
+    (first page, continuation, retained fallback), never through the
+    family input (12.5).
     Then every unbound row is excluded under H, whatever the tracking
     state, because nothing particular to G's lifetime places it there.
     With tracking off every row is unbound, so no row is left, and the
@@ -1749,31 +1766,69 @@ fallback for the other.
   (Option A, question `7b46c5bd`). Links go only to targets admitted
   fresh in the same answer, so a moved target is not linked.
 
+**X's refusal evidence, on every O3 entry.** Rows (section 4.2) and links
+both depend on the record that refused X, so that record never travels
+inside the optional family input.
+- Beside **every** `journal-rule`, the Timeline owner hands the route
+  `refused: { created, parentID, fork } | null`. It is taken from the
+  record its own completed admission read of X returned in this request,
+  when that record has `id = X` and a valid `time.created`. It is `null`
+  for a positive absence, a transient failure or an incomplete read. It
+  is route-only and never serialized.
+- The route passes `refused` to `WitnessAccess.page` on **every** entry:
+  `"first"`, `"continuation"` and `"retained-fallback"`. That holds
+  whatever `family` is: `null` (not a `dashboard-family` host, no rows,
+  no candidates, a failed read), present, or absent because the entry
+  reads no family.
+- `WitnessAccess` applies the refused-replacement row rule (section 4.2)
+  on every entry from `refused.created`: a value different from
+  `G.created` excludes every unbound row. It uses `parentID` and `fork`
+  only for first-page links (below).
+- X is never read again for this, on any entry. Each O3 request already
+  makes X's own admission read (section 4.1 steps 1–5b).
+
 **When links are considered (both modes).** All of these must hold.
 Otherwise the route passes `family: null`, and the body has `parent: null`
-and `children: []`:
+and `children: []`. Rows are still served by section 4.2:
 1. The entry is `"first"` (an ordinary first O3 page; section 4.2). The
    host is a `dashboard-family` host (12.8), and `witness.hasRows(X)`.
 2. H is current (`registry.current(H)`). **A superseded reference gets no
-   links.**
-3. The Timeline owner's **own** completed admission read of X, the one
-   that refused X (section 4.1 step 5a), returned a record with `id = X`
-   and `time.created = G.created`. The owner hands that record to the
-   route beside `journal-rule`. It stays in the route and is never
-   serialized. No record (a positive absence, a transient failure or an
-   incomplete read) gives no links. A different `time.created` is a
-   refused replacement and gives no links.
+   links.** This is a guard on links only: the rows of a superseded H are
+   still served under section 4.2 (ARS-024 section 6, column "O3").
+3. `refused` is not `null`, and `refused.created = G.created`. No record
+   gives no links. A different `created` is a refused replacement and
+   gives no links.
 4. At least one row of X is shown under H (section 4.2).
 
 X is never read again: a second read would break the `FAMILY_READ_BOUND`
 count, and it could differ from the record that decided the answer.
 
 **Candidates (both modes).** `witness.sessions()` without X. The parent P
-named by X's record comes first when it is among them, then the witness's
-order. At most `FAMILY_READ_BOUND` − 1 are read, because that bound counts
-X's own read. A link beyond the bound is omitted, with no signal. Each
-candidate gets one native `get`. A candidate whose `get` fails is left
-out.
+named by `refused.parentID` comes first when it is among them, then the
+witness's order. Each candidate gets one native `get`. A candidate whose
+`get` fails is left out.
+- **The 50 ceiling.** One O3 answer makes at most `FAMILY_READ_BOUND`
+  native Session reads, counting X's own admission read. So at most
+  `FAMILY_READ_BOUND` − 1 candidates are read, and a link beyond the bound
+  is omitted with no signal. A continuation or a retained fallback makes
+  X's read only.
+- The tracking-off placement snapshot holds only genuine family targets
+  (below), so it stays within `SNAPSHOT_IDS` (section 8).
+
+**Target handles are pinned before any await (tracking on).** Before the
+first candidate `get`, `WitnessAccess` pins, for each candidate T that has
+a witness row bound to a generation that is current at that moment,
+`{ T, gT, HT }` with `HT = registry.handleOf({ id: T, g: gT })`. The pin is
+synchronous and read-only. After the `get`s, the link rule uses only that
+pinned `HT`:
+- `HT` must still be current at the final guard;
+- the same `{T, gT}` must still have a row shown under `HT`.
+
+`handleOf` is never called again after an await, and no other generation
+is selected. A same-time generation that became current meanwhile is
+never chosen. A candidate with no pin gets no link. H is resolved before
+the first await in the same way: the final block requires the same handle
+H, never a re-resolved one.
 
 **Native family evidence (both modes).** T's own record from this request
 has `id = T` and is not a fork, and:
@@ -1788,29 +1843,37 @@ section 7.4, "What this does not use").
 
 | | Tracking on (ARS-024 section 7.4) | Tracking off (Option A) |
 | --- | --- | --- |
-| Reads for T beyond its `get` | none: no `observe()`, `isLocal`, placement snapshot or issuance | `registry.observe()` immediately before T's `get`, then the identity check and `isLocal`, then one placement-only `bridge.source.snapshot` for every such candidate (12.3) |
-| Evidence | a witness row bound to `{T, gT}`; `HT = registry.handleOf({ id: T, g: gT })` (ARS-024 section 13) is current; its generation's `created` equals T's `time.created`; and at least one row bound to `{T, gT}` is shown under `HT`. If T has rows bound to more than one generation, only the current one can qualify | T is admitted by that snapshot; the answer's one issuance (below) gives T `issued` (T1, T2, T3 or T4); and at least one row of T is shown under its issued reference (section 4.2's tracking-off column). T6, T7, an unavailable or throwing issuance, no admission, unavailable placement or no shown row: no link |
+| Reads for T beyond its `get` | none: no `observe()`, `isLocal`, placement snapshot or issuance | `registry.observe()` immediately before every candidate's `get` (ARS-024 I3a), because family membership is known only after it. Then, **only for a genuine family target** (its record meets the native family evidence above): the identity check, `isLocal`, one placement-only `bridge.source.snapshot` over those targets (12.3), and the answer's one issuance. A candidate that is not family gets no placement read and no issuance; its observation number stays unused, as ARS-024 I3b allows for an unused read |
+| Evidence | the pinned `{T, gT, HT}` (above): `HT` (ARS-024 section 13) is still current; its generation's `created` equals T's `time.created` from this request; and at least one row bound to `{T, gT}` is shown under `HT`. If T has rows bound to more than one generation, only the one pinned before the await can qualify | T is admitted by that snapshot; the answer's one issuance (below) gives T `issued` (T1, T2, T3 or T4); and at least one row of T is shown under its issued reference (section 4.2's tracking-off column). T6, T7, an unavailable or throwing issuance, no admission, unavailable placement or no shown row: no link |
 | A target that moved | keeps its link | no link: a target that is not admitted fresh has no lifetime evidence except its ID |
 | A target without that evidence | no link, for example one seen only on T3 or before the reader binding settled; never a fresh admission instead | no link; never a bare-ID join or a `handleOf` lookup instead |
 | Link sent | `{ handle: HT, title: null }` | `{ handle: <the handle this answer issued for T>, title: null }` |
 
 **Order and release.**
-- The native `get`s, and with tracking off the observations, path checks
-  and the placement snapshot, run first. They are the preflight, and
-  nothing in them is sent.
+- The pins (tracking on), the native `get`s, and with tracking off the
+  observations and, for genuine family targets, the path checks and the
+  placement snapshot, run first. They are the preflight, and nothing in
+  them is sent.
 - Then, in **one synchronous block** with no `await`, callback, timer or
   Promise resolution from its first statement to `send`:
-  - **one final owned read.** With tracking on it is `WitnessAccess.page`'s
-    own `Store.ownerRead` (ADR-016). With tracking off and at least one
-    admitted candidate it is one `bridge.source.decide`. That holds
-    first the one `issueAnswer` over every admitted candidate's read,
-    then the page's classification and link selection, through an
-    in-snapshot form of the page. The candidates exclude X, so this
-    issuance cannot change H;
+  - **one final owned read, always with a confirmed end** (ADR-016):
+    - `WitnessAccess.page`'s own `Store.ownerRead`: with tracking on, and
+      with tracking off when no genuine family target was admitted. That
+      includes zero candidates, `family: null`, a continuation and a
+      retained fallback;
+    - one `bridge.source.decide` with tracking off and at least one
+      admitted genuine family target. It holds first the one
+      `issueAnswer` over exactly those targets' reads, then the page's
+      classification and link selection, through an in-snapshot form of
+      the page. The targets exclude X, so this issuance cannot change H.
+
+    A refused read, or an end that cannot be confirmed, gives the
+    unavailable body and stores nothing;
   - classification of X's rows (section 4.2) and link selection;
-  - the final guards: H is still current, and every link's handle is
-    still current. A link whose generation was superseded meanwhile is
-    dropped, never replaced by the new generation;
+  - the final guards. If H is no longer current, every link is dropped
+    and the rows are still sent. Every link's handle (the pinned `HT`, or
+    the handle this answer issued) must still be current, or that link
+    is dropped. A dropped link is never replaced by the new generation;
   - serialization and `send(bytes)`.
 - The O3 position is stored only after the owned read has ended and been
   confirmed (ADR-016).
@@ -1938,7 +2001,9 @@ defined in one place.
 | `WitnessAccess.holds(handle, continuation)` | 12.4 |
 | `SessionMarkOwner.lend()` and the exported `keyId` derivation | 12.3 |
 | The Timeline owner hands X's refused admission record beside `journal-rule` (route-only) | 12.5 |
-| `WitnessFamilyReads` carries the candidates' plain native records (`id`, `parentID`, fork, `time.created`) and X's refused record. With tracking off it also carries the admitted reads; with tracking on, no admitted read | 12.5 |
+| Every `WitnessRequest` (first, continuation, retained fallback) carries `refused: { created, parentID, fork } \| null`, handed by the Timeline owner beside every `journal-rule`, independent of `family` | 4.2, 12.5 |
+| `WitnessFamilyReads` carries the candidates' plain native records (`id`, `parentID`, fork, `time.created`). With tracking off it also carries the admitted reads of genuine family targets only; with tracking on, no admitted read | 12.5 |
+| A synchronous, read-only `WitnessAccess` pin of `{T, gT, HT}` per candidate, taken before the first native await and used unchanged after it (tracking on) | 12.5 |
 | `WitnessAccess` selects tracking-on links through witness bindings and `registry.handleOf` (ARS-024 section 13 at `7bb8e39`), and takes the refused record's `created` for the refused-replacement row rule | 4.2, 12.5 |
 | An in-snapshot form of `WitnessAccess.page`, run inside one `bridge.source.decide` after the tracking-off family issuance | 12.5 |
 | `EngineeringHistory`'s read-only journal accessor | 12.7 |
@@ -1964,6 +2029,17 @@ with F4.
 and owner can then build in isolation against sections 1–8 and 11, and
 the composition against section 12. Review of sections 11 and 12 is
 pending; it does not lift ADR-014's F4 and F5 holds.
+
+**Owed before O3 links are ready: the contrary-evidence check at both
+link ends** (critic QA `3df72cb9` finding 1, concern `0696e570`). A peer
+direct author mark contrary to a generation after its issuance closes
+that generation's window, but `registry.current` does not show it. So "the
+handle is current and a row is shown" is not continuity evidence without
+a conflict check, at X's end and at the target's end. That rule belongs to
+ARS-024 section 7.4, and its owner (Session
+`ses_d75c8231affe841TStnYqt9cU7`) has been asked for it. Until it is
+written and reviewed, O3 **family links** in both modes are not ready for
+wiring. Rows, tokens and the order of section 12.5 do not depend on it.
 
 **O3 (critic QA `a4779e9c` findings 1–3, concern `0c357582`).** Sections
 4.2, 12.4 and 12.5 follow ARS-024 sections 7.2 and 7.4 at `7bb8e39`
@@ -2050,7 +2126,19 @@ here lifts a hold or activates O3.
   - the O3 first page reads at most `FAMILY_READ_BOUND` − 1 candidates
     and never reads X again;
   - a superseded reference, a refused replacement, a positive absence or
-    a transient failure of X gives no family links in either mode;
+    a transient failure of X gives no family links in either mode. A
+    superseded H still gets its rows;
+  - the refused-replacement row rule applies on a first page with
+    `family: null`, on an O3 continuation and on a retained fallback.
+    No second read of X is made on any of them;
+  - no O3 answer makes more than `FAMILY_READ_BOUND` native Session
+    reads, counting X's;
+  - **tracking on:** a target generation that becomes current during the
+    native `get`s, with the same `created`, is not linked; only the
+    pinned `HT` can be;
+  - **tracking off:** a candidate that is not genuine family gets no
+    placement read and no issuance. With zero admitted targets, the page
+    still runs in one `Store.ownerRead` with a confirmed end;
   - **tracking on:**
     - a moved parent and a moved child keep their links through their
       bindings and `handleOf`;
