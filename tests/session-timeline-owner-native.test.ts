@@ -1618,6 +1618,25 @@ describe("ARS-023 B8: the recipient capability is independent of tracking and ga
     nothingOptionalAsked(w, pages)
   })
 
+  test("the refusal handoff does not depend on the capability: disabled or omitted, a refused X is still the journal rule with its evidence, on a first and a later page, and nothing optional is asked", async () => {
+    for (const how of ["off", "omitted"] as const) {
+      const w = how === "omitted" ? new World({ recipientCapability: "omitted" }) : open()
+      if (how === "omitted") worlds.push(w)
+      else w.recipientsOn = false
+      const hx = long(w)
+      const first = await w.page(hx)
+      const evidence = rule({ created: w.rows.get(X)!.created })
+      w.hidden.add(X) // X's record is read and refused (it moved)
+      expect(await w.ask(hx), how).toEqual(evidence)
+      expect(await w.ask(hx, first.continuation), how).toEqual(evidence)
+      w.hidden.delete(X)
+      w.unplaced.add(X) // read, and refused by placement
+      expect(await w.ask(hx), how).toEqual(evidence)
+      w.unplaced.delete(X)
+      nothingOptionalAsked(w, [first])
+    }
+  })
+
   test("capable, tracking on, no candidate: a lookup that ran and found nothing is a recipients chain, with no host access, whatever the reader's state; a reader that fails with candidates is not", async () => {
     const empty = open()
     empty.recipientsDown = true // nothing is asked of it, so it is not consulted
