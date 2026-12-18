@@ -2,9 +2,12 @@ import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } f
 import { nativeInventoryPage } from "./native-inventory.js"
 import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
 import { startPlacementAdmission, type PlacementStarter } from "./dashboard-placement.js"
+import type { SharedReader } from "./placement-reader.js"
+import { bindSessionMarkOwner, type NativeSessionRecord, type SessionMarkOwner } from "./session-mark-owner.js"
+import { reportedChildLookupKey } from "./reported-child-mark.js"
 import { createSessionActions } from "./session-actions.js"
 import { createSessionJournal } from "./session-journal.js"
-import { hostCapability } from "./host-version.js"
+import { hostCapability, hostProfile } from "./host-version.js"
 import { preparePageRecording } from "./semantic-domain.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
 import { executeSemanticHistory, isSemanticHistoryOperation, semanticHistoryInputSchema, SEMANTIC_HISTORY_HELP } from "./semantic-history.js"
@@ -388,7 +391,11 @@ const specs = [
 // always constructs the default unavailable semantic route. `dashboardPlacement` is
 // the same kind of seam for the local site's placement source (ADR-011): the packaged
 // plugin always uses the production source, which binds the placement reader.
-export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticReadOwner?:NativeLedgerReadOwner,dashboardPlacement:PlacementStarter=startPlacementAdmission){return Plugin.define({
+// `sessionMarksGate` is the third seam of that kind (ADR-014 F3a): whether this composition may carry Session mark capture for the host version it
+// runs on. The packaged plugin always uses the release gate, the ADR-012 capability `session-fingerprint-read`, which no profile lists, so every
+// installed build is off. Only trusted qualification code outside `src/` passes another (a test pins that no source does).
+const releaseSessionMarksGate = (version: unknown) => hostCapability(version, "session-fingerprint-read")
+export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticReadOwner?:NativeLedgerReadOwner,dashboardPlacement:PlacementStarter=startPlacementAdmission,sessionMarksGate:(version: unknown) => boolean=releaseSessionMarksGate){return Plugin.define({
   id: "loom",
   async setup(ctx) {
     // A real OpenCode host may keep running after plugin setup fails.
@@ -410,6 +417,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     }
     try {
     const directory = await realpath(ctx.location.directory)
+    let marksGate = false
+    try { marksGate = sessionMarksGate(ctx.app?.version) === true && semanticOwner === undefined } catch { /* A gate that cannot answer is off. */ }
     const configuredPaths = configPaths(directory)
     const lifetime = new AbortController()
     const getConfig = (signal?: AbortSignal) => loadConfig(configuredPaths, decodeConfigYaml, undefined,
@@ -446,7 +455,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         if(filename!==semanticDeployment.state_path || (actionSQL.prepare("PRAGMA user_version").get() as {user_version:number}).user_version!==3)
           throw new SemanticReaderUnavailable()
       }
-      store = new Store(actionSQL, projectScope, !semanticOwner)
+      // ADR-014 F3a: the private mark objects are installed by the constructor alone, only when the composition's gate is on, and before the witness,
+      // the observer or learning exist. Off, the constructor runs exactly the statements it ran before (the fourth argument is absent).
+      store = new Store(actionSQL, projectScope, !semanticOwner, marksGate ? { sessionMarks: "install" } : undefined)
       // ADR-005 private witness: attached before any hook or tool can write, and
       // forgotten before the database closes. It only watches; it has no output.
       witness = SessionWitness.start(store)
@@ -508,8 +519,28 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       if (session.projectID !== ctx.location.project.id || typeof location.directory !== "string" || location.workspaceID !== ctx.location.workspaceID) return false
       try { return await realpath(location.directory) === directory } catch { return false }
     }
-    const owns = async (sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"]) =>
-      sessionIsLocal(payload(unwrapped(await ctx.session.get({ sessionID: sessionID }))))
+    // The native record this instance has just read and admitted for a Session, or undefined when it is not this instance's. The one read serves
+    // the ownership decision and, when Session marks are on, the capture of the same event (ADR-014 rule 3.1): there is no second host read.
+    const ownedNative = async (sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"]): Promise<NativeSessionRecord | undefined> => {
+      const session = payload(unwrapped(await ctx.session.get({ sessionID: sessionID })))
+      return await sessionIsLocal(session) ? session : undefined
+    }
+    const owns = async (sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"]) => (await ownedNative(sessionID)) !== undefined
+    // ADR-014 F3a Session marks. `markOwner` is absent until the placement source's ONE shared reader has bound AND the Store installed its private
+    // objects AND the key loaded; before that, and whenever any of them failed, every capture below is undefined and every write is as without marks.
+    let markOwner: SessionMarkOwner | undefined
+    const reviewedSqlite = (): string | undefined => {
+      const matching = hostProfile(ctx.app?.version)?.builds.filter(build => build.channel === ctx.app?.channel) ?? []
+      const versions = new Set(matching.map(build => build.sqliteVersion))
+      return versions.size === 1 ? [...versions][0] : undefined
+    }
+    const bindMarkOwner = (reader: SharedReader) => {
+      if (markOwner || !marksGate) return
+      const hostVersion = ctx.app?.version, sqliteVersion = reviewedSqlite()
+      if (typeof hostVersion !== "string" || sqliteVersion === undefined) return // No reviewed engine for this host: unqualified, so off.
+      markOwner = bindSessionMarkOwner({ qualification: { capability: "session-fingerprint-read", hostVersion, sqliteVersion },
+        store, reader, projectID: ctx.location.project.id, lifetime: lifetime.signal })
+    }
     const checkedSession = async (sessionID: string) => {
       const session = payload(unwrapped(await ctx.session.get({ sessionID: sessionID })))
       if (session.id !== sessionID || !await sessionIsLocal(session))
@@ -665,7 +696,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         if (child.id !== event.sessionID || child.parentID !== pending.parent ||
             child.agent !== pending.agent || !await sessionIsLocal(child))
           throw new Error("Native OQ prompt recipient is not the intended local child")
-        store.collaboration.bindRespondent(pending.question, event.sessionID, pending.agent)
+        store.collaboration.bindRespondent(pending.question, event.sessionID, pending.agent, undefined, markOwner?.origin())
         pending.bound = event.sessionID
       }))
       // This observes native decisions without changing effects, grants or rules.
@@ -687,8 +718,13 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
           }:spec.input)) as Parameters<typeof editor.add>[0]["input"],
           options: { namespace: "loom", codemode: true },
           execute: async (raw, toolContext) => {
-            if (!await owns(toolContext.sessionID)) throw new Error("This Loom instance does not own the Session location")
+            const callerNative = await ownedNative(toolContext.sessionID)
+            if (!callerNative) throw new Error("This Loom instance does not own the Session location")
             const input = payload(raw), actor: Actor = { session_id: toolContext.sessionID, agent: toolContext.agent }
+            // ADR-014 rules 3.1 and 3.5: the capture of the ACTOR's own write, from the native record read above and computed synchronously as the argument
+            // of the one synchronous Store call (never earlier, never across an await). The caller's own `action_id` decides explicit versus implicit.
+            const authorMarks = () => markOwner?.author(actor.session_id, callerNative)
+            const recordMarks = () => markOwner?.record(actor.session_id, callerNative, input.action_id !== undefined ? "explicit" : "implicit")
             if(spec.name==="history"&&isSemanticHistoryOperation(input.operation)){
               if(!semanticOwner||!semanticReadOwner||!semanticAcknowledgements)throw new SemanticReaderUnavailable()
               const read=nativeLedgerReadAuthority(ctx,toolContext,store,semanticDeployment,semanticAcknowledgements,semanticReadOwner,lifetime.signal)
@@ -2037,7 +2073,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
               }
               case "action":
                 if (input.operation === "list") result = store.list(input.offset as number | undefined)
-                else if (input.operation === "create") result = store.create(input.title as string, input.goal as string, actor)
+                else if (input.operation === "create") result = store.create(input.title as string, input.goal as string, actor, authorMarks())
                 else if (input.operation === "update") result = store.update(String(input.action_id), Number(input.expected_revision), { title: input.title as string | undefined, goal: input.goal as string | undefined, state: input.state as Parameters<Store["update"]>[2]["state"] })
                 else if (input.operation === "sessions") {
                   // The native inventory is a read-only, bounded page. It is not
@@ -2083,7 +2119,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 break
               case "plan":
                 if (input.operation === "read") result = store.plan(String(input.action_id), input.revision as number | undefined)
-                else if (input.operation === "save") result = store.savePlan(String(input.action_id), Number(input.expected_revision), input.nodes, actor)
+                else if (input.operation === "save") result = store.savePlan(String(input.action_id), Number(input.expected_revision), input.nodes, actor, authorMarks())
                 else throw new Error("Unknown plan operation")
                 break
               case "context": {
@@ -2100,7 +2136,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 }
                 const envelopeChars = JSON.stringify({ result: null, ...diagnostics }).length - 4
                 result = workContext(store, focus, snapshot.config.context.max_chars, actor.agent, {
-                  ...(input.action_id !== undefined || input.mode !== undefined || input.handoff_id !== undefined ? { selectForSession: actor.session_id } : {}), envelopeChars,
+                  ...(input.action_id !== undefined || input.mode !== undefined || input.handoff_id !== undefined ? { selectForSession: actor.session_id, selectMarks: authorMarks } : {}), envelopeChars,
                 })
                 break
               }
@@ -2168,7 +2204,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                       receiver.agent !== question.data.expected_agent || !await sessionIsLocal(receiver))
                     throw new Error("Respondent must be the intended native specialist child of this dispatching Session")
                   result = store.collaboration.bindRespondent(question.id, receiverID,
-                    receiver.agent as string, actor.session_id)
+                    receiver.agent as string, actor.session_id, markOwner?.origin())
                   break
                 }
                 if (input.operation === "answer") {
@@ -2185,17 +2221,17 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                       throw new Error("Answering Session is not a verified child of the dispatching Session")
                     verifiedParent = candidate.parentID as string
                   }
-                  const committed = witness.bound(actor.session_id, () => store.collaboration.answer(actor, answer, verifiedParent))
+                  const committed = witness.bound(actor.session_id, () => store.collaboration.answer(actor, answer, verifiedParent, authorMarks()))
                   result = await resumeAnswer(store, committed, async sessionID => {
                     const target = payload(unwrapped(await ctx.session.get({ sessionID })))
                     return target.id === sessionID && await sessionIsLocal(target)
-                  }, notice => ctx.session.synthetic(notice), AbortSignal.any([toolContext.signal, lifetime.signal]), lifetime.signal)
+                  }, notice => ctx.session.synthetic(notice), AbortSignal.any([toolContext.signal, lifetime.signal]), lifetime.signal, () => markOwner?.origin())
                   break
                 }
                 if (input.operation === "ask") {
                   if (input.recipient === undefined && input.session_id === undefined) {
                     if (input.review !== undefined) throw new Error("A review request requires a typed agent or role recipient")
-                    result = { ...witness.bound(actor.session_id, () => store.collaboration.execute(actor, input, focus)) as object, dispatch: QUESTION_DISPATCH,
+                    result = { ...witness.bound(actor.session_id, () => store.collaboration.execute(actor, input, focus, authorMarks())) as object, dispatch: QUESTION_DISPATCH,
                       guidance: input.blocking === true
                         ? "Recipient not contacted. Manual/native handling is required. If manual handling has been arranged, you may naturally yield for a response; blocking intent does not force a wait."
                         : "Recipient not contacted. Manual/native handling is required; continue your work and retrieve answers later." }
@@ -2304,7 +2340,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                     ...(route.expected_agent ? { expected_agent: route.expected_agent } : {}),
                     ...((verifiedSession ?? route.expected_session) ? { expected_session: verifiedSession ?? route.expected_session } : {}),
                     ...(route.expected_parent_session ? { expected_parent_session: route.expected_parent_session } : {}),
-                  }))
+                  }, authorMarks()))
                   const dispatch = await sendQuestion(store, stored, route, {
                     delegate: async (agent, parentID, questionID, prompt, background) => {
                       const native = (await ctx.tool.list()).find(info => info.name === "subagent")
@@ -2345,7 +2381,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                 if (["complete", "reopen"].includes(String(input.operation)) || (input.operation === "query" && input.view !== undefined && input.view !== "ledger")) {
                   // Presentation was validated above; collaboration owns only the query fields.
                   const { response_format: _responseFormat, ...query } = input
-                  result = witness.bound(actor.session_id, () => store.collaboration.execute(actor, input.operation === "query" ? query : input, focus))
+                  result = witness.bound(actor.session_id, () => store.collaboration.execute(actor, input.operation === "query" ? query : input, focus, input.operation === "query" ? undefined : authorMarks()))
                   if (input.operation === "complete") result = { ...payload(result),
                     workspace_cleanup: { status: "inspection-requested",
                       guidance: "Inspect loom_workspace inventory for this work. Preserve required output, resolve retained work and release stopped uses before removal. Completion neither deletes directories nor proves that consumers stopped." } }
@@ -2358,7 +2394,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
                     source_session_id: input.source_session_id as string | undefined, record_kinds: input.record_kinds as RecordQuery["record_kinds"],
                     through: input.through as number | undefined } : {}) })
                 else if (input.operation === "add") {
-                  result = witness.bound(actor.session_id, () => store.record(actor, focus, { kind: input.kind as Parameters<Store["record"]>[2]["kind"], statement: input.statement as string, evidence_ids: input.evidence_ids as string[] | undefined, artifact_refs: input.artifact_refs as string[] | undefined, verdict: input.verdict as string | undefined }))
+                  result = witness.bound(actor.session_id, () => store.record(actor, focus, { kind: input.kind as Parameters<Store["record"]>[2]["kind"], statement: input.statement as string, evidence_ids: input.evidence_ids as string[] | undefined, artifact_refs: input.artifact_refs as string[] | undefined, verdict: input.verdict as string | undefined }, recordMarks()))
                 } else throw new Error("Unknown record operation")
                 if (evidenceQuery) result = { ...payload(result), source_store_id: store.reviews.storeID }
                 break
@@ -2516,10 +2552,12 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       disposers.push(await ctx.tool.hook("execute.before", async event => {
         if (/^loom[_.]/.test(event.tool)) return
         try {
-          if (!await owns(event.sessionID)) return
+          // The one native read of this hook serves ownership and the start's author capture (ADR-014 rule 3.1).
+          const native = await ownedNative(event.sessionID)
+          if (!native) return
           const snapshot = await getConfig()
           if (lifetime.signal.aborted) { observer.captureGap(); return }
-          if (snapshot.config.ledger.capture === "automatic") witness.bound(event.sessionID, () => observer.before(event))
+          if (snapshot.config.ledger.capture === "automatic") witness.bound(event.sessionID, () => observer.before(event, markOwner?.author(event.sessionID, native)))
           else observer.skip(event)
           if (learning) {
             learning.automatic.dispatches.observe(event.sessionID, event.messageID)
@@ -2531,7 +2569,8 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       disposers.push(await ctx.tool.hook("execute.after", async event => {
         if (/^loom[_.]/.test(event.tool)) return
         try {
-          if (!await owns(event.sessionID)) return
+          const native = await ownedNative(event.sessionID)
+          if (!native) return
           const captureEnabled = (await getConfig()).config.ledger.capture === "automatic"
           if (lifetime.signal.aborted) return
           if (captureEnabled || observer.has(event)) {
@@ -2541,7 +2580,19 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
             const observed = event.status === "error"
               ? { ...event, error: { format: "loom-tool-error/v1", message: event.error.message } }
               : event
-            const record = witness.bound(event.sessionID, () => observer.after(observed, captureEnabled))
+            // ADR-014 section 7: a COMPLETED subagent finish names its child in `result.metadata.sessionID`. That string is a key for ONE guarded lookup,
+            // never authority: the child's own native record is read here (the only host read besides the caller's), and only a paired finish looks at all.
+            // An error or any other status has no key, so no read and no lookup. The capture itself is computed below, with no await before the write.
+            let reported: { parent: NativeSessionRecord; child: NativeSessionRecord } | undefined
+            const reportedID = markOwner?.state().status === "on" && event.tool === "subagent" && observer.has(event) ? reportedChildLookupKey(event) : undefined
+            if (reportedID !== undefined) {
+              try {
+                const child = payload(unwrapped(await ctx.session.get({ sessionID: reportedID as Parameters<typeof ctx.session.get>[0]["sessionID"] })))
+                if (child.id === reportedID && child.parentID === event.sessionID && await sessionIsLocal(child)) reported = { parent: native, child }
+              } catch { /* An unreadable child is an optional miss: the finish is written without the mark. */ }
+              if (lifetime.signal.aborted) return
+            }
+            const record = witness.bound(event.sessionID, () => observer.after(observed, captureEnabled, markOwner?.finish(reported)))
             if (record) learningRuntime?.notify(event.sessionID)
             if (record && record.data.attribution !== "captured-at-start") warn(`Evidence is unpaired (${record.data.attribution}). Inspect loom_record with operation=query, session_only=true.`)
             // Native skill loader result: provenance hint, not proof of model use.
@@ -2674,8 +2725,10 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     }
     // Workspace placement (ADR-011): the one source every dashboard route asks before it admits a Session. It never delays setup; until it binds,
     // and whenever it does not, the routes answer unavailable.
+    // The owner callback exists only when this composition's gate is on: the ONE shared reader that binds is offered once to the mark owner, no second
+    // reader is bound anywhere (ADR-014 F3a). Off, the owner's shape is exactly what it was.
     const placement = dashboardPlacement({ projectID: ctx.location.project.id, workspaceID: ctx.location.workspaceID, lifetime: lifetime.signal,
-      app: { version: ctx.app?.version, channel: ctx.app?.channel }, report: message => warn(message) })
+      app: { version: ctx.app?.version, channel: ctx.app?.channel }, report: message => warn(message), ...(marksGate ? { bound: bindMarkOwner } : {}) })
     // Neutral Session identities of this instance's own scope for the local site
     // (ADR-004). Project filter only: archived, child and unlinked Sessions are
     // included, and sessionIsLocal (real paths) decides admission, so aliases
@@ -2736,6 +2789,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       startupDispatch = "deny"
       placement.dispose() // Latches the placement source before anything else stops (ADR-011 section 4, "Stop gate").
       lifetime.abort()
+      markOwner?.close() // Zeroes the key before either database closes (the owner's own abort listener has already done so; this is idempotent).
       semanticAcknowledgements?.clear()
       await Promise.allSettled(disposers.map(d => d.dispose()))
       // Bun's default close defers cleanup to statement finalizers. This owner

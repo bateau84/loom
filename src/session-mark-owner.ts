@@ -1,10 +1,11 @@
 /**
  * ADR-014 F3a owner binding: the one place that turns a bound Store and a bound shared reader into the capture arguments the Store's and
- * the Collaboration's write paths already accept (`src/session-mark-capture.ts`). QUALIFICATION ONLY and DEFAULT OFF: no module under `src/`
- * imports this file (a test enforces it, as it does for `placement-qualification.ts`), `server.ts` and the package entry do not export it,
- * and there is no parameter, option, environment variable, configuration key or host capability that reaches it. The ADR-012 capability
- * `session-fingerprint-read` is not listed for any host profile, and listing it is a reviewed table change that this file does not make.
- * A later composition has to import it on purpose; until it does, no installed build can write a mark.
+ * the Collaboration's write paths already accept (`src/session-mark-capture.ts`). QUALIFICATION ONLY and DEFAULT OFF: the one importer is
+ * `src/plugin.ts`, which binds an owner only when its composition's `sessionMarksGate` is true (the release gate is the unlisted ADR-012
+ * capability `session-fingerprint-read`, listed by no profile, so every installed build is off), when the placement source's ONE shared
+ * reader has bound, and when the Store's constructor installed the private objects. There is no other parameter, option, environment
+ * variable, configuration key or host capability that reaches it, `server.ts` and the package entry do not export it, and listing the
+ * capability is a reviewed table change that this file does not make.
  *
  * What it owns, and nothing more:
  *  - Binding (rule 3.2, section 1 "Decided once"). A Store is bound once in its life: the first call claims it, whatever the outcome, so a
@@ -34,7 +35,7 @@
  * Private handling (OC-003). `state()`, every capture and every error carry no key, fingerprint, Session ID, slug or creation time beyond
  * the fingerprint bytes the Store must store. Nothing is logged. The owner holds no per-event state.
  */
-import { computeSessionFingerprint } from "./session-fingerprint.js"
+import { computeSessionFingerprint, type SessionFingerprint } from "./session-fingerprint.js"
 import type { FinishMarkCapture, OriginMarkCapture, RecordMarkCapture, SessionMarkAuthor, SessionMarkCapture } from "./session-mark-capture.js"
 import type { Store } from "./store.js"
 
@@ -54,7 +55,7 @@ export type SessionMarkReader = Readonly<{
   engine: Readonly<{ sqliteVersion?: string; failure?: unknown }>
   state(): "ready" | "latched" | "disposed"
   readLookup(
-    request: Readonly<{ kind: "ordinary"; sessions: readonly NativeSessionRecord[] }>, projectID: string,
+    request: Readonly<{ kind: "ordinary"; sessions: readonly NativeSessionRecord[] }> | Readonly<{ kind: "reported-child"; parent: NativeSessionRecord; child: NativeSessionRecord }>, projectID: string,
   ): Readonly<{
     lookup: Readonly<{ available: false }> | Readonly<{ available: true; results: ReadonlyMap<string, Readonly<{ state: "slug"; slug: string }> | Readonly<{ state: "mismatch" }>> }>
   }>
@@ -97,8 +98,14 @@ export type SessionMarkOwner = Readonly<{
   author(session: string, native: NativeSessionRecord): SessionMarkCapture | undefined
   /** For `Store.record` and the Collaboration's `reopen`: as `author`, plus how the Action was obtained (the caller's own knowledge). */
   record(session: string, native: NativeSessionRecord, provenance: RecordMarkCapture["provenance"]): RecordMarkCapture | undefined
-  /** For `Store.finishObservation`: a matched finish copies its start's marks and takes no fingerprint. */
-  finish(): FinishMarkCapture | undefined
+  /**
+   * For `Store.finishObservation`: a matched finish copies its start's marks and takes no fingerprint of its own author. With `reported` (ADR-014
+   * section 7, rule 2: only a COMPLETED subagent finish, whose lookup key the caller took from `result.metadata.sessionID`), the capture also carries the
+   * reported child's fingerprint, from ONE guarded snapshot that admits `parent` (the finish's own Session) and `child` independently, and only if the
+   * child is the parent's non-fork child with both stored creation times equal to the native ones. Any miss (not admitted, not its child, a fork,
+   * a time mismatch, a latched or unavailable reader, an invalid value) is a plain finish capture: the finish is still written, without the mark.
+   */
+  finish(reported?: Readonly<{ parent: NativeSessionRecord; child: NativeSessionRecord }>): (FinishMarkCapture & Readonly<{ reportedChild?: SessionFingerprint }>) | undefined
   /** For a record with no actor (`bindRespondent`, `annotateAnswerHandoff`): only the permitted copies of the origins it names. */
   origin(): OriginMarkCapture | undefined
   /** Zeroes the key and turns the owner off for good. Idempotent. */
@@ -170,6 +177,19 @@ export function bindSessionMarkOwner(binding: SessionMarkOwnerBinding): SessionM
     return result.kind === "fingerprint" ? result.fingerprint : undefined
   }
 
+  /** ADR-014 section 7, rule 2: the guarded `reported-child` snapshot, then F1 over the CHILD's id, slug and creation time (never the parent's). */
+  const reportedChildAtFinish = (parent: NativeSessionRecord, child: NativeSessionRecord): SessionFingerprint | undefined => {
+    const held = key
+    if (!held || typeof parent?.id !== "string" || typeof child?.id !== "string" || parent.id === child.id) return undefined
+    let lookup: ReturnType<SessionMarkReader["readLookup"]>["lookup"]
+    try { ({ lookup } = reader.readLookup({ kind: "reported-child", parent, child }, projectID)) } catch { return undefined } // The mark is optional (ARS-023 W3): a lookup exception keeps the finish.
+    if (!lookup.available) return undefined
+    const entry = lookup.results.get(child.id)
+    if (entry?.state !== "slug") return undefined // absent, not admitted, not the parent's non-fork child, or a different creation time
+    const result = computeSessionFingerprint(held, { id: child.id, slug: entry.slug, timeCreated: createdOf(child) })
+    return result.kind === "fingerprint" ? result.fingerprint : undefined
+  }
+
   const on = () => state.status === "on"
   const owner: SessionMarkOwner = {
     state: () => state,
@@ -183,7 +203,11 @@ export function bindSessionMarkOwner(binding: SessionMarkOwnerBinding): SessionM
       const author = authorAtEvent(session, native)
       return author ? { author, provenance } : { provenance }
     },
-    finish: () => (on() ? { copy: true } : undefined),
+    finish(reported) {
+      if (!on()) return undefined
+      const reportedChild = reported ? reportedChildAtFinish(reported.parent, reported.child) : undefined
+      return reportedChild ? { copy: true, reportedChild } : { copy: true }
+    },
     origin: () => (on() ? { copy: true } : undefined),
     close,
   }

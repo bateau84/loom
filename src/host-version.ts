@@ -15,7 +15,11 @@
  * The plugin SDK dependency version is a separate identity (package.json).
  */
 
-export type HostCapability = "dashboard-placement" | "dashboard-family" | "semantic-native-read" | "request-local-routing"
+/**
+ * `session-fingerprint-read` (ADR-014 F3a, ADR-012 section 6) is a NAME ONLY: no profile lists it, so `hostCapability` answers false for every
+ * version and no production process writes a Session mark. It is listed by a reviewed profile only after the release proofs of ADR-014.
+ */
+export type HostCapability = "dashboard-placement" | "dashboard-family" | "semantic-native-read" | "request-local-routing" | "session-fingerprint-read"
 
 export type ReviewedBuild = Readonly<{
   /** SHA-256 of the executable file the serving process runs (`/proc/self/exe`). */

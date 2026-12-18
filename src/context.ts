@@ -10,10 +10,11 @@ class MissingContextTask extends Error {
   }
 }
 
-type ContextOptions = { selectForSession?: string; envelopeChars?: number }
+/** `selectMarks` is ADR-014 F3a capture for the selection this read saves: asked for at the save itself (synchronous), omitted when marks are off. */
+type ContextOptions = { selectForSession?: string; selectMarks?: () => Parameters<Store["select"]>[2]; envelopeChars?: number }
 type SelectionFailure = { status: "save-failed"; warning: string; error: string; persisted: Focus | null | "unknown"; read_error?: string }
-function saveContextSelection(store: Store, session: string, focus: Focus): SelectionFailure | undefined {
-  try { store.select(session, focus); return undefined }
+function saveContextSelection(store: Store, session: string, focus: Focus, marks?: () => Parameters<Store["select"]>[2]): SelectionFailure | undefined {
+  try { store.select(session, focus, marks?.()); return undefined }
   catch (error) {
     let persisted: Focus | null | "unknown" = "unknown", readError: string | undefined
     try { persisted = store.selected(session) ?? null }
@@ -34,7 +35,7 @@ export function taskContextOrRecovery(store: Store, focus: Focus, maxChars = 160
     const context = readTaskContext(store, focus, maxChars, agent)
     // The read transaction has ended. A failed read never attempts selection, and
     // a failed save never retries retrieval or supplies the requested ref as saved.
-    const selection = options.selectForSession === undefined ? undefined : saveContextSelection(store, options.selectForSession, focus)
+    const selection = options.selectForSession === undefined ? undefined : saveContextSelection(store, options.selectForSession, focus, options.selectMarks)
     return renderTaskContext(context, budget, selection)
   }
   catch (error) {
@@ -361,16 +362,18 @@ export class Observer {
     this.continuity.startsAfterGap = true
     if (this.has(e)) this.captureGap()
   }
-  before(e: CaptureEvent) {
+  /** `marks` is ADR-014 F3a capture: the caller's own, computed immediately before this synchronous call. Omitted, the start is written as before. */
+  before(e: CaptureEvent, marks?: Parameters<Store["startObservation"]>[2]) {
     try {
       return this.store.startObservation({ session_id: e.sessionID, agent: e.agent }, {
         phase: "started", tool: e.tool, message_id: e.messageID, call_id: e.id,
         correlation_key: this.key(e), observer_epoch: this.epoch, input_digest: digest(e.input),
         capture_gap: this.continuity.pairingDegraded || this.continuity.startsAfterGap,
-      })
+      }, marks)
     } catch (error) { this.captureGap(); throw error }
   }
-  after(e: EndEvent, captureEnabled = true) {
+  /** `marks` as for `before`: a finish capture, which may carry a reported child (ADR-014 section 7). Omitted, the finish is written as before. */
+  after(e: EndEvent, captureEnabled = true, marks?: Parameters<Store["finishObservation"]>[4]) {
     // Avoid hashing disabled calls merely because their key once appeared in history.
     if (!captureEnabled && !this.has(e)) return undefined
     // Compute first. A digest/insert failure leaves all saved starts intact.
@@ -381,7 +384,7 @@ export class Observer {
       input_digest: digest(e.input), result_digest: digest(e.status === "completed" ? e.result : e.error),
       status: e.status,
       ...(learningWrapper ? { learning_purpose: "contains-evaluation" } : {}),
-    }, !this.continuity.pairingDegraded, captureEnabled)
+    }, !this.continuity.pairingDegraded, captureEnabled, marks)
     if (recorded && learningWrapper) this.continuity.learningGroups?.delete(group)
     return recorded
   }

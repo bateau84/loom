@@ -1,7 +1,7 @@
 import { test, expect, describe } from "bun:test"
-import { readFileSync } from "node:fs"
-import { createPlacementCheck, startPlacementAdmission } from "../src/dashboard-placement.js"
-import type { PlacementReader, PlacementResult, PlacementRow, PlacementUnavailable } from "../src/placement-reader.js"
+import { readFileSync, readdirSync } from "node:fs"
+import { createPlacementCheck, placementAdmissionOver, startPlacementAdmission, type PlacementOwner } from "../src/dashboard-placement.js"
+import type { PlacementBinding, PlacementReader, PlacementResult, PlacementRow, PlacementUnavailable, SharedReader } from "../src/placement-reader.js"
 import type { PlacementVerdict } from "../src/session-catalog.js"
 
 // ADR-011 section 6 (eligibility and consistency) and the "unknown is unavailable" rule, over a FAKE placement reader. No database, no
@@ -228,6 +228,66 @@ describe("the production source binds the reader and nothing else", () => {
   })
 })
 
+describe("the settle continuation offers the one bound reader to the owner (ADR-014 F3a, architect handoff 491a878b)", () => {
+  const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+  const sharedOf = (f: ReturnType<typeof fakeReader>): SharedReader => ({ ...f.reader, readLookup: () => { throw new Error("not used here") }, readRecipients: () => { throw new Error("not used here") } }) as unknown as SharedReader
+  const owner = (over: Partial<PlacementOwner> = {}): PlacementOwner & { reports: string[] } => {
+    const reports: string[] = []
+    return { projectID: PROJECT, workspaceID: undefined, lifetime: new AbortController().signal, app: { version: "2.5.1", channel: "latest" }, report: message => reports.push(message), reports, ...over }
+  }
+
+  test("the callback runs once, with the very reader that binds, after the stop check and BEFORE the reader is published to the check", async () => {
+    const f = fakeReader({ ses_a: { updated: 100 } }), shared = sharedOf(f)
+    const seen: unknown[] = []
+    let admission!: ReturnType<typeof placementAdmissionOver>
+    const o = owner({ bound: reader => {
+      seen.push(reader)
+      // Not yet published: a check made inside the callback still finds no source.
+      expect(admittedOf(admission.check([native("ses_a")]))).toBe("unavailable")
+    } })
+    admission = placementAdmissionOver(async () => ({ bound: true, reader: shared } as PlacementBinding), o)
+    await settle()
+    expect(seen).toEqual([shared])
+    expect(seen[0]).toBe(shared)
+    expect(admittedOf(admission.check([native("ses_a")]))).toEqual(["ses_a"]) // published after it
+    expect(o.reports.filter(m => m.includes("unavailable"))).toHaveLength(1) // the one check made inside the callback
+  })
+
+  test("an unbound source, a source that stopped before it bound, and a rejected binder never offer a reader", async () => {
+    const f = fakeReader({}), disposals: string[] = []
+    const shared = { ...sharedOf(f), dispose: () => { disposals.push("disposed") } } as SharedReader
+    const calls: string[] = []
+    const o = (name: string) => owner({ bound: () => { calls.push(name) } })
+    const unbound = placementAdmissionOver(async () => ({ bound: false, reason: "unsupported-host" } as PlacementBinding), o("unbound"))
+    const stopped = placementAdmissionOver(async () => ({ bound: true, reader: shared } as PlacementBinding), o("stopped"))
+    stopped.dispose() // before the binding settles
+    const rejected = placementAdmissionOver(async () => { throw new Error("boom") }, o("rejected"))
+    await settle()
+    expect(calls).toEqual([])
+    expect(admittedOf(unbound.check([native("ses_a")]))).toBe("unavailable")
+    expect(admittedOf(rejected.check([native("ses_a")]))).toBe("unavailable")
+    expect(disposals).toEqual(["disposed"]) // the stopped source latched the reader it bound, once, and handed it to no one (the callback list above is empty)
+  })
+
+  test("a throwing callback is contained with one fixed report, never an unhandled rejection, and the reader is still published", async () => {
+    const f = fakeReader({ ses_a: { updated: 100 } })
+    const o = owner({ bound: () => { throw new Error("SECRET-DETAIL ses_a /home/x") } })
+    const admission = placementAdmissionOver(async () => ({ bound: true, reader: sharedOf(f) } as PlacementBinding), o)
+    await settle()
+    expect(o.reports).toEqual(["Dashboard placement admission could not offer the reader to the owner (owner-failed)"])
+    expect(admittedOf(admission.check([native("ses_a")]))).toEqual(["ses_a"])
+  })
+
+  test("an owner without a callback is exactly the source it was: the reader is published and nothing is offered", async () => {
+    const f = fakeReader({ ses_a: { updated: 100 } })
+    const o = owner()
+    const admission = placementAdmissionOver(async () => ({ bound: true, reader: sharedOf(f) } as PlacementBinding), o)
+    await settle()
+    expect(admittedOf(admission.check([native("ses_a")]))).toEqual(["ses_a"])
+    expect(o.reports).toEqual([])
+  })
+})
+
 describe("static constraints", () => {
   const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8")
   const code = (file: string) => read(file).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
@@ -236,7 +296,8 @@ describe("static constraints", () => {
     const source = code("dashboard-placement.ts")
     expect([...source.matchAll(/^import .*$/gm)].map(match => match[0])).toEqual([
       'import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS } from "./placement-admission.js"',
-      'import { bindPlacementReader, type PlacementReader } from "./placement-reader.js"', 'import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"'])
+      // DELIBERATE PIN UPDATE (Action e3d57090, plugin capture): the type names of the one shared reader and of the binder's result, for the owner callback and the binder seam.
+      'import { bindPlacementReader, type PlacementBinding, type PlacementReader, type SharedReader } from "./placement-reader.js"', 'import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"'])
     // The section 6 predicate is not written here: this module calls the one shared function (which the F2 lookup calls too) and compares nothing itself.
     expect(source).not.toMatch(/workspaceType|timeUpdated|older-than-native|unexpected-row|native-record-incomplete|native-records-conflict|\.directory\b|\.updated\b/)
     expect(source.match(/bindPlacementReader\(/g)).toHaveLength(1)
@@ -246,6 +307,10 @@ describe("static constraints", () => {
     // The production source takes the owner's facts and nothing else: no host, path, mode, override or option reaches the binder.
     expect(source).toContain("export const startPlacementAdmission: PlacementStarter = owner =>")
     expect(source).toContain("bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime, app: owner.app })")
+    // The settle continuation lives in `placementAdmissionOver`, whose one production caller is `startPlacementAdmission` with the real binder.
+    expect(source.match(/placementAdmissionOver\(/g)).toHaveLength(2) // the definition and that one call
+    expect(source).toMatch(/startPlacementAdmission: PlacementStarter = owner =>\s*placementAdmissionOver\(\(\) => bindPlacementReader\(\{ workspaceID: owner\.workspaceID, lifetime: owner\.lifetime, app: owner\.app \}\), owner\)/)
+    for (const file of readdirSync(new URL("../src/", import.meta.url))) if (file.endsWith(".ts") && file !== "dashboard-placement.ts") expect(read(file), file).not.toContain("placementAdmissionOver")
   })
 
   test("the routes receive a verdict function only: none imports the placement module or the reader, or calls it, and the listener and page know nothing of placement", () => {

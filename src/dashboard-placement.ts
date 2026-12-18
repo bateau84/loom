@@ -1,5 +1,5 @@
 import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS } from "./placement-admission.js"
-import { bindPlacementReader, type PlacementReader } from "./placement-reader.js"
+import { bindPlacementReader, type PlacementBinding, type PlacementReader, type SharedReader } from "./placement-reader.js"
 import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"
 
 // Workspace-placement admission for the local site (ADR-011 sections 6 and 7).
@@ -17,7 +17,13 @@ import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"
 
 /** The owner's one placement source. `dispose` latches it first thing when the owner stops (ADR-011 section 4, "Stop gate"). */
 export type PlacementAdmission = Readonly<{ check: PlacementCheck; dispose(): void }>
-export type PlacementStarter = (owner: Readonly<{ projectID: string; workspaceID: string | undefined; lifetime: AbortSignal; app: { version: unknown; channel: unknown }; report(message: string): void }>) => PlacementAdmission
+/**
+ * `bound` exists only when the owner's Session mark capture is qualified (ADR-014 F3a): the owner's one callback for the ONE shared reader. The source
+ * calls it at most once, when the binding settles with a reader, after the stop check and before the reader is published to `check`; it never calls
+ * it for an unbound source. A throw is contained here (fixed report) and never reaches the settle continuation as a rejection.
+ */
+export type PlacementOwner = Readonly<{ projectID: string; workspaceID: string | undefined; lifetime: AbortSignal; app: { version: unknown; channel: unknown }; report(message: string): void; bound?(reader: SharedReader): void }>
+export type PlacementStarter = (owner: PlacementOwner) => PlacementAdmission
 
 /**
  * ADR-011 section 6 over the reader. `reader` is read on every call, so a source that is not bound yet (or never will be) is
@@ -61,17 +67,29 @@ export function createPlacementCheck(deps: { reader(): PlacementReader | undefin
 /**
  * The production source: binds the placement reader for THIS process (ADR-012 section 2: Linux, a reviewed build of a profiled version, `serve --stdio`,
  * default path; an owner that is itself in a workspace is refused) without delaying plugin setup. Until the binding settles, and for good when it
- * does not bind, every check is unavailable. It takes the owner's facts and the host's own `ctx.app` labels, and no host, path, mode or option: there is nothing to configure, and no service-mode or
+ * does not bind, every check is unavailable. It takes the owner's facts and the host's own `ctx.app` labels, and no host, path, mode or override: there is nothing to configure, and no service-mode or
  * override variant exists.
  */
-export const startPlacementAdmission: PlacementStarter = owner => {
+export const startPlacementAdmission: PlacementStarter = owner =>
+  placementAdmissionOver(() => bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime, app: owner.app }), owner)
+
+/**
+ * The source over one binder. QUALIFICATION AND TESTS ONLY as a seam: the only production caller is `startPlacementAdmission` above, which fixes the
+ * binder to the real host's; a test passes a binder over a synthetic host to exercise the same settle continuation (a test pins both).
+ */
+export function placementAdmissionOver(bind: () => Promise<PlacementBinding>, owner: PlacementOwner): PlacementAdmission {
   let reader: PlacementReader | undefined
   let disposed = false
-  bindPlacementReader({ workspaceID: owner.workspaceID, lifetime: owner.lifetime, app: owner.app }).then(
+  bind().then(
     binding => {
       if (!binding.bound) { owner.report(`Dashboard placement admission is not supported here (${binding.reason})`); return }
+      if (disposed) { reader = binding.reader; reader.dispose(); return } // Stopped before it bound: latched, and the owner is never offered it.
+      // The owner's capture binds to THIS reader and no other, before any check can use it.
+      if (owner.bound) {
+        try { owner.bound(binding.reader) } catch { owner.report("Dashboard placement admission could not offer the reader to the owner (owner-failed)") }
+      }
       reader = binding.reader
-      if (disposed) reader.dispose()
+      if (disposed) reader.dispose() // The callback may have stopped the owner.
     },
     () => owner.report("Dashboard placement admission could not be bound (bind-failed)"),
   )
