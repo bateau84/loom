@@ -452,6 +452,20 @@ export class EngineeringHistory {
    */
   sessionRetainedTimeline(input: TimelineInput): TimelineAnswer { return this.retainedTimeline.page(input) }
 
+  /**
+   * The lifetime's ONE retained journal, as the statistics owner reads it (ARS-025 section 12.7): the four read operations of `FamilyStatisticsDeps["journal"]`,
+   * bound to this history's own journal so its row and page limits stay defined in one place. Read-only: no operation of it writes.
+   */
+  get journal(): Pick<RetainedJournal, "ledgerBoundary" | "decide" | "statisticRows" | "statisticStarts"> {
+    const journal = this.retained
+    return {
+      ledgerBoundary: () => journal.ledgerBoundary(),
+      decide: (...args) => journal.decide(...args),
+      statisticRows: (...args) => journal.statisticRows(...args),
+      statisticStarts: (...args) => journal.statisticStarts(...args),
+    }
+  }
+
   /** The Store's largest ledger sequence: the read boundary a retained read takes BEFORE its asynchronous admission read (ADR-007). */
   ledgerBoundary(): number { return this.retained.ledgerBoundary() }
   /**

@@ -1,6 +1,5 @@
 import { requireDormantWriter, withOwnerSnapshots, SemanticReaderUnavailable } from "./semantic-reader.js"
 import { nativeInventoryPage } from "./native-inventory.js"
-import { createEntryHandles, createSessionCatalog, createSessionHandles, NATIVE_PAGE_LIMIT } from "./session-catalog.js"
 import { startPlacementAdmission, type PlacementStarter } from "./dashboard-placement.js"
 import type { SharedReader } from "./placement-reader.js"
 import { bindSessionMarkOwner, type NativeSessionRecord, type SessionMarkOwner } from "./session-mark-owner.js"
@@ -8,8 +7,7 @@ import { createRootsSourceBridge } from "./roots-source-bridge.js"
 import { createSessionRegistry } from "./session-registry.js"
 import { createSessionCapture } from "./session-capture.js"
 import { reportedChildLookupKey } from "./reported-child-mark.js"
-import { createSessionActions } from "./session-actions.js"
-import { createSessionJournal } from "./session-journal.js"
+import { composeDashboardOwners, createDashboardRoutes, type DashboardOwners } from "./dashboard-routes.js"
 import { hostCapability, hostProfile } from "./host-version.js"
 import { preparePageRecording } from "./semantic-domain.js"
 import { nativeLedgerReadAuthority, type NativeLedgerReadOwner } from "./semantic-native-read.js"
@@ -551,6 +549,9 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     })
     const sessionRegistry = createSessionRegistry({ signal: lifetime.signal, ledgerBoundary: rootsBridge.ledgerBoundary })
     const capture = createSessionCapture({ registry: sessionRegistry, source: rootsBridge.source, witness, owner: () => markOwner })
+    // ARS-025 section 12.1: the dashboard routes' owners, built ONCE, when the placement reader binds (`composeOwners`, below). Until then, and for good when it
+    // does not bind, every route answers unavailable.
+    let dashboardOwners: DashboardOwners | undefined
     const bindMarkOwner = (reader: SharedReader) => {
       if (markOwner) return
       const hostVersion = ctx.app?.version, sqliteVersion = reviewedSqlite()
@@ -563,6 +564,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     const offerReader = (reader: SharedReader) => {
       placementReader = reader
       if (marksGate) bindMarkOwner(reader)
+      dashboardOwners = composeOwners()
     }
     const checkedSession = async (sessionID: string) => {
       const session = payload(unwrapped(await ctx.session.get({ sessionID: sessionID })))
@@ -2754,68 +2756,26 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
         learningRuntime?.notify(receipt.sessionID)
       } catch (error) { warn(error) }
     }
+    // ARS-025 section 12.1 and 12.3: every owner of the dashboard routes is built ONCE per lifetime, over the instances above, when the placement reader has bound and
+    // the mark owner (if the gate admitted one) has settled, because the tracking presentation is decided then and never changes. `get` and `sessionIsLocal` are the
+    // one native admission read and path check every owner is given; `store.ownerRead` is the outermost Store read (ADR-016).
+    const composeOwners = (): DashboardOwners => composeDashboardOwners({
+      project: ctx.location.project.id, signal: lifetime.signal, registry: sessionRegistry, source: rootsBridge.source, store, db: actionSQL, witness,
+      tracking: markOwner?.state().status === "on", lend: () => markOwner?.lend(),
+      reader: () => placementReader,
+      hostVersion: () => ctx.app?.version, list: async query => payload(await ctx.session.list(query)),
+      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))), isLocal: sessionIsLocal, report: message => warn(message),
+    })
     // Workspace placement (ADR-011): the one source every dashboard route asks before it admits a Session. It never delays setup; until it binds,
     // and whenever it does not, the routes answer unavailable.
     // The owner callback is always passed (ARS-025 section 12.1): the ONE shared reader that binds fills the reader slot of the bridge and, only when this
     // composition's gate is on, is offered once to the mark owner. No second reader is bound anywhere (ADR-014 F3a). It runs no statement and grants nothing.
     const placement = dashboardPlacement({ projectID: ctx.location.project.id, workspaceID: ctx.location.workspaceID, lifetime: lifetime.signal,
       app: { version: ctx.app?.version, channel: ctx.app?.channel }, report: message => warn(message), bound: offerReader })
-    // Neutral Session identities of this instance's own scope for the local site
-    // (ADR-004). Project filter only: archived, child and unlinked Sessions are
-    // included, and sessionIsLocal (real paths) decides admission, so aliases
-    // are admitted and other locations or workspaces are not. No permission
-    // assertion, Session/agent identity or Store access is involved.
-    const dashboardHandles = createSessionHandles(lifetime.signal)
-    // One codec for entry handles (ADR-007): sealed under keys made now, so a restart invalidates every old handle.
-    const dashboardEntries = createEntryHandles(lifetime.signal)
-    const dashboardCatalog = createSessionCatalog({
-      signal: lifetime.signal,
-      handles: dashboardHandles,
-      list: async cursor => {
-        const native = payload(await ctx.session.list({ project: ctx.location.project.id, limit: NATIVE_PAGE_LIMIT,
-          ...(cursor !== undefined ? { cursor } : {}) }))
-        if (!Array.isArray(native.data)) throw new Error("Native Session list did not return a data array")
-        const next = payload(native.cursor).next
-        return { data: native.data, next: typeof next === "string" ? next : null }
-      },
-      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
-      isLocal: sessionIsLocal,
-      placement: placement.check,
-      report: message => warn(message),
-    })
-    // The Session journal (ADR-007): for a handle this catalog issued, the Session's own retained rows in the project Store,
-    // with admission (get + sessionIsLocal) checked on EVERY read. A Session that is no longer admitted keeps only the facts
-    // this instance's witness verified (ADR-005 section B, user rule 8ae14312). Parent/Child links are source-qualified for
-    // a host version whose profile lists dashboard-family; any other reported version withholds them.
-    const dashboardJournal = createSessionJournal({
-      signal: lifetime.signal,
-      handles: dashboardHandles,
-      entries: dashboardEntries,
-      witness,
-      history: store.engineeringHistory,
-      familyQualified: hostCapability(ctx.app?.version, "dashboard-family"),
-      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
-      children: async sessionID => {
-        const native = payload(await ctx.session.list({ project: ctx.location.project.id, directory, parentID: sessionID, limit: 50 }))
-        if (!Array.isArray(native.data) || native.data.length > 50) throw new Error("Native child Session list is not bounded")
-        return native.data
-      },
-      isLocal: sessionIsLocal,
-      placement: placement.check,
-      report: message => warn(message),
-    })
-    // Session–Action associations and saved Plans (ADR-006): the project Store's own ties, read through the owner's
-    // EngineeringHistory. The Plan route also reads the admission of the Sessions that reported its tasks (ADR-007 section 4).
-    const dashboardActions = createSessionActions({
-      signal: lifetime.signal,
-      handles: dashboardHandles,
-      entries: dashboardEntries,
-      history: store.engineeringHistory,
-      get: async sessionID => payload(unwrapped(await ctx.session.get({ sessionID }))),
-      isLocal: sessionIsLocal,
-      placement: placement.check,
-      report: message => warn(message),
-    })
+    // ARS-025 section 12: the route table the listener serves, over the ONE registry, bridge, reader slot, witness, entry codec and history of this
+    // lifetime. Its owners are built together when the placement reader binds, so the tracking presentation is decided once (section 12.3). The legacy
+    // Session table, catalog, journal and Actions owners are not built: a handle issued by another table would be unknown to the routes (section 12.2).
+    const dashboardRoutes = createDashboardRoutes({ live: () => !lifetime.signal.aborted && sessionRegistry.live(), owners: () => dashboardOwners })
     return Object.assign(async () => {
       startupDispatch = "deny"
       placement.dispose() // Latches the placement source before anything else stops (ADR-011 section 4, "Stop gate").
@@ -2827,7 +2787,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
       // must finish closing both databases before stopped-state backup can begin.
       try { learningDatabase?.close(true) } finally { database.close(true) }
       await disposeStartupGuard()
-    }, { captureCompanion, dashboardCatalog, dashboardJournal, dashboardActions, sessionWitness: witness, sessionRegistry, rootsSourceBridge: rootsBridge })
+    }, { captureCompanion, dashboardRoutes, sessionWitness: witness, sessionRegistry, rootsSourceBridge: rootsBridge })
     } catch (error) {
       startupDispatch = "deny"
       startupDenial = "LOOM_MODEL_ROUTING_STARTUP_FAILED: plugin initialization failed; native dispatch blocked"

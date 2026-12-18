@@ -11,7 +11,7 @@ import plugin from "../../server.js"
 export class NativeRejection { constructor(readonly reason: unknown) {} }
 
 /** Actual public plugin setup/storage with a simulated registration host, not a live CLI. */
-export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; hostVersion?: string; hostChannel?: string; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin } = {}) {
+export async function registeredLoom(initialSkills: any[] = [], options: { beforeSetup?: (directory: string) => Promise<void>; versionedHost?: boolean; hostVersion?: string; hostChannel?: string; directory?: string; stateHome?: string; permissionHooks?: boolean; core?: typeof plugin; list?: (query: any) => unknown } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "loom-tool-help-"))
   const previous = { state: process.env.XDG_STATE_HOME, config: process.env.OPENCODE_CONFIG_DIR }
   process.env.XDG_STATE_HOME = options.stateHome ?? join(directory, "state")
@@ -117,7 +117,7 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
       }],
     },
     session: {
-      list: async (query: any) => { nativeListRequests.push(query); return nativePages.get(query.cursor ?? "") ?? { data: [], cursor: { next: null, previous: null } } },
+      list: async (query: any) => { nativeListRequests.push(query); if (options.list) return options.list(query); return nativePages.get(query.cursor ?? "") ?? { data: [], cursor: { next: null, previous: null } } },
       synthetic: async (r:any) => { nativeInputs.push(r); if (nativeSynthetic.error !== undefined) throw nativeSynthetic.error; return {id:r.id ?? (r.metadata?.format === "loom-question-notice/v1" ? "msg_questionnotice" : undefined),sessionID:r.sessionID,type:"synthetic",delivery:r.delivery,payload:{text:r.text,description:r.description,metadata:r.metadata}} },
       create: async (r:any) => {
         sessionCreates.push(r)

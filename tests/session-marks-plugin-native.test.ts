@@ -902,10 +902,14 @@ describe("static constraints", () => {
     // F4 (ARS-025 section 12.1, deliberate update): the source's callback is ALWAYS passed and fills the reader slot; only the mark gate forwards the same reader to the one owner binding.
     expect(plugin.match(/bound: offerReader/g)).toHaveLength(1)
     expect(plugin.match(/bound: bindMarkOwner/g)).toBeNull()
-    expect(plugin).toMatch(/const offerReader = \(reader: SharedReader\) => \{\s*placementReader = reader\s*if \(marksGate\) bindMarkOwner\(reader\)\s*\}/)
+    // ARS-025 sections 12.1 and 12.3: once the reader slot is filled and the mark gate has decided, the callback composes the dashboard routes' owners, once.
+    expect(plugin).toMatch(/const offerReader = \(reader: SharedReader\) => \{\s*placementReader = reader\s*if \(marksGate\) bindMarkOwner\(reader\)\s*dashboardOwners = composeOwners\(\)\s*\}/)
     expect(plugin.match(/placementReader = /g)).toHaveLength(1) // ONE slot, ONE assignment
-    expect(plugin.match(/\.lend\(\)/g)).toHaveLength(1) // ONE lender call: the bridge's key, and nothing else of the composition borrows the key or its ID
+    // ARS-025 section 12.3 (deliberate update at the route assembly): every consumer of the one tracking decision derives from `lend()`. The plugin makes two lender calls, the
+    // bridge's key and the one `lend` it hands the route composition, whose `fingerprints()` takes the key ID through F1's derivation; neither names the key or the ID itself.
+    expect(plugin.match(/\.lend\(\)/g)).toHaveLength(2)
     expect(plugin).toContain("key: () => markOwner?.lend()?.key ?? null")
+    expect(plugin).toContain("lend: () => markOwner?.lend()")
     expect(plugin).not.toMatch(/\.keyId|markOwner\??\.key\(/)
     expect(plugin.match(/new Store\(/g)).toHaveLength(1)
   })

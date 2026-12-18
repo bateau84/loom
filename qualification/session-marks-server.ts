@@ -7,9 +7,7 @@ import { createLoomCore } from "../src/plugin.js" // qualification-only
 import { loomSkill } from "../src/skill.js"
 import { registerReviewCompanions, type CompanionReceipt } from "../src/review-companions.js"
 import { startDashboardListener } from "../src/dashboard-listener.js"
-import type { SessionActions } from "../src/session-actions.js"
-import type { SessionCatalog } from "../src/session-catalog.js"
-import type { SessionJournal } from "../src/session-journal.js"
+import type { DashboardRoutes } from "../src/dashboard-routes.js"
 const core = createLoomCore(undefined, undefined, undefined, () => true) // qualification-only: the one trusted composition parameter, sessionMarksGate
 
 // Optional registry replay errors must not unwind the OpenCode plugin group,
@@ -30,15 +28,15 @@ export default Plugin.define({
       const configuredPort = ctx.options?.dashboardPort
       const port = configuredPort === undefined ? 4319 : configuredPort
       if (typeof port !== "number") throw new Error("Dashboard port must be an integer from 1 to 65535")
-      // The listener serves only the catalog of the instance that wins the bind.
+      // The listener serves only the routes of the instance that wins the bind.
       // A core that failed startup has none; it must not take the port from a
       // healthy instance to show an empty "unavailable" site.
       const owner = cleanup && typeof cleanup === "function"
-        ? (cleanup as typeof cleanup & { dashboardCatalog?: SessionCatalog; dashboardJournal?: SessionJournal; dashboardActions?: SessionActions })
+        ? (cleanup as typeof cleanup & { dashboardRoutes?: DashboardRoutes })
         : undefined
-      const catalog = owner?.dashboardCatalog
-      if (!catalog) throw new Error("this instance has no Session catalog")
-      dashboard = await startDashboardListener(port, { catalog, journal: owner?.dashboardJournal, actions: owner?.dashboardActions })
+      const routes = owner?.dashboardRoutes
+      if (!routes) throw new Error("this instance has no dashboard routes")
+      dashboard = await startDashboardListener(port, routes)
     } catch (error) {
       warnOptional("dashboard listener unavailable", error)
     }

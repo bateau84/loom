@@ -221,6 +221,8 @@ button.disclose{min-height:44px}.coverage summary,.related summary,.stats>summar
 `
 
 // The fixed coverage passage of DS-004 "Fixed coverage wording" for each tracking presentation; the page chooses between the two by the owner's flag.
+// Without Part B (no reported-recipient lookup is available: ARS-025 section 12.3, "Disabled by default") the third sentence is the one DS-004 gives for that
+// state, in every view: initial, loaded, empty and witnessed. The recipient-capable passage is not offered while that capability is disabled.
 const coverageFor = (tracking: boolean) =>
   (tracking ? "Shows available Loom records in this project: " : "Shows what Loom recorded for this Session in this project: ") +
   "tool calls, skill and review-lens loads, and the agents' own records, oldest first, at the times Loom recorded them. It does not say where each step ran. " +
@@ -228,8 +230,7 @@ const coverageFor = (tracking: boolean) =>
   "and tool inputs, results and skill text are not kept. Dispatch prompt unavailable. Return unavailable." +
   (tracking ? " Loom tracks Session identity only in supported standalone runs. Matches are best effort: a replacement Session can have the same identifying details. " +
     "Provisional records may belong to an earlier Session." : "") +
-  " Only calls finished in supported standalone runs can show a reported recipient. The match is best effort. Plugins can change the report. " +
-  "It does not prove delivery, execution or completion. Host outcomes describe tool calls, not whether the assigned work succeeded."
+  " Dispatch calls aren't linked to child Sessions. Host outcomes describe tool calls, not whether the assigned work succeeded."
 
 const script = String.raw`
 ;(() => {
