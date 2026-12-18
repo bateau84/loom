@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-025 — Family dashboard projection and wire"
-description: "Exact response shapes for the family dashboard: the roots-only rail, the Timeline's merged fact and family-note sequence (dated, tied and unknown placement, usable titles, dispatch per ARS-023 B10, family mode), continuation and error outcomes, the inclusive Recorded activity answer (tools, skill loads, Team) with attribution partitions kept separate from coverage scope, owner handles and the page's return key, and the fixed limits. Maps each field to the components at f2743208 (native-family-inventory, occurrence-sequence, dispatch-recipient, dispatch-release, consolidated-statistics) and names the one component change: attribution partitions in consolidated statistics. Lets page and owner work proceed in parallel; no new route, gate or scope."
+description: "Exact response shapes for the family dashboard: the roots-only rail, the Timeline's merged fact and family-note sequence (dated, tied and unknown placement, usable titles, dispatch per ARS-023 B10, family mode), continuation and error outcomes, the inclusive Recorded activity answer (tools, skill loads, Team) with attribution partitions kept separate from coverage scope, owner handles and the page's return key, and the fixed limits. Maps each field to the components at f2743208 (native-family-inventory, occurrence-sequence, dispatch-recipient, dispatch-release, consolidated-statistics) and names the one component change: attribution partitions in consolidated statistics. Section 11 gives the Actions and Plan answers under an issued reference (O2): per-tie attribution, the Plan's association label, unchanged progress withholding, and Plan task links released only as fresh reporter controls. Section 12 fixes how every route shares one registry, one bridge and one EngineeringHistory per plugin lifetime. Lets page and owner work proceed in parallel; no new route, gate or scope."
 tags: [loom, dashboard, family, timeline, statistics, wire, specification]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -9,8 +9,9 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-025 — Family dashboard projection and wire
 
 **Status:** Proposed contract for parallel page and owner work, revised
-for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`. Not
-implemented. It adds no route, gate or scope. Integration stays under
+for reviewer findings `5f192d30` and `df7d70e8` on `1fa4a3f`, and extended
+by sections 11 and 12 for the route composition handoff (review
+pending). Not implemented. It adds no route, gate or scope. Integration stays under
 ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
 
 **Revision for `5f192d30` and `df7d70e8`.**
@@ -25,6 +26,16 @@ ADR-014's slice holds (F4, F5) and ARS-024's Confirmation.
 | `by_work` | Taken from the finest groups, never aggregated by visible label | 7 |
 | Exact observed wire | Example bodies | 10 |
 
+**Revision for the route composition handoff** (Action `e3d57090`,
+architect handback on `4bf5b1a`, base `35a03b8`). It closes two gaps that
+blocked wiring the routes onto one registry. No hold is lifted, nothing
+is implemented, and no grant is added.
+
+| Gap | Change | Where |
+| --- | --- | --- |
+| The Actions and Plan routes had no wire for O2: ADR-014 section 5 and DS-004 require qualified Action ties and Plan context to be labelled, and ADR-006's body has no attribution | The list sends each kept tie with its attribution; the Plan sends the Action's association attribution; both send `tracking`. Progress withholding is unchanged. A Plan task link is released only as an ARS-024 section 9 rule 2 reporter control | 11 |
+| The interface rulings for one registry lifetime were not recorded | One registry, bridge, reader slot, entry codec and EngineeringHistory per plugin lifetime; one handle space switched at once; one tracking decision; which table owns an O3 continuation; who reads the O3 first page's family and how its parent evidence is guarded; the entry route's reads; the statistics journal; the family capability assumption | 12 |
+
 ## What this does and why
 
 The family dashboard needs one wire contract that the owner and the page
@@ -34,7 +45,13 @@ can build at the same time:
   its children's family notes, with dispatch outcomes and reported
   recipients;
 - **Recorded activity** shows one inclusive answer for the Session and its
-  eligible descendants.
+  eligible descendants;
+- **Related Actions and Plan** show the Actions and Plans tied to the
+  lifetime the handle names, with each tie's attribution (section 11).
+
+Section 12 says how all of these routes share one Session registry for
+the life of the plugin, so a handle issued by one route means the same
+lifetime on every other route.
 
 The decisions already exist: ADR-013 (family read, sequence, continuation,
 walk), ARS-023 B8 and B10 (dispatch), ARS-024 (handles, release checks),
@@ -79,6 +96,15 @@ reads the chain again from the first page and refocuses link 2.
   activity across the family", "Recovery and continuity".
 - **ADR-013** rules 1–9; **ARS-023** B7, B8 and B10 at `2b1d7dc`;
   **ARS-024** sections 6, 9 and 13; **ARS-022** sections 1–6 and 8.6.
+- **ADR-014** section 5, rows "Action ties" and "O2", and **DS-004** "When
+  a Session moves or is replaced" and "Plan · what was intended": per-tie
+  and Plan-context labels, excluded different-lifetime ties, fresh
+  reporter links (section 11).
+- **ADR-006** wire, release block and independent exclusions, unchanged
+  except for the added keys; **ADR-007** section 4 cutoff and roster
+  loop, with condition 2 superseded as section 11.3 states.
+- **ARS-024** section 14.1 at `4416f5e` (one registry per lifetime) and
+  **ADR-016** (one outermost owned read per answer): section 12.
 
 ## 1. Common rules
 
@@ -94,7 +120,8 @@ reads the chain again from the first page and refocuses link 2.
   | `/catalog/session/statistics` | `{ "handle": string }` |
   | `/catalog/session` (select) | `{ "handle": string }` |
 
-  The entry, actions and plan routes are unchanged by this specification.
+  The entry, actions and plan routes keep their requests. Their bodies
+  change only as sections 4.4 (entry) and 11 (actions, plan) state.
   Select keeps its request and its success and unavailable bodies, and
   gains the `changed` body that ARS-024 section 6 already requires
   (section 2.1).
@@ -485,7 +512,8 @@ type WitnessFact = {
   at `f2743208`). Every later O3 page, and every fresh fallback answering
   a retained continuation, has `parent: null` and `children: []`. They are
   not retained-family notes, and an O3 body has no notes, recipients or
-  `family` key.
+  `family` key. Section 12.5 says who makes those first-page reads and
+  which evidence may name a parent.
 - **These are witness-only eligible links, not a header-grid exception.**
   Section 3 removes the header grid of family links from the retained
   Timeline. ARS-025 fixes only these O3 keys and their filtering. Their
@@ -558,7 +586,8 @@ The request stays `{ "handle": string, "entry": string }`. The body stays
 added key, `attribution`, after `work`. The owner method for the question
 link is `src/entry-question-link.ts` at `c1c64e0`. This section adds no
 permission: each rule below is ADR-014 section 5 ("Journal and entries")
-or ARS-024 sections 6 and 9.
+or ARS-024 sections 6 and 9. The route's reads, in order, are in section
+12.6.
 
 **Answer for X (ARS-024 section 6, fresh read).** First match wins:
 1. Unknown handle, or an entry handle that does not open for X:
@@ -877,7 +906,9 @@ partitions inside one budget:
 Two separate calls are not equivalent: a Session could fit one
 partition's budget and not the combined one. Without tracking the owner
 labels every fact `provisional` and serializes that block as `recorded`.
-That is the one interface change this specification requires.
+That is the one change to how statistics counts. Where statistics gets
+its journal is in section 12.7, and section 12.10 lists every seam the
+route composition adds.
 
 ## 8. Limits
 
@@ -892,6 +923,17 @@ That is the one interface change this specification requires.
 | Continuations kept | 64 per table | today | an evicted one is unavailable |
 | Title | 512 UTF-16 units | ARS-022 | longer is `null` |
 | Request body | 1,024 bytes | listener | 404 |
+| Actions page, tied Actions read | `SESSION_ACTIONS_LIMITS` (`src/engineering-history.ts:355`) | ADR-006 | `continuation`; over the tied bound: unavailable |
+| Action handles kept | `ACTION_HANDLE_BOUND` (`src/session-actions.ts:37`) | ADR-006 | a full table: unavailable, never evicts |
+| Actions continuations kept | `ACTIONS_CONTINUATION_BOUND` (`src/session-actions.ts:39`) | ADR-006 | an evicted one is unavailable |
+| Plan roster rereads | `PLAN_ROSTER_ATTEMPTS` (`src/session-actions.ts:35`) | ADR-007 section 4 | a roster that keeps moving: unavailable |
+| Plan task positions linked | `TASK_LINK_POSITIONS` (`src/retained-journal.ts:90`) | ADR-007 section 4 | over it: no task links, no signal |
+| Sessions in one bridge snapshot | `SNAPSHOT_IDS` (`src/placement-admission.ts:11`; `src/roots-source-bridge.ts:226`) | ADR-011 section 4 | more is an unavailable snapshot; sections 11.3 and 12.5 stay within it (at most `TASK_LINK_POSITIONS` reporters, at most `FAMILY_READ_BOUND` − 1 candidates) |
+| O3 first-page family reads | `FAMILY_READ_BOUND` (`src/session-journal.ts:34`), including X's own read | ADR-005 B1 | links past the bound are omitted, no signal (12.5) |
+
+The rows added for sections 11 and 12 name the existing constants rather
+than restate their values; those constants are the authority, and this
+specification changes none of them.
 
 No response states a limit, a raw count or which limit applied.
 
@@ -908,8 +950,13 @@ No response states a limit, a raw count or which limit applied.
   - all of it against fixture bodies built from these shapes, including
     `family: "unavailable"`, `tracking: false`, `changed`, `interrupted`,
     an O3 body on a later page, `scope: "own"` and a sum violation.
-- **Shared fixtures:** the bodies of section 10, plus one JSON body per row
-  of the tables in sections 4 and 7. Both sides test
+- **Owner, sections 11 and 12:** the Actions and Plan routes over
+  `SessionReferenceTies` and `ReporterControls`, and the composition
+  seams of section 12.10, with their route tests.
+- **Page, section 11:** the per-tie and Plan-context labels, and the
+  validation of the new keys.
+- **Shared fixtures:** the bodies of sections 10 and 11.5, plus one JSON
+  body per row of the tables in sections 4, 7 and 11. Both sides test
   against the same files.
 - **Not unblocked here:** activation, F4 and F5 integration (ADR-014 holds;
   ARS-024 Confirmation). ARS-024's pure-model gate passed (run `0c56429e`,
@@ -1077,10 +1124,518 @@ The shared fixtures of section 9 start from these bodies, with the
 shortened handles and continuations expanded to valid 64-character
 lowercase hexadecimal values.
 
+## 11. Related Actions and Plan under an issued reference (O2)
+
+**What changes for the reader.** Related Actions and the Plan view keep
+their content and their access rules. With tracking on, each tie in
+Related Actions gets an attribution label, and each Plan names how well its
+Action is tied to this Session. A tie that belongs to another lifetime is
+no longer shown. A Plan task links to the reporter's journal entry only
+when that reporter is freshly admitted and the report is matched to it.
+
+**Why.** ADR-014 section 5 (row "O2") and DS-004 ("When a Session moves or
+is replaced") require each Action tie and the relevant Plan context to be
+labelled, and different-lifetime ties to be excluded. ADR-006's bodies
+carry no attribution, so the page could not show the labels. The owner
+modules that classify ties (`src/session-reference-ties.ts`) and decide
+reporter controls (`src/session-reference-controls.ts`) exist at
+`35a03b8`, but no route serves them.
+
+**One normal example.** The reader opens Related Actions for handle hX.
+The owner resolves hX in the registry, classifies X's ties under hX's own
+reference and returns two Actions. "Fix cache expiry" has a `plan-save`
+tie that is `best-effort` and a `selection` tie that is `provisional`. The
+page shows each label beside its tie. The reader opens its Plan. The Plan
+answer says `attribution: "best-effort"`, because one tie is established.
+One task's last report was made by Session R. R is admitted fresh in this
+answer and its report's author mark matches R, so the task links to R's
+entry. Another task's report has no mark, so it shows the report without
+a link.
+
+**What stays as ADR-006 decided.**
+- The requests: `/catalog/session/actions` `{ "handle": string,
+  "continuation"?: string }` and `/catalog/session/plan` `{ "handle":
+  string, "action": string }`.
+- No native read of the viewed Session, no fresh placement check, and no
+  title: `session` is `{ "handle": string }` only (ARS-022 section 4).
+  Both routes, their unavailable body included, are title-neutral
+  (section 1).
+- Which Actions and which ties exist, the release block and the
+  independent exclusions. `EngineeringHistory.sessionActions` and
+  `sessionPlan` still decide them. Classification under the reference only
+  removes or qualifies; it never adds a tie, an Action or a link.
+- Order, page size, `plan.state`, the whole-revision Plan, optional node
+  keys, `plan.progress` and its one wording.
+
+### 11.1 Which reference classifies the answer
+
+- The request handle is resolved with `registry.resolve(handle)`. The
+  routes serve the reference it names, **superseded included**, inside its
+  own window W(G), by ARS-024 sections 6 (column "O2") and 7.2. A
+  superseded handle is not `changed` here and is never redirected to the
+  current generation. Nothing on the wire says that the reference is
+  superseded.
+- An unknown handle, an ended owner, or a registry that cannot answer
+  gives the one unavailable body.
+- Each tie is classified on its own basis (explicit, implicit, Plan
+  revision, current selection), as ADR-014 section 5 row "Action ties"
+  states and `session-reference-ties.ts` implements:
+
+  | Owner class | Wire `attribution` (tracking on) | Visible label |
+  | --- | --- | --- |
+  | `attributed` | `"best-effort"` | **Session attribution: best effort** |
+  | `qualified` | `"provisional"` | **Provisional · Session attribution not established** |
+  | excluded | the tie is not sent | none |
+
+- With tracking off (section 1), every kept tie has `attribution: null`
+  and no label is shown. Exclusion by window still applies, because it
+  needs no fingerprint. Missing marks alone never remove a tie (ADR-014
+  section 5, "Missing marks alone never revoke O2").
+- An Action left with no kept tie is not sent. Nothing says that a tie or
+  an Action was dropped.
+- **Action handles** stay keyed by (native ID, Action ID), with
+  `ACTION_HANDLE_BOUND`. A Plan request is accepted only when its Session
+  handle resolves to that native ID, and it is always classified under the
+  **request's own** handle. So the same Action handle, posted with an old
+  and a new generation handle for one Session, gives each its own
+  reference's answer.
+- **List continuations** are bound to the request's Session **handle**,
+  not to the native ID, and to the position. A continuation posted with any
+  other handle, even one for the same Session, is unavailable. One list
+  chain therefore never mixes two references' classifications.
+
+### 11.2 Wire
+
+```ts
+type Attribution = "best-effort" | "provisional" | null   // null exactly when tracking is false
+
+type ActionList = {                      // /catalog/session/actions; no "status" key
+  session: { handle: string }            // the request's own handle, as posted
+  tracking: boolean
+  actions: ActionSummary[]               // at most SESSION_ACTIONS_LIMITS.page
+  continuation: string | null            // 64 lowercase hex
+}
+type ActionSummary = {
+  handle: string
+  title: string
+  goal: string
+  state: "active" | "paused" | "completed" | "cancelled"  // src/model.ts:4, unchanged
+  ties: { tie: "activity" | "plan-save" | "selection"; attribution: Attribution }[]
+  plan: { state: "saved"; revision: number } | { state: "none" } | { state: "unavailable" }
+}
+
+type PlanAnswer = {                      // /catalog/session/plan; no "status" key
+  session: { handle: string }            // the request's own handle, as posted
+  tracking: boolean
+  action: { handle: string; title: string; attribution: Attribution }
+  plan: Plan                             // ADR-006's body, unchanged except last_report.entry (11.3)
+}
+```
+
+- **Closed key sets in this order**, as section 1 states for every body.
+  `ties` holds 1 to 3 objects, distinct, in the owner's fixed order
+  `activity`, `plan-save`, `selection`.
+- `action.attribution` is the best of the Action's kept ties under the
+  request's reference: `"best-effort"` when any kept tie is attributed,
+  otherwise `"provisional"` (`bestOf` in `src/session-reference-ties.ts`).
+  It qualifies the Plan's association with this Session, not the Plan's
+  text or progress.
+- **Unavailable.** Every `ReferenceTiesUnavailable` reason (`unknown-handle`,
+  `no-window`, `untied`, `classified`, `limit`, `defective`, `read-error`,
+  `drift`), every `sessionActions` or `sessionPlan` unavailability, a full
+  handle table and any unexpected error give `{"status":"unavailable"}`.
+  For the Plan route `untied` includes an Action that is tied to the
+  Session but not inside this reference's window.
+- **Progress withheld.** When `tiesOf` answers `classification:
+  "not-admitted"`, the Plan is sent with `progress: "withheld"`, no node
+  has a `progress` key and no task is linked, exactly as ADR-006 states
+  for an independently restricted status input. The progress shown is
+  withheld when either `tiesOf` or `sessionPlan` withholds it.
+
+### 11.3 Plan answer: reads, task links and release
+
+**Order of one Plan answer.** It keeps the roster loop of ADR-007 section
+4 and of `src/session-actions.ts` (`PLAN_ROSTER_ATTEMPTS`).
+
+1. Owner live; the Session handle resolves; the Action handle is in the
+   table and names the same native ID. Otherwise unavailable.
+2. `planRoster` in one `Store.ownerRead`: the deciding-report roster and
+   its distinct reporters. None are given beyond `TASK_LINK_POSITIONS`.
+3. For each reporter t: t's boundary read (ADR-007 section 4 condition
+   2), then `registry.observe()`, then `get(t)` and `isLocal`, with no
+   await between the observation and the `get` (ARS-024 I3a).
+4. One `bridge.source.snapshot` for every reporter whose read returned a
+   record. A reporter whose read, path check or snapshot failed is not
+   admitted. Only its positions lose their link (ADR-007 section 4).
+5. `hPost = bridge.ledgerBoundary()`, after the snapshot.
+6. One synchronous block, with no `await`, callback or timer:
+   1. the owner is live and the Session handle still resolves to the same
+      reference;
+   2. **one** `Store.ownerRead` (ADR-016) holds, in this order:
+      - `tiesOf({ handle, actionId })`: the gate and the Action's
+        attribution;
+      - `sessionPlan({ session_id, action_id, probed })`, with the
+        roster key and the boundaries of the admitted reporters;
+      - only when progress is shown and the Plan names task links:
+        `controls.decide({ candidates, hPost })`, with one candidate per
+        linked task (the reporter's read from step 4, the report's `seq`
+        and its eligibility in this read);
+   3. after the owned read has ended and been confirmed: `controls.release`
+      for each decided candidate, then serialize and write (12.9).
+7. `sessionPlan` answering `drift` restarts from step 2, at most
+   `PLAN_ROSTER_ATTEMPTS` times in all; after that the answer is
+   unavailable.
+
+**One snapshot, one outermost owned read.** ADR-006's release block
+requires the tie gate and the Plan read in one read snapshot. ADR-016
+makes the answer's outermost Store read a `Store.ownerRead`, which
+refuses a connection that is already in a transaction. So inside this
+answer `tiesOf`, `sessionPlan` and `controls.decide` run in the route's
+one owned read through forms that open only a nested `withOwnerSnapshots`
+(as `EngineeringHistory` does today), never a second `Store.ownerRead`.
+Called alone, `tiesOf` and `list` keep their own outermost owned read
+(ADR-016, table of sites). Registry issuance inside a dropped answer
+stays (ADR-016), and the release in step 6.3 never runs for it.
+
+**Task links.** `progress.last_report.entry` is `{ "session": <handle>,
+"entry": <entry handle> }`. It is sent only when ARS-024 section 9 rule 2
+holds for that task in **this** answer, and `release` agrees at the
+final synchronous release (V27b):
+- `session` is the generation handle this answer's issuance returned for
+  the reporter. It may differ from the request handle, also when the
+  reporter is the viewed Session itself. No Session is special-cased
+  (rule 5);
+- `entry` is sealed by the lifetime's one entry codec (12.1) and opens on
+  the entry route under that reporter handle (section 4.4);
+- otherwise the key is absent and the position stays exactly as read
+  (rule 3). No placeholder, reason or count is sent.
+- The reporter's admission and class never widen or change the viewer's
+  window, tie classes or `action.attribution` (rule 5).
+
+**Behavior that replaces the legacy Plan route.** These follow from
+ARS-024 section 9, already accepted; this section only places them on
+the wire.
+- The legacy route links the viewer's own reports without admission and
+  issues reporter handles from the legacy Session table
+  (`src/session-actions.ts:145–166`). Both stop. ADR-007 section 4
+  condition 2 ("R is S"), and condition 4's "shared Session table", are
+  superseded for this route by ARS-024 section 9 rules 2 and 5. DS-004
+  states the same rule: "Fresh reporter links still need current
+  admission."
+- So with tracking off, and for unmarked or legacy reports, no task is
+  linked (ARS-024 section 9 rule 3: "Unmarked and legacy records, K off
+  and an optional miss all withhold the control"). The report itself
+  stays visible.
+
+### 11.4 Page
+
+- **Related Actions.** Each tie shows its label in visible text in
+  reading order, beside the tie's own words (DS-004 "When a Session moves
+  or is replaced"). When all of one Action's ties carry the same value,
+  one shared label for that Action's tie line may replace the per-tie
+  labels, because that group is unambiguous (DS-004: "One shared label can
+  qualify an unambiguous group"). With `tracking: false` the line is
+  today's, with no label.
+- **Plan context.** Each Plan panel's heading, which names the Action and
+  the revision, carries the label for `action.attribution`. That applies
+  to the single-Plan view and to each panel of **Plans by Action**. With
+  `tracking: false`, no label.
+- **Unchanged wording.** "Progress isn't available for this Plan" for
+  `progress: "withheld"`. The Related Actions note for an unavailable
+  answer, which says this is not a statement that the Session has none.
+  A task without `entry` shows its last report without a control.
+- **Validation.** `tracking` is a boolean. Every `attribution` is `null`
+  exactly when `tracking` is false, and otherwise one of the two strings.
+  Each tie object has exactly `tie` and `attribution`. Any other shape is
+  handled as today's malformed Actions or Plan answer.
+- **Title-neutral.** No answer of these routes, including the unavailable
+  body, is a title observation (section 1).
+
+### 11.5 Example bodies
+
+**Related Actions, tracking on, one tie of each class.**
+
+```json
+{"session":{"handle":"h_X…"},"tracking":true,
+ "actions":[
+  {"handle":"a_1…","title":"Fix cache expiry","goal":"Stale reads stop after TTL","state":"active",
+   "ties":[{"tie":"plan-save","attribution":"best-effort"},{"tie":"selection","attribution":"provisional"}],
+   "plan":{"state":"saved","revision":3}},
+  {"handle":"a_2…","title":"Regression coverage","goal":"Cover the TTL path","state":"active",
+   "ties":[{"tie":"activity","attribution":"provisional"}],
+   "plan":{"state":"none"}}],
+ "continuation":null}
+```
+
+The page shows "saved the Plan · Session attribution: best effort" and
+"current selection · Provisional · Session attribution not established"
+for the first Action, and one shared provisional label for the second.
+
+**Related Actions, tracking off.**
+
+```json
+{"session":{"handle":"h_X…"},"tracking":false,
+ "actions":[{"handle":"a_1…","title":"Fix cache expiry","goal":"Stale reads stop after TTL","state":"active",
+   "ties":[{"tie":"plan-save","attribution":null}],"plan":{"state":"saved","revision":3}}],
+ "continuation":"c_1…"}
+```
+
+**Plan, one task linked to a fresh reporter, one not linked.**
+
+```json
+{"session":{"handle":"h_X…"},"tracking":true,
+ "action":{"handle":"a_1…","title":"Fix cache expiry","attribution":"best-effort"},
+ "plan":{"state":"saved","revision":3,"saved_by":"planner","progress":"shown","nodes":[
+  {"id":"fix","kind":"task","title":"Correct TTL (v2)","parent":"m1","depends_on":["repro"],
+   "progress":{"state":"needs-reconfirmation","last_report":{"kind":"completion","revision":2,"agent":"coder",
+     "recorded_at":"2026-12-15T12:07:00.000Z","entry":{"session":"h_R…","entry":"e_…"}}}},
+  {"id":"repro","kind":"task","title":"Reproduce stale reads","parent":"m1","depends_on":[],
+   "progress":{"state":"open","last_report":{"kind":"reopen","revision":2,"agent":"reviewer",
+     "recorded_at":"2026-12-15T12:30:00.000Z"}}}]}}
+```
+
+**Plan with progress withheld** (the ledger classification is not
+admitted, so only `plan-save` or `selection` ties were read).
+
+```json
+{"session":{"handle":"h_X…"},"tracking":true,
+ "action":{"handle":"a_1…","title":"Fix cache expiry","attribution":"provisional"},
+ "plan":{"state":"saved","revision":3,"saved_by":"planner","progress":"withheld","nodes":[
+  {"id":"fix","kind":"task","title":"Correct TTL (v2)","parent":"m1","depends_on":["repro"]},
+  {"id":"repro","kind":"task","title":"Reproduce stale reads","parent":"m1","depends_on":[]}]}}
+```
+
+Action handles are shortened as `"a_…"` and the reporter handle as
+`"h_R…"`; on the wire each is 64 lowercase hexadecimal characters.
+
+## 12. Route composition: one registry lifetime
+
+**What this fixes.** All dashboard routes share one Session registry for
+the plugin lifetime (ARS-024 section 14.1 at `4416f5e`). This section
+records the interface rulings that let the routes be wired onto it
+without each route inventing its own seam. It adds no route, gate or
+grant, and lifts no hold.
+
+**Why it matters.** A handle means one lifetime only if every route
+resolves it in the same registry. Tracking labels are honest only if
+every route reads the same tracking decision. And the 50-read family
+bound holds only if exactly one party makes those reads.
+
+The labels R1 to R6 in the headings name the rulings of the route
+composition handback (Action `e3d57090`), so review findings can cite
+them.
+
+### 12.1 One instance per plugin lifetime
+
+The composition (`createLoomCore`, `src/plugin.ts:398`) creates each of
+these exactly once per plugin lifetime, and hands the same instance to
+every route that needs it:
+
+| Instance | Used by |
+| --- | --- |
+| Roots source bridge and Session registry (ARS-024 section 14.1 at `4416f5e`) | rail, select, Timeline, O3 witness access, entry, statistics, actions, plan, and F5 capture |
+| Reader slot: the placement source's one shared reader, filled by the placement `bound` callback | the bridge |
+| `NativeFamilyInventory` | Timeline, statistics |
+| Entry codec (`EntryHandles`) | Timeline, entry, plan |
+| `EngineeringHistory` | Timeline, statistics (12.7), actions, plan |
+| `SessionMarkOwner`, or none when the mark gate is off | the tracking decision (12.3), F5 capture |
+
+- When F4 is wired, the placement `bound` callback is always passed. It
+  fills the reader slot, and it forwards to `bindMarkOwner` only when the
+  mark gate (`marksGate`) admits this host.
+- No route creates, replaces, resets or caches a second instance of any
+  row above, or looks up "the current one" later.
+- The capture corrections recorded after `4416f5e` (C2, C5 and C7) do not
+  change this shared lifetime.
+
+### 12.2 One handle space, switched at once
+
+- Every route that takes or issues a Session handle (rail, select,
+  Timeline, entry, statistics, actions, plan) resolves and issues it
+  through the registry of 12.1.
+- The legacy Session table (`createSessionHandles`) and the legacy
+  catalog, journal and actions owners (`dashboardCatalog`,
+  `dashboardJournal`, `dashboardActions`, `src/plugin.ts:2799`) leave the
+  listener **in the same change**.
+- **Why at once.** A handle issued by one table is unknown to the other,
+  so a mixed listener would make the page's own handles unavailable on
+  some routes. It would also give one Session two handles with different
+  meanings. No compatibility layer is added.
+
+### 12.3 One tracking decision (R2)
+
+- `SessionMarkOwner` gains `lend(): { key, keyId } | null`. It is non-null
+  only while the owner is on. `keyId` comes from F1's one derivation
+  (`src/session-fingerprint.ts:77`), exported, not copied.
+- Every consumer derives from it: the bridge's `key()` (ARS-024 section
+  14.1 "Key"), the Timeline and statistics `fingerprints()`, O3's
+  `tracking()` and the entry owner's tracking. With no mark owner,
+  tracking is off.
+- **Presentation** (`tracking` on the wire, section 1) is whether the
+  owner was on when the reader binding settled. It is decided once and
+  does not change in the lifetime (ADR-014 section 1, "Decided once").
+  The key is still lent per snapshot. If `lend()` later returns null,
+  `cur` is null, so items are unestablished and shown provisional; the
+  presentation does not flip.
+- The entry owner is built after the reader binding settles. Until then
+  every F4 route answers unavailable. Nothing observable is lost: with no
+  bound reader the bridge has no snapshot (ARS-024 section 14.1), so no
+  route of this lifetime can have admitted a Session or issued a handle
+  yet.
+
+### 12.4 O3: which table owns a continuation (R1)
+
+- `WitnessAccess` gains `holds(handle, continuation): boolean`. It is
+  synchronous and read-only, and is true only when the token is a key of
+  the O3 position table and is stored for that handle.
+- The Timeline route asks it first, and sets `instanceContinuation: true`
+  on the Timeline request only when it is true (section 4.1 step 3).
+- When the Timeline owner answers `journal-rule`, the route calls
+  `WitnessAccess.page` with:
+  - `entry: "first"` when the request had no continuation;
+  - `entry: "continuation"` when `holds` was true;
+  - `entry: "retained-fallback"` otherwise.
+- **Why.** Both tables issue the same 64-hex format, so only the O3 table
+  can say that a token is its own. The Timeline owner does not see that
+  table.
+
+### 12.5 O3 first page: who reads the family (R3)
+
+The **route** makes the native family reads of section 4.2, and passes
+them as `WitnessFamilyReads`. It reads them only when all of these hold:
+the entry is `"first"`; the host is a `dashboard-family` host (12.8); and
+`witness.hasRows(X)`. Otherwise it passes `family: null`, and no link is
+sent.
+
+**Candidates and reads.**
+- Candidates are `witness.sessions()` without X. The parent P (below)
+  comes first when P is among them, then the witness's order. At most
+  `FAMILY_READ_BOUND` − 1 are read, because that bound counts X's own
+  read. A link beyond the bound is omitted, with no signal (ADR-005 B1,
+  condition 3).
+- For each candidate: `registry.observe()` immediately before its `get`,
+  then `isLocal`. A candidate whose read fails is left out.
+- One `bridge.source.snapshot` covers every candidate whose read returned
+  a record. Then `hPost = bridge.ledgerBoundary()`.
+- If the snapshot or `hPost` fails, the route passes `family: null`.
+
+**X's parent evidence.**
+- The parent ID comes from the record that the Timeline owner's **own**
+  completed admission read of X returned when it refused X (section 4.1
+  step 5a). The owner hands that record to the route beside
+  `journal-rule`. It stays in the route and is never serialized.
+- When there is no such record, there is no parent link. That covers a
+  positive absence, a transient failure, and a read that did not
+  complete.
+- **Why not read X again.** A second read would break the
+  `FAMILY_READ_BOUND` count, and it could see a different record from the
+  one that decided the answer. Dropping the parent link instead would
+  weaken section 4.2 and ADR-005 B1.
+
+**Guards on that evidence.** They keep the record of an X that was not
+admitted from revealing ancestry that is not eligible here.
+- The record is used only when all of these hold:
+  - `record.id === X`;
+  - it is not a fork;
+  - its `time.created` equals the `created` of the request reference's
+    generation;
+  - the reference is current (`registry.current(handle)`).
+- **A superseded reference gets no family links at all:** `parent: null`
+  and `children: []`. Today's record and today's children belong to the
+  lifetime that X's ID names now, not to the reference's lifetime
+  (BR-013: never redirect, never combine).
+- **A parent link to P needs all of these:**
+  - P is a candidate the route read in this request;
+  - P is admitted by its own read and the snapshot;
+  - P has rows that are shown under P's own reference (section 4.2,
+    ARS-024 section 7.2);
+  - `P.created ≤ X.created`.
+
+  Otherwise there is no parent link, and nothing about P is sent. The
+  parent ID only chooses among Sessions that the reader could already open
+  here on their own evidence.
+- **A child link to c needs all of these:**
+  - c's record names X as `parentID`;
+  - c is not a fork;
+  - c is admitted, and its rows are shown under its own reference;
+  - `c.created ≥ X.created`.
+
+  The last condition mirrors ARS-024 section 8, where the child's shape is
+  bound to the parent's time (V35).
+- `WitnessAccess` still applies its existing filters
+  (`src/session-witness-access.ts:128–132`), and still caps the links at
+  `WITNESS_FAMILY_BOUND`.
+
+### 12.6 Entry route reads (R4)
+
+Before the entry owner's answer, the route reads in this order:
+1. `registry.resolve(handle)`, then `entries.open(entry, id)`.
+2. One `Store.ownerRead`. It takes the boundary and
+   `answerQuestionSession`, which says which Session asked the question.
+3. For X: `observe`, `get`, `isLocal`, and the bridge snapshot.
+4. Only when another Session t asked the question: t's boundary through
+   `Store.ownerRead`, then `observe`, `get` and the snapshot for t.
+5. `answer(...)`, inside the bridge's `decide` (ADR-016).
+
+Then:
+- A released entry is wrapped as `{ handle, title: releasedTitle(record) }`,
+  using X's record from step 3 (section 1, "Title observations").
+- `abandoned` and unavailable both give the one unavailable body.
+
+### 12.7 Statistics journal (R5)
+
+Statistics takes its `journal` from the lifetime's one `EngineeringHistory`.
+A read-only accessor exposes the existing private `RetainedJournal`
+(`src/engineering-history.ts:431,434`) as `Pick<RetainedJournal,
+"ledgerBoundary" | "decide" | "statisticRows" | "statisticStarts">`. That is
+`FamilyStatisticsDeps["journal"]` (`src/family-statistics.ts:82`). No
+second `RetainedJournal` is created, so its row and page limits stay
+defined in one place.
+
+### 12.8 Family capability (R6)
+
+- F4 is wired on a `dashboard-placement` host. The O3 family reads of 12.5
+  also need `dashboard-family`.
+- Every reviewed profile that lists `dashboard-placement` also lists
+  `dashboard-family` (`src/host-version.ts:106,120`). So no separate
+  runtime gate is added.
+- A pin test fails if a profile lists one capability without the other.
+  If that ever happens, reconsider this ruling.
+
+### 12.9 Write timing
+
+- Owners return Promises. The route serializes the answer and writes it
+  in the same continuation that receives the owner's result, with no
+  further `await`.
+- Before writing, the route checks `owner.live()` again. An owner that has
+  ended leaves the request to the route's existing abort handling
+  (section 4.1).
+- Continuations and Action handles are written to their owner tables only
+  after the owned read has ended and been confirmed (ADR-016).
+
+### 12.10 Seams this adds
+
+| Seam | Section |
+| --- | --- |
+| `WitnessAccess.holds(handle, continuation)` | 12.4 |
+| `SessionMarkOwner.lend()` and the exported `keyId` derivation | 12.3 |
+| The Timeline owner hands X's refused admission record beside `journal-rule` (route-only) | 12.5 |
+| `EngineeringHistory`'s read-only journal accessor | 12.7 |
+| `tiesOf`, `sessionPlan` and `controls.decide` callable inside the Plan answer's one owned read | 11.3 |
+| The capability pin test | 12.8 |
+| Removal of the legacy handle table and owners from the listener | 12.2 |
+
+No other component interface changes. The ADR-016 rewiring of the O2 sites
+(`src/session-reference-ties.ts:152,180`,
+`src/session-reference-controls.ts:75`) is separate work. It must keep the
+in-snapshot forms that 11.3 needs.
+
 ## Confirmation
 
 **Ready for downstream work** when this revision is reviewed. Page
-and owner can then build in isolation against sections 1–8.
+and owner can then build in isolation against sections 1–8 and 11, and
+the composition against section 12. Review of sections 11 and 12 is
+pending; it does not lift ADR-014's F4 and F5 holds.
 
 **Implemented conformance** needs:
 - owner route tests, for each body above, that the bytes have exactly the
@@ -1090,12 +1645,53 @@ and owner can then build in isolation against sections 1–8.
   combined budget is counted in both partitions, and the partitions add
   up to the unsplit figures;
 - DS-004's accessibility and responsive checks on the assembled page.
+- **Actions and Plan (section 11)**, as route tests on the fake host:
+  - a tie bound outside the reference's window is not sent, and an Action
+    left with no tie is not sent;
+  - a superseded handle gets its own window's answer, never `changed`,
+    and never the current generation's ties;
+  - a list continuation posted with another handle for the same Session
+    is unavailable;
+  - every `ReferenceTiesUnavailable` reason gives the exact unavailable
+    body;
+  - `classification: "not-admitted"` gives `progress: "withheld"` with
+    no node progress and no task link;
+  - a task link appears only when ARS-024 rule 2 holds; it is absent for
+    the viewer's own unmarked report, with tracking off, and when the
+    reporter's generation is superseded before the release (V27b);
+  - a roster that moves on every attempt is unavailable after
+    `PLAN_ROSTER_ATTEMPTS`;
+  - inside the Plan answer, the Store sees exactly one outermost owned
+    read, with the tie gate, the Plan read and the control decision
+    inside it.
+- **Composition (section 12):**
+  - one registry, bridge, entry codec and `EngineeringHistory` are
+    reachable through the composition's internal seam, and every route
+    holds the same instances;
+  - a handle issued by the rail resolves on every other route, and no
+    legacy handle table is reachable from the listener;
+  - an O3 continuation is served as O3, a retained one as a fresh
+    fallback, and a request without a continuation as a first page
+    (12.4);
+  - the O3 first page reads at most `FAMILY_READ_BOUND` − 1 candidates
+    and never reads X again;
+  - a superseded reference gets no family links;
+  - a parent that is not witnessed, not admitted, or created after X is
+    not linked; a child created before X is not linked (12.5);
+  - pin tests: every profile with `dashboard-placement` lists
+    `dashboard-family`; `TASK_LINK_POSITIONS` and `FAMILY_READ_BOUND` − 1
+    are each at most `SNAPSHOT_IDS`.
 
 **Reconsider** if:
 - ARS-023 B10 changes;
 - DS-004 adds wording for an established omission or for a per-instance
   tracking choice;
-- ARS-024 section 9's release mapping changes.
+- ARS-024 section 9's release mapping changes;
+- ADR-016's rewiring cannot keep the in-snapshot forms that section 11.3
+  needs;
+- a host profile separates `dashboard-placement` from `dashboard-family`
+  (12.8);
+- DS-004 changes where the Plan-context label sits.
 
 ## References
 
@@ -1111,3 +1707,16 @@ and owner can then build in isolation against sections 1–8.
   `src/retained-journal.ts`, `src/dashboard-listener.ts`.
 - Model QA `01cf4ea4` (approved); concern `017336b1` (ARS-024 V16
   shorthand, corrected with this specification).
+- Sections 11 and 12, read at `35a03b8`:
+  [ADR-006](../decisions/adr-006-session-action-associations-and-plans.md)
+  ("Routes and wire", "Release block"),
+  [ADR-007](../decisions/adr-007-retained-session-journal-and-entry-evidence.md)
+  section 4,
+  [ADR-005](../decisions/adr-005-live-witnessed-session-timeline.md)
+  "Family links (B1)",
+  [ADR-016](../decisions/adr-016-owner-read-transaction-containment.md),
+  ARS-024 section 14 at `4416f5e`; `src/session-actions.ts`,
+  `src/session-reference-ties.ts`, `src/session-reference-controls.ts`,
+  `src/session-witness-access.ts`, `src/session-timeline-owner.ts`,
+  `src/engineering-history.ts`, `src/family-statistics.ts`,
+  `src/host-version.ts`, `src/session-fingerprint.ts`, `src/plugin.ts`.

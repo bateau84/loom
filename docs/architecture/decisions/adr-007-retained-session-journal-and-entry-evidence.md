@@ -700,6 +700,15 @@ entry unavailable on open, and the page shows "This view changed".
 
 ## 4. Task report to journal entry (ADR-006 Part B)
 
+> **Superseded in part for the registry's handles:** ARS-024 section 9
+> rules 2 and 5 replace condition 2's "R is S" branch and condition 4's
+> shared Session table. Every reporter, the viewed Session included, needs
+> its own fresh admission and a matched report. Where this lands on the
+> Plan wire is
+> [ARS-025 section 11.3](../spec/ars-025-family-dashboard-projection-and-wire.md)
+> (review pending). Until that integration, the legacy route below is
+> what is implemented. The cutoff and the roster rules are unchanged.
+
 The Plan answer's `progress.last_report` gains `entry: { "session": <Session
 handle>, "entry": <entry handle> }` exactly when:
 
