@@ -1,0 +1,103 @@
+{
+  "session": {
+    "handle": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "title": "Fix cache expiry"
+  },
+  "scope": "inclusive",
+  "tracking": true,
+  "tools": {
+    "state": "counted",
+    "attributed": {
+      "tool_calls_recorded": 4,
+      "skill_tool_calls": {
+        "completed": 2,
+        "error": 0
+      },
+      "skill_loads": 2,
+      "by_skill": [
+        {
+          "skill": "sql",
+          "count": 2,
+          "content_check": {
+            "included": 2,
+            "not_included": 0,
+            "not_checked": 0
+          }
+        }
+      ],
+      "by_agent": [
+        {
+          "agent": "coder",
+          "count": 2,
+          "content_check": {
+            "included": 2,
+            "not_included": 0,
+            "not_checked": 0
+          }
+        }
+      ],
+      "by_work": [
+        {
+          "skill": "sql",
+          "agent": "coder",
+          "work": {
+            "action": "Cache",
+            "task": null
+          },
+          "count": 1,
+          "content_check": {
+            "included": 1,
+            "not_included": 0,
+            "not_checked": 0
+          }
+        },
+        {
+          "skill": "sql",
+          "agent": "coder",
+          "work": {
+            "action": "Cache",
+            "task": null
+          },
+          "count": 1,
+          "content_check": {
+            "included": 1,
+            "not_included": 0,
+            "not_checked": 0
+          }
+        }
+      ]
+    },
+    "provisional": {
+      "tool_calls_recorded": 1,
+      "skill_tool_calls": {
+        "completed": 0,
+        "error": 0
+      },
+      "skill_loads": 0,
+      "by_skill": [],
+      "by_agent": [],
+      "by_work": []
+    }
+  },
+  "team": {
+    "state": "counted",
+    "attributed": {
+      "entries": 6,
+      "by_agent": [
+        {
+          "agent": "coder",
+          "entries": 6
+        }
+      ]
+    },
+    "provisional": {
+      "entries": 2,
+      "by_agent": [
+        {
+          "agent": "coder",
+          "entries": 2
+        }
+      ]
+    }
+  }
+}

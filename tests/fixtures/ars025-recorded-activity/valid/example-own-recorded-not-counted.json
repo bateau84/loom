@@ -1,0 +1,23 @@
+{
+  "session": {
+    "handle": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "title": "Fix cache expiry"
+  },
+  "scope": "own",
+  "tracking": false,
+  "tools": {
+    "state": "not-counted"
+  },
+  "team": {
+    "state": "counted",
+    "recorded": {
+      "entries": 3,
+      "by_agent": [
+        {
+          "agent": "coder",
+          "entries": 3
+        }
+      ]
+    }
+  }
+}

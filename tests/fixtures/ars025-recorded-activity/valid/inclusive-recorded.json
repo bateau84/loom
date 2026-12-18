@@ -1,0 +1,116 @@
+{
+  "session": {
+    "handle": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "title": "Release preparation"
+  },
+  "scope": "inclusive",
+  "tracking": false,
+  "tools": {
+    "state": "counted",
+    "recorded": {
+      "tool_calls_recorded": 3,
+      "skill_tool_calls": {
+        "completed": 1,
+        "error": 1
+      },
+      "skill_loads": 5,
+      "by_skill": [
+        {
+          "skill": "plan",
+          "count": 1,
+          "content_check": {
+            "included": 0,
+            "not_included": 0,
+            "not_checked": 1
+          }
+        },
+        {
+          "skill": "review",
+          "count": 4,
+          "content_check": {
+            "included": 2,
+            "not_included": 1,
+            "not_checked": 1
+          }
+        }
+      ],
+      "by_agent": [
+        {
+          "agent": "lead",
+          "count": 3,
+          "content_check": {
+            "included": 1,
+            "not_included": 1,
+            "not_checked": 1
+          }
+        },
+        {
+          "agent": "worker",
+          "count": 2,
+          "content_check": {
+            "included": 1,
+            "not_included": 0,
+            "not_checked": 1
+          }
+        }
+      ],
+      "by_work": [
+        {
+          "skill": "plan",
+          "agent": "worker",
+          "work": null,
+          "count": 1,
+          "content_check": {
+            "included": 0,
+            "not_included": 0,
+            "not_checked": 1
+          }
+        },
+        {
+          "skill": "review",
+          "agent": "lead",
+          "work": {
+            "action": "Release prep",
+            "task": "t1"
+          },
+          "count": 3,
+          "content_check": {
+            "included": 1,
+            "not_included": 1,
+            "not_checked": 1
+          }
+        },
+        {
+          "skill": "review",
+          "agent": "worker",
+          "work": {
+            "action": "Release prep",
+            "task": null
+          },
+          "count": 1,
+          "content_check": {
+            "included": 1,
+            "not_included": 0,
+            "not_checked": 0
+          }
+        }
+      ]
+    }
+  },
+  "team": {
+    "state": "counted",
+    "recorded": {
+      "entries": 9,
+      "by_agent": [
+        {
+          "agent": "lead",
+          "entries": 5
+        },
+        {
+          "agent": "worker",
+          "entries": 4
+        }
+      ]
+    }
+  }
+}
