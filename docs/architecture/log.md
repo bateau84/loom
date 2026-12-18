@@ -8,6 +8,9 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Added [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md), the family dashboard projection and wire contract for parallel page and owner work (against `1851ccd`, ADR-013, ARS-024, ARS-023 `2b1d7dc`, DS-004 `5922dc8a`, requirements `ed95113b`, components at `f2743208`). It adds no route, gate or scope; the one component change is attribution partitions in `consolidateStatistics`. ADR-013 points to it.
+- Qualified the V16 shorthand in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) (concern `017336b1`): neither class gives a cross-Session control; a same-Session link is refused for different and allowed for an eligible unestablished record. Documentation only.
+
 - Ruled in [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) rule 3.5 on F3a `e4abd2b` (over `f2743208`):
   - actor versus origin: only the actor gets a direct `author` mark; `system` records have none;
   - the closed `ref:` list: `ref:question_id` on answers and respondent bindings, and `ref:answer_id` and `ref:question_id` on answer-resume annotations, each copied only from the source's author mark;

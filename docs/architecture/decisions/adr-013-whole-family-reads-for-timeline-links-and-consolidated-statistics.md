@@ -14,6 +14,8 @@ operator's decision `9d6784a9` (Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
   design, amended).
 
 Nothing is implemented, reviewed after this revision, installed or published.
+The wire contract for the rail, the Timeline and Recorded activity is
+[ARS-025](../spec/ars-025-family-dashboard-projection-and-wire.md) (proposed).
 
 **Authorities.**
 - BR-010, BR-012, BR-013 and OC-003 at `ed95113b` (result `d9fe4780`).

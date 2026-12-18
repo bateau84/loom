@@ -66,7 +66,7 @@ each concern; section 10 says how each converts.
 | G1: restart aliasing of `(id, g)` (model-only; QA `993df373` dismisses it as a production failure) | The production guard is the owner's liveness plus issued handles: one registry per owner lifetime, never cleared and reused; an aborted answer is abandoned; no check compares `(id, g)` across an `await` | 2 (I3), 9 | V37 |
 | G2 and the I3b batching gap (`702f6c94`): equal reads with different pairs, one known and one null fingerprint, a masked later conflict, a mismatch beside a slug | One coherent result per ID. Conflicts are checked across **every** pair of reads; then `mismatch` gives T7; otherwise the **newest** read with a known fingerprint, else the newest read, is the one representative, and all its fields come from that read. Known fingerprints under different key IDs conflict. Same result in every read order | 2 (I3b) | V38–V40 |
 | Stale-equal A→B→A (`702f6c94`): an answer that began before G was created, finishing with a fingerprint equal to G's and to an earlier generation's, received G's handle by T2 | T6 is evaluated **before** T2. A `same` observation with `startObs < G.obs`, for `G.g ≥ 1` and G not separable, is stale: no handle, no binding. When G is separable, the read can only be G's lifetime, so T2 stands | 5 | V42 |
-| V16 versus a comparable unequal mark (`3eb1c94e`) | An unestablished history stops **equal** from meaning matched; a comparable **unequal** mark stays different. Neither gives a link or a control | 7.3 | V16 |
+| V16 versus a comparable unequal mark (`3eb1c94e`) | An unestablished history stops **equal** from meaning matched; a comparable **unequal** mark stays different. Neither gives a cross-Session control; a same-Session link (rule 1) is refused for different and allowed for an eligible unestablished record | 7.3 | V16 |
 | Control evidence inputs (`3eb1c94e`) | Rule 2 also needs r eligible in this answer's own read, and r's mark to be its **direct author** mark; a copied, Plan or focus mark never counts. The model's record input carries the mark's kind, and the decision is derived from the inputs | 9 | V23, V27, V43 |
 | Vector input consistency (`3eb1c94e`) | One label per (id, slug, created); `mismatch` or `absent` means `cur` null; a written row or mark has `seq > hPre`; marks are immutable; synthetic robustness inputs are marked and never cited as proof | 10 | V17b, V28 |
 | F2 fixture `9e56b59` still accepts U+FFFD (`3eb1c94e`) | The fixture's slug check and its test move to V34 before F2 is consumed (F2 owner) | 8 | V34 |
@@ -501,9 +501,11 @@ stays **different** whatever the history (concern `3eb1c94e`). A mismatch
 does not depend on the history: the history only decides whether equal
 can mean matched. This is ADR-014's "Comparable and unequal is different
 whatever the history" and `classifyAttribution` in
-`src/session-fingerprint.ts` (`46e055e`). Neither class gives a link or a
-control. A control needs matched (section 9, rule 2), and a same-Session
-link is refused for different (rule 1, V26).
+`src/session-fingerprint.ts` (`46e055e`). Neither class gives a
+cross-Session control: a control needs matched (section 9, rule 2). A
+same-Session link (rule 1) is refused for **different** and allowed for an
+eligible **unestablished** record, equal or unmarked (V26; concern
+`017336b1`).
 
 A recurrence in history [A, B, A] with current A gives unestablished, as
 today. A delayed finish matched exactly to its start takes the start's
@@ -866,7 +868,7 @@ ADR-014 sections 4–6. Notation:
 | V14 E3 equal not-L entry | B@1. `iss(100,A,1)` → H. A@2, B@4 | O2(H): `loM` = 1, `upM` = 4 |
 | V15 Plan and focus `ledger_hw` | G0 = `iss(100,null,10)`. `iss(200,A,20,21)` → T4: G0 `closeHw` 20; G1 `issuedHw` 20, `openHw` 21, not separable. Marks X@5 and X@40 under the same key | Under G0 (`fp` null, so no mark is contrary): only `up` = 20, so h = 19 is inside (qualified) and h = 20 excluded. Under G1: `loM` 5, `upM` 40, `lo` 21, so h = 21 is excluded (a Plan, not an explicit ledger tie), h = 22 inside and h = 40 excluded. A legacy Plan without a mark is excluded under both |
 | V15b no bound is not 0 | G0 = `iss(100,A,0)`, no marks. A Plan with h = 0, and a legacy Plan without a mark | Both inside: every bound is none (`1e95c2f4`) |
-| V16 unestablished history | Duplicate `seq` across two keys. Items: one whose own mark is comparable and equal to `cur`, one whose mark is comparable and unequal | W empty: O2 and O3 show nothing for that reference. Fresh routes are served: the equal item is **unestablished**, never matched; the unequal item is **different**. Neither gives a link or a control |
+| V16 unestablished history | Duplicate `seq` across two keys. Items: one whose own mark is comparable and equal to `cur`, one whose mark is comparable and unequal | W empty: O2 and O3 show nothing for that reference. Fresh routes are served: the equal item is **unestablished**, never matched; the unequal item is **different**. Neither gives a cross-Session control. A same-Session link is allowed for the equal item if it is eligible, and refused for the unequal one |
 | V17 O3 | Witness rows bound to {i,0} @3, {i,1} @4, and an unbound row @5. O3(H0) with W = (0, 6) | @3 shown, @4 excluded, @5 qualified |
 | V17b unbound on T3 | G0 `fp` null. A capture whose `issue` is T3, with `hPre` 8, writes witness row w@9 with its own direct mark X | w is unbound, and G0's `fp` is null, so w is **excluded** under O3(H0): it cannot inherit G0 by ID. X is not contrary (F1) |
 | V18 restart | Any handle after the abort signal | Unknown on every route |
