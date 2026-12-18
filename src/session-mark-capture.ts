@@ -1,0 +1,137 @@
+/**
+ * ADR-014 F3a, Store-side capture plumbing only (rules 3.1 to 3.3, "Rules by record"): what the Store writes beside a record, a selection
+ * or a Plan revision when a caller **explicitly supplies** private marks. Isolated preparation: DEFAULT OFF and NOT ACTIVATED.
+ *
+ *  - Every Store entry point takes its marks as an optional last argument. Omitted, the Store runs exactly the statements it ran before:
+ *    no savepoint, no schema probe, no mark read. Nothing constructs a capture argument outside tests: no plugin handler, hook, reader,
+ *    capability, startup step or Store constructor does. The private objects are created by `installSessionMarkSchema`, which the
+ *    Store constructor does not call, so a Store without them records exactly as before (a capture on it writes no mark).
+ *  - The Store never reads a native record, a slug or a key. The caller supplies the author's fingerprint and key ID (F1 computes them,
+ *    F2 reads the inputs); a mark of a different record is copied from the Store's own earlier mark, never recomputed.
+ *  - Marks are written in the record's own write transaction through `writeSessionMarks`, so a mandatory failure (busy, I/O, full,
+ *    corruption) fails the whole write as it would without tracking, and an optional one keeps the record. A failed savepoint cleanup is
+ *    `SessionMarkCleanupError` there; here it becomes `SessionMarkWriteError`, whose message is fixed and which carries no `cause`, so
+ *    neither a SQLite message nor a wrapped value leaves the Store. The Store's own transaction then rolls the whole write back.
+ *
+ * Not covered here, and why (ADR-014 section 2): an answer's reference copy (`ref:<field>` names no field in the ADR), the reported-child
+ * mark (F3b) and every reader or route.
+ */
+import { timingSafeEqual } from "node:crypto"
+import type { Focus } from "./model.js"
+import {
+  SessionMarkCleanupError, planMarkSubjectId, readSessionMark, writeSessionMarks,
+  type MarkBasis, type MarkWriteResult, type SessionMark, type SessionMarkInput, type StoredMark,
+} from "./session-lifetime-marks.js"
+import type { SQL } from "./store.js"
+
+const FP_BYTES = 32
+const KEY_ID_BYTES = 8
+
+/** The author's own fingerprint at the event, and the key that made it. Synthetic in this slice; F1 computes real ones. */
+export type SessionMarkAuthor = Readonly<{ fp: Uint8Array; keyId: Uint8Array }>
+/**
+ * Tracking is on for this event. `author` is absent when no fingerprint was obtained (an optional miss): the record is still written, no
+ * direct mark exists and nothing is blocked (rule 3.3, "Nothing else blocks"). A mismatch evaluates only the author's fingerprint against
+ * the current selection mark.
+ */
+export type SessionMarkCapture = Readonly<{ author?: SessionMarkAuthor }>
+/**
+ * For an ordinary record. `provenance` is how the caller obtained the Action: `explicit` when the call named `action_id` (the author's
+ * own act: never checked, never inherited), `implicit` when the saved selection was applied (checked, and copied as the record's
+ * selection mark). Only the caller knows which; the Store never infers it.
+ */
+export type RecordMarkCapture = SessionMarkCapture & Readonly<{ provenance: "explicit" | "implicit" }>
+/** A finish copies its start's marks. It takes no fingerprint: a delayed finish must never acquire a replacement's mark. */
+export type FinishMarkCapture = Readonly<{ copy: true }>
+
+/** Fixed text appended to the existing scope error when an implicit selection was blocked (rule 3.3). It discloses no mark or reason. */
+export const SELECTION_NOT_APPLIED = "the saved selection was not applied; name action_id or select again"
+
+/** A failure of the mark step that the Store must not hide. Fixed message, no `cause`, no wrapped value. */
+export class SessionMarkWriteError extends Error {
+  readonly code = "SESSION_MARK_WRITE_FAILED"
+  constructor() {
+    super("Session mark cleanup failed; the write was rolled back")
+    this.name = "SessionMarkWriteError"
+  }
+}
+
+/** Converts the helper's cleanup failure, whose `cause` and `original` are nested errors, into the fixed error. Everything else passes. */
+function sanitized<T>(step: () => T): T {
+  try { return step() } catch (error) {
+    if (error instanceof SessionMarkCleanupError) throw new SessionMarkWriteError()
+    throw error
+  }
+}
+const validBytes = (value: unknown, length: number): value is Uint8Array => value instanceof Uint8Array && value.length === length
+const validAuthor = (author: SessionMarkAuthor | undefined): author is SessionMarkAuthor => !!author && validBytes(author.fp, FP_BYTES) && validBytes(author.keyId, KEY_ID_BYTES)
+const equalBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && timingSafeEqual(a, b)
+const sameFocus = (a: Focus, b: Focus) => a.action_id === b.action_id && a.node_id === b.node_id
+
+/**
+ * The ledger `seq` of a row of this transaction (the one just inserted, or the start a finish pairs with), found by its unique ID, so the
+ * answer never depends on `last_insert_rowid` or on what else inserted. A missing row is not an optional miss: the Store would have a
+ * record it cannot describe, so the write fails.
+ */
+function ledgerSeq(db: SQL, id: string): number {
+  const row = db.prepare("SELECT seq FROM ledger WHERE id=?").get(id) as { seq?: unknown } | undefined
+  if (!row || typeof row.seq !== "number" || !Number.isSafeInteger(row.seq) || row.seq < 1) throw new Error("Inserted ledger row unavailable")
+  return row.seq
+}
+const copyOf = (seq: number, role: string, mark: SessionMark): SessionMarkInput =>
+  ({ subject: "ledger", subjectId: seq, role, sessionId: mark.sessionId, fp: mark.fp, keyId: mark.keyId, kind: "copied", basis: role === "author" ? mark.basis : null })
+
+export type ImplicitSelection = Readonly<{ blocked: boolean; mark?: SessionMark }>
+
+/**
+ * Rule 3.3. The saved selection `applied` was read by the caller; it is judged only if it is still the Store's current selection, in
+ * this write transaction (`current`), because the focus mark describes the current selection write and nothing older. Then:
+ *  - `blocked`: a focus mark M exists and is well formed, the author fingerprint is valid, both carry the same key ID and they differ.
+ *    Nothing else blocks: no M (an older writer's focus write removed it), no author fingerprint, another key, a selection that changed
+ *    since the caller read it, or a malformed row. The selection then applies and its tie stays unestablished.
+ *  - `mark`: M, to be copied as the record's selection mark. Never present when blocked or when the selection is not the current one.
+ */
+export function implicitSelection(db: SQL, session: string, author: SessionMarkAuthor | undefined, applied: Focus | undefined, current: Focus | undefined): ImplicitSelection {
+  if (!applied || !current || !sameFocus(applied, current)) return { blocked: false }
+  const stored: StoredMark = sanitized(() => readSessionMark(db, "focus", session, "author"))
+  if (stored.status !== "present") return { blocked: false }
+  const mark = stored.mark
+  const mismatch = validAuthor(author) && equalBytes(author.keyId, mark.keyId) && !equalBytes(author.fp, mark.fp)
+  return mismatch ? { blocked: true } : { blocked: false, mark }
+}
+
+const write = (db: SQL, marks: readonly SessionMarkInput[]): MarkWriteResult => sanitized(() => writeSessionMarks(db, marks))
+
+/**
+ * The marks of a record written directly: the author's (with its `basis`) and, when an implicit selection was applied, a copy of the
+ * selection mark. Each is its own group, because each stands or falls alone: a missing author fingerprint never withholds the copy, and
+ * an optional failure of one never removes the other.
+ */
+export function writeRecordMarks(db: SQL, recordId: string, session: string, author: SessionMarkAuthor | undefined, basis: MarkBasis, selection: SessionMark | undefined): void {
+  const seq = ledgerSeq(db, recordId)
+  if (validAuthor(author)) write(db, [{ subject: "ledger", subjectId: seq, role: "author", sessionId: session, fp: author.fp, keyId: author.keyId, kind: "direct", basis }])
+  if (selection) write(db, [copyOf(seq, "selection", selection)])
+}
+
+/**
+ * A finish matched to its start copies the start's author mark (with its basis) and selection mark, never re-reading either. A mark the
+ * start does not have, or whose row is malformed, copies as missing. Call it only for a matched finish: an unmatched one has no origin.
+ */
+export function copyStartMarks(db: SQL, startId: string, finishId: string): void {
+  const startSeq = ledgerSeq(db, startId), finishSeq = ledgerSeq(db, finishId)
+  for (const role of ["author", "selection"] as const) {
+    const stored = sanitized(() => readSessionMark(db, "ledger", startSeq, role))
+    if (stored.status === "present") write(db, [copyOf(finishSeq, role, stored.mark)])
+  }
+}
+/** A direct focus mark for the selection this transaction just wrote. Absent author: none (the triggers already removed the old mark). */
+export function writeFocusMark(db: SQL, session: string, author: SessionMarkAuthor | undefined): void {
+  if (!validAuthor(author)) return
+  write(db, [{ subject: "focus", subjectId: session, role: "author", sessionId: session, fp: author.fp, keyId: author.keyId, kind: "direct", basis: null }])
+}
+
+/** A direct author mark for the Plan revision this transaction just saved. It carries `ledger_hw`, read by the writer in this transaction. */
+export function writePlanMark(db: SQL, actionId: string, revision: number, session: string | undefined, author: SessionMarkAuthor | undefined): void {
+  if (!session || !validAuthor(author)) return
+  write(db, [{ subject: "plan", subjectId: planMarkSubjectId(actionId, revision), role: "author", sessionId: session, fp: author.fp, keyId: author.keyId, kind: "direct", basis: null }])
+}
