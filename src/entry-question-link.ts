@@ -265,18 +265,26 @@ export function createEntryQuestionLinks(deps: Readonly<{
         // 6. The entry as sent. The question's link is the decision above. Every other link names the viewed Session's own record and is rule 1 on
         // that record's own effective class: a start by its own mark; a finish by the start it is exactly paired to (this entry, so this entry's own
         // mark); a cited finish by its paired start, which the projection names in that finish's own detail. Another Session's record is never linked here.
-        const pairedStartOf = (finish: JournalTarget): JournalTarget | null => {
+        // A cited finish whose own detail cannot be read is UNDECIDABLE, which is not "no paired start": a different start may stand behind it, and
+        // reading it as an unpaired finish with no mark of its own would link it as unestablished. It is left out, like a different one. Only a
+        // detail that was read and names no start is a genuinely unmatched finish, judged by its own mark.
+        const pairedStartOf = (finish: JournalTarget): JournalTarget | null | "undecidable" => {
           const found = history.sessionEntry({ session_id: viewer.id, boundary, record_id: finish.record_id, seq: finish.seq, sha256: finish.sha256 })
-          return found.status === "available" ? targetIn(found.entry, "start") : null
+          return found.status === "available" ? targetIn(found.entry, "start") : "undecidable"
         }
-        const ownItem = (linked: JournalTarget): Item => {
+        const ownItem = (linked: JournalTarget): Item | "undecidable" => {
           if (linked === finishTarget) return itemOf(linked, { seq: content.seq, mark: markOf(content.seq) })
           const start = linked !== startTarget && linked.kind === "tool-finished" ? pairedStartOf(linked) : null
+          if (start === "undecidable") return start
           return itemOf(linked, start ? { seq: start.seq, mark: markOf(start.seq) } : undefined)
         }
         const link: LinkIssuer = linked => {
           const isQuestion = linked === target
-          if (!isQuestion && (linked.session_id !== viewer.id || !keeps(ownItem(linked)))) return undefined
+          if (!isQuestion) {
+            if (linked.session_id !== viewer.id) return undefined
+            const item = ownItem(linked)
+            if (item === "undecidable" || !keeps(item)) return undefined
+          }
           const entry = entries.seal({ session: linked.session_id, seq: linked.seq, record_id: linked.record_id, sha256: linked.sha256 })
           if (entry === undefined) {
             if (isQuestion) outcome = { link: "withheld", why: "unsealable" }

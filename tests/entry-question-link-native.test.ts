@@ -721,6 +721,49 @@ describe("same-Session start, finish and citation links (ARS-024 section 9 rule 
     expect((entry.links as Array<Record<string, any>>).map(link => (w.entries.open(link.entry, VIEWER) as { record_id: string }).record_id)).toEqual([shown.id, stray.id])
   })
 
+  // A cited finish is classified from its OWN detail (the second read). The projection of the citing entry is valid; only that second read fails, as
+  // `RetainedJournal.entry` reports a read failure (`unavailable`, `read-error`). That is not "no paired start": a different start may stand behind it.
+  test("a cited finish whose own detail cannot be read is undecidable and left out, unlike a genuinely unmatched one", () => {
+    const w = new World()
+    w.startCall(VIEWER, B, 3)
+    const stray = w.finishCall(VIEWER, 3, { input: "e".repeat(64) }) // genuinely unmatched: its read succeeds and names no start
+    w.startCall(VIEWER, B, 1)
+    const hidden = w.finishCall(VIEWER, 1) // paired to a different start, and holds no mark of its own
+    w.startCall(VIEWER, A, 2)
+    const shown = w.finishCall(VIEWER, 2) // paired to a matched start
+    const claim = w.claim(VIEWER, A, [hidden.id, shown.id, stray.id])
+    const handle = w.viewerHandle(A)
+    const real = w.store.engineeringHistory
+    const reads: string[] = []
+    /** The citing entry's own read succeeds; the reads of `broken` finishes fail after it. */
+    const failing = (...broken: string[]) => w.links({ history: { sessionEntry: input => {
+      if (!broken.includes(input.record_id)) return real.sessionEntry(input)
+      reads.push(input.record_id)
+      return { status: "unavailable", reason: "read-error" }
+    } } })
+    const cited = (answer: EntryAnswer) => (entryOf(answer).links as Array<Record<string, any>>).map(link => (w.entries.open(link.entry, VIEWER) as { record_id: string }).record_id)
+    const open = (...broken: string[]) => w.open(handle, claim, {}, failing(...broken))
+
+    // Control: every second read succeeds. The different pair is left out by its start, the unmatched finish and the matched pair stay.
+    expect(cited(open())).toEqual([shown.id, stray.id])
+    expect(reads).toEqual([])
+    // Its detail is unreadable: it cannot be decided, so it is left out. It must not be linked as an unpaired finish with no mark of its own.
+    const result = open(hidden.id)
+    expect(cited(result)).toEqual([shown.id, stray.id])
+    expect(reads).toEqual([hidden.id])
+    // The same failure on the finishes that WOULD be linked leaves each of them out: undecidable is not unmatched, and is not matched either.
+    expect(cited(open(stray.id))).toEqual([shown.id])
+    expect(cited(open(shown.id))).toEqual([stray.id])
+    expect(cited(open(hidden.id, shown.id, stray.id))).toEqual([])
+    // Only the citations are affected: the answer, its attribution and its key order are those of the control.
+    for (const broken of [[hidden.id], [stray.id], [hidden.id, shown.id, stray.id]]) {
+      const answer = open(...broken)
+      expect(Object.keys(entryOf(answer))).toEqual(Object.keys(entryOf(open())))
+      expect(entryOf(answer)).toMatchObject({ kind: "claim", text: "cached", attribution: "best-effort" })
+    }
+    expect(w.registry.size().ids).toBe(1)
+  })
+
   // Robustness only (the real projection names no other Session's record in these slots), as the foreign-Session test above.
   test("a start or finish naming another Session is never linked", () => {
     const w = new World()
