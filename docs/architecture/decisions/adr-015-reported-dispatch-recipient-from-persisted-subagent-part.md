@@ -1,13 +1,18 @@
 ---
 type: Architectural Decision
 title: ADR-015 — Show dispatch calls in the parent Timeline now, and link a call to its reported recipient only when the persisted report and a private finish-time fingerprint agree
-description: "Dispatch A realized in two parts. Part A (no recipient, no additional native dispatch lookup): subagent starts are presented as dispatches with the paired host outcome, computed by ADR-007 pairing in the page's own Loom snapshot and included in the consumed-prefix hash. Part B consumes the held ADR-014 proposal (4a51f9e, QA 18e692cf failed): provisional candidates are looked up inside ADR-011 snapshots of at most 50 keys, returning at most an existing non-fork child c of X; a final synchronous release at the same cutoff re-establishes caller admission, author classes, eligible pairs, key uniqueness and recipientLifetime before bindings, notes, order and hash. c must be independently in E(X) and a sealed lifetime-bound handle issued. Deterministic failure precedence. Dispatch captures and stores nothing; no progress capture. Reported, not actual delivery. Amends ADR-008, ADR-011 and ADR-012."
+description: "Dispatch A realized in two parts. Part A: A0 presents eligible subagent starts as dispatch starts with no outcome, no wire change and no new read (independently deliverable); optional A1 adds the paired host outcome from ADR-007 pairing in the page's Loom snapshot, in the consumed-prefix hash, with no additional native dispatch lookup. Part B consumes ADR-014/ADR-013 at 02ffa95 as written and unreviewed: provisional candidates from the frozen population P(b) are looked up inside ADR-011 snapshots of at most 50 keys, returning at most an existing non-fork child c of X; results bind only to the exact provisional occurrence and status; a final release recomputes pairs from P(b) while later ADR-014 evidence may only revoke; c must be independently in E(X), recipientLifetime matched, and a usable token issued. Chain modes and precedence follow ADR-013 rule 6. Dispatch captures and stores nothing; C1 finish metadata only, no progress. Reported, not actual delivery. Amends ADR-008, ADR-011 and ADR-012."
 tags: [architecture, history, dashboard, sessions, dispatch, sqlite, opencode]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed, fourth revision, base `cfe81ad`.
-- Answers QA `0b7c1d9a-da80-4cc2-ac03-04e6e4192090` (fail) and concerns
+**Status:** Proposed, fifth revision, base `ff08c93`.
+- Resolves the two remaining contradictions raised by critic session
+  `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `ff08c93`: the frozen population
+  versus later evidence, and failure precedence.
+- Aligns Part A with DS-004 `5922dc8a`, and Part B with ADR-014 and ADR-013
+  at `02ffa95`.
+- Earlier, in revision 4, answered QA `0b7c1d9a-da80-4cc2-ac03-04e6e4192090` (fail) and concerns
   `b37e852e-e8b4-4a7d-baec-8a7f35556b52` and
   `421747c9-3352-4a01-9293-0a6742bcdd5d`.
 - Applies operator decision `b5ac80ef-1972-43f0-b3fd-b43269626bf3` and the
@@ -17,61 +22,70 @@ timestamp: 2026-12-18T00:00:00Z
   `ses_d772a4144ffe4sbhpKSTjQ9VC1` against base `baae9ad`.
 - Renumbered from ADR-014, which is the generation architect's
   `adr-014-session-generations.md`.
-- Consumes the generation architect's ADR-014 and ADR-013 at `4a51f9e` as
-  available. That proposal failed QA `18e692cf` and is held. No approval is
-  assumed.
-- **Part A is ready for review and isolated implementation.** That covers
-  presentation and outcome together, as DS-004 `4efef7af` requires.
+- Consumes the generation architect's ADR-014 and ADR-013 at `02ffa95`
+  (amended after QA `18e692cf`, not yet reviewed; only F1 and F2 may
+  proceed) as written. It adds no identity requirement of its own, and no
+  approval is assumed.
+- **Part A is ready for review and isolated implementation.** A0 is
+  independently deliverable; A1 is optional (DS-004 `5922dc8a`).
 - **Part B is ready for review.** Isolated synthetic fixtures that need no
   mark may proceed. Part B is releasable only after all of these:
-  - ADR-014 passes QA;
-  - the inconsistencies in
+  - ADR-014's amendment is reviewed, and its held slices F3, F5 and F6
+    exist;
+  - the qualification gates in
     [ARS-023](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md)
-    B9 are resolved;
-  - the qualification gates pass.
+    pass.
 
 Nothing is implemented, qualified, installed or activated. Loom Action
 `e3d57090-6332-4e77-9edf-b81ef452a3a5`. Base `168b104d`. The design is DS-004
-at `4efef7af`, and family membership is ADR-013
+at `5922dc8a`, and family membership is ADR-013
 (`arch/adr-013-family-enumeration-e3d57090`).
 
 # Dispatch calls in the Timeline and their reported recipient
 
 ## Decision
 
-**Part A: dispatch calls with host outcomes, now (one deliverable).**
-- Every retained `subagent` start of Session X is presented as a dispatch
-  at its own time.
-- It carries the host outcome of its paired finish under ADR-007's existing
-  pairing predicate, computed in the page's own Loom snapshot. The outcome
-  is "unknown" when the finish is absent, unpaired or ambiguous.
-- The outcome is part of the consumed-prefix hash, so a later change to an
-  already shown outcome is a changed read.
-- Finishes stay their own occurrences, no start is invented, and failed
-  calls remain.
-- There is **no additional native dispatch lookup**. ADR-007 admission and
-  ADR-011 placement of X run exactly as today.
-- Entry details, the witness fallback, statistics and existing navigation
-  are unchanged. Part A adds and removes no family note.
-- There is no recipient. The outcome appears only on the Timeline (journal
-  route).
+**Part A: dispatch calls without recipients, now.**
+- **A0 (independently deliverable).** Every eligible retained start whose
+  tool is exactly `subagent` is presented as a dispatch start at its own
+  time.
+  - It has no outcome line, needs no wire change, and adds no new read.
+  - The consumed-prefix hash is unchanged.
+- **A1 (optional).** The start carries the host outcome of its paired
+  finish.
+  - The outcome comes from ADR-007's existing pairing predicate, computed
+    in the page's own Loom snapshot.
+  - It is "unknown" when the finish is absent, unpaired or ambiguous.
+  - It is part of the consumed-prefix hash, so a later change to an
+    already shown outcome is a changed read.
+  - There is **no additional native dispatch lookup**. ADR-007 admission
+    and ADR-011 placement of X run exactly as today.
+- In both:
+  - finishes stay their own occurrences, no start is invented, and failed
+    calls remain;
+  - entry details, the witness fallback, statistics and existing navigation
+    are unchanged, and no family note is added or removed;
+  - there is no recipient.
 
 **Part B: reported recipient.**
 1. **At finish: ADR-014's mark, no capture here.** ADR-014 section 7 stores
    a private **reported-child mark** on the `subagent` finish row. That is an
    OC-003 keyed fingerprint of the ID, slug and creation time of the child
    the hook reported. ADR-015 adds no second capture and stores nothing.
-   - One question goes to ADR-014's owner: does section 7 cover a failed
-     call's `error.metadata` (C1)?
-   - Holding progress (C2) is **not granted**, so it is not requested.
+   - At `02ffa95` it reads only finish-time metadata: success
+     `output.metadata.sessionID`, or error `error.metadata.sessionID`, each
+     only if a string (C1 covered).
+   - Progress is never captured (C2 rejected; not granted).
 2. **At answer time, an in-engine check.** A provisional candidate is a
-   start/finish pair that is unique among X's eligible facts, whose start and finish
+   start/finish pair that is unique among X's eligible facts in the frozen
+   population P(b), the rows with `seq ≤ b`, whose start and finish
    author marks are both **matched** to X, and whose finish has a
    reported-child mark. Inside ADR-011's read-only snapshots of at most 50
    keys, SQLite checks whether exactly one persisted part of X has the key
    and the same status, naming an existing non-fork child c of X. It
-   returns at most c's ID.
-3. **Classification.** `recipientLifetime(e, c, nativeRow(c))` (ADR-014)
+   returns at most c's ID. That result binds only to the exact provisional
+   occurrence and status it was looked up for.
+3. **Classification.** `recipientLifetime(e, c, coherentRow(c))` (ADR-014)
    gives **matched**, **different** or **unestablished**. It uses c's row
    from the ADR-013 snapshot that independently admitted c into E(X). A
    conflict on c's ID downgrades a match.
@@ -79,18 +93,32 @@ at `4efef7af`, and family membership is ADR-013
    hold:
    - the classification is **matched**;
    - c is in E(X), within the Family A limit, admitted independently;
-   - at the **final release** (one synchronous Loom snapshot at the same
-     cutoff, after the last yield), all of these are re-established before
-     notes, order and the hash: X's admission, the author classes, the
-     eligible pair, key uniqueness and the classification;
-   - an ADR-014 sealed, lifetime-bound handle with its ARS-022 title state
-     is issued.
+   - at the **final release** (one synchronous Loom snapshot, after the
+     last yield), these are re-established before notes, order and the
+     hash:
+     - from P(b) only: X's admission, the eligible pair and key uniqueness.
+       A row after `b` never enters the answer;
+     - from ADR-014's evidence as it stands then, which may only revoke:
+       the author and recipient classes;
+   - an ADR-014 token, within the ARS-022 wire, with its title state is
+     issued.
 
 A family note is suppressed only by such a link. Dispatch never creates or
 withholds a note; that is ADR-013's decision. Everything else leaves the
 call unbound, with no reason shown. Calls with no mark, including every call
 finished before marks existed, keep tool activity and family navigation
-only. Unestablished starts are shown qualified, with no recipient.
+only. Unestablished starts are presented under the journal's attribution
+rule, with no recipient.
+
+**Chains and failures** follow ADR-013 rule 6, in ARS-023 B8:
+- an established loss of X ends the chain and clears superseded content,
+  even when another failure occurred;
+- a completed changed read restarts;
+- a transient failure on a later page interrupts it, keeping rows already
+  shown, with Retry. That includes F over the limit and an optional
+  dispatch failure;
+- on the first page, a family failure gives no family links, and an
+  optional dispatch failure gives notes without links.
 
 **What the link means.** OpenCode recorded that this call, completed or
 failed, reported this child. That child's ID, slug and creation time still
@@ -106,12 +134,12 @@ match what Loom saw reported at finish.
 A third call creates D, and prompting D then fails. A depth-limited fourth
 call is refused before any child exists. E was created by another client. F
 was the target of a call that finished before marks existed.
-- **Part A:** five dispatch starts, two with outcome `error`. Family
-  navigation is unchanged.
+- **Part A:** five dispatch starts (A0); with A1, two show outcome `error`.
+  Family navigation is unchanged.
 - **Part B** (all starts matched to R):
   - both C starts link, marked from `result.metadata`;
-  - the D start is unbound unless the hook-visible `error.metadata` carried
-    D's ID and ADR-014 confirms C1. Progress is not captured;
+  - the D start is unbound unless its finish-time `error.metadata` carried
+    D's ID (C1). Progress is not captured;
   - the refused call and F's legacy call are unbound;
   - notes remain for E and F, and for D if it is unbound.
 
@@ -147,19 +175,21 @@ At `ed95113b`:
   - no raw inputs, report copy, prompt or result;
   - no disclosure channel;
   - no new grant.
-- DS-004 `4efef7af`:
-  - "Isolated Part A · calls without recipients": start relabelled, the
-    outcome line with unknown, finish kept, no association, changed-prefix
-    reload, existing navigation kept;
+- DS-004 `5922dc8a`:
+  - "Isolated Part A · calls without recipients" (lines 289–298):
+    - A0 relabels the start with no outcome line;
+    - A1 adds the optional outcome line, with unknown;
+    - the finish is kept, with no association;
+    - a changed-prefix reload;
+    - existing navigation is kept;
   - "Family path and reported recipients": one control per established
     start, unlinked without hints, notes only without a linked call,
     interrupted versus changed;
   - **wording:** belongs to the designer.
 
 **Not satisfied here:**
-- marks, capture, `recipientLifetime` and sealed handles (ADR-014,
-  proposed, pending QA);
-- the ARS-023 B9 inconsistencies I1 and I2 (ADR-013 and ADR-014 owners);
+- marks, capture, `recipientLifetime` and tokens (ADR-014 at `02ffa95`,
+  not yet reviewed);
 - wording (designer);
 - family membership (ADR-013);
 - installed proof;
@@ -169,16 +199,18 @@ At `ed95113b`:
 
 - [ADR-007](adr-007-retained-session-journal-and-entry-evidence.md):
   facts, pairing, snapshot.
-- ADR-013 revision 6 at `4a51f9e`, proposed: E(X), notes and their
-  withholding, sequence, occurrence identity.
+- ADR-013 seventh revision at `02ffa95`, proposed: E(X) on native
+  evidence, notes, sequence, occurrence identity, continuation, chain
+  modes (rule 6).
 - [ADR-011](adr-011-database-workspace-admission.md) and
   [ADR-012](adr-012-opencode-host-compatibility-profiles.md), amended below
   (Part B only).
-- ADR-014 at `4a51f9e` (generation architect,
-  `ses_d77b96160ffemJ8mQpqeDIRwWg`), proposed and not QA'd:
+- ADR-014 at `02ffa95` (generation architect,
+  `ses_d77b96160ffemJ8mQpqeDIRwWg`), amended after QA `18e692cf`, not yet
+  reviewed:
   - sections 4 and 5, author-mark classification and route rules (Parts A
     and B);
-  - section 6, sealed handles;
+  - section 6, tokens within the ARS-022 wire;
   - section 7, the reported-child mark and `recipientLifetime` (Part B);
   - capability `session-fingerprint-read`.
 
@@ -225,7 +257,7 @@ fail closed everywhere else, without a second capture.
 | Backfill marks for older calls from the persisted part | Rejected: manufactures a finish observation (BR-010) |
 | Hold `session.tool.progress` values to mark failures after progress (C2) | Not granted: new capture beyond BR-010's reported-recipient check and OC-003's exception; would need an operator decision first |
 | Restart the chain on a later-page optional failure | Rejected: it can loop, and it claims a change without evidence; the page is interrupted with Retry instead |
-| Return slug and creation time from the lookup | Rejected: `nativeRow(c)` must come from the snapshot that admitted c into E(X), and ADR-014 reads it under its own capability |
+| Return slug and creation time from the lookup | Rejected: `coherentRow(c)` must come from the snapshot that admitted c into E(X), and ADR-014 reads it under its own capability |
 | Fixed candidate cutoff (D = 500) | Rejected: an unapproved limit |
 | All candidates in one snapshot | Rejected: unbounded synchronous blocking |
 | `json_each` over a Loom JSON parameter | Replaced by a fixed `VALUES` list |
@@ -285,45 +317,44 @@ Applied on this branch:
 
 Routed to owners. This branch does not edit them.
 - **DS-004 (designer):**
-  - Part A references: ARS-023 A1–A3 now (DS cites "A1–A7 at `baae9ad`");
-  - unestablished starts, once ADR-014 lands;
-  - the interrupted treatment on an optional later-page failure;
+  - DS-004 `5922dc8a` cites "ARS-023 at `cfe81ad`". The A0 and A1 split
+    it defines is now ARS-023's own Part A;
+  - the interrupted treatment, which also covers an optional dispatch
+    failure on a later page;
   - **Reported recipient** wording;
   - the fixed best-effort qualification on every control;
   - the coverage passage, including legacy calls and ADR-014 L2;
   - a failed call can carry a reported recipient; a refusal cannot.
-- **ADR-007 (integration):** the journal tool-entry key `dispatch`
-  (ARS-023 A2 and B10), and the outcome in the consumed-prefix hash. The
-  entry route is unchanged.
-- **ADR-013 (its architect):** ARS-023 B9 I1 (rule 1's contradictory
-  "whatever Dispatch A decides") and I2 (withholding for a
-  known-replacement parent).
-- **ADR-014 (generation architect):**
-  - C1 (C2 is not granted and not requested);
-  - I2, I3 (stale ARS-023 section references and the ADR number);
-  - release evidence P-8, P-9, P-12, P-14 and P-15.
+- **ADR-007 (integration):** with A1, the journal tool-entry key
+  `dispatch` (ARS-023 A1 and B10) and the outcome in the consumed-prefix
+  hash. The entry route is unchanged.
+- **ADR-013 (its architect):** rule 6's mode hash should also include the
+  dispatch mode (ARS-023 B8). That is a consumer note, not a new rule.
+- **ADR-014 (generation architect):** I6, a stale citation (section 7 cites
+  ARS-023 "H8" for forks; it is H11).
 - **Index and log:** at integration.
 
 ## Decision gaps
 
-1. **ADR-014 QA `18e692cf` corrections, and B9 C1, I1 and I2** (generation architect and
-   ADR-013's owner; the requirement owner if I2 conflicts with BR-010 or
-   BR-013). Part B is not releasable until they are settled.
+1. **ADR-014's review** of its `02ffa95` amendment, and its held slices
+   (generation architect). Part B is not releasable until then. This ADR
+   adds no identity requirement of its own.
 2. **Cost limit** (operator, only if S-D requires it). No cutoff is assumed.
 3. **Wording** (designer).
 
 ## Confirmation
 
 The obligations are in ARS-023 "Conformance verification":
-- Part A: A3, P1–P8;
+- Part A: A2, P1–P8;
 - Part B: D1–D25, S1–S6, S-D and composition.
 
 The decisive checks are:
 - P3: no invented start;
-- P4 and P8: the outcome is in the prefix hash, and no native dispatch
-  lookup is added;
-- D14: failure precedence and no loop;
-- D16: the final release re-establishes classes and pairs;
+- P2, P6 and P8: A0 changes no bytes or hash; A1's outcome is in the
+  prefix hash; no native dispatch lookup is added;
+- D14 (B8 F1–F8): modes, precedence and no loop;
+- D16 (B2 E1–E6): the frozen population against revoking evidence, and
+  exact-occurrence binding;
 - D19: unestablished starts are never candidates;
 - D5: a non-unique key gives `NULL` in-engine;
 - D7, D18, D22 and S6: no text or raw identifier reaches the store or any
@@ -332,7 +363,7 @@ The decisive checks are:
 - D10 and D21: recreation and conflict;
 - D13: compound latch;
 - D20: restart, legacy and stale results;
-- D24: a handle after a replacement;
+- D24: a token after a replacement;
 - S-D: concentrated fanout.
 
 **Reconsider if:**
@@ -340,5 +371,5 @@ The decisive checks are:
   reports;
 - `session_part` or the JSON paths change;
 - S-D fails;
-- ADR-014's QA changes section 6 or 7;
+- ADR-014's review changes section 6 or 7;
 - the grants change.
