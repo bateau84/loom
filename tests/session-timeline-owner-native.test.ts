@@ -502,19 +502,65 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     expect(next.occurrences.length).toBe(first.occurrences.length)
   })
 
-  test("a transaction somebody else owns is never joined, committed or rolled back: no host read is made, the owner's rule is answered, and the foreign transaction is still open", async () => {
+  test("a transaction somebody else owns is never joined, committed or rolled back, and after the refusal NO Store statement is run, not even the projection's: nothing is awaited and every outcome, with its continuation, is the release block's", async () => {
     const w = open(), hx = paged(w)
+    const first = await w.page(hx) // a retained chain whose continuation the later requests use
+    expect(first.continuation).not.toBeNull()
+    const statements: string[] = []
+    const exec = w.raw.exec.bind(w.raw), prepare = w.raw.prepare.bind(w.raw)
     w.raw.exec("BEGIN")
     w.raw.exec("CREATE TEMP TABLE foreign_marker(x)")
-    const before = w.calls.get.length
-    expect(await w.ask(hx)).toEqual({ status: "journal-rule" })
-    expect([w.calls.get.length, w.calls.list.length, w.calls.batches.length, w.calls.issued.length]).toEqual([before, 0, 0, 0])
+    ;(w.raw as { exec: (sql: string) => void }).exec = (sql: string) => { statements.push(sql); return exec(sql) }
+    ;(w.raw as { prepare: (sql: string) => unknown }).prepare = (sql: string) => { statements.push(sql); return prepare(sql) }
+    const calls = () => [w.calls.get.length, w.calls.list.length, w.calls.snapshots.length, w.calls.batches.length, w.calls.issued.length, w.calls.releases]
+    const before = calls(), unread = w.unread.length
+    try {
+      // First page: the journal rule. A retained continuation with the handle current: Interrupted, and the rows shown stay. An O3 continuation: the journal rule.
+      expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
+      expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: "interrupted" })
+      expect(await w.owner.page({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
+      // A handle that is no longer current outranks Interrupted (step 6), and an unknown continuation is unavailable before anything runs.
+      expect(await w.ask("0".repeat(64)), "unknown handle").toEqual({ status: "unavailable" })
+      expect(await w.ask(hx, "not-a-continuation"), "unknown continuation").toEqual({ status: "unavailable" })
+      expect(statements, "no Store statement at all").toEqual([])
+      expect(calls(), "no host read, issuance or projection read").toEqual(before)
+      // The release block alone decided the two requests that reached L0 (first page, retained page); the O3 continuation takes no L0 (its own observation is
+      // refused by the same guard and answers the journal rule with no projection call), and the unknown handle and continuation are answered before any answer
+      // starts. One fixed report per refusal.
+      expect(w.unread.length - unread).toBe(2)
+      expect(w.unread.slice(unread).map(input => input.after !== undefined)).toEqual([false, true])
+      expect(w.reported).toEqual([TIMELINE_FAILED_MESSAGE, TIMELINE_FAILED_MESSAGE, TIMELINE_FAILED_MESSAGE])
+    } finally {
+      ;(w.raw as { exec: unknown }).exec = exec
+      ;(w.raw as { prepare: unknown }).prepare = prepare
+    }
+    // The foreign transaction is intact: still open, its own work still there, and it is ended only by its owner.
     expect(w.raw.inTransaction).toBe(true)
-    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM foreign_marker").get()).toEqual({ n: 0 }) // the transaction's own work is intact
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM foreign_marker").get()).toEqual({ n: 0 })
     w.raw.exec("ROLLBACK")
     expect(w.bridge.retired()).toBe(false)
-    expect(w.reported).toEqual([TIMELINE_FAILED_MESSAGE]) // one fixed report of the refused snapshot, and nothing else
+    // The continuation was never consumed: once the connection is free the same chain pages on.
+    expect((await w.page(hx, first.continuation)).occurrences.length).toBeGreaterThan(0)
     expect((await w.page(hx)).occurrences.length).toBeGreaterThan(0)
+  })
+
+  test("a refused L0 for a request whose handle was superseded is not Interrupted: the release block says the journal rule, still with no Store statement", async () => {
+    const w = open(), hx = paged(w)
+    const first = await w.page(hx)
+    replace(w, X)
+    w.raw.exec("BEGIN")
+    const statements: string[] = []
+    const exec = w.raw.exec.bind(w.raw), prepare = w.raw.prepare.bind(w.raw)
+    ;(w.raw as { exec: (sql: string) => void }).exec = (sql: string) => { statements.push(sql); return exec(sql) }
+    ;(w.raw as { prepare: (sql: string) => unknown }).prepare = (sql: string) => { statements.push(sql); return prepare(sql) }
+    try {
+      expect(await w.ask(hx, first.continuation)).toEqual({ status: "journal-rule" })
+      expect(statements).toEqual([])
+    } finally {
+      ;(w.raw as { exec: unknown }).exec = exec
+      ;(w.raw as { prepare: unknown }).prepare = prepare
+      w.raw.exec("ROLLBACK")
+    }
   })
 
   test("a COMMIT that fails whose rollback confirms the end is refused before any await and retires nothing; the next answer is a page", async () => {

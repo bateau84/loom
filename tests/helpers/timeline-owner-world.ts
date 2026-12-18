@@ -93,6 +93,8 @@ export class World {
   shortBatch = false
   keyOn = true
   /** The history the owner is given: the real one, observed, so a test can see what the projection was handed. */
+  /** Every request the owner handed to the projection's no-statement path (a refused Store snapshot). */
+  readonly unread: Array<Parameters<Store["engineeringHistory"]["sessionTimelineUnread"]>[0]> = []
   readonly seen: Array<Parameters<Store["engineeringHistory"]["sessionRetainedTimeline"]>[0]> = []
   readonly registry: SessionRegistry
   readonly bridge
@@ -113,6 +115,7 @@ export class World {
         this.order.push("L0"); this.l0InTransaction = this.raw.inTransaction === true; this.hooks.l0?.()
         return real.sessionTimelineCandidates(input)
       },
+      sessionTimelineUnread: (input: Parameters<typeof real.sessionTimelineUnread>[0]) => { this.unread.push(input); return real.sessionTimelineUnread(input) },
       sessionRetainedTimeline: (input: Parameters<typeof real.sessionRetainedTimeline>[0]) => { this.seen.push(input); this.calls.releases++; if (this.projectionError) throw this.projectionError; return real.sessionRetainedTimeline(input) },
     }
     const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) } }
