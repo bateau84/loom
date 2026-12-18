@@ -896,8 +896,11 @@ export const releasedSkillStatistics = (member: SkillStatisticsMember, session: 
   : { session, relation: member.relation, counted: false as const }
 
 const LINK_SLOTS = new Set(["start", "finish", "question"])
-/** The entry detail: `kind`, `recorded_at`, `agent`, `work`, then the per-kind keys with their links issued or null. */
-export function releasedEntry(detail: EntryDetail, link: LinkIssuer): Record<string, unknown> {
+/**
+ * The entry detail: `kind`, `recorded_at`, `agent`, `work`, then the per-kind keys with their links issued or null. `attribution` is the one key
+ * ARS-025 section 4.4 adds, placed directly after `work`; the owner decides it. Left undefined (today's route), the key is absent.
+ */
+export function releasedEntry(detail: EntryDetail, link: LinkIssuer, attribution?: "best-effort" | "provisional" | null): Record<string, unknown> {
   const body: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(detail.body)) {
     body[key] = key === "links" ? (value as JournalTarget[]).flatMap(target => link(target) ?? [])
@@ -906,7 +909,7 @@ export function releasedEntry(detail: EntryDetail, link: LinkIssuer): Record<str
   // The copied choice has exactly the lineage of its question: with no question link in the answer actually sent (a full handle table, an
   // unsealable target), the label is withheld too, whatever the projection found.
   if (detail.copied_text !== undefined && body.question) body.text = detail.copied_text
-  return { kind: detail.kind, recorded_at: detail.recorded_at, agent: detail.agent, work: detail.work, ...body }
+  return { kind: detail.kind, recorded_at: detail.recorded_at, agent: detail.agent, work: detail.work, ...(attribution === undefined ? {} : { attribution }), ...body }
 }
 
 /** The Session handle and entry handle of one task's deciding report. */
