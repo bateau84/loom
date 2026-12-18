@@ -880,6 +880,46 @@ describe("owner lifetime (I3)", () => {
     expect(seen).toEqual({ resolved: undefined, current: false, live: false, observeThrew: true, ledgerReadsDuringObserve: 0, answer: { kind: "aborted" } })
   })
 
+  describe("an abort during the handle source (mint) abandons the answer even when mint still returns a valid handle", () => {
+    // Synthetic: the production source is `randomBytes`, which cannot abort; this seam proves the liveness check sits after mint, before any write.
+    const ids = ["ses_x", "ses_y", "ses_z"]
+    const run = (abortOnCall: number, only: readonly string[]) => {
+      const abort = new AbortController()
+      let calls = 0
+      const w = world({ signal: abort.signal, mint: () => { calls++; if (calls === abortOnCall) abort.abort(); return calls.toString(16).padStart(64, "0") } })
+      const o = w.take(1)
+      const outcome = w.reg.issueAnswer({ reads: only.map((id) => w.read(o, 100, ev(id, 100, K1, id), { id })), hPost: 1, marksSince: () => "clear" })
+      return { w, outcome, calls: () => calls }
+    }
+
+    test.each([["the only ID", 1, ["ses_x"]], ["the first of three IDs", 1, ids], ["the middle of three IDs", 2, ids], ["the last of three IDs", 3, ids]])("T1 for %s", (_name, at, only) => {
+      const { w, outcome } = run(at, only)
+      expect(outcome).toEqual({ kind: "aborted" })
+      expect(w.reg.live()).toBe(false)
+      expect(w.reg.size()).toEqual({ ids: 0, generations: 0 })
+      for (let n = 1; n <= only.length; n++) expect(w.reg.resolve(n.toString(16).padStart(64, "0"))).toBeUndefined()
+    })
+
+    test("T4 of an existing lifetime: the old generation is not closed and no new one is written", () => {
+      const abort = new AbortController()
+      let calls = 0
+      const w = world({ signal: abort.signal, mint: () => { calls++; if (calls === 2) abort.abort(); return calls.toString(16).padStart(64, "0") } })
+      const h0 = handleOf(w.one(w.take(1), 100, A))
+      const gensBefore = w.reg.resolve(h0)!.generations
+      const o = w.take(2)
+      expect(w.reg.issueAnswer({ reads: [w.read(o, 200, B)], hPost: 2, marksSince: () => "clear" })).toEqual({ kind: "aborted" })
+      expect(gensBefore[0]!.closeHw).toBeNull() // the copy taken earlier is unchanged data
+      expect(w.reg.size()).toEqual({ ids: 0, generations: 0 })
+      expect(w.reg.current(h0)).toBe(false)
+    })
+
+    test("a mint that does not abort still commits, so the check does not refuse a live answer", () => {
+      const { w, outcome } = run(99, ids)
+      expect(outcome.kind).toBe("issued")
+      expect(w.reg.size()).toEqual({ ids: 3, generations: 3 })
+    })
+  })
+
   test("a registry made on a signal that is already aborted issues nothing", () => {
     const abort = new AbortController()
     abort.abort()

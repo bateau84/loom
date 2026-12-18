@@ -244,7 +244,7 @@ export function createSessionRegistry(deps: Readonly<{
     // 2. I3b, conflict first: every pair of reads of one ID, in any order. One conflict makes the whole answer unavailable.
     for (const group of byId.values()) if (conflicting(group)) return { kind: "unavailable", reason: "native-records-conflict" }
 
-    // 3. Decide every ID without writing. `marksSince` and `mint` are foreign code, so nothing is changed until both have run.
+    // 3. Decide every ID without writing. `marksSince` and `mint` are foreign code, so nothing is changed until both have run and the owner is still live.
     issuing = true
     let steps: Map<string, Step>
     let handles: Handle64[]
@@ -265,6 +265,8 @@ export function createSessionRegistry(deps: Readonly<{
         if (byHandle.has(handle) || handles.includes(handle)) throw new Error("session registry: a handle is never reused (I3)")
         handles.push(handle)
       }
+      // `mint` is foreign code too: an abort during it has already dropped the tables, so applying now would write into a dead lifetime (I3).
+      if (!live()) return { kind: "aborted" }
     } finally {
       issuing = false
     }
