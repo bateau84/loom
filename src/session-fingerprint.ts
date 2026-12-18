@@ -50,8 +50,13 @@ function usableId(value: unknown): value is string {
   }
 }
 
+/**
+ * The one owner of the slug rule (ARS-024 section 13). U+FFFD is refused as well: SQLite returns ill-formed stored bytes decoded to U+FFFD, so
+ * different stored bytes can arrive as the same text and a fingerprint over it would be a lossy input (section 8 rule 4). Generated slugs are
+ * ASCII words, so no real slug is lost.
+ */
 function usableSlug(value: unknown): value is string {
-  return typeof value === "string" && value.length >= 1 && value.length <= MAX_SLUG_UNITS && !value.includes("\0") && !LONE_SURROGATE.test(value)
+  return typeof value === "string" && value.length >= 1 && value.length <= MAX_SLUG_UNITS && !value.includes("\0") && !value.includes("\uFFFD") && !LONE_SURROGATE.test(value)
 }
 
 function field(text: string): Buffer {
