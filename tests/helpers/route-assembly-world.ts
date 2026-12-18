@@ -28,25 +28,36 @@ async function freePort() {
 }
 
 /** One native Session as the simulated host returns it (list rows and `get` alike). */
-export type NativeSpec = { id: string; created: number; parentID?: string; title?: string; moved?: boolean; updated?: number; fork?: boolean }
+export type NativeSpec = { id: string; created: number; parentID?: string; title?: string; moved?: boolean; updated?: number; fork?: boolean
+  /** Another project, written to the native record and to the placement row alike. */
+  projectID?: string
+  /** An absolute location, written to the native record and to the placement row alike (an alias or a foreign location). */
+  directory?: string
+  /** A workspace on the native record only. */
+  workspaceID?: string
+  /** A workspace on the placement row only (the database says the Session has one). */
+  rowWorkspace?: boolean
+  /** The time the Session was archived. */
+  archived?: number }
 
 export async function openRouteAssembly(options: { bind?: "reader" | "never"; hostVersion?: string; skills?: any[]; directory?: string; config?: string } = {}) {
   const natives = new Map<string, NativeSpec>()
   /** Everything the placement reader (the host's database) was asked, so a test can say what it did NOT do. */
-  const reader = { reads: [] as string[][], lookups: 0, recipients: 0, placed: new Set<string>(), unavailable: false, disposed: 0 }
+  const reader = { reads: [] as string[][], lookups: 0, recipients: 0, placed: new Set<string>(), unavailable: false, disposed: 0, latch: undefined as string | undefined }
   let directory = ""
   const record = (spec: NativeSpec) => ({
-    id: spec.id, projectID: PROJECT, ...(spec.parentID === undefined ? {} : { parentID: spec.parentID }),
-    location: { directory: spec.moved ? "/elsewhere/not-this-instance" : directory },
+    id: spec.id, projectID: spec.projectID ?? PROJECT, ...(spec.parentID === undefined ? {} : { parentID: spec.parentID }),
+    location: { directory: spec.directory ?? (spec.moved ? "/elsewhere/not-this-instance" : directory), ...(spec.workspaceID === undefined ? {} : { workspaceID: spec.workspaceID }) },
     ...(spec.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
-    ...(spec.title === undefined ? {} : { title: spec.title }), time: { created: spec.created, updated: spec.updated ?? spec.created + 5 },
+    ...(spec.title === undefined ? {} : { title: spec.title }), time: { created: spec.created, updated: spec.updated ?? spec.created + 5, ...(spec.archived === undefined ? {} : { archived: spec.archived }) },
   })
   const placementOf = (ids: readonly string[]): PlacementResult => {
     reader.reads.push([...ids])
+    if (reader.latch !== undefined) return { available: false, reason: reader.latch as never, latched: true, evidence: {} }
     if (reader.unavailable) return { available: false, reason: "busy", latched: false, evidence: {} }
     const rows: PlacementRow[] = ids.filter(id => natives.has(id) && !reader.placed.has(id)).map(id => {
       const spec = natives.get(id)!
-      return { id, projectID: PROJECT, workspaceType: "null", directory: spec.moved ? "/elsewhere/not-this-instance" : directory, timeUpdated: spec.updated ?? spec.created + 5 }
+      return { id, projectID: spec.projectID ?? PROJECT, workspaceType: spec.rowWorkspace ? "text" : "null", directory: spec.directory ?? (spec.moved ? "/elsewhere/not-this-instance" : directory), timeUpdated: spec.updated ?? spec.created + 5 }
     })
     return { available: true, rows, evidence: {} }
   }

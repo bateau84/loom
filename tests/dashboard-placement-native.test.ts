@@ -329,7 +329,8 @@ describe("static constraints", () => {
   test("only the plugin composes the production source, once, and disposes it before the owner's lifetime ends", () => {
     const source = code("plugin.ts")
     expect(source.match(/startPlacementAdmission/g)).toHaveLength(2) // The import and the default of the seam.
-    expect(source.match(/placement: placement\.check/g)).toHaveLength(3) // Catalog, journal, Plan route.
+    // ARS-025 section 12.1: no owner is handed the source's check any more. The routes read the bound reader through the roots source bridge (the reader slot), so nothing names `placement.check`.
+    expect(source).not.toMatch(/placement\.check|placement: placement/)
     expect(source).toMatch(/placement\.dispose\(\)\n\s*lifetime\.abort\(\)/) // Disposed first, immediately before the lifetime ends.
   })
 })

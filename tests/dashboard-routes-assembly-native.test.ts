@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
+import { rm, symlink } from "node:fs/promises"
 import { openRouteAssembly, type NativeSpec, type RouteAssembly } from "./helpers/route-assembly-world.js"
 
 // ARS-025 section 12 through the REAL core setup closure, the REAL listener and the REAL page: every Session-handle route is served by the one set of owners that
@@ -238,6 +239,76 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     // The O3 token of the first chain still opens, and the retained token is not one of the O3 table's.
     expect((await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: first.json.continuation })).json.scope).toBe("this-instance")
     expect(w.reader.lookups + w.reader.recipients).toBe(0)
+  })
+})
+
+describe("admission and selection through the plugin's own comparison", () => {
+  const nothingNative = (w: RouteAssembly) => {
+    expect(w.f.permissionRequests).toEqual([])
+    expect(w.f.nativeInputs).toEqual([])
+    expect(w.f.sessionPrompts).toEqual([])
+  }
+
+  test("every admitted root appears as its handle and exact title, and a canonical alias of the directory, another workspace and another location are told apart", async () => {
+    const w = await open()
+    const alias = `${w.f.directory}-alias`
+    await symlink(w.f.directory, alias)
+    try {
+      // Titles are released exactly, text and all; only the fields around them stay withheld (ARS-022 "Title text versus independently withheld fields").
+      const markupTitle = `<img src=x onerror=alert(1)> "'</script> & caf\u00e9 \u{1F600}`
+      family(w,
+        { id: "ses_archived", created: 1000, title: markupTitle, archived: 5 },
+        { id: "ses_unlinked", created: 1001 },
+        { id: "ses_alias", created: 1002, title: "alias title", directory: alias },
+        { id: "ses_child", created: 1003, parentID: "ses_archived", title: "child title" },
+        { id: "ses_foreign_workspace", created: 1005, title: "foreign workspace", workspaceID: "elsewhere", rowWorkspace: true },
+        { id: "ses_native_only_workspace", created: 1006, title: "native-only workspace", workspaceID: "elsewhere" },
+        { id: "ses_row_only_workspace", created: 1007, title: "row-only workspace", rowWorkspace: true },
+        { id: "ses_foreign_location", created: 1008, title: "foreign location", directory: `${w.f.directory}-elsewhere` })
+      const answer = await w.post("/catalog/sessions", {})
+      expect(answer.status).toBe(200)
+      const page = answer.json as { rows: Array<{ handle: string; title: string | null }> }
+      // Only this instance's roots: the child is a family note, and the foreign workspace, the two disagreements and the foreign location show nothing.
+      expect(page.rows.map(row => row.title)).toEqual([markupTitle, null, "alias title"])
+      expect(new Set(page.rows.map(row => row.handle)).size).toBe(3)
+      for (const row of page.rows) { expect(row.handle).toMatch(HANDLE); expect(keys(row)).toEqual(["handle", "title"]) }
+      // Every byte that is not a title value is free of native identifiers, locations and flags.
+      const bytes = JSON.stringify({ ...page, rows: page.rows.map(row => row.handle) })
+      for (const leaked of ["ses_", "title", "img", "script", "archived", "parent", "workspace", "tool-help", "other", w.f.directory, alias]) expect(bytes).not.toContain(leaked)
+      // The native list is asked for this project only: no archive, parent or directory filter beyond the roots the route itself needs.
+      for (const request of w.f.nativeListRequests as Array<Record<string, unknown>>) expect(Object.keys(request).filter(key => !["project", "limit", "cursor", "parentID"].includes(key))).toEqual([])
+      expect((w.f.nativeListRequests as Array<{ project?: string }>).filter(request => request.project !== undefined).every(request => request.project === "tool-help")).toBe(true)
+      // The select read admitted the Session itself, so its title is that read's, not the list row's.
+      w.session({ id: "ses_archived", created: 1000, title: "renamed since the list", archived: 5 })
+      expect((await w.post("/catalog/session", { handle: page.rows[0]!.handle })).json).toEqual({ status: "ok", title: "renamed since the list" })
+      // The alias is admitted at select too: the plugin compares canonical locations.
+      expect((await w.post("/catalog/session", { handle: page.rows[2]!.handle })).json).toEqual({ status: "ok", title: "alias title" })
+      nothingNative(w)
+      // A row of another project is not a refused Session: the host lists one project, so it is a contradiction that makes the whole read unavailable, never a shorter list.
+      w.session({ id: "ses_foreign_project", created: 1004, title: "foreign project", projectID: "other" })
+      expect((await w.post("/catalog/sessions", {})).text).toBe(UNAVAILABLE)
+      w.natives.delete("ses_foreign_project")
+      expect(((await w.post("/catalog/sessions", {})).json as { rows: unknown[] }).rows).toHaveLength(3)
+    } finally { await rm(alias, { force: true }) }
+  })
+
+  test("selection rechecks membership with the host's own record and fails closed when a Session moved, changed project or workspace, vanished, or is another record", async () => {
+    const w = await open()
+    family(w,
+      { id: "ses_stay", created: 1000, title: "stay" }, { id: "ses_moves", created: 1001, title: "moves" }, { id: "ses_gone", created: 1002, title: "gone" },
+      { id: "ses_wrong", created: 1003, title: "wrong" }, { id: "ses_other_ws", created: 1004, title: "other ws" }, { id: "ses_other_project", created: 1005, title: "other project" })
+    const rows = (await w.post("/catalog/sessions", {})).json.rows as Array<{ handle: string }>
+    expect(rows).toHaveLength(6)
+    const [stay, moves, gone, wrong, otherWorkspace, otherProject] = rows.map(row => row.handle)
+    // The host now says something else about five of them; the placement row agrees with the new record, so only the plugin's own comparison can refuse.
+    w.session({ id: "ses_moves", created: 1001, title: "moves", directory: `${w.f.directory}-elsewhere` })
+    w.session({ id: "ses_other_ws", created: 1004, title: "other ws", workspaceID: "elsewhere" })
+    w.session({ id: "ses_other_project", created: 1005, title: "other project", projectID: "other" })
+    w.f.sessions.set("ses_gone", new Error("Session not found: ses_gone"))
+    w.f.sessions.set("ses_wrong", { ...(w.f.sessions.get("ses_stay") as object), id: "ses_somebody_else" })
+    expect((await w.post("/catalog/session", { handle: stay })).json).toEqual({ status: "ok", title: "stay" })
+    for (const handle of [moves, gone, wrong, otherWorkspace, otherProject]) expect((await w.post("/catalog/session", { handle })).text).toBe(UNAVAILABLE)
+    nothingNative(w)
   })
 })
 

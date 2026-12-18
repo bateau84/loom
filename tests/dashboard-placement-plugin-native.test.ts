@@ -31,45 +31,62 @@ async function owner(core: ReturnType<typeof createLoomCore>) {
 test("the owner's placement source decides the rail, select, the Timeline, statistics and the Actions route, and is disposed with the owner", async () => {
   // The placement source is the production settle continuation over a scripted reader (the host's database): the owners exist only once it has bound.
   const w = await openRouteAssembly({ hostVersion: "2.5.1" })
-  const { reader, routes } = w
-  const answer = async (call: (send: (json: string) => void) => Promise<void>) => { const out = await send(call); if (out.length !== 1) throw new Error(`${out.length} answers`); return JSON.parse(out[0]!) }
-  const rail = () => answer(out => routes.rail(undefined, out))
-  const select = (handle: string) => answer(out => routes.select(handle, out))
-  for (const id of ["ses_a", "ses_b"]) w.session({ id, created: 1, title: `title of ${id}`, updated: 100 })
-  const page = await rail()
-  expect(page.rows.map((row: { title: string }) => row.title)).toEqual(["title of ses_a", "title of ses_b"])
-  expect(reader.reads).toEqual([["ses_a", "ses_b"]]) // One snapshot for the one native page.
-  const [a, b] = page.rows.map((row: { handle: string }) => row.handle) as [string, string]
-  // The source is refused for one Session (placed elsewhere): it is only missing from the next page, and its handle no longer selects.
-  reader.placed.add("ses_b")
-  expect((await rail()).rows).toHaveLength(1)
-  expect(await select(b)).toEqual({ status: "unavailable" })
-  expect(await select(a)).toEqual({ status: "ok", title: "title of ses_a" })
-  // The source cannot answer: the rail and select are unavailable, and so is the Timeline, which has no witnessed rows to fall back to.
-  reader.placed.clear(); reader.unavailable = true
+  let closed = false
+  const close = async () => { if (!closed) { closed = true; await w.close() } }
   const warnings = spyOn(console, "warn").mockImplementation(() => {})
   try {
+    const { reader, routes } = w
+    const answer = async (call: (send: (json: string) => void) => Promise<void>) => { const out = await send(call); if (out.length !== 1) throw new Error(`${out.length} answers`); return JSON.parse(out[0]!) }
+    const rail = () => answer(out => routes.rail(undefined, out))
+    const select = (handle: string) => answer(out => routes.select(handle, out))
+    for (const id of ["ses_a", "ses_b"]) w.session({ id, created: 1, title: `title of ${id}`, updated: 100 })
+    const page = await rail()
+    expect(page.rows.map((row: { title: string }) => row.title)).toEqual(["title of ses_a", "title of ses_b"])
+    expect(reader.reads).toEqual([["ses_a", "ses_b"]]) // One snapshot for the one native page.
+    const [a, b] = page.rows.map((row: { handle: string }) => row.handle) as [string, string]
+    // The source is refused for one Session (placed elsewhere): it is only missing from the next page, and its handle no longer selects.
+    reader.placed.add("ses_b")
+    expect((await rail()).rows).toHaveLength(1)
+    expect(await select(b)).toEqual({ status: "unavailable" })
+    expect(await select(a)).toEqual({ status: "ok", title: "title of ses_a" })
+    // The source cannot answer (a busy read, which does not latch): the rail and select are unavailable, and so is the Timeline, which has no witnessed rows to fall back to.
+    reader.placed.clear(); reader.unavailable = true
     expect(await rail()).toEqual({ status: "unavailable" })
-    // Whatever the owner reports about an unavailable source names nothing of a Session, a title, a project or a path. (The production composition reads the
-    // reader directly and does not use `createPlacementCheck`, so it currently reports nothing here: see the handback.)
-    for (const call of warnings.mock.calls) expect(String(call[0])).not.toMatch(/ses_|title of|tool-help|\/tmp|\/home/)
-  } finally { warnings.mockRestore() }
-  expect(await select(a)).toEqual({ status: "unavailable" })
-  expect(await send(out => routes.timeline(a, undefined, out))).toEqual([UNAVAILABLE_BODY])
-  expect(await send(out => routes.statistics(a, out))).toEqual([UNAVAILABLE_BODY])
-  // An issued handle's Actions list asks nothing of the source (ADR-006, open question O2): it is released as before.
-  const before = reader.reads.length
-  expect(JSON.parse(routes.actions(a, undefined))).toMatchObject({ session: { handle: a }, actions: [], continuation: null })
-  expect(reader.reads).toHaveLength(before)
-  reader.unavailable = false
-  expect(await answer(out => routes.timeline(a, undefined, out))).toMatchObject({ scope: "retained", occurrences: [] })
-  // The owner stops: the source is disposed once, first, and every route is the unavailable answer.
-  expect(reader.disposed).toBe(0)
-  await w.f.close()
-  expect(reader.disposed).toBe(1)
-  expect(await rail()).toEqual({ status: "unavailable" })
-  expect(await send(out => routes.timeline(a, undefined, out))).toEqual([UNAVAILABLE_BODY])
-  await w.close().catch(() => {})
+    expect(await select(a)).toEqual({ status: "unavailable" })
+    expect(await send(out => routes.timeline(a, undefined, out))).toEqual([UNAVAILABLE_BODY])
+    expect(await send(out => routes.statistics(a, out))).toEqual([UNAVAILABLE_BODY])
+    // A source that is merely unavailable is not a latch: nothing is reported for it, however often it is asked (no transient noise).
+    expect(warnings.mock.calls).toEqual([])
+    // An issued handle's Actions list asks nothing of the source (ADR-006, open question O2): it is released as before.
+    const before = reader.reads.length
+    expect(JSON.parse(routes.actions(a, undefined))).toMatchObject({ session: { handle: a }, actions: [], continuation: null })
+    expect(reader.reads).toHaveLength(before)
+    reader.unavailable = false
+    expect(await answer(out => routes.timeline(a, undefined, out))).toMatchObject({ scope: "retained", occurrences: [] })
+    // The owner stops: the source is disposed once, first, and every route is the unavailable answer.
+    expect(reader.disposed).toBe(0)
+    await close()
+    expect(reader.disposed).toBe(1)
+    expect(await rail()).toEqual({ status: "unavailable" })
+    expect(await send(out => routes.timeline(a, undefined, out))).toEqual([UNAVAILABLE_BODY])
+    expect(warnings.mock.calls).toEqual([]) // Nothing is reported for a disposed source either.
+  } finally { warnings.mockRestore(); await close() }
+})
+
+test("a latch of the bound reader is reported once, through the plugin, with the reader's own fixed code and nothing of a Session", async () => {
+  // ADR-011 section 4, "Complete latch set": a close that failed latches the source and a fixed reason code is reported.
+  const w = await openRouteAssembly({ hostVersion: "2.5.1" })
+  const warnings = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    for (const id of ["ses_a", "ses_b"]) w.session({ id, created: 1, title: `title of ${id}`, updated: 100 })
+    const rail = async () => { const out = await send(emit => w.routes.rail(undefined, emit)); return JSON.parse(out[0]!) }
+    expect((await rail()).rows).toHaveLength(2)
+    expect(warnings.mock.calls).toEqual([])
+    w.reader.latch = "close-failed"
+    for (let i = 0; i < 3; i++) expect(await rail()).toEqual({ status: "unavailable" })
+    expect(warnings.mock.calls.map(call => String(call[0]))).toEqual(["Loom: Dashboard placement admission unavailable (close-failed)"])
+    expect(JSON.stringify(warnings.mock.calls)).not.toMatch(/ses_|title of|tool-help|\/tmp|\/home/)
+  } finally { warnings.mockRestore(); await w.close() }
 })
 
 test("the owner gives the placement source the host's own version and channel labels, untouched, and nothing else of the host", async () => {
@@ -89,8 +106,10 @@ test("the owner gives the placement source the host's own version and channel la
 
 test("the production source is the default, never binds in a process that is not a qualified stdio host, and so releases nothing", async () => {
   const warnings = spyOn(console, "warn").mockImplementation(() => {})
+  let closing: (() => Promise<void>) | undefined
   try {
     const { f, routes, answer } = await owner(createLoomCore())
+    closing = () => f.close()
     await new Promise<void>(resolve => setTimeout(resolve, 0)) // The binder settles on its own, off the setup path.
     // Complete native records for Sessions that ARE in scope: the only thing missing is a bound placement source.
     expect(await answer(out => routes.rail(undefined, out))).toEqual({ status: "unavailable" })
@@ -98,10 +117,9 @@ test("the production source is the default, never binds in a process that is not
     expect(await send(out => routes.timeline("a".repeat(64), undefined, out))).toEqual([UNAVAILABLE_BODY])
     const messages = warnings.mock.calls.map(call => String(call[0]))
     expect(messages.some(message => /^Loom: Dashboard placement admission is not supported here \([a-z-]+\)$/.test(message))).toBe(true)
-    // ARS-025 section 12.1: the owners exist only once the reader has bound, so no route ever asks an unbound source and it reports no "unavailable" code here
-    // (the report for an unbound source is `dashboard-placement-native`'s; the report through the real plugin is in the first test).
+    // ARS-025 section 12.1: the owners exist only once the reader has bound, so no route asks a source that never bound, and no "unavailable" code is reported for it.
+    // (A latch of a bound reader is reported by the roots source bridge: the second test here, and `roots-source-bridge-native`.)
     expect(messages.some(message => /admission unavailable/.test(message))).toBe(false)
     for (const message of messages.filter(message => message.includes("placement"))) expect(message).not.toMatch(/ses_|title of|tool-help|\/tmp|\/home/)
-    await f.close()
-  } finally { warnings.mockRestore() }
+  } finally { warnings.mockRestore(); await closing?.() }
 })

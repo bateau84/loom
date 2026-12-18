@@ -13,7 +13,7 @@ import { join } from "node:path"
 import { createNativeFamilyInventory, type NativeSessionList } from "../src/native-family-inventory.js"
 import { LOOKUP_SQL } from "../src/placement-lookup.js"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
-import { PLACEMENT_SQL, placementRowsSql, type LookupRead, type PlacementRow, type SharedReader } from "../src/placement-reader.js"
+import { PLACEMENT_SQL, placementRowsSql, type LookupRead, type PlacementResult, type PlacementRow, type PlacementUnavailable, type SharedReader } from "../src/placement-reader.js"
 import { createRootsSourceBridge, type RootsSourceBridge } from "../src/roots-source-bridge.js"
 import { NATIVE_PAGE_LIMIT } from "../src/session-catalog.js"
 import { computeSessionFingerprint } from "../src/session-fingerprint.js"
@@ -24,7 +24,7 @@ import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connecti
 import { withOwnerSnapshots } from "../src/semantic-reader.js"
 import { SessionWitness } from "../src/session-witness.js"
 import { Store, type RetirableSQL, type SQL } from "../src/store.js"
-import { DEFAULT_ROWS, rebuildSessions, type SessionRow } from "./helpers/placement-lookup-probe.js"
+import { createLookupProbe, DEFAULT_ROWS, disposeAllProbes, rebuildSessions, type SessionRow, type WorldFaults } from "./helpers/placement-lookup-probe.js"
 import { createFixture, disposeAllFixtures, evaluateGate, HOST_VERSIONS, PROJECT, recorder, useHostVersion, WORK } from "./helpers/placement-wal-fixture.js"
 
 const gate = evaluateGate()
@@ -109,12 +109,12 @@ const failing = (real: SQL, when: (sql: string) => boolean, error: unknown = new
   exec: sql => real.exec(sql),
   prepare: sql => { if (when(sql)) throw error; return real.prepare(sql) },
 })
-afterEach(() => { for (const opened of [...openStores]) opened.close(); disposeAllFixtures() })
+afterEach(() => { for (const opened of [...openStores]) opened.close(); disposeAllProbes(); disposeAllFixtures() })
 
 /** `read` is the reader's own contract over the scripted snapshot: the placement answer a lookup carries is what a placement-only read returns for the same IDs. */
 const readerStub = (read: () => LookupRead, state: () => "ready" | "latched" | "disposed" = () => "ready"): Pick<SharedReader, "read" | "readLookup" | "state"> => ({ readLookup: read, read: () => read().placement, state })
-const bridgeOver = (store: SQL, reader: () => Pick<SharedReader, "read" | "readLookup" | "state"> | undefined = () => undefined, key: () => Uint8Array | null = () => KEY, contain: () => "ended" | "retired" = () => "ended") =>
-  createRootsSourceBridge({ reader, projectID: PROJECT, key, store, contain })
+const bridgeOver = (store: SQL, reader: () => Pick<SharedReader, "read" | "readLookup" | "state"> | undefined = () => undefined, key: () => Uint8Array | null = () => KEY, contain: () => "ended" | "retired" = () => "ended", report?: (message: string) => void) =>
+  createRootsSourceBridge({ reader, projectID: PROJECT, key, store, contain, ...(report && { report }) })
 /** A reader that is ready and must never be asked: what an empty answer needs from its source, and nothing more. */
 const readyReader = (): Pick<SharedReader, "read" | "readLookup" | "state"> => readerStub(() => { throw new Error("no read expected") })
 /** The intervening-mark probe exists only inside the answer's Store snapshot: one `decide` per question. */
@@ -894,6 +894,70 @@ describe("the snapshot over a scripted reader", () => {
       expect(bridgeOver(store(), () => readerStub(() => { throw new Error("no read expected") }, () => state)).source.snapshot([]).placement).toEqual({ available: false })
   })
 
+  describe("the reader's latch is said once, with its own fixed code (ADR-011 section 4, \"Complete latch set\")", () => {
+    const refused = (reason: string, latched: boolean, evidence: object = {}): PlacementResult => ({ available: false, reason: reason as PlacementUnavailable, latched, evidence })
+    const message = (code: string) => `Dashboard placement admission unavailable (${code})`
+    /** One bridge over a reader whose every read is `result`, in both reader operations (a lent key selects `readLookup`). */
+    const asked = (result: PlacementResult, options: { key: boolean; reads?: number; report?: (message: string) => void }) => {
+      const reports: string[] = []
+      const reader = readerStub(() => ({ placement: result, lookup: { available: false, reason: "placement-unavailable" } }))
+      const bridge = bridgeOver(store(), () => reader, () => (options.key ? KEY : null), () => "ended", options.report ?? (text => reports.push(text)))
+      const answers = Array.from({ length: options.reads ?? 3 }, () => bridge.source.snapshot([record("ses_leak")]).placement)
+      return { reports, answers }
+    }
+    const LATCHING = ["close-failed", "close-residue", "release-unverifiable", "lifecycle-failure", "post-close-locks", "post-close-identity", "persist-wal", "journal-size-limit", "latched"]
+
+    for (const key of [false, true]) test(`a latched reader is reported once for the bridge, whichever reader operation ${key ? "(readLookup, a key is lent)" : "(read, no key)"} found it, and every answer stays unavailable`, () => {
+      for (const code of LATCHING) {
+        const { reports, answers } = asked(refused(code, true), { key })
+        expect([code, reports]).toEqual([code, [message(code)]])
+        expect(answers).toEqual(Array(3).fill({ available: false }))
+      }
+    })
+
+    test("a refusal that did not latch, a disposed reader and a snapshot that contradicts its records report nothing, however often they repeat", () => {
+      for (const key of [false, true]) {
+        for (const code of ["busy", "schema", "migration-inventory", "journal-mode", "row-shape", "sqlite-error", "open-failed", "reentrant", "invalid-ids"])
+          expect([code, asked(refused(code, false), { key, reads: 5 }).reports]).toEqual([code, []])
+        expect(asked(refused("disposed", true), { key, reads: 5 }).reports).toEqual([])
+      }
+      // A row that contradicts its native record is the bridge's own refusal, not the reader's latch.
+      const reports: string[] = []
+      const ghost = readerStub(() => ({ placement: placement("ses_leak", "ses_unasked"), lookup: { available: true, results: new Map() } }))
+      expect(bridgeOver(store(), () => ghost, () => null, () => "ended", text => reports.push(text)).source.snapshot([record("ses_leak")]).placement).toEqual({ available: false })
+      expect(reports).toEqual([])
+    })
+
+    test("the first latch is the only one said: a later, different code is not repeated, and an available read in between changes nothing", () => {
+      const reports: string[] = []
+      let next: PlacementResult = placement("ses_leak")
+      const reader = readerStub(() => ({ placement: next, lookup: { available: false, reason: "placement-unavailable" } }))
+      const bridge = bridgeOver(store(), () => reader, () => null, () => "ended", text => reports.push(text))
+      expect(bridge.source.snapshot([record("ses_leak")]).placement).toEqual({ available: true, admitted: new Set(["ses_leak"]) })
+      expect(reports).toEqual([])
+      for (const code of ["close-failed", "latched", "close-residue"]) { next = refused(code, true); bridge.source.snapshot([record("ses_leak")]) }
+      expect(reports).toEqual([message("close-failed")])
+    })
+
+    test("only the reader's closed reason word is said: no identifier, path, title or evidence, and a value that is not such a word is internal-error", () => {
+      const evidence = { files: { main: CANARY }, sqliteVersion: CANARY, release: { wal: { before: 1, after: 2 }, shm: { before: 1, after: 1 } } }
+      const out = asked(refused("close-failed", true, evidence), { key: false })
+      expect(out.reports).toEqual([message("close-failed")])
+      expect(JSON.stringify(out.reports)).not.toMatch(/CANARY|ses_leak|\/home|secret/)
+      for (const reason of [CANARY, "Close Failed", "close_failed", "", "close-failed\nses_leak", 7, undefined]) {
+        const bad = asked({ available: false, reason: reason as never, latched: true, evidence: {} }, { key: false })
+        expect([String(reason), bad.reports]).toEqual([String(reason), [message("internal-error")]])
+      }
+    })
+
+    test("a report sink that throws, or none at all, never changes an answer", () => {
+      const throwing = asked(refused("close-failed", true), { key: false, report: () => { throw new Error(CANARY) } })
+      expect(throwing.answers).toEqual(Array(3).fill({ available: false }))
+      const none = bridgeOver(store(), () => readerStub(() => ({ placement: refused("close-failed", true), lookup: { available: false, reason: "placement-unavailable" } })), () => null)
+      expect(none.source.snapshot([record("ses_leak")]).placement).toEqual({ available: false })
+    })
+  })
+
   test("a dependency that throws is a fixed-message refusal that names nothing of what it threw", () => {
     const boom = (): never => { throw new Error(CANARY) }
     expectFixed(thrownBy(() => bridgeOver(store(), boom).source.snapshot([record("ses_a")])))
@@ -1031,6 +1095,32 @@ suite(`roots pages and select through the bridge, the real registry and the real
     expect(w.registry.size()).toEqual({ ids: 2, generations: 2 })
     expect(await w.catalog.select(handles(first)[1]!)).toEqual({ title: "Title new" })
     expect(w.reports).toEqual([])
+  })
+
+  test(`a bound reader whose close failed latches for real: the bridge reports the reader's own code once and nothing else, and every later answer is unavailable${TAG}`, async () => {
+    const fixture = createFixture()
+    rebuildSessions(fixture, FIXED_ROWS)
+    const probe = createLookupProbe(recorder(gate))
+    const real = await fixture.bind({ sqlite: probe.sqlite })
+    // The real reader, with a close that the host's engine refuses once (the reader's own recovery close is real): the injected fault is the only fake.
+    let fault: WorldFaults = {}
+    const reader = { state: () => real.state(), readLookup: real.readLookup, read: (ids: readonly string[]) => probe.read(real, ids, undefined, fault).placement }
+    const s = openStore()
+    const reports: string[] = []
+    const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => null, store: s.connection, contain: containOf(s), report: message => reports.push(message) })
+    const records = FIXED_ROWS.map(row => native(row.id, { created: row.time, updated: row.updated }))
+    expect(bridge.source.snapshot(records).placement).toMatchObject({ available: true })
+    expect(reports).toEqual([])
+    fault = { close: "refuse-once" }
+    expect(bridge.source.snapshot(records).placement).toEqual({ available: false })
+    expect(real.state()).toBe("latched")
+    expect(reports).toEqual(["Dashboard placement admission unavailable (close-failed)"])
+    // Healthy again at the engine, but the source is latched for the owner's lifetime: still unavailable, still said once.
+    fault = {}
+    for (let i = 0; i < 3; i++) expect(bridge.source.snapshot(records).placement).toEqual({ available: false })
+    expect(reports).toEqual(["Dashboard placement admission unavailable (close-failed)"])
+    for (const row of FIXED_ROWS) expect(reports.join()).not.toContain(row.id)
+    expect(reports.join()).not.toMatch(/injected|\/home|\/tmp/)
   })
 
   test("a Session whose fingerprint changed under the same ID and creation time is another lifetime: the old handle is changed, the new one serves", async () => {

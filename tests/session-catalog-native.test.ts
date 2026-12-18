@@ -1,7 +1,7 @@
 import { test, expect, describe } from "bun:test"
 import { createPlacementCheck } from "../src/dashboard-placement.js"
 import type { PlacementReader, PlacementRow } from "../src/placement-reader.js"
-import { createSessionCatalog, createSessionHandles, releasedTitle, type PlacementCheck } from "../src/session-catalog.js"
+import { createSessionCatalog, createSessionHandles, releasedTitle, TITLE_MAX_UNITS, type PlacementCheck } from "../src/session-catalog.js"
 import { admitAllPlacement } from "./helpers/placement.js"
 
 test("the catalog and the journal share one handle table: one handle per Session wherever it is reached, and a title only from a record that admitted it", async () => {
@@ -121,6 +121,36 @@ describe("an empty scan is a confirmed empty list only from a placement source t
     expect(await catalog.page()).toEqual({ rows: [], continuation: null, coverage: "end-reached" })
     expect(placement.reads).toEqual([["ses_a"]])
   })
+})
+
+const surrogatePair = String.fromCodePoint(0x1f600)
+test.each([
+  ["an ordinary title", "Fix cache expiry", "Fix cache expiry"],
+  ["markup, quotes, ampersand and emoji", `<script>alert(1)</script> "'& ${surrogatePair}`, `<script>alert(1)</script> "'& ${surrogatePair}`],
+  ["the literal fixed text", "Title unavailable", "Title unavailable"],
+  ["a stored OpenCode fallback", "New session - 2026-12-17T09:00:00.000Z", "New session - 2026-12-17T09:00:00.000Z"],
+  ["leading, trailing and inner spaces kept", "  two  spaces ", "  two  spaces "],
+  ["bidirectional controls pass", "left \u202eright\u202c \u2066x\u2069", "left \u202eright\u202c \u2066x\u2069"],
+  ["combining marks", "e\u0301", "e\u0301"],
+  ["exactly 512 units", "a".repeat(TITLE_MAX_UNITS), "a".repeat(TITLE_MAX_UNITS)],
+  ["256 non-BMP characters (512 units)", surrogatePair.repeat(256), surrogatePair.repeat(256)],
+  ["513 units", "a".repeat(TITLE_MAX_UNITS + 1), null],
+  ["empty", "", null],
+  ["a lone high surrogate", "a\ud83d", null],
+  ["a lone low surrogate", "\ude00b", null],
+  ["NUL", "a\u0000b", null],
+  ["tab", "a\tb", null],
+  ["line feed", "a\nb", null],
+  ["carriage return", "a\rb", null],
+  ["DEL", "a\u007fb", null],
+  ["a C1 control (U+0085)", "a\u0085b", null],
+  ["LINE SEPARATOR", "a\u2028b", null],
+  ["PARAGRAPH SEPARATOR", "a\u2029b", null],
+  ["only a zero-width space", "\u200b", null],
+  ["only an ideographic space", "\u3000", null],
+  ["only spaces", "   ", null],
+] as const)("releasedTitle: %s", (_name, title, expected) => {
+  expect(releasedTitle({ title })).toBe(expected)
 })
 
 test("releasedTitle: a missing, absent or non-string title, and a missing record, are null", () => {
