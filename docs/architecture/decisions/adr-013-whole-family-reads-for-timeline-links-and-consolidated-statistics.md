@@ -1,45 +1,46 @@
 ---
 type: Architectural Decision
 title: ADR-013 — Read each parent's whole child list in one native call per request to establish family membership and creation times for the Timeline and for inclusive statistics
-description: "Candidate W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), one SQLite statement at the pins, admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Timeline pages bind the exact ordered occurrences and tie boundaries already shown, never splice, and separate interruption from known loss. Inclusive figures are always a qualified subtotal. Session identity stays the native ID, as on every existing route; a deleted ID can be reused, and no supported source proves which incarnation a recorded fact belongs to, so that limit goes to the operator as decision I. Family A, Dispatch A and the rail-order threshold signal are also pending. No grant, implementation, database access or publication."
+description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted (9d6784a9; BR-010 and BR-012 at 93e7d77c): over 2,000 raw immediate children withholds that parent's notes and reported-recipient links as a whole, indistinguishably from any unavailable family read; over 20,000 raw traversal rows makes only the combined answer unavailable. Timeline pages bind the exact ordered occurrences and tie boundaries already shown, never splice, and separate interruption from known loss. Inclusive figures are always a qualified subtotal. A Session is one generation under ADR-014. The rail keeps ADR-004 update order with no completeness claim. No implementation, database access or publication."
 tags: [architecture, history, dashboard, sessions, statistics, hierarchy, timeline]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed, fourth revision. W is a **candidate**. Implementation is
-blocked on three operator choices, none of which this document assumes:
-- **Family A**, the ceiling signal;
-- **I**, Session identity across deletion (new in this revision);
-- **Rail threshold**, folded into Family A's question.
+**Status:** Proposed, fifth revision. W is the chosen realization under the
+operator's decision `9d6784a9` (Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`):
+- **Family A** (the limits) is **accepted**;
+- **Dispatch A** (reported recipient) is accepted and owned by the dispatch
+  architect;
+- **Identity B** is accepted and realized by
+  [ADR-014](adr-014-session-generations.md).
 
-**Dispatch A** belongs to another architect and is also pending. Nothing is
-implemented, reviewed after this revision, installed or published. Loom Action
-`e3d57090-6332-4e77-9edf-b81ef452a3a5`.
+Remaining blocker: ADR-014's Decision R, which does not block slice I-1.
+Nothing is implemented, reviewed after this revision, installed or published.
 
-**Authorities.** Requirements `6cae1e8b` (BR-010, BR-012); DS-004 at exactly
-`8cb7dcb7` (not `3fec195`); designer decision `2e97ff52` on rail order.
-`6cae1e8b` and `8cb7dcb7` are siblings on `168b104d`; this branch contains
-`6cae1e8b` only. U2 is settled by the caller: inclusive figures are always a
-qualified subtotal.
+**Authorities.**
+- BR-010, BR-012 and BR-013 at `93e7d77c` (record `a60fe245`), which
+  supersede `6cae1e8b`. They are merged into this branch.
+- DS-004 at exactly `8cb7dcb7` (not `3fec195`).
+- Designer decision `2e97ff52` on rail order.
 
-**What this revision does.** It answers critic QA `6abec105` (fail, changes
-required) and concerns `2142d30f` and `0a43c444`, which review revision 3
-(`83f3e69`).
-- **Withdrawn:** revision 3's incarnation machinery, namely handles sealed
-  to (ID, creation time), "every read re-admits the incarnation", and the
-  attribution limit by recorded time. It contradicted the settled O2 and O3
-  rules (ADR-011, "Open owner questions"), and timestamps do not establish
-  where a fact came from.
-- **Kept:** the corrections that do not depend on identity.
+**What this revision does.**
+- Aligns with Family A as written in BR-010 and BR-012 at `93e7d77c`: going
+  over a limit is **not distinguishable** from any other unavailable family
+  read, and dispatch links are withheld with notes.
+- Moves Session identity to ADR-014.
+- Drops the rail creation-order threshold, because the operator approved no
+  rail signal.
 
 Earlier findings still govern: ADR-009's prefix proof, Q1 `8d6bfc56`, QA
-`e96de78c` and `633a3ce4`, concerns `ae160211`, `b46d4a08`, `dbcc014c`,
-`ea893694` and `5e23af2e`, and Q-W `955b4a80`.
+`e96de78c`, `633a3ce4` and `6abec105`, concerns `ae160211`, `b46d4a08`,
+`dbcc014c`, `ea893694`, `5e23af2e`, `2142d30f` and `0a43c444`, and Q-W
+`955b4a80`.
 
 **Scope.** Family membership and creation time, Timeline family notes and
-their paging, inclusive statistics, Session-handle reachability as far as
-family navigation needs it, and the rail. It does not decide dispatch
-identity or binding.
+their paging, inclusive statistics, Session-handle reachability for family
+navigation, and the rail. Dispatch binding belongs to the dispatch architect
+(ADR-014 section 7 gives the generation checks), and the persisted call
+lookup to a separate agent.
 
 # Read each parent's whole child list in one native call per request
 
@@ -64,11 +65,11 @@ shown, placed, continued or counted:
 
 The result is the eligible family E(X).
 
-**Identity.** A Session is its **native ID**, exactly as on every existing
-route (ADR-004 handles, ADR-005 witness, ADR-006 ties, ADR-007 journal and
-B1, ADR-011 admission). This decision neither narrows nor widens that. The
-limit that follows from it, ID reuse after deletion, goes to the operator as
-decision **I**.
+**Identity.** A Session is one **generation** (BR-013), as defined in
+[ADR-014](adr-014-session-generations.md). Each member of E(X) is taken in its
+admitted generation. Family membership also requires ADR-014 section 6 (the
+child's recorded parent generation), and each member is counted once per
+generation. A child of X's predecessor is not X's child.
 
 **Uses.**
 1. **Family notes (BR-010, DS-004).** Every member of E(X) that no call in the
@@ -87,9 +88,18 @@ decision **I**.
 
 - [BR-010](../../requirements/requirements/learning-retrospectives/br-010-layered-engineering-history.md)
   and [BR-012](../../requirements/requirements/learning-retrospectives/br-012-session-statistics-by-scope.md)
-  at `6cae1e8b`, as listed in revision 3. BR-012 now includes "Claim an
-  omission only with evidence of an omitted eligible member" at the exact
-  entry budget (rule 7).
+  at `93e7d77c`:
+  - Family A, both limits, with equality triggering neither, no prefix
+    subtotal, and no identity, count, cause or distinct threshold signal
+    (rules 6 and 7);
+  - "Do not restore them via dispatch links, the menu or a distant ancestor"
+    (rule 6 withholds notes and reported-recipient links together; rule 7
+    makes every ancestor whose traversal reaches the parent unavailable);
+  - the successive-read qualification (U2) even when no limit was reached;
+  - "At an eligible counting budget exactly filled with nothing left, do not
+    claim omission" (rule 7).
+- [BR-013](../../requirements/requirements/learning-retrospectives/br-013-separate-session-generations.md)
+  at `93e7d77c`, through ADR-014.
 - DS-004 at `8cb7dcb7`:
   - "Keep tied events together with 'Relative order unknown'";
   - "Decide family-only placement across pages … Don't insert a speculative
@@ -103,8 +113,8 @@ decision **I**.
   page; no automatic refresh; no mixed chains.
 - [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
   no new source, capture, retention or export.
-- Not satisfied: Family A, I and Dispatch A (operator); call binding; the
-  wire amendments (ARS); installed proof.
+- Not satisfied here: call binding (dispatch architect, with ADR-014
+  section 7); the wire amendments (ARS); ADR-014 Decision R; installed proof.
 
 ## Depends on
 
@@ -210,25 +220,35 @@ product qualification):
    new equal-time note can never silently split a tie that has already been
    shown. Anything else is a **changed read** and starts fresh. "Later"
    means strictly greater than the boundary key in merged order.
-6. **A chain carries family notes throughout, or never does.**
-   - **Mode is fixed on the first page.** If F succeeds there, the chain
-     carries notes. If F is unavailable or over C there, the chain shows X's
-     facts with **Child Session navigation unavailable** on every page and
-     never adds a note.
-   - **Interrupted:** the read could not be completed. A later page's F
-     throws, placement is unavailable, or the Store or the host read fails.
-     No page is served, rows already shown stay, and Retry repeats the same
-     continuation.
-   - **Known loss or change:** the read completed and established a
-     difference.
-     - X itself is no longer admitted: the existing journal rule applies,
-       meaning the O3 witnessed-facts fallback or the single unavailable
-       answer, and the chain ends.
-     - A consumed occurrence changed, or F is now over C: this is a changed
-       read and starts fresh. Stale controls are never replayed.
+6. **A chain carries family links throughout, or never does.**
+   - **Family links** means family notes **and** reported-recipient links,
+     because a limit withholds both.
+   - **Mode is fixed on the first page.** If F succeeds within the limit
+     there, the chain carries family links. Otherwise the chain shows X's
+     facts with every call unbound, no notes, and **the same nonrevealing
+     state that any unavailable family read gives**, on every page, and never
+     adds a link. "Otherwise" means more than 2,000 raw rows (BR-010 Family
+     A), an unavailable read, or a failed placement. The page never shows a
+     threshold-specific text, count or reason (BR-010: "never disclose …
+     the reason for withholding or a distinct threshold signal").
+   - **Interrupted**, in a chain with family links: a later page's F is over
+     the limit, throws, or its placement, Store or host read fails. All of
+     these give the **same** answer: no page is served, rows already shown
+     stay, and Retry repeats the same continuation. Going over the limit
+     mid-chain therefore never looks different from a failure, and nothing
+     is spliced. A reader who starts again explicitly gets a chain without
+     family links if the parent is still over the limit.
+   - **Known loss or change**, where the read completed and established a
+     difference:
+     - X is no longer admitted in its generation: the existing journal rule
+       applies (the O3 fallback of ADR-014 section 3, or the single
+       unavailable answer), and the chain ends;
+     - a consumed occurrence changed: a changed read, which starts fresh.
+
+     Stale controls are never replayed.
    - **Witness fallback.** Family notes and inclusive figures exist only on
      the retained scope. The witness fallback keeps its own family links
-     (ADR-005 §B), unchanged.
+     (ADR-005 §B), bound to its generation by ADR-014.
 
 ### Inclusive statistics
 
@@ -293,157 +313,94 @@ product qualification):
      again. If that occurrence is no longer at that position with the same
      identity, DS-004's "This view changed" and nearest-control rule
      applies. A link is never replayed.
+   - **Generation binding.** Each handle also binds the generation state of
+     ADR-014 section 2.2. That rule, not this one, decides what a handle
+     reaches after a replacement.
    - **Action handles** have their own bound (`src/session-actions.ts:37,79`)
      and are unaffected.
 
 ### Rail
 
-9. **Rail paging.**
-   - **(a) Applies now, independent of every choice.** A chain never claims
-     completeness. `end-reached` means only that this chain ended. "No
-     top-level Sessions to show" requires a single native read that returned
-     no rows. Otherwise ADR-004 is unchanged: update order, the cursor, and
-     its known churn gap (W5).
-   - **(b) Creation order, per `2e97ff52`, pending Family A.** One read of
-     `{ project, parentID: null, limit: L + 1 }`, paged server-side by
-     `time.created` newest first, then ID. No root that is present and
-     admitted throughout a chain is skipped or repeated. A chain's mode is
-     fixed on its first page, so a chain is never mixed. A fresh first page
-     is read only on explicit action, never by automatic refresh. Above L the
-     rail uses (a).
+9. **Rail paging.** A chain never claims completeness. `end-reached` means
+   only that this chain ended. "No top-level Sessions to show" requires a
+   single native read that returned no rows. Otherwise ADR-004 is unchanged:
+   `{ project, parentID: null }` in update order by cursor, with its known
+   churn gap (Q-W W5). This is project-wide behavior ADR-004 already accepted.
 
-     **Rail threshold signal.** Whether the rail is in creation order then
-     depends on the raw root count, including roots the site does not show.
-     The visible order flips at L + 1 even with no new label (`6abec105`).
-     That is a project-wide signal of the same kind as ADR-004's
-     `scan-incomplete`, but it is a new instance and is not assumed to be
-     accepted. It is part of Family A's question. Until then, only (a)
-     applies.
+   **Not done:** designer `2e97ff52` prefers newest-created first. The only
+   bounded realization of that (one read of up to L roots, ordered by
+   creation, with update order above L) makes the visible order flip when
+   hidden roots push the count past L. That is a threshold signal the
+   operator has not approved (`9d6784a9` approves only the two family
+   limits), so it is not adopted. It would be reconsidered if the operator
+   approves such a rail signal or OpenCode offers a creation-ordered list.
 
 **Proposed bounds** (S-W confirms or lowers them): C 2,000; R_max 20,000;
 N_max 500; B as ARS-020's row budget unless S-W shows that team counts need
-more; H 20,000; L 2,000.
+more; H 20,000.
 
-## Session identity across deletion: evidence and decision I
+## Session identity
 
-**Why this is a blocker, not an ADR-013 detail.** Every Loom record that names
-a Session names it by native ID. The current native record of that ID decides
-admission. OpenCode lets a deleted ID be created again with another parent and
-creation time. That was observed once, 30 ms apart (`5e23af2e`), and leaves no
-tombstone (Q-D1 (c)). Nothing retained says which **generation** of an ID a
-record belongs to. That is true at the published `168b104d`, before ADR-013.
-
-| Route at `168b104d` | Keyed by | What a recreated ID gets |
-| --- | --- | --- |
-| Catalog, select, journal, entry, statistics | Admission by current `get(ID)`; facts by `session_id` (`src/retained-journal.ts:129`) | Admitted if the replacement is local; the predecessor's facts appear in its journal, entries and figures |
-| B1 | Fact count by ID; parent from the current record | The predecessor's facts count against the replacement's ceiling; its family position is the replacement's |
-| Actions and Plan for an issued handle (O2) | Native ID, without fresh admission (`src/session-actions.ts:67–82,102–165`; `engineering-history.ts:646–669`) | The predecessor's and the replacement's ties mix under one handle |
-| Witness fallback (O3) | Per-instance map by ID (`src/session-witness.ts:103–119,179–181`) | The predecessor's witnessed facts stay under the ID |
-| Family notes and inclusive figures (ADR-013) | The current `parentID`; facts by ID | The predecessor's facts are counted under the replacement's current parent |
-
-ADR-007's "Rows of any other Session are never in S's journal" therefore holds
-only if "Session" means "Session ID".
-
-**Supported signals investigated; none proves provenance.**
-- **Native `time.created`.** It differs between generations in the one
-  observation. But it is wall-clock time, so a backward clock step can order
-  a predecessor's fact after the replacement's creation (`2142d30f`). Equal
-  values prove nothing either. It is not provenance.
-- **Native message and call IDs.** Some retained facts carry `message_id` and
-  `call_id` (`src/engineering-history.ts:47,856–857`). A supported native
-  messages read could check whether a fact's message exists in the current
-  Session. Three things stop it from being proof:
-  - many facts carry neither ID;
-  - legitimate revert or removal deletes messages, which would make
-    current-generation facts look foreign;
-  - whether an import or transfer restores the original message IDs is
-    unverified.
-
-  At best it is partial positive evidence.
-- **`parent_id`.** It records creation parentage of the current generation
-  only.
-- **Database columns, events and the witness.** There is no generation
-  column. Events do not cross processes (Q-D1 (h)). The witness is per
-  instance and keyed by ID.
-
-**What is in authority.** Under the accepted trust model, same-account
-software and plugins are trusted with the native store (ADR-004; ADR-011 §2).
-Reusing an ID needs a client to create with that explicit ID. Whether any
-stock OpenCode flow, such as import after deletion, does so is **unverified**.
-
-**Decision I (operator).** No architectural change within existing authority
-can separate generations. The smallest precise choice:
-
-> OpenCode can give a deleted Session's ID to a new Session. Loom records
-> everything by Session ID and keeps no generation marker, and timestamps
-> cannot prove which generation a record belongs to. Choose:
->
-> **(a) An ID is the Session (recommended).** A reused ID is treated as the
-> same Session everywhere: its journal, entries, figures, family position,
-> Actions/Plan ties and witnessed facts may include the deleted Session's
-> recorded work. This is stated as a limit, and ADR-007's "any other Session"
-> is read as "any other Session ID". Under the trust model, only software
-> running as you can reuse an ID. No change, capture or retention is needed.
->
-> **(b) Generations must be kept apart.** Loom would need a new capture: a
-> per-ID generation marker recorded with every fact and tie, plus a design
-> for unmarked history, which can only be shown as unproven. That is a new
-> grant and a later decision. Until it exists, the family features stay
-> blocked.
-
-Recommendation (a), because it is the existing behavior, it is inside the trust
-model, and no stock reuse path has been observed. **Revisit** if a stock
-OpenCode flow is observed to reuse an ID after deletion, or if the trust
-model changes.
+Moved to [ADR-014](adr-014-session-generations.md) (Identity B, BR-013). The
+fourth revision's evidence table, which showed every route keyed by native
+ID, is kept there in its "Problem" section. Its options (a) and (b) are
+superseded by the operator's choice of B.
 
 ## Options and comparison
 
 | Option | Bounded | Every eligible child | Eligible-only answers | Signal or cost | Disposition |
 | --- | --- | --- | --- | --- | --- |
-| **W (candidate)** | Yes | Within C | Within C and R_max | Family A signal per family read | Needs Family A and I |
+| **W (chosen)** | Yes | Within C | Within C and R_max | The Family A signal per family read, accepted | Chosen under `9d6784a9` |
 | PW. Whole project read | Yes | Within P | Within P | Project-wide signal; whole project per request | Alternative in Family A |
 | B-paged (ADR-009) | Yes | Unproven under churn | Within the ceiling | Same as W | Superseded |
 | D. Index | Yes | After lag | Yes | R1–R4 | Not needed; not covered by `caeaf386` or `47e370ca` |
 | DB. Parent-keyed read | Yes | Within C | Within C | New columns | Needs a new grant; not proposed |
-| Defer | — | Flat access kept | — | No notes or inclusive figures | Required if Family A or I(b) blocks |
+| Defer | — | Flat access kept | — | No notes or inclusive figures | Not chosen |
 
-## Decision needed
+## Decisions and what remains
 
-1. **Family A (operator).** Accept these signals, or choose PW, or defer.
-   - **Over C at X:** X's Timeline shows the notice, and the branch below X
-     is unreachable. X's inclusive figures, and those of every ancestor whose
-     walk reaches X, read "descendant coverage unknown".
-   - **Over R_max:** only that Session's inclusive figures change.
-   - **Rail over L** (if 9 (b) is wanted): the order falls back from
-     creation to update order, a project-wide flip.
-   - **Eligible bounds** only make figures a subtotal.
-2. **I (operator).** As above.
-3. **Sequencing, independent of both.** Until Family A and I are settled, the
-   roots-only rail must not replace the flat catalog, because that would
-   leave children with no path to reach them. ADR-004's flat catalog stays.
-4. **Dispatch A** (other architect). Notes cover every child that no call
-   links to, under either outcome.
+**Accepted** (`9d6784a9`, written into BR-010 and BR-012 at `93e7d77c`):
 
-**Not needed:** database columns, an index, retention, a delay, a new source,
-or any wire shape change. The handle and title bounds are ARS amendments of
-existing limits.
+| Limit | Effect |
+| --- | --- |
+| More than 2,000 raw immediate child rows at X | X's family notes **and** reported-recipient links are withheld as a whole, so the branches below can become unreachable. X's combined figures, and those of every ancestor whose traversal reaches X, show own figures only, marked as such, with descendant coverage unknown |
+| More than 20,000 raw rows in one traversal | Only that combined answer changes; no link changes |
+| Exactly 2,000 or exactly 20,000 | Triggers neither |
+| Either overflow | No prefix subtotal, and no hidden identity, count, reason or distinct threshold signal |
+
+U2: a combined figure is always a recorded subtotal, even when no limit was
+reached.
+
+**Remaining:**
+1. **ADR-014 Decision R** (requirements owner and operator): whether an
+   unobserved replacement with identical creation fields is an accepted
+   limit of BR-013's forward guarantee.
+2. **Sequencing.** The roots-only rail replaces the flat catalog only in the
+   same release as family notes, so that every eligible child has a path.
+   Until then ADR-004's flat catalog stays.
+3. **Dispatch.** The dispatch architect applies ADR-014 section 7 to every
+   reported-recipient link. Notes cover every child that no call links to.
+
+**Not needed:** database columns, an index, a delay, a new source, a rail
+signal, or any wire shape change. Generation metadata is ADR-014's
+authorized persistence.
 
 ## Consequences
 
 - **Good.** No silent cutoff, no splicing and no silently split tie.
   Interruption is kept apart from known loss. No false omission, at N_max or
-  at the budget. A full note chain keeps every visible name. Identity
-  semantics are unchanged and the identity limit is surfaced rather than
-  hidden.
+  at the budget. A full note chain keeps every visible name. Going over a
+  limit is indistinguishable from any other unavailable read. Generations
+  keep replacements apart (ADR-014).
 - **Price.**
   - Each Timeline page recomputes the sequence and reads F.
   - A walk makes up to N_max + 1 native calls.
   - Busy parents restart readers.
   - A larger handle table and pinned title states use more memory, to be
     measured.
-  - Under I (a), a reused ID mixes generations, as it already does today.
-- **Neutral.** No change to capture, the Store schema, permissions, O2, O3,
-  ADR-008 or titles.
+  - Generation checks add ADR-014's costs.
+- **Neutral.** No change to permissions, ADR-008 or titles. O2 and O3 are
+  kept as ADR-014 section 3 binds them to generations.
 
 ## Confirmation
 
@@ -451,12 +408,10 @@ existing limits.
 - W2: a same-path foreign project absent; a non-default workspace child
   refused; `sessionIsLocal` admitting an alias path and refusing another
   directory; forks, if a supported path exists.
-- W5 for 9 (b): every root present throughout a chain appears exactly once.
-- W7 (for I): whether any stock OpenCode flow, such as export, delete and
-  import, reuses a Session ID after deletion.
+- W7 and W8 are ADR-014's.
 
 **S-W cost:** F at 50, 500 and 2,000; a merged page at 2,000 notes; a walk at
-N_max; the rail at L; handle table memory at H; page memory with C + 2 pinned
+N_max; handle table memory at H; page memory with C + 2 pinned
 states.
 
 **Conformance (implementer, independent reviewer):**
@@ -476,24 +431,39 @@ states.
   - a consumed child that is no longer eligible.
 
   Each starts fresh. A note strictly after the boundary does not.
-- **K4** Interrupted (F, placement or Store failure) means Retry on the same
-  continuation with rows kept. X no longer admitted means the existing
-  journal rule applies. F over C later means changed. A chain whose first
-  page had no family never adds notes.
-- **K5** (a) over C at S; (b) over C at a descendant; (c) R_max only; (d) N_max
-  or the budget, with the exact-bound cases producing no omission.
+- **K4** Interrupted (F, placement or Store failure, **or F over C on a later
+  page**) means Retry on the same continuation with rows kept, and the
+  answers are byte-identical apart from tokens. X no longer admitted in its
+  generation means the existing journal rule applies. A chain whose first
+  page had no family links never adds a note or a link.
+- **K5 Family A** (BR-010, BR-012 verification):
+  - (a) exactly 2,000 versus 2,001 raw children at S, including a hidden row
+    crossing the limit: at 2,001 no note and no reported-recipient link, the
+    parent's own events intact, and the answer indistinguishable from an
+    unavailable family read;
+  - (b) 2,000 versus 2,001 at a nested parent: S and every ancestor reaching
+    it lose combined figures and keep own figures marked "selected Session
+    only, descendant coverage unknown";
+  - (c) 20,000 versus 20,001 traversal rows with every parent below C: only
+    the combined answer changes; Timeline links and navigation are
+    unchanged;
+  - (d) N_max or the budget, with the exactly-filled cases claiming no
+    omission;
+  - (e) no prefix subtotal on either overflow, and no menu or ancestor
+    route to a withheld branch.
 - **K6** BR-012 and SC-012 examples, with separate coverage for team and for
   tools and loads.
 - **K7** An unavailable placement snapshot never gives a smaller result.
 - **K8** A hollow child gets a note and counts as a member.
 - **K9** A second arrival makes the scope unavailable.
-- **K10 Rail:** no chain is mixed; there is no automatic refresh; (a) makes no
-  claim of completeness.
+- **K10 Rail:** no chain is mixed; there is no automatic refresh; no chain
+  claims completeness; root order is ADR-004's.
+- **K11 Generations:** ADR-014 G-1 to G-12 applied to family notes, inclusive
+  figures and handles. A child of X's predecessor never appears under X.
 
 **Reconsider if** OpenCode caps or splits F; S-W misses its targets; OpenCode
-exposes a generation identifier, a tombstone or a workspace-aware list; W7
-finds a stock flow that reuses IDs; or the operator chooses PW, deferral or
-I (b).
+exposes a creation-ordered or workspace-aware list; the operator approves a
+rail signal; or ADR-014 changes.
 
 ## References
 
