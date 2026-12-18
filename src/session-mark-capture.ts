@@ -12,9 +12,15 @@
  *    corruption) fails the whole write as it would without tracking, and an optional one keeps the record. A failed savepoint cleanup is
  *    `SessionMarkCleanupError` there; here it becomes `SessionMarkWriteError`, whose message is fixed and which carries no `cause`, so
  *    neither a SQLite message nor a wrapped value leaves the Store. The Store's own transaction then rolls the whole write back.
+ *  - Capture needs a retirable adapter (`RetirableSQL`). If that rollback cannot be confirmed, `containUnconfirmedRollback` retires the
+ *    shared adapter so the possibly open write transaction cannot be reused or keep its lock; on a non-retirable adapter the caller's
+ *    marks are ignored and the Store writes exactly as it did without them.
  *
- * Not covered here, and why (ADR-014 section 2): an answer's reference copy (`ref:<field>` names no field in the ADR), the reported-child
- * mark (F3b) and every reader or route.
+ * Collaboration records (`src/collaboration.ts`) take the same optional last argument. Rule 3.5 separates the actor, the only Session that
+ * gets a direct `author` mark, from the origins a record names, which get only a copied `ref:<field>` mark from a closed list
+ * (`copyReferenceMarks`). A system record has no actor and takes only those copies.
+ *
+ * Not covered here, and why (ADR-014 section 2): the reported-child mark (F3b) and every reader or route.
  */
 import { timingSafeEqual } from "node:crypto"
 import type { Focus } from "./model.js"
@@ -22,7 +28,7 @@ import {
   SessionMarkCleanupError, planMarkSubjectId, readSessionMark, writeSessionMarks,
   type MarkBasis, type MarkWriteResult, type SessionMark, type SessionMarkInput, type StoredMark,
 } from "./session-lifetime-marks.js"
-import type { SQL } from "./store.js"
+import type { RetirableSQL, SQL } from "./store.js"
 
 const FP_BYTES = 32
 const KEY_ID_BYTES = 8
@@ -43,6 +49,20 @@ export type SessionMarkCapture = Readonly<{ author?: SessionMarkAuthor }>
 export type RecordMarkCapture = SessionMarkCapture & Readonly<{ provenance: "explicit" | "implicit" }>
 /** A finish copies its start's marks. It takes no fingerprint: a delayed finish must never acquire a replacement's mark. */
 export type FinishMarkCapture = Readonly<{ copy: true }>
+/**
+ * For a record with no actor (rule 3.5: `agent` is `system`, so its row `session_id` names an origin, not an author). It carries no
+ * fingerprint: such a record gets no `author` mark and no `basis`, only the permitted copies of the origins it names.
+ */
+export type OriginMarkCapture = Readonly<{ copy: true }>
+/**
+ * The closed list of `data` members that name an earlier record whose author is an origin (rule 3.5): `question_id` of an answer, of a
+ * respondent binding and of an answer-resume annotation, and `answer_id` of an answer-resume annotation. Each becomes the role
+ * `ref:<field>`. No other field has a role: a Session ID in data is an arbitrary ID, an array such as `evidence_ids` names no single
+ * origin and `previous_report_id` is not listed. Extending the list needs an ADR amendment, so the type is the whole vocabulary.
+ */
+export type ReferenceField = "question_id" | "answer_id"
+/** `recordId` is the exact ledger ID of the earlier record that this write's own validation already read in the same transaction. */
+export type ReferenceSource = Readonly<{ field: ReferenceField; recordId: string }>
 
 /** Fixed text appended to the existing scope error when an implicit selection was blocked (rule 3.3). It discloses no mark or reason. */
 export const SELECTION_NOT_APPLIED = "the saved selection was not applied; name action_id or select again"
@@ -59,6 +79,51 @@ export class SessionMarkWriteError extends Error {
     this.code = rollback === "none" ? "SESSION_MARK_WRITE_FAILED" : "SESSION_MARK_ROLLBACK_UNCONFIRMED"
     this.name = "SessionMarkWriteError"
   }
+}
+
+/** Whether `db` can carry mark capture: only a retirable adapter can be taken out of service when a rollback cannot be confirmed. */
+export const markCaptureAvailable = (db: SQL): db is RetirableSQL => typeof (db as Partial<RetirableSQL>).retire === "function"
+
+/**
+ * The one failure path of every mark-bearing write transaction (the Store's, and the Collaboration's when it is wired, through
+ * `Store.containUnconfirmedRollback()`, which supplies the adapter and the witness): call it when the transaction's ROLLBACK threw
+ * after a `SessionMarkWriteError`, and throw what it returns. It never throws, reads only `inTransaction` and writes only through
+ * `retire`.
+ *
+ *  - The transaction is confirmed ended (`inTransaction === false`): SQLite ended it, so nothing is uncommitted, no lock is held and
+ *    the adapter stays in service. The fixed `SESSION_MARK_WRITE_FAILED` is returned.
+ *  - Anything else, including a getter that throws: whether the write is uncommitted and whether the write lock is held is unknown.
+ *    The adapter is retired (latch, then one force-close, which releases the lock; every sharer then fails closed), the private witness
+ *    is invalidated whatever the write was (a selection or a Plan revision has no ledger row to make the witness distrust it), and the
+ *    fixed `SESSION_MARK_ROLLBACK_UNCONFIRMED` is returned. Nothing reopens or retries.
+ *
+ * `invalidateWitness` is the owner's way to distrust its witness; a failure of it is swallowed, as the retirement already fails closed.
+ */
+export function containUnconfirmedRollback(db: SQL, invalidateWitness: (reason: string) => void): SessionMarkWriteError {
+  return containUnclosedTransaction(db, invalidateWitness) === "ended" ? new SessionMarkWriteError() : new SessionMarkWriteError("rollback-unconfirmed")
+}
+
+/** What the neutral core found: the transaction is confirmed over (`ended`), or the shared adapter was retired and the witness invalidated (`retired`). */
+export type TransactionContainment = "ended" | "retired"
+
+/**
+ * The error-neutral core of the containment, and its only implementation: the mark path above maps its two outcomes to its fixed errors, and
+ * the Session roots source bridge reaches it through `Store.containUnclosedTransaction()` for a read transaction it began and could not end.
+ * It never throws, reads only `inTransaction` and writes only through `retire`, and it decides nothing about whose transaction it is: the
+ * caller calls it only for a transaction it began itself.
+ *
+ *  - `inTransaction === false`: the transaction is over. Nothing is retired, nothing is invalidated, the adapter stays in service.
+ *  - Anything else, a getter that throws or answers `undefined` included: whether a lock is held (and what is uncommitted) is unknown, so
+ *    the adapter is retired (latch, then one force-close; every sharer fails closed) and the witness is invalidated. Nothing reopens or
+ *    retries. A second call finds the adapter retired, its getter throwing, and retires again, which is idempotent.
+ */
+export function containUnclosedTransaction(db: SQL, invalidateWitness: (reason: string) => void): TransactionContainment {
+  let ended = false
+  try { ended = db.inTransaction === false } catch { /* An adapter that cannot report is not a confirmation. */ }
+  if (ended) return "ended"
+  try { (db as Partial<RetirableSQL>).retire?.() } catch { /* retire never throws; a foreign one must not replace the caller's own refusal. */ }
+  try { invalidateWitness("rollback-unconfirmed") } catch { /* The adapter is already retired. */ }
+  return "retired"
 }
 
 /** Converts the helper's cleanup failure, whose `cause` and `original` are nested errors, into the fixed error. Everything else passes. */
@@ -116,6 +181,25 @@ export function writeRecordMarks(db: SQL, recordId: string, session: string, aut
   const seq = ledgerSeq(db, recordId)
   if (validAuthor(author)) write(db, [{ subject: "ledger", subjectId: seq, role: "author", sessionId: session, fp: author.fp, keyId: author.keyId, kind: "direct", basis }])
   if (selection) write(db, [copyOf(seq, "selection", selection)])
+}
+
+/**
+ * The origins a record names (rule 3.5): for each permitted `ref:<field>`, a copy of the source record's `author` mark, and nothing else.
+ *  - Only the `author` mark of the source is taken, never its `selection` or `ref:` marks, so links never chain.
+ *  - A source with no row, no mark or a malformed mark copies as missing. Nothing stands in for it: not the actor's mark, not the focus
+ *    mark and not a fresh read.
+ *  - Each copy is its own group and stands alone, whether or not the record has an author mark, and a failed copy never removes
+ *    another mark. A field outside the closed list is skipped, so an untyped caller cannot add a role.
+ */
+export function copyReferenceMarks(db: SQL, recordId: string, sources: readonly ReferenceSource[]): void {
+  const seq = ledgerSeq(db, recordId)
+  for (const { field, recordId: sourceId } of sources) {
+    if (field !== "question_id" && field !== "answer_id") continue
+    const source = db.prepare("SELECT seq FROM ledger WHERE id=?").get(sourceId) as { seq?: unknown } | undefined
+    if (!source || typeof source.seq !== "number" || !Number.isSafeInteger(source.seq) || source.seq < 1) continue
+    const stored = sanitized(() => readSessionMark(db, "ledger", source.seq as number, "author"))
+    if (stored.status === "present") write(db, [copyOf(seq, `ref:${field}`, stored.mark)])
+  }
 }
 
 /**

@@ -3,10 +3,13 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Store, type SQL } from "../src/store.js"
-import { sqliteConnection } from "../src/sqlite-connection.js"
+import { Store, type RetirableSQL, type SQL } from "../src/store.js"
+import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connection.js"
 import { installSessionMarkSchema, readSessionMark } from "../src/session-lifetime-marks.js"
-import { SELECTION_NOT_APPLIED, SessionMarkWriteError, type SessionMarkAuthor } from "../src/session-mark-capture.js"
+import { SELECTION_NOT_APPLIED, SessionMarkWriteError, type SessionMarkAuthor, type SessionMarkCapture } from "../src/session-mark-capture.js"
+import { workReference, type AnswerCommit } from "../src/collaboration.js"
+import type { Focus } from "../src/model.js"
+import { SessionWitness } from "../src/session-witness.js"
 
 // ADR-014 F3a Store-side capture plumbing. Every case drives the real Store write paths over disposable SQLite files through the real
 // bun:sqlite adapter; the marks are synthetic bytes supplied by the test (the Store never derives, reads or logs a fingerprint). Failure
@@ -19,7 +22,7 @@ const fpOf = (fill: number) => new Uint8Array(32).fill(fill)
 const author = (fill: number, keyId = KEY): SessionMarkAuthor => ({ fp: fpOf(fill), keyId })
 const NODES = [{ id: "n1", kind: "task", title: "Synthetic task" }]
 
-function open(options: { schema?: boolean; wrap?: (connection: SQL) => SQL } = {}) {
+function open(options: { schema?: boolean; wrap?: (connection: RetirableSQL) => SQL } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "loom-mark-capture-"))
   const db = new Database(join(dir, "ledger.sqlite"))
   const connection = sqliteConnection(db)
@@ -46,10 +49,11 @@ const ioFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_IOE
 const fullFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_FULL", errno: 13 })
 const constraintFailure = () => Object.assign(new Error("injected"), { code: "SQLITE_CONSTRAINT_CHECK", errno: 275 })
 /** Chosen statements fail on the real connection. `insert` sees each private-table INSERT (1-based) before it runs. */
-function faulty(fault: { exec?: (statement: string) => void; insert?: (n: number) => void }): (connection: SQL) => SQL {
+function faulty(fault: { exec?: (statement: string) => void; insert?: (n: number) => void; retire?: () => void }): (connection: RetirableSQL) => RetirableSQL {
   return real => {
     let inserts = 0
     return {
+      retire: () => { fault.retire?.(); real.retire() }, // Capture needs a retirable adapter; the injected failures wrap the real one and never replace its retirement.
       get inTransaction() { return real.inTransaction },
       exec: statement => { fault.exec?.(statement); return real.exec(statement) },
       prepare: statement => {
@@ -485,13 +489,14 @@ test("a failed cleanup followed by a failed outer rollback throws a fixed error 
   const secret = "ses_PRIVSENT_" + "y".repeat(20)
   const nested = () => Object.assign(new Error(`${secret} hex ${hex(2)} key ${KEY_HEX}`), { code: "SQLITE_IOERR", errno: 10 })
   for (const [label, go] of WRITE_PATHS) for (const unwind of ["ROLLBACK TO", "RELEASE"]) {
-    let armed = false
+    let armed = false, fired = 0
     const f = open({ wrap: faulty({
       insert: () => { armed = true; throw constraintFailure() },
-      exec: statement => { if (armed && (statement.startsWith(unwind) || statement === "ROLLBACK")) throw nested() },
+      exec: statement => { if (armed && (statement.startsWith(unwind) || statement === "ROLLBACK")) { fired++; throw nested() } },
     }) })
     try {
       const error = thrown(() => go(f)) as SessionMarkWriteError
+      expect(fired, `${label}/${unwind}: the injected cleanup and rollback failures really ran`).toBe(2)
       expect(error, `${label}/${unwind}`).toBeInstanceOf(SessionMarkWriteError)
       expect(error.code).toBe("SESSION_MARK_ROLLBACK_UNCONFIRMED")
       expect(error.message).toBe("Session mark cleanup failed and the rollback was not confirmed")
@@ -500,14 +505,14 @@ test("a failed cleanup followed by a failed outer rollback throws a fixed error 
       expect(Object.keys(error).sort()).toEqual(["code", "name"])
       expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(secret)
       expect(String(error.stack)).not.toContain(secret)
-      // The rollback really did not happen, so the Store reports the truth: the transaction is still open. Nothing is committed, and
-      // the caller's own rollback (here the test's, after the faults are spent) discards the uncommitted write.
-      expect(f.db.inTransaction, `${label}/${unwind}`).toBe(true)
-      armed = false
-      f.db.exec("ROLLBACK")
-      expect(rows(f, "SELECT 1 FROM ledger WHERE session_id='A'").length, label).toBe(0)
-      expect(rows(f, "SELECT 1 FROM plans").length, label).toBe(0)
-      expect(marksOf(f), label).toEqual([])
+      // The rollback really did not happen, so the Store does not leave the possibly open transaction behind: the shared adapter is
+      // retired (its connection force-closed, which rolls the uncommitted write back and frees the lock). The full containment proof
+      // (second connection, every sharer, witness, shutdown) is tests/session-mark-containment-native.test.ts.
+      expect(thrown(() => f.connection.exec("SELECT 1")), `${label}/${unwind}`).toBeInstanceOf(SqlAdapterRetiredError)
+      const fresh = new Database(join(f.dir, "ledger.sqlite"))
+      try {
+        for (const table of ["ledger", "plans", "session_lifetime_mark"]) expect(fresh.query(`SELECT 1 FROM ${table}`).all().length, `${label}/${table}`).toBe(0)
+      } finally { fresh.close(true) }
     } finally { f.close() }
   }
 })
@@ -540,6 +545,575 @@ test("without marks the Store's failure flow is unchanged: an ordinary error rol
   } finally { k.close() }
 })
 
+// ---- collaboration records (rule 3.5) -----------------------------------------------------------------------------------------------
+
+const QUESTION = { question: "Which cache policy?", to_agent: "researcher", blocking: false }
+const BLOCKING = { ...QUESTION, blocking: true }
+const ROUTED = { question: "Which cache policy?", recipient: { kind: "agent", id: "research" }, blocking: false }
+const ROUTE = { expected_agent: "research" }
+const COPY = { copy: true } as const
+const askWith = (f: Fixture, who: string, fill: number | undefined, input: Record<string, unknown> = QUESTION, focus?: Focus, target = {}) =>
+  f.store.collaboration.ask(actor(who), focus, input, target, fill === undefined ? undefined : { author: author(fill) })
+const answerWith = (f: Fixture, who: string, questionId: string, marks?: SessionMarkCapture): AnswerCommit =>
+  f.store.collaboration.answer(actor(who, "fixture-reviewer"), { question_id: questionId, answer: "An answer" }, undefined, marks)
+const resumeData = (committed: AnswerCommit, extra: Record<string, unknown> = {}) =>
+  ({ format: "loom-answer-resume/v1", ...committed.resume!, status: "admission-observed", reason: "native-acknowledged", attempted: true, qualification: "q", ...extra })
+/** An Action with a one-task Plan, selected by `session` with a direct focus mark (fingerprint fill `fill`). */
+const planned = (f: Fixture, session = "A", fill = 1) => {
+  const action = f.store.create("Synthetic", "goal", actor(session), { author: author(fill) })
+  f.store.savePlan(action.id, 0, NODES, actor(session))
+  return { action, ref: workReference(f.store.action(action.id), f.store.plan(action.id), "n1") }
+}
+const ledgerCount = (f: Fixture) => rows(f, "SELECT 1 FROM ledger").length
+
+test("a question's author mark records where its Action came from: only a saved selection is judged, and a block leaves no Action", () => {
+  const f = open()
+  try {
+    const { action } = planned(f)
+    const saved = f.store.selected("A")!
+    const implicit = askWith(f, "A", 1, QUESTION, saved)
+    expect(implicit.action_id).toBe(action.id)
+    expect(ledgerMarks(f, implicit.id)).toEqual([`author:direct:implicit:${hex(1)}:A`, `selection:copied:-:${hex(1)}:A`])
+
+    // Another lifetime's fingerprint under the same key: the selection is not inherited. No Action, no reference, basis none, no copy.
+    const blocked = askWith(f, "A", 2, QUESTION, saved)
+    expect(blocked.action_id).toBeUndefined()
+    expect(blocked.data.reference).toBeUndefined()
+    expect(blocked.data.action_revision).toBeUndefined()
+    expect(ledgerMarks(f, blocked.id)).toEqual([`author:direct:none:${hex(2)}:A`])
+    expect(f.store.selected("A")).toEqual(saved) // The saved selection itself is untouched.
+
+    // An Action the author named is the author's own act: never judged, basis explicit, nothing copied.
+    const named = askWith(f, "A", 2, { ...QUESTION, action_id: action.id }, saved)
+    expect(named.action_id).toBe(action.id)
+    expect(ledgerMarks(f, named.id)).toEqual([`author:direct:explicit:${hex(2)}:A`])
+    const referenced = askWith(f, "A", 2, { ...QUESTION, reference: { action_id: action.id, kind: "task", id: "n1" } }, saved)
+    expect(referenced.action_id).toBe(action.id)
+    expect(ledgerMarks(f, referenced.id)).toEqual([`author:direct:explicit:${hex(2)}:A`])
+    expect(ledgerMarks(f, askWith(f, "A", 2).id)).toEqual([`author:direct:none:${hex(2)}:A`]) // No selection and no named Action.
+
+    // Nothing else blocks: the selection applies, qualified.
+    const applies: Array<[string, SessionMarkCapture]> = [
+      ["no author fingerprint", {}], ["another key", { author: author(2, OTHER_KEY) }], ["malformed fingerprint", { author: { fp: new Uint8Array(5), keyId: KEY } }],
+    ]
+    for (const [label, supplied] of applies) expect(f.store.collaboration.ask(actor("A"), saved, QUESTION, {}, supplied).action_id, label).toBe(action.id)
+    expect(f.store.collaboration.ask(actor("A"), saved, QUESTION, {}, { author: author(1) }).action_id).toBe(action.id)
+
+    // A selection that is no longer current at the transaction applies as today: no block, no selection mark, basis implicit.
+    const other = f.store.create("Other", "goal", actor("A"), { author: author(5) })
+    const stale = askWith(f, "A", 2, QUESTION, saved)
+    expect(stale.action_id).toBe(action.id)
+    expect(ledgerMarks(f, stale.id)).toEqual([`author:direct:implicit:${hex(2)}:A`])
+    const current = askWith(f, "A", 5, QUESTION, f.store.selected("A"))
+    expect(current.action_id).toBe(other.id)
+    expect(ledgerMarks(f, current.id)).toEqual([`author:direct:implicit:${hex(5)}:A`, `selection:copied:-:${hex(5)}:A`])
+    // No mark M (an older writer's focus write removed it): applies, qualified, with no copy.
+    f.db.exec(`UPDATE focus SET data=data WHERE session_id='A'`)
+    const unmarked = askWith(f, "A", 2, QUESTION, f.store.selected("A"))
+    expect(unmarked.action_id).toBe(other.id)
+    expect(ledgerMarks(f, unmarked.id)).toEqual([`author:direct:implicit:${hex(2)}:A`])
+  } finally { f.close() }
+})
+
+test("an answer's actor gets the only direct mark and the question's author an origin copy; nothing chains and nothing is invented", () => {
+  const f = open()
+  try {
+    const { action } = planned(f)
+    const question = askWith(f, "A", 1, QUESTION, f.store.selected("A")) // Carries an author mark and a selection copy.
+    const answer = answerWith(f, "B", question.id, { author: author(4) }).record
+    expect(answer.action_id).toBe(action.id)
+    // The answer takes its question's Action (basis explicit). The reference is A's author mark only: not the selection copy.
+    expect(ledgerMarks(f, answer.id)).toEqual([`author:direct:explicit:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`])
+    const source = readSessionMark(f.connection, "ledger", seqOf(f, question.id), "author")
+    const copy = readSessionMark(f.connection, "ledger", seqOf(f, answer.id), "ref:question_id")
+    expect(source.status === "present" && copy.status === "present" && source.mark.kind === "direct" && copy.mark.kind === "copied" && copy.mark.basis === null
+      && Buffer.compare(source.mark.fp, copy.mark.fp) === 0 && Buffer.compare(source.mark.keyId, copy.mark.keyId) === 0 && copy.mark.sessionId === "A").toBe(true)
+
+    // No author fingerprint: the origin copy stands alone.
+    expect(ledgerMarks(f, answerWith(f, "C", question.id, {}).record.id)).toEqual([`ref:question_id:copied:-:${hex(1)}:A`])
+    // Tracking off for this write: nothing.
+    expect(ledgerMarks(f, answerWith(f, "D", question.id).record.id)).toEqual([])
+    // A question with no mark copies as missing: nothing stands in for it, and the answerer's own mark stays.
+    const plain = askWith(f, "A", undefined, { ...QUESTION, action_id: action.id })
+    expect(ledgerMarks(f, answerWith(f, "B", plain.id, { author: author(4) }).record.id)).toEqual([`author:direct:explicit:${hex(4)}:B`])
+    // A question with no Action: the answer has none either, so basis none.
+    const sessionOnly = askWith(f, "A", 2)
+    const answered = answerWith(f, "B", sessionOnly.id, { author: author(4) }).record
+    expect(answered.action_id).toBeUndefined()
+    expect(ledgerMarks(f, answered.id)).toEqual([`author:direct:none:${hex(4)}:B`, `ref:question_id:copied:-:${hex(2)}:A`])
+    // An answer is identity-scoped: a focus mark of the answerer that differs never blocks it.
+    f.store.select("B", { action_id: action.id }, { author: author(8) })
+    expect(answerWith(f, "B", question.id, { author: author(9) }).record.action_id).toBe(action.id)
+    // The same function through execute.
+    const viaExecute = f.store.collaboration.execute(actor("B"), { operation: "answer", question_id: question.id, answer: "More" }, undefined, { author: author(4) }) as { id: string }
+    expect(ledgerMarks(f, viaExecute.id)).toEqual([`author:direct:explicit:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`])
+  } finally { f.close() }
+})
+
+test("a respondent binding has no actor: no author mark and no basis, only the question author's copy", () => {
+  const f = open()
+  try {
+    planned(f)
+    const question = askWith(f, "A", 1, ROUTED, f.store.selected("A"), ROUTE)
+    const binding = f.store.collaboration.bindRespondent(question.id, "R", "research", undefined, COPY)
+    expect(binding.agent).toBe("system")
+    expect(binding.session_id).toBe("A") // An origin: the question's author, not the respondent.
+    // The respondent in data is an arbitrary Session ID and gets no mark.
+    expect(ledgerMarks(f, binding.id)).toEqual([`ref:question_id:copied:-:${hex(1)}:A`])
+    // A caller that supplies an author anyway still gets none: a system record is never attributed to a fingerprint.
+    const second = askWith(f, "A", 1, ROUTED, undefined, ROUTE)
+    const forced = f.store.collaboration.bindRespondent(second.id, "R", "research", undefined, { ...COPY, author: author(9) } as never)
+    expect(ledgerMarks(f, forced.id)).toEqual([`ref:question_id:copied:-:${hex(1)}:A`])
+    expect(marksOf(f).some(m => m.fp === hex(9))).toBe(false)
+    // No mark on the question: nothing. Capture omitted: nothing.
+    const unmarked = askWith(f, "A", undefined, ROUTED, undefined, ROUTE)
+    expect(ledgerMarks(f, f.store.collaboration.bindRespondent(unmarked.id, "R", "research", undefined, COPY).id)).toEqual([])
+    const off = askWith(f, "A", 1, ROUTED, undefined, ROUTE)
+    expect(ledgerMarks(f, f.store.collaboration.bindRespondent(off.id, "R", "research").id)).toEqual([])
+  } finally { f.close() }
+})
+
+test("an answer-resume annotation copies the author marks of exactly the answer and question it names; links never chain", () => {
+  const f = open()
+  try {
+    planned(f)
+    const question = askWith(f, "A", 1, BLOCKING, f.store.selected("A"))
+    const committed = answerWith(f, "B", question.id, { author: author(4) })
+    expect(committed.resume).toBeDefined()
+    const annotate = (data: Record<string, unknown>, marks?: typeof COPY) => f.store.collaboration.annotateAnswerHandoff(committed, data, marks)
+    const saved = annotate(resumeData(committed), COPY)
+    expect(saved.agent).toBe("system")
+    expect(saved.session_id).toBe("B")
+    // Each is the source's author mark: the answerer's own (not the question author's, which the answer itself merely references) and
+    // the question author's (not its selection copy). The asking Session ID in data has no mark.
+    expect(ledgerMarks(f, saved.id)).toEqual([`ref:answer_id:copied:-:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`])
+
+    // A field names a record only when it is the record the admission read: anything else copies nothing.
+    expect(ledgerMarks(f, annotate(resumeData(committed, { question_id: "another-question" }), COPY).id)).toEqual([`ref:answer_id:copied:-:${hex(4)}:B`])
+    expect(ledgerMarks(f, annotate(resumeData(committed, { answer_id: "another-answer" }), COPY).id)).toEqual([`ref:question_id:copied:-:${hex(1)}:A`])
+    // Not a closed-list format: no reference at all.
+    expect(ledgerMarks(f, annotate(resumeData(committed, { format: "loom-question-dispatch/v1" }), COPY).id)).toEqual([])
+    expect(ledgerMarks(f, annotate(resumeData(committed)).id)).toEqual([]) // Capture omitted.
+    const forced = annotate(resumeData(committed), { ...COPY, author: author(9) } as never)
+    expect(ledgerMarks(f, forced.id)).toEqual([`ref:answer_id:copied:-:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`])
+    expect(marksOf(f).some(m => m.fp === hex(9))).toBe(false)
+
+    // An answer with no author mark copies as missing for that field only.
+    const other = askWith(f, "A", 1, BLOCKING, undefined)
+    const untracked = answerWith(f, "C", other.id)
+    expect(ledgerMarks(f, f.store.collaboration.annotateAnswerHandoff(untracked, resumeData(untracked), COPY).id)).toEqual([`ref:question_id:copied:-:${hex(1)}:A`])
+  } finally { f.close() }
+})
+
+test("an explicit completion records its author with basis explicit and judges nothing", () => {
+  const f = open()
+  try {
+    const { action, ref } = planned(f)
+    // The completion names its work_ref, so a different fingerprint than the focus mark never blocks it.
+    const done = f.store.collaboration.complete(actor("A"), { work_ref: ref, statement: "done" }, { author: author(3) })
+    expect(done.action_id).toBe(action.id)
+    expect(ledgerMarks(f, done.id)).toEqual([`author:direct:explicit:${hex(3)}:A`])
+    expect(ledgerMarks(f, f.store.collaboration.complete(actor("A"), { work_ref: ref, statement: "again" }, {}).id)).toEqual([]) // No author fingerprint.
+    expect(ledgerMarks(f, f.store.collaboration.complete(actor("A"), { work_ref: ref, statement: "off" }).id)).toEqual([]) // Capture omitted.
+    const viaExecute = f.store.collaboration.execute(actor("A"), { operation: "complete", work_ref: ref, statement: "x" }, undefined, { author: author(3) }) as { id: string }
+    expect(ledgerMarks(f, viaExecute.id)).toEqual([`author:direct:explicit:${hex(3)}:A`])
+    // A refused completion writes nothing: no record and no mark.
+    const before = [ledgerCount(f), marksOf(f).length]
+    expect(thrown(() => f.store.collaboration.complete(actor("A"), { work_ref: { ...ref, hash: "0".repeat(64) }, statement: "bad" }, { author: author(3) }))).toBeInstanceOf(Error)
+    expect([ledgerCount(f), marksOf(f).length]).toEqual(before)
+  } finally { f.close() }
+})
+
+test("a reopening is judged only when its Action came from the saved selection; a block is the no-selection refusal plus the fixed remedy", () => {
+  const f = open()
+  try {
+    const { action } = planned(f)
+    f.store.select("A", { action_id: action.id, node_id: "n1" }, { author: author(1) })
+    const focus = f.store.selected("A")!
+    const remedy = `Provide action_id or select an Action for this operation (${SELECTION_NOT_APPLIED})`
+    const reopen = (fill: number, provenance: "explicit" | "implicit", on: Focus = focus) => f.store.collaboration.reopen(actor("A"), on, "Again", { author: author(fill), provenance })
+    const implicit = reopen(1, "implicit")
+    expect(ledgerMarks(f, implicit.id)).toEqual([`author:direct:implicit:${hex(1)}:A`, `selection:copied:-:${hex(1)}:A`])
+
+    const before = [ledgerCount(f), marksOf(f).length]
+    expect((thrown(() => reopen(2, "implicit")) as Error).message).toBe(remedy)
+    expect([ledgerCount(f), marksOf(f).length]).toEqual(before) // No record and no mark.
+    expect(f.db.inTransaction).toBe(false)
+    expect(ledgerMarks(f, reopen(2, "explicit").id)).toEqual([`author:direct:explicit:${hex(2)}:A`])
+
+    // Through execute only the input knows whether the Action was named.
+    const run = (input: Record<string, unknown>, fill: number) => f.store.collaboration.execute(actor("A"), { operation: "reopen", statement: "Again", ...input }, focus, { author: author(fill) }) as { id: string }
+    expect(ledgerMarks(f, run({ action_id: action.id, node_id: "n1" }, 2).id)).toEqual([`author:direct:explicit:${hex(2)}:A`])
+    expect((thrown(() => run({}, 2)) as Error).message).toBe(remedy)
+    expect(ledgerMarks(f, run({}, 1).id)).toEqual([`author:direct:implicit:${hex(1)}:A`, `selection:copied:-:${hex(1)}:A`])
+    const off = f.store.collaboration.execute(actor("A"), { operation: "reopen", statement: "Again" }, focus) as { id: string }
+    expect(ledgerMarks(f, off.id)).toEqual([]) // Capture omitted.
+  } finally { f.close() }
+})
+
+test("a blocked reopening is decided before the node check: it never meets a scope error of the selection it did not apply", () => {
+  const f = open()
+  try {
+    const { action } = planned(f)
+    const bare = f.store.selected("A")!
+    expect(bare.node_id).toBeUndefined()
+    const reopen = (fill: number | undefined) => f.store.collaboration.reopen(actor("A"), bare, "Again", fill === undefined ? undefined : { author: author(fill), provenance: "implicit" })
+    expect((thrown(() => reopen(2)) as Error).message).toBe(`Provide action_id or select an Action for this operation (${SELECTION_NOT_APPLIED})`)
+    // Applied, or untracked, the existing shape check answers as before.
+    expect((thrown(() => reopen(1)) as Error).message).toMatch(/node id/)
+    expect((thrown(() => reopen(undefined)) as Error).message).toMatch(/node id/)
+    expect(action.id).toBeDefined()
+  } finally { f.close() }
+})
+
+// Failure classes on the collaboration write paths. Setup runs before the fault is switched on, so a fault only ever meets the mark step
+// of the one call under test.
+type Prepared = (f: Fixture) => () => unknown
+const COLLAB_PATHS: Array<[string, Prepared]> = [
+  ["ask", f => () => askWith(f, "A", 2)],
+  ["answer", f => { const q = askWith(f, "Q", undefined); return () => answerWith(f, "A", q.id, { author: author(2) }) }],
+  ["complete", f => { const { ref } = planned(f, "Z"); return () => f.store.collaboration.complete(actor("A"), { work_ref: ref, statement: "done" }, { author: author(2) }) }],
+  ["reopen", f => { const { action } = planned(f, "Z"); return () => f.store.collaboration.reopen(actor("A"), { action_id: action.id, node_id: "n1" }, "Again", { author: author(2), provenance: "explicit" }) }],
+  ["binding", f => { const q = askWith(f, "Q", 1, ROUTED, undefined, ROUTE); return () => f.store.collaboration.bindRespondent(q.id, "R", "research", undefined, COPY) }],
+  ["annotation", f => { const q = askWith(f, "Q", 1, BLOCKING); const committed = answerWith(f, "B", q.id, { author: author(4) }); return () => f.store.collaboration.annotateAnswerHandoff(committed, resumeData(committed), COPY) }],
+]
+/** A fault that is silent until `control.live`, so each path's setup runs on the same wrapped connection without meeting it. */
+function collaborating(fault: { insert?: (real: SQL) => void; exec?: (statement: string, real: SQL) => void }) {
+  const control = { live: false, retired: 0 }
+  const wrap = (connection: RetirableSQL) => faulty({
+    insert: () => { if (control.live) fault.insert?.(connection) },
+    exec: statement => { if (control.live) fault.exec?.(statement, connection) },
+    retire: () => { control.retired++ },
+  })(connection)
+  return { control, wrap }
+}
+/** The durable state, read by a connection of its own: what a fresh process would see after the adapter's connection is gone. */
+function freshSnapshot(f: Fixture) {
+  const fresh = new Database(join(f.dir, "ledger.sqlite"))
+  try {
+    fresh.exec("PRAGMA busy_timeout=0")
+    const state = snapshot({ ...f, db: fresh } as Fixture)
+    fresh.exec("BEGIN IMMEDIATE"); fresh.exec("ROLLBACK") // The write lock is free: a held one is an immediate SQLITE_BUSY.
+    return state
+  } finally { fresh.close(true) }
+}
+const snapshot = (f: Fixture) => ({ ledger: ledgerCount(f), marks: marksOf(f), focus: rows(f, "SELECT session_id,data FROM focus ORDER BY session_id") })
+
+test("an optional mark failure keeps every collaboration record", () => {
+  for (const [label, prepare] of COLLAB_PATHS) {
+    const { control, wrap } = collaborating({ insert: () => { throw constraintFailure() } })
+    const f = open({ wrap })
+    try {
+      const call = prepare(f), before = snapshot(f)
+      control.live = true
+      call()
+      const after = snapshot(f)
+      expect(after.ledger, label).toBe(before.ledger + 1) // The record is committed,
+      expect(after.marks, label).toEqual(before.marks) // the failed mark left no row,
+      expect(f.db.inTransaction, label).toBe(false) // and no transaction or savepoint is left behind.
+    } finally { f.close() }
+  }
+})
+
+test("a mandatory failure fails the whole collaboration write; one that SQLite ended reaches the caller as the original error", () => {
+  for (const [label, prepare] of COLLAB_PATHS) for (const failure of [ioFailure, fullFailure]) {
+    const { control, wrap } = collaborating({ insert: () => { throw failure() } })
+    const f = open({ wrap })
+    try {
+      const call = prepare(f), before = snapshot(f)
+      control.live = true
+      expect((thrown(call) as { code?: string }).code, label).toBe((failure() as { code: string }).code)
+      expect(snapshot(f), label).toEqual(before)
+      expect(f.db.inTransaction, label).toBe(false)
+    } finally { f.close() }
+    // What SQLite does on FULL or IOERR: it ends the transaction itself. Rolling back again would replace the failure that matters.
+    let original: Error | undefined
+    const ended = collaborating({ insert: real => { real.exec("ROLLBACK"); original = failure(); throw original } })
+    const g = open({ wrap: ended.wrap })
+    try {
+      const call = prepare(g), before = snapshot(g)
+      ended.control.live = true
+      expect(thrown(call), `${label}/ended`).toBe(original)
+      expect(snapshot(g), `${label}/ended`).toEqual(before)
+      expect(g.db.inTransaction, `${label}/ended`).toBe(false)
+    } finally { g.close() }
+  }
+})
+
+test("a failed savepoint cleanup rolls the collaboration write back and surfaces only a fixed error; a failed outer rollback does not claim the rollback", () => {
+  const secret = "ses_PRIVSENT_" + "z".repeat(20)
+  const nested = () => Object.assign(new Error(`${secret} hex ${hex(2)} key ${KEY_HEX}`), { code: "SQLITE_IOERR", errno: 10 })
+  const fixed = (error: unknown) => {
+    expect("cause" in (error as object)).toBe(false)
+    expect(Object.keys(error as object).sort()).toEqual(["code", "name"])
+    expect(JSON.stringify(error, Object.getOwnPropertyNames(error as object))).not.toContain(secret)
+    expect(String((error as Error).stack)).not.toContain(secret)
+  }
+  for (const [label, prepare] of COLLAB_PATHS) for (const unwind of ["ROLLBACK TO", "RELEASE"]) {
+    // The cleanup fails; the Collaboration's own transaction then rolls everything back.
+    let armed = false
+    const one = collaborating({ insert: () => { armed = true; throw constraintFailure() }, exec: statement => { if (armed && statement.startsWith(unwind)) throw nested() } })
+    const f = open({ wrap: one.wrap })
+    try {
+      const call = prepare(f), before = snapshot(f)
+      one.control.live = true
+      const error = thrown(call) as SessionMarkWriteError
+      expect(error, `${label}/${unwind}`).toBeInstanceOf(SessionMarkWriteError)
+      expect([error.code, error.message]).toEqual(["SESSION_MARK_WRITE_FAILED", "Session mark cleanup failed"])
+      expect(error.message).not.toMatch(/rolled back/)
+      fixed(error)
+      expect(snapshot(f), `${label}/${unwind}`).toEqual(before)
+      expect(f.db.inTransaction, `${label}/${unwind}`).toBe(false)
+    } finally { f.close() }
+    // The cleanup fails and so does the outer rollback: the fixed error says only that the rollback is unconfirmed.
+    armed = false
+    const two = collaborating({ insert: () => { armed = true; throw constraintFailure() }, exec: statement => { if (armed && (statement.startsWith(unwind) || statement === "ROLLBACK")) throw nested() } })
+    const g = open({ wrap: two.wrap })
+    try {
+      const call = prepare(g), before = snapshot(g)
+      two.control.live = true
+      const error = thrown(call) as SessionMarkWriteError
+      expect(error, `${label}/${unwind}/rollback`).toBeInstanceOf(SessionMarkWriteError)
+      expect([error.code, error.message]).toEqual(["SESSION_MARK_ROLLBACK_UNCONFIRMED", "Session mark cleanup failed and the rollback was not confirmed"])
+      expect(error.message).not.toMatch(/rolled back/)
+      fixed(error)
+      // The rollback really did not happen, so the Store's shared containment retired the adapter: its connection is force-closed, which
+      // rolls the uncommitted write back and frees the lock. Nothing reopens or retries. (The full proof for the Collaboration path is
+      // the containment test below.)
+      expect(two.control.retired, `${label}/${unwind}/rollback`).toBe(1)
+      expect(thrown(() => g.connection.exec("SELECT 1")), `${label}/${unwind}/rollback`).toBeInstanceOf(SqlAdapterRetiredError)
+      expect(freshSnapshot(g), `${label}/${unwind}/rollback`).toEqual(before)
+    } finally { g.close() }
+  }
+  // SQLite ended the transaction itself after the optional failure: nothing is left to roll back, and the fixed error is the cleanup's.
+  for (const [label, prepare] of COLLAB_PATHS) {
+    const ended = collaborating({ insert: real => { real.exec("ROLLBACK"); throw constraintFailure() } })
+    const f = open({ wrap: ended.wrap })
+    try {
+      const call = prepare(f), before = snapshot(f)
+      ended.control.live = true
+      const error = thrown(call) as SessionMarkWriteError
+      expect(error, label).toBeInstanceOf(SessionMarkWriteError)
+      expect([error.code, error.message], label).toEqual(["SESSION_MARK_WRITE_FAILED", "Session mark cleanup failed"])
+      expect(snapshot(f), label).toEqual(before)
+      expect(f.db.inTransaction, label).toBe(false)
+    } finally { f.close() }
+  }
+})
+
+test("without marks the collaboration failure flow is exactly as before; with marks a non-mark failure keeps its own error", () => {
+  const g = open()
+  try {
+    const error = thrown(() => answerWith(g, "A", "no-such-question")) as Error
+    expect(error.message).toMatch(/^Unknown question/)
+    expect(g.db.inTransaction).toBe(false)
+  } finally { g.close() }
+  // A failed rollback is the rollback's own error, as before, with or without marks (only the mark step's fixed error is protected).
+  const rollbackFailure = Object.assign(new Error("injected rollback"), { code: "SQLITE_IOERR", errno: 10 })
+  const h = open({ wrap: faulty({ exec: statement => { if (statement === "ROLLBACK") throw rollbackFailure } }) })
+  try {
+    expect(thrown(() => answerWith(h, "A", "no-such-question"))).toBe(rollbackFailure)
+    h.db.exec("ROLLBACK")
+    expect(thrown(() => answerWith(h, "A", "no-such-question", { author: author(2) }))).toBe(rollbackFailure)
+    expect(thrown(() => h.connection.exec("SELECT 1"))).toBeUndefined() // Not a mark failure: nothing is retired.
+    h.db.exec("ROLLBACK")
+  } finally { h.close() }
+  // A transaction that SQLite ended, with no marks involved, takes the path it always had: the failed ROLLBACK ("no transaction is
+  // active") is what the caller sees. (The Store's own write paths and every marked collaboration write keep the original error.)
+  let live = false, original: Error | undefined
+  const k = open({ wrap: connection => ({ get inTransaction() { return connection.inTransaction }, exec: s => connection.exec(s),
+    prepare: sql => { const prepared = connection.prepare(sql); return !sql.startsWith("INSERT INTO ledger") ? prepared : { get: prepared.get, all: prepared.all, run: (...a) => { if (!live) return prepared.run(...a); connection.exec("ROLLBACK"); original = fullFailure(); throw original } } } }) })
+  try {
+    const { ref } = planned(k, "Z")
+    live = true
+    const error = thrown(() => k.store.collaboration.complete(actor("A"), { work_ref: ref, statement: "done" })) as Error
+    expect(error).not.toBe(original)
+    expect(error.message).toMatch(/no transaction is active/)
+    expect(k.db.inTransaction).toBe(false)
+  } finally { k.close() }
+})
+
+test("an unconfirmed rollback on any collaboration write retires the shared adapter through the Store's containment: durable rollback, lock released, every sharer and the witness fail closed", () => {
+  const secret = "ses_PRIVSENT_" + "c".repeat(20)
+  const nested = () => Object.assign(new Error(`${secret} nested`), { code: "SQLITE_IOERR", errno: 10 })
+  for (const [label, prepare] of COLLAB_PATHS) {
+    let armed = false
+    const c = collaborating({ insert: () => { armed = true; throw constraintFailure() }, exec: statement => { if (armed && (statement.startsWith("ROLLBACK TO") || statement === "ROLLBACK")) throw nested() } })
+    const f = open({ wrap: c.wrap })
+    try {
+      const witness = SessionWitness.start(f.store)
+      expect(witness.state, label).toBe("active")
+      const call = prepare(f), before = snapshot(f)
+      const cached = f.connection.prepare("SELECT 1")
+      c.control.live = true
+      const error = thrown(() => witness.bound("A", call)) as SessionMarkWriteError
+      expect(error, label).toBeInstanceOf(SessionMarkWriteError)
+      expect([error.code, "cause" in error, Object.keys(error).sort()], label).toEqual(["SESSION_MARK_ROLLBACK_UNCONFIRMED", false, ["code", "name"]])
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error)), label).not.toContain(secret)
+      expect(c.control.retired, `${label}: retired once`).toBe(1)
+      // The witness distrusts the write on every path, with the containment's reason.
+      expect([witness.state, witness.invalidation], label).toEqual(["invalidated", "rollback-unconfirmed"])
+      // Every sharer of the adapter fails closed, with the fixed error: raw operations, a cached statement, the getter, and a retry.
+      const sharers: Array<[string, () => unknown]> = [
+        ["exec", () => f.connection.exec("SELECT 1")], ["prepare", () => f.connection.prepare("SELECT 1")], ["cached", () => cached.get()],
+        ["getter", () => f.connection.inTransaction], ["store read", () => f.store.action("x")], ["retry", () => prepare(f)()], ["same write again", call],
+      ]
+      for (const [what, run] of sharers) {
+        const failure = thrown(run) as SqlAdapterRetiredError
+        expect(failure, `${label}/${what}`).toBeInstanceOf(SqlAdapterRetiredError)
+        expect([failure.code, "cause" in failure], `${label}/${what}`).toEqual(["SQL_ADAPTER_RETIRED", false])
+      }
+      f.connection.retire() // Idempotent: nothing is closed twice and nothing throws.
+      expect(c.control.retired, label).toBe(1)
+      // Durable: a fresh connection sees none of the write and the write lock is free.
+      expect(freshSnapshot(f), label).toEqual(before)
+      witness.dispose()
+    } finally { f.close() }
+  }
+})
+
+test("a rollback that SQLite ended while it failed is confirmed ended on every collaboration write: fixed write error, the adapter and witness stay in service", () => {
+  const nested = () => Object.assign(new Error("nested"), { code: "SQLITE_IOERR", errno: 10 })
+  for (const [label, prepare] of COLLAB_PATHS) {
+    let armed = false
+    // The cleanup fails and the outer ROLLBACK fails too, but the transaction really ended: the recheck confirms it.
+    const c = collaborating({ insert: () => { armed = true; throw constraintFailure() },
+      exec: (statement, real) => { if (!armed) return; if (statement.startsWith("ROLLBACK TO")) throw nested(); if (statement === "ROLLBACK") { real.exec("ROLLBACK"); throw nested() } } })
+    const f = open({ wrap: c.wrap })
+    try {
+      const witness = SessionWitness.start(f.store)
+      const call = prepare(f), before = snapshot(f)
+      c.control.live = true
+      const error = thrown(() => witness.bound("A", call)) as SessionMarkWriteError
+      expect(error, label).toBeInstanceOf(SessionMarkWriteError)
+      expect([error.code, error.message], label).toEqual(["SESSION_MARK_WRITE_FAILED", "Session mark cleanup failed"])
+      expect(c.control.retired, label).toBe(0)
+      expect(witness.invalidation, label).not.toBe("rollback-unconfirmed")
+      c.control.live = false; armed = false
+      expect(f.db.inTransaction, label).toBe(false)
+      expect(snapshot(f), label).toEqual(before) // Rolled back; the adapter still answers and writes.
+      expect(thrown(() => f.connection.exec("SELECT 1")), label).toBeUndefined()
+      expect(askWith(f, "A", 2).id, label).toBeString()
+      expect(freshSnapshot(f).ledger, label).toBe(before.ledger + 1)
+      witness.dispose()
+    } finally { f.close() }
+  }
+})
+
+test("an adapter that cannot be retired carries no collaboration marks: the writers run as without the argument and read and write no private object", () => {
+  const statements: string[] = []
+  const plain = (connection: RetirableSQL): SQL => ({
+    get inTransaction() { return connection.inTransaction },
+    exec: statement => { statements.push(statement); return connection.exec(statement) },
+    prepare: statement => { statements.push(statement); return connection.prepare(statement) },
+  })
+  const blind = open({ wrap: plain }), bare = open({ schema: false })
+  try {
+    expect("retire" in (blind.store as unknown as { db: object }).db).toBe(false)
+    collaborationScript(blind, true); collaborationScript(bare, false)
+    expect(statements.filter(s => /session_lifetime_mark|session_fingerprint_key|loom_session_mark/.test(s))).toEqual([])
+    expect(marksOf(blind)).toEqual([]) // The private tables exist and stay empty.
+    expect(ledgerSnapshot(blind)).toEqual(ledgerSnapshot(bare))
+    // A blocked selection is not judged either: with no capture there is nothing to compare.
+    const saved = blind.store.selected("A")
+    expect(askWith(blind, "A", 2, QUESTION, saved).action_id).toBe(saved!.action_id)
+  } finally { blind.close(); bare.close() }
+})
+
+test("a record whose agent is system has no actor (rule 3.5): no author, no basis, no judged or copied selection, and it cannot seed a copied author", () => {
+  const f = open()
+  try {
+    const { action, ref } = planned(f)
+    f.store.select("A", { action_id: action.id, node_id: "n1" }, { author: author(1) })
+    const saved = f.store.selected("A")!
+    const system = (session = "A") => ({ session_id: session, agent: "system" })
+    const allMarks = (fill: number) => marksOf(f).filter(m => m.fp === hex(fill))
+
+    // A system question with a valid author capture stores its record, applies the saved selection unjudged (fingerprint 2 against
+    // the selection mark 1 would block an ordinary author), and has no mark of any role.
+    const question = f.store.collaboration.ask(system(), saved, QUESTION, {}, { author: author(2) })
+    expect([question.agent, question.action_id]).toEqual(["system", action.id])
+    expect(ledgerMarks(f, question.id)).toEqual([])
+    // The worker's answer has no origin to copy: nothing stands in for the system question's missing author mark. Its own mark is kept.
+    expect(ledgerMarks(f, answerWith(f, "B", question.id, { author: author(4) }).record.id)).toEqual([`author:direct:explicit:${hex(4)}:B`])
+    // Control: an ordinary author's question, same input, is judged, marked, and its genuine author is copied.
+    const ordinary = askWith(f, "A", 1, QUESTION, saved)
+    expect(ledgerMarks(f, ordinary.id)).toEqual([`author:direct:implicit:${hex(1)}:A`, `selection:copied:-:${hex(1)}:A`])
+    expect(ledgerMarks(f, answerWith(f, "B", ordinary.id, { author: author(4) }).record.id)).toEqual([`author:direct:explicit:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`])
+    expect(askWith(f, "A", 2, QUESTION, saved).action_id).toBeUndefined() // The same mismatch does block an ordinary author.
+
+    // A routed system question: the binding copies nothing either (still no author mark of its own).
+    const routed = f.store.collaboration.ask(system(), undefined, ROUTED, ROUTE, { author: author(2) })
+    expect(ledgerMarks(f, f.store.collaboration.bindRespondent(routed.id, "R", "research", undefined, COPY).id)).toEqual([])
+
+    // A system answer keeps its record and the copy from the genuine author of the question, but no author mark or basis.
+    const answered = f.store.collaboration.answer(system("B"), { question_id: ordinary.id, answer: "From the system" }, undefined, { author: author(9) }).record
+    expect(answered.agent).toBe("system")
+    expect(ledgerMarks(f, answered.id)).toEqual([`ref:question_id:copied:-:${hex(1)}:A`])
+    expect(allMarks(9)).toEqual([])
+
+    // System completion and reopening: written, unjudged (reopening applies despite the mismatch), no mark.
+    expect(ledgerMarks(f, f.store.collaboration.complete(system(), { work_ref: ref, statement: "done" }, { author: author(3) }).id)).toEqual([])
+    const reopened = f.store.collaboration.reopen(system(), saved, "Again", { author: author(2), provenance: "implicit" })
+    expect(reopened.action_id).toBe(action.id)
+    expect(ledgerMarks(f, reopened.id)).toEqual([])
+    expect((thrown(() => f.store.collaboration.reopen(actor("A"), saved, "Again", { author: author(2), provenance: "implicit" })) as Error).message).toMatch(SELECTION_NOT_APPLIED)
+
+    // The Store's ledger writers take the same rule: unjudged, unmarked, and a matched finish copies nothing from such a start.
+    const started = f.store.startObservation(system(), startData("sys"), { author: author(2) })
+    expect(started.action_id).toBe(action.id)
+    expect(ledgerMarks(f, started.id)).toEqual([])
+    const finished = f.store.finishObservation(system(), finishData("sys"), true, true, { copy: true })!
+    expect(finished.data.start_id).toBe(started.id)
+    expect(ledgerMarks(f, finished.id)).toEqual([])
+    const recorded = f.store.record(system(), saved, { kind: "claim", statement: "claim" }, { author: author(2), provenance: "implicit" })
+    expect(recorded.action_id).toBe(action.id)
+    expect(ledgerMarks(f, recorded.id)).toEqual([])
+    expect(f.store.record(actor("A"), saved, { kind: "claim", statement: "claim" }, { author: author(2), provenance: "implicit" }).action_id).toBeUndefined() // Control.
+  } finally { f.close() }
+})
+
+/** One of every collaboration write, over one Store. `marked` supplies the capture arguments; the records written are the same. */
+function collaborationScript(f: Fixture, marked: boolean) {
+  const m = (fill: number): SessionMarkCapture | undefined => marked ? { author: author(fill) } : undefined
+  const origin = marked ? COPY : undefined
+  const action = f.store.create("Synthetic", "goal", actor("A"), m(1))
+  f.store.savePlan(action.id, 0, NODES, actor("A"))
+  const ref = workReference(f.store.action(action.id), f.store.plan(action.id), "n1")
+  f.store.select("A", { action_id: action.id, node_id: "n1" }, m(1))
+  const question = f.store.collaboration.ask(actor("A"), f.store.selected("A"), BLOCKING, {}, m(1))
+  const committed = f.store.collaboration.answer(actor("B", "fixture-reviewer"), { question_id: question.id, answer: "An answer" }, undefined, m(4))
+  f.store.collaboration.annotateAnswerHandoff(committed, resumeData(committed), origin)
+  const routed = f.store.collaboration.ask(actor("A"), undefined, ROUTED, ROUTE, m(1))
+  f.store.collaboration.bindRespondent(routed.id, "R", "research", undefined, origin)
+  f.store.collaboration.complete(actor("A"), { work_ref: ref, statement: "done" }, m(3))
+  f.store.collaboration.reopen(actor("A"), f.store.selected("A")!, "Again", marked ? { author: author(1), provenance: "implicit" } : undefined)
+}
+
+test("with capture the collaboration rows are those of the untracked write, and the marks are exactly the permitted ones", () => {
+  const tracked = open(), bare = open({ schema: false }), blind = open({ schema: false })
+  try {
+    collaborationScript(tracked, true); collaborationScript(bare, false); collaborationScript(blind, true)
+    expect(ledgerSnapshot(tracked)).toEqual(ledgerSnapshot(bare))
+    expect(rows(tracked, "SELECT revision,data FROM plans").map(r => normalized(r.data))).toEqual(rows(bare, "SELECT revision,data FROM plans").map(r => normalized(r.data)))
+    // A Store without the private objects takes the same capture arguments, writes no mark and records exactly the same rows.
+    expect(ledgerSnapshot(blind)).toEqual(ledgerSnapshot(bare))
+    expect(rows(blind, "SELECT name FROM sqlite_schema WHERE name LIKE 'session\\_%' ESCAPE '\\'")).toEqual([])
+    // Per kind: authors only on actors, copies only on the closed list, no system row with an author mark.
+    const byKind = (kind: string, extra = "") => rows(tracked, `SELECT id FROM ledger WHERE kind='${kind}'${extra} ORDER BY seq`).map(r => ledgerMarks(tracked, r.id as string))
+    expect(byKind("question")).toEqual([[`author:direct:implicit:${hex(1)}:A`, `selection:copied:-:${hex(1)}:A`], [`author:direct:none:${hex(1)}:A`]])
+    expect(byKind("answer")).toEqual([[`author:direct:explicit:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`]])
+    expect(byKind("completion")).toEqual([[`author:direct:explicit:${hex(3)}:A`]])
+    expect(byKind("reopen")).toEqual([[`author:direct:implicit:${hex(1)}:A`, `selection:copied:-:${hex(1)}:A`]])
+    expect(byKind("result")).toEqual([
+      [`ref:answer_id:copied:-:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`], // The answer-resume annotation.
+      [`ref:question_id:copied:-:${hex(1)}:A`], // The respondent binding.
+    ])
+    const systemAuthors = rows(tracked, "SELECT 1 FROM session_lifetime_mark m JOIN ledger l ON l.seq=m.subject_id WHERE m.subject='ledger' AND m.role='author' AND json_extract(l.data,'$.agent')='system'")
+    expect(systemAuthors).toEqual([])
+  } finally { tracked.close(); bare.close(); blind.close() }
+})
+
 // ---- default off --------------------------------------------------------------------------------------------------------------------
 
 test("by default the Store runs no mark statement, reads no mark and records exactly the same rows as a Store that never had the objects", () => {
@@ -557,6 +1131,7 @@ test("by default the Store runs no mark statement, reads no mark and records exa
     f.store.savePlan(action.id, 0, NODES, actor("S"))
     f.store.select("B", { action_id: action.id })
     f.store.select("B")
+    collaborationScript(f, false)
     return finished
   }
   const prepared = open({ schema: true, wrap: recording })
@@ -578,19 +1153,19 @@ test("by default the Store runs no mark statement, reads no mark and records exa
 test("the Store constructor still creates no private object and no production source supplies a capture argument", () => {
   const f = open({ schema: false })
   try { expect(rows(f, "SELECT name FROM sqlite_schema WHERE name LIKE 'session\\_%' ESCAPE '\\'")).toEqual([]) } finally { f.close() }
-  // Not activated: only the Store reaches the capture module, and only the capture module reaches the mark module.
+  // Not activated: only the Store and its collaboration writer reach the capture module, and only the capture module reaches the mark module.
   const root = join(import.meta.dir, "..")
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
-  expect(importers("session-mark-capture")).toEqual([join("src", "store.ts")])
+  expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "store.ts")])
   // The one reader is the isolated family statistics owner (ADR-013 rule 7), which only reads the private rows: it holds no writer, no key access and no
   // schema installer, and nothing imports it (no route, listener or plugin). A second reader or any writer fails here.
   expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "session-mark-capture.ts")])
   expect(readFileSync(join(root, "src", "family-statistics.ts"), "utf8").match(/import \{[^}]*\} from "\.\/session-lifetime-marks\.js"/)![0].replace(/\s+/g, " "))
     .toBe('import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"')
   expect(importers("family-statistics")).toEqual([])
-  // The callers outside the Store pass no capture argument: nothing there names a capture shape, helper or provenance.
-  for (const file of ["plugin.ts", "context.ts", "work-context.ts", "collaboration.ts", "workspaces.ts"]) {
+  // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.
+  for (const file of ["plugin.ts", "context.ts", "work-context.ts", "answer-resume.ts", "question-routing.ts", "workspaces.ts"]) {
     expect(readFileSync(join(root, "src", file), "utf8"), file).not.toMatch(/provenance\s*:|copy\s*:\s*true|writeFocusMark|writePlanMark|SessionMarkCapture|session-mark-capture/)
   }
 })
