@@ -207,7 +207,8 @@ export class Collaboration {
       this.db.exec("ROLLBACK"); throw error
     }
   }
-  private captured<T>(requested: T | undefined): T | undefined { return this.store.captured(requested) }
+  /** The caller's marks for a ledger row `actor` writes: none for a system actor (rule 3.5) and on an adapter that cannot be retired. */
+  private captured<T>(requested: T | undefined, actor?: Actor): T | undefined { return this.store.captured(requested, actor) }
   /**
    * Rule 3.3 for a write whose Action came from the saved selection. Decided inside the write transaction from the current selection mark
    * and the author fingerprint the caller supplied, before any scope-dependent validation. Nothing is judged without tracking or without a
@@ -260,7 +261,7 @@ export class Collaboration {
   }
   /** `marks` is ADR-014 F3a capture, off unless supplied. The call names its work_ref, so the author's basis is explicit; nothing is judged. */
   complete(actor: Actor, input: { work_ref: WorkRef; statement: string; artifact_refs?: string[] }, requested?: SessionMarkCapture): LedgerRecord {
-    const marks = this.captured(requested)
+    const marks = this.captured(requested, actor)
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     const ref = checkedRef(input.work_ref), statement = text(input.statement, "statement"), artifact_refs = references(input.artifact_refs)
     return this.atomic(true, () => {
@@ -278,7 +279,7 @@ export class Collaboration {
    * for a reopening is the existing "Provide action_id or select an Action" refusal, plus the fixed remedy.
    */
   reopen(actor: Actor, focus: Focus, statement: string, requested?: RecordMarkCapture): LedgerRecord {
-    const marks = this.captured(requested)
+    const marks = this.captured(requested, actor)
     const judging = marks?.provenance === "implicit"
     // A judged selection is decided before the scope-dependent node check, so a blocked one never meets it (rule 3.3, "Order").
     const early = judging ? undefined : uid(focus.node_id, "node id"), reason = text(statement, "statement")
@@ -299,7 +300,7 @@ export class Collaboration {
    * judged by rule 3.3, a blocked one leaving the question with no Action, as with no selection), `none` otherwise.
    */
   ask(actor: Actor, focus: Focus | undefined, input: Record<string, unknown>, target: QuestionTarget = {}, requested?: SessionMarkCapture): LedgerRecord {
-    const marks = this.captured(requested)
+    const marks = this.captured(requested, actor)
     canonical(input, new ProcessingBudget(PROCESSING_LIMITS.recordChars))
     fields(input, ["question", "to_agent", "recipient", "session_id", "action_id", "blocking", "context", "context_attachments", "reference", "answer_type", "choices"])
     const question = text(input.question, "question"), format = questionFormat(input)
@@ -452,7 +453,8 @@ export class Collaboration {
             ? "Intended respondent identity checked; response only, not resolution, approval, user provenance or execution permission"
             : "Response only; not resolution, approval or execution permission" } })
       if (marks) {
-        writeRecordMarks(this.db, record.id, actor.session_id, marks.author, record.action_id ? "explicit" : "none", undefined)
+        // A system actor has no author mark or basis (rule 3.5), but the question's author is still a genuine origin: its copy stands.
+        writeRecordMarks(this.db, record.id, actor.session_id, actor.agent === "system" ? undefined : marks.author, record.action_id ? "explicit" : "none", undefined)
         copyReferenceMarks(this.db, record.id, [{ field: "question_id", recordId: question.id }])
       }
       const position=this.db.prepare("SELECT seq FROM ledger WHERE id=?").get(record.id) as {seq:number}|undefined

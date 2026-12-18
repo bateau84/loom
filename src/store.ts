@@ -218,8 +218,11 @@ export class Store {
   /**
    * Capture eligibility, for the Store's own writes and a collaborator's alike: the caller's marks stand only on a retirable adapter,
    * on any other they are ignored and the write runs exactly as it did without them. A collaborator never decides this itself.
+   * Pass the `actor` of a ledger row an actor writes: a record whose `agent` is `system` has no actor (ADR-014 rule 3.5), so it gets
+   * no author mark, no basis and no judged or copied selection, and is written as without marks. (A system record's permitted origin
+   * copies do not come through here: they are written by the writer that names the origin.)
    */
-  captured<T>(requested: T | undefined): T | undefined { return this.captureAvailable ? requested : undefined }
+  captured<T>(requested: T | undefined, actor?: Actor): T | undefined { return this.captureAvailable && actor?.agent !== "system" ? requested : undefined }
   private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE")
     try { const result = fn(); this.db.exec("COMMIT"); return result } catch (e) { return this.failTransaction(e) }
@@ -473,7 +476,7 @@ export class Store {
   }
   /** Capture selection and its contract in the same transaction as the start. */
   startObservation(actor: Actor, data: Record<string, unknown>, requested?: SessionMarkCapture): LedgerRecord {
-    const marks = this.captured(requested)
+    const marks = this.captured(requested, actor)
     return this.transaction(() => {
       const saved = this.selected(actor.session_id)
       // Rule 3.3: decided here, in the start's own write transaction, before any scope-dependent step. A blocked selection is not
@@ -610,7 +613,7 @@ export class Store {
   }
   record(actor: Actor, focus: Focus | undefined, input: { kind: Exclude<RecordKind,"observation">; statement: string; evidence_ids?: string[]; verdict?: string; artifact_refs?: string[] }, requested?: RecordMarkCapture): LedgerRecord {
     requireDormantWriter(input)
-    return this.recordOrdinary(actor,focus,input,undefined,undefined,this.captured(requested))
+    return this.recordOrdinary(actor,focus,input,undefined,undefined,this.captured(requested, actor))
   }
   /** Ordinary validation of a record whose saved selection was not applied: exactly the unscoped check, plus the fixed cause and remedy. */
   private validatedUnscopedObservation(actor:Actor,id:string):LedgerRecord {

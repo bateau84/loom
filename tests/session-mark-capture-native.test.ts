@@ -1020,6 +1020,59 @@ test("an adapter that cannot be retired carries no collaboration marks: the writ
   } finally { blind.close(); bare.close() }
 })
 
+test("a record whose agent is system has no actor (rule 3.5): no author, no basis, no judged or copied selection, and it cannot seed a copied author", () => {
+  const f = open()
+  try {
+    const { action, ref } = planned(f)
+    f.store.select("A", { action_id: action.id, node_id: "n1" }, { author: author(1) })
+    const saved = f.store.selected("A")!
+    const system = (session = "A") => ({ session_id: session, agent: "system" })
+    const allMarks = (fill: number) => marksOf(f).filter(m => m.fp === hex(fill))
+
+    // A system question with a valid author capture stores its record, applies the saved selection unjudged (fingerprint 2 against
+    // the selection mark 1 would block an ordinary author), and has no mark of any role.
+    const question = f.store.collaboration.ask(system(), saved, QUESTION, {}, { author: author(2) })
+    expect([question.agent, question.action_id]).toEqual(["system", action.id])
+    expect(ledgerMarks(f, question.id)).toEqual([])
+    // The worker's answer has no origin to copy: nothing stands in for the system question's missing author mark. Its own mark is kept.
+    expect(ledgerMarks(f, answerWith(f, "B", question.id, { author: author(4) }).record.id)).toEqual([`author:direct:explicit:${hex(4)}:B`])
+    // Control: an ordinary author's question, same input, is judged, marked, and its genuine author is copied.
+    const ordinary = askWith(f, "A", 1, QUESTION, saved)
+    expect(ledgerMarks(f, ordinary.id)).toEqual([`author:direct:implicit:${hex(1)}:A`, `selection:copied:-:${hex(1)}:A`])
+    expect(ledgerMarks(f, answerWith(f, "B", ordinary.id, { author: author(4) }).record.id)).toEqual([`author:direct:explicit:${hex(4)}:B`, `ref:question_id:copied:-:${hex(1)}:A`])
+    expect(askWith(f, "A", 2, QUESTION, saved).action_id).toBeUndefined() // The same mismatch does block an ordinary author.
+
+    // A routed system question: the binding copies nothing either (still no author mark of its own).
+    const routed = f.store.collaboration.ask(system(), undefined, ROUTED, ROUTE, { author: author(2) })
+    expect(ledgerMarks(f, f.store.collaboration.bindRespondent(routed.id, "R", "research", undefined, COPY).id)).toEqual([])
+
+    // A system answer keeps its record and the copy from the genuine author of the question, but no author mark or basis.
+    const answered = f.store.collaboration.answer(system("B"), { question_id: ordinary.id, answer: "From the system" }, undefined, { author: author(9) }).record
+    expect(answered.agent).toBe("system")
+    expect(ledgerMarks(f, answered.id)).toEqual([`ref:question_id:copied:-:${hex(1)}:A`])
+    expect(allMarks(9)).toEqual([])
+
+    // System completion and reopening: written, unjudged (reopening applies despite the mismatch), no mark.
+    expect(ledgerMarks(f, f.store.collaboration.complete(system(), { work_ref: ref, statement: "done" }, { author: author(3) }).id)).toEqual([])
+    const reopened = f.store.collaboration.reopen(system(), saved, "Again", { author: author(2), provenance: "implicit" })
+    expect(reopened.action_id).toBe(action.id)
+    expect(ledgerMarks(f, reopened.id)).toEqual([])
+    expect((thrown(() => f.store.collaboration.reopen(actor("A"), saved, "Again", { author: author(2), provenance: "implicit" })) as Error).message).toMatch(SELECTION_NOT_APPLIED)
+
+    // The Store's ledger writers take the same rule: unjudged, unmarked, and a matched finish copies nothing from such a start.
+    const started = f.store.startObservation(system(), startData("sys"), { author: author(2) })
+    expect(started.action_id).toBe(action.id)
+    expect(ledgerMarks(f, started.id)).toEqual([])
+    const finished = f.store.finishObservation(system(), finishData("sys"), true, true, { copy: true })!
+    expect(finished.data.start_id).toBe(started.id)
+    expect(ledgerMarks(f, finished.id)).toEqual([])
+    const recorded = f.store.record(system(), saved, { kind: "claim", statement: "claim" }, { author: author(2), provenance: "implicit" })
+    expect(recorded.action_id).toBe(action.id)
+    expect(ledgerMarks(f, recorded.id)).toEqual([])
+    expect(f.store.record(actor("A"), saved, { kind: "claim", statement: "claim" }, { author: author(2), provenance: "implicit" }).action_id).toBeUndefined() // Control.
+  } finally { f.close() }
+})
+
 /** One of every collaboration write, over one Store. `marked` supplies the capture arguments; the records written are the same. */
 function collaborationScript(f: Fixture, marked: boolean) {
   const m = (fill: number): SessionMarkCapture | undefined => marked ? { author: author(fill) } : undefined
