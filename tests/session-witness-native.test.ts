@@ -623,7 +623,8 @@ test("no tool, route, log or other module can reach the witness or its projectio
   const importers = sources.filter(path => /session-witness/.test(readFileSync(join(root, path), "utf8"))).sort()
   // The Session journal (ADR-005 section B) is the one owner-side reader, handed the witness by the core setup closure.
   // `session-witness-access` is the isolated owner-side O3 reader under an issued reference (ARS-024 section 7.2); nothing imports it yet.
-  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-witness-access.ts"])
+  // F5 (ARS-024 section 14): `src/session-capture.ts` hands each capture write to `SessionWitness.bound` with its binding and imports the witness's TYPE only.
+  expect(importers).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-capture.ts", "src/session-journal.ts", "src/session-witness-access.ts"])
   expect(readFileSync(join(root, "src/session-journal.ts"), "utf8")).toMatch(/import type \{ SessionWitness \} from "\.\/session-witness\.js"/)
   expect(readFileSync(join(root, "src/session-witness-access.ts"), "utf8")).toMatch(/import type \{ AdmittedRow, SessionWitness \} from "\.\/session-witness\.js"/)
   expect(sources.filter(path => path !== "src/session-witness-access.ts" && /session-witness-access/.test(readFileSync(join(root, path), "utf8")))).toEqual([])
@@ -632,7 +633,8 @@ test("no tool, route, log or other module can reach the witness or its projectio
   // base-selection and retained-projection methods it calls on EngineeringHistory (`sessionTimelineCandidates`, `sessionRetainedTimeline`,
   // `sessionTimelineUnread`), never the witness's own `sessionTimeline`. It imports no witness module (the importers pin above and
   // tests/session-timeline-owner-native.test.ts both hold that) and nothing imports it.
-  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-journal.ts", "src/session-timeline-owner.ts", "src/session-witness-access.ts", "src/session-witness.ts"])
+  // F5 adds `src/session-capture.ts` (it names the witness type and calls `bound` only; it reads no projection).
+  expect(referencing).toEqual(["src/engineering-history.ts", "src/plugin.ts", "src/session-capture.ts", "src/session-journal.ts", "src/session-timeline-owner.ts", "src/session-witness-access.ts", "src/session-witness.ts"])
   // The packaged entry and the listener reach the journal only through its closed `respond` seam.
   expect(readFileSync(join(root, "server.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline/)
   expect(readFileSync(join(root, "src/dashboard-listener.ts"), "utf8")).not.toMatch(/sessionWitness|SessionWitness|sessionTimeline|session-witness/)

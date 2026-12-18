@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createHash } from "node:crypto"
 import { Store, type RetirableSQL, type SQL, type StoreOptions } from "../src/store.js"
 import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connection.js"
 import { assertClassification, classificationAdmitted } from "../src/semantic-reader.js"
@@ -10,11 +11,13 @@ import { SESSION_MARK_DEFINITIONS, inspectSessionMarkSchema, sessionKeyId } from
 import { SessionMarkWriteError } from "../src/session-mark-capture.js"
 import { Store as Baseline } from "./fixtures/baseline-c9ffcfa/producer/store.js"
 import { Store as Earliest } from "./fixtures/historical-3f08da9/store.js"
+import { Store as PublishedWriter } from "./fixtures/published-168b104d/store.js"
+import { Store as MainWriter } from "./fixtures/main-5d84e8b/store.js"
 
 // ADR-014 F3a integration hold 1: the Store constructor's opt-in installation of the private mark objects and the key lifetime it gates.
 // Every case drives the real Store constructor over a disposable SQLite file through the real bun:sqlite adapter. Failure injection fakes only
 // an external SQLite failure on the connection, never the code under test. Nothing here reads native state; the owner binding that uses this
-// is in `session-mark-owner-native.test.ts`. The frozen 3f08da9 and c9ffcfa writers are the "older writers".
+// is in `session-mark-owner-native.test.ts`. The frozen 3f08da9 and c9ffcfa writers are the "older writers" that are refused by version; the version-compatible earlier writers (main 5d84e8b and the published 168b104d) are further below.
 
 const INSTALL: StoreOptions = { sessionMarks: "install" }
 const actor = (session_id: string) => ({ session_id, agent: "fixture-engineer" })
@@ -677,6 +680,238 @@ test("a frozen older writer that reopens a Store the current constructor opened 
     }
   } finally { s.done() }
 })
+
+// ---- the version-compatible earlier writers -----------------------------------------------------------------------------------------
+// ADR-014 F3a hold 1 (ruling 4416f5e): installing the private objects must not make an earlier writer refuse the Store or fail a write.
+// The frozen 3f08da9 and c9ffcfa writers above accept only versions 0 and 1; the current constructor raises every Store it opens to
+// version 2, so their refusal is the existing version rule and is not reopen evidence. The earlier writers that accept version 2 (they
+// accept 0 to 3), and contain no mark code, are frozen byte for byte with their import closures, provenance in each README and manifest:
+//  - main `5d84e8b`, the applicable earlier writer named by the ruling (`fixtures/main-5d84e8b`);
+//  - the Store published at `168b104d`, kept as the comparison for the release that was actually shipped before it (`fixtures/published-168b104d`).
+// Each case reopens a real file the current constructor wrote.
+
+type EarlierWriter = typeof MainWriter
+const EARLIER_WRITERS = [
+  ["main 5d84e8b", MainWriter, "main-5d84e8b", "5d84e8bd68151522533e44d8565d63a9552022ea"],
+  ["published 168b104d", PublishedWriter as unknown as EarlierWriter, "published-168b104d", "168b104d2ae716069cbcf61f6b7ac8a883184aaa"],
+] as const
+
+const NODES = [{ id: "n1", kind: "task", title: "Synthetic task" }]
+const fill = (byte: number) => new Uint8Array(32).fill(byte)
+/**
+ * Generated identifiers differ between two files, so a comparison replaces them, but never by one placeholder: that would make a claim
+ * recorded against the wrong Action, or a payload link to the wrong record, compare equal. Each distinct UUID (and each distinct 64-hex
+ * digest) becomes its own token in order of first appearance, so two Stores match only if they hold the same identities in the same
+ * relationships. Timestamps carry no identity.
+ */
+function identityTokens() {
+  const ids = new Map<string, string>(), digests = new Map<string, string>()
+  const token = (known: Map<string, string>, kind: string, value: string) => { if (!known.has(value)) known.set(value, `<${kind}${known.size + 1}>`); return known.get(value)! }
+  return (value: unknown) => String(value)
+    .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>")
+    .replace(/[0-9a-f]{64}/g, digest => token(digests, "digest", digest))
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, id => token(ids, "id", id))
+}
+type PrivateRows = { key: unknown[]; marks: { subject: string; subject_id: string | number }[] }
+/** The private rows, or none where the tables do not exist (the control). */
+const privateRows = (db: Database): PrivateRows => objects(db).length === 0 ? { key: [], marks: [] } : {
+  key: db.query("SELECT singleton,hex(key) AS key,hex(key_id) AS key_id FROM session_fingerprint_key").all(),
+  marks: db.query("SELECT subject,subject_id,role,session_id,hex(key_id) AS key_id,hex(fp) AS fp,kind,basis,ledger_hw FROM session_lifetime_mark ORDER BY subject,subject_id,role").all() as PrivateRows["marks"],
+}
+const focusMarkSessions = (rows: PrivateRows) => rows.marks.filter(mark => mark.subject === "focus").map(mark => String(mark.subject_id))
+/**
+ * Everything a Store holds apart from the private objects, identities tokenized as above in a fixed reading order (Actions, Plans, focus,
+ * then the ledger by `seq`), including the `ledger.id` and `action_id` columns and every identity inside a payload.
+ */
+function publicState(db: Database) {
+  const tag = identityTokens()
+  const actions = (db.query("SELECT id,data FROM actions ORDER BY rowid").all() as { id: string; data: string }[]).map(row => [tag(row.id), tag(row.data)])
+  const plans = (db.query("SELECT action_id,revision,data FROM plans ORDER BY rowid").all() as { action_id: string; revision: number; data: string }[]).map(row => [tag(row.action_id), row.revision, tag(row.data)])
+  const focus = (db.query("SELECT session_id,data FROM focus ORDER BY session_id").all() as { session_id: string; data: string }[]).map(row => [row.session_id, tag(row.data)])
+  const ledger = (db.query("SELECT seq,id,action_id,session_id,kind,data FROM ledger ORDER BY seq").all() as { seq: number; id: string; action_id: string | null; session_id: string; kind: string; data: string }[])
+    .map(row => ({ seq: row.seq, id: tag(row.id), action_id: row.action_id === null ? null : tag(row.action_id), session_id: row.session_id, kind: row.kind, data: tag(row.data) }))
+  return { actions, plans, focus, ledger }
+}
+/** The ledger row whose payload carries `statement`, with its decoded payload. */
+function ledgerRowBy(state: ReturnType<typeof publicState>, statement: string) {
+  const rows = state.ledger.map(row => ({ ...row, payload: JSON.parse(row.data) as { data?: { statement?: string; evidence_ids?: string[] }; action_id?: string } }))
+  const found = rows.filter(row => row.payload.data?.statement === statement)
+  if (found.length !== 1) throw new Error(`expected one ledger row for "${statement}", found ${found.length}`)
+  return found[0]!
+}
+const sound = (db: Database) => ({ integrity: db.query("PRAGMA integrity_check").all(), foreignKeys: db.query("PRAGMA foreign_key_check").all() })
+
+/**
+ * Step 1. The current constructor opens a Store at version 2 and writes it: with the opt-in and real private rows (a key, direct author
+ * marks for a ledger row, a Plan revision and the selections of P, Q, S and U), or as a build without the opt-in does, with the same calls
+ * and no private object at all. Two Actions exist so a Session can move from one to the other.
+ */
+function writeWithCurrentBuild(dir: string, marked: boolean) {
+  const f = openAt(dir, marked ? INSTALL : undefined)
+  try {
+    expect(version(f.db)).toBe(2)
+    let author: { author: { fp: Uint8Array; keyId: Uint8Array } } | undefined
+    if (marked) {
+      const key = f.store.loadSessionFingerprintKey()
+      if (key.status !== "ready") throw new Error("key unavailable")
+      author = { author: { fp: fill(7), keyId: key.keyId } }
+    }
+    const first = f.store.create("Compat", "goal", actor("C"))
+    const second = f.store.create("Compat second", "goal", actor("D"))
+    f.store.savePlan(first.id, 0, NODES, actor("C"), author)
+    for (const session of ["P", "Q", "S", "U"]) f.store.select(session, { action_id: first.id }, author)
+    f.store.record(actor("P"), { action_id: first.id }, { kind: "claim", statement: "written by the current build" }, author && { ...author, provenance: "explicit" })
+    return { path: f.path, first: first.id, second: second.id }
+  } finally { f.close() }
+}
+/**
+ * Step 2. The earlier writer's own calls, in order: create an Action, record, observe and record a claim whose payload cites that observation, select (a first selection), re-select the same Action,
+ * select another Action, and clear. It never deletes a focus row (a clear is an upsert of null), so it reaches the insert and update
+ * triggers, not the delete trigger.
+ */
+function writeWithEarlierWriter(db: Database, Writer: EarlierWriter, ids: { first: string; second: string }) {
+  const writer = new Writer(db)
+  const created = writer.create("By the earlier writer", "goal", actor("R"))
+  const plan = writer.savePlan(created.id, 0, NODES, actor("R"))
+  const claim = writer.record(actor("P"), { action_id: ids.first }, { kind: "claim", statement: "written by the earlier writer" })
+  const observation = writer.observe(actor("P"), { action_id: ids.first }, { phase: "before" })
+  const linked = writer.record(actor("P"), { action_id: ids.first }, { kind: "claim", statement: "linked by the earlier writer", evidence_ids: [observation.id] }) // a payload link to a ledger id
+  writer.select("N", { action_id: ids.first }) // a first selection (insert)
+  writer.select("P", { action_id: ids.first }) // re-selection of the Action it already has
+  writer.select("S", { action_id: ids.second }) // a different Action
+  writer.select("Q", undefined) // clear
+  const at = (session: string) => { const focus = writer.selected(session); return focus === undefined ? null : focus.action_id === created.id ? "created" : focus.action_id === ids.first ? "first" : focus.action_id === ids.second ? "second" : "other" }
+  const named = (id: string | undefined) => id === created.id ? "created" : id === ids.first ? "first" : id === ids.second ? "second" : "other"
+  return { claim: [claim.kind, (claim.data as { statement?: string }).statement, named(claim.action_id)], linked: [named(linked.action_id), (linked.data as { evidence_ids?: string[] }).evidence_ids?.[0] === observation.id], created: created.title, plan: plan.revision, focus: ["N", "P", "Q", "R", "S", "U"].map(session => [session, at(session)]) }
+}
+
+/**
+ * The comparison above is only evidence if it can tell relationships apart. Real Stores built by the same calls, with UUIDs that differ
+ * between files, differ only by one relationship each: they must compare unequal, and the same relationships must compare equal.
+ */
+test("the identity comparison tells relationships apart: a claim on the wrong Action or a changed payload link differs, new UUIDs for the same relationships do not", () => {
+  const stateOf = (variant: { claimOn?: "second"; linkTo?: "other"; columnOnly?: true }) => {
+    const s = scratch()
+    try {
+      const f = openAt(s.dir)
+      try {
+        const first = f.store.create("First", "goal", actor("C")), second = f.store.create("Second", "goal", actor("D"))
+        const claim = f.store.record(actor("P"), { action_id: variant.claimOn === "second" ? second.id : first.id }, { kind: "claim", statement: "the claim" })
+        const cited = f.store.observe(actor("P"), { action_id: first.id }, { phase: "before" }), other = f.store.observe(actor("P"), { action_id: first.id }, { phase: "after" })
+        f.store.record(actor("P"), { action_id: first.id }, { kind: "claim", statement: "the link", evidence_ids: [variant.linkTo === "other" ? other.id : cited.id] })
+        if (variant.columnOnly) { // The `action_id` column alone points elsewhere; the payload still names the first Action.
+          f.db.query("UPDATE ledger SET action_id=? WHERE id=?").run(second.id, claim.id)
+        }
+        return publicState(f.db)
+      } finally { f.close() }
+    } finally { s.done() }
+  }
+  const baseline = stateOf({})
+  expect(stateOf({})).toEqual(baseline) // Fresh UUIDs, the same identities in the same relationships.
+  expect(new Set(baseline.ledger.flatMap(row => [row.id, row.action_id]).filter(Boolean)).size).toBe(baseline.ledger.length + 1) // Distinct identities keep distinct tokens: three records and one Action in use.
+  expect(stateOf({ claimOn: "second" })).not.toEqual(baseline)
+  expect(stateOf({ linkTo: "other" })).not.toEqual(baseline)
+  expect(stateOf({ columnOnly: true })).not.toEqual(baseline)
+})
+
+for (const [label, Writer, directory] of EARLIER_WRITERS) {
+  test(`the version-compatible ${label} writer reopens an opt-in Store and an unmarked control, writes both identically, and its focus writes invalidate exactly the marks they replace`, () => {
+    const outcomes: Record<string, unknown> = {}
+    for (const kind of ["control", "marked"] as const) {
+      const s = scratch()
+      try {
+        const ids = writeWithCurrentBuild(s.dir, kind === "marked")
+        const db = new Database(ids.path)
+        let afterWriter: { generation: number; objects: Record<string, unknown>[]; rows: PrivateRows }
+        try {
+          const before = { objects: objects(db), rows: privateRows(db), generation: generation(db) }
+          if (kind === "marked") { // The private tables are real: five objects, a key, and a mark for each subject kind.
+            expect(before.objects.map(row => row.name).sort()).toEqual(SESSION_MARK_DEFINITIONS.map(definition => definition.name).sort())
+            expect(before.rows.key.length).toBe(1)
+            expect(new Set(before.rows.marks.map(mark => mark.subject))).toEqual(new Set(["ledger", "plan", "focus"]))
+            expect(focusMarkSessions(before.rows)).toEqual(["P", "Q", "S", "U"])
+          } else expect(before.objects).toEqual([])
+          const highWater = (db.query("SELECT max(seq) AS seq FROM ledger").get() as { seq: number }).seq
+          const results = writeWithEarlierWriter(db, Writer, ids) // Throws if the writer refuses the Store or any statement fails.
+          // No DDL and no version change by the writer, WAL kept, and the file is as sound as before.
+          expect(version(db)).toBe(2)
+          expect(db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" })
+          expect(generation(db)).toBe(before.generation)
+          expect(sound(db)).toEqual({ integrity: [{ integrity_check: "ok" }], foreignKeys: [] })
+          afterWriter = { generation: generation(db), objects: objects(db), rows: privateRows(db) }
+          if (kind === "marked") {
+            expect(afterWriter.objects).toEqual(before.objects) // No private object created, dropped or altered.
+            expect(afterWriter.rows.key).toEqual(before.rows.key)
+            // Re-selection, a different Action and a clear each removed the mark of the Session they replaced; the untouched Session U and the
+            // first selection N (which had no mark to remove) are as they were. No mark is invented for anything the writer wrote.
+            expect(focusMarkSessions(afterWriter.rows)).toEqual(["U"])
+            expect(afterWriter.rows.marks.filter(mark => mark.subject !== "focus")).toEqual(before.rows.marks.filter(mark => mark.subject !== "focus"))
+            expect(afterWriter.rows.marks.some(mark => mark.subject === "ledger" && Number(mark.subject_id) > highWater)).toBe(false)
+          } else expect(afterWriter.objects).toEqual([]) // The control stays without any private object.
+          const state = publicState(db)
+          // The relationships, asserted on the stored rows themselves (not only equal between two Stores): the columns and the payload agree,
+          // the earlier writer's claim belongs to the first Action, and its linked claim cites exactly the earlier writer's observation.
+          const [firstAction, secondAction, createdAction] = state.actions.map(row => row[0])
+          const claim = ledgerRowBy(state, "written by the earlier writer"), linked = ledgerRowBy(state, "linked by the earlier writer")
+          expect([claim.action_id, claim.payload.action_id]).toEqual([firstAction, firstAction])
+          const observations = state.ledger.filter(row => row.kind === "observation")
+          expect(observations.map(row => [row.session_id, row.action_id])).toEqual([["P", firstAction]])
+          expect([linked.action_id, linked.payload.action_id, linked.payload.data?.evidence_ids]).toEqual([firstAction, firstAction, [observations[0]!.id]])
+          expect(claim.id).not.toBe(observations[0]!.id)
+          expect(new Set([firstAction, secondAction, createdAction]).size).toBe(3)
+          expect(state.plans.map(plan => plan[0])).toEqual([firstAction, createdAction])
+          outcomes[kind] = { results, state }
+        } finally { db.close(true) }
+        // Step 3. The schema is still intact, and the current build reopens with no DDL: the same generation, objects and key.
+        const current = openAt(s.dir, kind === "marked" ? INSTALL : undefined)
+        try {
+          expect(inspectSessionMarkSchema(current.connection)).toBe(kind === "marked" ? "intact" : "absent")
+          expect(generation(current.db)).toBe(afterWriter!.generation)
+          expect(objects(current.db)).toEqual(afterWriter!.objects)
+          expect(current.store.sessionMarkInstall().status).toBe(kind === "marked" ? "installed" : "not-requested")
+          expect(privateRows(current.db)).toEqual(afterWriter!.rows)
+          expect(classificationAdmitted(current.connection)).toBe(true)
+          expect(current.store.record(actor("P"), undefined, { kind: "claim", statement: "written after the earlier writer" }).kind).toBe("claim")
+        } finally { current.close() }
+      } finally { s.done() }
+    }
+    // Step 4. The private tables change nothing the earlier writer does or sees: the same results, ledger rows and Store content.
+    expect(outcomes.marked).toEqual(outcomes.control)
+    expect((outcomes.marked as { results: unknown }).results).toEqual({
+      claim: ["claim", "written by the earlier writer", "first"], linked: ["first", true], created: "By the earlier writer", plan: 1,
+      focus: [["N", "first"], ["P", "first"], ["Q", null], ["R", "created"], ["S", "second"], ["U", "first"]],
+    })
+  })
+
+  test(`the ${label} fixture is its frozen closure: every file matches its manifest and none of them knows a private mark object`, () => {
+    const dir = join(import.meta.dir, "fixtures", directory)
+    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { source_revision: string; files: { fixture_path: string; sha256: string; bytes: number }[] }
+    expect(manifest.source_revision).toBe(EARLIER_WRITERS.find(writer => writer[2] === directory)![3])
+    expect(manifest.files.map(file => file.fixture_path).sort()).toEqual(readdirSync(dir).filter(name => name.endsWith(".ts")).sort())
+    for (const file of manifest.files) {
+      const bytes = readFileSync(join(dir, file.fixture_path))
+      expect([file.fixture_path, bytes.length, createHash("sha256").update(bytes).digest("hex")]).toEqual([file.fixture_path, file.bytes, file.sha256])
+      expect([file.fixture_path, /session_lifetime_mark|session_fingerprint_key|sessionMarks|session-lifetime-marks/.test(bytes.toString("utf8"))]).toEqual([file.fixture_path, false])
+    }
+  })
+
+  test(`a Store that carries the private objects is still refused by the ${label} writer when its version is genuinely incompatible, and nothing is modified`, () => {
+    const s = scratch()
+    try {
+      const { path } = writeWithCurrentBuild(s.dir, true)
+      const raw = new Database(path)
+      try { raw.exec("PRAGMA user_version=4") } finally { raw.close(true) }
+      const db = new Database(path)
+      try {
+        const before = { objects: objects(db), rows: privateRows(db), state: publicState(db), generation: generation(db) }
+        expect(String(thrown(() => new Writer(db)))).toMatch(/Unsupported Loom Action database version; existing data was not modified/)
+        expect(String(thrown(() => new Store(sqliteConnection(db), "", false, INSTALL)))).toMatch(/Unsupported Loom Action database version; existing data was not modified/) // The opt-in does not widen what a constructor accepts.
+        expect(version(db)).toBe(4)
+        expect({ objects: objects(db), rows: privateRows(db), state: publicState(db), generation: generation(db) }).toEqual(before)
+      } finally { db.close(true) }
+    } finally { s.done() }
+  })
+}
 
 test("a current writer without the opt-in reopens a Store whose objects exist, writes it as before, and its focus writes fire the triggers", () => {
   const s = scratch()
