@@ -259,12 +259,12 @@ The primary key is (`subject`, `subject_id`, `role`).
 | Finish matched to its start (`src/store.ts:477–516`) | copied from the start | — | the start's selection, never re-read |
 | Unmatched finish | **none** | — | none |
 | Question | direct | — | — |
-| Answer by B to A (`src/collaboration.ts:351–415`) | direct (B) | A, copied from the question's author mark | — |
+| Answer by B to A (`src/collaboration.ts:351–415`) | direct (B) | A, copied from the question's author mark as `ref:question_id` (rule 3.5) | — |
 | Delivery, task report or other record referencing an earlier record | direct (the actor) | copied from that earlier record | — |
 | A Session ID supplied in tool input or metadata, with no earlier record | direct (the actor) | **none**: no arbitrary-ID read | — |
 | Explicit selection (`focus` write) | direct (the selecting Session) | — | — |
 | Plan revision (`plans.saved_by`) | direct (the saving Session), with `ledger_hw` | — | — |
-| System bindings and annotations | direct, only if the host supplies the actor Session; otherwise none | copied, or none | — |
+| System bindings and annotations | direct, only if the host supplies the actor Session; otherwise none. Today's two system records have none (rule 3.5) | copied, or none, per rule 3.5 | — |
 | `subagent` finish | as for any finish | — | — plus `reported-child`, section 7 |
 
 **Direct means admitted in the same snapshot** (section 3.1). Host profiles
@@ -397,6 +397,109 @@ the host's at the hook.
      are unchanged.
 4. **No fresh read for references.** A referenced Session gets only a copied
    mark.
+5. **Links, origins and copies** (F3a ruling on `e4abd2b`, over
+   `f2743208`; line references are at `e4abd2b`). This fixes what rules
+   3.1–3.4 leave open for F3a. It adds no role, table, column or record
+   behavior.
+   - **Actor and origin.**
+     - The **actor** is the Session that performs the write: the host's
+       tool or hook Session (`actor.session_id`). Only the actor gets a
+       **direct** mark, in role `author`, from rule 3.1's admitted read at
+       this event. Its `session_id` equals the row's `session_id`, which
+       the mark writer already enforces.
+     - An **origin** is the author of an earlier record that this record
+       names by ID in one of the fields below. An origin gets only a
+       **copied** mark, in role `ref:<field>`, whose `session_id` is the
+       earlier record's.
+     - A record whose `agent` is `system` has no actor. Its row
+       `session_id` names an origin, not an author. So it gets **no
+       `author` mark** and no `basis`.
+   - **Permitted `ref:<field>` roles: a closed list.** `<field>` is the
+     name of the record's own `data` member that holds the exact ledger ID
+     of the earlier record. That record was already read by the write's
+     own validation, in the same transaction.
+
+     | Record | `data` member | Role | Copied from |
+     | --- | --- | --- | --- |
+     | Answer, `kind = answer` (`src/collaboration.ts:388–391`) | `question_id` | `ref:question_id` | the question's `author` mark |
+     | Respondent binding, `format = loom-question-respondent-binding/v1` (`src/collaboration.ts:342–348`) | `question_id` | `ref:question_id` | the question's `author` mark |
+     | Answer-resume annotation, `format = loom-answer-resume/v1` (`src/answer-resume.ts:62`, `src/collaboration.ts:444–450`) | `answer_id` and `question_id` | `ref:answer_id`, `ref:question_id` | the answer's and the question's `author` marks |
+
+     - Every other field gets **no** `ref:` mark in F3a. That includes:
+       Session IDs in data (`session_id`, `parent_session_id`,
+       `asking_session_id`, `respondent_session_id`), because they are
+       arbitrary IDs (rule 3.4); arrays such as `evidence_ids`; and
+       `previous_report_id`.
+     - Extending the list needs an amendment here. The capture API offers
+       only these roles, typed, never a free role string. The schema's
+       `ref:` pattern stays as it is, with no rebuild.
+   - **What may be copied, with or without an author mark.**
+     - A copy takes exactly one source mark. A `ref:` role takes the
+       source record's `author` mark, never its `selection` or `ref:`
+       marks, so links never chain.
+     - A missing or malformed source mark copies as missing. Nothing
+       stands in for it: not the actor's mark, not the focus mark and not
+       a fresh read.
+     - Only a matched finish copies into `author` and `selection` (from
+       its start). No other record ever writes a copied `author` mark.
+     - Each mark stands alone. A record with no author mark, such as a
+       system record or an optional miss, still writes its permitted
+       copies. A failed copy never removes the author mark.
+   - **`basis` for linked records.** `explicit` also covers a call that
+     names the record that fixes the Action: an answer takes its
+     question's Action (`basis = explicit`), and so does a completion that
+     names its `work_ref`. `implicit` and `none` are as in section 2.
+   - **Create.** `Store.create` writes no ledger row, so it has no author
+     mark and no `basis`. Its selection of the new Action is the creating
+     Session's own explicit selection write: a **direct** focus mark with
+     `ledger_hw`, as for `select`. A later record that applies that
+     selection implicitly records `basis = implicit` and copies that focus
+     mark.
+   - **A selection that is no longer current at the transaction.** The
+     write applies the selection the caller read, **as it does today**
+     (normal write preservation). The focus mark M describes only the
+     current selection, so M is neither checked nor copied:
+     - no block;
+     - no `selection` mark;
+     - `basis = implicit`;
+     - the tie is unestablished, shown qualified (section 5).
+
+     A start reads its selection inside its own transaction, so this
+     applies only to records whose caller read the selection earlier.
+   - **Genuine mismatch, and who proves it.**
+     - A block needs M, the current focus mark of the same selection read
+       in this transaction, and the author fingerprint from rule 3.1's
+       admitted read **at this event**. Both must be valid, carry the same
+       `key_id`, and differ.
+     - The capture handler is responsible for that fingerprint. It never
+       passes a cached value, a value for another Session, or one derived
+       from a supplied ID.
+     - The block applies to every ledger write whose Action came from the
+       saved selection. That covers starts, `record` and the loom_record
+       operations that use `focusFor` (`src/plugin.ts:632–636`,
+       `:2135–2139`), questions included.
+     - A blocked write proceeds exactly as with no selection. The fixed
+       remedy is appended to any error that causes.
+     - Explicit, identity-scoped and system writes are never judged.
+   - **Normal write preservation.** With marks supplied, the base row and
+     every existing statement's effect are those of the untracked write,
+     except for a genuine-mismatch block. Omitted, the Store runs exactly
+     the statements it ran before (`e4abd2b`). Tests compare the stored row
+     with and without capture.
+   - **Stored key check: whose responsibility.**
+     - `ensureSessionFingerprintKey` is the only creator and the only
+       validator of the key row (`key_id = HMAC(K)`), once per process at
+       reader binding, in its own `BEGIN IMMEDIATE`. If it is `off`, for
+       any reason, tracking is off for the process: no capture argument is
+       built (decided once, section 1).
+     - The capture handler computes fingerprints only with that loaded K,
+       and passes its `key_id`.
+     - The mark writer checks shapes only (32 and 8 bytes) and never reads
+       the key row on a write.
+     - A mark under another `key_id` is incomparable later, never
+       different, and cannot block, because a block needs equal key IDs.
+       A key read per write would add cost and close no risk within the
+       owner-only trust model.
 
 ## 4. Classification
 
@@ -1159,9 +1262,42 @@ classification, routes or `recipientLifetime`.
   1. **Schema generation.** The new tables and triggers change the
      schema generation. Open connections then revalidate semantic
      classification, and bounded callers fail closed until they have
-     (`src/semantic-reader.ts:108–125`). Test an older writer that is open
-     across the change, and one reopened after it, and confirm that each
-     older supported version accepts the triggers.
+     (`src/semantic-reader.ts:108–125`).
+     - **Where installation runs.** `installSessionMarkSchema` runs only
+       in the Store constructor's `BEGIN IMMEDIATE`, after the existing
+       DDL and **before** `classificationGeneration(db)`
+       (`src/store.ts:134–165`). So the installing connection publishes the
+       generation that already includes the new objects. Nothing installs
+       later in a Store's life.
+     - **An intact Store changes nothing.** On an intact Store,
+       installation runs no DDL, so `PRAGMA schema_version` is unchanged
+       (test with a second open). The generation moves at most once per
+       Store.
+     - **Other open connections.** A connection open across the
+       installation, of this or an older supported version, sees a new
+       generation. Its bounded readers fail closed ("classified" gaps)
+       until it revalidates through `assertClassification` or reopens.
+       That is the existing behavior; no new mechanism is added. Its
+       writes are unaffected.
+     - **The semantic check is unaffected.** It inspects only
+       `ledger_semantic_*` objects (`src/semantic-reader.ts:52,64–72`), so
+       the new `session_*` objects never fail it.
+     - **Older-writer tests.** An older writer open across the change keeps
+       writing records with no marks, and its focus insert, update,
+       re-selection and clear fire the triggers and remove the mark. An
+       older writer reopened after the change opens the Store and writes
+       normally. If any supported version refuses the objects, the
+       "Reconsider" trigger below applies `[unverified]`.
+     - **Installation failure.** A `defective` schema or a local DDL
+       failure means tracking is off for the process: no key creation, no
+       marks, and the Store opens and writes records as before. Nothing is
+       repaired, dropped or rewritten, and the reason is a fixed code. A
+       mandatory failure inside installation, while the constructor's
+       transaction is still open, is rolled back to the installation
+       savepoint and also gives tracking off. If SQLite ended the
+       transaction, or the cleanup failed, the constructor fails as it
+       does today for its own storage failures. Installation is tried
+       again on each open.
   2. **Optional writes.** Tests that every optional failure keeps its
      record committed.
   3. **Verifier tests** with empty and with non-empty private tables.
@@ -1331,6 +1467,20 @@ creation time, and keeps the five-column fixture for R5 and R7.
   message and call keys equal the persisted part key (ARS-023 H10), and
   `result.metadata.sessionID` and `error.metadata.sessionID` are the fields
   read. It proves nothing about values after the hook (H6, H12).
+
+**F3a writes (rule 3.5):**
+- each permitted `ref:` role is written from its source record's author
+  mark; a missing source mark gives none; no other field gets a `ref:`
+  mark;
+- system records get no author mark but keep their copies;
+- `create` writes a direct focus mark, and a later implicit record copies
+  it;
+- a selection that changed between the caller's read and the transaction
+  applies as today, with no block, no `selection` mark and
+  `basis = implicit`;
+- a block needs equal key IDs and different fingerprints; a mark under
+  another key never blocks;
+- stored rows are equal with and without capture, except for a block.
 
 **Reconsider if** OpenCode adds `slug` or a lifetime ID to plugin
 `Session.Info`, or writes `slug` after creation; R1 or R2 fails; an older

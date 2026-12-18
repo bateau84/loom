@@ -8,6 +8,16 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Ruled in [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) rule 3.5 on F3a `e4abd2b` (over `f2743208`):
+  - actor versus origin: only the actor gets a direct `author` mark; `system` records have none;
+  - the closed `ref:` list: `ref:question_id` on answers and respondent bindings, and `ref:answer_id` and `ref:question_id` on answer-resume annotations, each copied only from the source's author mark;
+  - copies with no author mark;
+  - `basis` for linked records, and `create` as an explicit selection write;
+  - a selection that is no longer current applies as today, without a check or a copy;
+  - who proves a genuine mismatch, and who checks the stored key.
+
+  The F3a integration holds now also state where installation runs, the installation-failure policy, the older-writer tests and the schema-generation revalidation obligations. Documentation only.
+
 - Amended [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for the executed model `c698c11` and critic QA `993df373` (concerns `702f6c94`, `3eb1c94e`); the verified release guard `95b6b3c` is not reopened:
   - I3: one registry per owner lifetime, never cleared and reused; an aborted answer is abandoned; checks compare handles, not `(id, g)`.
   - I3b: conflicts across every pair of reads, then T7, then the newest read with a known fingerprint as the one representative.
