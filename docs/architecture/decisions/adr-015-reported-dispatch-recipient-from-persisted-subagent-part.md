@@ -7,11 +7,18 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision, base `915d301`.
+- Amendment 5: failed calls never link. On both pinned builds no stock
+  failure carries `error.metadata` (ARS-023 H15), so an error finish is
+  never a candidate and keeps family navigation only, proven by stock
+  proof S-C1e instead of a positive error proof. The recipient check uses
+  ARS-024's `sep(G)`, so an earlier generation whose fingerprint is unknown
+  or under another key also prevents a match (ARS-023 B9, D27).
 - Amendment 4: `recipientLifetime` follows ADR-014 section 7 at `433ced8`.
   Equal-tag live generations of the child's ID leave the call unbound at
   any position, the finish row is the mark's subject but not its
   observation time, and only this answer's own issuance of the child can
   classify. The call then keeps family navigation only (ARS-023 B9, D27).
+  Its equal-tag wording is refined to `sep(G)` by amendment 5.
 - Amendment 3: the reported-child mark belongs to its finish row, the
   child is checked against its admission in the same answer, and caller
   and child currency are rechecked at release; a raw child ID in a stored
@@ -98,8 +105,9 @@ at `5922dc8a`, and family membership is ADR-013
    OC-003 keyed fingerprint of the ID, slug and creation time of the child
    the hook reported. ADR-015 adds no second capture and stores nothing.
    - As available, it reads only finish-time metadata: success
-     `result.metadata.sessionID`, or error `error.metadata.sessionID`, each
-     only if a string (C1 covered).
+     `result.metadata.sessionID`, only if a string. ARS-023 consumes no
+     mark on an error finish (amendment 5; ADR-014 rule 1's error branch is
+     routed as ARS-023 I8).
    - Progress is never captured (C2 rejected; not granted).
 2. **At answer time, an in-engine check.** A provisional candidate is a
    start/finish pair of journal facts in the frozen population P(b), the
@@ -127,8 +135,10 @@ at `5922dc8a`, and family membership is ADR-013
    **matched**, **different** or **unestablished**, with the conflict state
    as it stands at the final release. A conflict downgrades a match, and
    no class is claimed for any earlier snapshot. For the recipient, ADR-014
-   section 7 at `433ced8` is stricter: equal-tag live generations of c's
-   ID give unestablished at any position, and only this answer's own
+   section 7 at `433ced8` is stricter: when c's current generation has
+   g ≥ 1 and `sep(G)` fails (ARS-024 section 7.1 at `d6bf809`, including
+   an earlier generation that is incomparable), no case matches at any
+   position, and only this answer's own
    issuance of c can classify. An unmatched call keeps family navigation
    only.
 4. **Binding.** The start shows **Reported recipient** only if all of these
@@ -183,8 +193,8 @@ was the target of a call that finished before marks existed.
   Family navigation is unchanged.
 - **Part B** (all starts matched to R):
   - both C starts link, marked from `result.metadata`;
-  - the D start is unbound unless its finish-time `error.metadata` carried
-    D's ID (C1). Progress is not captured;
+  - the D start is unbound, because a failed call never links (amendment
+    5). Progress is not captured;
   - the refused call and F's legacy call are unbound;
   - notes remain for E and F, and for D if it is unbound.
 
@@ -329,8 +339,10 @@ fail closed everywhere else, without a second capture.
   and the finish hook. They are qualified, not excluded.
 - **Coverage (ADR-014 L2):** only calls finished where the fingerprint
   reader was bound (P1 today) can link. Legacy calls never link.
-- **Failed calls** link only with a finish-time reported ID (C1).
-  Failures after progress without one stay unbound.
+- **Failed calls** never link (amendment 5). No stock failure on either
+  pin reports a child in `error.metadata` (ARS-023 H15), so nothing
+  observable is lost. Revisit when a pinned build does, with a positive
+  S-C1e.
 - **Cost:**
   - each page re-reads all candidates, ⌈N / 50⌉ snapshots per page;
   - the work inside each snapshot depends on the distinct messages, every
@@ -375,7 +387,8 @@ Routed to owners. This branch does not edit them.
   - **Reported recipient** wording;
   - the fixed best-effort qualification on every control;
   - the coverage passage, including legacy calls and ADR-014 L2;
-  - a failed call can carry a reported recipient; a refusal cannot.
+  - a failed call never carries a reported recipient (amendment 5),
+    replacing the earlier "a failed call can carry one".
 - **ADR-007 (integration):** with A1, the journal tool-entry key
   `dispatch` (ARS-023 A1 and B10) and the outcome in the consumed-prefix
   hash. The entry route is unchanged.

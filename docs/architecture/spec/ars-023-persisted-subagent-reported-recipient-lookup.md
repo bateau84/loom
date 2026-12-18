@@ -9,13 +9,23 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Amendment 5 (failed calls and `sep(G)`): on both pinned builds no stock
+  path sets `error.metadata`, so a positive error report cannot occur
+  (H15). Failed calls are therefore **never candidates** (B1 condition 2)
+  and never bind; they keep family navigation only. Stock proof S-C1e
+  replaces the positive error proof. B9 condition 3 now uses ARS-024's
+  `sep(G)` at `d6bf809`, so an earlier generation whose fingerprint is
+  unknown or under another key also vetoes a match. Corrects H8's
+  "Result", B1, B9 U2 and U3, C2, the coverage table, D2, D27 and S1, and
+  adds H15, D27 R3a–R3c and R11, and S-C1e.
 - Amendment 4 (critic adjudication on `6a6d824`): `recipientLifetime`
   follows ADR-014 section 7 at `433ced8`, which is stricter than the
   general positional downgrade. Equal-tag live generations of c's ID make
   every case unestablished, before, at or after `openHw`. The finish row
   is the mark's subject, not its observation time. Classification needs
   this answer's exact issuance of c. Corrects B9 U3, "Reported-child mark"
-  and D27 R1–R10.
+  and D27 R1–R10. Its equal-tag wording is refined to `sep(G)` by
+  amendment 5.
 - Amendment 3 (reported-child interface, F3b and F6): B9 U2 and U3, and
   "Reported-child mark". The mark's subject is the finish row. It is
   classified once against c's admission in this answer, and both
@@ -221,6 +231,7 @@ stock proof S1–S6 does that.
 | H11 | A fork copies parts with the same `call_id` and has `parent_id: null` | `projector.ts:301–316` | `:303–317` |
 | H12 | Parts are rewritten or deleted when content is replaced | `projector.ts:544–559,788` | `:548–559,789` |
 | H13 | `subagent` has `codemode: false`; nested calls have their own IDs and no part | `subagent.ts:76`; `tool.ts:389–407` | `:88`; `tool.ts:829–841` |
+| H15 | **No stock failure carries `error.metadata`.** `Tool.Error` has an optional `metadata`. Every `ToolFailure` the subagent tool constructs has only `message` and, sometimes, `error`; only the success path adds `metadata: { sessionID, status }`. The runtime's error path passes the tool's own failure to the after-hook. `normalizeToolError` and `settleError` keep `metadata` only if it is already present. The bundled after-hooks either replace `error` without metadata (Plan, tool-input repair) or redact metadata that already exists (env-secret); none adds a `sessionID`. So `error.metadata.sessionID` is never a string at any after-hook of a stock subagent call. Read in the `@opencode/core` and `@opencode/schema` package builds of each version; that these builds match the reviewed binaries byte for byte is **[unverified]**, and S-C1e checks it | `schema/dist/tool.js:24–28`; subagent section of `dist/chunks/project-mhd7he0a.js:104–162` (prompt failure `:149`, success metadata `:162`); `project-29xt24vf.js:184–191,606–616`; `project-a5xdngd6.js:65–80` | `schema/dist/tool.js:24–28`; `pdf-2r7htmdp.js:113–175` (`:162`, `:175`); `pdf-t64s95ez.js:188–195,621–632`; `pdf-4xcmkk24.js:65–80` |
 | H14 | Progress is published as the ephemeral server event `session.tool.progress` `{ sessionID, assistantMessageID, id, metadata }`. It is in `SessionEvent.Definitions`, so a plugin can subscribe to it through `event.subscribe`. Delivery is an asynchronous stream, not ordered against the after-hook | `runner/publish-stream-event.ts:585–596`; `schema/src/session-event.ts:550–557,722`; `plugin/host.ts:706–722` | `schema/src/session-event.ts:551–558,724`; `plugin/host.ts:710` |
 
 Paths in H14 under `schema/` are under `packages/schema/src/`, not
@@ -250,12 +261,20 @@ after all of them (H6). So:
   (H9). Capturing the progress value (H14) is not granted (B9, C2). So
   such a call has a mark only if its hook-visible `error.metadata` carries a
   string `sessionID`. ADR-014 section 7 at `02ffa95` covers that case (C1).
-- **Result.**
-  - A pre-progress refusal is never bound.
-  - A failed call binds only if ADR-014's capture marked it and every
-    Part B condition holds.
-  - Otherwise the call stays unbound, and the child keeps its family
-    navigation.
+- **Stock reality (H15).** On both pins, no stock failure carries
+  `error.metadata`, so the hook-visible `error.metadata.sessionID` is
+  never a string. Only a non-stock hook running before Loom's could supply
+  one, and that is not a supported source.
+- **Result (amendment 5).**
+  - **A failed call never binds**, whether it is a pre-progress refusal or
+    a failure after progress, and whatever its marks (B1 condition 2).
+  - Its start stays a dispatch start (A0), with outcome `error` under A1.
+    The child keeps its family navigation (ADR-013 rule 1; BR-010 "when
+    supported").
+  - **Revisit trigger:** a newly pinned build whose stock subagent tool
+    sets a string `metadata.sessionID` on a failure after the child is
+    selected, proven at Loom's shipped hook by a positive S-C1e. B1
+    condition 2 and ADR-014 section 7 rule 1 are then amended together.
 
 **Older messages.** Whether messages written before migration
 `20261029002625_session_part` have part rows is unverified. They are legacy
@@ -369,7 +388,7 @@ superset of the final candidates. Nothing excluded at base could have bound.
 | # | Condition on (`s`, `e`) | Base L₀ (select what to look up) | Final release L_f (decides) |
 | --- | --- | --- | --- |
 | 1 | `s`, `e` ∈ Fact(b) | yes | yes |
-| 2 | `s.tool = e.tool = "subagent"`, phases `started` and `finished`, `e.status` is `completed` or `error` | yes | yes |
+| 2 | `s.tool = e.tool = "subagent"`, phases `started` and `finished`, `e.status` is `completed` (amendment 5: an `error` finish is never a candidate, even with marks) | yes | yes |
 | 3 | ADR-007 pairing conditions 1–6, all row-local (`e.start_id = s.id`, `captured-at-start`, agent, the six equal fields, no capture gap) | yes | yes |
 | 4 | `message_id` and `call_id` are **exact keys** (B4 "Exact text across the binding"): 1 to 200 UTF-16 code units, well-formed (no lone surrogate), no U+0000 and no U+FFFD | yes | yes |
 | 5 | **Marks present:** author marks on `s` and `e` (the finish's copied from the start), and a reported-child mark on `e`, all written with their rows, so at `seq ≤ b` | yes | yes |
@@ -1205,8 +1224,8 @@ nothing and stores nothing.
 | Item | ADR-014 as available | Used by |
 | --- | --- | --- |
 | U1 Author marks and classification | Sections 2–4: matched, different or unestablished against a target, here `coherentRow(X)` from N_X; conflict from direct author marks and the live-mismatch set. Returns the class only | B1 conditions 6 and 9, B2 steps 6.1 and 6.4, B6.3 |
-| U2 Reported-child mark (**C1 covered**) | Section 7 and ARS-024 section 8 (reported-child lookup shape): at `tool.execute.after`, `result.metadata.sessionID` for success and `error.metadata.sessionID` for error, only if a string in `uid`; written only when X and the child are both admitted in one snapshot and the child is X's non-fork child with matching creation times; one direct HMAC mark on the finish's own ledger row, `session_id` null (see "Reported-child mark" below) | B1 condition 5 |
-| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7 at `433ced8`, which is **stricter** than section 4's general positional downgrade (ARS-024 section 7.3) and is not loosened by it: matched only when the mark is comparable and equal to c's current fingerprint, c's ID has no conflict, c's ID has **no equal-tag live generations** at any position, and c's admitted generation is its last. `finishSeq` identifies the mark; it is not the observation time. The HMAC includes the ID | B2 step 6.5, B6.4 |
+| U2 Reported-child mark (**C1 covered**) | Section 7 and ARS-024 section 8 (reported-child lookup shape): at `tool.execute.after` of a **completed** finish, `result.metadata.sessionID`, only if a string in `uid` (ARS-023 consumes no error-finish mark: B1 condition 2, H15; ADR-014 rule 1's error branch is routed as I8); written only when X and the child are both admitted in one snapshot and the child is X's non-fork child with matching creation times; one direct HMAC mark on the finish's own ledger row, `session_id` null (see "Reported-child mark" below) | B1 condition 5 |
+| U3 `recipientLifetime(finishSeq, c, coherentRow(c))` | Section 7 at `433ced8`, which is **stricter** than section 4's general positional downgrade (ARS-024 section 7.3) and is not loosened by it: matched only when the mark is comparable and equal to c's current fingerprint, c's ID has no conflict, c's current generation G has g = 0 or **`sep(G)`** (ARS-024 section 7.1 at `d6bf809`; an earlier generation with an unknown fingerprint or another key fails it) at any position, and c's admitted generation is its last. `finishSeq` identifies the mark; it is not the observation time. The HMAC includes the ID | B2 step 6.5, B6.4 |
 | U4 Session handles | Section 6, the shared handle contract, which is still evolving. ARS-023 relies only on the properties listed in B10, not on an encoding | B6.6, B8 (C_bind), B10 |
 | U5 Route rule | Section 5: different rows are excluded; unestablished rows are shown qualified and never support a link | B1 J(b), condition 9 |
 | U6 Independent family | Section 5 and ADR-013 rule 1: membership on native evidence only; a note yields only to a usable bound link; notes stay under a known replacement | B7 |
@@ -1247,17 +1266,23 @@ mark, and ARS-024 owns classification and currency.
   1. the mark is comparable to, and equal with, c's current fingerprint;
   2. c's direct history is established, with no conflict (ADR-014 section
      4);
-  3. c's ID has **no equal-tag live generations**: no two generations of
-     the ID, in the live registry, with equal tags (ADR-014 section 4,
-     "Effects until restart"), whatever their positions relative to the
-     finish;
+  3. c's current generation G has g = 0, or **`sep(G)`** holds (ARS-024
+     section 7.1 at `d6bf809`, ADR-014 section 7): G's fingerprint is
+     known, and **every** earlier generation of c's ID has a known
+     fingerprint under G's key that differs from G's.
+     - An earlier generation whose fingerprint is unknown, or under
+       another key, is **incomparable**. It might have been observed and
+       written a mark equal to G's, so `sep(G)` fails.
+     - When g ≥ 1 and `sep(G)` fails, no case is matched, at any position:
+       a comparable equal mark is unestablished, and a comparable unequal
+       mark is different;
   4. c's admitted generation is its ID's last generation;
   5. c's admission is this answer's own issuance (next bullet).
 
   Otherwise it is unestablished, or different for a comparable unequal
   mark. A genuine later report of the current lifetime is also
-  unestablished while an equal-tag generation exists, because marks cannot
-  tell the lifetimes apart. This holds until restart, when the registry is
+  unestablished while `sep(G)` fails, because marks cannot tell the
+  lifetimes apart. This holds until restart, when the registry is
   empty and matches stay qualified (ADR-014 section 4).
 - **Against what: exactly this answer's issuance.** c's current
   fingerprint and generation come from the fresh admission that this
@@ -1299,14 +1324,24 @@ key, tag or owner-map entry.
   computability rule and the split of the target into C_bind.
 
 **No progress capture (C2).** ADR-014 section 7.3 rejects it, and no grant
-covers it. A failed call binds only through U2's finish metadata. A failure
-after progress whose `error.metadata.sessionID` is not a string stays
-unlinked.
+covers it. A failed call never binds (amendment 5, B1 condition 2), so
+progress could not help in any case.
 
 **Earlier items.** At `02ffa95`, ADR-014 section 7 resolves I1, I2, I3 and
 I5 and accepts I4 as its L2. One stale citation remains, I6: ADR-014 section
 7 cites "ARS-023 H8" for a fork having `parent_id` null. That fact is H11
 here. It is routed to the generation architect and is not a blocker.
+
+**Routed I8 (generation architect, ADR-014 section 7 rule 1 and
+Confirmation).** Rule 1's error branch (`error.metadata.sessionID`) and
+the "C1 success and error finishes" confirmation item have no stock source
+on either pin (H15). ARS-023 consumes no error-finish mark (amendment 5),
+so a mark written on an error finish would keep a fingerprint that nothing
+may use (OC-003). Proposed alignment: rule 1 reads only a completed
+finish's `result.metadata.sessionID`, and S-C1 covers that field plus
+S-C1e. ARS-023's guarantee does not depend on I8: B1 condition 2 refuses
+an error finish whatever is stored. I8 blocks only F3b's writer
+acceptance for the error branch.
 
 **Proceeds now without ADR-014.**
 - A0 and A1.
@@ -1324,8 +1359,9 @@ never counts as release evidence.
 - A reported recipient is never family evidence and never counted.
 
 **Release dependency.** ADR-014's own review outcome and its own
-confirmation for sections 6 and 7, including its stock proof S-C1. ARS-023
-names no further identity evidence.
+confirmation for sections 6 and 7, including its stock proof S-C1, scoped
+by amendment 5: the success field at Loom's shipped hook, and S-C1e for
+failures (Part B stock proof). ARS-023 names no further identity evidence.
 
 ### B10. Wire
 
@@ -1377,8 +1413,8 @@ dispatch: null | { outcome: "completed" | "error" | null,
 | Child recreated with a different slug or creation time | `different`; unbound; the replacement's note per ADR-013 |
 | Child recreated with identical ID, slug and creation time | Matched residual (ADR-014 L1); qualified |
 | Child replaced between selection and the finish hook | Mark describes the replacement (ADR-014 L4); residual |
-| Failed call with string `error.metadata.sessionID` at finish | Marked by ADR-014 (C1); bound if every condition holds |
-| Failed call after progress without it | No mark; unbound (C2 rejected) |
+| Failed call, any kind, even with a reported-child mark | Not a candidate (B1 condition 2); unbound; family navigation. A string `error.metadata.sessionID` does not occur on either pin (H15) |
+| Failed call after progress | Persisted progress `sessionID`, no mark, unbound (C2 rejected) |
 | Pre-progress refusal | Unbound; no child |
 | Start without finish; unpaired; other observer epoch | No candidate; A1 outcome `null` |
 | Finish without start | No dispatch; shown as a finish |
@@ -1473,9 +1509,11 @@ These are obligations; none has run.
   - a failure after progress with a persisted report and no mark is
     unbound;
   - a depth refusal is unbound;
-  - a failure whose finish-time `error.metadata.sessionID` is a string, and
-    is marked under ADR-014 C1, is bound when every condition holds;
-  - a failure after progress without it has no mark and is unbound.
+  - a synthetic `error` finish that carries author marks and a
+    reported-child mark equal to c, with every other condition holding,
+    is not a candidate, reaches no R4 batch, and is unbound; c keeps its
+    note and A1 shows `error` (amendment 5);
+  - a failure after progress has no mark and is unbound.
 - **D3 status:** a status disagreement is unbound.
 - **D4 missing:** a part deleted or a caller deleted is unbound.
 - **D5 uniqueness:** two part rows give raw `recipient` `NULL`; two Loom
@@ -1680,7 +1718,11 @@ These are obligations; none has run.
       NULL, `basis` NULL, `ledger_hw` NULL). Its `fp` equals
       `HMAC-SHA256(K, "loom.session-fp.v1" ‖ c ‖ slug ‖ time_created)`, and
       its `subject_id` is the finish insert's own row ID.
-    - W2: the same for an `error` finish with `error.metadata.sessionID`.
+    - W2: an `error` finish gives no mark and is still written (amendment
+      5). On both pins this matches ADR-014 at `d6bf809`, because no stock
+      failure carries `error.metadata` (H15). If ADR-014 keeps its error
+      branch (I8), W2 for a non-stock value is ADR-014's test, and R11
+      still holds.
     - W3: no mark, and the finish still written, for each of: a non-string
       value; an ID outside `uid`; not X's child; a fork; a parent time
       mismatch; a child time mismatch; the child not admitted; a lookup
@@ -1697,16 +1739,17 @@ These are obligations; none has run.
       compared.
     - W7: no subscription to `session.tool.progress` (C2).
   - **Consumer.** Start at `seq` 40 and finish at 60, matched exactly;
-    every other binding condition holds. "Equal tags" is as ADR-014
-    section 4 defines it.
+    every other binding condition holds. Separability is ARS-024 section
+    7.1's `sep(G)` at `d6bf809`.
     - R1 (first generation, positive): c has one live generation, g = 0,
       and the mark equals c's current fingerprint: **matched**, and the
       start binds.
-    - R2 (separable, positive): c has generations A, then B, whose tags
-      differ, and the current generation is B. A mark of B gives
-      **matched**. A mark of A gives **different**.
-    - R3 (equal-tag generations; the critic's trace): `s` at 40 observes A.
-      The registry then records A, B, A′, with A′'s tags equal to A's,
+    - R2 (separable, positive): c has generations A, then B. Both
+      fingerprints are known under one key and differ, so `sep(B)` holds.
+      A mark of B gives **matched**. A mark of A gives **different**.
+    - R3 (`sep` fails by equality; the critic's trace): `s` at 40 observes
+      A. The registry then records A, B, A′, with A′'s fingerprint equal
+      to A's,
       and `openHw` of A′ = 50. The finish commits at 60, with a mark equal
       to A′'s, and so also to A's, fingerprint: **unestablished**.
       - Run the finish at 45, 50 and 60, that is before, at and after
@@ -1715,6 +1758,19 @@ These are obligations; none has run.
       - This catches a consumer that applies ARS-024 section 7.3's
         positional rule, which would match at 60.
       - In each case `s` is unbound, and c keeps its family note.
+    - R3a (incomparable earlier generation, unknown fingerprint): c has
+      generations A, then B (current). A has no fingerprint, for example
+      because its slug had no UTF-8 form. B's is known. A mark equal to B
+      gives **unestablished**, and an unequal comparable mark gives
+      **different**. Run the finish at 45, 50 and 60, with B's `openHw` =
+      50; the class is the same at all three.
+    - R3b (incomparable earlier generation, another key): as R3a, but A's
+      fingerprint is known under another `key_id`. Same results.
+    - R3c (one incomparable among several): A and B are known, under G's
+      key and different from G's, but a third earlier generation is
+      incomparable. **unestablished** for an equal mark. This catches a
+      consumer that checks only the immediately preceding generation, or
+      only equality.
     - R4: a child admission that is not its ID's last generation gives no
       match.
     - R5: c's direct history unestablished (two marks with one `seq`), or a
@@ -1734,6 +1790,9 @@ These are obligations; none has run.
     - R10 (static): the consumer reads the reported-child mark only by
       (`subject`, `subject_id` = finish `seq`, `role`), never by a child ID,
       and no position comparison feeds `recipientLifetime`.
+    - R11 (failed call): R1's setup with the finish's status `error`. It
+      is not a candidate, `recipientLifetime` is not called, and `s` is
+      unbound; c keeps its note.
 - **D26 exact text across the binding (B4):**
   - two Loom keys that differ only in a lone surrogate (`"c\ud800"`,
     `"c\udbff"`), and one containing U+FFFD (`"c\ufffd"`), with a host
@@ -1866,11 +1925,41 @@ component. Until then, `dispatch-input` is the component's only defence.
   - a new child;
   - a follow-up;
   - a follow-up to a running child;
-  - a prompt failure after progress: persisted `sessionID`, and no mark
-    unless the hook-visible `error.metadata` carried one (C1);
+  - a prompt failure after progress, if a supported trigger exists:
+    persisted `sessionID`, no mark, unbound (amendment 5);
   - a depth refusal: neither;
   - an abort: record whether a Loom finish exists;
   - Code Mode in the same message.
+- **S-C1e failed calls (amendment 5), per build, at Loom's shipped
+  hook.** This is the honest replacement for a positive error proof,
+  which cannot occur on either pin (H15). It needs no fabricated metadata,
+  no progress subscription and no source beyond the existing after-hook
+  event.
+  - **Static tie to the binary.** In each reviewed binary, by its
+    SHA-256, the embedded subagent tool has no failure constructor with
+    `metadata`, and the error path and bundled after-hooks add none (H15).
+    If the bundle cannot be inspected inside the binary, the reviewer
+    records that, and H15 stays tied to the package build only.
+  - **Genuine failures.** Each supported pre-progress refusal (depth limit,
+    unknown agent, primary agent, permission denial, missing Session, not
+    X's child), and a failure after progress if a supported trigger
+    exists. For each, record the following:
+    - at Loom's own after-hook, one flag: whether
+      `error.metadata.sessionID` is a string. The value itself is never
+      retained;
+    - in the disposable database, read only: one `finished` row with
+      status `error` and the hook's key, and a count of 0 reported-child
+      marks on that row. These are counts, not values;
+    - in the answer: the start is unbound, A1 shows `error`, and the
+      child, where one exists, keeps its family note.
+  - **Pass.** The flag is false on every genuine failure, and every other
+    item holds. A true flag on a genuine stock failure is a host-fact
+    defect. It goes back to the architect (the H15 revisit trigger), and
+    the call still never binds.
+  - **Discrimination.** The oracle names the finish row positively by its
+    key and status, so it does not rely on a null lookup. B1 condition 2
+    makes the call unbound whether or not the part key is unique, so the
+    collapse noted in concern `52aac540` does not affect this proof.
 - **S2 binding.** Distinct controls on repeated starts; notes for the rest;
   the same after restart.
 - **S3 rewrites.** A second plugin whose after-hook runs before Loom's, and
