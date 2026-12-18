@@ -147,43 +147,57 @@ test("unsupported or unavailable native skill content records no receipt and nev
   } finally { warn.mockRestore(); await f.close() }
 })
 
-// OpenCode 2.6.1 adds producers of tool calls (subagent join and wait with a default depth of 2, cross-Session tools, Code Mode run state, a synthetic
-// `wake_on_restart` input) but no field or phase on the hook events (ADR-012 addendum, G2). The witness keys on none of their names or extras, so each
-// is an ordinary tool call: it is recorded as the same two facts as before, and an event whose shape Loom cannot classify is left out, never guessed.
-test("tool calls from the new 2.6.1 producers are ordinary tool facts, or are left out; the released fact names nothing of the tool, its extras or its data", async () => {
+// ADR-012 addendum, G2: the 2.6.1 source review found no new field or phase on the tool hook events (`ToolHooks` in `@opencode/plugin`: tool, codemode
+// as a boolean, sessionID, agent, messageID, id, input; the finish adds status `completed` | `error` with a result or error). That claim is about the
+// host's source and is not reproduced here: this suite cannot make a 2.6.1 host emit an event. What it does prove is Loom's side of the boundary, on the
+// typed event shape, with the tool names Loom itself handles (`subagent`, and a Code Mode call as `codemode: true`): the witness classifies by hook phase
+// and status only, never by tool name, Code Mode flag, or input, and the released fact names none of them. The synthetic `wake_on_restart` input, subagent join and wait, and
+// cross-Session tools are covered only by that source review (no hook field or phase added); no event exercising them exists here, so nothing asserts them.
+test("tool hook events of the typed shape, subagent and Code Mode calls included, are ordinary tool facts; the released fact names nothing of the tool or its data", async () => {
   const { f, witness, ledger } = await host([], config, "2.6.1")
-  const warn = spyOn(console, "warn").mockImplementation(() => {})
   try {
-    const run = async (id: string, tool: string, extra: Record<string, unknown>, status: string, session = "s") => {
-      const event = { sessionID: session, agent: "author", messageID: "m", id, tool, input: { query: "NEW-PRODUCER-INPUT-SECRET" }, ...extra }
+    const call = async (id: string, tool: string, codemode: boolean, status: "completed" | "error", session = "s") => {
+      const event = { sessionID: session, agent: "author", messageID: "m", id, tool, codemode, input: { query: "TYPED-INPUT-SECRET" } }
       await f.hooks.get("execute.before")(event)
-      await f.hooks.get("execute.after")({ ...event, status, ...(status === "error" ? { error: { message: "NEW-PRODUCER-ERROR-SECRET" } } : { result: { content: "NEW-PRODUCER-OUTPUT-SECRET" } }) })
+      await f.hooks.get("execute.after")({ ...event, status, ...(status === "error" ? { error: { message: "TYPED-ERROR-SECRET" } } : { result: { content: "TYPED-OUTPUT-SECRET" } }) })
     }
-    const producers: Array<[string, string, Record<string, unknown>]> = [
-      ["join", "subagent_join", { depth: 2 }], ["wait", "subagent_wait", { depth: 2, timeout: 30 }],
-      ["cross-Session", "session_message", { targetSessionID: "ses_other" }], ["Code Mode", "codemode_exec", { codemode: { runID: "run_1", offers: ["a"] } }],
-      ["synthetic wake", "wake", { synthetic: true, wake_on_restart: true }],
-    ]
-    for (const [index, [, tool, extra]] of producers.entries()) await run(`new-${index}`, tool, extra, "completed")
-    expect(witness.state).toBe("active")
-    expect(kinds(witness.timeline("s"))).toEqual(producers.flatMap(() => ["tool-started", "tool-finished:completed"]))
-    // A finish whose status Loom does not classify is left out; the witness is not invalidated and the next call is recorded as before.
-    await run("odd", "subagent_wait", { depth: 2 }, "cancelled")
-    await run("after-odd", "subagent_join", {}, "completed")
-    await run("failed", "subagent_join", {}, "error")
+    await call("t1", "subagent", false, "completed")
+    await call("t2", "subagent", true, "completed")
+    await call("t3", "shell", true, "error")
+    await call("t4", "shell", false, "completed")
     expect(witness.state).toBe("active")
     const timeline = witness.timeline("s")
-    expect(kinds(timeline).slice(producers.length * 2)).toEqual(["tool-started", "tool-started", "tool-finished:completed", "tool-started", "tool-finished:error"])
+    expect(kinds(timeline)).toEqual(["tool-started", "tool-finished:completed", "tool-started", "tool-finished:completed", "tool-started", "tool-finished:error", "tool-started", "tool-finished:completed"])
     if (timeline.status !== "available") throw new Error("unavailable")
-    // The released projection is the three fields and nothing else: no tool name, extra field, input, output or error text.
+    // The released projection is the three fields and nothing else: no tool name, Code Mode flag, input, output or error text.
     const released = JSON.stringify(timeline.events.map(releasedFact))
     expect(Object.keys(JSON.parse(released)[0]).sort()).toEqual(["agent", "kind", "recorded_at"])
-    expect(released).not.toMatch(/subagent|session_message|codemode|wake|depth|NEW-PRODUCER|ses_other|run_1/)
-    // A foreign Session's call from the same producers is not owned, so nothing is written for it.
+    expect(released).not.toMatch(/subagent|shell|codemode|TYPED-/)
+    // A call in a Session this plugin does not own writes nothing, whichever tool it names.
     f.sessions.set("foreign", { id: "foreign", projectID: "elsewhere", location: { directory: f.directory } })
-    await run("foreign-call", "subagent_join", {}, "completed", "foreign")
+    await call("foreign-call", "subagent", false, "completed", "foreign")
     expect(kinds(witness.timeline("foreign"))).toEqual([])
     expect(ledger().query("SELECT count(*) AS n FROM ledger WHERE session_id = 'foreign'").get()).toEqual({ n: 0 })
+  } finally { await f.close() }
+})
+
+// Outside the typed shape: a finish whose status is neither `completed` nor `error`, or an event carrying a field the host type does not list, is not
+// something this suite can show a 2.6.1 host sends. It shows only that Loom neither guesses a fact for it nor invalidates the witness.
+test("an unclassifiable finish is left out and an unlisted event field is ignored, without invalidating the witness", async () => {
+  const { f, witness } = await host([], config, "2.6.1")
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    const run = async (id: string, extra: Record<string, unknown>, status: string) => {
+      const event = { sessionID: "s", agent: "author", messageID: "m", id, tool: "shell", codemode: false, input: {}, ...extra }
+      await f.hooks.get("execute.before")(event)
+      await f.hooks.get("execute.after")({ ...event, status, ...(status === "error" ? { error: { message: "e" } } : { result: { content: "r" } }) })
+    }
+    await run("odd", {}, "cancelled")
+    await run("extra", { unlistedField: "UNLISTED-FIELD-VALUE" }, "completed")
+    expect(witness.state).toBe("active")
+    const timeline = witness.timeline("s")
+    expect(kinds(timeline)).toEqual(["tool-started", "tool-started", "tool-finished:completed"])
+    expect(JSON.stringify(timeline)).not.toMatch(/unlistedField|UNLISTED-FIELD-VALUE/)
   } finally { warn.mockRestore(); await f.close() }
 })
 
