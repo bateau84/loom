@@ -1,0 +1,263 @@
+import type { RecordedActivity } from "./consolidated-statistics.js"
+import { createFamilyStatistics, type FamilyStatistics, type FamilyStatisticsDeps, type LifetimeInput } from "./family-statistics.js"
+import type { NativeFamilyInventory } from "./native-family-inventory.js"
+import { SNAPSHOT_IDS } from "./placement-admission.js"
+import { releasedTitle, type PlacementCheck, type SessionIdentity } from "./session-catalog.js"
+import type { AdmittedRead, Evidence, Observation, SessionRegistry } from "./session-registry.js"
+import type { RootsSnapshot, RootsSource } from "./session-roots-catalog.js"
+import type { SQL } from "./store.js"
+
+/**
+ * The owner side of the Session's Recorded activity (ARS-025 section 7; ARS-024 sections 3, 6 and 13; ADR-013 rule 7; BR-012), as ONE method over the real
+ * components: the native family inventory, the placement snapshot with the F2 lookup, the Session reference registry, the intervening-mark probe and the
+ * isolated family statistics (walk, final settlement, tally).
+ *
+ * ISOLATED PRODUCTION MODULE. Nothing imports it: no route, listener, plugin entry point or page uses it, and nothing in a shipping profile builds one. It
+ * is switched in only with the other slices under ADR-014's holds (F4, F5) and ARS-024's Confirmation. It adds no route, gate, scope or wire change.
+ *
+ * What it owns, and nothing else: the ONE answer of one statistics request, and the order of the reads that answer needs.
+ *
+ *   1. The request's handle is resolved to its Session in the registry. An unknown handle is `unavailable`, and no read starts.
+ *   2. X, the Session of the handle, is admitted by THIS request: one observation (hPre) in the same synchronous step that starts the native `get`, then the
+ *      owner's path check and ONE placement snapshot with its lookup (`source.snapshot`). A Session that is not admitted, or whose admission failed, has no
+ *      statistics: `unavailable`, with no fallback (ARS-025 section 1: the one unavailable body).
+ *   3. The family walk (`family-statistics.ts`) runs over this module's two wrappers. `family` takes an observation before each native family read, `place`
+ *      places the records of that read in snapshots of at most `SNAPSHOT_IDS` and keeps what each admitted child's snapshot said about it (its creation time,
+ *      its lookup, the read's observation). Nothing else about a child is kept, and nothing outlives the request.
+ *   4. ONE registry issuance, between the walk and the final snapshot, in one Store snapshot of its own that reads no fact (`source.decide`: hPost, every
+ *      `marksSince` and the registry's decision). It covers X and exactly the descendants the walk READ, because those are the only Sessions the final snapshot
+ *      can ask about; an ineligible or unread child is never issued. That is one generation per lifetime, as for every other route (ARS-024 L1): a repeated
+ *      visit finds the same generations (T2) and allocates nothing, and no handle but X's is ever released. X's outcome decides the answer: T6 or T7 is
+ *      `unavailable`; T4, or a handle that is not X's current one, is `changed` (ARS-024 section 6, which names statistics among the handle-only routes), and no
+ *      figure is read.
+ *   5. The final settlement and tally, unchanged: ONE Loom snapshot opened by the statistics, where B1, the lifetime qualification (this issuance's references,
+ *      judged again with `registry.current` inside that snapshot) and every fact are read at one boundary and tallied once. The own-only fallback is the
+ *      statistics' own, read in that same snapshot; a descendant whose issuance was stale (T6, T7) has no lifetime and gives the same fallback.
+ *
+ * Not decided here, and not decided anywhere yet: ARS-025 section 7 gives the statistics route no body for `changed`. The status is returned as it is, for
+ * the route owner to map; nothing in this module chooses wire bytes.
+ *
+ * Lifecycle. One registry, one `AbortSignal` (the registry's). After the abort every call is `unavailable` and an answer in flight is abandoned. Nothing
+ * outlives a call: no admission, evidence, reference, handle, title, count or table is kept between requests.
+ *
+ * Non-disclosure (OC-003). The body is the closed set of ARS-025 section 7: `session` (X's own handle, which the caller supplied, and its released title),
+ * then the statistics' `scope`, `tracking`, `tools` and `team`. No native ID, descendant handle, record, cursor, fingerprint, key, slug, ledger position, digest
+ * or count of anything hidden is in it. A dependency failure is reported as ONE of two fixed messages, and nothing that was thrown is read.
+ *
+ * Interface the accepting caller must supply (and nothing more):
+ *   - `registry`      the owner's one registry, made over `bridge.ledgerBoundary`;
+ *   - `inventory`     `NativeFamilyInventory`; `get`, `isLocal`  X's admission read and the owner's path check;
+ *   - `source`        `RootsSource` of the SAME bridge, whose `store` is `db`;
+ *   - `journal`, `db` the Store's retained journal and the connection both the journal and the bridge read;
+ *   - `fingerprints`  the owner's one decision per instance (ADR-014 section 1, "Decided once"). It must be the key the bridge's `key()` supplies, or a
+ *                     tracked Session whose evidence is under another key fails its read (the statistics' own check), never silently counts.
+ */
+
+/** The owner's one decision about fingerprints. Structurally the retained Timeline's `FingerprintKey`, declared here so the two owners share no module. */
+export type StatisticsFingerprints = Readonly<{ status: "on"; keyId: Uint8Array }> | Readonly<{ status: "off" }>
+
+/** ARS-025 section 7: `session` first, then the component's `scope`, `tracking`, `tools`, `team`. */
+export type StatisticsBody = Readonly<{ session: SessionIdentity }> & RecordedActivity
+
+export type StatisticsAnswer =
+  | Readonly<{ status: "ok"; body: StatisticsBody }>
+  /** The handle names a superseded lifetime of a Session this request admitted, or this request superseded it. No figure, no handle. */
+  | Readonly<{ status: "changed" }>
+  | Readonly<{ status: "unavailable" }>
+
+export const STATISTICS_FAILED_MESSAGE = "Dashboard Session statistics read failed"
+export const STATISTICS_CONTRACT_MESSAGE = "Dashboard Session statistics contract violated"
+
+const UNAVAILABLE: StatisticsAnswer = Object.freeze({ status: "unavailable" })
+const CHANGED: StatisticsAnswer = Object.freeze({ status: "changed" })
+
+type Lookup = Pick<AdmittedRead, "cur" | "lookup">
+type Admission = Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Lookup }> | Readonly<{ kind: "refused" | "failed" }>
+
+export interface SessionStatisticsOwner {
+  /** True until the owner lifetime ends. Callers check it again when they write a response. */
+  live(): boolean
+  /** The answer of one request. Never throws. */
+  read(request: Readonly<{ handle: unknown }>): Promise<StatisticsAnswer>
+}
+
+export function createSessionStatisticsOwner(deps: Readonly<{
+  registry: SessionRegistry
+  inventory: NativeFamilyInventory
+  /** The admission read of one Session: the record the host returns for exactly this Session. */
+  get(sessionID: string): Promise<Record<string, unknown>>
+  /** The owner's path check (`sessionIsLocal`). */
+  isLocal(session: Record<string, unknown>): Promise<boolean>
+  source: RootsSource
+  journal: FamilyStatisticsDeps["journal"]
+  /** The connection the journal reads and the bridge's `source.decide` runs on. */
+  db: SQL
+  /** B, as `createFamilyStatistics` takes it. Defaults to ARS-020's row budget. */
+  budget?: number
+  /** Read once per request and never kept (ADR-014 section 1, "Decided once"). */
+  fingerprints(): StatisticsFingerprints
+  /** Receives fixed messages only; never native text, identifiers or paths. */
+  report(message: string): void
+}>): SessionStatisticsOwner {
+  const { registry, inventory, source } = deps
+  const { signal } = registry
+  const live = () => registry.live()
+  const diagnose = (message: string = STATISTICS_FAILED_MESSAGE) => { if (live()) deps.report(message) }
+  const failed = (message?: string): StatisticsAnswer => { diagnose(message); return UNAVAILABLE }
+
+  /** The request's own state, read by the walk's wrappers and by the statistics' callbacks. One per request, so two requests share nothing. */
+  type Request = {
+    /** Each admitted child's creation time, as its family read named it, and the observation taken before that read. */
+    pending: Readonly<{ observation: Observation; created: ReadonlyMap<string, number> }> | undefined
+    /** What each placement-admitted child's snapshot said, once per ID. */
+    reads: Map<string, AdmittedRead>
+    /** The Sessions whose family the walk read, in order: X first, then each descendant that was read. */
+    reached: string[]
+    lifetimes: Map<string, LifetimeInput>
+    changed: boolean
+  }
+
+  const lookupOf = (snapshot: RootsSnapshot, id: string): Lookup => {
+    const known = snapshot.lookups.get(id)
+    return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
+  }
+
+  /** X: the record this request's `get` returned and the placement snapshot's verdict. Both a refusal and a failed read give no statistics. */
+  async function admitX(id: string): Promise<Admission> {
+    let record: Record<string, unknown>
+    try { record = await deps.get(id) } catch { signal.throwIfAborted(); return { kind: "failed" } }
+    signal.throwIfAborted()
+    if (record.id !== id) return { kind: "refused" }
+    try {
+      if (!await deps.isLocal(record)) { signal.throwIfAborted(); return { kind: "refused" } }
+      signal.throwIfAborted()
+      const time = record.time
+      const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
+      if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) return { kind: "failed" }
+      const snapshot = source.snapshot([record])
+      if (!snapshot.placement.available) return { kind: "failed" }
+      return snapshot.placement.admitted.has(id) ? { kind: "admitted", record, created, lookup: lookupOf(snapshot, id) } : { kind: "refused" }
+    } catch { signal.throwIfAborted(); diagnose(); return { kind: "failed" } }
+  }
+
+  const statistics: FamilyStatistics = createFamilyStatistics({
+    journal: deps.journal, db: deps.db, ...(deps.budget === undefined ? {} : { budget: deps.budget }), signal,
+    report: message => { if (live()) deps.report(message) },
+  })
+
+  /**
+   * The registry's reference for the handle THIS issuance returned, resolved in the synchronous step that follows it and paired with the evidence of the
+   * very read that was issued. Undefined when the reference is not that issuance's own (another ID, another generation, another handle).
+   */
+  function lifetimeOf(handle: string, id: string, cur: Evidence, keyId: Uint8Array | null): LifetimeInput | undefined {
+    const reference = registry.resolve(handle)
+    if (reference === undefined || reference.id !== id || reference.state !== "current" || reference.generations[reference.g]?.handle !== handle) return undefined
+    return { reference, cur, keyId }
+  }
+
+  async function answer(handle: string, id: string): Promise<StatisticsAnswer> {
+    const fingerprints = deps.fingerprints()
+    const tracking = fingerprints.status === "on"
+    const keyId = fingerprints.status === "on" ? fingerprints.keyId : null
+    // X's observation is taken in the same synchronous step that starts its admission read (ARS-024 section 3, I3a).
+    let observation: Observation
+    try { observation = registry.observe() } catch { signal.throwIfAborted(); return failed() }
+    const x = await admitX(id)
+    if (x.kind !== "admitted") return UNAVAILABLE
+
+    const state: Request = { pending: undefined, reads: new Map(), reached: [], lifetimes: new Map(), changed: false }
+
+    /** One native family read, with its own observation taken before it (I3a). A failure is the walk's failed read; this module reports nothing for it. */
+    const family = async (parent: string) => {
+      const taken = registry.observe()
+      const read = await inventory.family(parent)
+      state.reached.push(parent)
+      const created = new Map<string, number>()
+      if (read.kind === "family") for (const child of read.children) created.set(child.id, child.created)
+      state.pending = { observation: taken, created }
+      return read
+    }
+
+    /**
+     * ADR-011 placement of the records the read just before it admitted: ONE snapshot per at most `SNAPSHOT_IDS` records, each acquired after every native
+     * read of it, and an unavailable one makes the whole check unavailable (never a shorter family). An empty family still asks once: a source that cannot
+     * answer is not a confirmed empty family (ADR-011 section 7).
+     */
+    const place: PlacementCheck = records => {
+      const read = state.pending
+      if (read === undefined) throw new TypeError("a placement was asked without a family read")
+      const admitted = new Set<string>()
+      for (let at = 0; at === 0 || at < records.length; at += SNAPSHOT_IDS) {
+        const chunk = records.slice(at, at + SNAPSHOT_IDS)
+        const snapshot = source.snapshot(chunk)
+        if (!snapshot.placement.available) return { available: false }
+        for (const record of chunk) {
+          const child = record.id
+          if (typeof child !== "string" || !snapshot.placement.admitted.has(child)) continue
+          const created = read.created.get(child)
+          if (created === undefined) throw new TypeError("a placed record that the family read did not name")
+          admitted.add(child)
+          if (!state.reads.has(child)) state.reads.set(child, { id: child, created, ...lookupOf(snapshot, child), observation: read.observation })
+        }
+      }
+      return { available: true, admitted }
+    }
+
+    /** The one issuance (step 4). Returns whether the final snapshot may open. */
+    const issue = (walked: boolean): boolean => {
+      const reads: AdmittedRead[] = [{ id, created: x.created, ...x.lookup, observation }]
+      if (walked) {
+        for (const member of state.reached) {
+          if (member === id) continue
+          const read = state.reads.get(member)
+          if (read === undefined) throw new TypeError("a descendant the walk read has no admission")
+          reads.push(read)
+        }
+      }
+      const outcome = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince }))
+      // The owner ended: abandoned. I3b (reads of one ID conflict) leaves no read that can be trusted: a failed answer.
+      if (outcome.kind === "aborted") return false
+      if (outcome.kind === "unavailable") { diagnose(); return false }
+      const issuedX = outcome.byId.get(id)
+      // T6 or T7: the answer cannot be trusted and the page retries.
+      if (issuedX === undefined || issuedX.kind !== "issued") return false
+      // A superseded handle, or one this issuance superseded (T4): the view changed, and no figure of the new lifetime is shown under the old handle.
+      if (issuedX.transition === "T4" || issuedX.handle !== handle) { state.changed = true; return false }
+      for (const read of reads) {
+        const issued = outcome.byId.get(read.id)
+        if (issued?.kind !== "issued") continue // a stale descendant has no lifetime: the statistics fall back to X's own figures
+        const lifetime = lifetimeOf(issued.handle, read.id, read.cur, keyId)
+        if (lifetime !== undefined) state.lifetimes.set(read.id, lifetime)
+      }
+      return true
+    }
+
+    const body = await statistics.read({
+      selected: id, tracking, family, place, issue,
+      lifetime: session => state.lifetimes.get(session),
+      current: sessionHandle => registry.current(sessionHandle),
+    })
+    if (state.changed) return CHANGED
+    if (body === null) return UNAVAILABLE
+    return Object.freeze({ status: "ok" as const, body: Object.freeze({ session: Object.freeze({ handle, title: releasedTitle(x.record) }), ...body }) })
+  }
+
+  return {
+    live,
+    async read(request) {
+      if (!live()) return UNAVAILABLE
+      const handle = request.handle
+      const reference = typeof handle === "string" ? registry.resolve(handle) : undefined
+      // An unknown handle (malformed, never issued, another owner instance), after the abort included.
+      if (typeof handle !== "string" || reference === undefined) return UNAVAILABLE
+      try {
+        const result = await answer(handle, reference.id)
+        return live() ? result : UNAVAILABLE
+      } catch (error) {
+        // An abort abandons the answer: not a failure, nothing reported. A broken input contract is the caller's bug, reported apart.
+        if (!live()) return UNAVAILABLE
+        return failed(error instanceof RangeError || error instanceof TypeError ? STATISTICS_CONTRACT_MESSAGE : STATISTICS_FAILED_MESSAGE)
+      }
+    },
+  }
+}

@@ -15,7 +15,8 @@ import type { SQL } from "./store.js"
 
 // The owner's consolidated Recorded activity for one Session and its eligible descendants (ADR-013 rule 7, BR-012, ARS-025 section 7).
 //
-// ISOLATED OWNER MODULE. No route, listener, page or plugin imports it, and nothing activates it. It joins five reviewed pieces and decides nothing
+// ISOLATED OWNER MODULE. No route, listener, page or plugin imports it, and nothing activates it; only the isolated statistics owner
+// (`session-statistics-owner.ts`, which supplies the lifetimes through `issue`) does. It joins five reviewed pieces and decides nothing
 // they decide: the native family read and placement (supplied), the walk (`family-traversal.ts`), its final settlement (`family-settlement.ts`), the
 // Store's journal reads (`RetainedJournal`) and the pure tally (`consolidated-statistics.ts`). Its own work is the three things only an owner can do:
 //
@@ -105,6 +106,14 @@ export type FamilyStatisticsRequest = Readonly<{
    * A `Reference` is a copy taken earlier, so only this says it is not stale. A Session whose generation is not current fails the read.
    */
   current(handle: string): boolean
+  /**
+   * The owner's one registry step, run once and SYNCHRONOUSLY between the walk and the final snapshot, in the same turn as the snapshot (nothing awaits
+   * between them). The walk has read everything it will read, so the owner can issue the lifetimes of exactly the Sessions the final snapshot may ask about
+   * (`lifetime`), in one Store decision of its own that reads no fact. `walked` is false when the walk ended unavailable: only the selected Session is then
+   * read, for its own figures. Returning anything but `true` stops the read before any snapshot opens (the unavailable answer); a throw is a failed read,
+   * reported once, with the same answer. Optional: a caller whose lifetimes exist already supplies none.
+   */
+  issue?(walked: boolean): boolean
 }>
 
 export interface FamilyStatistics {
@@ -286,6 +295,16 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
           }),
         },
       })
+
+      if (request.issue) {
+        // Synchronous and in the turn of the snapshot below: what it issues is read by `lifetime` and `current` inside that one snapshot, and by nothing else.
+        let proceed = false
+        try { proceed = request.issue(walk.status === "walked") === true } catch {
+          signal.throwIfAborted()
+          failed("issue")
+        }
+        if (!proceed) return null
+      }
 
       let selectedOnly: Contributor | undefined
       let settlement: FamilySettlement<readonly EligibleFact[]> | undefined
