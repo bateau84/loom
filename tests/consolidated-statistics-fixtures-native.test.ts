@@ -5,10 +5,10 @@ import {
   consolidateStatistics, recordedActivity, type ConsolidatedStatistics, type Contributor, type EligibleFact, type QualifiedSession,
 } from "../src/consolidated-statistics.js"
 
-// ARS-025 section 7 and section 10: the shared Recorded activity bodies. `tests/fixtures/ars025-recorded-activity/` is read by this owner
-// test and by the page's tests, so both sides check the same bytes. The bodies were written by hand from the facts below (see the README
-// there); this test builds the same facts, runs the real calculation and wire projection, and requires identical bytes, key order
-// included. Nothing here is generated from the code under test.
+// ARS-025 sections 7 and 10 (as ruled at 433ced8): reference Recorded activity bodies in `tests/fixtures/ars025-recorded-activity/`. Only this
+// file reads them today; no route or page test does yet (see the README there). The bodies were written by hand from the facts below. This
+// test builds the same facts, runs the real calculation and wire projection, and requires identical bytes, key order included. Nothing here
+// is generated from the code under test. The validator below is a test-local copy of the page's section 7 checks, not the page's own.
 
 const directory = new URL("./fixtures/ars025-recorded-activity/", import.meta.url)
 const read = (path: string) => readFileSync(new URL(path, directory), "utf8")
@@ -16,8 +16,9 @@ const fixture = (path: string): any => JSON.parse(read(path))
 
 let serial = 0
 type Label = "attributed" | "provisional"
-type Work = { action_id: string; node_id?: string | null; title: string }
-const base = (attribution: Label, agent: string) => ({ id: `fact-${++serial}`, agent, attribution })
+type Work = { action_id: string; node_id?: string | null; title: string | null }
+// Every identity the owner keeps private starts with `private-`, so a test can look for one by value in any fixture.
+const base = (attribution: Label, agent: string) => ({ id: `private-fact-${++serial}`, agent, attribution })
 const load = (attribution: Label, agent: string, skill: string, work?: Work, present: boolean | null = null): EligibleFact => ({
   ...base(attribution, agent), kind: "skill-loaded", skill, registered_content_present: present,
   action_id: work?.action_id ?? null, node_id: work?.node_id ?? null, action_title: work?.title ?? null,
@@ -31,14 +32,14 @@ const family = (tracking: boolean, root: Contributor, ...children: Contributor[]
 const ownOnly = (tracking: boolean, root: Contributor): ConsolidatedStatistics =>
   consolidateStatistics({ selected: root, descendants: { status: "unavailable" }, budget: 1_000, tracking })
 
-const release = (action_id: string): Work => ({ action_id, node_id: "t1", title: "Release prep" })
+const release = (action_id: string): Work => ({ action_id: `private-action-${action_id}`, node_id: "t1", title: "Release prep" })
 /** The richer family of the hand-written bodies. See the README for the facts and the sums worked out by hand. */
 const releaseFamily = () => ({
-  root: session("root",
+  root: session("private-session-root",
     load("attributed", "lead", "review", release("A1"), true), load("attributed", "lead", "review", release("A1"), false),
     load("provisional", "lead", "review", release("A1"), null), done("attributed", "lead", "skill"), done("provisional", "lead", "bash")),
-  child: session("child",
-    load("attributed", "worker", "plan"), load("provisional", "worker", "review", { action_id: "A2", title: "Release prep" }, true),
+  child: session("private-session-child",
+    load("attributed", "worker", "plan"), load("provisional", "worker", "review", { action_id: "private-action-A2", title: "Release prep" }, true),
     done("provisional", "worker", "skill", "error"), other("attributed", "worker")),
 })
 
@@ -47,20 +48,28 @@ const scenarios: Record<string, () => ConsolidatedStatistics> = {
   "inclusive-tracking": () => { const { root, child } = releaseFamily(); return family(true, root, child) },
   "inclusive-recorded": () => { const { root, child } = releaseFamily(); return family(false, root, child) },
   "own-tracking": () => ownOnly(true, releaseFamily().root),
-  "not-counted": () => family(true, session("root"), session("child")),
-  "empty-provisional-partition": () => family(true, session("root", done("attributed", "lead", "bash"), other("attributed", "lead")), session("child")),
-  "legacy-only-provisional": () => family(true, session("root", load("provisional", "lead", "review"), done("provisional", "lead", "skill"))),
-  "tools-not-counted-team-counted": () => family(true, session("root", other("attributed", "lead")), session("child", other("provisional", "worker"))),
+  "not-counted": () => family(true, session("private-session-root"), session("private-session-child")),
+  "empty-provisional-partition": () => family(true, session("private-session-root", done("attributed", "lead", "bash"), other("attributed", "lead")), session("private-session-child")),
+  "legacy-only-provisional": () => family(true, session("private-session-root", load("provisional", "lead", "review"), done("provisional", "lead", "skill"))),
+  "tools-not-counted-team-counted": () => family(true, session("private-session-root", other("attributed", "lead")), session("private-session-child", other("provisional", "worker"))),
   // ARS-025 section 10, "Recorded activity, inclusive with tracking": two groups with one shown work, and a provisional recorded zero.
   "example-inclusive-tracking": () => family(true,
-    session("root", load("attributed", "coder", "sql", { action_id: "A1", title: "Cache" }, true), done("attributed", "coder", "skill"), done("attributed", "coder", "bash"),
+    session("private-session-root", load("attributed", "coder", "sql", { action_id: "private-action-C1", title: "Cache" }, true), done("attributed", "coder", "skill"), done("attributed", "coder", "bash"),
       done("provisional", "coder", "bash")),
-    session("child", load("attributed", "coder", "sql", { action_id: "A2", title: "Cache" }, true), done("attributed", "coder", "skill"), done("attributed", "coder", "bash"),
+    session("private-session-child", load("attributed", "coder", "sql", { action_id: "private-action-C2", title: "Cache" }, true), done("attributed", "coder", "skill"), done("attributed", "coder", "bash"),
       other("provisional", "coder"))),
   // Section 10, "Recorded activity, own figures without tracking": the labels are read nowhere.
-  "example-own-recorded-not-counted": () => ownOnly(false, session("root", other("attributed", "coder"), other("provisional", "coder"), other("attributed", "coder"))),
+  "example-own-recorded-not-counted": () => ownOnly(false, session("private-session-root", other("attributed", "coder"), other("provisional", "coder"), other("attributed", "coder"))),
   // The selected Session alone does not fit the budget: nothing is released, not even as own figures.
-  "unavailable": () => consolidateStatistics({ selected: session("root", other("attributed", "lead"), other("provisional", "lead")),
+  // ARS-025 section 7: two recorded Actions with one title and one task name show equal work, `{"action":"Cache","task":"t1"}`, and stay two
+  // rows. The task is released verbatim because the work is shown; a fourth group whose Action cannot be shown has `work: null`, and the task
+  // recorded with it (`private-node-hidden`) is never released.
+  "same-work-distinct-groups-recorded": () => family(false, session("private-session-root",
+    load("attributed", "lead", "review", { action_id: "private-action-S1", node_id: "t1", title: "Cache" }, true),
+    load("attributed", "lead", "review", { action_id: "private-action-S2", node_id: "t1", title: "Cache" }, false),
+    load("provisional", "lead", "review", { action_id: "private-action-S1", node_id: "t2", title: "Cache" }, null),
+    load("attributed", "lead", "review", { action_id: "private-action-S3", node_id: "private-node-hidden", title: null }, true)), session("private-session-child")),
+  "unavailable": () => consolidateStatistics({ selected: session("private-session-root", other("attributed", "lead"), other("provisional", "lead")),
     descendants: { status: "supplied", contributors: [], more_eligible_unread: false }, budget: 1, tracking: true }),
 }
 
@@ -113,7 +122,7 @@ function unexpected(body: any): string | null {
 
 const sessionIdentity = { handle: "0123456789abcdef".repeat(4), title: "Fix cache expiry" }
 
-describe("shared Recorded activity fixtures (ARS-025 sections 7 and 10)", () => {
+describe("reference Recorded activity fixtures (ARS-025 sections 7 and 10)", () => {
   test("the fixture directory holds exactly the bodies this test and the README account for", () => {
     expect(readdirSync(new URL("valid/", directory)).sort()).toEqual([...Object.keys(scenarios).map(name => `${name}.json`)].sort())
     expect(readdirSync(new URL("invalid/", directory)).sort()).toEqual(Object.keys(invalidReasons).map(name => `${name}.json`).sort())
@@ -131,6 +140,23 @@ describe("shared Recorded activity fixtures (ARS-025 sections 7 and 10)", () => 
     })
   }
 
+  test("no fixture contains a private identity by value: Session keys, fact IDs, recorded Action IDs, or the task of work that is not shown", () => {
+    for (const name of readdirSync(new URL("valid/", directory))) expect(read(`valid/${name}`), name).not.toContain("private-")
+    // The recorded tasks that ARE released appear, verbatim, only as `work.task` of shown work.
+    const tasks = (value: unknown): string[] => value && typeof value === "object"
+      ? Object.entries(value).flatMap(([key, inner]) => key === "work" && inner && typeof inner === "object" ? [String((inner as { task: unknown }).task)] : tasks(inner)) : []
+    expect(tasks(fixture("valid/same-work-distinct-groups-recorded.json")).sort()).toEqual(["t1", "t1", "t2"])
+  })
+
+  test("same-work-distinct-groups-recorded keeps equal work as separate rows, and a row with work null has no task", () => {
+    const rows = fixture("valid/same-work-distinct-groups-recorded.json").tools.recorded.by_work
+    expect(rows).toHaveLength(4)
+    expect(rows[0].work).toEqual({ action: "Cache", task: "t1" })
+    expect(rows[2].work).toEqual({ action: "Cache", task: "t1" })
+    expect(rows[3].work).toBeNull()
+    expect(rows[0].content_check).not.toEqual(rows[2].content_check)
+  })
+
   test("valid/unavailable.json is the one unavailable body, byte for byte, and the calculation gives no body of its own", () => {
     expect(scenarios["unavailable"]!()).toEqual({ status: "unavailable" })
     expect(recordedActivity(scenarios["unavailable"]!())).toBeNull()
@@ -140,7 +166,9 @@ describe("shared Recorded activity fixtures (ARS-025 sections 7 and 10)", () => 
   test("the section 10 examples keep their meaning: lookalike groups stay two rows, a provisional zero is recorded, own without tracking is not counted", () => {
     const inclusive = fixture("valid/example-inclusive-tracking.json")
     expect(inclusive.tools.attributed.by_work).toHaveLength(2)
+    // Equal rows, two recorded Actions: their recorded Action IDs are never sent, and neither recorded a task.
     expect(inclusive.tools.attributed.by_work[0]).toEqual(inclusive.tools.attributed.by_work[1])
+    expect(inclusive.tools.attributed.by_work[0].work).toEqual({ action: "Cache", task: null })
     expect(inclusive.tools.provisional).toEqual({ tool_calls_recorded: 1, skill_tool_calls: { completed: 0, error: 0 }, skill_loads: 0, by_skill: [], by_agent: [], by_work: [] })
     const own = fixture("valid/example-own-recorded-not-counted.json")
     expect(own).toMatchObject({ scope: "own", tracking: false, tools: { state: "not-counted" }, team: { state: "counted", recorded: { entries: 3 } } })
@@ -168,7 +196,7 @@ const invalidReasons: Record<string, string> = {
   "mixed-split": "tools split",
   "split-without-tracking": "tools split",
 }
-describe("invalid bodies the page must refuse as an unexpected answer (ARS-025 section 7)", () => {
+describe("invalid bodies to refuse as an unexpected answer (ARS-025 section 7), by a test-local copy of the page checks", () => {
   for (const [name, reason] of Object.entries(invalidReasons)) {
     test(`invalid/${name}.json is rejected: ${reason}`, () => {
       expect(unexpected(fixture(`invalid/${name}.json`))).toContain(reason)
@@ -177,7 +205,7 @@ describe("invalid bodies the page must refuse as an unexpected answer (ARS-025 s
 
   test("the page's check accepts every body the real calculation gives, tracking on or off, inclusive or own, so the fixtures are not the only valid ones", () => {
     const { root, child } = releaseFamily()
-    const results = [family(true, root, child), family(false, root, child), ownOnly(true, root), ownOnly(false, root), family(true, session("root"), session("child"))]
+    const results = [family(true, root, child), family(false, root, child), ownOnly(true, root), ownOnly(false, root), family(true, session("private-session-root"), session("private-session-child"))]
     for (const result of results) {
       const produced = recordedActivity(result)!
       expect(unexpected({ session: sessionIdentity, ...produced })).toBeNull()

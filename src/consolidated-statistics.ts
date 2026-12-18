@@ -1,5 +1,5 @@
 import { agentLabel } from "./record-labels.js"
-import type { SkillGroup, SkillWork } from "./retained-journal.js"
+import type { SkillWork } from "./retained-journal.js"
 
 /**
  * The consolidated tally of BR-012 / ADR-013 rule 7 ("Tally"): one pure calculation over eligible facts the caller supplies.
@@ -51,7 +51,12 @@ type FactBase = { readonly id: string; readonly agent: string; readonly attribut
 export type EligibleFact = FactBase & (
   | { readonly kind: "tool-finished"; readonly tool: string; readonly status: "completed" | "error" }
   | { readonly kind: "skill-loaded"; readonly skill: string
-      /** The Action and task the receipt RECORDED, whether or not that Action may be shown. */
+      /**
+       * The Action and task the receipt RECORDED, whether or not that Action may be shown. They key and order the groups, so distinct
+       * work stays distinct, and are never a key or field of an answer. The one release (ARS-025 section 7, ruling 093fdec4): when the
+       * Action's title may be shown, `node_id` is sent verbatim as `work.task`. The Action ID is never sent, and when no title may be
+       * shown (`work` is null) neither ID is.
+       */
       readonly action_id: string | null; readonly node_id: string | null
       /** The Action's shown title, null when it may not be shown. It must be null when `action_id` is. */
       readonly action_title: string | null
@@ -78,18 +83,26 @@ export type StatisticsRequest = Readonly<{
   tracking: boolean
 }>
 
-export type ContentCheck = SkillGroup["content_check"]
+export type ContentCheck = { included: number; not_included: number; not_checked: number }
 export type SkillRollup = { skill: string; count: number; content_check: ContentCheck }
 export type AgentRollup = { agent: string; count: number; content_check: ContentCheck }
-export type WorkRollup = Pick<SkillGroup, "work" | "action_id" | "node_id" | "count" | "content_check">
+/**
+ * ARS-020's finest group: skill, shown agent and the work that may be shown, one per recorded Action and task. `work` is non-null only
+ * when the recorded Action's title may be shown; then `work.task` is the receipt's recorded `node_id` verbatim, or null when none was
+ * recorded. Two groups may show equal work (two Actions with one title and one task name, an Action that cannot be shown); they stay
+ * two rows, in the order the recorded identities fixed before they were dropped from the row.
+ */
+export type WorkGroup = { skill: string; agent: string; work: SkillWork | null; count: number; content_check: ContentCheck }
+/** The work-only rollup, one row per recorded Action and task. It is not sent on the wire. */
+export type WorkRollup = { work: SkillWork | null; count: number; content_check: ContentCheck }
 
 /**
- * One partition's finished-call and load figures. Zero is a recorded zero. `groups` are ARS-020's finest groups (skill, shown agent,
- * recorded work), kept in the component's order; their recorded `action_id` and `node_id` key and order them and are PRIVATE: they
- * never leave the component, and `recordedActivity` is what drops them. Each rollup below adds up to `skill_loads`.
+ * One partition's finished-call and load figures. Zero is a recorded zero. Each breakdown adds up to `skill_loads`. Nothing here
+ * carries a Session key, a fact identity, a recorded Action ID, or a recorded task outside a shown `work.task`, so serializing it
+ * cannot release one.
  */
 export type ToolCounts = { tool_calls_recorded: number; skill_tool_calls: { completed: number; error: number }; skill_loads: number
-  groups: SkillGroup[]; by_skill: SkillRollup[]; by_agent: AgentRollup[]; by_work: WorkRollup[] }
+  groups: WorkGroup[]; by_skill: SkillRollup[]; by_agent: AgentRollup[]; by_work: WorkRollup[] }
 /** One partition's entries by acting agent. */
 export type TeamCounts = { entries: number; by_agent: { agent: string; entries: number }[] }
 
@@ -190,8 +203,12 @@ function assemble(list: readonly Normalized[]): Normalized[] | undefined {
 const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const nullFirst = (a: string | null, b: string | null) => a === null || b === null ? (a === null ? 0 : 1) - (b === null ? 0 : 1) : order(a, b)
 
+/** A group while it is tallied: the recorded identities are held only here and dropped once the rows are ordered. */
+type PrivateIdentity = { readonly action_id: string | null; readonly node_id: string | null }
+type PrivateGroup = WorkGroup & PrivateIdentity
+
 /** ARS-020's order for recorded work: nothing shown last, then shown Action title, recorded Action (none first), recorded task (none first). */
-const byWork = (a: WorkRollup, b: WorkRollup) => (a.work === null ? 1 : 0) - (b.work === null ? 1 : 0)
+const byWork = (a: Pick<WorkGroup, "work"> & PrivateIdentity, b: Pick<WorkGroup, "work"> & PrivateIdentity) => (a.work === null ? 1 : 0) - (b.work === null ? 1 : 0)
   || (a.work && b.work ? order(a.work.action, b.work.action) : 0) || nullFirst(a.action_id, b.action_id) || nullFirst(a.node_id, b.node_id)
 
 const emptyCheck = (): ContentCheck => ({ included: 0, not_included: 0, not_checked: 0 })
@@ -199,7 +216,7 @@ const addCheck = (into: ContentCheck, present: boolean | null) => { into[present
 
 /** One partition's running tally. */
 type Tally = { entries: number; finishedCalls: number; loads: number; skillCalls: { completed: number; error: number }
-  team: Map<string, number>; groups: Map<string, SkillGroup> }
+  team: Map<string, number>; groups: Map<string, PrivateGroup> }
 const newTally = (): Tally => ({ entries: 0, finishedCalls: 0, loads: 0, skillCalls: { completed: 0, error: 0 }, team: new Map(), groups: new Map() })
 
 function tally(into: Tally, fact: EligibleFact) {
@@ -213,6 +230,7 @@ function tally(into: Tally, fact: EligibleFact) {
     into.loads += 1
     // The key is what was recorded, not what can be shown: an Action that cannot be shown still keeps its own groups.
     const key = JSON.stringify([fact.skill, label, fact.action_id, fact.node_id])
+    // Shown work is the Action title and the recorded task; with no title to show, no work, and neither identity, is released.
     const group = into.groups.get(key) ?? { skill: fact.skill, agent: label, work: fact.action_title === null ? null : { action: fact.action_title, task: fact.node_id },
       action_id: fact.action_id, node_id: fact.node_id, count: 0, content_check: emptyCheck() }
     group.count += 1
@@ -244,10 +262,13 @@ function figuresOf(counted: readonly Normalized[], tracking: boolean): Statistic
 const teamCounts = (part: Tally): TeamCounts =>
   ({ entries: part.entries, by_agent: [...part.team].map(([agent, entries]) => ({ agent, entries })).sort((a, b) => order(a.agent, b.agent)) })
 
-/** One partition's counts: the finest groups and the three rollups, each a sum of the same loads. */
+/**
+ * One partition's counts: the finest groups and the three rollups, each a sum of the same loads. The recorded identities decide the
+ * order and what is one group or rollup row; they are dropped last, so no row can release one.
+ */
 function toolCounts(part: Tally): ToolCounts {
-  const bySkill = new Map<string, SkillRollup>(), byAgent = new Map<string, AgentRollup>(), byWorkKey = new Map<string, WorkRollup>()
-  const fold = <T extends { count: number; content_check: ContentCheck }>(map: Map<string, T>, key: string, make: () => T, group: SkillGroup) => {
+  const bySkill = new Map<string, SkillRollup>(), byAgent = new Map<string, AgentRollup>(), byWorkKey = new Map<string, WorkRollup & PrivateIdentity>()
+  const fold = <T extends { count: number; content_check: ContentCheck }>(map: Map<string, T>, key: string, make: () => T, group: PrivateGroup) => {
     const row = map.get(key) ?? make()
     row.count += group.count
     for (const field of ["included", "not_included", "not_checked"] as const) row.content_check[field] += group.content_check[field]
@@ -259,12 +280,15 @@ function toolCounts(part: Tally): ToolCounts {
     fold(byWorkKey, JSON.stringify([group.action_id, group.node_id]),
       () => ({ work: group.work, action_id: group.action_id, node_id: group.node_id, count: 0, content_check: emptyCheck() }), group)
   }
+  const content = (check: ContentCheck): ContentCheck => ({ included: check.included, not_included: check.not_included, not_checked: check.not_checked })
+  const shown = (work: SkillWork | null): SkillWork | null => work === null ? null : { action: work.action, task: work.task }
   return {
     tool_calls_recorded: part.finishedCalls, skill_tool_calls: part.skillCalls, skill_loads: part.loads,
-    groups: [...part.groups.values()].sort((a, b) => order(a.skill, b.skill) || order(a.agent, b.agent) || byWork(a, b)),
+    groups: [...part.groups.values()].sort((a, b) => order(a.skill, b.skill) || order(a.agent, b.agent) || byWork(a, b))
+      .map(group => ({ skill: group.skill, agent: group.agent, work: shown(group.work), count: group.count, content_check: content(group.content_check) })),
     by_skill: [...bySkill.values()].sort((a, b) => order(a.skill, b.skill)),
     by_agent: [...byAgent.values()].sort((a, b) => order(a.agent, b.agent)),
-    by_work: [...byWorkKey.values()].sort(byWork),
+    by_work: [...byWorkKey.values()].sort(byWork).map(row => ({ work: shown(row.work), count: row.count, content_check: content(row.content_check) })),
   }
 }
 
@@ -314,7 +338,7 @@ export function consolidateStatistics(request: StatisticsRequest): ConsolidatedS
 /** One partition of the wire's tool and load counts (ARS-025 section 7): the finest groups as `by_work`, without recorded identities. */
 export type ActivityToolCounts = { tool_calls_recorded: number; skill_tool_calls: { completed: number; error: number }; skill_loads: number
   by_skill: SkillRollup[]; by_agent: AgentRollup[]
-  by_work: { skill: string; agent: string; work: SkillWork | null; count: number; content_check: ContentCheck }[] }
+  by_work: WorkGroup[] }
 
 /**
  * The statistics body ARS-025 section 7 puts on the wire, without `session` (the owner issues that handle). Every object is rebuilt
@@ -322,6 +346,8 @@ export type ActivityToolCounts = { tool_calls_recorded: number; skill_tool_calls
  * `counted_sessions`, `omission`, limit or reason.
  * - `by_work` is the component's finest `groups`, one row per group, in the component's order. Two groups that show the same work stay
  *   two rows. The component's own work-only rollup is not sent.
+ * - `work` is null, with no identity at all, unless the recorded Action's title may be shown; then `work.task` is the recorded task
+ *   verbatim or null. The recorded Action ID is never sent and no task title or other node field exists here (ARS-025 section 7).
  * - `by_skill`, `by_agent` and the team's `by_agent` keep the component's order; nothing is re-sorted here.
  */
 export type RecordedActivity = {
