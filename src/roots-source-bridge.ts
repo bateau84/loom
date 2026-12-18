@@ -36,6 +36,14 @@ import type { SQL } from "./store.js"
  *     Any other outcome throws a fixed message after a ROLLBACK, so nothing decided inside an unclosed snapshot is released. If even the
  *     ROLLBACK cannot end the transaction, the bridge latches: it begins nothing again and every `decide` refuses (a connection that may
  *     still hold a read lock is a failure for the owner to see, not one to retry around).
+ *   - hPre (`ledgerBoundary`) is guarded apart from hPost: it is refused, with no statement, while the bridge is latched and while the connection is in a
+ *     transaction or cannot report one (including an adapter that throws because the owner retired it). So no answer starts on such a Store, an empty native page
+ *     included, and an occupied connection recovers by itself when the other transaction ends, while a latch does not.
+ *   - Unclosed transaction, handoff to the shared Store owner (ADR-014 F3a containment, decision 156cf669; in `b0b3dae5`, `RetirableSQL.retire()` and
+ *     `Store.containUnconfirmedRollback()`, which are not part of this branch): when the bridge's COMMIT and the ROLLBACK after it both leave the connection in a
+ *     transaction, it latches and calls `deps.onUnclosed()` once; `unclosed()` stays true. Retirement of the shared adapter (latch, one force-close, no reopening
+ *     or retry, witness invalidated) is the owner's, wired from that callback; this module never closes, retires, retries or rolls back again, and it changes no
+ *     rule of the mark transactions. After the latch it runs no statement at all, so it cannot end, join or disturb a transaction that belongs to anyone else.
  *   - Unavailable: no verdict at all (`placement.available` false), whatever the cause. A refused read, a latched or unbound reader, a
  *     contradiction between records, an unusable snapshot row, an unavailable lookup and more IDs than one snapshot may hold (`SNAPSHOT_IDS`)
  *     are all the same answer. No stale verdict is kept: every call reads the reader, and nothing is remembered between calls.
@@ -64,6 +72,11 @@ export type RootsSourceBridgeDeps = Readonly<{
   reader(): Pick<SharedReader, "readLookup" | "state"> | undefined
   /** The owner's project (ADR-011 section 6). */
   projectID: string
+  /**
+   * The handoff to the shared Store owner (see the module header): called once, synchronously, after the bridge latched because a transaction it began
+   * could not be ended. The owner decides what to retire; the bridge does not close, retire, retry or touch the connection again. A throw is ignored.
+   */
+  onUnclosed?(): void
   /** K (ADR-014 section 1), or null when fingerprints are off. Read at every snapshot, never kept or modified. */
   key(): Uint8Array | null
   /** The Loom Store connection. Only two `SELECT` statements are run on it. */
@@ -72,8 +85,13 @@ export type RootsSourceBridgeDeps = Readonly<{
 
 export type RootsSourceBridge = Readonly<{
   source: RootsSource
-  /** The ledger boundary (hPre of an observation and hPost of an answer): `SELECT seq FROM sqlite_sequence WHERE name = 'ledger'`, or 0. */
+  /**
+   * hPre of an observation: `SELECT seq FROM sqlite_sequence WHERE name = 'ledger'`, or 0, in autocommit. It is refused (fixed message, no statement) while the
+   * bridge is latched and while the connection is in a transaction or cannot say, so an answer, an empty one included, cannot start on a faulted or occupied Store.
+   */
   ledgerBoundary(): number
+  /** True once a transaction this bridge began could not be ended: the bridge is latched for good and the Store owner has been told (`onUnclosed`). */
+  unclosed(): boolean
 }>
 
 const UNAVAILABLE: RootsSnapshot = Object.freeze({ placement: Object.freeze({ available: false as const }), lookups: new Map<string, RootsLookup>() })
@@ -92,12 +110,15 @@ const refuse = (what: string): never => { throw new Error(`Session roots source:
 export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourceBridge {
   const { projectID, store } = deps
 
-  /** The adapter's own report, read afresh each time: `undefined` when it cannot say, which is never taken for "none". */
-  const transaction = (): boolean | undefined => store.inTransaction
-  /** Set when a transaction this bridge began could not be ended: nothing is trusted afterwards. */
+  /** The adapter's own report, read afresh each time: `undefined` when it cannot say (or when it throws, as a retired adapter does), which is never taken for "none". */
+  const transaction = (): boolean | undefined => {
+    try { return store.inTransaction } catch { return undefined }
+  }
+  /** Set when a transaction this bridge began could not be ended: no Store statement of any kind is run afterwards. */
   let faulted = false
 
-  function ledgerBoundary(): number {
+  /** The bare read of the ledger boundary: no state check, so it is also the first read INSIDE `decide`'s own transaction (hPost). Not exported. */
+  function readBoundary(): number {
     let seq: unknown
     try {
       const row = store.prepare(BOUNDARY_SQL).get() as { seq?: unknown } | undefined | null
@@ -107,6 +128,17 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     }
     if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return refuse("the ledger boundary is not a count")
     return seq
+  }
+
+  /**
+   * hPre, the one the registry takes before each native read (outside `decide`). A latched bridge, a connection inside someone's transaction and one that
+   * cannot report are all refused before any statement: a read there could return a boundary behind a writer that a stuck snapshot still hides, or join a
+   * transaction that is not ours, and an answer that needs no snapshot (an empty native page) must not succeed on such a Store either.
+   */
+  function ledgerBoundary(): number {
+    if (faulted) return refuse("the Store connection is unusable")
+    if (transaction() !== false) return refuse("the Store connection is not free for a snapshot")
+    return readBoundary()
   }
 
   /** Only handed to `run` inside `decide`: the probe is part of the snapshot, so it exists nowhere else. */
@@ -129,7 +161,7 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     try { store.exec(TRANSACTION.begin) } catch { return refuse("the Store snapshot could not be opened") }
     let value: T
     try {
-      const hPost = ledgerBoundary() // the first read: it fixes the snapshot every later read of this call sees
+      const hPost = readBoundary() // the first read: it fixes the snapshot every later read of this call sees
       if (transaction() !== true) throw new Error("ended")
       value = run(Object.freeze({ hPost, marksSince }))
       // A transaction must not outlive the call that began it: a decision that is waiting for something has already left the snapshot.
@@ -149,8 +181,15 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     try { store.exec(how) } catch { ok = false }
     if (transaction() === false) return ok
     try { store.exec(TRANSACTION.rollback) } catch { /* verified below */ }
-    if (transaction() !== false) faulted = true
+    if (transaction() !== false) latch()
     return false
+  }
+
+  /** Latch first, then tell the owner once. Nothing here, or later, touches the connection: retiring it is the Store owner's decision. */
+  function latch(): void {
+    if (faulted) return
+    faulted = true
+    try { deps.onUnclosed?.() } catch { /* the owner's failure does not change the refusal, and its message may name anything */ }
   }
 
   function snapshot(records: readonly Record<string, unknown>[]): RootsSnapshot {
@@ -163,6 +202,7 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
 
   function read(records: readonly Record<string, unknown>[]): RootsSnapshot {
     // The admission's own collection: a record that cannot be compared, or two that disagree, is unknown and makes the whole answer unavailable.
+    if (faulted) return UNAVAILABLE // a latched Store owner has nothing to say, not even an empty answer
     const collected = collectNativeFacts(records)
     if (!collected.ok) return UNAVAILABLE
     const { facts } = collected
@@ -199,5 +239,5 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     return { placement: { available: true, admitted: verdict.admitted }, lookups }
   }
 
-  return Object.freeze({ source: Object.freeze({ snapshot, decide }), ledgerBoundary })
+  return Object.freeze({ source: Object.freeze({ snapshot, decide }), ledgerBoundary, unclosed: () => faulted })
 }

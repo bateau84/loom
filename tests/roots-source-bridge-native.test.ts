@@ -102,8 +102,10 @@ const failing = (real: SQL, when: (sql: string) => boolean, error: unknown = new
 afterEach(() => { for (const opened of [...openStores]) opened.close(); disposeAllFixtures() })
 
 const readerStub = (read: () => LookupRead, state: () => "ready" | "latched" | "disposed" = () => "ready"): Pick<SharedReader, "readLookup" | "state"> => ({ readLookup: read, state })
-const bridgeOver = (store: SQL, reader: () => Pick<SharedReader, "readLookup" | "state"> | undefined = () => undefined, key: () => Uint8Array | null = () => KEY) =>
-  createRootsSourceBridge({ reader, projectID: PROJECT, key, store })
+const bridgeOver = (store: SQL, reader: () => Pick<SharedReader, "readLookup" | "state"> | undefined = () => undefined, key: () => Uint8Array | null = () => KEY, onUnclosed?: () => void) =>
+  createRootsSourceBridge({ reader, projectID: PROJECT, key, store, ...(onUnclosed && { onUnclosed }) })
+/** A reader that is ready and must never be asked: what an empty answer needs from its source, and nothing more. */
+const readyReader = (): Pick<SharedReader, "readLookup" | "state"> => readerStub(() => { throw new Error("no read expected") })
 /** The intervening-mark probe exists only inside the answer's Store snapshot: one `decide` per question. */
 const probing = (store: SQL) => {
   const { source } = bridgeOver(store)
@@ -374,8 +376,94 @@ describe("decide: hPost, the probes and the decision run in ONE Store read snaps
     log.length = 0
     expectFixed(thrownBy(() => bridge.source.decide(() => ++decided)))
     expect([decided, log]).toEqual([1, []]) // latched: no BEGIN, no decision
-    expect(bridge.ledgerBoundary()).toBe(0) // the autocommit read is unaffected
+    expectFixed(thrownBy(() => bridge.ledgerBoundary())) // and no hPre either: the registry cannot start an answer on a connection that may hold a lock
+    expect(log).toEqual([])
     s.db.exec("ROLLBACK")
+  })
+
+  test("REGRESSION (reviewer 599dfac0): after COMMIT and ROLLBACK both fail, a second WAL writer's row is not read as hPre, the Store is not touched again, and the stuck transaction is left to its owner", () => {
+    const s = openStore()
+    s.mark("ses_a", fp(1)) // seq 1
+    const writer = s.second()
+    try {
+      const log: string[] = []
+      let stuck = false
+      const connection: SQL = {
+        get inTransaction() { return s.connection.inTransaction },
+        exec: sql => { log.push(labelOf(sql)); if (stuck && (sql === "COMMIT" || sql === "ROLLBACK")) throw new Error(CANARY); return s.connection.exec(sql) },
+        prepare: sql => { log.push(labelOf(sql)); return s.connection.prepare(sql) },
+      }
+      let handoffs = 0
+      const bridge = bridgeOver(connection, readyReader, () => KEY, () => { handoffs++ })
+      expect(bridge.ledgerBoundary()).toBe(1)
+      expect(bridge.unclosed()).toBe(false)
+      stuck = true
+      expectFixed(thrownBy(() => bridge.source.decide(() => "decided")))
+      expect(log.slice(-4)).toEqual(["B", "S", "C", "R"])
+      expect([handoffs, bridge.unclosed(), s.db.inTransaction]).toEqual([1, true, true])
+      // The independent writer commits seq 2 into the WAL while the stuck reader holds its snapshot.
+      expect(writer.mark("ses_a", fp(9))).toBe(2)
+      log.length = 0
+      // Every way in is refused with a fixed message, and none reaches the Store: not the exported hPre, not a snapshot, not an empty answer's source.
+      expectFixed(thrownBy(() => bridge.ledgerBoundary()))
+      expectFixed(thrownBy(() => bridge.source.decide(() => "again")))
+      expect(bridge.source.snapshot([])).toEqual({ placement: { available: false }, lookups: new Map() })
+      expect(log).toEqual([])
+      expect(handoffs).toBe(1) // told once, however often it is asked afterwards
+      // The stuck transaction, and any later one, belong to whoever owns them: the bridge neither ends nor joins them, and does not recover by itself.
+      s.db.exec("ROLLBACK")
+      s.db.exec("BEGIN")
+      expectFixed(thrownBy(() => bridge.ledgerBoundary()))
+      expectFixed(thrownBy(() => bridge.source.decide(() => "again")))
+      expect([log, s.db.inTransaction]).toEqual([[], true])
+      s.db.exec("ROLLBACK")
+      expectFixed(thrownBy(() => bridge.ledgerBoundary())) // free again, still latched: only the owner's retirement and a new bridge end this
+      expect([log, handoffs]).toEqual([[], 1])
+      expect(bridgeOver(s.connection).ledgerBoundary()).toBe(2) // a new bridge, as a new owner lifetime would have, reads the committed Store
+    } finally { writer.close() }
+  })
+
+  test("the handoff: the owner is told once, synchronously, after the latch is set, and its failure changes nothing; the bridge itself never closes, retires or retries", () => {
+    const s = openStore()
+    const order: string[] = []
+    const stuck: SQL = { get inTransaction() { return s.connection.inTransaction }, exec: sql => { if (sql === "COMMIT" || sql === "ROLLBACK") throw new Error(CANARY); return s.connection.exec(sql) }, prepare: sql => s.connection.prepare(sql) }
+    const bridge = bridgeOver(stuck, readyReader, () => KEY, () => { order.push(bridge.unclosed() ? "latched-when-told" : "not-latched"); throw new Error(CANARY) })
+    expectFixed(thrownBy(() => bridge.source.decide(() => "decided")))
+    expect(order).toEqual(["latched-when-told"])
+    expectFixed(thrownBy(() => bridge.source.decide(() => "decided")))
+    expect(order).toHaveLength(1)
+    expect(s.db.inTransaction).toBe(true) // still the owner's to retire: the bridge only reported it
+    s.db.exec("ROLLBACK")
+    // No handoff for what it does not need: a free connection, a foreign transaction, a COMMIT that failed but was rolled back.
+    let told = 0
+    const calm = bridgeOver(s.connection, readyReader, () => KEY, () => { told++ })
+    s.db.exec("BEGIN")
+    expectFixed(thrownBy(() => calm.ledgerBoundary()))
+    expectFixed(thrownBy(() => calm.source.decide(() => 1)))
+    s.db.exec("ROLLBACK")
+    expect(calm.ledgerBoundary()).toBe(0)
+    expect([told, calm.unclosed()]).toEqual([0, false])
+  })
+
+  test("hPre is refused while the connection is occupied or cannot say, without a statement, and without latching: it recovers when the other transaction ends", () => {
+    const s = openStore()
+    s.mark("ses_a", fp(1))
+    const log: string[] = []
+    const bridge = bridgeOver({ get inTransaction() { return s.connection.inTransaction }, exec: sql => { log.push(labelOf(sql)); return s.connection.exec(sql) }, prepare: sql => { log.push(labelOf(sql)); return s.connection.prepare(sql) } })
+    s.db.exec("BEGIN")
+    expectFixed(thrownBy(() => bridge.ledgerBoundary()))
+    expect([log, s.db.inTransaction]).toEqual([[], true]) // the other owner's transaction is untouched
+    s.db.exec("ROLLBACK")
+    expect(bridge.ledgerBoundary()).toBe(1)
+    expect(log).toEqual(["S"])
+    // An adapter that cannot report, or whose report throws (the shared owner retired it), is never taken for free.
+    const mute: SQL = { exec: sql => s.connection.exec(sql), prepare: sql => { log.push("touched"); return s.connection.prepare(sql) } }
+    expectFixed(thrownBy(() => bridgeOver(mute).ledgerBoundary()))
+    const retired: SQL = { get inTransaction(): boolean { throw new Error(CANARY) }, exec: () => { log.push("touched"); throw new Error(CANARY) }, prepare: () => { log.push("touched"); throw new Error(CANARY) } }
+    const gone = bridgeOver(retired, readyReader)
+    expectFixed(thrownBy(() => gone.ledgerBoundary()))
+    expectFixed(thrownBy(() => gone.source.decide(() => 1)))
+    expect(log).toEqual(["S"])
   })
 })
 
@@ -578,7 +666,7 @@ suite(`roots pages and select through the bridge, the real registry and the real
   beforeEach(() => useHostVersion("2.5.1"))
 
   type NativeRow = ReturnType<typeof native>
-  async function world(options: { rows?: readonly SessionRow[]; natives?: NativeRow[]; key?: boolean; wrap?: (store: SQL) => SQL; trace?: string[]; onNative?: (s: StoreFixture) => void } = {}) {
+  async function world(options: { rows?: readonly SessionRow[]; natives?: NativeRow[]; key?: boolean; wrap?: (store: SQL) => SQL; trace?: string[]; onNative?: (s: StoreFixture) => void; onUnclosed?: () => void } = {}) {
     const rows = options.rows ?? FIXED_ROWS
     const fixture = createFixture()
     rebuildSessions(fixture, rows)
@@ -586,7 +674,7 @@ suite(`roots pages and select through the bridge, the real registry and the real
     const s = openStore()
     let keyOn = options.key !== false
     const store = options.wrap ? options.wrap(s.connection) : s.connection
-    const bridge: RootsSourceBridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => (keyOn ? KEY : null), store })
+    const bridge: RootsSourceBridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => (keyOn ? KEY : null), store, ...(options.onUnclosed && { onUnclosed: options.onUnclosed }) })
     const abort = new AbortController()
     const registry = createSessionRegistry({ signal: abort.signal, ledgerBoundary: bridge.ledgerBoundary })
     const hosted: NativeRow[] = options.natives ?? rows.map(row => native(row.id, { created: row.time, updated: row.updated }))
@@ -883,6 +971,59 @@ suite(`roots pages and select through the bridge, the real registry and the real
       expect(await w.catalog.select(handles(after)[0]!)).toEqual({ title: "Title ok" })
       expect(w.reports).toEqual([])
     } finally { mid.close() }
+  })
+
+  test("REGRESSION (reviewer 599dfac0) through the real catalog: after a Store snapshot that cannot be closed, even an EMPTY native page is unavailable, nothing touches the Store, and the stuck transaction is not touched", async () => {
+    // Control: an unlatched owner serves an empty listing, so the unavailable answers below are the latch's and nothing else's.
+    const control = await world({ natives: [] })
+    expect(await control.ok()).toMatchObject({ status: "ok", rows: [], empty: true })
+    const log: string[] = []
+    let stuck = false
+    let handoffs = 0
+    const w = await world({ onUnclosed: () => { handoffs++ }, wrap: real => traced({
+      get inTransaction() { return real.inTransaction },
+      exec: sql => { if (stuck && (sql === "COMMIT" || sql === "ROLLBACK")) throw new Error(CANARY); return real.exec(sql) },
+      prepare: sql => real.prepare(sql),
+    }, log) })
+    const first = await w.ok()
+    stuck = true
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(handoffs).toBe(1)
+    expect(w.s.db.inTransaction).toBe(true)
+    const writer = w.s.second()
+    try {
+      expect(writer.mark("ses_ok", fp(9))).toBe(1) // another connection commits while the stuck snapshot is open
+      w.hosted.splice(0) // the host now lists nothing: an answer that needs no snapshot and no registry decision
+      log.length = 0
+      w.reports.length = 0
+      expect(await w.catalog.page()).toBe("unavailable") // not { status: "ok", rows: [], empty: true }
+      expect(await w.catalog.select(first.rows[0]!.handle)).toBe("unavailable")
+      expect(log).toEqual([]) // not one statement, so no BEGIN, COMMIT, ROLLBACK or read after the latch
+      expect(handoffs).toBe(1)
+      expect(w.s.db.inTransaction).toBe(true) // still its owner's: reported, not hidden and not ended here
+      expect(new Set(w.reports)).toEqual(new Set([FIXED_REPORT]))
+      expect(w.reports).toHaveLength(2)
+    } finally {
+      writer.close()
+      w.s.db.exec("ROLLBACK")
+    }
+  })
+
+  test("an occupied connection (another owner's transaction) refuses an empty native page too, leaves that transaction alone, and recovers when it ends", async () => {
+    const log: string[] = []
+    let handoffs = 0
+    const w = await world({ onUnclosed: () => { handoffs++ }, wrap: real => traced(real, log) })
+    await w.ok()
+    w.hosted.splice(0)
+    expect(await w.catalog.page()).toMatchObject({ status: "ok", rows: [], empty: true })
+    w.s.db.exec("BEGIN")
+    log.length = 0
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(log.filter(label => label === "B" || label === "C" || label === "R")).toEqual([])
+    expect(w.s.db.inTransaction).toBe(true)
+    w.s.db.exec("ROLLBACK")
+    expect(await w.catalog.page()).toMatchObject({ status: "ok", rows: [], empty: true })
+    expect(handoffs).toBe(0) // an occupied connection is not an unclosed transaction of ours
   })
 
   test("an owner whose lifetime ended answers nothing, and a new owner has new handles", async () => {
