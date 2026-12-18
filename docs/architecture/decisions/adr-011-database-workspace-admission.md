@@ -649,7 +649,8 @@ Keys are bound as a fixed `VALUES` list of 50 parameter triples.
 - an integer index;
 - an integer count;
 - a `session_v2` primary key or `NULL`. A returned key longer than 200
-  code units, or containing U+0000, makes that key unbound, not the batch
+  code units, containing U+0000, or not exact (a lone surrogate or U+FFFD;
+  ARS-023 B4), makes that key unbound, not the batch
   a `dispatch-result`.
 
 The key is `NULL` in-engine unless exactly one part has the key. Every

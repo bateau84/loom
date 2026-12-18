@@ -9,6 +9,12 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Amendment 1 (exact text): Loom keys, X's ID and the returned child ID
+  must be **exact** (well-formed, no U+0000 and no U+FFFD), so that no
+  UTF-16 to UTF-8 conversion can create a false link. It answers concern
+  `bd118dc8` and result `730ae520` on component `9fc39336`. See B1
+  condition 4, B4 "Exact text across the binding", D26 and the component
+  handoff.
 - It resolves two counterexamples raised by critic session
   `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `915d301`:
   - C_seq depended on notes, which depend on bindings: B8 now has
@@ -346,7 +352,7 @@ superset of the final candidates. Nothing excluded at base could have bound.
 | 1 | `s`, `e` ∈ Fact(b) | yes | yes |
 | 2 | `s.tool = e.tool = "subagent"`, phases `started` and `finished`, `e.status` is `completed` or `error` | yes | yes |
 | 3 | ADR-007 pairing conditions 1–6, all row-local (`e.start_id = s.id`, `captured-at-start`, agent, the six equal fields, no capture gap) | yes | yes |
-| 4 | `message_id` and `call_id` are strings of 1 to 200 code units, no U+0000 | yes | yes |
+| 4 | `message_id` and `call_id` are **exact keys** (B4 "Exact text across the binding"): 1 to 200 UTF-16 code units, well-formed (no lone surrogate), no U+0000 and no U+FFFD | yes | yes |
 | 5 | **Marks present:** author marks on `s` and `e` (the finish's copied from the start), and a reported-child mark on `e`, all written with their rows, so at `seq ≤ b` | yes | yes |
 | 6 | `s`, `e` ∈ J(b) | **no** (needs N_X) | yes |
 | 7 | ADR-007 pairing condition 7, counted over J(b) | **no** | yes |
@@ -627,6 +633,53 @@ ORDER BY u.i
 - Each row binds `message_id`, `call_id` and the Loom finish status.
 - Unused rows bind `NULL`.
 
+**Exact text across the binding.** SQLite compares the UTF-8 bytes it
+holds. A JavaScript string reaches those bytes, and comes back from them,
+through conversions that are not always one-to-one:
+- On the pinned Bun 1.4.4 and SQLite 3.53.4, a bound string with a lone
+  UTF-16 surrogate arrives as U+FFFD. So `"c\ud800"` and `"c\udbff"` bind
+  as the same key, and either one finds a part whose `call_id` holds
+  `"c\ufffd"` (component `9fc39336`, characterization test
+  `tests/dispatch-recipient-lookup-native.test.ts:467–474`; concern
+  `bd118dc8`).
+- The same loss can happen elsewhere: in the host's own write of
+  `call_id`, in SQLite's decoding of a `\u` escape for a lone surrogate in
+  `data`, and in Bun's decoding of stored bytes that are not valid UTF-8.
+  ARS-023 does not depend on which of these replace with U+FFFD and which
+  keep invalid bytes.
+
+**Rule.** A value is **exact** when it is a string of 1 to 200 UTF-16 code
+units that is well-formed (`String.prototype.isWellFormed()`), and has no
+U+0000 and no U+FFFD.
+- An exact string has exactly one UTF-8 encoding, and that encoding
+  decodes back to the same string. Every lossy step above yields U+FFFD or
+  bytes that are not valid UTF-8, and an exact value contains neither. So
+  equality of an exact value with stored text, in SQLite or in Loom, holds
+  only when the two strings are equal. No false link can come from a
+  conversion.
+- **The rule applies to** both Loom keys (B1 condition 4), X's ID bound as
+  `?1`, and the returned `recipient` (per-call acceptance below).
+- **Cost.** A key or child ID that really contains U+FFFD, or a lone
+  surrogate, is never bound. Its call is unbound, with family navigation
+  only. That is fail-closed, and host IDs are expected to be ASCII
+  `[unverified]`.
+
+**Per key, not per batch.**
+- A Loom key that is not exact fails B1 condition 4. It is row-local, so it
+  is decided at base: the call is never a candidate, is never sent to R4,
+  and is unbound. Its neighbours are unaffected.
+- X's ID is exact by construction, because ADR-014 section 6 makes an
+  admitted ID outside Loom's `uid` alphabet (`src/model.ts:11–14`, ASCII)
+  an incomplete native record. If it were not exact, Part B would select no
+  candidate, every call would be unbound, and nothing would fail.
+- **`dispatch-input`** is the batch binder's own precondition check. It
+  refuses the batch before anything is prepared when `?1`, any bound key,
+  any status, or the row count breaks B4's parameter contract. B1 makes
+  that unreachable, so a `dispatch-input` means a defect in Loom. It is an
+  optional dispatch failure (B8): it never latches, never binds, and binds
+  nothing. It never turns a malformed key into a batch failure on its own,
+  because such a key cannot reach the binder.
+
 **Uniqueness before validity.** `g` counts **every** part of X with the
 key: any `type`, any `data`, valid or not. Nothing is filtered out before
 the count. A key with two parts gives `NULL` even if only one of them is
@@ -716,11 +769,14 @@ verified rowid layout.
 - **Per call.** These check a single value, never the batch. A non-null
   `recipient` that fails one gives **that call unbound**, the same as a
   missing part:
-  - 1 to 200 UTF-16 code units;
-  - no U+0000.
+  - the value is **exact** (above): 1 to 200 UTF-16 code units,
+    well-formed, no U+0000 and no U+FFFD.
 
-  This settles the NUL half of AMB-4. The check is in Loom, after close,
-  because SQLite string functions are not defined past an embedded NUL.
+  This settles the NUL half of AMB-4, and the decoding half of the
+  surrogate case. A `session_v2.id` stored as invalid UTF-8 decodes with
+  U+FFFD, so it can never equal a different ID that decodes the same way.
+  The check is in Loom, after close, because SQLite string functions are not
+  defined past an embedded NUL.
 
 **Handling of the returned ID.** It is held in memory only for this answer,
 and used only for the E(X) membership test, `recipientLifetime` and the
@@ -735,8 +791,9 @@ optional dispatch failure under B8.
 
 ADR-011 section 5 applies unchanged.
 
-**Non-latching errors.** `dispatch-schema`, `dispatch-error` (any SQLite
-error) and `dispatch-result` never latch. SQLite message text is never read
+**Non-latching errors.** `dispatch-input` (B4 "Per key, not per batch"),
+`dispatch-schema`, `dispatch-error` (any SQLite error) and `dispatch-result`
+never latch. SQLite message text is never read
 into output.
 
 **Compound latches.** A batch shares ADR-011's reader, so every ADR-011
@@ -917,7 +974,8 @@ page, and report a change that did not happen (B8 F6 trace).
 - **Optional dispatch failure:**
   - the capability is absent;
   - the reader is unbound, unavailable or latched;
-  - `dispatch-schema`, `dispatch-error` or `dispatch-result` in any batch.
+  - `dispatch-input`, `dispatch-schema`, `dispatch-error` or
+    `dispatch-result` in any batch.
 - **Transient failure** (no completed evidence of change):
   - a Loom snapshot, placement, Store or host read failure that does not
     establish a loss;
@@ -1159,6 +1217,7 @@ dispatch: null | { outcome: "completed" | "error" | null,
 | New completed call; final pair in P(b) with exact provisional identity and status; author classes of s and e matched at the final release; reported-child mark; one part, strict JSON, status agrees, names non-fork child c of X; c ∈ E(X) independently; `recipientLifetime` matched at the final release; usable handle and title | Bound on the start |
 | The key's one part is not text, not strict JSON (malformed, JSON5, too deep), or BLOB | That call unbound; every other call in the batch unaffected (B4, DEF-1) |
 | Returned ID longer than 200 code units or containing U+0000 | That call unbound (B4 per-call acceptance) |
+| Loom key or returned ID not exact: a lone surrogate, U+FFFD, or invalid UTF-8 decoded with U+FFFD | That call unbound; never sent to R4 when it is a key; the rest of the batch unaffected (B4 "Exact text across the binding") |
 | Second finish with the same key committed after `b` (B2 E1) | No effect in this answer; unbound in the next, which is a changed read if the link was consumed |
 | Later evidence: conflict or known replacement on c (E2) | Every start bound to that lifetime of c is unbound |
 | Later evidence weakening X's author class (E3) | The affected calls are unbound |
@@ -1438,6 +1497,23 @@ These are obligations; none has run.
 - **D25 no progress capture:** static and fixture checks find no
   subscription to `session.tool.progress`, and no held progress value, in
   ARS-023 code (C2 is rejected).
+- **D26 exact text across the binding (B4):**
+  - two Loom keys that differ only in a lone surrogate (`"c\ud800"`,
+    `"c\udbff"`), and one containing U+FFFD (`"c\ufffd"`), with a host
+    part keyed `"c\ufffd"`: none is a candidate, none reaches R4, all are
+    unbound, and an exact control key in the same answer still binds;
+  - the binder, given any of those keys directly, returns `dispatch-input`
+    with no statement prepared and nothing bound; it does not latch;
+  - a part whose `data` has `"id":"c\ud800"` as an escape, with an exact
+    Loom key: unbound, with no error;
+  - a `session_v2` child of X whose ID is stored as invalid UTF-8 (a
+    fixture row written as a cast BLOB), named by an otherwise valid part:
+    the returned ID contains U+FFFD, so that call is unbound and the rest of
+    the batch is bound (not `dispatch-result`);
+  - exact non-ASCII keys and IDs round-trip and bind: `"c_é"`, and an
+    astral `"c_\u{1F600}"`;
+  - the oracle of the differential run applies the same exact rule on both
+    sides.
 
 ### Fixture handoff for `a74473d` (sixth revision)
 
@@ -1485,6 +1561,27 @@ follows. It stays test-only, with no native or live database.
    - drop `ORDER BY` from R3.
 9. **Still deferred.** The todo cases stay deferred, except that D12's
    "DEF-1 decides" note is settled: part content is never a source failure.
+
+### Component handoff for `9fc39336` (exact text)
+
+The private component at `9fc39336` (branch
+`impl/dispatch-recipient-lookup-component-e3d57090`, workspace `63da7529`)
+follows the seventh revision. For the exact rule it changes only as
+follows. It stays private and unconnected, with no native or live database.
+1. `usableId` (`src/dispatch-recipient-lookup.ts:118–119`) becomes B4's
+   exact rule: add well-formedness and no U+FFFD. It already applies to
+   the keys, `?1` and the returned ID.
+2. `bindingsOf` keeps refusing as `dispatch-input`. The per-call recipient
+   rule in `accept` keeps giving `null`, not `dispatch-result`.
+3. The "OPEN QUESTION" characterization
+   (`tests/dispatch-recipient-lookup-native.test.ts:467–474`) becomes a
+   D26 pass assertion: both keys refuse, and nothing binds.
+4. The differential oracle's `usable` uses the same rule.
+5. Mutations that must be killed: drop the well-formed check; drop the
+   U+FFFD check; apply either only to keys or only to the recipient.
+
+The B1 per-key exclusion itself belongs to the integration, outside the
+component. Until then, `dispatch-input` is the component's only defence.
 
 ### Part B stock proof (reviewer; builds `68a16c6e…` and `25c545e4…`)
 

@@ -7,6 +7,9 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision, base `915d301`.
+- Amendment 1: exact keys and child IDs across the UTF-16 to UTF-8 binding
+  (ARS-023 B4 "Exact text across the binding"; concern `bd118dc8`). A
+  malformed key leaves its own call unbound and never reaches the batch.
 - Resolves two counterexamples raised by critic session
   `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `915d301`: the merged-sequence digest
   depended on unknown bindings (ARS-023 B8, table V1–V4), and base
