@@ -92,6 +92,10 @@ describe("canonical encoding and keyed fingerprint", () => {
       { id: "9:_.-".repeat(24), slug: "😀".repeat(128), timeCreated: 1 }, // 120 id characters; 256 UTF-16 units
     ]) expect(computeSessionFingerprint(KEY, input).kind).toBe("fingerprint")
   })
+
+  test("only U+FFFD itself is rejected: its neighbours U+FFFC, U+FFFE and U+FFFF and the first astral character are ordinary", () => {
+    for (const slug of ["\uFFFC", "\uFFFE", "\uFFFF", "\u{10000}", "a\uFFFEb"]) expect(computeSessionFingerprint(KEY, { ...ROW, slug }).kind).toBe("fingerprint")
+  })
 })
 
 describe("invalid and missing inputs yield no fingerprint", () => {
@@ -116,6 +120,9 @@ describe("invalid and missing inputs yield no fingerprint", () => {
   test.each([
     ["empty", ""], ["257 units", unit(257)], ["129 astral characters (258 units)", unit(129, "😀")], ["contains NUL", "\0"],
     ["lone surrogate", "\uD83D"], ["number", 1], ["null", null], ["undefined", undefined], ["Buffer", Buffer.from("slug")],
+    // ARS-024 section 8 rule 4: SQLite decodes ill-formed stored bytes to U+FFFD, so different stored bytes arrive as the same text.
+    ["U+FFFD alone", "\uFFFD"], ["U+FFFD at the start", "\uFFFDfox"], ["U+FFFD in the middle", "br\uFFFDve-fox"], ["U+FFFD at the end", "brave-fox\uFFFD"],
+    ["ill-formed bytes as the driver returns them", "\uFFFD\uFFFD\uFFFD"], ["U+FFFD beside an astral character", "😀\uFFFD"],
   ])("slug: %s", (_name, slug) => {
     expect(none(KEY, { ...ROW, slug })).toEqual({ kind: "none", reason: "invalid-slug" })
   })
