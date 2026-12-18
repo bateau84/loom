@@ -8,6 +8,13 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Reconciled the F3a hold 1 wording on branch `docs/f3a-hold1-c6-reconcile-e3d57090`, from `782a073`.
+  - [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)'s hold 1 reopen proof and F3a row, and the F3a row of [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md)'s gate table, now say that hold 1 is met in the scope of critic QA `caca5218` (result `9a1cab7c` at `016bc3da`, 34 pass and 0 fail).
+  - The proof's tests are carried as the patch-equivalent cherry-picks `d91f90f`/`dd6225a`/`5441333`, matched by `git patch-id --stable`. `016bc3da` is not an ancestor of `74a96be` or `782a073`.
+  - The test file and the `main-5d84e8b` and `published-168b104d` fixtures are byte-identical at `016bc3da`, `74a96be` and `782a073`.
+  - The run on the integrated composition is owed.
+- Narrowed ARS-024 C6 per review `5a0da402`: the comparison covers the instrumented steps' trace, not fixture setup, and a hook's `undefined` return is serialized as `null` in both trees.
+- No authority, O3, ADR-016 or release hold changed. Documentation only.
 - Composed the approved O3 Option A documentation on one local branch, `docs/o3-option-a-composition-e3d57090`, over `fd1d394c` (which already holds `74a96be` and `49061e9`): ARS-024/ADR-014 `66a0eb2`, ARS-025 `f2863f3`, and BR-013/DS-004/SC-011 `1bf1236`. Documentation only. No hold is lifted, nothing is implemented, and ADR-017 is unchanged.
   - [ARS-025](/docs/architecture/spec/ars-025-family-dashboard-projection-and-wire.md), for critic QA `dde20735` and concern `7b9312fb`:
     - section 12.5 cites [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 7.4 condition 5 at `66a0eb2` as the controlling contrary-evidence check at X's end and the target's end;
