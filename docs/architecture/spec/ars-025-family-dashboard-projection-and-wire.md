@@ -397,8 +397,8 @@ established loss and a transient failure; steps 6–10 are ARS-024 section 9
 | 2 | X's `issue` in this request gives T6 or T7 | unavailable (the page retries) |
 | 3 | The continuation is an O3 continuation and X is admitted now (a scope switch) | `changed` |
 | 4 | X is admitted now, and the handle is **superseded**, or superseded by T4 in this request | `changed`. The body carries no handle; the new generation's handle appears only in later answers that name X |
-| 5a | **Established loss by refusal:** X's admission read in this request completed and refused X (current or superseded handle; the module's `owner.status` `lost`) | the **journal rule**. On a later retained page the chain ends and its rows are cleared (ARS-023 B8 precedence 1) |
-| 5b | **Transient admission failure:** X's admission read, or the request's ledger boundary read, failed without completing (`owner.status` `failed`) | later **retained** page: `interrupted` **only if** the request handle's generation is still current at the final release (`GenerationGuard.callerCurrent()`); the rows shown stay and Retry posts the same continuation (ARS-023 B8 precedence 3, V1; `src/dispatch-recipient.ts:264–269` at `3f219600`). If it is no longer current, 5b does not apply and step 6 decides. First page: the journal rule, as today. O3 continuation: served as O3 (4.2) |
+| 5a | **Established loss by refusal:** X's admission read in this request completed and refused X (current or superseded handle; the module's `owner.status` `lost`). That includes a **positive absence**, the host's own not-found rejection for X's ID (4.3), and a record that was read but not admitted, such as X moved out of scope | the **journal rule**. On a later retained page the chain ends and its rows are cleared (ARS-023 B8 precedence 1) |
+| 5b | **Transient admission failure:** X's admission read, or the request's ledger boundary read, failed without completing (`owner.status` `failed`): any rejection that is not a positive absence (4.3) | later **retained** page: `interrupted` **only if** the request handle's generation is still current at the final release (`GenerationGuard.callerCurrent()`); the rows shown stay and Retry posts the same continuation (ARS-023 B8 precedence 3, V1; `src/dispatch-recipient.ts:264–269` at `3f219600`). If it is no longer current, 5b does not apply and step 6 decides. First page: the journal rule, as today. O3 continuation: served as O3 (4.2) |
 | 6 | Release row 1: the module returns `lost`, or X's generation is superseded at the final release under **any** module status, including after a failed admission read (ARS-024 section 9 row 1; `src/dispatch-release.ts:34–39` at `3f219600`) | The journal rule as ARS-024 section 6 reads it for a superseded handle: X admitted in this request gives `changed`, as step 4; otherwise the journal rule (O3 or unavailable). The chain ends and superseded content is cleared either way |
 | 7 | Release row 2: the module returns `changed` (later page only) | `changed` |
 | 8 | Release row 3: `interrupted` on a later page; `unavailable` on a first page | later page: `interrupted`. First page: unavailable (X was admitted, so the journal rule gives no O3) |
@@ -489,6 +489,46 @@ type WitnessFact = {
   retained request (steps 5a or 6) is always a first page of a new O3
   chain. It never continues the retained chain, and its continuation is an
   O3 continuation.
+
+### 4.3 Positive absence versus transient failure (X's admission read)
+
+Only a rejection that the reviewed host build itself uses for "this
+Session does not exist" counts as a completed refusal. A guess from a
+generic rejection does not (stock observation `04b34a51`; ADR-012
+profiles).
+
+| X's `get(id)` | Class | Step |
+| --- | --- | --- |
+| Returns a record with `id` equal to X's ID, and placement admits it | admitted | — |
+| Returns a record that is not admitted: another ID, outside this project, workspace or directory (X moved), or placement refuses it | completed refusal | 5a |
+| Rejects with the **positive-absence shape of this instance's ADR-012 profile**: an object whose `_tag` is exactly the string below, whose `name`, if present, is the same string, and whose `sessionID` is a string equal to X's ID | completed refusal: positive absence | 5a |
+| Any other rejection: another build's tag, another or missing `sessionID`, a `SchemaError`, an abort, a timeout, a storage or transport error, a non-object | transient failure | 5b |
+| Returns a record without a valid creation time, or placement is unavailable | transient failure | 5b |
+
+| ADR-012 profile | Positive-absence `_tag` | Source |
+| --- | --- | --- |
+| 2.5.1 | `"Session.NotFoundError"` (internal error, not normalized by the adapter) | `04b34a51`: never-created ID, and after a removal before recreation |
+| 2.6.1 | `"SessionNotFoundError"` (the promise adapter's protocol error) | `04b34a51`; `packages/plugin/src/promise/adapter.ts:226,325` at `v2.6.1`; the 2.6.1 record, A10 |
+
+- Each instance matches only its own profile's tag. A tag from the other
+  build is a transient failure.
+- Admission is unchanged: any rejection still means "not admitted"
+  (ADR-012; `src/session-catalog.ts:150–162`). This table only decides
+  which step of 4.1 applies on the Timeline.
+
+**Precedence that follows.**
+- **Retained continuation, positive absence:** step 5a. The journal rule
+  gives a fresh O3 first page when witness rows can be shown, otherwise
+  the unavailable body. The chain ends and is cleared; it is **never**
+  `interrupted`, so a Session that no longer exists never leaves the
+  reader with a Retry that cannot succeed.
+- **Retained continuation, transient failure:** step 5b (`interrupted`
+  while the caller's generation is current at release), otherwise step 6.
+- **First page:** the journal rule in both cases, as before.
+- **O3 continuation:** served as O3 in both cases (4.2). A fresh O3 first
+  page, requested without a continuation, also follows the journal rule.
+- A transient failure that repeats is `interrupted` each time. The reader
+  keeps **Back to Sessions** (DS-004), and no retry count is kept.
 
 ## 5. Continuation rules (owner)
 
@@ -847,6 +887,8 @@ stated):
 | Retained continuation | failed; X's generation still current at the final release | any | `{"status":"interrupted"}` (5b) | Rows kept; Retry posts the same continuation |
 | Retained continuation | failed; another answer superseded X's generation (for example by T4) before the final release | yes / no | O3 first page / unavailable (6, journal rule; X was not admitted in this request) | Retained rows cleared; the chain ends. Never `interrupted` |
 | Retained continuation | refused | yes | O3 first page (5a) | Retained rows cleared; O3 chain starts |
+| Retained continuation | rejected with this profile's positive-absence shape for X's ID (4.3) | yes / no | O3 first page / unavailable (5a) | Chain cleared; never `interrupted` |
+| Retained continuation | rejected with another build's tag, or a mismatched or missing `sessionID` (4.3) | any | `{"status":"interrupted"}` (5b, X's generation current) | Rows kept; Retry |
 | Retained continuation | refused | no | unavailable (5a) | "History unavailable"; chain cleared |
 | Retained continuation | admitted, chain lifetime differs | any | `{"status":"changed"}` (4 or 6) | Chain cleared; reload |
 | First page | failed | yes | O3 first page (5b, journal rule) | O3 chain starts |
