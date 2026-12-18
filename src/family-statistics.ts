@@ -117,11 +117,21 @@ export type FamilyStatisticsRequest = Readonly<{
    * reported once, with the same answer. Optional: a caller whose lifetimes exist already supplies none.
    */
   issue?(walked: boolean): boolean
+  /**
+   * The answer's one hand-over (ARS-025 section 12.9): called exactly once, SYNCHRONOUSLY, as the last step of the same turn that issued the lifetimes, read the
+   * final snapshot and tallied it, with the body (without `session`) or null for the unavailable answer. Nothing awaits between the snapshot's own generation
+   * checks (`current`) and this call, so what the caller writes from it is as current as those checks. It is not called when the read rejects (the owner's abort,
+   * or a broken contract). A throw from it propagates to the caller of `read` and is never swallowed here.
+   */
+  release(body: RecordedActivity | null): void
 }>
 
 export interface FamilyStatistics {
-  /** The answer's body without `session` (the caller issues that identity), or null for the unavailable answer. Rejects only with the owner's abort. */
-  read(request: FamilyStatisticsRequest): Promise<RecordedActivity | null>
+  /**
+   * Reads one answer and hands it to `request.release`, once and without a Promise between the final snapshot and that call. Rejects only with the owner's
+   * abort or a broken contract, and then `release` was not called.
+   */
+  read(request: FamilyStatisticsRequest): Promise<void>
 }
 
 const MARKS = SESSION_LIFETIME_MARK_TABLE
@@ -306,7 +316,7 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
           signal.throwIfAborted()
           failed("issue")
         }
-        if (!proceed) return null
+        if (!proceed) return request.release(null)
       }
 
       let selectedOnly: Contributor | undefined
@@ -335,13 +345,13 @@ export function createFamilyStatistics(deps: FamilyStatisticsDeps): FamilyStatis
       signal.throwIfAborted()
 
       if (settlement?.status === "settled") {
-        return recordedActivity(consolidateStatistics({
+        return request.release(recordedActivity(consolidateStatistics({
           selected: contributor(settlement.selected), budget, tracking: request.tracking,
           descendants: { status: "supplied", contributors: settlement.descendants.map(contributor), more_eligible_unread: settlement.more_eligible_unread },
-        }))
+        })))
       }
-      if (selectedOnly === undefined) return null
-      return recordedActivity(consolidateStatistics({ selected: selectedOnly, budget, tracking: request.tracking, descendants: { status: "unavailable" } }))
+      if (selectedOnly === undefined) return request.release(null)
+      return request.release(recordedActivity(consolidateStatistics({ selected: selectedOnly, budget, tracking: request.tracking, descendants: { status: "unavailable" } })))
     },
   }
 }

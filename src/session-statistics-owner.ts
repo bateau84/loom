@@ -37,8 +37,14 @@ import type { SQL, Store } from "./store.js"
  *      judged again with `registry.current` inside that snapshot) and every fact are read at one boundary and tallied once. The own-only fallback is the
  *      statistics' own, read in that same snapshot; a descendant whose issuance was stale (T6, T7) has no lifetime and gives the same fallback.
  *
- * Not decided here, and not decided anywhere yet: ARS-025 section 7 gives the statistics route no body for `changed`. The status is returned as it is, for
+ * Not decided here, and not decided anywhere yet: ARS-025 section 7 gives the statistics route no body for `changed`. The status is handed over as it is, for
  * the route owner to map; nothing in this module chooses wire bytes.
+ *
+ * Hand-over (ARS-025 section 12.9). The answer is not returned: it is given to the route's `send`, once, in the SAME synchronous turn that issued the lifetimes,
+ * read the final snapshot (whose own `registry.current` checks are the generation guard of every Session the figures count, X included) and tallied it. No
+ * Promise resolution lies between those checks and `send`, so another route's issuance cannot supersede a generation between the guard and the write. `send`
+ * is the route's guarded block: it serializes and writes in that same turn. The owner ended before the block: `send` gets the unavailable answer (the route's
+ * existing abort handling may still decide not to write it). A throw from `send` is reported once as the fixed failure message and is not retried, and a reporter that throws is contained: neither can start a second handover.
  *
  * Lifecycle. One registry, one `AbortSignal` (the registry's). After the abort every call is `unavailable` and an answer in flight is abandoned. Nothing
  * outlives a call: no admission, evidence, reference, handle, title, count or table is kept between requests.
@@ -62,6 +68,9 @@ export type StatisticsFingerprints = Readonly<{ status: "on"; keyId: Uint8Array 
 /** ARS-025 section 7: `session` first, then the component's `scope`, `tracking`, `tools`, `team`. */
 export type StatisticsBody = Readonly<{ session: SessionIdentity }> & RecordedActivity
 
+/** The route's guarded block of ARS-025 section 12.9: it serializes the answer and writes it in the turn it is called, and never awaits. */
+export type StatisticsSend = (answer: StatisticsAnswer) => void
+
 export type StatisticsAnswer =
   | Readonly<{ status: "ok"; body: StatisticsBody }>
   /** The handle names a superseded lifetime of a Session this request admitted, or this request superseded it. No figure, no handle. */
@@ -80,8 +89,8 @@ type Admission = Readonly<{ kind: "admitted"; record: Record<string, unknown>; c
 export interface SessionStatisticsOwner {
   /** True until the owner lifetime ends. Callers check it again when they write a response. */
   live(): boolean
-  /** The answer of one request. Never throws. */
-  read(request: Readonly<{ handle: unknown }>): Promise<StatisticsAnswer>
+  /** Answers one request through `send`, called exactly once and synchronously at the final release (section 12.9). Never rejects, and never calls `send` twice. */
+  read(request: Readonly<{ handle: unknown }>, send: StatisticsSend): Promise<void>
 }
 
 export function createSessionStatisticsOwner(deps: Readonly<{
@@ -113,7 +122,11 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   const { registry, inventory, source } = deps
   const { signal } = registry
   const live = () => registry.live()
-  const diagnose = (message: string = STATISTICS_FAILED_MESSAGE) => { if (live()) deps.report(message) }
+  /** The diagnostic channel is not part of the answer: a reporter that throws is contained here, so it can neither change an outcome nor start, repeat or replace a handover. */
+  const diagnose = (message: string = STATISTICS_FAILED_MESSAGE) => {
+    if (!live()) return
+    try { deps.report(message) } catch { /* nothing else can report that the reporter failed */ }
+  }
   const failed = (message?: string): StatisticsAnswer => { diagnose(message); return UNAVAILABLE }
 
   /** The request's own state, read by the walk's wrappers and by the statistics' callbacks. One per request, so two requests share nothing. */
@@ -163,7 +176,7 @@ export function createSessionStatisticsOwner(deps: Readonly<{
 
   const statistics: FamilyStatistics = createFamilyStatistics({
     journal: deps.journal, db: deps.db, store: deps.store, ...(deps.budget === undefined ? {} : { budget: deps.budget }), signal,
-    report: message => { if (live()) deps.report(message) },
+    report: message => diagnose(message),
   })
 
   /**
@@ -176,15 +189,15 @@ export function createSessionStatisticsOwner(deps: Readonly<{
     return { reference, cur, keyId }
   }
 
-  async function answer(handle: string, id: string): Promise<StatisticsAnswer> {
+  async function answer(handle: string, id: string, deliver: (answer: StatisticsAnswer) => void): Promise<void> {
     const fingerprints = deps.fingerprints()
     const tracking = fingerprints.status === "on"
     const keyId = fingerprints.status === "on" ? fingerprints.keyId : null
     // X's observation is taken in the same synchronous step that starts its admission read (ARS-024 section 3, I3a).
     let observation: Observation
-    try { observation = registry.observe() } catch { signal.throwIfAborted(); return failed() }
+    try { observation = registry.observe() } catch { signal.throwIfAborted(); return deliver(failed()) }
     const x = await admitX(id)
-    if (x.kind !== "admitted") return UNAVAILABLE
+    if (x.kind !== "admitted") return deliver(UNAVAILABLE)
 
     const state: Request = { pending: undefined, reads: [], reached: [], lifetimes: new Map(), changed: false }
 
@@ -259,31 +272,42 @@ export function createSessionStatisticsOwner(deps: Readonly<{
       return true
     }
 
-    const body = await statistics.read({
+    await statistics.read({
       selected: id, tracking, family, place, issue,
       lifetime: session => state.lifetimes.get(session),
       current: sessionHandle => registry.current(sessionHandle),
+      release: body => {
+        if (state.changed) return deliver(CHANGED)
+        if (body === null) return deliver(UNAVAILABLE)
+        return deliver(Object.freeze({ status: "ok" as const, body: Object.freeze({ session: Object.freeze({ handle, title: releasedTitle(x.record) }), ...body }) }))
+      },
     })
-    if (state.changed) return CHANGED
-    if (body === null) return UNAVAILABLE
-    return Object.freeze({ status: "ok" as const, body: Object.freeze({ session: Object.freeze({ handle, title: releasedTitle(x.record) }), ...body }) })
   }
 
   return {
     live,
-    async read(request) {
-      if (!live()) return UNAVAILABLE
+    async read(request, send) {
+      /**
+       * The one hand-over: the owner is checked again here, in the turn of `send`, so an answer of an owner that ended is the unavailable one. Once it has begun
+       * it is never begun again, whatever `send` or the reporter then does: a `send` that wrote and then threw is reported, not answered a second time.
+       */
+      let begun = false
+      const deliver = (answer: StatisticsAnswer): void => {
+        if (begun) return
+        begun = true
+        try { send(live() ? answer : UNAVAILABLE) } catch { diagnose() }
+      }
+      if (!live()) return deliver(UNAVAILABLE)
       const handle = request.handle
       const reference = typeof handle === "string" ? registry.resolve(handle) : undefined
       // An unknown handle (malformed, never issued, another owner instance), after the abort included.
-      if (typeof handle !== "string" || reference === undefined) return UNAVAILABLE
+      if (typeof handle !== "string" || reference === undefined) return deliver(UNAVAILABLE)
       try {
-        const result = await answer(handle, reference.id)
-        return live() ? result : UNAVAILABLE
+        await answer(handle, reference.id, deliver)
       } catch (error) {
         // An abort abandons the answer: not a failure, nothing reported. A broken input contract is the caller's bug, reported apart.
-        if (!live()) return UNAVAILABLE
-        return failed(error instanceof RangeError || error instanceof TypeError ? STATISTICS_CONTRACT_MESSAGE : STATISTICS_FAILED_MESSAGE)
+        if (!live()) return deliver(UNAVAILABLE)
+        return deliver(failed(error instanceof RangeError || error instanceof TypeError ? STATISTICS_CONTRACT_MESSAGE : STATISTICS_FAILED_MESSAGE))
       }
     },
   }

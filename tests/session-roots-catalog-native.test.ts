@@ -387,6 +387,42 @@ describe("continuations and paging", () => {
     expect(await tail.ok(first.continuation!)).toEqual({ status: "ok", rows: [], continuation: null, coverage: "end-reached", empty: false })
   })
 
+  test("a held page names a minted key but writes no table until released: nothing is evicted before, and release stores and evicts once", async () => {
+    // 25 roots are one whole native page: every first page names a key, and revisiting a key ends the list, so a revisit stores nothing.
+    const w = world(roots(25))
+    const keys: string[] = []
+    for (let i = 0; i < CONTINUATION_BOUND; i++) keys.push((await w.ok()).continuation!)
+    const held = await w.catalog.heldPage()
+    if (held === "unavailable") throw new Error("expected a held page")
+    const key = held.page.continuation!
+    expect(key).toMatch(HEX64)
+    expect(keys).not.toContain(key)
+    // Held: the key is unknown, and the full table lost nothing.
+    expect(await w.catalog.page(key)).toBe("unavailable")
+    for (const kept of keys) expect(await w.catalog.page(kept)).not.toBe("unavailable")
+    expect(held.release()).toBe(true)
+    // Once: a second release changes nothing.
+    expect(held.release()).toBe(false)
+    expect(await w.catalog.page(key)).not.toBe("unavailable")
+    expect(await w.catalog.page(keys[0])).toBe("unavailable")
+    for (const kept of keys.slice(1)) expect(await w.catalog.page(kept)).not.toBe("unavailable")
+    expect(w.reports).toEqual([])
+  })
+
+  test("a held page of an owner that ended stores nothing and releases nothing; one with no continuation releases without a write", async () => {
+    const ended = world(roots(25))
+    const held = await ended.catalog.heldPage()
+    if (held === "unavailable") throw new Error("expected a held page")
+    ended.abort.abort()
+    expect(held.release()).toBe(false)
+    expect(await ended.catalog.page(held.page.continuation!)).toBe("unavailable")
+    const last = world(roots(3))
+    const end = await last.catalog.heldPage()
+    if (end === "unavailable") throw new Error("expected a held page")
+    expect(end.page.continuation).toBeNull()
+    expect(end.release()).toBe(true)
+  })
+
   test("a continuation is evicted oldest first past the bound, and an unknown one is unavailable", async () => {
     const w = world(roots(400))
     const first = await w.ok()

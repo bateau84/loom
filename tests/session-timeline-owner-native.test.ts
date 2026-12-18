@@ -242,7 +242,7 @@ describe("the outcomes of ARS-025 section 4.1 that depend on this answer's issua
   test("an O3 continuation (the journal owner's table): X admitted now is a changed view, X not admitted is the journal rule, T6/T7 is unavailable; no family read, no host read and no page", async () => {
     const w = open(), hx = paged(w)
     const before = { list: w.calls.list.length, batches: w.calls.batches.length, releases: w.calls.releases, issued: w.calls.issued.length }
-    const ask = () => w.owner.page({ handle: hx, instanceContinuation: true })
+    const ask = () => w.answer({ handle: hx, instanceContinuation: true })
     expect(await ask()).toEqual({ status: "changed" })
     w.hidden.add(X); expect(await ask()).toEqual({ status: "journal-rule" }); w.hidden.delete(X)
     w.getFails.add(X); expect(await ask()).toEqual({ status: "journal-rule" }); w.getFails.delete(X)
@@ -315,7 +315,7 @@ describe("ARS-025 section 4.3: X's admission read is a completed refusal or a tr
       const releases = w.calls.releases, unread = w.unread.length
       // First page, and an O3 continuation: the journal rule either way.
       expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
-      expect(await w.owner.page({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
+      expect(await w.answer({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
       // A retained continuation with the request's handle current: a refusal ends the chain, a transient failure is Interrupted and keeps the rows.
       expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: cell.absent ? "journal-rule" : "interrupted" })
       // The first page and the retained page are decided by `unread` from the admission's own verdict (the O3 continuation reads nothing); no page is asked of the projection.
@@ -400,7 +400,7 @@ describe("L0 (ARS-023 B2 step 1): the boundary and the provisional candidates ar
     await plain.page(hp)
     expect(plain.order).toEqual(["get", "list"])
     w.order.length = 0
-    await w.owner.page({ handle: hx, instanceContinuation: true })
+    await w.answer({ handle: hx, instanceContinuation: true })
     expect(w.order).toEqual(["get"])
   })
 
@@ -528,7 +528,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
       // First page: the journal rule. A retained continuation with the handle current: Interrupted, and the rows shown stay. An O3 continuation: the journal rule.
       expect(await w.ask(hx), "first page").toEqual({ status: "journal-rule" })
       expect(await w.ask(hx, first.continuation), "retained continuation").toEqual({ status: "interrupted" })
-      expect(await w.owner.page({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
+      expect(await w.answer({ handle: hx, instanceContinuation: true }), "O3 continuation").toEqual({ status: "journal-rule" })
       // A handle that is no longer current outranks Interrupted (step 6), and an unknown continuation is unavailable before anything runs.
       expect(await w.ask("0".repeat(64)), "unknown handle").toEqual({ status: "unavailable" })
       expect(await w.ask(hx, "not-a-continuation"), "unknown continuation").toEqual({ status: "unavailable" })
@@ -636,7 +636,7 @@ describe("L0 (ARS-023 B2 step 1): b and the provisional candidates come from ONE
     const exec = w.raw.exec.bind(w.raw)
     ;(w.raw as { exec: (sql: string) => void }).exec = (sql: string) => { statements.push(sql); return exec(sql) }
     try {
-      await w.owner.page({ handle: hx, instanceContinuation: true })
+      await w.answer({ handle: hx, instanceContinuation: true })
       // The continuation's one transaction is the issuance's: the owned read's savepoint and the RELEASE of that exact name, nothing else.
       expect(statements).toHaveLength(2)
       expect(statements[0]).toMatch(OPEN)
@@ -676,8 +676,9 @@ describe("a changed view and its retry", () => {
     const h1 = replace(w, X)
     expect(await w.ask(h0)).toEqual({ status: "changed" })
     expect(await w.ask(h0, old.continuation)).toEqual({ status: "changed" })
-    // The old continuation belongs to the old lifetime: the new handle cannot continue it.
-    expect(await w.ask(h1, old.continuation)).toEqual({ status: "changed" })
+    // The old continuation was issued under the old handle: the new handle of the same Session cannot open it. That is step 1 (ARS-025 section 5, "Exact
+    // binding first"), decided before any read, and not a changed view.
+    expect(await w.ask(h1, old.continuation)).toEqual({ status: "unavailable" })
     // The new lifetime shows only its own facts (the old lifetime's are a different Session's and are never sent).
     for (let i = 0; i < 55; i++) w.claim(700 + i, `New ${i}`)
     const fresh = await w.page(h1)
@@ -1041,7 +1042,7 @@ describe("ADR-016: the Timeline owner reads through Store.ownerRead and is refus
   /** Every owner path that can meet a connection that is not free: the first page, a retained continuation, an O3 continuation, a superseded and an unknown handle and continuation. */
   async function everyPath(w: World, hx: string, continuation: string) {
     return [
-      await w.ask(hx), await w.ask(hx, continuation), await w.owner.page({ handle: hx, instanceContinuation: true }),
+      await w.ask(hx), await w.ask(hx, continuation), await w.answer({ handle: hx, instanceContinuation: true }),
       await w.ask("0".repeat(64)), await w.ask(hx, "not-a-continuation"),
     ]
   }
@@ -1206,4 +1207,195 @@ describe("ADR-016: a second writer at EVERY read point of the Timeline's final r
       if (peer.inLf) expect(kinds[0], "before the first read the write is in the snapshot").toBe("B"); else expect(new Set(kinds), "L0 and the issuance are past: L_f never reads this write").toEqual(new Set(["A"]))
     })
   }
+})
+
+// ---- ARS-025 section 5: exact handle binding of a retained continuation ---------------------------------------------------------------------
+
+describe("ARS-025 section 5: a retained continuation opens only with exactly the handle it was issued under", () => {
+  /** Everything the owner could have read, issued, released or asked of a dependency, as one comparable value. */
+  const touched = (w: World) => JSON.stringify({ get: w.calls.get, list: w.calls.list, snapshots: w.calls.snapshots, batches: w.calls.batches, issued: w.calls.issued,
+    releases: w.calls.releases, unread: w.unread.length, order: w.order })
+
+  test("another generation of the SAME Session is unavailable before any read, never a loss, a changed view or a fallback; the handle it was issued under keeps its own answer", async () => {
+    const w = open(), h0 = paged(w)
+    const first = await w.page(h0)
+    expect(first.continuation).not.toBeNull()
+    const h1 = replace(w, X)
+    expect(h1).not.toBe(h0)
+    expect(idOf(w, h1), "the same Session ID, another generation").toBe(idOf(w, h0))
+    const before = touched(w)
+    expect(await w.ask(h1, first.continuation)).toEqual({ status: "unavailable" })
+    expect(touched(w), "step 1 reads nothing, issues nothing and releases nothing").toBe(before)
+    // A refused X is what the old binding read this as (an established loss: the journal rule). Nothing is read now, so there is no loss to find.
+    w.hidden.add(X)
+    expect(await w.ask(h1, first.continuation)).toEqual({ status: "unavailable" })
+    expect(touched(w)).toBe(before)
+    w.hidden.delete(X)
+    expect(w.reported).toEqual([])
+    // The handle it was issued under still gets the answer of its own window: a superseded generation of an admitted Session is a changed view (step 4).
+    expect(await w.ask(h0, first.continuation)).toEqual({ status: "changed" })
+  })
+
+  test("a continuation of the NEW generation does not open with the superseded handle either, and each generation pages its own chain", async () => {
+    const w = open(), h0 = paged(w)
+    const h1 = replace(w, X)
+    for (let i = 0; i < 55; i++) w.claim(700 + i, `New ${i}`)
+    const fresh = await w.page(h1)
+    expect(fresh.continuation).not.toBeNull()
+    const before = touched(w)
+    expect(await w.ask(h0, fresh.continuation)).toEqual({ status: "unavailable" })
+    expect(touched(w)).toBe(before)
+    const next = await w.page(h1, fresh.continuation)
+    expect(next.occurrences.length).toBeGreaterThan(0)
+    expect(next.session.handle).toBe(h1)
+  })
+
+  test("the normal retry is unaffected: an interrupted page is retried with the same handle and the same continuation, again and again", async () => {
+    const w = open(), hx = paged(w)
+    const first = await w.page(hx)
+    w.getFails.add(X)
+    for (let i = 0; i < 2; i++) expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
+    w.getFails.delete(X)
+    expect((await w.page(hx, first.continuation)).occurrences.length).toBeGreaterThan(0)
+  })
+})
+
+// ---- ARS-025 section 12.9: the guarded block and the route's send are one synchronous turn ---------------------------------------------------
+
+describe("ARS-025 section 12.9: the release guard and `send` are one synchronous turn", () => {
+  /** The answer another route would give in the first microtask after the guard: a new lifetime of `id` (T4), through the real bridge and registry. */
+  const supersedeNext = (w: World, id: string, log: string[]) => queueMicrotask(() => { replace(w, id); log.push(`superseded:${id}`) })
+  /** The first time the owner's release asks about a handle that passes `which`: the release's own generation guard (nothing else asks the registry). */
+  const armAtGuard = (w: World, which: (handle: string) => boolean, act: (handle: string) => void) => {
+    const releases = w.calls.releases
+    let fired = false
+    w.hooks.current = handle => { if (w.calls.releases > releases && !fired && which(handle)) { fired = true; act(handle) } }
+    return () => fired
+  }
+
+  test("X superseded by another route's answer in the first microtask after the guard: `send` already ran, with a page whose handle was current when it was written", async () => {
+    const w = open(), hx = paged(w)
+    const log: string[] = []
+    const fired = armAtGuard(w, handle => handle === hx, () => { log.push("guard"); supersedeNext(w, X, log) })
+    let currentAtWrite: boolean | undefined, sent: TimelineAnswer | undefined
+    await w.owner.page({ handle: hx }, answer => { log.push(`send:${answer.status}`); currentAtWrite = w.registry.current(hx); sent = answer })
+    expect(fired()).toBe(true)
+    expect(log, "the guard, then the write, and only then the other route's answer").toEqual(["guard", "send:page", `superseded:${X}`])
+    expect(currentAtWrite).toBe(true)
+    expect(sent!.status === "page" && sent!.body.session.handle).toBe(hx)
+    // The supersession really happened (the control that the interleaving is real, not scheduled for nothing).
+    expect(w.registry.current(hx)).toBe(false)
+  })
+
+  test("control: a consumer that writes after the owner's Promise settles writes a page whose handle is already superseded (the gap the hand-over closes)", async () => {
+    const w = open(), hx = paged(w)
+    const log: string[] = []
+    armAtGuard(w, handle => handle === hx, () => supersedeNext(w, X, log))
+    const answer = await w.ask(hx) // what a route would hold after `await`, had the owner returned it
+    expect(answer.status).toBe("page")
+    expect(w.registry.current(hx), "by the time an awaited answer is in hand, the other route's answer has run").toBe(false)
+  })
+
+  test("a child superseded in the microtask after its guard check: the page is sent first and every handle it names was current when written; the child is superseded only afterwards (V27b)", async () => {
+    const w = open(), hx = normal(w)
+    const log: string[] = []
+    // The release asks about X first, then about each handle the page names: the first child handle is the guard under test.
+    const fired = armAtGuard(w, handle => handle !== hx, handle => { log.push("guard"); supersedeNext(w, idOf(w, handle)!, log) })
+    const currentAtWrite: Array<[string, boolean]> = []
+    await w.owner.page({ handle: hx }, answer => {
+      log.push(`send:${answer.status}`)
+      if (answer.status !== "page") return
+      for (const named of new Set(JSON.stringify(answer.body).match(/[0-9a-f]{64}/g) ?? [])) if (w.registry.resolve(named) !== undefined) currentAtWrite.push([named, w.registry.current(named)])
+    })
+    expect(fired()).toBe(true)
+    expect(log).toEqual(["guard", "send:page", expect.stringMatching(/^superseded:ses_/)])
+    expect(currentAtWrite.length, "the page names X and its children").toBeGreaterThanOrEqual(3)
+    expect(currentAtWrite.filter(([, current]) => !current)).toEqual([])
+    expect(currentAtWrite.some(([named]) => !w.registry.current(named)), "afterwards one of them is superseded").toBe(true)
+  })
+
+  test("V27b, the other half: the same supersession queued BEFORE the guard is seen by it, so nothing stale is sent (the plain unavailable answer on a first page, Interrupted on a later one)", async () => {
+    const w = open(), hx = paged(w)
+    const oldHandle = dispatchOf(await w.page(hx)).reported_recipient!.handle
+    /** One request whose last host batch queues the other route's answer for the child: it runs before the owner resumes to its release. */
+    const supersededBeforeGuard = async (continuation?: string | null) => {
+      const log: string[] = []
+      w.hooks.batch = () => { w.hooks.batch = undefined; supersedeNext(w, "ses_a", log) }
+      const sent: TimelineAnswer[] = []
+      await w.owner.page({ handle: hx, ...(continuation == null ? {} : { continuation }) }, answer => { sent.push(answer) })
+      expect(log).toEqual(["superseded:ses_a"])
+      return sent
+    }
+    expect(await supersededBeforeGuard()).toEqual([{ status: "unavailable" }])
+    // A later page continues a chain that was begun after the supersession, as the retry of a real viewer does.
+    const first = await w.page(hx)
+    expect(await supersededBeforeGuard(first.continuation)).toEqual([{ status: "interrupted" }])
+    expect(JSON.stringify(first)).not.toContain(oldHandle)
+  })
+
+  describe("a handover that has begun is never repeated, whatever the diagnostics do", () => {
+    for (const reporter of ["once", "always"] as const) {
+      test(`a \`send\` that writes and then throws, with a reporter that throws ${reporter}: one handover, the throw is contained, and the call resolves`, async () => {
+        const w = open(), hx = paged(w)
+        w.reportThrows = reporter
+        const writes: string[] = []
+        await w.owner.page({ handle: hx }, answer => { writes.push(answer.status); throw new Error("SECRET connection reset after the write") })
+        expect(writes, "written once, never again").toEqual(["page"])
+        expect(w.reported, "the one failed handover was reported, once").toEqual([TIMELINE_FAILED_MESSAGE])
+        // The owner is intact: the next request is a normal page.
+        w.reportThrows = undefined
+        expect((await w.ask(hx)).status).toBe("page")
+      })
+
+      test(`a dependency that fails before publication, with a reporter that throws ${reporter}: the unavailable answer is handed over once and the call resolves`, async () => {
+        const w = open(), hx = paged(w)
+        w.reportThrows = reporter
+        w.projectionError = new RangeError("SECRET broken contract")
+        const writes: string[] = []
+        await w.owner.page({ handle: hx }, answer => { writes.push(answer.status) })
+        expect(writes).toEqual(["unavailable"])
+        expect(w.reported).toEqual([TIMELINE_CONTRACT_MESSAGE])
+        // A refused placement is reported by a dependency's own catch inside the answer: the reporter failing there changes nothing either.
+        w.projectionError = undefined
+        w.reportThrows = reporter
+        w.hooks.batch = () => { throw new Error("SECRET host batch failure") }
+        const second: string[] = []
+        await w.owner.page({ handle: hx }, answer => { second.push(answer.status) })
+        expect(second).toHaveLength(1)
+        expect(w.reported.length).toBeGreaterThan(1)
+      })
+
+    }
+
+    test("an owner that ended and a `send` that throws: the one unavailable answer, handed over once, and the call resolves", async () => {
+      const w = open(), hx = paged(w)
+      const writes: string[] = []
+      w.abort.abort()
+      await w.owner.page({ handle: hx }, answer => { writes.push(answer.status); throw new Error("SECRET") })
+      expect(writes).toEqual(["unavailable"])
+    })
+  })
+
+  test("`send` is called exactly once for every outcome, including a dependency that throws and an owner that ended; a `send` that throws is reported once and never retried", async () => {
+    const w = open(), hx = paged(w)
+    const calls: string[] = []
+    const record = (answer: TimelineAnswer) => { calls.push(answer.status) }
+    await w.owner.page({ handle: hx }, record)
+    await w.owner.page({ handle: "nope" }, record)
+    w.projectionError = new RangeError("SECRET /home/secret ses_leak")
+    await w.owner.page({ handle: hx }, record)
+    w.projectionError = undefined
+    expect(calls).toEqual(["page", "unavailable", "unavailable"])
+    expect(w.reported).toEqual([TIMELINE_CONTRACT_MESSAGE])
+    w.reported.length = 0
+    let throwing = 0
+    await w.owner.page({ handle: hx }, () => { throwing++; throw new Error("SECRET connection reset /home/secret") })
+    expect(throwing).toBe(1)
+    expect(w.reported).toEqual([TIMELINE_FAILED_MESSAGE])
+    // The owner ended before the block: the one unavailable answer, handed over once.
+    w.abort.abort()
+    const ended: TimelineAnswer[] = []
+    await w.owner.page({ handle: hx }, answer => { ended.push(answer) })
+    expect(ended).toEqual([{ status: "unavailable" }])
+  })
 })

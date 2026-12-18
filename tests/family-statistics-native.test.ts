@@ -149,9 +149,13 @@ function world(options: { rows: NativeRow[]; journalRows?: number; budget?: numb
     /** The fingerprint of the Session's CURRENT lifetime, as the registry holds it, and one of an earlier lifetime of the same ID. */
     now: (id: string): Mark => lifetimes.get(id)!.cur!,
     old: (id: string): Mark => evidence(id, `old-${id}`, created(options.rows.find(row => row.id === id)!)),
-    read(options: { tracking?: boolean; selected?: string; family?: (parent: string) => ReturnType<typeof host.inventory.family>; lifetime?: (id: string) => LifetimeInput | undefined } = {}) {
-      return stats.read({ selected: options.selected ?? "ses_root", tracking: options.tracking ?? false, family: options.family ?? (parent => host.inventory.family(parent)),
-        place: admitAllPlacement, lifetime: options.lifetime ?? (id => lifetimes.get(id)), current: handle => registry.current(handle) })
+    /** The body the statistics released. It must release exactly once, and `read` must not settle before it did; a rejection (the abort) releases nothing. */
+    async read(options: { tracking?: boolean; selected?: string; family?: (parent: string) => ReturnType<typeof host.inventory.family>; lifetime?: (id: string) => LifetimeInput | undefined } = {}): Promise<RecordedActivity | null> {
+      const released: Array<RecordedActivity | null> = []
+      await stats.read({ selected: options.selected ?? "ses_root", tracking: options.tracking ?? false, family: options.family ?? (parent => host.inventory.family(parent)),
+        place: admitAllPlacement, lifetime: options.lifetime ?? (id => lifetimes.get(id)), current: handle => registry.current(handle), release: body => { released.push(body) } })
+      if (released.length !== 1) throw new Error(`the statistics released ${released.length} times`)
+      return released[0]!
     },
   }
   return w
@@ -255,6 +259,37 @@ describe("eligibility is decided in the final snapshot, and a late writer cannot
     expect(first.tools.skill_loads).toBe(4) // exactly what the Store held at the boundary
     expect(counted(await w.read()).tools.skill_loads).toBe(4 + 3 + 2) // a new request is a new boundary
     expect(new Set(w.spy.rows.slice(0, 4).map(call => call.boundary)).size).toBe(1)
+  })
+})
+
+describe("the hand-over (ARS-025 section 12.9)", () => {
+  const request = (w: World, extra: { current?: (handle: string) => boolean; release: (body: RecordedActivity | null) => void }) => ({
+    selected: "ses_root", tracking: false, family: (parent: string) => w.host.inventory.family(parent), place: admitAllPlacement,
+    lifetime: (id: string) => w.lifetimes.get(id), current: extra.current ?? ((handle: string) => w.registry.current(handle)), release: extra.release,
+  })
+
+  test("`release` runs in the turn of the final snapshot's generation checks: a microtask queued by a check runs only after it", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 2); w.load("ses_a", 1)
+    const log: string[] = []
+    let queued = false
+    await w.stats.read(request(w, {
+      current: handle => { if (!queued) { queued = true; log.push("check"); queueMicrotask(() => log.push("microtask")) } return w.registry.current(handle) },
+      release: body => { log.push(body === null ? "release:unavailable" : "release:figures") },
+    }))
+    expect(log).toEqual(["check", "release:figures", "microtask"])
+  })
+
+  test("the unavailable answer is released the same way, and an abort releases nothing: the read rejects", async () => {
+    const w = world({ rows: FAMILY })
+    w.load("ses_root", 1)
+    w.db.exec("CREATE TABLE schema_generation_probe(x)") // B1 cannot be decided: the unavailable answer
+    const released: Array<RecordedActivity | null> = []
+    await w.stats.read(request(w, { release: body => { released.push(body) } }))
+    expect(released).toEqual([null])
+    w.abort.abort()
+    await expect(w.stats.read(request(w, { release: body => { released.push(body) } }))).rejects.toBeDefined()
+    expect(released).toEqual([null])
   })
 })
 
