@@ -20,6 +20,12 @@ integration holds are still owed. Answers critic QA `d8db8b65` (concerns
 `1b356114`, `eb77a495`) on ADR-014 `79c8f60`, following `82f14f97`,
 `b5deb003` and `464d24ea`.
 
+**Amendment for L6** ([ADR-017](../decisions/adr-017-batched-continuity-probe-per-answer.md),
+proposed, not implemented). Sections 3 and 13 add an optional batched
+form of the intervening-mark probe that gives each Session exactly its
+per-ID result. No transition, window, release rule, wire or schema
+changes.
+
 **Delta for the F5 capture side** (architect result `66bf027f`, on
 `7411801` and `79d6c05`). New section 14 specifies how capture issues and
 binds. It covers one registry per plugin lifetime, shared by routes and
@@ -155,10 +161,11 @@ cannot carry it safely either.
 **Important limits.**
 - Memory grows by one record per distinct lifetime named, until restart:
   measured at 678–679 bytes of heap per generation (L1).
-- Each continuity check scans the mark rows written since the
-  generation's baseline, so its cost grows with ledger activity during
-  the owner lifetime. There is no scan cutoff; larger histories still
-  have to be measured before release (L6).
+- Each continuity check scans every Session's mark rows written since
+  the generation's baseline, so its cost grows with ledger activity while
+  the generation lasts. At 100,000 marks a 50-Session page took about
+  1.2 s. A batched probe with identical results is proposed (ADR-017).
+  There is no scan cutoff (L6).
 - A lifetime whose first issuance had an optional miss stays unverified
   for the life of the instance (L2).
 - A cross-Session control (a question link or a Plan task reporter) needs
@@ -328,10 +335,12 @@ Handle64   = 64 lowercase hexadecimal characters, 32 random bytes (today's token
   - `marksSince`, the **intervening-mark check** (`0e731254`): whether a
     valid direct ledger author mark of `id` exists under `G.cmpKeyId`
     with `fp ≠ G.cmpFp` and `G.cmpHw < seq ≤ hPre`. It is read from the
-    answer's Store snapshot, one indexed probe per Session, and gives
+    answer's Store snapshot, one probe per Session, and gives
     `contrary`, `clear` or `unknown`. `unknown` covers a read failure, or
     a malformed qualifying mark in the range. It is not read when the
-    baseline is null;
+    baseline is null. Several Sessions of one answer may be probed by one
+    batched statement with the same result for each (ADR-017, section
+    13); the probe is indexed by ledger position only (L6);
   - `lookup`, F2's private result for the ID: `slug`, `absent` or
     `mismatch` (section 8).
 
@@ -1112,37 +1121,64 @@ Each `[trace]` case is re-pinned to the result below.
     reads `session_lifetime_mark` over `(cmpHw, hPre]`
     (`src/roots-source-bridge.ts:123–124`, `:167`). `cmpHw` is set once
     per generation (`src/session-registry.ts:176–181`), so the range only
-    grows during an owner lifetime.
+    grows while that generation lasts.
   - **What it scans.** The table's only index is its primary key
     `(subject, subject_id, role)`. The probe therefore walks every
     ledger-subject mark in the range, of every Session and every role,
     and filters Session, role and kind row by row. `EXPLAIN QUERY PLAN`
-    of that statement over the table definition (SQLite 3.46.1) reports
+    on the product's SQLite 3.53.4 (assessment `5545a993`) reports
     `SEARCH session_lifetime_mark USING INDEX
     sqlite_autoindex_session_lifetime_mark_1 (subject=? AND subject_id>?
-    AND subject_id<?)`. The product's SQLite 3.53.4 was not checked.
-    Section 3's "one indexed probe per Session" is therefore indexed by
-    ledger position only, not by Session.
-  - **Consequence.** One check costs time linear in the mark rows of the
-    range. When each check is followed by new marks, as on the capture
-    path, the total over an owner lifetime grows quadratically with the
-    number of checks. Capture issues for the author on every hook and
-    tool entry (section 14.3), and a route answer issues for every Session
-    it names (section 6), so the cost lies on both paths.
-  - **Measured** (`7a9c33bb`, concern `6ae3ee91`). With one author issued
-    1,020 times in serial paired hooks, the median `issueAnswer` rose from
-    0.354 ms (pairs 21–120) to 1.388 ms (pairs 521–1020) on one host
-    build, and from 0.265 ms to 1.332 ms on the other. That is about
-    1.5 µs per earlier pair. At about three ledger-subject mark rows per
-    pair, it is roughly 0.5 µs per scanned row; that per-row figure is
-    derived, not measured.
-  - **Not measured.** Longer histories, other Sessions' interleaved
-    marks, and many Sessions in one answer.
+    AND subject_id<?)`. Section 3's "one indexed probe per Session" is
+    therefore indexed by ledger position only, not by Session.
+  - **Who pays.**
+    - Capture issues only for an observation that issues (sections 14.2
+      and 14.5). A finish takes its binding from its start and issues
+      nothing, so `7a9c33bb` had 1,020 issuances for 2,040 bound rows.
+    - Every answer issues for each Session it names (section 6), so an
+      answer naming N Sessions runs N probes.
+  - **How it grows.** One probe costs time linear in the mark rows of its
+    window. The baseline is fixed per generation and starts again at a
+    replacement (T4). The cumulative cost grows quadratically only for
+    repeated probing of one stable generation while marks keep being
+    written, for example one long-lived author captured again and again.
+  - **Measured, short history** (`7a9c33bb`, concern `6ae3ee91`). With
+    one author issued 1,020 times in serial paired hooks, the median
+    `issueAnswer` rose from 0.354 ms (pairs 21–120) to 1.388 ms (pairs
+    521–1020) on one host build, and from 0.265 ms to 1.332 ms on the
+    other. These are `issueAnswer` medians, not probe latencies.
+  - **Measured, larger history** (assessment `5545a993`, concern
+    `99416605`, at `31ab45d`, stock 2.6.1 `25c545e4`). Isolated host, real
+    gated core, a native-created roots page, synthetic ledgers with the
+    capture path's role mix. Nearest-rank p50 over 110 samples, in ms:
+
+    | Marks, writers | Probe alone | Capture start components | Roots page, 50 Sessions |
+    | --- | --- | --- | --- |
+    | 10,000, one | 5.652 | 6.359 | 110.710 |
+    | 10,000, 21 | 2.125 | 3.763 | 112.676 |
+    | 100,000, one | 50.708 | 65.379 | 1,244.418 |
+    | 100,000, 21 | 25.489 | 31.252 | 1,209.648 |
+
+    At 100,000 marks the synchronous `issueAnswer` took 1,236 and
+    1,201 ms of the page. The p95, p99 and maximum are in `5545a993`.
+    The run checked probe results against a reference full scan, before
+    and after, including a flipped contrary case and a restored clear
+    case. The probe walks the whole shared range
+    for every Session, whether or not that Session wrote anything in it.
+    So a page costs about the sum of its probes: 49 × 25.5 + 50.7 ≈
+    1,300 ms, against the measured 1,244 ms (derived).
+  - **Not measured.** Histories beyond 100,000 marks, contention, real
+    host dispatch and HTTP routes.
+  - **Remedy (proposed, not implemented): [ADR-017](../decisions/adr-017-batched-continuity-probe-per-answer.md).**
+    An answer with two or more probes runs them as one batched statement
+    with identical results (section 13). Single-probe answers, capture
+    included, are unchanged: their remaining cost is in the table above,
+    and it is the requirements owner's to accept or not. ADR-017 names a
+    partial index as the next step, with its compatibility proof.
   - **No scan cutoff.** A bound that answered `unknown` or `clear` past
     some size would withhold or wrongly confirm by history size alone. X2
     rules that out, and section 3 gives `unknown` only for a read failure
-    or a malformed qualifying mark. Whether this cost is acceptable is
-    decided after the larger-history check in Confirmation.
+    or a malformed qualifying mark.
 
 ## 13. Production interface (stable)
 
@@ -1201,11 +1237,12 @@ interface SessionRegistry {
   /**
    * One call per answer, after hPost is read (section 3). Applies I3b, then T1–T7 per ID (section 5).
    * marksSince is a synchronous read in the answer's Store snapshot; it is called only when the baseline is known.
+   * Probes are collected before any transition is decided and batched when possible (ADR-017; rules below).
    */
   issueAnswer(input: Readonly<{
     reads: readonly AdmittedRead[]
     hPost: number
-    marksSince: (id: string, baseline: Readonly<{ fp: Uint8Array; keyId: Uint8Array; hw: number }>, hPre: number) => MarksProbe
+    marksSince: MarksSince
   }>): AnswerOutcome
   /** Undefined for a malformed, never-issued or other-lifetime handle, and after the abort. */
   resolve(handle: unknown): Reference | undefined
@@ -1213,6 +1250,50 @@ interface SessionRegistry {
   current(handle: Handle64): boolean
 }
 
+type ProbeBaseline = Readonly<{ fp: Uint8Array; keyId: Uint8Array; hw: number }>
+type ProbeRequest = Readonly<{ id: string; baseline: ProbeBaseline; hPre: number }>
+/** The per-ID probe, unchanged, with an optional batch form (ADR-017). */
+type MarksSince = ((id: string, baseline: ProbeBaseline, hPre: number) => MarksProbe) & {
+  /** One statement for every request; one result per requested ID and no other key. Throws on any failure. */
+  readonly many?: (requests: readonly ProbeRequest[]) => ReadonlyMap<string, MarksProbe>
+}
+```
+
+**Probe batching (ADR-017).** These rules keep every probe result exactly
+as the per-ID call gives it.
+- **Collect first.** In step 3, before deciding any transition, the
+  registry lists the IDs whose comparison reaches the probe (section 4):
+  - no `mismatch` read, and a generation list exists;
+  - the last generation's `created` equals the representative read's;
+  - its baseline is known;
+  - the current fingerprint is null or not `different`.
+
+  Each such ID gives one request, with a copy of the baseline and the
+  representative read's `hPre`. IDs are distinct.
+- **Batch or not.** With two or more requests and a `many` function, the
+  registry calls `many` once. It uses the result only when it is a map
+  with exactly the requested IDs, each mapped to `contrary`, `clear` or
+  `unknown`. Otherwise (fewer requests, no `many`, a throw, or any other
+  result) it calls the per-ID function for every request, as before. A
+  per-ID throw or unrecognized result is `unknown`.
+- **Decide.** Each ID's comparison then reads its own probe result.
+  Nothing is written before step 4, as before.
+- **The bridge's `many`.**
+  - It is bound to its `decide` call exactly as the per-ID probe is
+    (ADR-016): outside the call it throws a `RangeError` and runs no
+    statement.
+  - It runs one statement. The rows it returns are exactly the union of
+    the rows the per-ID statement returns for the requests: no other
+    Session's rows and no row outside its own window. Each Session's
+    rows keep `subject_id` order.
+  - It evaluates each request with the per-ID evaluation (`directHistory`
+    under the baseline's key, then the contrary check).
+  - Its query plan is one range walk of the mark primary key, as the
+    outer loop.
+- **`marksSinceFromStore`** offers no `many`, so O3 witness access and
+  the reporter controls keep per-ID probes (ADR-017, separate finding).
+
+```ts
 function createSessionRegistry(deps: Readonly<{
   signal: AbortSignal
   ledgerBoundary: () => number            // SELECT seq FROM sqlite_sequence WHERE name = 'ledger', or 0
@@ -1768,36 +1849,26 @@ critic's decision on the rows marked owed.
 - S-W reader cost per captured record (ADR-014 rule 3.2), measured with
   section 14's per-write snapshot and `decide`. Assessment `7a9c33bb`
   measured it at `31ab45d` for 1,020 serial paired hooks per host build
-  (capture measurement only: no model, no host dispatch, no routes). That
-  covers short histories only; the larger-history check below is still
-  owed;
+  (capture measurement only: no model, no host dispatch, no routes), and
+  `5545a993` measured the capture start components at 10,000 and
+  100,000 marks (L6);
 - the S-W memory measurement: **met** by `7a9c33bb` for T1 (L1);
-- the **S-W larger-history check** (L6; concern `6ae3ee91`), on the real
-  registry, roots-source bridge and Store with the production schema and
-  a file-backed ledger, isolated and synthetic as in `7a9c33bb`:
-  - `EXPLAIN QUERY PLAN` of the probe statement on the product SQLite
-    version;
-  - one generation probed at ranges of 10,000 and 100,000 ledger-subject
-    mark rows since its baseline, each in two mixes: only the author's own
-    marks, and the author's marks interleaved with those of 20 other
-    Sessions. The role mix must be the one the real capture path writes
-    (direct and copied author, selection, `ref:*`, reported-child);
-  - at each point, p50, p95, p99 and maximum after warm-up for the probe
-    alone, for the capture hook start path measured as in `7a9c33bb`, and
-    for one answer naming 50 Sessions whose baselines are all that far
-    back;
-  - at each point, the probe's result equals a reference evaluation of
-    section 3's check over every mark of the range, and `size()` is
-    unchanged by repeated T2.
-
-  The check reports numbers; it does not pass or fail against a latency
-  budget, because no accepted requirement sets one for capture or routes.
-  Its results go to the requirements owner, who decides whether the
-  measured cost is acceptable for release. If it is, the figures become part of L6. If it
-  is not, the remedy comes back here as a revision of this specification
-  that keeps every transition and probe result unchanged (V1–V43 and
-  C1–C9 still pass), adds no capacity cap and no scan cutoff, and handles
-  ADR-014 F3a hold 1 if it touches the schema;
+- the S-W larger-history check (L6): **measured** by `5545a993` at
+  `31ab45d`, following the method this section set (the product SQLite
+  plan, 10,000 and 100,000 marks with one writer and with 21, the capture
+  role mix, a 50-Session page, reference full-scan comparison). It found
+  a material synchronous page cost (concern `99416605`), and critic QA
+  `7778b24d` approved the scoped L6 disposition. The check sets no
+  latency budget, because no accepted requirement sets one for capture or
+  routes;
+- the **ADR-017 remedy evidence**: its before-and-after run on
+  `5545a993`'s cells and its equivalence checks E1–E7, including the
+  batch statement's query plan. After that, the requirements owner
+  decides whether the remaining cost is acceptable for release, the
+  capture path included. If it is not, ADR-017's option B (a partial
+  index, with its compatibility proof) is the next revision. Every
+  revision keeps each transition and probe result unchanged (V1–V43 and
+  C1–C9 still pass) and adds no capacity cap and no scan cutoff;
 - route tests of section 6 on both profiles.
 
 **Reconsider** if:
@@ -1805,6 +1876,7 @@ critic's decision on the rows marked owed.
 - P1 is relaxed;
 - measurement shows registry memory unacceptable. In that case, take the
   cap question back to the owner, never as a silent cutoff;
-- the larger-history check shows continuity-check cost the requirements
-  owner does not accept. Revise the probe's realization under the
-  constraints above; a scan cutoff is never the remedy.
+- the requirements owner does not accept the continuity-check cost that
+  remains after ADR-017. Revise the probe's realization under the
+  constraints above (ADR-017 option B first); a scan cutoff is never the
+  remedy.

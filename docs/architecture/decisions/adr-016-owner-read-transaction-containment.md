@@ -281,6 +281,13 @@ nothing. Inside the call, a probe whose statement failed is still `unknown`,
 as `6deb66de` fixed. The exact-name end then decides whether anything read
 in the call is released.
 
+The batched form `marksSince.many` that
+[ADR-017](adr-017-batched-continuity-probe-per-answer.md) proposes (not
+implemented) follows the same rule. It runs its one statement only while
+its call's owned read is active; at any other time it throws a
+`RangeError` and runs nothing. Its failure leads the registry back to the
+per-ID probe in the same owned read.
+
 Other nested readers inside an owned read (`EngineeringHistory`,
 `RetainedJournal`, the entry owner's `EntryMarks`, O3's
 `marksSinceFromStore`) need no binding. They are created and used inside the
@@ -345,7 +352,8 @@ Owner obligations that follow from the table:
 - `containUnclosedTransaction`, `containUnconfirmedRollback` and the mark path.
 - `withOwnerSnapshots` and `withOwnerWrite`.
 - The bridge's hPre (`ledgerBoundary`), `snapshot` and `marksSince` probe
-  text.
+  text. ADR-017 adds a batched statement beside the per-ID one and leaves
+  the per-ID text as it is.
 - Every wire body.
 
 ## Options and comparison
