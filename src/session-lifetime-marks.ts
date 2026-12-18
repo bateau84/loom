@@ -2,11 +2,12 @@
  * ADR-014 (79c8f60; F3a is unchanged at e6a6cf9) slice F3a, isolated preparation only: the two private tables, the focus invalidation triggers,
  * key creation and transactional mark writes of sections 1, 2 and 3 (rules 3.2 and 3.3), including `ledger_hw` on Plan and focus marks.
  *
- * NOT ACTIVATED. Only `src/session-mark-capture.ts` imports this module, and only the Store imports that, as an optional last argument
- * of its write paths which no production caller supplies. The Store constructor does not call `installSessionMarkSchema`, no startup or
- * live Store is migrated, and no route, handle, evidence, reader binding, witness, receipt or capability uses it. The caller supplies
- * fingerprints (F1 computes them) and the Store connection, and decides what to write: this module owns only the private rows, their
- * shape, their lifecycle and the failure classes. A copied mark is a read of the earlier record's
+ * NOT ACTIVATED in any installed build. Only `src/session-mark-capture.ts` imports this module, and only the Store and its collaboration
+ * writer import that, as an optional last argument of their write paths which no production caller supplies. The Store constructor calls
+ * `installSessionMarkSchema` only for the qualification-only opt-in `{ sessionMarks: "install" }` (no production caller passes it), so no
+ * startup or live Store is migrated, and no route, handle, evidence, witness, receipt or capability uses it. The caller supplies
+ * fingerprints (F1 computes them, the qualification-only owner binding reads their inputs through the shared reader) and the Store
+ * connection, and decides what to write: this module owns only the private rows, their shape, their lifecycle and the failure classes. A copied mark is a read of the earlier record's
  * mark (`readSessionMark`) written again with kind `copied`; a missing mark copies as missing. The reported-child mark is F3b and is not
  * written here, although the table keeps its role so that F3b does not need a table rebuild.
  *

@@ -1,0 +1,423 @@
+import { test, expect } from "bun:test"
+import { Database } from "bun:sqlite"
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Store, type RetirableSQL, type SQL, type StoreOptions } from "../src/store.js"
+import { SqlAdapterRetiredError, sqliteConnection } from "../src/sqlite-connection.js"
+import { assertClassification, classificationAdmitted } from "../src/semantic-reader.js"
+import { SESSION_MARK_DEFINITIONS, inspectSessionMarkSchema, sessionKeyId } from "../src/session-lifetime-marks.js"
+import { SessionMarkWriteError } from "../src/session-mark-capture.js"
+import { Store as Baseline } from "./fixtures/baseline-c9ffcfa/producer/store.js"
+import { Store as Earliest } from "./fixtures/historical-3f08da9/store.js"
+
+// ADR-014 F3a integration hold 1: the Store constructor's opt-in installation of the private mark objects and the key lifetime it gates.
+// Every case drives the real Store constructor over a disposable SQLite file through the real bun:sqlite adapter. Failure injection fakes only
+// an external SQLite failure on the connection, never the code under test. Nothing here reads native state; the owner binding that uses this
+// is in `session-mark-owner-native.test.ts`. The frozen 3f08da9 and c9ffcfa writers are the "older writers".
+
+const INSTALL: StoreOptions = { sessionMarks: "install" }
+const actor = (session_id: string) => ({ session_id, agent: "fixture-engineer" })
+const sqliteFailure = (code: string, errno: number) => Object.assign(new Error("injected"), { code, errno })
+const ioFailure = () => sqliteFailure("SQLITE_IOERR", 10)
+const fullFailure = () => sqliteFailure("SQLITE_FULL", 13)
+const localFailure = () => sqliteFailure("SQLITE_ERROR", 1)
+
+type Open = { dir: string; path: string; db: Database; connection: RetirableSQL; store: Store; close(): void }
+function openAt(dir: string, options?: StoreOptions, wrap?: (real: RetirableSQL) => SQL): Open {
+  const path = join(dir, "ledger.sqlite")
+  const db = new Database(path)
+  const connection = sqliteConnection(db)
+  let store: Store
+  try { store = new Store(wrap ? wrap(connection) : connection, "", false, options) } catch (error) { db.close(true); throw error }
+  return { dir, path, db, connection, store, close: () => { try { db.close(true) } catch { /* retired and closed already */ } } }
+}
+function scratch(): { dir: string; done(): void } {
+  const dir = mkdtempSync(join(tmpdir(), "loom-mark-install-"))
+  return { dir, done: () => rmSync(dir, { recursive: true, force: true }) }
+}
+const objects = (db: Database) => db.query("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name GLOB 'session_*' ORDER BY name").all() as Record<string, unknown>[]
+const generation = (db: Database) => (db.query("PRAGMA schema_version").get() as { schema_version: number }).schema_version
+const version = (db: Database) => (db.query("PRAGMA user_version").get() as { user_version: number }).user_version
+const keyRows = (db: Database) => db.query("SELECT key,key_id FROM session_fingerprint_key").all() as { key: Uint8Array; key_id: Uint8Array }[]
+const count = (db: Database, table: string) => (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
+const thrown = (run: () => unknown): unknown => { try { run() } catch (error) { return error } return undefined }
+/** A wrapper whose `exec` and `prepare` see every statement before the real connection does. `retire` always reaches the real adapter. */
+function faulty(fault: { exec?: (sql: string, real: RetirableSQL) => void }): (real: RetirableSQL) => RetirableSQL {
+  return real => ({
+    get inTransaction() { return real.inTransaction },
+    retire: () => real.retire(),
+    exec: sql => { fault.exec?.(sql, real); return real.exec(sql) },
+    prepare: sql => real.prepare(sql),
+  })
+}
+
+test("by default the constructor creates no private object, reports it was not requested, and loads no key", () => {
+  const s = scratch()
+  try {
+    const f = openAt(s.dir)
+    expect(objects(f.db)).toEqual([])
+    expect(f.store.sessionMarkInstall()).toEqual({ status: "not-requested" })
+    expect(f.store.loadSessionFingerprintKey()).toEqual({ status: "off", reason: "schema-unavailable" })
+    expect(objects(f.db)).toEqual([]) // The refused key load created nothing either.
+    f.close()
+    // Any value other than the one opt-in is no opt-in: the option is not a general switch.
+    for (const odd of [{ sessionMarks: true }, { sessionMarks: "yes" }, { sessionMarks: undefined }, {}] as unknown as StoreOptions[]) {
+      const g = openAt(s.dir, odd)
+      expect(g.store.sessionMarkInstall()).toEqual({ status: "not-requested" })
+      expect(objects(g.db)).toEqual([])
+      g.close()
+    }
+  } finally { s.done() }
+})
+
+test("the opt-in installs every object inside the constructor, publishes a generation that includes them and leaves classification admitted", () => {
+  const s = scratch()
+  try {
+    const f = openAt(s.dir, INSTALL)
+    try {
+      expect(f.store.sessionMarkInstall()).toEqual({ status: "installed" })
+      expect(inspectSessionMarkSchema(f.connection)).toBe("intact")
+      expect(objects(f.db).map(row => row.name).sort()).toEqual(SESSION_MARK_DEFINITIONS.map(definition => definition.name).sort())
+      expect(version(f.db)).toBe(2) // The version rule is the constructor's own; installation changes none.
+      // The installing connection published the generation that already includes the objects: no revalidation is pending.
+      expect(classificationAdmitted(f.connection)).toBe(true)
+      expect(f.store.record(actor("A"), undefined, { kind: "claim", statement: "still writes" }).kind).toBe("claim")
+      expect(count(f.db, "session_lifetime_mark")).toBe(0)
+      expect(count(f.db, "session_fingerprint_key")).toBe(0) // The key is created by the owner binding, not by installation.
+    } finally { f.close() }
+  } finally { s.done() }
+})
+
+test("an intact Store is not touched by a later open, with or without the opt-in: no DDL, the same generation and objects, admission kept", () => {
+  const s = scratch()
+  try {
+    const first = openAt(s.dir, INSTALL)
+    const before = { generation: generation(first.db), objects: objects(first.db) }
+    first.close()
+    for (const options of [INSTALL, undefined, INSTALL, undefined]) {
+      const again = openAt(s.dir, options)
+      try {
+        expect(generation(again.db)).toBe(before.generation)
+        expect(objects(again.db)).toEqual(before.objects)
+        expect(classificationAdmitted(again.connection)).toBe(true)
+        expect(again.store.sessionMarkInstall().status).toBe(options ? "installed" : "not-requested")
+      } finally { again.close() }
+    }
+  } finally { s.done() }
+})
+
+test("only a Store whose own constructor installed the objects has a key: it is created once, shared by every opener, and returned as copies", () => {
+  const s = scratch()
+  try {
+    const f = openAt(s.dir, INSTALL)
+    const g = openAt(s.dir, INSTALL)
+    const plain = openAt(s.dir)
+    try {
+      const first = f.store.loadSessionFingerprintKey()
+      if (first.status !== "ready") throw new Error("key unavailable")
+      expect(first.key.length).toBe(32)
+      expect(Buffer.from(first.keyId).equals(Buffer.from(sessionKeyId(first.key)))).toBe(true)
+      const stored = keyRows(f.db)
+      expect(stored.length).toBe(1)
+      expect(Buffer.from(stored[0]!.key).equals(Buffer.from(first.key))).toBe(true)
+      // A second opener, another connection of the same file, gets the same key and creates no second row.
+      const second = g.store.loadSessionFingerprintKey()
+      expect(second.status === "ready" && Buffer.from(second.key).equals(Buffer.from(first.key))).toBe(true)
+      expect(keyRows(f.db).length).toBe(1)
+      // The arrays are the caller's: zeroing them changes neither the stored row nor the next answer.
+      first.key.fill(0)
+      const third = f.store.loadSessionFingerprintKey()
+      expect(third.status === "ready" && third.key.some(byte => byte !== 0)).toBe(true)
+      expect(Buffer.from(keyRows(f.db)[0]!.key).equals(Buffer.from(second.status === "ready" ? second.key : new Uint8Array()))).toBe(true)
+      // The objects now exist for the plain Store too, but it never installed them, so it has no key to load.
+      expect(plain.store.loadSessionFingerprintKey()).toEqual({ status: "off", reason: "schema-unavailable" })
+    } finally { f.close(); g.close(); plain.close() }
+  } finally { s.done() }
+})
+
+test("a defective object is never repaired: tracking is off, the Store opens and writes as before, and the next open tries again", () => {
+  const s = scratch()
+  try {
+    const f = openAt(s.dir)
+    f.db.exec("CREATE TABLE session_lifetime_mark(subject TEXT NOT NULL, note TEXT)") // Foreign: lacks the pinned definition.
+    f.close()
+    const g = openAt(s.dir, INSTALL)
+    try {
+      expect(g.store.sessionMarkInstall()).toEqual({ status: "off", reason: "defective" })
+      expect(g.store.loadSessionFingerprintKey()).toEqual({ status: "off", reason: "schema-unavailable" })
+      // Nothing was created, altered or dropped: the foreign table is as it was and no trigger or key table appeared.
+      expect(objects(g.db).map(row => row.name)).toEqual(["session_lifetime_mark"])
+      expect(g.store.record(actor("A"), undefined, { kind: "claim", statement: "written regardless" }).kind).toBe("claim")
+      g.db.exec("DROP TABLE session_lifetime_mark")
+    } finally { g.close() }
+    const h = openAt(s.dir, INSTALL)
+    try { expect(h.store.sessionMarkInstall()).toEqual({ status: "installed" }) } finally { h.close() }
+  } finally { s.done() }
+})
+
+test("an adapter that cannot be retired never installs: marks could not be written there, so nothing is created", () => {
+  const s = scratch()
+  try {
+    const seen: string[] = []
+    const f = openAt(s.dir, INSTALL, real => ({ get inTransaction() { return real.inTransaction }, exec: sql => { seen.push(sql); return real.exec(sql) }, prepare: sql => { seen.push(sql); return real.prepare(sql) } }))
+    try {
+      expect(f.store.sessionMarkInstall()).toEqual({ status: "off", reason: "adapter" })
+      expect(f.store.loadSessionFingerprintKey()).toEqual({ status: "off", reason: "schema-unavailable" })
+      expect(objects(f.db)).toEqual([])
+      expect(seen.some(sql => /session_lifetime_mark|session_fingerprint_key|loom_session_mark/.test(sql))).toBe(false)
+    } finally { f.close() }
+  } finally { s.done() }
+})
+
+test("a mandatory failure inside the installation that left the transaction open is rolled back to its savepoint: tracking off, the Store opens", () => {
+  const s = scratch()
+  try {
+    const f = openAt(s.dir, INSTALL, faulty({ exec: sql => { if (sql.includes("CREATE TABLE IF NOT EXISTS session_lifetime_mark(")) throw ioFailure() } }))
+    try {
+      expect(f.store.sessionMarkInstall()).toEqual({ status: "off", reason: "storage" })
+      // The key table that came first in the same installation went with it: the Store is exactly as it was.
+      expect(objects(f.db)).toEqual([])
+      expect(f.db.inTransaction).toBe(false)
+      expect(f.store.record(actor("A"), undefined, { kind: "claim", statement: "written regardless" }).kind).toBe("claim")
+    } finally { f.close() }
+    const g = openAt(s.dir, INSTALL)
+    try { expect(g.store.sessionMarkInstall()).toEqual({ status: "installed" }) } finally { g.close() }
+  } finally { s.done() }
+})
+
+test("a local DDL failure is a defective installation, rolled back whole", () => {
+  const s = scratch()
+  try {
+    const f = openAt(s.dir, INSTALL, faulty({ exec: sql => { if (sql.includes("CREATE TRIGGER IF NOT EXISTS session_lifetime_mark_focus_update")) throw localFailure() } }))
+    try {
+      expect(f.store.sessionMarkInstall()).toEqual({ status: "off", reason: "defective" })
+      expect(objects(f.db)).toEqual([])
+      expect(f.store.record(actor("A"), undefined, { kind: "claim", statement: "written regardless" }).kind).toBe("claim")
+    } finally { f.close() }
+  } finally { s.done() }
+})
+
+test("a transaction that SQLite itself ended fails the constructor as its own storage failures do, and leaves nothing behind", () => {
+  const s = scratch()
+  try {
+    // SQLite ends the transaction when it is full: it rolls everything back, so there is no savepoint to undo and nothing to keep.
+    const issued: string[] = []
+    let ended = false
+    const failure = thrown(() => openAt(s.dir, INSTALL, real => ({
+      get inTransaction() { return real.inTransaction }, retire: () => real.retire(),
+      exec: sql => {
+        if (ended) issued.push(sql)
+        if (!ended && sql.includes("CREATE TABLE IF NOT EXISTS session_lifetime_mark(")) { real.exec("ROLLBACK"); ended = true; throw fullFailure() }
+        return real.exec(sql)
+      },
+      prepare: sql => { if (ended) issued.push(sql); return real.prepare(sql) },
+    })))
+    expect(failure).toBeInstanceOf(Error)
+    // The constructor stops at once: it makes no further statement on the ended transaction (no more DDL, no generation read, no COMMIT) but its own rollback.
+    expect(issued).toEqual(["ROLLBACK"])
+    const g = openAt(s.dir)
+    try {
+      expect(objects(g.db)).toEqual([])
+      expect(g.store.record(actor("A"), undefined, { kind: "claim", statement: "the file is usable" }).kind).toBe("claim")
+    } finally { g.close() }
+  } finally { s.done() }
+})
+
+test("a failed savepoint cleanup fails the constructor with a fixed error that carries no nested value, and the file stays usable", () => {
+  const s = scratch()
+  try {
+    const failure = thrown(() => openAt(s.dir, INSTALL, faulty({ exec: sql => {
+      if (sql.includes("CREATE TABLE IF NOT EXISTS session_lifetime_mark(")) throw ioFailure()
+      if (sql === "ROLLBACK TO loom_session_mark_schema") throw ioFailure()
+    } })))
+    expect(failure).toBeInstanceOf(SessionMarkWriteError)
+    const error = failure as SessionMarkWriteError
+    expect(error.code).toBe("SESSION_MARK_WRITE_FAILED")
+    expect(error.cause).toBeUndefined()
+    expect(JSON.stringify(error)).not.toMatch(/session_|IOERR|injected/)
+    const g = openAt(s.dir)
+    try {
+      expect(objects(g.db)).toEqual([])
+      expect(g.store.record(actor("A"), undefined, { kind: "claim", statement: "the file is usable" }).kind).toBe("claim")
+    } finally { g.close() }
+  } finally { s.done() }
+})
+
+test("a key transaction whose rollback cannot be confirmed retires the shared adapter through the Store's containment and throws the fixed error", () => {
+  const s = scratch()
+  try {
+    let armed = false
+    const f = openAt(s.dir, INSTALL, real => ({
+      get inTransaction() { return real.inTransaction },
+      retire: () => real.retire(),
+      exec: sql => {
+        if (armed && sql === "ROLLBACK") throw ioFailure() // The key transaction's own rollback fails and the transaction stays open.
+        return real.exec(sql)
+      },
+      prepare: sql => {
+        const prepared = real.prepare(sql)
+        if (!armed || !sql.startsWith("INSERT OR IGNORE INTO session_fingerprint_key")) return prepared
+        return { get: prepared.get, all: prepared.all, run: () => { throw ioFailure() } }
+      },
+    }))
+    try {
+      armed = true
+      const failure = thrown(() => f.store.loadSessionFingerprintKey())
+      expect(failure).toBeInstanceOf(SessionMarkWriteError)
+      expect((failure as SessionMarkWriteError).code).toBe("SESSION_MARK_ROLLBACK_UNCONFIRMED")
+      expect((failure as SessionMarkWriteError).cause).toBeUndefined()
+      expect(thrown(() => f.connection.inTransaction)).toBeInstanceOf(SqlAdapterRetiredError) // Retired: every sharer fails closed.
+      // The force-close released the write lock the open transaction held: another connection can take it.
+      const other = new Database(f.path)
+      try { other.exec("BEGIN IMMEDIATE"); other.exec("ROLLBACK") } finally { other.close(true) }
+    } finally { f.close() }
+  } finally { s.done() }
+})
+
+test("an ordinary failure of the key transaction is a fixed off reason and touches nothing else", () => {
+  const s = scratch()
+  try {
+    let inserts = 0
+    const f = openAt(s.dir, INSTALL, real => ({
+      get inTransaction() { return real.inTransaction }, retire: () => real.retire(), exec: sql => real.exec(sql),
+      prepare: sql => {
+        const prepared = real.prepare(sql)
+        if (!sql.startsWith("INSERT OR IGNORE INTO session_fingerprint_key")) return prepared
+        return { get: prepared.get, all: prepared.all, run: () => { inserts++; throw ioFailure() } }
+      },
+    }))
+    try {
+      expect(f.store.loadSessionFingerprintKey()).toEqual({ status: "off", reason: "storage-error" })
+      expect(inserts).toBe(1)
+      expect(f.db.inTransaction).toBe(false)
+      expect(keyRows(f.db)).toEqual([])
+      expect(f.store.record(actor("A"), undefined, { kind: "claim", statement: "still writes" }).kind).toBe("claim")
+    } finally { f.close() }
+  } finally { s.done() }
+})
+
+test("a connection that is already open when the constructor installs keeps its writes, and revalidates its classification without error", () => {
+  const s = scratch()
+  try {
+    const open = openAt(s.dir)
+    const installing = openAt(s.dir, INSTALL)
+    try {
+      expect(classificationAdmitted(open.connection)).toBe(false) // The generation moved once: a bounded reader on it must revalidate first.
+      expect(() => assertClassification(open.connection)).not.toThrow() // The new objects are not classification objects.
+      expect(classificationAdmitted(open.connection)).toBe(true)
+      expect(open.store.record(actor("A"), undefined, { kind: "claim", statement: "still writes" }).kind).toBe("claim")
+      expect(installing.store.record(actor("B"), undefined, { kind: "claim", statement: "also writes" }).kind).toBe("claim")
+    } finally { open.close(); installing.close() }
+  } finally { s.done() }
+})
+
+// ---- older writers ------------------------------------------------------------------------------------------------------------------
+
+/** A selection of `session` by the current Store that carries a direct focus mark (synthetic bytes: the install path under test does not derive one). */
+function markFocus(f: Open, session: string, actionId: string) {
+  const key = f.store.loadSessionFingerprintKey()
+  if (key.status !== "ready") throw new Error("key unavailable")
+  f.store.select(session, { action_id: actionId }, { author: { fp: new Uint8Array(32).fill(7), keyId: key.keyId } })
+}
+const focusMarks = (db: Database) => (db.query("SELECT subject_id FROM session_lifetime_mark WHERE subject='focus' ORDER BY subject_id").all() as { subject_id: string }[]).map(row => row.subject_id)
+
+for (const [label, make] of [
+  ["3f08da9", (db: Database) => new Earliest(db) as unknown as OldWriter],
+  ["c9ffcfa", (db: Database) => new Baseline(db, "isolated-fixture") as unknown as OldWriter],
+] as const) {
+  test(`the frozen ${label} writer that is already open when the constructor installs keeps writing, and its focus writes fire the triggers`, () => {
+    const s = scratch()
+    try {
+      const primary = { session_id: "P", agent: "primary" }
+      const path = join(s.dir, "ledger.sqlite")
+      const oldDb = new Database(path)
+      const old = make(oldDb) // Constructed before the change: its statements and schema view predate the private objects.
+      const action = old.create("Legacy", "Stored only", primary)
+      old.select("Q", { action_id: action.id })
+      old.observe(primary, undefined, { phase: "before" })
+      expect(version(oldDb)).toBe(1)
+      // The current build opens the same file with the opt-in: it upgrades to version 2 and installs the objects in one transaction.
+      const current = openAt(s.dir, INSTALL)
+      try {
+        expect(current.store.sessionMarkInstall()).toEqual({ status: "installed" })
+        expect(version(current.db)).toBe(2)
+        markFocus(current, "P", action.id)
+        markFocus(current, "Q", action.id)
+        expect(focusMarks(current.db)).toEqual(["P", "Q"])
+        // The still-open old writer carries on across the schema change and never errors; its focus insert, update and clear remove the mark.
+        old.select("P", { action_id: action.id })
+        expect(focusMarks(current.db)).toEqual(["Q"])
+        old.select("Q", undefined)
+        expect(focusMarks(current.db)).toEqual([])
+        old.observe(primary, undefined, { phase: "after" })
+        old.create("Another", "goal", { session_id: "R", agent: "peer" })
+        expect(focusMarks(current.db)).toEqual([])
+        expect(inspectSessionMarkSchema(current.connection)).toBe("intact")
+      } finally { current.close(); oldDb.close(true) }
+    } finally { s.done() }
+  })
+}
+type OldWriter = {
+  create(title: string, goal: string, actor: { session_id: string; agent: string }): { id: string }
+  select(session: string, focus?: { action_id: string }): unknown
+  observe(actor: { session_id: string; agent: string }, focus: undefined, data: Record<string, unknown>): unknown
+}
+
+test("a frozen older writer that reopens a Store the current constructor opened refuses it by version, exactly as before this change, and modifies nothing", () => {
+  // Both frozen writers accept only versions 0 and 1; the current constructor has set 2 for every Store it opened since version 2 existed.
+  // That refusal does not depend on the private objects: it is the same with and without the opt-in.
+  const s = scratch()
+  try {
+    for (const options of [undefined, INSTALL]) {
+      rmSync(join(s.dir, "ledger.sqlite"), { force: true })
+      for (const name of readdirSync(s.dir)) rmSync(join(s.dir, name), { force: true })
+      const current = openAt(s.dir, options)
+      current.store.record(actor("A"), undefined, { kind: "claim", statement: "written by the current build" })
+      const marksBefore = objects(current.db)
+      current.close()
+      for (const make of [(db: Database) => new Earliest(db), (db: Database) => new Baseline(db, "isolated-fixture")]) {
+        const db = new Database(join(s.dir, "ledger.sqlite"))
+        try {
+          expect(String(thrown(() => make(db)))).toMatch(/Unsupported Loom Action database version; existing data was not modified/)
+          expect(objects(db)).toEqual(marksBefore)
+          expect(version(db)).toBe(2)
+        } finally { db.close(true) }
+      }
+    }
+  } finally { s.done() }
+})
+
+test("a current writer without the opt-in reopens a Store whose objects exist, writes it as before, and its focus writes fire the triggers", () => {
+  const s = scratch()
+  try {
+    const first = openAt(s.dir, INSTALL)
+    const action = first.store.create("Synthetic", "goal", actor("P"))
+    markFocus(first, "P", action.id)
+    expect(focusMarks(first.db)).toEqual(["P"])
+    first.close()
+    const again = openAt(s.dir) // What an installed build without the opt-in is: the same statements as before this change.
+    try {
+      expect(again.store.sessionMarkInstall()).toEqual({ status: "not-requested" })
+      expect(version(again.db)).toBe(2)
+      expect(focusMarks(again.db)).toEqual(["P"]) // Reopening alone removes nothing.
+      again.store.select("P", { action_id: action.id }) // An untracked write of the selection: the trigger removes the mark.
+      expect(focusMarks(again.db)).toEqual([])
+      expect(again.store.record(actor("P"), { action_id: action.id }, { kind: "claim", statement: "written" }).kind).toBe("claim")
+      expect(inspectSessionMarkSchema(again.connection)).toBe("intact")
+    } finally { again.close() }
+  } finally { s.done() }
+})
+
+test("the opt-in is passed by no production source, and no source file other than the Store constructor names the installer", () => {
+  const root = join(import.meta.dir, "..")
+  const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
+  const code = (file: string) => readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "") // comments describe the option; only code can read or build it
+  const naming = (pattern: RegExp) => sources.filter(file => pattern.test(code(file))).map(file => file.slice(root.length + 1)).sort()
+  // The option is read in the Store constructor and nowhere else: no other source reads or builds it.
+  expect(naming(/sessionMarks/)).toEqual([join("src", "store.ts")])
+  expect(naming(/installSessionMarksForStore|installSessionMarkSchema/)).toEqual([join("src", "session-lifetime-marks.ts"), join("src", "session-mark-capture.ts"), join("src", "store.ts")])
+  // The one production construction passes no fourth argument, so every installed build runs the constructor exactly as before.
+  expect(readFileSync(join(root, "src", "plugin.ts"), "utf8")).toMatch(/new Store\(actionSQL, projectScope, !semanticOwner\)/)
+  expect(naming(/new Store\(/).filter(file => file !== join("src", "plugin.ts"))).toEqual([])
+})

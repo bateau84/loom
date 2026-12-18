@@ -8,6 +8,7 @@ timestamp: 2026-11-27T00:00:00Z
 
 ## 2026-12-18
 
+- Added the [testing guide](/docs/user-docs/testing.md) entries for the qualification-only ADR-014 F3a opt-in Store installation of the private Session-mark objects and the owner binding that supplies event-time author marks through the shared placement reader. Both are default off, reachable from no installed build and no capability, so no user guide changed.
 - Extended the [testing guide](/docs/user-docs/testing.md) entry for the isolated ADR-014 F3a capture plumbing to the collaboration writers (rule 3.5) over the Store's shared rollback containment, with the rule 3.5 system-actor exclusion, and added the two session-mark modules to the reload test's copied module list. Still default off with no production caller, so no user guide changed.
 - Added the real-Store proof of the isolated ADR-014 F3a capture plumbing to the [testing guide](/docs/user-docs/testing.md). The plumbing is default off, supplies no production argument and changes no documented behavior, so no user guide changed.
 

@@ -1,0 +1,157 @@
+/**
+ * ADR-014 F3a owner binding: the one place that turns a bound Store and a bound shared reader into the capture arguments the Store's and
+ * the Collaboration's write paths already accept (`src/session-mark-capture.ts`). QUALIFICATION ONLY and DEFAULT OFF: no module under `src/`
+ * imports this file (a test enforces it, as it does for `placement-qualification.ts`), `server.ts` and the package entry do not export it,
+ * and there is no parameter, option, environment variable, configuration key or host capability that reaches it. The ADR-012 capability
+ * `session-fingerprint-read` is not listed for any host profile, and listing it is a reviewed table change that this file does not make.
+ * A later composition has to import it on purpose; until it does, no installed build can write a mark.
+ *
+ * What it owns, and nothing more:
+ *  - Binding (rule 3.2, section 1 "Decided once"). It is on only if all three hold when it binds, and never changes afterwards:
+ *    the shared reader is `ready`; the Store's constructor installed the private objects (`Store.sessionMarkInstall()`); and the key row was
+ *    created and loaded (`Store.loadSessionFingerprintKey()`, once, in its own transaction, after the reader is bound and before any capture).
+ *    Otherwise it is off with a fixed reason and every capture below is `undefined`, so the caller passes nothing and the Store records
+ *    exactly as before.
+ *  - Key lifetime. K is held only here, in memory, as the owner's own copy. `close()`, or the abort of the lifetime it was bound with, zeroes
+ *    it and turns the owner off for good. It is never read from the Store again and never rotated here.
+ *  - The event-time author fingerprint (rules 3.1 and 3.5). For the actor of one write, from the native facts the caller has just read for
+ *    that very Session: one `readLookup` snapshot of the shared reader, which admits the Session by the same predicate as placement before
+ *    any slug is projected; then F1's HMAC over id, slug and creation time. Nothing is cached: every capture reads again, so a replacement
+ *    of the same ID never inherits a fingerprint, and no native record, slug, fingerprint or reader result outlives the call.
+ *  - The typed capture arguments of the four write shapes. Everything else the Store needs is already the Store's or the Collaboration's:
+ *    it judges and copies the selection (rule 3.3) and copies the origins of the closed `ref:` list (rule 3.5) inside the record's own
+ *    transaction. This module never reads or writes a mark.
+ *
+ * Failure classes (rule 3.2). A binding that cannot be on is `off`, never an error that stops a record. At an event, every optional miss
+ * (the native record is for another Session, the Session is not admitted, the reader is latched or unavailable, an input is invalid)
+ * is a capture with no `author`: the record is still written, no direct mark exists and nothing is blocked. A thrown error at an event is
+ * a defect and surfaces. The only error at bind time that is not an `off` is the fixed one the Store throws when its own key transaction
+ * could not be confirmed rolled back (the adapter is then retired); a wrong argument is a `TypeError` with a fixed message.
+ *
+ * Private handling (OC-003). `state()`, every capture and every error carry no key, fingerprint, Session ID, slug or creation time beyond
+ * the fingerprint bytes the Store must store. Nothing is logged. The owner holds no per-event state.
+ */
+import { computeSessionFingerprint } from "./session-fingerprint.js"
+import type { FinishMarkCapture, OriginMarkCapture, RecordMarkCapture, SessionMarkAuthor, SessionMarkCapture } from "./session-mark-capture.js"
+import type { Store } from "./store.js"
+
+/** Why the owner is off, fixed codes only. `closed` is final. */
+export type SessionMarkOwnerOffReason = "reader-unavailable" | "schema-unavailable" | "key-unavailable" | "closed"
+export type SessionMarkOwnerState = Readonly<{ status: "on" }> | Readonly<{ status: "off"; reason: SessionMarkOwnerOffReason }>
+
+/** One native Session record as the shared reader's lookup takes it: `id`, `projectID`, `location.directory`, `time.created` and `time.updated`. */
+export type NativeSessionRecord = Readonly<Record<string, unknown>>
+/**
+ * The part of the shared reader (`SharedReader`, `src/placement-reader.ts`) this owner uses, and nothing else: whether it is ready, and the ordinary
+ * lookup of one request. The reader's own type satisfies it structurally (the tests bind the real reader through it), so this file imports no
+ * placement module: the reader and its lookups keep the importers their static tests pin.
+ */
+export type SessionMarkReader = Readonly<{
+  state(): "ready" | "latched" | "disposed"
+  readLookup(
+    request: Readonly<{ kind: "ordinary"; sessions: readonly NativeSessionRecord[] }>, projectID: string,
+  ): Readonly<{
+    lookup: Readonly<{ available: false }> | Readonly<{ available: true; results: ReadonlyMap<string, Readonly<{ state: "slug"; slug: string }> | Readonly<{ state: "mismatch" }>> }>
+  }>
+}>
+
+export type SessionMarkOwnerBinding = Readonly<{
+  /** Constructed with `{ sessionMarks: "install" }`; this binding creates and loads its key. */
+  store: Store
+  /** Already bound by the owner of the placement reader; this module never binds, disposes or latches it. */
+  reader: SessionMarkReader
+  /** The owner's project, as the placement check takes it. */
+  projectID: string
+  /** The owner's lifetime: when it aborts, the key is zeroed and the owner is off. */
+  lifetime: AbortSignal
+}>
+
+/**
+ * Every method returns `undefined` when the owner is off, so a caller can pass the result straight through: the Store and the Collaboration
+ * treat an omitted capture as "no tracking". Each method that takes a native record takes the Session it is for as well, and the record
+ * must be that Session's own: a record for another Session gives a capture with no author, never another Session's fingerprint.
+ */
+export type SessionMarkOwner = Readonly<{
+  state(): SessionMarkOwnerState
+  /**
+   * For a write whose capture is `SessionMarkCapture`: `Store.create`, `Store.select`, `Store.savePlan`, `Store.startObservation` and the
+   * Collaboration's `ask`, `answer` and `complete`. `session` is the actor (the Plan's saver for a Plan save). `native` is that Session's
+   * native record, read by the caller at this event and validated by it.
+   */
+  author(session: string, native: NativeSessionRecord): SessionMarkCapture | undefined
+  /** For `Store.record` and the Collaboration's `reopen`: as `author`, plus how the Action was obtained (the caller's own knowledge). */
+  record(session: string, native: NativeSessionRecord, provenance: RecordMarkCapture["provenance"]): RecordMarkCapture | undefined
+  /** For `Store.finishObservation`: a matched finish copies its start's marks and takes no fingerprint. */
+  finish(): FinishMarkCapture | undefined
+  /** For a record with no actor (`bindRespondent`, `annotateAnswerHandoff`): only the permitted copies of the origins it names. */
+  origin(): OriginMarkCapture | undefined
+  /** Zeroes the key and turns the owner off for good. Idempotent. */
+  close(): void
+}>
+
+const FIXED_BINDING_ERROR = "Invalid Session mark owner binding"
+
+function createdOf(native: NativeSessionRecord): unknown {
+  const time = native.time
+  return typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
+}
+
+export function bindSessionMarkOwner(binding: SessionMarkOwnerBinding): SessionMarkOwner {
+  const { store, reader, projectID, lifetime } = binding
+  if (typeof store?.sessionMarkInstall !== "function" || typeof store.loadSessionFingerprintKey !== "function"
+    || typeof reader?.readLookup !== "function" || typeof reader.state !== "function"
+    || typeof projectID !== "string" || projectID.length === 0 || !(lifetime instanceof AbortSignal)) throw new TypeError(FIXED_BINDING_ERROR)
+
+  let state: SessionMarkOwnerState = { status: "on" }
+  let key: Uint8Array | undefined
+  const turnOff = (reason: SessionMarkOwnerOffReason) => { state = Object.freeze({ status: "off", reason }); key = undefined }
+
+  const close = () => {
+    lifetime.removeEventListener("abort", close)
+    key?.fill(0)
+    turnOff("closed")
+  }
+
+  if (lifetime.aborted) turnOff("closed")
+  else if (reader.state() !== "ready") turnOff("reader-unavailable")
+  else if (store.sessionMarkInstall().status !== "installed") turnOff("schema-unavailable")
+  else {
+    const loaded = store.loadSessionFingerprintKey()
+    if (loaded.status !== "ready") turnOff("key-unavailable")
+    else {
+      key = loaded.key // The Store's copy is this owner's now. Its key ID is recomputed by F1 for every fingerprint, from this same K.
+      lifetime.addEventListener("abort", close, { once: true })
+    }
+  }
+
+  /** Rule 3.1 at this event: one admitted snapshot for this Session, then F1. `undefined` is an optional miss. */
+  const authorAtEvent = (session: string, native: NativeSessionRecord): SessionMarkAuthor | undefined => {
+    const held = key
+    if (!held || native?.id !== session) return undefined
+    const { lookup } = reader.readLookup({ kind: "ordinary", sessions: [native] }, projectID)
+    if (!lookup.available) return undefined
+    const entry = lookup.results.get(session)
+    if (entry?.state !== "slug") return undefined // absent, not admitted, or a different creation time: never a fingerprint
+    const result = computeSessionFingerprint(held, { id: session, slug: entry.slug, timeCreated: createdOf(native) })
+    return result.kind === "fingerprint" ? result.fingerprint : undefined
+  }
+
+  const on = () => state.status === "on"
+  const owner: SessionMarkOwner = {
+    state: () => state,
+    author(session, native) {
+      if (!on()) return undefined
+      const author = authorAtEvent(session, native)
+      return author ? { author } : {}
+    },
+    record(session, native, provenance) {
+      if (!on()) return undefined
+      const author = authorAtEvent(session, native)
+      return author ? { author, provenance } : { provenance }
+    },
+    finish: () => (on() ? { copy: true } : undefined),
+    origin: () => (on() ? { copy: true } : undefined),
+    close,
+  }
+  return Object.freeze(owner)
+}

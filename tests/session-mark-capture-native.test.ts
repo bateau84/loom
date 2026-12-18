@@ -1150,14 +1150,16 @@ test("by default the Store runs no mark statement, reads no mark and records exa
   } finally { prepared.close(); bare.close() }
 })
 
-test("the Store constructor still creates no private object and no production source supplies a capture argument", () => {
+test("the Store constructor creates no private object by default and no production source supplies a capture argument", () => {
   const f = open({ schema: false })
   try { expect(rows(f, "SELECT name FROM sqlite_schema WHERE name LIKE 'session\\_%' ESCAPE '\\'")).toEqual([]) } finally { f.close() }
-  // Not activated: only the Store and its collaboration writer reach the capture module, and only the capture module reaches the mark module.
+  // Not activated: only the Store, its collaboration writer and the qualification-only owner binding (types only; no source imports that) reach the
+  // capture module, and only the capture module reaches the mark module.
   const root = join(import.meta.dir, "..")
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
-  expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "store.ts")])
+  expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "session-mark-owner.ts"), join("src", "store.ts")])
+  expect(importers("session-mark-owner")).toEqual([])
   expect(importers("session-lifetime-marks")).toEqual([join("src", "session-mark-capture.ts")])
   // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "answer-resume.ts", "question-routing.ts", "workspaces.ts"]) {

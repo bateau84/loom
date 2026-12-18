@@ -1,11 +1,14 @@
 /**
  * ADR-014 F3a, Store-side capture plumbing only (rules 3.1 to 3.3, "Rules by record"): what the Store writes beside a record, a selection
- * or a Plan revision when a caller **explicitly supplies** private marks. Isolated preparation: DEFAULT OFF and NOT ACTIVATED.
+ * or a Plan revision when a caller **explicitly supplies** private marks. DEFAULT OFF and NOT ACTIVATED in any installed build.
  *
  *  - Every Store entry point takes its marks as an optional last argument. Omitted, the Store runs exactly the statements it ran before:
- *    no savepoint, no schema probe, no mark read. Nothing constructs a capture argument outside tests: no plugin handler, hook, reader,
- *    capability, startup step or Store constructor does. The private objects are created by `installSessionMarkSchema`, which the
- *    Store constructor does not call, so a Store without them records exactly as before (a capture on it writes no mark).
+ *    no savepoint, no schema probe, no mark read. Nothing constructs a capture argument outside tests and the qualification-only owner
+ *    binding (`src/session-mark-owner.ts`, imported by no production source): no plugin handler, hook, capability or startup step does.
+ *    The private objects are created by `installSessionMarkSchema`, which only the Store constructor's opt-in
+ *    (`new Store(db, scope, refuse, { sessionMarks: "install" })`, through `installSessionMarksForStore`) calls, inside its one transaction.
+ *    A Store constructed without the opt-in, which is every production Store, creates nothing and records exactly as before (a capture
+ *    on it writes no mark).
  *  - The Store never reads a native record, a slug or a key. The caller supplies the author's fingerprint and key ID (F1 computes them,
  *    F2 reads the inputs); a mark of a different record is copied from the Store's own earlier mark, never recomputed.
  *  - Marks are written in the record's own write transaction through `writeSessionMarks`, so a mandatory failure (busy, I/O, full,
@@ -25,10 +28,12 @@
 import { timingSafeEqual } from "node:crypto"
 import type { Focus } from "./model.js"
 import {
-  SessionMarkCleanupError, planMarkSubjectId, readSessionMark, writeSessionMarks,
-  type MarkBasis, type MarkWriteResult, type SessionMark, type SessionMarkInput, type StoredMark,
+  SessionMarkCleanupError, ensureSessionFingerprintKey, installSessionMarkSchema, planMarkSubjectId, readSessionMark, writeSessionMarks,
+  type MarkBasis, type MarkWriteResult, type SessionKeyResult, type SessionMark, type SessionMarkInput, type StoredMark,
 } from "./session-lifetime-marks.js"
 import type { RetirableSQL, SQL } from "./store.js"
+
+export type { SessionKeyResult }
 
 const FP_BYTES = 32
 const KEY_ID_BYTES = 8
@@ -106,6 +111,54 @@ export function containUnconfirmedRollback(db: SQL, invalidateWitness: (reason: 
   try { (db as Partial<RetirableSQL>).retire?.() } catch { /* retire never throws; a foreign one must not replace the fixed error. */ }
   try { invalidateWitness("rollback-unconfirmed") } catch { /* The adapter is already retired. */ }
   return new SessionMarkWriteError("rollback-unconfirmed")
+}
+
+/**
+ * Whether a Store carries the private mark objects, as a fixed code and nothing else (ADR-014 integration hold 1, "Installation failure"):
+ *  - `not-requested`: the Store was constructed without the opt-in, which is every production Store. It created nothing.
+ *  - `installed`: every object is present and exactly as defined; the generation the constructor published already includes them.
+ *  - `off`: tracking is off for this Store, which opens and writes records exactly as before. `adapter`: the connection cannot be retired, so
+ *    marks could never be written and nothing was created. `defective`: an object exists that differs from its definition, or one could not
+ *    be created locally; the installation was rolled back. `storage`: a mandatory failure inside the installation while the constructor's
+ *    transaction was still open; the installation savepoint was rolled back. Nothing is repaired, dropped or rewritten, and the next open tries again.
+ */
+export type SessionMarkInstall =
+  | Readonly<{ status: "not-requested" }>
+  | Readonly<{ status: "installed" }>
+  | Readonly<{ status: "off"; reason: "adapter" | "defective" | "storage" }>
+
+/**
+ * The Store constructor's opt-in installation. Call it only inside the constructor's single `BEGIN IMMEDIATE`, after the existing DDL and
+ * before the schema generation is read, so that the installing connection publishes a generation that already includes the objects, and an
+ * intact Store runs no DDL and keeps its generation.
+ *
+ * Only a failure that leaves the transaction in an unknown state fails the constructor, as its own storage failures do: a failed savepoint
+ * cleanup (`SessionMarkWriteError`, fixed text and no nested error) and a transaction that SQLite itself already ended (the original error
+ * passes). A mandatory failure that left the transaction open has been rolled back to the installation savepoint by the installer, so the
+ * Store opens with tracking off.
+ */
+export function installSessionMarksForStore(db: SQL): SessionMarkInstall {
+  if (!markCaptureAvailable(db)) return { status: "off", reason: "adapter" }
+  try {
+    return installSessionMarkSchema(db) === "intact" ? { status: "installed" } : { status: "off", reason: "defective" }
+  } catch (error) {
+    if (error instanceof SessionMarkCleanupError) throw new SessionMarkWriteError()
+    if (db.inTransaction !== true) throw error
+    return { status: "off", reason: "storage" }
+  }
+}
+
+/**
+ * ADR-014 section 1: creates the one key row if it is missing and loads it, in the helper's own transaction, never nested. Call it only for
+ * a Store that is `installed`. Every ordinary failure is a fixed `off` reason. A rollback of that transaction that failed and left it open
+ * is the one exception: `contain` (the Store's `containUnconfirmedRollback`) decides whether the adapter must be retired, and its fixed
+ * error is thrown, so a caller never gets a connection that may still hold the write lock back as in service.
+ */
+export function loadSessionKey(db: SQL, contain: () => SessionMarkWriteError): SessionKeyResult {
+  try { return ensureSessionFingerprintKey(db) } catch (error) {
+    if (error instanceof SessionMarkCleanupError) throw contain()
+    throw error
+  }
 }
 
 /** Converts the helper's cleanup failure, whose `cause` and `original` are nested errors, into the fixed error. Everything else passes. */
