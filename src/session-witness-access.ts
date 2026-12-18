@@ -14,10 +14,22 @@
  * never from a fresh read: a start this instance never witnessed gives an unbound finish. `tracking: false` sends `attribution: null`;
  * exclusion by binding and window still applies, because it needs no fingerprint.
  *
- * Family. On a first page only, the witness-only parent and children (ADR-005 section B): a link is sent when the target is in the
- * answer's own `issueAnswer` with T1 to T4, its witnessed journal is eligible now, at least one of its rows shows under ITS reference by the
- * same rules, and its handle is still current at the final release. Titles are null, always. A later page, and a fresh fallback, has
- * `parent: null` and `children: []`. These are links to witnessed journals, not a header grid and not a retained-family note.
+ * Verification. Every admitted row of the Session is verified against the committed ledger BEFORE any row is excluded (ADR-005 section A,
+ * `SessionWitness.timeline`): the classification only decides what is shown, so an excluded row that changed still makes the page
+ * unavailable. The marks, the paired starts, the whole-witness verification, the family eligibility and the pages are read in one owner
+ * snapshot, in one synchronous block; nothing here is `async` and no snapshot is held across an await.
+ *
+ * Three entries, named by the caller (ARS-025 sections 4.1 and 4.2), because the body differs and the module must not infer it:
+ *  - `first`: an ordinary first O3 page. It carries the witness-only family links when the caller supplies the owner's reads of the parent and
+ *    children (`family`), or `null` when it has none to supply. A link is sent when the target is in the answer's own `issueAnswer` with T1
+ *    to T4, its witnessed journal is eligible now, at least one of its rows shows under ITS reference by the same rules, and its handle is
+ *    still current at the final release. Titles are null, always.
+ *  - `retained-fallback`: the fresh first page of a NEW O3 chain that answers a retained request whose Session is no longer admitted (steps
+ *    5a and 6). It never carries family links, whatever the caller holds: `parent: null`, `children: []`. It does not continue the retained
+ *    chain (the caller discards it), and its continuation is an O3 continuation.
+ *  - `continuation`: a later O3 page. No family either.
+ * The answer names the entry it served, so the route's page handling (ARS-025 4.1) cannot mistake a fallback for an ordinary first page.
+ * These are links to witnessed journals, not a header grid and not a retained-family note.
  *
  * Not here: statistics, counts, retained-family notes, recipients, dispatch, and anything from the retained journal (O3 never carries them).
  * The body contains no native ID, ledger `seq`, record ID, digest, fingerprint, reason or count.
@@ -25,7 +37,9 @@
 import { randomBytes } from "node:crypto"
 import type { SessionTimelinePosition } from "./engineering-history.js"
 import { releasedFact } from "./engineering-history.js"
+import { withOwnerSnapshots } from "./semantic-reader.js"
 import { directAuthorMarks, marksSinceFromStore, pairedStarts } from "./session-reference-marks.js"
+import { distinctReads } from "./session-reference-reads.js"
 import type { AdmittedRead, Handle64, Reference, SessionRegistry } from "./session-registry.js"
 import type { AdmittedRow, SessionWitness } from "./session-witness.js"
 import { classifyWitnessRow, prepareSession, type WitnessRow } from "./session-window.js"
@@ -50,8 +64,10 @@ export type WitnessPage = Readonly<{
   facts: readonly WitnessFact[]
   continuation: string | null
 }>
+/** Which kind of O3 page was served. It is for the route, never sent: the body has no such key. */
+export type WitnessEntry = "first" | "retained-fallback" | "continuation"
 export type WitnessAnswer =
-  | Readonly<{ status: "page"; body: WitnessPage }>
+  | Readonly<{ status: "page"; entry: WitnessEntry; body: WitnessPage }>
   /** A witness range revised under a continuation (ARS-025 4.2). */
   | Readonly<{ status: "changed" }>
   | Readonly<{ status: "unavailable" }>
@@ -59,9 +75,15 @@ export type WitnessAnswer =
 /** The owner's own native reads of the witness-only family of the viewed Session, for a first page. Each carries its observation (I3a). */
 export type WitnessFamilyReads = Readonly<{ parent?: AdmittedRead; children: readonly AdmittedRead[]; hPost: number }>
 
+/** The request, with its entry named. `family: null` on an ordinary first page is the caller saying it has no family reads: no link is sent. */
+export type WitnessRequest =
+  | Readonly<{ entry: "first"; handle: unknown; family: WitnessFamilyReads | null }>
+  | Readonly<{ entry: "retained-fallback"; handle: unknown }>
+  | Readonly<{ entry: "continuation"; handle: unknown; continuation: unknown }>
+
 export interface WitnessAccess {
   /** One O3 page for `handle`. Synchronous, so the answer, the guard and the release are one block. */
-  page(input: Readonly<{ handle: unknown; continuation?: unknown; family?: WitnessFamilyReads }>): WitnessAnswer
+  page(input: WitnessRequest): WitnessAnswer
 }
 
 type Shown = ReadonlyMap<number, "attributed" | "qualified">
@@ -106,13 +128,14 @@ export function createWitnessAccess(deps: { db: SQL; registry: SessionRegistry; 
   const familyLinks = (viewed: string, family: WitnessFamilyReads | undefined): { parent: WitnessIdentity | null; children: WitnessIdentity[] } => {
     const none = { parent: null, children: [] as WitnessIdentity[] }
     if (!family || !deps.witness.hasRows(viewed)) return none
-    const reads = [...(family.parent ? [family.parent] : []), ...family.children].slice(0, WITNESS_FAMILY_BOUND - 1).filter(read => read.id !== viewed)
+    // A child met twice is one read: the registry takes an observation once per ID and would refuse the whole answer (distinctReads).
+    const reads = distinctReads([...(family.parent ? [family.parent] : []), ...family.children].slice(0, WITNESS_FAMILY_BOUND - 1).filter(read => read.id !== viewed))
     if (reads.length === 0) return none
     let answer: ReturnType<SessionRegistry["issueAnswer"]>
     try { answer = deps.registry.issueAnswer({ reads, hPost: family.hPost, marksSince: marksSinceFromStore(deps.db) }) } catch { return none }
     if (answer.kind !== "issued") return none
     const linkOf = (read: AdmittedRead | undefined): WitnessIdentity | null => {
-      if (!read || !reads.includes(read) || !deps.witness.eligible(read.id)) return null
+      if (!read || !reads.some(known => known.id === read.id) || !deps.witness.eligible(read.id)) return null
       const issued = answer.byId.get(read.id)
       if (issued === undefined || issued.kind !== "issued") return null
       const reference = deps.registry.resolve(issued.handle)
@@ -129,41 +152,43 @@ export function createWitnessAccess(deps: { db: SQL; registry: SessionRegistry; 
   }
 
   const unavailable: WitnessAnswer = { status: "unavailable" }
+  const serve = (input: WitnessRequest): WitnessAnswer => {
+    if (!deps.registry.live()) return unavailable
+    const reference = deps.registry.resolve(input.handle)
+    if (reference === undefined || typeof input.handle !== "string") return unavailable
+    const handle = input.handle
+    let after: SessionTimelinePosition | undefined
+    if (input.entry === "continuation") {
+      const position = typeof input.continuation === "string" ? positions.get(input.continuation) : undefined
+      if (!position || position.handle !== handle) return unavailable
+      after = position.after
+    } else if (input.entry !== "first" && input.entry !== "retained-fallback") return unavailable
+    const shown = shownUnder(reference)
+    // The journal rule gives an O3 body only when the reference may show witnessed rows; otherwise the one unavailable answer.
+    if (shown === undefined || shown.size === 0) return unavailable
+    const tracking = deps.tracking()
+    // Every admitted row is verified first, then only the shown ones are projected (`SessionWitness.timeline`).
+    const page = deps.witness.timeline(reference.id, { ...(after ? { after } : {}), limit: WITNESS_PAGE_LIMIT }, row => shown.has(row.seq))
+    if (page.status !== "available") return page.reason === "revised" ? { status: "changed" } : unavailable
+    if (page.events.length === 0) return unavailable
+    const facts: WitnessFact[] = page.events.map(event => {
+      const fact = releasedFact(event)
+      const class_ = shown.get(event.seq)
+      return { kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent,
+        attribution: !tracking || class_ === undefined ? null : class_ === "attributed" ? "best-effort" : "provisional" }
+    })
+    // Only an ordinary first page reads the witness family; a later page and a retained fallback have none (ARS-025 4.2).
+    const family = input.entry === "first" ? familyLinks(reference.id, input.family ?? undefined) : { parent: null, children: [] as WitnessIdentity[] }
+    // The final guard, in the block that releases: a link whose generation was superseded meanwhile is dropped, never replaced by the new one.
+    const current = (link: WitnessIdentity | null) => link !== null && deps.registry.current(link.handle) ? link : null
+    const body: WitnessPage = { session: { handle, title: null }, scope: "this-instance", tracking, parent: current(family.parent),
+      children: family.children.filter(link => current(link) !== null), facts,
+      continuation: page.next_after === null ? null : remember({ handle, after: page.next_after }) }
+    return deps.registry.live() ? { status: "page", entry: input.entry, body } : unavailable
+  }
   return {
     page(input) {
-      try {
-        if (!deps.registry.live()) return unavailable
-        const reference = deps.registry.resolve(input.handle)
-        if (reference === undefined || typeof input.handle !== "string") return unavailable
-        const handle = input.handle
-        let after: SessionTimelinePosition | undefined
-        if (input.continuation !== undefined) {
-          const position = typeof input.continuation === "string" ? positions.get(input.continuation) : undefined
-          if (!position || position.handle !== handle) return unavailable
-          after = position.after
-        }
-        const shown = shownUnder(reference)
-        // The journal rule gives an O3 body only when the reference may show witnessed rows; otherwise the one unavailable answer.
-        if (shown === undefined || shown.size === 0) return unavailable
-        const tracking = deps.tracking()
-        const page = deps.witness.timeline(reference.id, { ...(after ? { after } : {}), limit: WITNESS_PAGE_LIMIT }, row => shown.has(row.seq))
-        if (page.status !== "available") return page.reason === "revised" ? { status: "changed" } : unavailable
-        if (page.events.length === 0) return unavailable
-        const facts: WitnessFact[] = page.events.map(event => {
-          const fact = releasedFact(event)
-          const class_ = shown.get(event.seq)
-          return { kind: fact.kind, recorded_at: fact.recorded_at, agent: fact.agent,
-            attribution: !tracking || class_ === undefined ? null : class_ === "attributed" ? "best-effort" : "provisional" }
-        })
-        // A first page reads the witness family; every later page, and a fresh fallback, has none (ARS-025 4.2).
-        const family = after === undefined ? familyLinks(reference.id, input.family) : { parent: null, children: [] as WitnessIdentity[] }
-        // The final guard, in the block that releases: a link whose generation was superseded meanwhile is dropped, never replaced by the new one.
-        const current = (link: WitnessIdentity | null) => link !== null && deps.registry.current(link.handle) ? link : null
-        const body: WitnessPage = { session: { handle, title: null }, scope: "this-instance", tracking, parent: current(family.parent),
-          children: family.children.filter(link => current(link) !== null), facts,
-          continuation: page.next_after === null ? null : remember({ handle, after: page.next_after }) }
-        return deps.registry.live() ? { status: "page", body } : unavailable
-      } catch { return unavailable }
+      try { return withOwnerSnapshots([deps.db], () => serve(input)) } catch { return unavailable }
     },
   }
 }

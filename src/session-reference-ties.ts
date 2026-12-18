@@ -26,6 +26,16 @@
  *
  * Fresh Plan reporters are NOT decided here and never inherit this reference's window or class: `session-reference-controls` evaluates each
  * reporter on its own (ARS-024 section 9, rules 2 and 5).
+ *
+ * One snapshot. The reference's direct author marks (which fix the window), the Session's tie evidence and ADR-006's own Action list are read
+ * in ONE owner snapshot, in one synchronous block (`withOwnerSnapshots`; nothing here is `async` and nothing awaits, so no snapshot is held
+ * across a yield). A peer lifetime that commits between two of those reads can therefore never put a tie inside a window that its own mark
+ * would have closed (ARS-024 V1): every part sees the same commit state.
+ *
+ * Classification loss. When the ledger classification is not admitted, an ACTIVITY tie cannot be told from a restricted one (ADR-006
+ * "Independent exclusions"): the Action list is unavailable (`classified`), as `EngineeringHistory.sessionActions` is. A Plan's own ties are
+ * different: `plan-save` and `selection` do not read the ledger and stand on their own, so `tiesOf` still answers them, without any activity
+ * tie, and says so (`classification: "not-admitted"`): the Plan route shows that Plan with progress withheld and never computes a status.
  */
 import type { EngineeringHistory, SessionActionSummary, SessionActionTie, SessionActionsPosition } from "./engineering-history.js"
 import { SESSION_ACTIONS_LIMITS } from "./engineering-history.js"
@@ -33,6 +43,7 @@ import { compareFingerprints } from "./session-fingerprint.js"
 import { directAuthorMarks, tieEvidence, type ActivityRow, type StoredMarkRow, type TieEvidence } from "./session-reference-marks.js"
 import type { SessionRegistry } from "./session-registry.js"
 import { classifyUnderReference, prepareSession, type Item, type MatchedStart, type SessionSnapshot, type Verdict } from "./session-window.js"
+import { withOwnerSnapshots } from "./semantic-reader.js"
 import type { SQL } from "./store.js"
 
 export type TieAttribution = "attributed" | "qualified"
@@ -44,7 +55,9 @@ export type ReferenceActionList =
   | Readonly<{ status: "available"; reference: "current" | "superseded"; actions: readonly ReferenceActionSummary[]; next_after: SessionActionsPosition | null }>
   | Readonly<{ status: "unavailable"; reason: ReferenceTiesUnavailable }>
 export type ReferenceTieAnswer =
-  | Readonly<{ status: "available"; reference: "current" | "superseded"; attribution: TieAttribution; ties: readonly ClassifiedTie[] }>
+  | Readonly<{ status: "available"; reference: "current" | "superseded"; attribution: TieAttribution; ties: readonly ClassifiedTie[]
+    /** `not-admitted`: no activity tie was read or can be told from a restricted one, and the Plan's progress is withheld (ADR-006). */
+    classification: "admitted" | "not-admitted" }>
   | Readonly<{ status: "unavailable"; reason: ReferenceTiesUnavailable }>
 
 type Class = TieAttribution | "excluded"
@@ -106,7 +119,11 @@ export interface SessionReferenceTies {
    * 50, default 50) per page, `after` being the position the previous page returned. Synchronous: one answer, one Store state.
    */
   list(input: { handle: unknown; after?: SessionActionsPosition; limit?: number }): ReferenceActionList
-  /** The classified ties of one Action under `handle`, for the Plan answer's gate. `untied` when nothing survives. Never reads a Plan body. */
+  /**
+   * The classified ties of one Action under `handle`, for the Plan answer's gate. `untied` when nothing survives. Never reads a Plan body. With
+   * the ledger classification not admitted the independent `plan-save` and `selection` ties are still answered (no `activity` tie, and
+   * `classification: "not-admitted"`); when none survives the answer is `classified`, not `untied`, because an activity tie may exist.
+   */
   tiesOf(input: { handle: unknown; actionId: string }): ReferenceTieAnswer
 }
 
@@ -129,46 +146,49 @@ export function createSessionReferenceTies(deps: { db: SQL; registry: SessionReg
 
   return {
     list(input) {
+      const limit = input.limit ?? SESSION_ACTIONS_LIMITS.page
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > SESSION_ACTIONS_LIMITS.page) throw new RangeError("Action limit")
       try {
-        const limit = input.limit ?? SESSION_ACTIONS_LIMITS.page
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > SESSION_ACTIONS_LIMITS.page) throw new RangeError("Action limit")
-        const ready = prepare(input.handle)
-        if (typeof ready === "string") return { status: "unavailable", reason: ready }
-        const collected: ReferenceActionSummary[] = []
-        let cursor = input.after
-        // One more kept Action than the page needs tells whether a later page exists, so a continuation never leads to an empty page.
-        scan: for (;;) {
-          const page = deps.history.sessionActions({ session_id: ready.id, ...(cursor ? { after: cursor } : {}) })
-          if (page.status !== "available") return { status: "unavailable", reason: page.reason === "drift" || page.reason === "untied" ? "read-error" : page.reason }
-          for (const action of page.actions) {
-            const ties = classifyAction(ready.snapshot, ready.evidence, ready.byId, action.action_id, new Set(action.ties))
-            if (ties.length === 0) continue
-            collected.push({ action_id: action.action_id, title: action.title, goal: action.goal, state: action.state, created_at: action.created_at, plan: action.plan, ties, attribution: bestOf(ties) })
-            if (collected.length > limit) break scan
+        return withOwnerSnapshots([deps.db], (): ReferenceActionList => {
+          const ready = prepare(input.handle)
+          if (typeof ready === "string") return { status: "unavailable", reason: ready }
+          // Without an admitted classification the list is unavailable (`classified`): ADR-006's own `sessionActions` answers it below.
+          const collected: ReferenceActionSummary[] = []
+          let cursor = input.after
+          // One more kept Action than the page needs tells whether a later page exists, so a continuation never leads to an empty page.
+          scan: for (;;) {
+            const page = deps.history.sessionActions({ session_id: ready.id, ...(cursor ? { after: cursor } : {}) })
+            if (page.status !== "available") return { status: "unavailable", reason: page.reason === "drift" || page.reason === "untied" ? "read-error" : page.reason }
+            for (const action of page.actions) {
+              const ties = classifyAction(ready.snapshot, ready.evidence, ready.byId, action.action_id, new Set(action.ties))
+              if (ties.length === 0) continue
+              collected.push({ action_id: action.action_id, title: action.title, goal: action.goal, state: action.state, created_at: action.created_at, plan: action.plan, ties, attribution: bestOf(ties) })
+              if (collected.length > limit) break scan
+            }
+            if (page.next_after === null) break
+            cursor = page.next_after
           }
-          if (page.next_after === null) break
-          cursor = page.next_after
-        }
-        const shown = collected.slice(0, limit)
-        const last = shown.at(-1)
-        return { status: "available", reference: ready.state, actions: shown, next_after: collected.length > limit && last ? { created_at: last.created_at, action_id: last.action_id } : null }
-      } catch (error) {
-        if (error instanceof RangeError) throw error
-        return { status: "unavailable", reason: "read-error" }
-      }
+          const shown = collected.slice(0, limit)
+          const last = shown.at(-1)
+          return { status: "available", reference: ready.state, actions: shown, next_after: collected.length > limit && last ? { created_at: last.created_at, action_id: last.action_id } : null }
+        })
+      } catch { return { status: "unavailable", reason: "read-error" } }
     },
 
     tiesOf(input) {
       try {
-        const ready = prepare(input.handle)
-        if (typeof ready === "string") return { status: "unavailable", reason: ready }
-        if (!deps.db.prepare("SELECT 1 FROM actions WHERE id=?").get(input.actionId)) return { status: "unavailable", reason: "untied" }
-        const kinds = new Set<SessionActionTie>()
-        if (ready.evidence.activity.has(input.actionId)) kinds.add("activity")
-        if (ready.evidence.plans.has(input.actionId)) kinds.add("plan-save")
-        if (ready.evidence.focusAction === input.actionId) kinds.add("selection")
-        const ties = classifyAction(ready.snapshot, ready.evidence, ready.byId, input.actionId, kinds)
-        return ties.length === 0 ? { status: "unavailable", reason: "untied" } : { status: "available", reference: ready.state, attribution: bestOf(ties), ties }
+        return withOwnerSnapshots([deps.db], (): ReferenceTieAnswer => {
+          const ready = prepare(input.handle)
+          if (typeof ready === "string") return { status: "unavailable", reason: ready }
+          if (!deps.db.prepare("SELECT 1 FROM actions WHERE id=?").get(input.actionId)) return { status: "unavailable", reason: "untied" }
+          const kinds = new Set<SessionActionTie>()
+          if (ready.evidence.activity.has(input.actionId)) kinds.add("activity")
+          if (ready.evidence.plans.has(input.actionId)) kinds.add("plan-save")
+          if (ready.evidence.focusAction === input.actionId) kinds.add("selection")
+          const ties = classifyAction(ready.snapshot, ready.evidence, ready.byId, input.actionId, kinds)
+          if (ties.length > 0) return { status: "available", reference: ready.state, attribution: bestOf(ties), ties, classification: ready.evidence.activityAdmitted ? "admitted" : "not-admitted" }
+          return { status: "unavailable", reason: ready.evidence.activityAdmitted ? "untied" : "classified" }
+        })
       } catch { return { status: "unavailable", reason: "read-error" } }
     },
   }

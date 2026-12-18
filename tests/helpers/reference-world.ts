@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { assertClassification } from "../../src/semantic-reader.js"
-import { Store } from "../../src/store.js"
+import { Store, type RetirableSQL } from "../../src/store.js"
 import { sqliteConnection } from "../../src/sqlite-connection.js"
 import { installSessionMarkSchema } from "../../src/session-lifetime-marks.js"
 import type { SessionMarkAuthor } from "../../src/session-mark-capture.js"
@@ -29,10 +29,31 @@ export const authorOf = (evidence: NonNullable<Evidence>): SessionMarkAuthor => 
 export const startData = (call: string) => ({ phase: "started", tool: "bash", message_id: "msg", call_id: call, correlation_key: "key-" + call, observer_epoch: "epoch", input_digest: "d".repeat(64), capture_gap: false })
 export const finishData = (call: string) => ({ phase: "finished", tool: "bash", message_id: "msg", call_id: call, correlation_key: "key-" + call, observer_epoch: "epoch", input_digest: "d".repeat(64), result_digest: "r".repeat(64), status: "completed" })
 
+/** One prepared read as the owner's connection saw it: its text and whether the connection held a transaction (an owner snapshot) at that moment. */
+export type ObservedStatement = Readonly<{ sql: string; inTransaction: boolean }>
+
 export function openWorld(options: { schema?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "loom-reference-"))
-  const db = new Database(join(dir, "ledger.sqlite"))
-  const connection = sqliteConnection(db)
+  const file = join(dir, "ledger.sqlite")
+  const db = new Database(file)
+  const raw = sqliteConnection(db)
+  // The owner's connection, tapped: every prepared execution is counted and can be followed by a deterministic action (the peer's commit).
+  let count = 0
+  const observed: ObservedStatement[] = []
+  const triggers: Array<{ after: (n: number, sql: string) => boolean; run: () => void; done: boolean }> = []
+  const tapped = <T>(sql: string, result: T): T => {
+    count++
+    observed.push({ sql, inTransaction: raw.inTransaction === true })
+    for (const trigger of triggers) if (!trigger.done && trigger.after(count, sql)) { trigger.done = true; trigger.run() }
+    return result
+  }
+  const connection: RetirableSQL = {
+    get inTransaction() { return raw.inTransaction },
+    exec: sql => raw.exec(sql),
+    prepare: sql => { const prepared = raw.prepare(sql); return {
+      get: (...params) => tapped(sql, prepared.get(...params)), all: (...params) => tapped(sql, prepared.all(...params)), run: (...params) => tapped(sql, prepared.run(...params)) } },
+    retire: () => raw.retire(),
+  }
   const store = new Store(connection)
   if (options.schema !== false) {
     if (installSessionMarkSchema(connection) !== "intact") throw new Error("fixture: mark schema")
@@ -61,8 +82,28 @@ export function openWorld(options: { schema?: boolean } = {}) {
   const bindingOf = (id: string, outcome: IssueOutcome): WitnessBinding | null =>
     outcome.kind === "issued" && outcome.transition !== "T3" ? { id, g: outcome.g } : null
   const rows = (sql: string, ...params: unknown[]) => db.query(sql).all(...(params as never[])) as Record<string, unknown>[]
-  return { dir, db, connection, store, witness, registry, abort, boundary, read, issue, handleOf, bindingOf, rows,
+  // A second writer on the SAME database file: its own connection and Store, so a commit it makes is a concurrent commit to the owner's reader.
+  let second: { db: Database; store: Store } | undefined
+  const peer = () => {
+    if (second === undefined) {
+      const peerDb = new Database(file), peerConnection = sqliteConnection(peerDb), peerStore = new Store(peerConnection)
+      if (options.schema !== false) assertClassification(peerConnection)
+      second = { db: peerDb, store: peerStore }
+    }
+    return second
+  }
+  /** Run `run` (usually the peer's commit) right after the owner connection's `n`-th prepared execution from now. Once. */
+  const afterStatement = (n: number, run: () => void) => { const from = count; triggers.push({ after: seen => seen === from + n, run, done: false }) }
+  /** Run `run` right after the first prepared execution whose text matches, from now. Once. */
+  const afterMatching = (match: RegExp, run: () => void) => triggers.push({ after: (_, sql) => match.test(sql), run, done: false })
+  /** The prepared executions the owner connection makes while `during` runs. */
+  const watch = <T>(during: () => T): { value: T; statements: ObservedStatement[] } => {
+    const from = observed.length
+    const value = during()
+    return { value, statements: observed.slice(from) }
+  }
+  return { dir, file, db, connection, store, witness, registry, abort, boundary, read, issue, handleOf, bindingOf, rows, peer, afterStatement, afterMatching, watch,
     seqOf: (id: string) => (db.query("SELECT seq FROM ledger WHERE id=?").get(id) as { seq: number }).seq,
-    close() { witness.dispose(); abort.abort(); db.close(true); rmSync(dir, { recursive: true, force: true }) } }
+    close() { witness.dispose(); abort.abort(); second?.db.close(true); db.close(true); rmSync(dir, { recursive: true, force: true }) } }
 }
 export type World = ReturnType<typeof openWorld>

@@ -18,8 +18,17 @@
  *
  * `decide` runs the answer's one `issueAnswer`. The caller passes EVERY read of the answer in one call (I3a, I3b) and the high-water mark
  * read after its Store snapshot closed (`hPost`). It never throws for an unusable input: such a candidate is withheld.
+ *
+ * One candidate is one Plan TASK. A reporter of several tasks appears once per task, each with the SAME read of that Session: the registry
+ * takes an observation once per ID, so exact repeats of one read are issued once (`distinctReads`) while every task keeps its own decision from
+ * its own report. Reads with different observations are distinct and all stay; an inconsistent repeat is refused by the registry.
+ *
+ * Everything this reads from the Store (the reporters' marks, each report's own author mark and the intervening-mark probe) is read in ONE
+ * owner snapshot, in this synchronous block: no snapshot is held across an await, and no part sees a commit the others do not.
  */
 import { directAuthorMarks, ledgerAuthorMark, marksSinceFromStore } from "./session-reference-marks.js"
+import { distinctReads } from "./session-reference-reads.js"
+import { withOwnerSnapshots } from "./semantic-reader.js"
 import type { AdmittedRead, Handle64, SessionRegistry } from "./session-registry.js"
 import { decideControl, prepareSession, releaseControl, type ControlDecision, type ControlWithheld } from "./session-window.js"
 import type { SQL } from "./store.js"
@@ -40,28 +49,30 @@ export interface ReporterControls {
 
 export function createReporterControls(deps: { db: SQL; registry: SessionRegistry }): ReporterControls {
   const withheld = (reason: ReporterWithheld): ReporterDecision => ({ kind: "withheld", reason })
+  const decideInSnapshot = (candidates: readonly ReporterCandidate[], hPost: number): readonly ReporterDecision[] => {
+    let answer: ReturnType<SessionRegistry["issueAnswer"]>
+    try { answer = deps.registry.issueAnswer({ reads: distinctReads(candidates.map(candidate => candidate.read)), hPost, marksSince: marksSinceFromStore(deps.db) }) } catch { return candidates.map(() => withheld("answer-unavailable")) }
+    if (answer.kind !== "issued") return candidates.map(() => withheld("answer-unavailable"))
+    return candidates.map((candidate): ReporterDecision => {
+      const issued = answer.byId.get(candidate.read.id)
+      if (issued === undefined) return withheld("answer-unavailable")
+      if (issued.kind !== "issued") return withheld("issue-not-T1-T2-T4")
+      const reference = deps.registry.resolve(issued.handle)
+      const marks = directAuthorMarks(deps.db, candidate.read.id)
+      const mark = ledgerAuthorMark(deps.db, candidate.seq)
+      if (reference === undefined || typeof marks === "string" || typeof mark === "string") return withheld("marks-unavailable")
+      try {
+        // The reporter's own reference and marks, against the fingerprint of THIS answer's read: never the viewer's.
+        const snapshot = prepareSession(reference, candidate.read.cur, marks)
+        return decideControl({ issued, snapshot,
+          record: { eligible: candidate.eligible, position: { kind: "ledger", seq: candidate.seq }, ...(mark === null ? {} : { authorMark: mark }) } })
+      } catch { return withheld("inconsistent") }
+    })
+  }
   return {
     decide({ candidates, hPost }) {
       if (candidates.length === 0) return []
-      let answer: ReturnType<SessionRegistry["issueAnswer"]>
-      try { answer = deps.registry.issueAnswer({ reads: candidates.map(candidate => candidate.read), hPost, marksSince: marksSinceFromStore(deps.db) }) } catch { return candidates.map(() => withheld("answer-unavailable")) }
-      if (answer.kind !== "issued") return candidates.map(() => withheld("answer-unavailable"))
-      return candidates.map((candidate): ReporterDecision => {
-        const issued = answer.byId.get(candidate.read.id)
-        if (issued === undefined) return withheld("answer-unavailable")
-        if (issued.kind !== "issued") return withheld("issue-not-T1-T2-T4")
-        const reference = deps.registry.resolve(issued.handle)
-        const marks = directAuthorMarks(deps.db, candidate.read.id)
-        const mark = ledgerAuthorMark(deps.db, candidate.seq)
-        if (reference === undefined || typeof marks === "string" || typeof mark === "string") return withheld("marks-unavailable")
-        try {
-          // The reporter's own reference and marks, against the fingerprint of THIS answer's read: never the viewer's.
-          const snapshot = prepareSession(reference, candidate.read.cur, marks)
-          const decision: ControlDecision = decideControl({ issued, snapshot,
-            record: { eligible: candidate.eligible, position: { kind: "ledger", seq: candidate.seq }, ...(mark === null ? {} : { authorMark: mark }) } })
-          return decision
-        } catch { return withheld("inconsistent") }
-      })
+      try { return withOwnerSnapshots([deps.db], () => decideInSnapshot(candidates, hPost)) } catch { return candidates.map(() => withheld("answer-unavailable")) }
     },
     release: decision => (decision.kind === "decided" && releaseControl(decision, handle => deps.registry.current(handle)) === "released" ? "released" : "withheld"),
   }

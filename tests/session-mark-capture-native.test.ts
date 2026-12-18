@@ -591,6 +591,8 @@ test("the Store constructor still creates no private object and no production so
   expect(readFileSync(join(root, "src/session-reference-marks.ts"), "utf8")).toMatch(/import \{ inspectSessionMarkSchema, SESSION_LIFETIME_MARK_TABLE \} from "\.\/session-lifetime-marks\.js"/)
   expect(importers("session-reference-marks")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-reference-ties.ts"), join("src", "session-witness-access.ts")])
   for (const isolated of ["session-reference-controls", "session-reference-ties", "session-witness-access"]) expect(importers(isolated)).toEqual([])
+  // The one shared helper of the reporter-controls and O3 modules (exact repeats of one read) is imported by those two alone.
+  expect(importers("session-reference-reads")).toEqual([join("src", "session-reference-controls.ts"), join("src", "session-witness-access.ts")])
   // The callers outside the Store pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "collaboration.ts", "workspaces.ts"]) {
     expect(readFileSync(join(root, "src", file), "utf8"), file).not.toMatch(/provenance\s*:|copy\s*:\s*true|writeFocusMark|writePlanMark|SessionMarkCapture|session-mark-capture/)

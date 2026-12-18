@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { createReporterControls, type ReporterCandidate } from "../src/session-reference-controls.js"
+import { distinctReads } from "../src/session-reference-reads.js"
 import { createSessionReferenceTies } from "../src/session-reference-ties.js"
 import { actor, authorOf, finishData, lifetime, openWorld, startData, type World } from "./helpers/reference-world.js"
 
@@ -137,5 +138,78 @@ test("an answer that cannot be issued (conflicting reads of one Session, or an e
     const next = candidate(f, T, 100, A, r)
     f.abort.abort()
     expect(decide(f, [next])).toEqual([{ kind: "withheld", reason: "answer-unavailable" }])
+  } finally { f.close() }
+})
+
+test("one reporter of several Plan tasks: its one read is issued once and every task keeps its own decision (the repeated read no longer sinks the answer)", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100), UA = lifetime("ses_u", "slug-a", 100)
+    const [one, two, three] = [report(f, T, A), report(f, T, A), report(f, T, A)]
+    const other = report(f, "ses_u", UA)
+    const read = f.read(T, 100, A), otherRead = f.read("ses_u", 100, UA)
+    const before = f.registry.size()
+    const decisions = decide(f, [
+      { read, seq: f.seqOf(one.id), eligible: true },
+      { read, seq: f.seqOf(two.id), eligible: true },
+      { read, seq: f.seqOf(three.id), eligible: false },          // This task's report is not independently eligible: its own decision is withheld.
+      { read: otherRead, seq: f.seqOf(other.id), eligible: true }, // A second reporter in the same answer.
+      { read: { ...read }, seq: f.seqOf(three.id), eligible: true },   // An exact copy of the same read (another object, same observation) is the same read.
+    ])
+    expect(decisions.map(d => (d.kind === "decided" ? "decided" : d.reason))).toEqual(["decided", "decided", "record-ineligible", "decided", "decided"])
+    // One generation per Session, however many tasks: both tasks of one reporter carry the SAME handle.
+    expect(f.registry.size()).toEqual({ ids: before.ids + 2, generations: before.generations + 2 })
+    const handles = decisions.flatMap(d => (d.kind === "decided" ? [d.handle] : []))
+    expect(handles[0]).toBe(handles[1])
+    expect(handles[3]).toBe(handles[0])
+    expect(handles[2]).not.toBe(handles[0])
+  } finally { f.close() }
+})
+
+test("distinct reads are kept: only EXACT repeats of one read collapse, and an inconsistent repeat of one observation still refuses the answer", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100), B = lifetime(T, "slug-b", 200)
+    const first = f.read(T, 100, A), second = f.read(T, 100, A)    // two native reads of the Session: two observations
+    const other = f.read("ses_u", 100, null)
+    expect(distinctReads([first, { ...first }, second, other, { ...other }])).toEqual([first, second, other])
+    expect(distinctReads([first, { ...first, created: 101 }])).toHaveLength(2)           // Same observation, another creation time: not a repeat.
+    expect(distinctReads([first, { ...first, lookup: "mismatch" as const, cur: null }])).toHaveLength(2)
+    expect(distinctReads([first, { ...first, cur: B }])).toHaveLength(2)                 // Another fingerprint.
+    expect(distinctReads([])).toEqual([])
+
+    // Two reads with their own observations of one reporter reach the registry together, and both tasks decide.
+    const r1 = report(f, T, A), r2 = report(f, T, A)
+    const decided = decide(f, [{ read: first, seq: f.seqOf(r1.id), eligible: true }, { read: second, seq: f.seqOf(r2.id), eligible: true }])
+    expect(decided.map(d => d.kind)).toEqual(["decided", "decided"])
+
+    // The same observation claimed with two different contents is a caller bug: the registry refuses it, and so does the answer, for every task.
+    const g = openWorld()
+    try {
+      const GA = lifetime(T, "slug-a", 100)
+      const [x, y] = [report(g, T, GA), report(g, T, GA)]
+      const read = g.read(T, 100, GA)
+      const refused = decide(g, [{ read, seq: g.seqOf(x.id), eligible: true }, { read: { ...read, created: 999 }, seq: g.seqOf(y.id), eligible: true }])
+      expect(refused).toEqual([{ kind: "withheld", reason: "answer-unavailable" }, { kind: "withheld", reason: "answer-unavailable" }])
+      expect(g.registry.size()).toEqual({ ids: 0, generations: 0 })
+    } finally { g.close() }
+  } finally { f.close() }
+})
+
+test("every Store read of a control decision runs inside one owner snapshot, and the decision is a plain synchronous value", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(T, "slug-a", 100)
+    const r = report(f, T, A), r2 = report(f, T, A)
+    const read = f.read(T, 100, A)
+    const controls = createReporterControls({ db: f.connection, registry: f.registry })
+    const candidates = [{ read, seq: f.seqOf(r.id), eligible: true }, { read, seq: f.seqOf(r2.id), eligible: true }], hPost = f.boundary()
+    const { value, statements } = f.watch(() => controls.decide({ candidates, hPost }))
+    expect(value.map(d => d.kind)).toEqual(["decided", "decided"])
+    expect(typeof (value as unknown as { then?: unknown }).then).toBe("undefined")
+    const stored = statements.filter(statement => /FROM session_lifetime_mark|FROM ledger/.test(statement.sql))
+    expect(stored.length).toBeGreaterThanOrEqual(4)
+    expect(stored.filter(statement => !statement.inTransaction).map(statement => statement.sql)).toEqual([])
+    expect(f.connection.inTransaction).toBe(false)
   } finally { f.close() }
 })

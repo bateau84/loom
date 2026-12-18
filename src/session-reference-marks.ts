@@ -53,6 +53,9 @@ export type ActivityRow = Readonly<{
 export type PlanSaveRow = Readonly<{ actionId: string; revision: number; mark: StoredMarkRow | null }>
 /** Everything the three ADR-006 ties of one Session rest on, read in one synchronous step. */
 export type TieEvidence = Readonly<{
+  /** False when the ledger classification is not admitted for the current schema generation: `activity` is then EMPTY and means nothing (an
+   * activity tie cannot be told from a restricted one, ADR-006 "Independent exclusions"), while `plans` and the selection stand on their own. */
+  activityAdmitted: boolean
   activity: ReadonlyMap<string, readonly ActivityRow[]>
   plans: ReadonlyMap<string, readonly PlanSaveRow[]>
   /** The Action the Session's CURRENT selection names, or null (none, or cleared). */
@@ -66,17 +69,19 @@ const text = (value: unknown): string | null => typeof value === "string" ? valu
 
 /**
  * The tie evidence of one Session: its unclassified ledger rows that name an Action (ADR-006 "activity"), the Plan revisions it saved, and its
- * current selection's mark. Ledger rows that are semantically classified are not read (ADR-006); without an admitted classification no
- * activity tie can be told from a restricted one, so the read is `classified`, as `EngineeringHistory.sessionActions` is.
+ * current selection's mark. Ledger rows that are semantically classified are not read (ADR-006). The `plan-save` and `selection` ties do not
+ * read the ledger and stand on their own (ADR-006 "Independent exclusions"): without an admitted classification only the ACTIVITY evidence is
+ * unavailable (`activityAdmitted: false`, no ledger row read), and the other two are still returned. The caller decides what that means for its
+ * answer (the Action list is unavailable, as `EngineeringHistory.sessionActions` is; a Plan's tie keeps its independent ties and no progress).
  * It never reads authored text: only the `start_id` member of an observation's data, and no other column of a record body.
  */
 export function tieEvidence(db: SQL, session: string): TieEvidence | MarkReadFailure {
   try {
-    if (!classificationAdmitted(db)) return "classified"
+    const activityAdmitted = classificationAdmitted(db)
     const schema = inspectSessionMarkSchema(db)
     if (schema !== "intact" && schema !== "absent") return "defective"
     const marked = schema === "intact"
-    const ledger = db.prepare(`SELECT seq,id,action_id,
+    const ledger: Record<string, unknown>[] = !activityAdmitted ? [] : db.prepare(`SELECT seq,id,action_id,
         CASE WHEN kind='observation' AND json_valid(data) THEN json_extract(data,'$.data.start_id') END AS start_id
       FROM ledger WHERE session_id=? AND action_id IS NOT NULL AND NOT (${classifiedLedgerSQL("ledger")}) ORDER BY seq LIMIT ?`)
       .all(session, REFERENCE_READ_LIMITS.ledgerRows + 1) as Record<string, unknown>[]
@@ -117,7 +122,7 @@ export function tieEvidence(db: SQL, session: string): TieEvidence | MarkReadFai
       const rows = plans.get(entry.actionId)
       if (rows) rows.push(entry); else plans.set(entry.actionId, [entry])
     }
-    return Object.freeze({ activity, plans, focusAction, focus: focusAction === null ? null : focus })
+    return Object.freeze({ activityAdmitted, activity, plans, focusAction, focus: focusAction === null ? null : focus })
   } catch { return "read-error" }
 }
 

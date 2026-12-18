@@ -1,4 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { assertClassification } from "../src/semantic-reader.js"
 import { createSessionReferenceTies, type ReferenceActionList, type ReferenceTieAnswer } from "../src/session-reference-ties.js"
 import { SESSION_LIFETIME_MARK_TABLE } from "../src/session-lifetime-marks.js"
 import { actor, authorOf, finishData, lifetime, NODES, openWorld, startData, type World } from "./helpers/reference-world.js"
@@ -248,4 +251,115 @@ test("the answer carries the Action summary and its classified ties and nothing 
     expect(Object.keys(list.actions[0]!).sort()).toEqual(["action_id", "attribution", "created_at", "goal", "plan", "state", "ties", "title"])
     for (const secret of [Buffer.from(A.fp).toString("hex"), Buffer.from(A.keyId).toString("hex"), record.id, "fp", "keyId", "seq"]) expect(text).not.toContain(secret)
   } finally { f.close() }
+})
+
+test("classification loss withholds only the ACTIVITY ties: the Plan-save and selection ties of a Plan answer stay, with no progress, and the Action list is unavailable", () => {
+  const f = openWorld()
+  try {
+    const A = lifetime(S, "slug-a", 100)
+    const [act, plan, sel, both] = ["Act", "Plan", "Sel", "Both"].map(title => action(f, title))
+    explicit(f, S, act!.id, A)
+    explicit(f, S, both!.id, A)
+    f.store.savePlan(plan!.id, 0, NODES, actor(S), { author: authorOf(A) })
+    f.store.savePlan(both!.id, 0, NODES, actor(S), { author: authorOf(A) })
+    f.store.select(S, { action_id: sel!.id }, { author: authorOf(A) })
+    const h = f.handleOf(f.issue(S, 100, A))
+    const ties = make(f)
+    expect(shown(ties.list({ handle: h }))).toEqual(["Act:activity=attributed", "Both:activity=attributed+plan-save=attributed", "Plan:plan-save=attributed", "Sel:selection=attributed"])
+    expect(ties.tiesOf({ handle: h, actionId: both!.id })).toMatchObject({ status: "available", classification: "admitted" })
+
+    // The schema generation moves (as it does when the private tables are installed) and nothing re-admits the classification yet.
+    f.db.exec("CREATE TABLE classification_loss_probe (x INTEGER)")
+    expect(ties.list({ handle: h })).toEqual({ status: "unavailable", reason: "classified" })
+    for (const [target, expected] of [[plan!, "plan-save=attributed"], [sel!, "selection=attributed"], [both!, "plan-save=attributed"]] as const) {
+      const answer = ties.tiesOf({ handle: h, actionId: target.id })
+      expect(tieAnswer(answer), target.title).toEqual([expected])
+      expect(answer, target.title).toMatchObject({ status: "available", attribution: "attributed", classification: "not-admitted" })
+    }
+    // An Action whose only tie is activity cannot be told from a restricted one, and neither can an untied one: `classified`, never `untied`.
+    expect(ties.tiesOf({ handle: h, actionId: act!.id })).toEqual({ status: "unavailable", reason: "classified" })
+
+    assertClassification(f.connection)
+    expect(ties.tiesOf({ handle: h, actionId: act!.id })).toMatchObject({ status: "available", classification: "admitted" })
+    expect(shown(ties.list({ handle: h }))).toHaveLength(4)
+  } finally { f.close() }
+})
+
+/** Session `S` with lifetime A current (activity Y, Plan P, selection Q) and an Action X that nothing ties yet. A peer lifetime B and a returning A write later. */
+function interleavingWorld() {
+  const f = openWorld()
+  const A = lifetime(S, "slug-a", 100), B = lifetime(S, "slug-b", 200)
+  const [x, y, p, q] = ["X", "Y", "P", "Q"].map(title => action(f, title))
+  explicit(f, S, y!.id, A)
+  f.store.savePlan(p!.id, 0, NODES, actor(S), { author: authorOf(A) })
+  f.store.select(S, { action_id: q!.id }, { author: authorOf(A) })
+  const handle = f.handleOf(f.issue(S, 100, A))
+  /** Peer B marks the Session, then A returns and ties X: A's row lies beyond B's mark, so the reference's window excludes it. Committed by another connection. */
+  const writer = () => {
+    const peer = f.peer().store
+    peer.record(actor(S), undefined, claim, { author: authorOf(B), provenance: "explicit" })
+    peer.record(actor(S), { action_id: x!.id }, claim, { author: authorOf(A), provenance: "explicit" })
+  }
+  return { f, handle, x: x!, writer }
+}
+const listShape = (list: ReferenceActionList) => JSON.stringify([shown(list), available(list).next_after])
+
+test("one Store snapshot for the whole O2 answer: a peer lifetime committing at ANY read point never puts a tie inside a window its own mark closes (ARS-024 V1)", () => {
+  // Count the owner connection's reads of each answer on a world with no interleaving, and record the coherent answer.
+  const probe = interleavingWorld()
+  const reads = { list: 0, tiesOf: 0 }
+  let expectedList: string
+  try {
+    const ties = make(probe.f)
+    const listed = probe.f.watch(() => ties.list({ handle: probe.handle }))
+    const tied = probe.f.watch(() => ties.tiesOf({ handle: probe.handle, actionId: probe.x.id }))
+    reads.list = listed.statements.length; reads.tiesOf = tied.statements.length
+    expectedList = listShape(listed.value)
+    expect(shown(listed.value)).toEqual(["P:plan-save=attributed", "Q:selection=attributed", "Y:activity=attributed"])
+    expect(tieAnswer(tied.value)).toBe("untied")
+    // After the peer's commits a fresh answer also leaves X out: A's row lies beyond B's mark. Both coherent states agree; only a torn read differs.
+    probe.writer()
+    expect(listShape(ties.list({ handle: probe.handle }))).toBe(expectedList)
+    expect(tieAnswer(ties.tiesOf({ handle: probe.handle, actionId: probe.x.id }))).toBe("untied")
+  } finally { probe.f.close() }
+  expect(reads.list).toBeGreaterThan(8)
+  expect(reads.tiesOf).toBeGreaterThan(4)
+
+  // The peer's two commits land right after the k-th read of the answer, for every k: the answer is the snapshot's, byte for byte.
+  for (const mode of ["list", "tiesOf"] as const) {
+    for (let k = 1; k <= reads[mode]; k++) {
+      const w = interleavingWorld()
+      try {
+        const ties = make(w.f)
+        let wrote = false
+        w.f.afterStatement(k, () => { wrote = true; w.writer() })
+        if (mode === "list") expect(listShape(ties.list({ handle: w.handle })), `list, peer after read ${k}`).toBe(expectedList)
+        else expect(tieAnswer(ties.tiesOf({ handle: w.handle, actionId: w.x.id })), `tiesOf, peer after read ${k}`).toBe("untied")
+        expect(wrote, `the peer committed after read ${k} (${mode})`).toBe(true)
+      } finally { w.f.close() }
+    }
+  }
+})
+
+test("every read of an O2 answer runs inside one owner snapshot, and the answer is a plain synchronous value", () => {
+  const w = interleavingWorld()
+  try {
+    const ties = make(w.f)
+    for (const run of [() => ties.list({ handle: w.handle }), () => ties.tiesOf({ handle: w.handle, actionId: w.x.id })]) {
+      const { value, statements } = w.f.watch<unknown>(run)
+      expect(typeof (value as { then?: unknown }).then).toBe("undefined")
+      const stored = statements.filter(statement => /FROM session_lifetime_mark|FROM ledger|FROM plans|FROM focus|FROM actions/.test(statement.sql))
+      expect(stored.length).toBeGreaterThan(3)
+      expect(stored.filter(statement => !statement.inTransaction).map(statement => statement.sql)).toEqual([])
+    }
+    expect(w.f.connection.inTransaction).toBe(false) // The snapshot is released on return.
+  } finally { w.f.close() }
+})
+
+test("no module of the isolated O2, O3 and control path is asynchronous: no snapshot can be held across an await", () => {
+  const root = join(import.meta.dir, "..")
+  for (const name of ["session-reference-ties", "session-reference-controls", "session-reference-marks", "session-reference-reads", "session-witness-access"]) {
+    const code = readFileSync(join(root, "src", name + ".ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")
+    expect(code, name).not.toMatch(/\basync\b|\bawait\b|\bPromise\b|\.then\(|\bsetTimeout\b|\bqueueMicrotask\b/)
+  }
 })

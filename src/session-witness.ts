@@ -119,15 +119,16 @@ export class SessionWitness implements LedgerInsertObserver {
   /**
    * Closed owner facts for one Session, or why they are unavailable. Synchronous, read-only.
    *
-   * `select` keeps only the admitted rows it accepts (the owner's O3 classification under a reference); every kept row is still verified
-   * against the committed ledger and the incarnation exactly as a full read verifies it. The continuation's `consumed` digest then covers
-   * the SELECTED range, so a selection that changes between pages reads as a revised range.
+   * `select` keeps only the facts of the admitted rows it accepts (the owner's O3 classification under a reference). It restricts what is
+   * PROJECTED, never what is verified: EVERY admitted row of the Session is checked against the committed ledger and the incarnation in the
+   * same snapshot first (ADR-005 section A), so an excluded row that changed, vanished or became classified makes the whole Session
+   * unavailable, exactly as without `select`. The continuation's `consumed` digest covers the SHOWN facts, so a selection that changes
+   * between pages reads as a revised range.
    */
   timeline(sessionID: string, page: { after?: SessionTimelinePosition; limit?: number } = {}, select?: (row: AdmittedRow) => boolean): SessionTimeline {
     if (this.current !== "active" || !this.incarnation) return { status: "unavailable", reason: this.current === "disposed" ? "disposed" : "invalidated" }
-    const rows = this.admitted.get(sessionID) ?? []
     return this.store.engineeringHistory.sessionTimeline({
-      session_id: sessionID, admitted: select ? rows.filter(select) : rows, incarnation: this.incarnation, ...page,
+      session_id: sessionID, admitted: this.admitted.get(sessionID) ?? [], incarnation: this.incarnation, ...page, ...(select ? { shown: select } : {}),
     })
   }
 
