@@ -82,6 +82,7 @@ permission, access, retention or configuration changes.
 | --- | --- | --- |
 | The text had the route run the family preflight and call `WitnessAccess.page` | `WitnessAccess.answer(request, send)` runs the preflight inside the owner and calls `send` once. The route makes no family read. The three entries and `refused` are unchanged, as are the single synchronous guarded handover and the 50-read ceiling | 12.4, 12.5, 12.9, 12.10 |
 | The shared witness and the recipient capability were not recorded | `SessionWitness` is added to the shared instances. The Timeline owner's `recipientCapability()` is an explicit decision, independent of tracking, and disabled by default | 12.1, 12.3, 12.10 |
+| Two statements contradicted the owner (reviewer `ses_d74d29ffdffeX5ydGjldcyfpKM`, at `41a7d62`) | A failed condition 1–3 prevents the family preflight; a failed condition 4 or 5 withholds links after it. A disabled recipient capability skips recipient candidate selection and the host recipient batch only, not X's admission read or the ordinary family read | 12.3, 12.5, Confirmation |
 
 **ADR-016 status reconciled with reviewer handoff `20360b83`** (on
 `782a073`). Only the evidence statement changes: no rule, permission,
@@ -1758,9 +1759,14 @@ every route that needs it:
   - Tracking does not imply it and does not replace it. The owner reads
     it once per request and keeps nothing.
   - **Disabled by default:** only `true` enables it. When it is absent or
-    returns anything else, the answer selects no candidates and asks the
-    host nothing, so a first page stores `outcomes-only` for the whole
-    chain.
+    returns anything else, the owner skips the reported-recipient step
+    only: it selects no recipient candidate in the L0 snapshot and makes
+    no host recipient batch (`source.recipients`). So a first page stores
+    `outcomes-only` for the whole chain.
+  - It gates nothing else. X's admission read (`get`, `isLocal`) and the
+    ordinary family read (`inventory.family`, with its placement
+    snapshots) run whether the capability is enabled, disabled or absent
+    (`src/session-timeline-owner.ts:313–314,341` at `d91a6e59`).
   - The composition must therefore pass it explicitly, from the host
     profile's capability. Leaving it out is a supported state, the
     disabled one, not an error.
@@ -1848,7 +1854,7 @@ with the family reads.
   `WitnessRequest` on **every** entry: `"first"`, `"continuation"` and
   `"retained-fallback"`. That holds whatever happens to the family: the
   owner may read it, find no candidate, have a read fail, or read none
-  because the entry or X's end does not qualify.
+  because the entry or X's end fails one of conditions 1–3 below.
 - `WitnessAccess` applies the refused-replacement row rule (section 4.2)
   on every entry from `refused.created`: a value different from
   `G.created` excludes every unbound row. It uses `parentID` and `fork`
@@ -1856,11 +1862,20 @@ with the family reads.
 - X is never read again for this, on any entry. Each O3 request already
   makes X's own admission read (section 4.1 steps 1–5b).
 
-**When links are considered (both modes).** All of these must hold.
-Otherwise the owner reads no family, and the body has `parent: null` and
-`children: []`. Rows are still served by section 4.2. The owner decides
-conditions 1–3 in the synchronous start of `answer`, before any await.
-It decides 4 and 5 in the final owned read:
+**When links are considered (both modes).** The body carries links only
+when all five conditions below hold. When any fails, the body has
+`parent: null` and `children: []`, and its rows are still served by
+section 4.2. The owner checks the conditions at two points, with
+different effects:
+- **Conditions 1–3, before the preflight.** The owner checks them in the
+  synchronous start of `answer`, before any await. If one fails, there
+  is no family preflight: no pin and no candidate read.
+- **Conditions 4 and 5, after the preflight.** The owner judges them in
+  the final owned read. If one fails, it selects no link. The candidate
+  reads are already made, as is any tracking-off issuance in that read
+  (Order and release, below), and nothing from them is sent.
+
+The conditions:
 1. The entry is `"first"` (an ordinary first O3 page; section 4.2), and
    `witness.hasRows(X)`. The host is a `dashboard-family` host. Every
    profile that wires F4 lists that capability (12.8), so the owner
@@ -2236,8 +2251,12 @@ activates O3.
     once per request; the owner calls `send` exactly once, also when
     `send` throws;
   - with `recipientCapability` absent, or not `true`, the Timeline owner
-    selects no candidate and asks the host nothing, and its
+    selects no recipient candidate and makes no host recipient batch. It
+    still makes X's admission read and the ordinary family read, and its
     `journal-rule` still carries `refused`;
+  - an O3 first page that fails condition 1, 2 or 3 of 12.5 makes no
+    candidate read; one that fails condition 4 or 5 makes the reads and
+    sends no link;
   - the O3 first page reads at most `FAMILY_READ_BOUND` − 1 candidates
     and never reads X again;
   - a superseded reference, a refused replacement, a positive absence or
