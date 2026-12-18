@@ -27,4 +27,4 @@
 - [ARS-018 — Semantic engineering public interfaces](ars-018-semantic-engineering-interfaces.md)
 - [ARS-019 — Independent non-interactive permission admission](ars-019-independent-permission-admission.md)
 - [ARS-020 — Session skill-load statistics](ars-020-session-skill-load-statistics.md)
-- [ARS-022 — Session identity with the exact native title](ars-022-session-title-identity.md)
+- [ARS-022 — Session identity with the exact native title](ars-022-session-title-identity.md) — Proposed amendment A1 (held with ADR-014 F5): stateless sealed Session tokens of 68–270 characters replace 64-hex Session handles, within the unchanged 1,024-byte request limit.

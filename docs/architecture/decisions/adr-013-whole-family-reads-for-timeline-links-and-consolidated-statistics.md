@@ -1,7 +1,7 @@
 ---
 type: Architectural Decision
 title: ADR-013 — Read each parent's whole child list in one native call per request to establish family membership and creation times for the Timeline and for inclusive statistics
-description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted, with C = 2,000 and R_max = 20,000 fixed by BR-010 and BR-012 at ed95113b; over-limit reads are indistinguishable from any unavailable family read. Family edges rest on native evidence only, decided once, and never on dispatch; a note yields only to a usable bound link. Timeline pages bind the ordered occurrences and tie groups already shown. Occurrences are identified by lifetime-bound destination. Attribution and owner-only 64-hex tokens follow ADR-014. The rail keeps ADR-004 update order. No implementation, database access or publication."
+description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted, with C = 2,000 and R_max = 20,000 fixed by BR-010 and BR-012 at ed95113b; over-limit reads are indistinguishable from any unavailable family read. Family edges rest on native evidence only, decided once, and never on dispatch; a note yields only to a usable bound link. Timeline pages bind the ordered occurrences and tie groups already shown. Occurrences are identified by lifetime-bound destination. Occurrence identity includes outcome, tie class and destination epoch for facts, and epoch and conflict for notes. Attribution and stateless sealed Session tokens (ARS-022 amendment A1) follow ADR-014. The rail keeps ADR-004 update order. No implementation, database access or publication."
 tags: [architecture, history, dashboard, sessions, statistics, hierarchy, timeline]
 timestamp: 2026-12-18T00:00:00Z
 ---
@@ -22,7 +22,8 @@ Nothing is implemented, reviewed after this revision, installed or published.
 - Designer decision `2e97ff52` on rail order.
 
 **What this revision does** (critic QA `18e692cf`, concerns `3d046491` and
-`043814e4`, and ARS-023 `cfe81ad` B9).
+`043814e4`, ARS-023 `cfe81ad` B9, the BR owner's X1–X3 resolutions, and
+critic follow-up `fb647e69` with concern `30fb03e9`).
 - **Family independent of dispatch.** A family edge rests on native evidence
   and admission only, decided once per answer. A reported recipient is never
   family evidence. A note yields only to a **usable** bound link: a token
@@ -31,8 +32,11 @@ Nothing is implemented, reviewed after this revision, installed or published.
   depend on a descendant join through that parent become own-only.
 - **Fixed limits.** C = 2,000 and R_max = 20,000 are requirements, not
   proposals.
-- **Handles.** ADR-014's owner-only 64-hex tokens; the ARS-022 wire is
-  unchanged.
+- **Handles.** ADR-014's stateless sealed Session tokens (68–270
+  characters; BR owner X2; ARS-022 amendment A1): deterministic per
+  lifetime and epoch, no owner map and no capacity cutoff.
+- **Occurrence identity** now includes a fact's outcome and Action tie
+  class, and a note's change epoch and conflict state (`30fb03e9`).
 - **Kept:** the corrections of revision 6 (lifetime-bound occurrence
   identity and the tie-group check).
 
@@ -139,13 +143,13 @@ If X has a **known replacement** (ADR-014 section 4):
 - [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
   no new source, capture, retention or export.
 - Not satisfied here: call binding (dispatch architect, with ADR-014
-  section 7); the ARS-022 token derivation amendment; installed proof.
+  section 7); the ARS-022 sealed-token wire amendment; installed proof.
 
 ## Depends on
 
 - [ADR-004](adr-004-local-host-session-catalog-without-pairing.md): catalog,
-  step paging, continuation handles. Rule 8 replaces how its Session
-  handles are derived (ADR-014 section 6); the wire is unchanged.
+  step paging, continuation handles. Rule 8 replaces its Session handles
+  with ADR-014's sealed tokens.
 - [ADR-005](adr-005-live-witnessed-session-timeline.md) §B: the witness and
   its fallback (O3), unchanged.
 - [ADR-006](adr-006-session-action-associations-and-plans.md): Actions and
@@ -226,13 +230,19 @@ product qualification):
      notes included, form a final group.
    - **Occurrence identity** (DS `1698843d`: "by occurrence, relationship
      and destination, never by child alone"):
-     - a fact: its consumed-range meta, its ADR-014 attribution class, and
-       the call control's target. The target is the destination's
-       lifetime-bound handle identity (ADR-014 section 6), or `unbound`;
-     - a note: (`family-note`, child ID, the child's lifetime tag).
+     - a fact: its consumed-range meta; its **outcome** (for a call: running,
+       completed or failed, as shown); its ADR-014 attribution class; the
+       class of any Action **tie** it shows (matched, unestablished or
+       excluded); and the call control's target. The target is the
+       destination's Session token, which carries the destination's lifetime
+       tags and **epoch** (ADR-014 section 6), or `unbound`;
+     - a note: (`family-note`, child ID, the child's lifetime tags, its
+       change **epoch**, its **conflict** state, and its attribution
+       qualification).
 
      The child ID orders notes but never identifies one. Repeated calls to
-     one child are distinct occurrences. A replacement child is a different
+     one child are distinct occurrences. A replacement child, a new epoch, a
+     new conflict, a changed outcome or a changed tie class is a different
      identity, so it gives a changed read.
    - **Pages.** A page does not end inside a tie group unless the group alone
      is longer than a page.
@@ -278,7 +288,7 @@ product qualification):
      family links if the parent is still over the limit.
    - **Known loss or change**, where the read completed and established a
      difference:
-     - X is no longer admitted, or X's current lifetime tag differs from
+     - X is no longer admitted, or X's current lifetime tags differ from
        the chain's: the existing journal rule applies (the O3 fallback,
        filtered by ADR-014 section 5, or the single unavailable answer), and
        the chain ends;
@@ -344,13 +354,14 @@ product qualification):
 ### Handles and reachability
 
 8. **Owner-only, lifetime-bound handles (ADR-014 section 6).**
-   - **Server.** Tokens are `HMAC-SHA256` over (kind, ID, native lifetime
-     tag, change epoch), 64 lowercase hexadecimal characters, so the
-     ARS-022 wire is unchanged. The owner map has no eviction and holds at
-     most H = 50,000 distinct lifetimes, proposed and measured in S-W.
-     Reissuing never consumes capacity. Past H, a new lifetime gets no token
-     and its control is unusable, as ARS-022 already handles (ADR-014 X2).
-     Tokens expire at restart, so O2 lasts until restart.
+   - **Server.** Session tokens are sealed with the existing entry-handle
+     construction and carry the ID, the lifetime tags, the change epoch and
+     the O2 match tag (ADR-014 section 6). They are 68–270 characters and
+     the same for one lifetime and epoch on every route. Nothing is stored
+     per Session or per visit, so there is no capacity cutoff. Every
+     admitted child gets a token; a child with an incomplete native record
+     makes the family read unavailable, never shorter. Tokens expire at
+     restart, so O2 lasts until restart.
    - **Page title states.** Title states for controls that are currently
      mounted are **pinned** and are never evicted while mounted. Only
      unmounted states are evicted. The page bound is at least C + 2: a
@@ -362,8 +373,9 @@ product qualification):
      that occurrence is no longer at that position with the same identity,
      DS-004's "This view changed" and nearest-control rule applies. A link is
      never replayed.
-   - **ARS-022.** The wire shape is unchanged. Only how tokens are derived
-     and resolved changes.
+   - **ARS-022.** The Session-handle wire changes from 64 hexadecimal
+     characters to the sealed base64url token, 68–270 characters (ARS-022
+     amendment A1). The owner and the page ship together.
    - **Action handles** have their own bound (`src/session-actions.ts:37,79`)
      and are unaffected.
 
@@ -438,8 +450,9 @@ reached.
    child that no call links to.
 
 **Not needed:** native database columns beyond OC-003's `slug` and
-`time_created`, an index, a delay, a rail signal, or a wire shape change.
-Fingerprint marks are ADR-014's authorized persistence.
+`time_created`, an index, a delay, or a rail signal. The one wire change is
+ARS-022's sealed Session token. Fingerprint marks are ADR-014's authorized
+persistence.
 
 ## Consequences
 
@@ -448,8 +461,7 @@ Fingerprint marks are ADR-014's authorized persistence.
   at the budget. A full note chain keeps every visible name. Going over a
   limit is indistinguishable from any other unavailable read. Detected
   replacements are kept apart, and uncertain attribution is qualified
-  (ADR-014). Handles keep the ARS-022 wire, with a capacity of H distinct
-  lifetimes per instance.
+  (ADR-014). Session tokens are stateless, with no capacity cutoff.
 - **Price.**
   - Each Timeline page recomputes the sequence and reads F.
   - A walk makes up to N_max + 1 native calls.
@@ -468,7 +480,7 @@ Fingerprint marks are ADR-014's authorized persistence.
 - W7 and W8 are ADR-014's.
 
 **S-W cost:** F at 50, 500 and 2,000; a merged page at 2,000 notes; a walk at
-N_max; owner token map memory at H; page memory with C + 2 pinned
+N_max; sealed-token seal and open cost; page memory with C + 2 pinned
 states.
 
 **Conformance (implementer, independent reviewer):**
@@ -491,7 +503,7 @@ states.
 - **K4** Interrupted (F, placement or Store failure, **or F over C on a later
   page**) means Retry on the same continuation with rows kept, and the
   answers are byte-identical apart from tokens. X no longer admitted, or its
-  lifetime tag changed, means the existing journal rule applies. A chain whose first
+  lifetime tags changed, means the existing journal rule applies. A chain whose first
   page had no family links never adds a note or a link.
 - **K3b Ties:** a new equal-time note joining a fully shown tie group, and a
   change inside a group split across pages, each start fresh.

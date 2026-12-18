@@ -1,7 +1,7 @@
 ---
 type: Architectural Specification
 title: "ARS-022 — Session identity with the exact native title"
-description: "Exact contract for the { handle, title } Session identity on the local site: which admitted native record supplies the title, the fixed validity checks, the wire positions per route, the page's identity and persistence rules, and the conformance proof."
+description: "Exact contract for the { handle, title } Session identity on the local site: which admitted native record supplies the title, the fixed validity checks, the wire positions per route, the page's identity and persistence rules, and the conformance proof. Amendment A1 (proposed, held with ADR-014 F5) replaces the 64-hex Session handle with a stateless sealed Session token of 68–270 base64url characters, one per lifetime and epoch, within the unchanged 1,024-byte request limit."
 tags: [loom, dashboard, sessions, titles, disclosure, specification]
 timestamp: 2026-12-17T00:00:00Z
 ---
@@ -13,6 +13,12 @@ revision after Critic QA `b86db0a8` (concern `75a2b3dc`). Built in the local
 site (owner and page) on the title-only increment; the fake-host and fixture
 proofs below ran, the installed proof and independent review are owed, and it is
 not activated. Base: local `83564f1b5ca44afad4f5a428acaecf1493b8b568`.
+
+**Amendment A1 (section 8), proposed.** Session handles become stateless
+sealed Session tokens (ADR-014 section 6, ADR-013 rule 8), as the BR owner
+allowed ("change opaque token wire if needed", X2). A1 is held with
+ADR-014's slice F5 until review and is not implemented. Until it ships,
+sections 1–7 describe the built behavior.
 
 The owner and the page must agree on one thing: how a Session is named in
 every dashboard response. Today it is `{ handle, label: "Session N" }`. After
@@ -49,6 +55,10 @@ unchanged, so an open journal for it is not "This view changed".
   Plans routes.
 - [ARS-020](/docs/architecture/spec/ars-020-session-skill-load-statistics.md):
   statistics route.
+- Amendment A1 only: [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)
+  section 6 (Session tokens) and
+  [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md)
+  rule 8 (page bound).
 
 ## Purpose and scope
 
@@ -76,7 +86,8 @@ SessionIdentity = { "handle": string, "title": string | null }
 
 - Exactly these two keys, in this order.
 - `handle`: unchanged; 64 lowercase hex characters from the owner's handle
-  table (ADR-004).
+  table (ADR-004). Amendment A1 (section 8) replaces it with a sealed
+  Session token.
 - `title`: the result of `releasedTitle` (section 2) applied to the admitting
   record (section 3), or `null`.
 - No Session identity carries a `label` key: the Session label and its
@@ -305,6 +316,141 @@ handles, continuations, entry handles, Action handles, error bodies or
 response headers. Responses keep `Cache-Control: no-store` and
 `Referrer-Policy: no-referrer` (ADR-004).
 
+### 8. Amendment A1: Session tokens (proposed)
+
+**Status:** Proposed with the amended ADR-014 (BR owner X2, critic
+`30fb03e9`). Held with ADR-014's slice F5; not implemented.
+
+**What changes.** Only the format and issuing of Session handles, and the
+page checks that validate them. Titles, admission, sources per position,
+the title-state rules and every other field are unchanged.
+
+#### 8.1 Format
+
+```
+SessionToken = string matching ^[A-Za-z0-9_-]{68,270}$
+```
+
+- Canonical unpadded base64url: decoding and re-encoding reproduces the
+  string exactly.
+- Opaque to the page. The contents are ADR-014 section 6: version, flags,
+  change epoch, lifetime tags, O2 match tag and the native ID, sealed with
+  AES-256-GCM under per-instance keys (the entry-handle construction,
+  `src/session-catalog.ts:166–198`). The plaintext is 23–174 bytes, so the
+  token is 68–270 characters.
+
+#### 8.2 Positions
+
+A `SessionToken` replaces the 64-hex Session handle in:
+- every `SessionIdentity.handle` and `{ handle }` of section 5;
+- the handle-only Session strings: `entry.links[].session`,
+  `entry.start`/`finish`/`question` `.session` and
+  `last_report.entry.session`;
+- the request field `handle` of `/catalog/session`,
+  `/catalog/session/timeline`, `/catalog/session/entry`,
+  `/catalog/session/statistics`, `/catalog/session/actions` and
+  `/catalog/session/plan`.
+
+Unchanged: catalog, journal and Actions continuations (64 hexadecimal
+characters), entry handles (40–256 base64url characters) and Action
+handles (64 hexadecimal characters).
+
+#### 8.3 Owner
+
+- **Issue.** `issue(nativeRecord, lifetime)` seals a token. It returns
+  nothing only when the owner has ended, which already makes the answer
+  unavailable. There is no Session handle table and no Session handle
+  bound.
+- **No truncation.** A native record whose ID is outside `uid`, whose
+  `time.created` is not a safe non-negative integer, or whose creation time
+  disagrees with the admitting snapshot is an incomplete record. On a list
+  answer (a catalog page, a family read) the whole answer is unavailable, as
+  for an incomparable update time today (ADR-011 section 6). On a
+  single-Session route that Session is unavailable. A Session is never
+  omitted from a list for lack of a token.
+- **Open.** A token that fails the pattern, canonical form, authentication,
+  version or this instance's keys opens to nothing, and the route answers
+  the unavailable body byte for byte, as for a stale or forged handle
+  today. A request whose `handle` is not a string stays `400`.
+- **Resolve.** After opening, fresh-admission routes apply ADR-014
+  section 6; O2 and O3 apply ADR-014 section 5.
+
+#### 8.4 Stability
+
+Within one owner instance, a Session lifetime in one change epoch has
+exactly one token on every route and page: the plaintext holds only values
+fixed for that lifetime and epoch, and the nonce is derived from it. The
+token changes only when:
+- the instance restarts;
+- the change epoch changes (a detected replacement);
+- a slug tag becomes available or unavailable for that Session.
+
+A changed token is another Session for the page (P1). The existing "This
+view changed" rule then applies.
+
+#### 8.5 Request size
+
+The request body limit stays **1,024 bytes**
+(`src/dashboard-listener.ts:16`). The page serializes requests with
+`JSON.stringify` and no whitespace, as today, and base64url needs no JSON
+escaping. Worst cases:
+
+| Request | Bytes at most |
+| --- | --- |
+| `/catalog/session/entry` `{"handle":…,"entry":…}` (token 270, entry handle 256) | 550 |
+| `/catalog/session/timeline` or `/actions` with a continuation (64) | 365 |
+| `/catalog/session/plan` with an Action handle (64) | 359 |
+| `/catalog/session`, `/statistics` | 283 |
+
+Each identity in a response grows by up to 206 bytes. A full catalog page of
+69 rows grows by at most about 14 KB. ADR-013's S-W measures page memory
+with full family chains.
+
+#### 8.6 Page
+
+- A separate `SESSION_TOKEN` pattern validates every position of 8.2. The
+  64-hex pattern stays for continuations and Action handles only; today one
+  pattern serves both (`src/dashboard-page.ts:230,600,659`).
+- P2 rejects a 64-hex string in a Session position and a token in a
+  continuation position.
+- `history.state` stores tokens, never titles (P6 unchanged).
+- Title states are keyed by token (P3). Their bound and pinning follow
+  ADR-013 rule 8: mounted states are pinned, and the bound is at least
+  C + 2.
+- The page never decodes a token.
+
+#### 8.7 Privacy and security
+
+- The native ID inside a token is encrypted and authenticated, so it is
+  never released as a field, and the provenance rule above holds.
+- Equal tokens reveal only "the same Session lifetime and epoch in this
+  instance", which a handle revealed before.
+- Tokens contain no title. Keys exist only in owner memory and are zeroed
+  on shutdown. Headers are unchanged.
+
+#### 8.8 Compatibility
+
+The owner and the page ship together. A tab from before the change sends
+64-hex handles, which open to nothing (unavailable), and its closed wire
+rejects the new shape. A `history.state` entry holding a 64-hex Session
+handle belongs to an earlier page epoch and is rejected as today.
+
+#### 8.9 Conformance owed
+
+- Pattern, canonical form, and the 68 and 270 character extremes.
+- Every position of 8.2 carries a token; continuations, entry handles and
+  Action handles are unchanged.
+- The 550-byte entry request is accepted under the 1,024-byte limit.
+- One token per Session and epoch across catalog, journal, entry,
+  statistics, Actions and Plan responses; a restart changes every token.
+- Tampered, truncated, other-instance and non-canonical tokens give the
+  unavailable body byte for byte.
+- The page rejects a 64-hex Session handle and still accepts 64-hex
+  continuations.
+- An incomplete native record makes the catalog page unavailable, never
+  shorter.
+- No token, ID or tag in logs, errors or `report()` messages.
+
 ## Coverage and failure behavior
 
 | Case | Result |
@@ -320,7 +466,7 @@ response headers. Responses keep `Cache-Control: no-store` and
 | Session moved out of scope or deleted | It is not admitted; existing rules decide unavailable or `this-instance`; never its old title. |
 | `this-instance` journal, its family links | `null`. |
 | Plans routes | `{ handle }` only. |
-| Handle bound reached | Session omitted as today; no identity. |
+| Handle bound reached | Session omitted as today; no identity. After A1 there is no Session handle bound; an incomplete native record makes the answer unavailable instead (section 8.3). |
 | Two Sessions with one title | Two identities with different handles. |
 
 ## Compatibility
