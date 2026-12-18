@@ -1,0 +1,486 @@
+// ADR-014 (02ffa95) sections 1 and 4, F1 core, synthetic only: fixed keys and made-up Session rows and marks, no Store, no native database,
+// no production import. The known-answer vectors were computed independently with Python's hmac/struct from the written encoding
+// rule, not by this module.
+import { test, expect, describe } from "bun:test"
+import { createHmac } from "node:crypto"
+import {
+  attributionContext, classifyAttribution, compareFingerprints, computeSessionFingerprint, directHistory,
+  type FingerprintResult, type SessionFingerprint, type SessionFingerprintInput,
+} from "../src/session-fingerprint.js"
+import { uid } from "../src/model.js"
+
+const KEY = Uint8Array.from({ length: 32 }, (_, i) => i)
+const OTHER_KEY = Uint8Array.from({ length: 32 }, (_, i) => 255 - i)
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
+const ROW: SessionFingerprintInput = { id: "ses_abc", slug: "quiet-forest", timeCreated: 1700000000123 }
+
+function fingerprintOf(key: unknown, input: SessionFingerprintInput): SessionFingerprint {
+  const result = computeSessionFingerprint(key, input)
+  if (result.kind !== "fingerprint") throw new Error(`expected a fingerprint, got ${result.reason}`)
+  return result.fingerprint
+}
+/** The written rule, assembled by hand: tag, then each field as u32 big-endian byte length and UTF-8 bytes. */
+function oracle(key: Uint8Array, id: string, slug: string, time: string): string {
+  const field = (text: string) => {
+    const length = Buffer.alloc(4)
+    length.writeUInt32BE(Buffer.byteLength(text))
+    return Buffer.concat([length, Buffer.from(text, "utf8")])
+  }
+  return createHmac("sha256", key).update(Buffer.concat([Buffer.from("loom.session-fp.v1"), field(id), field(slug), field(time)])).digest("hex")
+}
+
+describe("canonical encoding and keyed fingerprint", () => {
+  test("known answers, including the key id, from an independent computation", () => {
+    const ascii = fingerprintOf(KEY, ROW)
+    expect(hex(ascii.fp)).toBe("1ff91ca53848723e32dab147c95f392e9538538c70cded96cb2e2048ac69332f")
+    expect(hex(ascii.keyId)).toBe("571ec73a03bdca92")
+    expect(hex(fingerprintOf(KEY, { id: "ses_abc", slug: "grønn-sky😀", timeCreated: 0 }).fp)).toBe("fa30fc72d5d09be661035a78b6bc6788496adfedb3727bc46c42ef2b3758a1eb")
+    expect(hex(fingerprintOf(KEY, { id: "a", slug: "b", timeCreated: Number.MAX_SAFE_INTEGER }).fp)).toBe("5e310c4a1834922e1dc000cf21cd166e0d9e68dbfec94c884900d1f967259f5c")
+    // 128 astral characters are 512 UTF-8 bytes, so the length prefix needs more than one byte.
+    expect(hex(fingerprintOf(KEY, { id: "x", slug: "😀".repeat(128), timeCreated: 1 }).fp)).toBe("c6b6997941d250a59fd24c8099e3e466151b55bc9e028a6aea991bac03b441c2")
+    expect(hex(fingerprintOf(KEY, { id: "a".repeat(120), slug: "s", timeCreated: 5 }).fp)).toBe("5a2d3280b119ca8ebce1592e9a7e44fbfeeb587ee84bb97a7c3c06022655a2cc")
+  })
+
+  test("matches a hand-assembled encoding and measures UTF-8 bytes, not UTF-16 units", () => {
+    expect(hex(fingerprintOf(KEY, ROW).fp)).toBe(oracle(KEY, "ses_abc", "quiet-forest", "1700000000123"))
+    // "é" is 2 bytes and "😀" is 4 bytes but 2 code units, so a unit-length prefix would give a different digest.
+    expect(hex(fingerprintOf(KEY, { id: "x", slug: "é😀", timeCreated: 7 }).fp)).toBe(oracle(KEY, "x", "é😀", "7"))
+  })
+
+  test("is deterministic and returns copies the caller may mutate", () => {
+    const first = fingerprintOf(KEY, ROW)
+    first.fp.fill(0)
+    first.keyId.fill(0)
+    expect(hex(fingerprintOf(KEY, ROW).fp)).toBe("1ff91ca53848723e32dab147c95f392e9538538c70cded96cb2e2048ac69332f")
+    expect(hex(fingerprintOf(KEY, ROW).keyId)).toBe("571ec73a03bdca92")
+  })
+
+  test("each input changes the fingerprint and field boundaries are unambiguous", () => {
+    const base = fingerprintOf(KEY, ROW)
+    for (const changed of [{ ...ROW, id: "ses_abd" }, { ...ROW, slug: "quiet-forests" }, { ...ROW, timeCreated: 1700000000124 }]) {
+      expect(compareFingerprints(base, fingerprintOf(KEY, changed))).toBe("different")
+    }
+    const pairs: [SessionFingerprintInput, SessionFingerprintInput][] = [
+      [{ id: "ab", slug: "c", timeCreated: 1 }, { id: "a", slug: "bc", timeCreated: 1 }],
+      [{ id: "a", slug: "1", timeCreated: 23 }, { id: "a", slug: "12", timeCreated: 3 }],
+    ]
+    for (const [left, right] of pairs) expect(compareFingerprints(fingerprintOf(KEY, left), fingerprintOf(KEY, right))).toBe("different")
+  })
+
+  test("accepts exactly the boundary values", () => {
+    for (const input of [
+      { id: "x", slug: "y", timeCreated: 0 },
+      { id: "a".repeat(120), slug: "b".repeat(256), timeCreated: Number.MAX_SAFE_INTEGER },
+      { id: "9:_.-".repeat(24), slug: "😀".repeat(128), timeCreated: 1 }, // 120 id characters; 256 UTF-16 units
+    ]) expect(computeSessionFingerprint(KEY, input).kind).toBe("fingerprint")
+  })
+})
+
+describe("invalid and missing inputs yield no fingerprint", () => {
+  const none = (key: unknown, input: SessionFingerprintInput): FingerprintResult => computeSessionFingerprint(key, input)
+  const unit = (n: number, c = "a") => c.repeat(n)
+
+  test.each([
+    ["empty", ""], ["121 characters", unit(121)], ["leading underscore", "_abc"], ["leading hyphen", "-abc"], ["leading dot", ".abc"], ["space", "ab c"], ["slash", "ab/c"],
+    ["non-ASCII letter", "sesé"], ["contains NUL", "a\0b"], ["lone surrogate", "a\uD800b"], ["trailing newline", "abc\n"],
+    ["number", 5], ["null", null], ["undefined", undefined], ["object", { toString: () => "x" }],
+  ])("id: %s", (_name, id) => {
+    expect(none(KEY, { ...ROW, id })).toEqual({ kind: "none", reason: "invalid-id" })
+  })
+
+  test("the id rule is exactly the repository's uid rule", () => {
+    for (const id of ["a", "A1", "0", "ses_x.y:z-9", "a".repeat(120), "a".repeat(121), "", "_a", "a b", "é", "a\n", "a\0"]) {
+      const accepted = computeSessionFingerprint(KEY, { ...ROW, id }).kind === "fingerprint"
+      expect(accepted).toBe((() => { try { uid(id); return true } catch { return false } })())
+    }
+  })
+
+  test.each([
+    ["empty", ""], ["257 units", unit(257)], ["129 astral characters (258 units)", unit(129, "😀")], ["contains NUL", "\0"],
+    ["lone surrogate", "\uD83D"], ["number", 1], ["null", null], ["undefined", undefined], ["Buffer", Buffer.from("slug")],
+  ])("slug: %s", (_name, slug) => {
+    expect(none(KEY, { ...ROW, slug })).toEqual({ kind: "none", reason: "invalid-slug" })
+  })
+
+  test.each([
+    ["negative", -1], ["fraction", 1.5], ["NaN", NaN], ["Infinity", Infinity], ["beyond safe integer", 2 ** 53], ["decimal string", "5"], ["bigint", 5n],
+    ["null", null], ["undefined", undefined], ["boolean", true], ["Date", new Date(5)],
+  ])("time_created: %s", (_name, timeCreated) => {
+    expect(none(KEY, { ...ROW, timeCreated })).toEqual({ kind: "none", reason: "invalid-time-created" })
+  })
+
+  test.each([
+    ["31 bytes", new Uint8Array(31)], ["33 bytes", new Uint8Array(33)], ["empty", new Uint8Array(0)], ["string", "k".repeat(32)],
+    ["number array", Array.from(KEY)], ["null", null], ["undefined", undefined],
+  ])("key: %s", (_name, key) => {
+    expect(none(key, ROW)).toEqual({ kind: "none", reason: "invalid-key" })
+  })
+
+  test("a Buffer key of 32 bytes is usable and gives the same fingerprint", () => {
+    expect(hex(fingerprintOf(Buffer.from(KEY), ROW).fp)).toBe(hex(fingerprintOf(KEY, ROW).fp))
+  })
+
+  test("never throws for hostile shapes", () => {
+    for (const input of [{ id: Symbol("s"), slug: 1n, timeCreated: {} }, { id: [], slug: () => 1, timeCreated: Symbol("t") }] as SessionFingerprintInput[]) {
+      expect(computeSessionFingerprint(KEY, input).kind).toBe("none")
+    }
+  })
+})
+
+describe("comparison never turns a missing, invalid or incomparable mark into a difference or a match", () => {
+  const mark = fingerprintOf(KEY, ROW)
+
+  test("same key: equal and different", () => {
+    expect(compareFingerprints(mark, fingerprintOf(KEY, ROW))).toBe("equal")
+    expect(compareFingerprints(mark, fingerprintOf(KEY, { ...ROW, slug: "other-slug" }))).toBe("different")
+  })
+
+  test("changed key is unestablished for the very same Session, in both directions", () => {
+    const rekeyed = fingerprintOf(OTHER_KEY, ROW)
+    expect(hex(rekeyed.fp)).not.toBe(hex(mark.fp))
+    expect(hex(rekeyed.keyId)).not.toBe(hex(mark.keyId))
+    expect(compareFingerprints(mark, rekeyed)).toBe("unestablished")
+    expect(compareFingerprints(rekeyed, mark)).toBe("unestablished")
+    expect(compareFingerprints(mark, fingerprintOf(OTHER_KEY, { ...ROW, slug: "other-slug" }))).toBe("unestablished")
+  })
+
+  test("equal bytes under different key ids are not a match", () => {
+    const forged = { fp: mark.fp, keyId: fingerprintOf(OTHER_KEY, ROW).keyId }
+    expect(compareFingerprints(mark, forged)).toBe("unestablished")
+  })
+
+  test("same key id with different bytes is different, even when only the last byte differs", () => {
+    const last = Uint8Array.from(mark.fp)
+    last[31] ^= 1
+    expect(compareFingerprints(mark, { fp: last, keyId: mark.keyId })).toBe("different")
+  })
+
+  test.each([
+    ["undefined", undefined], ["null", null], ["string", "mark"], ["empty object", {}], ["missing key id", { fp: mark.fp }], ["missing fp", { keyId: mark.keyId }],
+    ["short fp", { fp: mark.fp.slice(0, 31), keyId: mark.keyId }], ["long key id", { fp: mark.fp, keyId: new Uint8Array(9) }],
+    ["hex strings", { fp: hex(mark.fp), keyId: hex(mark.keyId) }], ["plain arrays", { fp: Array.from(mark.fp), keyId: Array.from(mark.keyId) }],
+  ])("malformed mark (%s) is unestablished on either side", (_name, bad) => {
+    expect(compareFingerprints(mark, bad)).toBe("unestablished")
+    expect(compareFingerprints(bad, mark)).toBe("unestablished")
+    expect(compareFingerprints(bad, bad)).toBe("unestablished")
+  })
+})
+
+// ---- section 4: per-ID direct ledger-author history, current evidence evaluated separately, classification ----
+
+const ID = "ses_abc"
+const slugs = { A: "slug-a", B: "slug-b", C: "slug-c" }
+const fpOf = (name: keyof typeof slugs, key: Uint8Array = KEY) => fingerprintOf(key, { id: ID, slug: slugs[name], timeCreated: 100 })
+const FP = { A: fpOf("A"), B: fpOf("B"), C: fpOf("C") }
+const KEY_ID = FP.A.keyId
+/** A stored mark row in the ADR's column shape; the defaults make it a direct ledger-author mark for ID. */
+const mark = (seq: unknown, fingerprint: SessionFingerprint, over: Record<string, unknown> = {}) =>
+  ({ subject: "ledger", subjectId: seq, role: "author", sessionId: ID, kind: "direct", fp: fingerprint.fp, keyId: fingerprint.keyId, ...over })
+const historyOf = (marks: readonly unknown[]) => {
+  const history = directHistory(ID, KEY_ID, marks)
+  if (history.kind !== "history") throw new Error("expected a history")
+  return history
+}
+const names = (entries: readonly Uint8Array[]) => entries.map((entry) => (Object.entries(FP).find(([, f]) => hex(f.fp) === hex(entry)) ?? ["?"])[0])
+const verdict = (marks: readonly unknown[], current: unknown, stored: SessionFingerprint) =>
+  classifyAttribution(current, stored, attributionContext(directHistory(ID, KEY_ID, marks), current))
+
+describe("direct history: ledger-author marks only, in seq order, adjacent repeats collapsed", () => {
+  test("epochs, known replacement and conflict (V4)", () => {
+    const one = historyOf([mark(1, FP.A)])
+    expect(names(one.entries)).toEqual(["A"])
+    expect([one.epoch, one.knownReplacement, one.conflict]).toEqual([0, false, false])
+    const two = historyOf([mark(1, FP.A), mark(2, FP.B)])
+    expect(names(two.entries)).toEqual(["A", "B"])
+    expect([two.epoch, two.knownReplacement, two.conflict]).toEqual([1, true, false])
+    const back = historyOf([mark(1, FP.A), mark(2, FP.B), mark(3, FP.A)])
+    expect(names(back.entries)).toEqual(["A", "B", "A"])
+    expect([back.epoch, back.knownReplacement, back.conflict]).toEqual([2, true, true])
+    const none = historyOf([])
+    expect([none.entries.length, none.epoch, none.knownReplacement, none.conflict]).toEqual([0, 0, false, false])
+  })
+
+  test("adjacent repeats collapse and are neither a change nor a conflict", () => {
+    const repeated = historyOf([mark(1, FP.A), mark(2, FP.A), mark(3, FP.B), mark(4, FP.B), mark(5, FP.B)])
+    expect(names(repeated.entries)).toEqual(["A", "B"])
+    expect([repeated.epoch, repeated.conflict]).toEqual([1, false])
+    expect(historyOf([mark(1, FP.A), mark(2, FP.A)]).epoch).toBe(0)
+  })
+
+  test("order is the ledger seq, not the order of the supplied list", () => {
+    expect(names(historyOf([mark(30, FP.C), mark(10, FP.A), mark(20, FP.B)]).entries)).toEqual(["A", "B", "C"])
+    expect(historyOf([mark(3, FP.A), mark(1, FP.A), mark(2, FP.B)]).conflict).toBe(true)
+    // Numeric, not lexical: seq 9 precedes seq 10.
+    expect(names(historyOf([mark(10, FP.B), mark(9, FP.A)]).entries)).toEqual(["A", "B"])
+  })
+
+  test("copied marks, however late, never create a recurrence or a change", () => {
+    const late = historyOf([mark(1, FP.A), mark(2, FP.B), mark(9, FP.A, { kind: "copied" })])
+    expect(names(late.entries)).toEqual(["A", "B"])
+    expect(late.conflict).toBe(false)
+    const between = historyOf([mark(1, FP.A), mark(2, FP.B, { kind: "copied" }), mark(3, FP.A)])
+    expect([names(between.entries), between.epoch, between.conflict]).toEqual([["A"], 0, false])
+  })
+
+  test("focus and Plan marks have no ledger seq and are not history, even with a numeric-looking subject id", () => {
+    const history = historyOf([
+      mark(1, FP.A), mark(2, FP.B),
+      mark(3, FP.A, { subject: "focus" }), mark("plan-action:7", FP.A, { subject: "plan" }), mark(4, FP.C, { subject: "plan" }),
+    ])
+    expect(names(history.entries)).toEqual(["A", "B"])
+    expect(history.conflict).toBe(false)
+    expect(directHistory(ID, KEY_ID, [mark("ses_abc", FP.B, { subject: "focus" })]).kind).toBe("history")
+  })
+
+  test("reference, selection and reported-child roles and other Sessions' marks are not this ID's author evidence", () => {
+    const history = historyOf([
+      mark(1, FP.A),
+      mark(2, FP.B, { role: "ref:question" }), mark(3, FP.B, { role: "selection" }), mark(4, FP.B, { role: "reported-child", sessionId: null }),
+      mark(5, FP.B, { sessionId: "ses_other" }), mark(6, FP.B, { sessionId: undefined }),
+    ])
+    expect(names(history.entries)).toEqual(["A"])
+  })
+
+  test("a mark made under another key is incomparable and skipped, not a difference or a malformed history", () => {
+    const history = historyOf([mark(1, FP.A), mark(2, fpOf("B", OTHER_KEY)), mark(3, FP.A)])
+    expect(names(history.entries)).toEqual(["A"])
+    expect([history.epoch, history.conflict]).toEqual([0, false])
+    expect(historyOf([mark(1, fpOf("B", OTHER_KEY))]).entries).toEqual([])
+  })
+
+  test("non-object entries are ignored", () => {
+    expect(names(historyOf([null, 5, "mark", undefined, mark(1, FP.A)]).entries)).toEqual(["A"])
+  })
+
+  test.each([
+    ["seq 0", { subjectId: 0 }], ["negative seq", { subjectId: -3 }], ["fractional seq", { subjectId: 1.5 }], ["string seq", { subjectId: "3" }], ["unsafe seq", { subjectId: 2 ** 53 }],
+    ["missing fp", { fp: undefined }], ["short fp", { fp: new Uint8Array(31) }], ["hex fp", { fp: hex(FP.B.fp) }], ["missing key id", { keyId: undefined }], ["short key id", { keyId: new Uint8Array(7) }],
+  ])("a malformed qualifying mark (%s) makes the history unestablished instead of guessed", (_name, over) => {
+    expect(directHistory(ID, KEY_ID, [mark(1, FP.A), mark(2, FP.B, over)])).toEqual({ kind: "unestablished" })
+  })
+
+  test("two marks with the same seq cannot be ordered", () => {
+    expect(directHistory(ID, KEY_ID, [mark(1, FP.A), mark(2, FP.B), mark(2, FP.A)])).toEqual({ kind: "unestablished" })
+  })
+
+  test("a malformed mark that does not qualify is ignored, a malformed id or key id is unestablished", () => {
+    expect(directHistory(ID, KEY_ID, [mark(1, FP.A), mark("bad", FP.B, { kind: "copied" }), mark(null, FP.B, { subject: "focus" })]).kind).toBe("history")
+    for (const sessionId of ["", "a b", 5, null, undefined]) expect(directHistory(sessionId, KEY_ID, [])).toEqual({ kind: "unestablished" })
+    for (const keyId of [undefined, new Uint8Array(7), new Uint8Array(9), hex(KEY_ID)]) expect(directHistory(ID, keyId, [])).toEqual({ kind: "unestablished" })
+  })
+
+  test("supplied marks are not mutated and the returned entries are copies", () => {
+    const marks = [mark(2, FP.B), mark(1, FP.A)]
+    const before = marks.map((row) => ({ ...row, fp: Uint8Array.from(row.fp), keyId: Uint8Array.from(row.keyId) }))
+    const history = historyOf(marks)
+    history.entries[0]!.fill(0)
+    history.keyId.fill(0)
+    expect(marks).toEqual(before)
+    expect(names(historyOf(marks).entries)).toEqual(["A", "B"])
+  })
+})
+
+describe("current evidence is evaluated separately and cannot reattribute an old mark", () => {
+  test("stored [A, B] with current A: a recurrence, so the old A is not matched and the current A is not trusted for it", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B)]
+    expect(historyOf(stored).conflict).toBe(false) // stored evidence alone shows no recurrence
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), FP.A)).toEqual({ kind: "context", knownReplacement: true, conflict: true })
+    expect(verdict(stored, FP.A, FP.A)).toBe("unestablished")
+    expect(verdict(stored, FP.A, FP.B)).toBe("different")
+  })
+
+  test("current A tells stored [A, B] from stored [C, B]: same last mark, same epoch, different verdict (QA 1cf29c30)", () => {
+    const withA = [mark(1, FP.A), mark(2, FP.B)]
+    const withC = [mark(1, FP.C), mark(2, FP.B)]
+    const left = historyOf(withA)
+    const right = historyOf(withC)
+    expect([hex(left.entries[1]!), left.epoch, left.knownReplacement, left.conflict]).toEqual([hex(right.entries[1]!), right.epoch, right.knownReplacement, right.conflict])
+    expect(attributionContext(left, FP.A)).toEqual({ kind: "context", knownReplacement: true, conflict: true })
+    expect(attributionContext(right, FP.A)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    // A mark equal to the current A is an old A under [A, B] (not re-attributed) and an unrelated copy of A under [C, B] (a plain match).
+    expect(classifyAttribution(FP.A, FP.A, attributionContext(left, FP.A))).toBe("unestablished")
+    expect(classifyAttribution(FP.A, FP.A, attributionContext(right, FP.A))).toBe("matched")
+    // Either history still separates the later B from the current A, and the symmetric current C only recurs under [C, B].
+    expect(classifyAttribution(FP.A, FP.B, attributionContext(left, FP.A))).toBe("different")
+    expect(attributionContext(left, FP.C)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    expect(attributionContext(right, FP.C)).toEqual({ kind: "context", knownReplacement: true, conflict: true })
+  })
+
+  test("current evidence is checked against every stored entry, not only the last two", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B), mark(3, FP.C)]
+    expect(historyOf(stored).conflict).toBe(false)
+    for (const current of [FP.A, FP.B]) expect(attributionContext(directHistory(ID, KEY_ID, stored), current)).toEqual({ kind: "context", knownReplacement: true, conflict: true })
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), FP.C)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    const unseen = fpOf("A", OTHER_KEY)
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), { fp: Uint8Array.from(unseen.fp), keyId: FP.A.keyId })).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    expect(verdict(stored, FP.A, FP.A)).toBe("unestablished")
+    expect(verdict(stored, FP.C, FP.C)).toBe("matched")
+  })
+
+  test("the current key id decides whether current evidence counts at all, even for identical fingerprint bytes", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B)]
+    const history = historyOf(stored)
+    const sameKey = attributionContext(history, FP.A)
+    expect(sameKey).toEqual({ kind: "context", knownReplacement: true, conflict: true })
+    // Another key's A, and A's own bytes carrying another key id: incomparable, so neither a replacement signal nor a recurrence.
+    for (const current of [fpOf("A", OTHER_KEY), { fp: FP.A.fp, keyId: fpOf("A", OTHER_KEY).keyId }]) {
+      expect(attributionContext(history, current)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    }
+    // Same for a history of one entry: only the matching key id can make current A or current C a replacement.
+    const single = historyOf([mark(1, FP.A)])
+    expect(attributionContext(single, FP.C)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    expect(attributionContext(single, { fp: FP.C.fp, keyId: fpOf("A", OTHER_KEY).keyId })).toEqual({ kind: "context", knownReplacement: false, conflict: false })
+    // A history is bound to the key it was built for: its marks under another key are not entries of this one.
+    const otherHistory = directHistory(ID, fpOf("A", OTHER_KEY).keyId, stored)
+    expect(otherHistory).toMatchObject({ kind: "history", entries: [], epoch: 0 })
+    expect(attributionContext(otherHistory, FP.A)).toEqual({ kind: "context", knownReplacement: false, conflict: false })
+  })
+
+  test("an empty history is no evidence of a replacement or a mismatch, and is not an unestablished one", () => {
+    for (const marks of [[], [mark(1, fpOf("B", OTHER_KEY))], [mark(1, FP.B, { kind: "copied" }), mark(2, FP.C, { subject: "focus" })]]) {
+      const history = historyOf(marks)
+      expect([history.entries.length, history.epoch, history.knownReplacement, history.conflict]).toEqual([0, 0, false, false])
+      for (const current of [FP.A, fpOf("A", OTHER_KEY), undefined]) {
+        expect(attributionContext(history, current)).toEqual({ kind: "context", knownReplacement: false, conflict: false })
+      }
+      expect(classifyAttribution(FP.A, FP.A, attributionContext(history, FP.A))).toBe("matched")
+      expect(classifyAttribution(FP.A, FP.B, attributionContext(history, FP.A))).toBe("different") // only because the two fingerprints differ
+      expect(classifyAttribution(FP.A, fpOf("A", OTHER_KEY), attributionContext(history, FP.A))).toBe("unestablished")
+    }
+    expect(directHistory(ID, KEY_ID, [mark(1, FP.A), mark(0, FP.B)])).toEqual({ kind: "unestablished" })
+  })
+
+  test("stored [A, B] with current B: B stays matched, the older A is different", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B)]
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), FP.B)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    expect(verdict(stored, FP.B, FP.B)).toBe("matched")
+    expect(verdict(stored, FP.B, FP.A)).toBe("different")
+  })
+
+  test("stored [A, B] with a new current C: a known replacement without a conflict, both stored marks different", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B)]
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), FP.C)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    expect(verdict(stored, FP.C, FP.A)).toBe("different")
+    expect(verdict(stored, FP.C, FP.B)).toBe("different")
+    expect(verdict(stored, FP.C, FP.C)).toBe("matched") // a copied mark of C, never part of the history
+  })
+
+  test("stored [A] with current B is a known replacement for this answer only; with current A it is matched", () => {
+    const stored = [mark(1, FP.A)]
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), FP.B)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    expect(verdict(stored, FP.B, FP.A)).toBe("different")
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), FP.A)).toEqual({ kind: "context", knownReplacement: false, conflict: false })
+    expect(verdict(stored, FP.A, FP.A)).toBe("matched")
+  })
+
+  test("current evidence is never written back: the history and a later answer are unchanged", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B)]
+    const history = directHistory(ID, KEY_ID, stored)
+    attributionContext(history, FP.A)
+    expect(history).toEqual(directHistory(ID, KEY_ID, stored))
+    expect(verdict(stored, FP.B, FP.B)).toBe("matched")
+  })
+
+  test("a stored recurrence overrides a match whatever the current evidence is", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B), mark(3, FP.A)]
+    expect(historyOf(stored).conflict).toBe(true)
+    for (const current of [FP.A, FP.B, FP.C]) expect(attributionContext(directHistory(ID, KEY_ID, stored), current)).toMatchObject({ conflict: true })
+    expect(verdict(stored, FP.A, FP.A)).toBe("unestablished")
+    expect(verdict(stored, FP.B, FP.B)).toBe("unestablished")
+    expect(verdict(stored, FP.A, FP.B)).toBe("different")
+  })
+
+  test("no stored direct mark: nothing to replace or recur, and a copied mark can still match the current one", () => {
+    expect(attributionContext(directHistory(ID, KEY_ID, []), FP.A)).toEqual({ kind: "context", knownReplacement: false, conflict: false })
+    expect(verdict([], FP.A, FP.A)).toBe("matched")
+    expect(verdict([], FP.A, FP.B)).toBe("different")
+  })
+
+  test("copied delayed marks cannot turn a replacement into a recurrence", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B), mark(7, FP.A, { kind: "copied" })]
+    expect(verdict(stored, FP.B, FP.B)).toBe("matched")
+    expect(attributionContext(directHistory(ID, KEY_ID, stored), FP.B)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+  })
+
+  test("current evidence that is missing, malformed or under another key adds nothing", () => {
+    const stored = [mark(1, FP.A), mark(2, FP.B)]
+    const rekeyed = fpOf("A", OTHER_KEY)
+    for (const current of [undefined, null, {}, { fp: FP.A.fp }, rekeyed]) {
+      expect(attributionContext(directHistory(ID, KEY_ID, stored), current)).toEqual({ kind: "context", knownReplacement: true, conflict: false })
+    }
+    expect(attributionContext(directHistory(ID, KEY_ID, [mark(1, FP.A)]), rekeyed)).toEqual({ kind: "context", knownReplacement: false, conflict: false })
+  })
+})
+
+describe("classification never makes a missing, malformed or incomparable mark a match or a difference", () => {
+  const clean = attributionContext(directHistory(ID, KEY_ID, [mark(1, FP.A)]), FP.A)
+
+  test("comparable equal and unequal", () => {
+    expect(classifyAttribution(FP.A, FP.A, clean)).toBe("matched")
+    expect(classifyAttribution(FP.A, FP.B, clean)).toBe("different")
+  })
+
+  test("changed key: the same Session under another key is unestablished in both directions, even with a clean history", () => {
+    const rekeyed = fpOf("A", OTHER_KEY)
+    expect(classifyAttribution(FP.A, rekeyed, clean)).toBe("unestablished")
+    expect(classifyAttribution(rekeyed, FP.A, clean)).toBe("unestablished")
+    expect(classifyAttribution(FP.A, fpOf("B", OTHER_KEY), clean)).toBe("unestablished")
+  })
+
+  test.each([["undefined", undefined], ["null", null], ["empty", {}], ["short fp", { fp: new Uint8Array(3), keyId: KEY_ID }]])(
+    "a %s target or mark is unestablished",
+    (_name, bad) => {
+      expect(classifyAttribution(bad, FP.A, clean)).toBe("unestablished")
+      expect(classifyAttribution(FP.A, bad, clean)).toBe("unestablished")
+    },
+  )
+
+  test("an unestablished history never yields a match, but cannot erase a plain difference", () => {
+    const unknown = attributionContext(directHistory(ID, KEY_ID, [mark(1, FP.A), mark(0, FP.B)]), FP.A)
+    expect(unknown).toEqual({ kind: "unestablished" })
+    expect(classifyAttribution(FP.A, FP.A, unknown)).toBe("unestablished")
+    expect(classifyAttribution(FP.A, FP.B, unknown)).toBe("different")
+    expect(attributionContext({ kind: "unestablished" }, FP.A)).toEqual({ kind: "unestablished" })
+  })
+})
+
+describe("non-disclosure", () => {
+  const SECRET_SLUG = "zq-secret-slug-zq"
+  const SECRET_ID = "ses_SECRETID"
+  const bytesOf = (value: unknown) => Buffer.from(JSON.stringify(value) ?? "", "utf8").toString("latin1")
+
+  test("rejections, comparisons and unestablished results carry no key, fingerprint, id or slug", () => {
+    const good = fingerprintOf(KEY, { id: SECRET_ID, slug: SECRET_SLUG, timeCreated: 42 })
+    const outputs: unknown[] = [
+      computeSessionFingerprint(new Uint8Array(5), { id: SECRET_ID, slug: SECRET_SLUG, timeCreated: 42 }),
+      computeSessionFingerprint(KEY, { id: `${SECRET_ID}\0`, slug: SECRET_SLUG, timeCreated: 42 }),
+      computeSessionFingerprint(KEY, { id: SECRET_ID, slug: `${SECRET_SLUG}\0`, timeCreated: 42 }),
+      computeSessionFingerprint(KEY, { id: SECRET_ID, slug: SECRET_SLUG, timeCreated: -42 }),
+      compareFingerprints(good, fingerprintOf(OTHER_KEY, { id: SECRET_ID, slug: SECRET_SLUG, timeCreated: 42 })),
+      compareFingerprints(good, { fp: good.fp }),
+      directHistory(SECRET_ID, good.keyId, [{ subject: "ledger", subjectId: 0, role: "author", sessionId: SECRET_ID, kind: "direct", fp: good.fp, keyId: good.keyId }]),
+      attributionContext({ kind: "unestablished" }, good),
+      classifyAttribution(good, good, { kind: "unestablished" }),
+    ]
+    for (const output of outputs) {
+      const text = bytesOf(output)
+      for (const secret of [SECRET_ID, SECRET_SLUG, hex(KEY), Buffer.from(KEY).toString("base64"), "42", hex(good.fp), hex(good.keyId)]) expect(text).not.toContain(secret)
+    }
+  })
+
+  test("a fingerprint does not contain the key, id or slug bytes", () => {
+    const { fp, keyId } = fingerprintOf(KEY, { id: SECRET_ID, slug: SECRET_SLUG, timeCreated: 42 })
+    for (const output of [fp, keyId]) {
+      const raw = Buffer.from(output).toString("latin1")
+      for (const secret of [SECRET_ID, SECRET_SLUG, Buffer.from(KEY).toString("latin1")]) expect(raw).not.toContain(secret)
+    }
+  })
+
+  test("inputs and key are not mutated", () => {
+    const key = Uint8Array.from(KEY)
+    const input = { id: SECRET_ID, slug: SECRET_SLUG, timeCreated: 42 }
+    computeSessionFingerprint(key, input)
+    expect(key).toEqual(KEY)
+    expect(input).toEqual({ id: SECRET_ID, slug: SECRET_SLUG, timeCreated: 42 })
+  })
+})
