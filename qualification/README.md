@@ -30,7 +30,8 @@ What happens when writing the mark itself fails depends on the cause (ADR-014 se
 | --- | --- |
 | The mark insert fails locally (a constraint or a bind) | The mark's own savepoint is rolled back. The finish and its copied marks are kept, with no reported-child mark (W4). |
 | A mandatory failure: disk full, I/O error, corruption or a busy database | The whole finish write fails exactly as it would without tracking: no finish row, no copy, no mark. |
-| The savepoint's own cleanup (`ROLLBACK TO` or `RELEASE`) fails | The whole finish is rolled back and the write fails with a fixed error that names no cause and no value. |
+| The savepoint's own cleanup (`ROLLBACK TO` or `RELEASE`) fails, and the outer rollback is **confirmed** (SQLite reports no open transaction) | The whole finish is rolled back and nothing is left uncommitted. The write fails with `SESSION_MARK_WRITE_FAILED`, message "Session mark cleanup failed", with no cause and no value. The shared database adapter stays in service. |
+| The savepoint's own cleanup fails and the outer rollback is **not confirmed** (it fails, or the transaction state cannot be read) | **No rollback is guaranteed:** whether anything is uncommitted and whether the write lock is held are unknown. The write fails with `SESSION_MARK_ROLLBACK_UNCONFIRMED`, message "Session mark cleanup failed and the rollback was not confirmed", with no cause and no value. The shared adapter is **retired** (latched, then force-closed once, which releases the lock), the Store's ledger witness is invalidated, and every code path sharing that adapter then fails closed. Nothing in this code reopens or retries, so service resumes only on a new adapter. |
 
 An **`error` finish never produces a child lookup or a reported-child mark**, whatever its metadata (W2, ADR-014 section 7 rule 1). It is still
 written, and, being the finish of an authored start, it may carry the **copied author mark** like any other finish. Progress events are never subscribed to (W7).
@@ -73,11 +74,15 @@ revision's evidence.
    - **S-C1e, database inspection** (stored facts, counts not values): one `finished` row with status `error` and the hook's key, and **0
      reported-child marks on it**. The oracle names the row positively by key and status, not by a null lookup. The copied author mark on that row
      is permitted. The database shows only what was stored; it cannot show that no lookup took place, because a lookup leaves no row.
-   - **S-C1e, host-read observation** (separate, and not in this revision): for each genuine failure, count at the host the reads of the child
-     Session made between the call's start hook and its finish, by an observer independent of Loom's code. The expected count is zero. A child
-     that was never read cannot have produced a mark, and only this count shows that. This revision's own evidence is synthetic: the "W2" test in
-     `tests/session-marks-plugin-native.test.ts` counts reads of a fake host and expects none after an `error` finish, so it says nothing about a
-     stock host.
+   - **S-C1e, host-read observation** (separate, and not in this revision): for each genuine failure, count the **additional** `ctx.session.get`
+     calls that Loom's own `error` after-hook makes, from its entry until it returns. Set aside the one read that verifies the hook's own Session
+     (ownership verification); every other read is additional, and the expected number of additional reads is zero. Do not use the host's whole
+     start-to-finish reads: the host, other plugins and the call itself read Sessions too, so that total proves nothing either way. Cover both kinds
+     of failure ARS-023 distinguishes: a pre-progress refusal (no child was created or selected, so there is no child to read) and a failure after
+     progress (a child exists and the host may have persisted its ID, but the hook-visible `error` does not carry it, and Loom must not look for it).
+     If the reads cannot be attributed to Loom's after-hook (for example the observer sees only the host's total), record the result as
+     **unobserved**, never as zero. This revision's own evidence is synthetic: the "W2" test in `tests/session-marks-plugin-native.test.ts` counts
+     reads of the child's ID on a fake host and expects none after an `error` finish, so it says nothing about a stock host.
    - **S-C1e, downstream binding** (ARS-023 Part A/B consumer; not this revision, which has no consumer): the start is unbound, the outcome shows
      `error` and the child, where one exists, keeps its family note. Record it only where that consumer is present.
    - **S1**: new child, follow-up, follow-up to a running child, depth refusal, abort (record whether a Loom finish exists), Code Mode in the same
