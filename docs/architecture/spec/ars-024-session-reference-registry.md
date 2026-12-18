@@ -66,6 +66,59 @@ Sections 14.3, 14.4, 14.5, 14.7 and C2, C5, C7 are aligned with these
 rules, and so is ADR-014 rule 3.1. The gate table records reviews
 `9281a028` and `a100535b` within their stated scope.
 
+**Delta for critic QA `a4779e9c`** (concern `0c357582`, findings 1–3,
+against `c51faa3` and ARS-025 `3540b0e`):
+- **New section 7.4: the lifetime rule for O3 witness family links.** A
+  link needs no fresh placement of either Session, so a moved parent or
+  child keeps its link in both directions. It needs three things:
+  - X's end: the request's own refused record of X, with `time.created`
+    equal to the reference generation's `created`;
+  - the target's end: the target's own capture binding, with a current
+    generation, an equal `time.created` and a bound row shown under it;
+  - native family evidence from today's family reads.
+
+  It uses no creation-order test and no bare-ID lookup. A refused
+  replacement of X gives no links.
+- **Section 7.2** adds the refused-replacement rule for rows: with such a
+  record, unbound rows are excluded under H.
+- **Section 7.2** records that instances with K off are **open**, pending
+  the requirements owner's decision.
+- **Section 13** adds the read-only `registry.handleOf(binding)`.
+
+Nothing changes in the registry's transitions, in V1–V43 or on the wire.
+
+**Delta for the user decision on instances with K off** (`7a815ba3`, on
+question `7b46c5bd`, settling `964e9505`: option A). This replaces the
+open note above.
+- **Rows** (section 7.2): unbound witnessed rows inside the reference's
+  live window are shown with `attribution: null`, and the
+  refused-replacement exclusion still applies.
+- **Links** (section 7.4): only to targets admitted independently and
+  freshly in the same answer. Moved targets stay unlinked.
+- **V17b** applies only in an instance with K on.
+
+It adds no capture read, no access, no retention and no permission, and
+it keeps every protection of bindings with K on. The BR-013 wording is
+the specifier's.
+
+**Delta for critic QA `3df72cb9`** (concern `0696e570`, finding 1, at
+`7bb8e39`):
+- **Section 7.4, condition 5.** A contrary direct author mark after G was
+  issued (`upM` set) withholds every family link, even while H is current
+  and X's record has the same creation time. The target needs the same
+  check on GT. Historical rows inside W(G) are still shown.
+- **Pinned target lifetime.**
+  - K on: each target's `HT` is pinned before the first native await and
+    never selected again.
+  - K off: each target is pinned by its own observation, and its
+    placement snapshot covers only genuine targets.
+- **K-off link oracle.** It now separates read failed, refused (a moved
+  or out-of-scope target, with the snapshot available) and unplaced (the
+  snapshot unavailable).
+- **Section 7.2's refused-replacement input** is passed to every O3 entry.
+
+No access, retention or permission is added.
+
 **Delta for critic QA `e3bcc96b` and `235c2e8b`** (concerns `0e731254`,
 `1e95c2f4`, `046d8226`, `69ea74f1`; Q1 and T5 are excluded as
 superseded). It changes only these rules, and their vectors decide them.
@@ -94,7 +147,7 @@ grant).
 | F1: a missing fp, or a mark under another key, is never contrary; eligible items are qualified | 7.1, 7.2 | V11, V15, V30 |
 | F2: below a non-separable `lo`, an explicit tie whose mark equals G's fp is qualified; other items may be excluded | 7.2 step 2 | V3, V7, V13, V25 |
 | F3: T3 raises `lastObs`, and sets the baseline only as the newest observation, so the newer observation wins in both orders; no retroactive attribution | 2, 5 | V29 |
-| F4 and V17b: with a null fp, a row bound to G is qualified with or without its own mark, another binding is excluded, and an unbound row is excluded | 7.2 (O3) | V17b, V31 |
+| F4 and V17b: with a null fp, a row bound to G is qualified with or without its own mark, another binding is excluded, and an unbound row is excluded (K on). With K off, an unbound row inside the live window is shown qualified (user decision `7a815ba3`) | 7.2 (O3) | V17b, V31 |
 | One observation pair (`startObs` with `hPre`) per native read; one observation per ID per answer | 2 (I3a, I3b), 3 | V32, V33 |
 | F2 fixture: U+FFFD gives absence; a parent time mismatch is absence | 8 | V34, V35 |
 | Release-check precedence against ARS-023 B8 (`2b1d7dc`, integration of `41f7a62`): caller loss first, then a known difference, then interruption; a stop on an otherwise continuing page is Interrupted on a later page and a plain unavailable answer, with no fallback, on a first page | 9 | V36a–V36g |
@@ -515,6 +568,57 @@ the mark:
 The row's own direct mark still decides its window position. A binding
 never moves a row inside W(G).
 
+**Refused replacement (O3).** O3 serves a reference only when X is not
+admitted now. Suppose the request's own completed admission read of X
+returned a record with `id = X` but a `time.created` different from
+`G.created`. That record is a detected replacement of X that the registry
+never sees, because issuance takes only admitted reads; so no T4 closes G
+and H stays current. Under H, every **unbound** row is then **excluded**,
+because nothing particular to G's lifetime places it there, and a bound row
+keeps the rule above. This is BR-013's separation on a detected change of
+an input ("never redirect, never combine"). It uses only the record the
+route already read. It needs no fingerprint, so it applies whatever the
+tracking state.
+- When that record has the same `time.created`, or there is no record (a
+  positive absence, a transient failure or an incomplete read), the rule
+  above is unchanged.
+- A replacement with both inputs unchanged stays undetectable (ADR-014 L1).
+- This applies to **every** O3 entry: the first page, a continuation and a
+  retained fallback. The route therefore passes the creation time of X's
+  refused record, or the fact that there is none, to every O3 page,
+  separately from the first page's family input.
+
+**Instances with K off** (user decision `7a815ba3` on question
+`7b46c5bd`, for `964e9505`: option A). ADR-014 section 1 decides K once
+per instance, when the reader binding settles. The tracking presentation
+that O3 reads is that same decision (ARS-025 section 12.3).
+
+In an instance with K off:
+- capture makes no registry call (section 14.6), so no witness row is
+  bound;
+- every `cur` is null, so no generation has a fingerprint, and no mark is
+  contrary (F1);
+- W(G) therefore has only its live bounds, `lo = openHw` for g ≥ 1 and
+  `up = closeHw`, as in ADR-014 L9.
+
+The O3 rule for rows is then:
+- **An unbound witnessed row inside W(G) is shown qualified**, with
+  `attribution: null` (`tracking: false`). It is never attributed and
+  never authority for a new tie.
+- **A row outside W(G) is excluded.**
+- **The refused-replacement rule above still applies.** When the
+  request's own refused record of X has a different `time.created`, every
+  unbound row is excluded. In an instance with K off that leaves no row,
+  so the answer is unavailable.
+- **The V17b exclusion** (an unbound row under a null `fp`) **applies only
+  in an instance with K on.** It is unchanged there, including for a row
+  captured before the reader binding settled.
+
+Showing these rows takes no capture read, no new access and no new
+retention. The witness already holds them. The registry does not change.
+Family links in an instance with K off follow section 7.4, "Instances
+with K off".
+
 **Monotone by construction.**
 - Only server state enters W(G).
 - A null `fp` or another key makes no mark contrary, so nothing is
@@ -597,6 +701,158 @@ A recurrence in history [A, B, A] with current A gives unestablished, as
 today. A delayed finish matched exactly to its start takes the start's
 class, so it is qualified in that case (V5). The record itself is always
 kept under its Action.
+
+### 7.4 O3 witness family links: the lifetime rule
+
+This section is the authority for which witness family links (ADR-005
+section B; ARS-025 section 4.2) an O3 first page may send under a
+reference H → (X, g). The rules below apply in an instance with K on. An
+instance with K off uses only "Instances with K off" at the end of this
+section.
+
+The rule follows the settled O3 exception: a link needs no fresh
+placement admission of either Session (BR-013; DS-004 "A move alone is
+not replacement"; ADR-011's route table, witness row), so a moved parent
+and a moved child, or both, keep their links. In place of admission, each
+end of the link needs evidence particular to its own lifetime:
+- X's end comes from the request's own admission read;
+- the target's end comes from the target's own capture binding.
+
+A Session ID alone, a title, a retained substitute or the order of
+creation times is never that evidence.
+
+**When links are considered.** All of these must hold, otherwise there are
+no links in either direction:
+1. The request is an ordinary first O3 page (ARS-025 section 4.2).
+2. H is current (`registry.current(H)`). A superseded reference gets no
+   links.
+3. The request's own completed admission read of X, the one that refused
+   X, returned a record with `id = X` and `time.created = G.created`. That
+   shows X's ID still names G's lifetime, up to ADR-014 L1. With a
+   positive absence, a transient failure or an incomplete read there is
+   no such record, so there are no links. A record with another creation
+   time is a refused replacement, and its parent or children are never
+   G's.
+4. X has at least one row shown under H (section 7.2).
+5. **No contrary evidence after G was issued.** W(G) has no upper bound
+   from a contrary mark: `upM` is none (section 7.1). Such a mark is a
+   direct author mark of X under `G.keyId` with `fp ≠ G.fp` and
+   `seq > G.issuedHw`, for example one written by a peer instance that
+   admitted a same-time replacement of X. It independently establishes
+   that X's ID was occupied by another lifetime after G was issued, even
+   though H stays current here and X's record has the same creation time.
+   - Historical rows inside W(G), the ones before that mark, are still
+     shown under H by section 7.2. Only the family links are withheld.
+   - The marks are the ones the owner already reads for W(G) in the same
+     snapshot, so this adds no access.
+   - With `G.fp` null no mark is contrary (F1), so this condition cannot
+     detect anything there. That is ADR-014 L1.
+
+"H is current" plus "some row is shown" is never by itself evidence of
+continuity: conditions 3 and 5 are the conflict checks for X's end, and the
+target needs the same checks for its own end (below).
+
+**A link to target T** (the parent named by that record's `parentID`, or a
+child) needs all of these:
+- **Native family evidence**, read in this request within the existing
+  `FAMILY_READ_BOUND`, as today's witness family reads: T's own native
+  record with `id = T`, not a fork, and either:
+  - for the parent: T is the `parentID` of X's record from condition 3,
+    and X's record is not a fork;
+  - for a child: T's record names X as its `parentID`.
+- **T's lifetime evidence, pinned before any await.** In the synchronous
+  step before the first native family read of the request, the owner
+  takes each candidate T's witness bindings. For the generation `gT` that
+  is current at that moment, it pins `HT = registry.handleOf({ id: T, g:
+  gT })` (section 13). A candidate with no current bound generation then
+  has no pin and gets no link.
+  - After the reads, only the pinned `HT` can be linked. The owner never
+    selects again, so a generation that became current during the awaits
+    is never taken, even with the same creation time.
+  - All of these must hold for the pinned `HT`:
+    - `HT` is still current;
+    - its generation's `created` equals T's record's `time.created` from
+      this request;
+    - at least one row bound to `{ T, gT }` is shown under `HT` (section
+      7.2);
+    - **no contrary evidence after it was issued:** W(GT) has no `upM`,
+      as condition 5 requires for X's end. Otherwise there is no link to
+      T, and T's own historical rows are unaffected.
+
+  If T has rows bound to more than one generation, only the one pinned
+  as current can qualify.
+- **The link sent is `{ handle: HT, title: null }`.**
+  - No admission read, no `isLocal`, no placement snapshot, no
+    `observe()` and no issuance is made for T.
+  - A target with no bound row gets no link, for example one seen only
+    on T3 or before the reader binding settled.
+- **At the release**, both H and the pinned `HT` must still be current,
+  in the same synchronous block that builds the body (ARS-025 section
+  12.9). A link whose generation was superseded meanwhile is dropped,
+  never replaced by the new generation.
+
+**What this does not use.**
+- **Creation order.** No inequality between creation times; the tests are
+  equality only, as in the registry's own T4 rule (section 5) and as V35
+  binds a child shape to its parent's time.
+- **Bare-ID lookup.** No lookup of a generation by ID. `handleOf` takes a
+  binding that the target's own admitted capture recorded.
+- **New access or retention.** No new access: the only native reads are
+  the family reads that exist today. Nothing new is retained: bindings
+  are already witness memory (I5).
+
+**Limits** (best effort, never a guessed join):
+- **L1** for X or T: a replacement with both inputs unchanged.
+- A parent whose ID was taken by another lifetime with a consistent
+  record before this instance witnessed it is linked to that lifetime.
+  That is the same native-naming limit as ADR-014's family membership row
+  for the retained family, and it is not widened here.
+
+**Instances with K off** (user decision `7a815ba3`, option A). No target
+has a capture binding, so the target's lifetime evidence above does not
+exist. A link is sent only to a target that is **independently and freshly
+admitted in the same answer**:
+- **Conditions 1–5 above still hold**, including X's record with an equal
+  `time.created`. A refused replacement, an absence or a superseded H
+  therefore gives no links. Condition 5 is checked, but with every `fp`
+  null it can find no contrary mark (F1), so a same-time replacement stays
+  ADR-014 L1.
+- **The native family evidence above still holds**: the target's record
+  has `id = T` and is not a fork, and it is the parent named by X's
+  record, or a child naming X.
+- **The target is admitted** by the route's existing admission path for
+  the family in this answer.
+  - **Pinned before its await.** `observe()` is taken immediately before
+    each target's `get` (I3a), so the read's lifetime is pinned by its own
+    observation, and T6 refuses a stale one.
+  - **The placement snapshot covers only genuine targets**: candidates
+    whose record passed the native family evidence above. Witness Sessions
+    that are neither the named parent nor a child naming X are not placed.
+    The reads stay within `FAMILY_READ_BOUND`.
+  - The target's `AdmittedRead` is issued in the answer's one
+    `issueAnswer`, and the outcome must be `issued` T1–T4.
+- **No link** in each of these cases, and in none of them does the route
+  make a binding lookup, a lookup by ID or a retry:
+  - **Read failed:** the target's own `get` failed, or returned another
+    ID or a fork. No link to it.
+  - **Refused:** the snapshot was available, but it did not admit the
+    target. This covers a moved target and one outside scope. No link to
+    it, and other targets are unaffected.
+  - **Unplaced:** the snapshot itself was unavailable (reader unbound,
+    latched, or its read refused). No link to any target of that snapshot.
+    That is an optional failure of the links only: X's rows and the O3
+    page are unaffected.
+  - **Stale:** the outcome is T6 or T7.
+  - So a **moved target stays unlinked**.
+- **The target has at least one row shown** under its issued reference,
+  by section 7.2.
+- **The release guard above** applies: H and the target's handle must be
+  current in the release block.
+
+This is the route's existing read authority under ADR-011, within the
+existing family read bound. It needs no capture read, no new permission
+and no retention, and its handles live only for this lifetime, as every
+issued handle does.
 
 ## 8. F2 production lookup interface (decision)
 
@@ -1150,6 +1406,12 @@ interface SessionRegistry {
     hPost: number
     marksSince: (id: string, baseline: Readonly<{ fp: Uint8Array; keyId: Uint8Array; hw: number }>, hPre: number) => MarksProbe
   }>): AnswerOutcome
+  /**
+   * Section 7.4 only. The handle of exactly generation g of id, as a witness binding names it; undefined when that
+   * generation was never issued in this lifetime, and after the abort. Synchronous, read-only, no statement.
+   * It never selects a generation by ID alone: its only caller passes a binding recorded at the target's own capture.
+   */
+  handleOf(binding: Readonly<{ id: string; g: number }>): Handle64 | undefined
   /** Undefined for a malformed, never-issued or other-lifetime handle, and after the abort. */
   resolve(handle: unknown): Reference | undefined
   /** True only if the handle is known in this registry and its generation is still the last of its ID. False after the abort. */
@@ -1492,7 +1754,10 @@ admits carries the same binding.
 
   Stored rows and the statements run on the Store are byte-identical to
   `7411801` for the same inputs. The registry still exists and the routes
-  still use it (14.1).
+  still use it (14.1). Every row written then is unbound. In an instance
+  with K off, O3 shows those rows qualified inside the reference's live
+  window (section 7.2, "Instances with K off"). Capture adds no read for
+  them.
 - **Optional misses never stop a record.** Every optional miss in section
   14.4 leaves the Store writable. The row is unbound, carries the author
   mark when one is available, and is still written (ADR-014 rule 3.2). An
@@ -1698,7 +1963,8 @@ mean this document re-verified the run.
 | F2 lookup refuses U+FFFD (V34; QA `01cf4ea4`) | `5669489f`, `src/placement-lookup.ts:75–76`, cited as corrected in QA `01cf4ea4` | Met for the fixture; assembled path covered by C3 |
 | Owned-read core under `decide` (ADR-016 second revision `5bfd353`) | QA `04b5f00f`, as reported by the dispatcher: approved for wiring. Not found in the Action ledger when this was written. `Store.ownerRead` at `fddb044`: static pass `35cbba94`; `832b481a` asks for a fresh independent-mode session. For `48a9169`, reviewer concern `18a7a6a4` and assessment `2dbc40a4` (fail) found proof defects, in particular ADR-016 Confirmation 6. Reviewer assessment `9281a028` is a scoped static recheck that passed `2afa6a2` (tests only, over `48a9169`). It addresses those test defects, and the earlier implementation inspection stands. Runtime is unproven: there was no execution, no owner wiring and no OKF reassessment | Test defects addressed, static only. **Still owed: `decide` on the core wired into a reviewed combined base and executed before F5 capture uses it** |
 | One composition base for `7411801` and `79d6c05` | `44cdbfb` composes `7411801` over `79d6c05`, resolving the three conflict paths (`src/session-lifetime-marks.ts`, `tests/reported-child-mark-native.test.ts`, `tests/session-mark-capture-native.test.ts`). `4bf5b1a` adds the reload fixture's runtime closure. Reviewer assessment `a100535b` passed `4bf5b1a` **for the mechanical merge only**: according to that assessment, changes from `752dbd9` (not present in this checkout) to `44cdbfb` are limited to the three conflict paths, the combined pin sets are preserved, and release stays off by default. That evidence is static and from logs; the Bun result of 1168 pass and 2 fail is inherited; it is not release approval. Reviewer concern `51655687`, on inherited placement guards, is separate | Mechanical composition passed. **Owed: a reviewed combined base, with `4bf5b1a` and the ADR-016 line (`2afa6a2`) on one base (both descend from `79d6c05`), and a run of holds 2 and 3 on it** |
-| Section 14 conformance C1–C9 | Isolated qualification implementation at `51872eb` and `69eb89f` (over the reviewed base `35a03b8`, with the docs `c5f004a` and the F3a hold 1 tests `5441333`): `src/session-capture.ts`, the `"from-paired-start"` mode of `SessionWitness.bound`, the mark owner's `authored`, `recorded` and `key`, and the one registry and one bridge in `createLoomCore`. It is default off behind `sessionMarksGate`, and the F4 routes, the listener and every production capability stay off. Runs offline in a private sandbox (Bun 1.4.4, SQLite 3.53.4, SDK 2.4.2) over exact exports: at `69eb89f`, typecheck clean and 24 files with 1000 pass and 2 fail; at `5a69f83` (the tests that close review `e5af6b56` and `efb14877`), typecheck clean and the same 24 files with 1030 pass and the same 2 fail; at `63ea04d` (the C9 scanner that closes review `379a0bf5`), typecheck clean and the same 24 files with 1035 pass and the same 2 fail. The product code is that of `69eb89f` throughout. The 2 failures are in `placement-reader-native.test.ts` and `placement-reader-operations-native.test.ts` (an importer pin that does not list `src/session-timeline-owner.ts`) and fail identically on `35a03b8`; they are left to the integration that owns that pin. C2 (including T3 with an unknown probe and with a null current, T6 clauses b and c, and the separable variant), C3, C4, C5's witness cases, C8 and C9 are in `tests/session-capture-native.test.ts` over the real Store, witness, registry, bridge, mark owner and `Observer` on a file-backed ledger, with only the host's placement database scripted and every fault injected at the Store adapter. C1, C5 through the hooks with the shared reader's lookups counted by kind, C6 with the SQL SQLite ran traced, C7 and C9 over the serialized tool returns are in `tests/session-marks-plugin-native.test.ts` through the real core. Production mutants of each of these were killed by the intended test. **First comparison with `7411801`: normalized, 23 steps.** One driver file, byte-identical, ran in matched writable clones at `7411801` and `da80d05` through the real core over the synthetic placement fixture: seven variants (tracking off by gate, by a reader that never binds and by an unqualified host, each with recording on, and with recording disabled from the start for the first two; tracking on with recording on and with it disabled from the start) and **23** steps (create, Plan save, selection, three records, ask, answer, query, a hook start and finish, subagent starts and finishes that are paired, eligible but not paired, errored, and paired or unpaired after recording was disabled, a configuration change, and a start and an orphan finish while disabled). This run compared projections, not bytes: random UUIDs, timestamps and the hashes derived from them became first-seen labels, fingerprints became Session labels, the ledger was read as the columns `seq`, `kind`, `session_id` and `data` only (not `id` or `action_id`) and no other table, statement text had its whitespace collapsed and carried no bound parameters, host reads were counted per Session, and the witness was compared only through its state, eligibility and timeline sizes (`7411801` has no `admittedRows`). Its result (75 of 75 compared parts for each tracking-off variant; equal row, mark and read counts for tracking on) holds for those projections only. For tracking off it is superseded by the literal comparison below. **Literal comparison, tracking off.** One driver file, byte-identical, ran in matched writable clones at `7411801` and `19638ed` (product code identical to `da80d05`). It prints, unnormalized: every table of the ledger database with every column of every row (blobs as hex) and the schema text; the SQL text and the bound parameters of every statement on the ledger connection, in order; the order of the host Session reads; the raw return of every tool and hook; and every error message. Seven tracking-off variants ran: the composition's gate off, a reader that never binds and an unqualified host, each with recording on; gate off and a reader that never binds with recording disabled from the start; a reader bound but not ready; and hooks and tools attempted after the lifetime aborted (7 steps). The others ran the 23 steps above. Four substitutions apply equally to both trees, because no two runs can otherwise match: `randomUUID` and `randomBytes` are counters that restart at each variant, the clock is frozen at a fixed instant and moved by a fixed step before each step, and the working directory is a fixed path. Nothing else is replaced, normalized, sorted, filtered or hashed. Each tree's two runs produced identical output bytes, and for every tracking-off variant the output of `7411801` and of the candidate is byte-identical. Two tracking-on variants in the same driver are controls and differ as they must: their database bytes, host-read order and returns are identical, and the base statement trace is an ordered subsequence of the candidate's, which adds the capture statements and the draws of the handle mint. The driver and its logs are kept by the qualification owner and are not part of this repository. The result holds for these inputs, not for every input. **Not shown:** the S-W cost and memory measurements; the F4 route tests and the route-only proof; any statement trace on a live host. The F3a hold 1 older-writer tests of `5441333` ran in the same run. | **Owed: independent review of this composition, and the critic's integration decision.** One implementation run is not a review |
+| Section 14 conformance C1–C9 | Isolated qualification implementation at `51872eb` and `69eb89f` (over the reviewed base `35a03b8`, with the docs `c5f004a` and the F3a hold 1 tests `5441333`): `src/session-capture.ts`, the `"from-paired-start"` mode of `SessionWitness.bound`, the mark owner's `authored`, `recorded` and `key`, and the one registry and one bridge in `createLoomCore`. It is default off behind `sessionMarksGate`, and the F4 routes, the listener and every production capability stay off. Runs offline in a private sandbox (Bun 1.4.4, SQLite 3.53.4, SDK 2.4.2) over exact exports: at `69eb89f`, typecheck clean and 24 files with 1000 pass and 2 fail; at `5a69f83` (the tests that close review `e5af6b56` and `efb14877`), typecheck clean and the same 24 files with 1030 pass and the same 2 fail; at `63ea04d` (the C9 scanner that closes review `379a0bf5`), typecheck clean and the same 24 files with 1035 pass and the same 2 fail. The product code is that of `69eb89f` throughout. The 2 failures are in `placement-reader-native.test.ts` and `placement-reader-operations-native.test.ts` (an importer pin that does not list `src/session-timeline-owner.ts`) and fail identically on `35a03b8`; they are left to the integration that owns that pin. C2 (including T3 with an unknown probe and with a null current, T6 clauses b and c, and the separable variant), C3, C4, C5's witness cases, C8 and C9 are in `tests/session-capture-native.test.ts` over the real Store, witness, registry, bridge, mark owner and `Observer` on a file-backed ledger, with only the host's placement database scripted and every fault injected at the Store adapter. C1, C5 through the hooks with the shared reader's lookups counted by kind, C6 with the SQL SQLite ran traced, C7 and C9 over the serialized tool returns are in `tests/session-marks-plugin-native.test.ts` through the real core. Production mutants of each of these were killed by the intended test. **First comparison with `7411801`: normalized, 23 steps.** One driver file, byte-identical, ran in matched writable clones at `7411801` and `da80d05` through the real core over the synthetic placement fixture: seven variants (tracking off by gate, by a reader that never binds and by an unqualified host, each with recording on, and with recording disabled from the start for the first two; tracking on with recording on and with it disabled from the start) and **23** steps (create, Plan save, selection, three records, ask, answer, query, a hook start and finish, subagent starts and finishes that are paired, eligible but not paired, errored, and paired or unpaired after recording was disabled, a configuration change, and a start and an orphan finish while disabled). This run compared projections, not bytes: random UUIDs, timestamps and the hashes derived from them became first-seen labels, fingerprints became Session labels, the ledger was read as the columns `seq`, `kind`, `session_id` and `data` only (not `id` or `action_id`) and no other table, statement text had its whitespace collapsed and carried no bound parameters, host reads were counted per Session, and the witness was compared only through its state, eligibility and timeline sizes (`7411801` has no `admittedRows`). Its result (75 of 75 compared parts for each tracking-off variant; equal row, mark and read counts for tracking on) holds for those projections only. For tracking off it is superseded by the literal comparison below. **Literal comparison, tracking off.** One driver file, byte-identical, ran in matched writable clones at `7411801` and `19638ed` (product code identical to `da80d05`). It prints, unnormalized: every table of the ledger database with every column of every row (blobs as hex) and the schema text; the SQL text and the bound parameters of every statement on the ledger connection, in order; the order of the host Session reads; the raw return of every tool and hook; and every error message. Seven tracking-off variants ran: the composition's gate off, a reader that never binds and an unqualified host, each with recording on; gate off and a reader that never binds with recording disabled from the start; a reader bound but not ready; and hooks and tools attempted after the lifetime aborted (7 steps). The others ran the 23 steps above. Four substitutions apply equally to both trees, because no two runs can otherwise match: `randomUUID` and `randomBytes` are counters that restart at each variant, the clock is frozen at a fixed instant and moved by a fixed step before each step, and the working directory is a fixed path. Nothing else is replaced, normalized, sorted, filtered or hashed. Each tree's two runs produced identical output bytes, and for every tracking-off variant the output of `7411801` and of the candidate is byte-identical. Two tracking-on variants in the same driver are controls and differ as they must: their database bytes, host-read order and returns are identical, and the base statement trace is an ordered subsequence of the candidate's, which adds the capture statements and the draws of the handle mint. The driver and its logs are kept by the qualification owner and are not part of this repository. The result holds for these inputs, not for every input. **Not shown:** the S-W cost and memory measurements; the F4 route tests and the route-only proof; any statement trace on a live host. The F3a hold 1 older-writer tests of `5441333` ran in the same run. **Bounded review:** critic QA `caca5218` (pass, static review only, no commands run against the candidate), following QA `3a57df2c`, found F5 capture at `74a96be` **eligible for a local, default-off qualification composition only**. The bounded C1–C9 review is `5a0da402`, closing `efb14877` and `379a0bf5`. Not covered by it: F4, route-side F5, the changed shared reader and release composition, a green combined run (the `16cbfa8`/`427f2faf` pin correction is separate), stock qualification, S-W, activation and release | Capture side: **local, default-off qualification composition only** (`caca5218`). **Owed: the critic's integration decision**, then integration, activation and release |
+| O3 rows and witness family links keep the settled O3 exception (critic QA `a4779e9c`, concern `0c357582`, findings 1–3) | With K on: section 7.4's lifetime rule, which needs no fresh placement, uses equality only and has no bare-ID lookup, plus section 7.2's refused-replacement rule. ARS-025 section 12.5 at `3540b0e` (unchanged at `8fd96b7`) still requires fresh admission of targets and creation-time inequalities, so its O3 wiring is not ready until it adopts section 7.4. With K off: user decision `7a815ba3` (option A) is realized in sections 7.2 and 7.4, "Instances with K off". The BR-013 wording is the specifier's. QA `3df72cb9` finding 1 (concern `0696e570`) is answered by section 7.4 condition 5, applied at both ends, and by the pinned target lifetime and the separated K-off link oracle. ARS-025 `f2863f3` adopts this by reference (route architect) | **Owed: the route architect's alignment of ARS-025 sections 4.2 and 12.5 for both K states, then critic review, then the O3 tests below** |
 
 What this gate does not decide: F4 routes, the release guard `95b6b3c`
 (review `9e4e47f1`, carried by F4), S-C1, S-C1e, the S-W measurements,
@@ -1708,6 +1974,62 @@ critic's decision on the rows marked owed.
 **Implemented conformance** additionally needs:
 - the F2 conformance above;
 - section 14's C1–C9;
+- O3 tests for sections 7.2 and 7.4, in an instance with K on:
+  - X moved, with its parent moved, its child moved, both moved, and
+    neither moved: every link is kept with no placement snapshot, no
+    `isLocal`, no `observe()` and no issuance for the target;
+  - a refused replacement of X with a different `time.created`: no links
+    in either direction, unbound rows excluded and bound rows kept. That
+    includes a new child of the replacement naming X while H stays
+    current;
+  - a positive absence and a transient failure of X's read: no links;
+  - a superseded H: no links;
+  - a target with no bound row, with its bound generation superseded, or
+    with a record whose `time.created` differs: no link;
+  - a target superseded between the read and the release: link dropped;
+  - **same-time contrary evidence (concern `0696e570`).** X's
+    generation G has a shown bound row A with mark fp A. A later direct
+    author mark B of X under the same key, from a peer that admitted a
+    same-time replacement, sets `upM` while H stays current, and X's
+    refused record has the same `time.created`. The replacement's new child
+    names X. Then:
+    - no parent link and no child link is sent;
+    - row A is still shown;
+    - the rows at or after B are excluded by W(G).
+
+    The same case at the target's end (`upM` set on GT) withholds only
+    the link to that target;
+  - **pin across awaits:** T's bound generation is superseded during the
+    native reads by a T4 to a generation with the same creation time and a
+    new bound row. The pinned `HT` is not current at the release, so there
+    is no link, and the new generation is never selected;
+  - native family reads stay within `FAMILY_READ_BOUND`, and there is no
+    other host read;
+  - `handleOf` returns undefined for a binding never issued in this
+    lifetime and after the abort;
+- O3 tests for sections 7.2 and 7.4 in an instance with K off:
+  - unbound rows inside W(G) are shown with `attribution: null`, and rows
+    outside W(G), after a T4 (`up`) or below `lo`, are excluded;
+  - the same rows under a refused replacement with a different
+    `time.created` are all excluded, so the answer is unavailable;
+  - V17b is unchanged with K on: an unbound row under a null `fp` is
+    excluded, including one captured before the reader binding settled;
+  - links:
+    - a parent or child admitted freshly in the same answer, issued T1–T4
+      and with a shown row, is linked;
+    - the placement snapshot names only genuine targets, so a witness
+      Session that is neither X's named parent nor a child naming X is
+      not placed;
+    - **refused:** a moved or out-of-scope target, with the snapshot
+      available, is not linked, and another admitted target in the same
+      snapshot is still linked;
+    - **unplaced:** with the snapshot unavailable, no target is linked,
+      and X's rows and the page are still served;
+    - **read failed**, **stale** (T6 or T7), or **no shown row**: no link;
+    - conditions 1–5 still apply, including X's record check;
+  - capture with K off makes zero registry calls, zero bridge calls and
+    zero added reads (C6), and the route makes no lookup by binding or by
+    ID;
 - S-W reader cost per captured record (ADR-014 rule 3.2), measured with
   section 14's per-write snapshot and `decide`;
 - the S-W memory measurement;

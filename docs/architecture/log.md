@@ -8,6 +8,34 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 7.4 for critic QA `3df72cb9`, concern `0696e570`, finding 1, at `7bb8e39`.
+  - New condition 5: a contrary direct author mark recorded after a generation was issued (`upM` set) withholds family links at X's end and at the target's end, even when the handle is current and the creation time is equal. Historical rows inside the window are still shown.
+  - With K on, target handles are pinned before the first native await and never selected again. With K off, targets are pinned by their own observation, and placement covers only genuine targets.
+  - The K-off link oracle separates read failed, refused and unplaced.
+  - Section 7.2's refused-replacement input reaches every O3 entry.
+  - No access, retention or permission is added.
+
+  The route architect adopts this by reference in ARS-025 (`f2863f3`). Documentation only.
+- Realized the user's decision for O3 in an instance with K off (`7a815ba3`, on question `7b46c5bd`, settling `964e9505`: option A) in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) sections 7.2 and 7.4 and in [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md)'s O3 row and L9.
+  - Unbound witnessed rows inside the reference's live window are shown with `attribution: null`.
+  - The refused-replacement exclusion still applies.
+  - Links go only to targets admitted independently and freshly in the same answer, so moved targets stay unlinked.
+  - V17b applies only with K on.
+  - No capture read, access, retention or permission is added.
+
+  The gate table records critic QA `caca5218` at its stated scope: F5 capture `74a96be` is eligible for local, default-off qualification composition only, and F3a hold 1 is met by `9a1cab7c`. The BR-013 wording is the specifier's. F5 integration stays **Blocked**. Documentation only.
+- Ruled on critic QA `a4779e9c`, concern `0c357582`, findings 1–3, in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md).
+  - New section 7.4 is the lifetime rule for O3 witness family links in an instance with K on:
+    - no fresh placement of either Session, so moved parents and children keep their links in both directions;
+    - X's end needs the request's own refused record with an equal `time.created`;
+    - the target's end needs its own capture binding, read through the new read-only `registry.handleOf` (section 13), with an equal `time.created` and a bound row shown under it;
+    - there is no creation-order test and no bare-ID lookup, and a refused replacement of X gives no links.
+  - Section 7.2 excludes unbound rows under a refused replacement.
+  - Section 7.2 also records that O3 in an instance with K off is open, because the requirements owner's V17b ruling conflicts there with BR-013, ADR-014 X3 and ADR-014 L9. This waits for the requirements owner's decision.
+  - ARS-025 section 12.5 (route architect, `3540b0e`/`8fd96b7`) must adopt section 7.4 before O3 wiring.
+
+  F5 stays **Blocked**. Documentation only.
+
 - [ARS-023](/docs/architecture/spec/ars-023-persisted-subagent-reported-recipient-lookup.md) amendment 7 (S-C1e binary check `9313e557`, concern `20ddd877`): H15 now also holds for the embedded source of exactly the two reviewed binaries, SHA-256 `68a16c6e…` (2.5.1) and `25c545e4…` (2.6.1), checked statically. The outstanding binary-check gap is removed, and the 2.6.1 depth evidence is attributed per record. No rule or other qualification claim changes. Documentation only.
 - Corrected the [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 Confirmation row: the first comparison with `7411801` had 23 steps, not 18, and compared normalized projections (named in the row), so its result is scoped to them. Recorded the literal tracking-off comparison (unnormalized database bytes, statement text and parameters, host-read order and returns, under four declared substitutions: byte-identical for every tracking-off variant) and the C9 scanner of `63ea04d`. No requirement or section 14 text changed.
 - Updated the [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 Confirmation row with the direct comparison against `7411801` (tracking-off traces, rows and host reads identical; tracking-on differs only by the allowed capture statements) and the proof-gap tests of `5a69f83`. No requirement or section 14 text changed. The integration gate still waits for independent review and the critic's decision.
