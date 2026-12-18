@@ -13,7 +13,7 @@
  * and its tables are dropped. A new owner lifetime creates a new registry whose `g` starts at 0. Callers compare handles through `current`,
  * never `(id, g)` across an `await`.
  *
- * Synchronous. `observe`, `issueAnswer`, `resolve` and `current` never await, so one answer's transitions cannot interleave with another's.
+ * Synchronous. `observe`, `issueAnswer`, `handleOf`, `resolve` and `current` never await, so one answer's transitions cannot interleave with another's.
  * Order between answers is carried only by the observation numbers (`startObs`) and the ledger high-water marks taken together in `observe`.
  *
  * No fingerprint, key, ID or slug appears in an error message (I5, OC-003). `Evidence` never leaves the owner.
@@ -97,6 +97,13 @@ export interface SessionRegistry {
     hPost: number
     marksSince: MarksSince
   }>): AnswerOutcome
+  /**
+   * Section 13, for section 7.4 only. The handle of exactly generation `g` of `id`, as a witness binding names it; undefined when that generation
+   * was never issued in this lifetime (an unknown ID, a `g` beyond the last, a read that issued nothing), when the binding is malformed, and after
+   * the abort. Synchronous and read-only: it mints no handle, takes no observation, writes no table and runs no statement. It never selects a
+   * generation by ID alone and never substitutes the ID's current or another generation: a superseded generation answers with its own handle.
+   */
+  handleOf(binding: Readonly<{ id: string; g: number }>): Handle64 | undefined
   /** Undefined for a malformed, never-issued or other-lifetime handle, and after the abort. */
   resolve(handle: unknown): Reference | undefined
   /** True only if the handle is known in this registry and its generation is still the last of its ID. False after the abort. */
@@ -325,6 +332,14 @@ export function createSessionRegistry(deps: Readonly<{
     live,
     observe,
     issueAnswer,
+    handleOf(binding) {
+      if (!live() || typeof binding !== "object" || binding === null) return undefined
+      const { id, g } = binding as Partial<Record<"id" | "g", unknown>>
+      if (typeof id !== "string" || !isCount(g)) return undefined
+      // `gens` is a Map keyed by the ID, and `g` is a count, so the lookup is by index: never by property name, never by ID alone.
+      const gen = gens.get(id)?.[g]
+      return gen !== undefined && gen.g === g ? gen.handle : undefined
+    },
     resolve(handle) {
       if (!live() || typeof handle !== "string" || !HANDLE.test(handle)) return undefined
       const entry = byHandle.get(handle)

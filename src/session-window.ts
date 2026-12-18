@@ -4,7 +4,7 @@
  * current fingerprint, and the evidence side of a cross-Session control and of a same-Session link.
  *
  * ISOLATED PRODUCTION MODULE. Only the isolated `src/retained-timeline.ts` imports it, and nothing calls that: no route, journal, Plan body, capture, release check or dashboard uses it, and
- * `src/session-registry.ts` is unchanged. It is pure: every function is a computation over values the caller read. It stores nothing, reads no
+ * `src/session-registry.ts` is never changed by it. It is pure: every function is a computation over values the caller read. It stores nothing, reads no
  * Store, takes no observation, issues no handle and never changes the registry. Integration stays held (ARS-024 Confirmation).
  *
  * Prepare once, classify many. Everything that depends on the whole mark history of one Session is computed ONCE by `prepareSession`, for one
@@ -292,13 +292,55 @@ export type WitnessRow = Readonly<{
 }>
 
 /**
+ * What O3's row rule needs beyond the row and the reference. Both fields are optional and the defaults are the conservative ones, so a caller
+ * that passes nothing gets the K-on rule with no refused replacement (the rule before ARS-024 at 7bb8e39).
+ */
+export type WitnessContext = Readonly<{
+  /**
+   * ADR-014 section 1's decision K for this instance (ARS-025 section 12.3: the tracking presentation is the same decision). `false` is an
+   * instance with K off (user decision 7a815ba3, option A). Default `true`. Any other value is a caller bug.
+   */
+  tracking?: boolean
+  /**
+   * The request's own refused admission record of X (ARS-024 section 7.2, "Refused replacement (O3)"), or `null` / absent when there is none
+   * (a positive absence, a transient failure, an incomplete read, or a record without a valid `time.created`). Only its native `time.created` is
+   * read, and it is compared with G's `created`; a fuller record (`parentID`, `fork`) is accepted and the rest is never consulted. A different
+   * value is a detected replacement of X that the registry never sees, because issuance takes only admitted reads.
+   */
+  refused?: Readonly<{ created: number }> | null
+}>
+
+/** `refused.created` is a native `time.created`: a safe non-negative integer, as the registry's own `created`. Anything else is a caller bug. */
+function refusedCreated(context: WitnessContext): number | null {
+  const { refused } = context
+  if (refused === null || refused === undefined) return null
+  if (!isRow(refused) || !isCount(refused.created)) invalid("the refused record carries no usable creation time")
+  return refused.created
+}
+
+/**
  * O3: the same rules as O2 with the row's binding standing in for the mark (section 7.2). A binding never moves a row inside W(G). Bound to
  * another generation: excluded. Bound to this generation: equal when G's fingerprint is known, otherwise qualified (owner ruling F4), with or
- * without the row's own mark. Unbound: unmarked when G's fingerprint is known; when it is null the row is excluded, because an unbound capture
- * cannot inherit G by ID (V17b). The F2 exception does not apply: a witness row carries no `basis` and no mark of its own to compare.
+ * without the row's own mark. The F2 exception does not apply: a witness row carries no `basis` and no mark of its own to compare.
+ *
+ * An UNBOUND row, in this order (the window above has already excluded every row outside W(G)):
+ *  1. A refused replacement of X (`context.refused.created` differs from G's `created`): excluded, whatever the tracking state and whatever
+ *     G's fingerprint, because nothing particular to G's lifetime places the row there. A bound row keeps its rule above. An equal value, or
+ *     no record, changes nothing.
+ *  2. G's fingerprint is known: unmarked, so qualified.
+ *  3. G's fingerprint is null, `tracking` true (K on): excluded, because an unbound capture cannot inherit G by ID (owner ruling on V17b).
+ *     This is also the result when `context` omits `tracking`.
+ *  4. G's fingerprint is null, `tracking` false (K off, user decision 7a815ba3, option A): qualified. With K off no generation has a
+ *     fingerprint, so W(G) is only its live bounds, and a witnessed row inside them is shown, never attributed and never authority for a tie.
+ *     The caller sends `attribution: null` for it (`tracking: false`); this module reads no capture, no access and no handle.
+ *
+ * The binding rules and the finish rule (a paired finish takes its start's position, through `matchedStartSeq`) do not depend on `context`.
  */
-export function classifyWitnessRow(snapshot: SessionSnapshot, row: WitnessRow): Verdict {
+export function classifyWitnessRow(snapshot: SessionSnapshot, row: WitnessRow, context: WitnessContext = {}): Verdict {
   const { id, G, window } = stateOf(snapshot)
+  const { tracking = true } = context
+  if (typeof tracking !== "boolean") invalid("tracking is not a boolean")
+  const refused = refusedCreated(context)
   if (!row.eligible) return { verdict: "excluded", why: "ineligible" }
   if (window.kind !== "window") return { verdict: "excluded", why: "no-window" }
   const position: Position = row.matchedStartSeq === undefined ? row.position : { kind: "ledger", seq: row.matchedStartSeq }
@@ -307,7 +349,8 @@ export function classifyWitnessRow(snapshot: SessionSnapshot, row: WitnessRow): 
     if (row.binding.id !== id || row.binding.g !== G.g) return { verdict: "excluded", why: "different" }
     return known(G) ? { verdict: "attributed", why: "matched" } : { verdict: "qualified", why: "uncertain" }
   }
-  return known(G) ? { verdict: "qualified", why: "uncertain" } : { verdict: "excluded", why: "unbound" }
+  if (refused !== null && refused !== G.created) return { verdict: "excluded", why: "unbound" }
+  return known(G) || !tracking ? { verdict: "qualified", why: "uncertain" } : { verdict: "excluded", why: "unbound" }
 }
 
 // ---- fresh classification (section 7.3) ---------------------------------------------------------------------------------------------

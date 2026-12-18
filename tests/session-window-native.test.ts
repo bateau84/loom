@@ -363,6 +363,175 @@ describe("classifyWitnessRow: O3 (section 7.2, owner rulings F4 and V17b)", () =
   })
 })
 
+// ARS-024 at 7bb8e39, section 7.2 "Instances with K off" (user decision 7a815ba3, option A) and "Refused replacement (O3)"; ARS-025 at f2863f3 hands the refused
+// record's `created` to the row rule on every entry. The references come from the REAL registry given what an instance with K off reads: `captureFingerprint(null,
+// ...)`, a null `cur` for every Session, so no generation has a fingerprint and W(G) has only its live bounds.
+describe("classifyWitnessRow: an instance with K off (option A) and the refused-replacement row rule (section 7.2)", () => {
+  const OFF = { tracking: false } as const
+  const ON = { tracking: true } as const
+  const CREATED = 100
+  const noFingerprint = captureFingerprint(null, "slug", { id: ID, slug: "A", timeCreated: CREATED })
+
+  /** K off: G0 (created 100) at hPre 5, closed by a replacement read at 20 that opens G1 (created 200) at hPost 22. W(G0) = (-, 20], W(G1) = (22, -). */
+  function off() {
+    const w = world()
+    expect(noFingerprint).toBeNull()
+    const h0 = w.handle(w.iss(CREATED, noFingerprint, 5))
+    const g1 = w.ref(w.iss(200, noFingerprint, 20, 22))
+    return { w, g0: w.reg.resolve(h0)!, g1 }
+  }
+  const classify = (reference: Reference, marks: readonly unknown[], r: WitnessRow, context?: Parameters<typeof classifyWitnessRow>[2]) =>
+    classifyWitnessRow(prepareSession(reference, null, marks), r, context)
+  const SHOWN = { verdict: "qualified", why: "uncertain" } as const
+  const UNBOUND = { verdict: "excluded", why: "unbound" } as const
+  const OUTSIDE = { verdict: "excluded", why: "outside" } as const
+
+  test("the fixture is an instance with K off: no generation has a fingerprint, and W(G) is only the live bounds", () => {
+    const { g0, g1 } = off()
+    expect([g0.generations[0]!.fp, g0.generations[1]!.fp]).toEqual([null, null])
+    expect(windowBounds(g0, [])).toEqual({ loM: null, upM: null, lo: null, up: 20 })
+    expect(windowBounds(g1, [])).toEqual({ loM: null, upM: null, lo: 22, up: null })
+  })
+
+  test("an unbound witnessed row inside the observed window is shown qualified; one outside it is excluded, at both bounds and on both generations", () => {
+    const { g0, g1 } = off()
+    for (const seq of [1, 5, 19, 20]) expect(classify(g0, [], row(seq, null), OFF)).toEqual(SHOWN) // `p <= closeHw` keeps the tie at 20
+    for (const seq of [21, 22, 400]) expect(classify(g0, [], row(seq, null), OFF)).toEqual(OUTSIDE)
+    for (const seq of [1, 21, 22]) expect(classify(g1, [], row(seq, null), OFF)).toEqual(OUTSIDE) // `p > openHw`: the row at 22 is below the live lower bound
+    for (const seq of [23, 24, 400]) expect(classify(g1, [], row(seq, null), OFF)).toEqual(SHOWN)
+  })
+
+  test("never attributed, with or without a mark of its own: marks do not move W(G) when G has no fingerprint (F1), so the window stays the live bounds", () => {
+    const { g0, g1 } = off()
+    const marks = [author(A, 7), author(B, 24)] // contrary to nothing: no generation has a fingerprint to differ from
+    expect(windowBounds(g0, marks)).toEqual({ loM: null, upM: null, lo: null, up: 20 })
+    expect(classify(g0, marks, row(7, null), OFF)).toEqual(SHOWN)
+    expect(classify(g1, marks, row(24, null), OFF)).toEqual(SHOWN)
+    for (const r of [row(7, null), row(10, null, { matchedStartSeq: 3 })]) expect(classify(g0, marks, r, OFF).verdict).not.toBe("attributed")
+  })
+
+  test("the same unbound rows under K on stay excluded (V17b), for every position inside the window: the instance's tracking decides, and omitting it is K on", () => {
+    const { g0, g1 } = off()
+    for (const seq of [1, 20]) {
+      expect(classify(g0, [], row(seq, null), ON)).toEqual(UNBOUND)
+      expect(classify(g0, [], row(seq, null))).toEqual(UNBOUND) // no context: the unchanged rule
+      expect(classify(g0, [], row(seq, null), {})).toEqual(UNBOUND) // a context without `tracking`: also K on
+    }
+    expect(classify(g1, [], row(23, null), ON)).toEqual(UNBOUND)
+    for (const seq of [21, 400]) expect(classify(g0, [], row(seq, null), ON)).toEqual(OUTSIDE) // the window is still decided first
+  })
+
+  test("a known fingerprint is unchanged by the tracking flag: an unbound row is qualified either way, and a bound row keeps its rule", () => {
+    const w = world()
+    const known = w.ref(w.iss(CREATED, A, 5))
+    for (const context of [OFF, ON, undefined]) {
+      expect(classify(known, [], row(9, null), context)).toEqual(SHOWN)
+      expect(classify(known, [], row(9, { id: ID, g: 0 }), context)).toEqual({ verdict: "attributed", why: "matched" })
+      expect(classify(known, [], row(9, { id: ID, g: 1 }), context)).toEqual({ verdict: "excluded", why: "different" })
+    }
+  })
+
+  test("a bound row keeps its rule whatever the tracking flag says: bound to G qualified, to another generation or Session excluded, and the window still decides", () => {
+    const { g0 } = off()
+    for (const context of [OFF, ON, undefined]) {
+      expect(classify(g0, [], row(3, { id: ID, g: 0 }), context)).toEqual(SHOWN) // F4: G has no fingerprint, so a bound row is qualified, never attributed
+      expect(classify(g0, [], row(3, { id: ID, g: 1 }), context)).toEqual({ verdict: "excluded", why: "different" })
+      expect(classify(g0, [], row(3, { id: "ses_other", g: 0 }), context)).toEqual({ verdict: "excluded", why: "different" })
+      expect(classify(g0, [], row(21, { id: ID, g: 0 }), context)).toEqual(OUTSIDE) // a binding never moves a row inside
+    }
+  })
+
+  test("finish rules are unchanged: a paired finish is placed by its start's seq, and ineligible rows, or an unestablished history, show nothing under K off", () => {
+    const { g0 } = off()
+    expect(classify(g0, [], row(99, null, { matchedStartSeq: 10 }), OFF)).toEqual(SHOWN) // the finish's own seq is outside; its start's is inside
+    expect(classify(g0, [], row(10, null, { matchedStartSeq: 30 }), OFF)).toEqual(OUTSIDE) // and the other way round
+    expect(classify(g0, [], row(99, null, { matchedStartSeq: 10 }), ON)).toEqual(UNBOUND)
+    expect(classify(g0, [], row(5, null, { eligible: false }), OFF)).toEqual({ verdict: "excluded", why: "ineligible" })
+    const duplicated = [author(A, 3), author(B, 3)] // a duplicate `seq`: the history is unestablished, so W(G) is empty
+    expect(classify(g0, duplicated, row(5, null), OFF)).toEqual({ verdict: "excluded", why: "no-window" })
+    expect(classify(g0, duplicated, row(5, { id: ID, g: 0 }), OFF)).toEqual({ verdict: "excluded", why: "no-window" })
+  })
+
+  describe("refused replacement: only the refused record's creation time is read, and it is compared with G's", () => {
+    const REPLACED = { created: 200 } // the request's own refused record of X names another lifetime than G0 (created 100)
+
+    test("a different time.created excludes every unbound row inside the window, with tracking off and with tracking on, even with a known fingerprint", () => {
+      const { g0, g1 } = off()
+      for (const context of [{ ...OFF, refused: REPLACED }, { ...ON, refused: REPLACED }, { refused: REPLACED }]) {
+        for (const seq of [1, 20]) expect(classify(g0, [], row(seq, null), context)).toEqual(UNBOUND)
+        expect(classify(g0, [], row(99, null, { matchedStartSeq: 10 }), context)).toEqual(UNBOUND)
+        expect(classify(g1, [], row(23, null), { ...context, refused: { created: CREATED } })).toEqual(UNBOUND) // G1 was created at 200, so 100 is the different time there
+        for (const seq of [21, 400]) expect(classify(g0, [], row(seq, null), context)).toEqual(OUTSIDE)
+      }
+      const w = world()
+      const known = w.ref(w.iss(CREATED, A, 5))
+      expect(classify(known, [], row(9, null), { tracking: false })).toEqual(SHOWN)
+      expect(classify(known, [], row(9, null), { tracking: false, refused: REPLACED })).toEqual(UNBOUND)
+      expect(classify(known, [], row(9, null), { tracking: true, refused: REPLACED })).toEqual(UNBOUND)
+    })
+
+    test("an equal time.created, or no record, leaves the rule unchanged (a replacement with both inputs unchanged stays undetectable)", () => {
+      const { g0 } = off()
+      for (const refused of [{ created: CREATED }, null, undefined]) {
+        expect(classify(g0, [], row(5, null), { tracking: false, refused })).toEqual(SHOWN)
+        expect(classify(g0, [], row(5, null), { tracking: true, refused })).toEqual(UNBOUND)
+      }
+    })
+
+    test("a bound row keeps its rule under a refused replacement: it is not excluded by it", () => {
+      const { g0 } = off()
+      for (const tracking of [false, true]) {
+        expect(classify(g0, [], row(5, { id: ID, g: 0 }), { tracking, refused: REPLACED })).toEqual(SHOWN)
+        expect(classify(g0, [], row(5, { id: ID, g: 1 }), { tracking, refused: REPLACED })).toEqual({ verdict: "excluded", why: "different" })
+      }
+      const w = world()
+      const known = w.ref(w.iss(CREATED, A, 5))
+      expect(classify(known, [], row(9, { id: ID, g: 0 }), { tracking: true, refused: REPLACED })).toEqual({ verdict: "attributed", why: "matched" })
+    })
+
+    test("it reads the creation time alone: the fuller record the route holds (parentID, fork) is accepted and changes nothing, and a record is not mutated", () => {
+      const { g0 } = off()
+      const record = Object.freeze({ created: 200, parentID: "ses_parent", fork: true })
+      expect(classify(g0, [], row(5, null), { tracking: false, refused: record })).toEqual(UNBOUND)
+      const same = Object.freeze({ created: CREATED, parentID: null, fork: false })
+      expect(classify(g0, [], row(5, null), { tracking: false, refused: same })).toEqual(SHOWN)
+      const otherFamily = { ...same, parentID: "ses_other", fork: true }
+      expect(classify(g0, [], row(5, null), { tracking: false, refused: otherFamily })).toEqual(SHOWN) // the family fields are never consulted
+    })
+
+    test("with K off every row is gone under a refused replacement: nothing is shown for a mixed set of unbound rows", () => {
+      const { g0 } = off()
+      const rows = [1, 5, 19, 20].map((seq) => classify(g0, [], row(seq, null), { tracking: false, refused: REPLACED }))
+      expect(rows.every((v) => v.verdict === "excluded")).toBe(true)
+      expect([1, 5, 19, 20].map((seq) => classify(g0, [], row(seq, null), { tracking: false }).verdict)).toEqual(["qualified", "qualified", "qualified", "qualified"])
+    })
+
+    test("a refused record whose creation time is not a safe count is a caller bug and is refused, naming the rule and never the value", () => {
+      const { g0 } = off()
+      for (const created of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY, 2 ** 53, "100", null, undefined]) {
+        let thrown: unknown
+        try { classify(g0, [], row(5, null), { tracking: false, refused: { created } as never }) } catch (error) { thrown = error }
+        expect(thrown).toBeInstanceOf(TypeError)
+        expect(String((thrown as Error).message)).toMatch(/^session window: /)
+        expect(String((thrown as Error).message)).not.toContain(String(created))
+      }
+      expect(() => classify(g0, [], row(5, null), { tracking: false, refused: 5 as never })).toThrow(/refused/)
+      expect(() => classify(g0, [], row(5, null), { tracking: "no" as never })).toThrow(/tracking/)
+    })
+  })
+
+  test("classification writes nothing: the registry, the reference and the marks are unchanged, and no handle is looked up or minted", () => {
+    const { w, g0 } = off()
+    const size = w.reg.size()
+    const before = JSON.stringify(g0, (_, v) => (v instanceof Uint8Array ? hex(v) : v))
+    classify(g0, [], row(5, null), { tracking: false, refused: { created: 200 } })
+    classify(g0, [], row(5, null), { tracking: false })
+    expect(w.reg.size()).toEqual(size)
+    expect(JSON.stringify(g0, (_, v) => (v instanceof Uint8Array ? hex(v) : v))).toBe(before)
+    expect(w.reg.resolve(g0.generations[0]!.handle)).toEqual(g0)
+  })
+})
+
 describe("classifyFresh (section 7.3)", () => {
   test("a missing current fingerprint is unestablished, and an item without a mark is unestablished", () => {
     const w = world()

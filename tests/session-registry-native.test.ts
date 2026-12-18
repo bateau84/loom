@@ -939,9 +939,9 @@ describe("owner lifetime (I3)", () => {
     expect(w.reg.live()).toBe(false)
   })
 
-  test("a registry has no way to be reset: its public surface is only observe, issueAnswer, resolve, current, size, live and signal", () => {
+  test("a registry has no way to be reset: its public surface is only observe, issueAnswer, handleOf, resolve, current, size, live and signal", () => {
     const reg = createSessionRegistry({ signal: new AbortController().signal, ledgerBoundary: () => 0 })
-    expect(Object.keys(reg).sort()).toEqual(["current", "issueAnswer", "live", "observe", "resolve", "signal", "size"])
+    expect(Object.keys(reg).sort()).toEqual(["current", "handleOf", "issueAnswer", "live", "observe", "resolve", "signal", "size"])
   })
 
   test("handles are 64 lowercase hex characters from random bytes, unique, and never reused within a registry", () => {
@@ -991,6 +991,104 @@ describe("resolve and current", () => {
     const viaOld = w.reg.resolve(h0)!
     expect(viaOld.state).toBe("superseded")
     expect(viaOld.generations.map((g) => g.handle)).toEqual([h0, h1])
+  })
+})
+
+// ------------------------------------------------------------------------------------------------------------------------------------------
+describe("handleOf: the exact generation a witness binding names (ARS-024 section 13; read-only)", () => {
+  /** One ID with g0 (created 100), a T3, then g1 (created 200); a second ID with one generation. Returns the handles. */
+  function twoGenerations(w: ReturnType<typeof world>) {
+    const h0 = handleOf(w.one(w.take(10), 100, A))
+    expect(w.one(w.take(11), 100, null)).toMatchObject({ transition: "T3", handle: h0 })
+    const h1 = handleOf(w.one(w.take(20), 200, B, 21))
+    const other = handleOf(w.one(w.take(22), 300, null, 22, { id: "ses_other" }))
+    return { h0, h1, other }
+  }
+
+  test("it names exactly generation g of that ID: a superseded generation keeps its own handle, and the current one is not substituted", () => {
+    const w = world()
+    const { h0, h1, other } = twoGenerations(w)
+    expect(w.reg.handleOf({ id: ID, g: 0 })).toBe(h0)
+    expect(w.reg.handleOf({ id: ID, g: 1 })).toBe(h1)
+    expect(w.reg.current(h0)).toBe(false)
+    expect(w.reg.current(h1)).toBe(true)
+    expect(w.reg.handleOf({ id: "ses_other", g: 0 })).toBe(other)
+    // The handle it returns resolves to that very generation.
+    expect(w.reg.resolve(w.reg.handleOf({ id: ID, g: 0 })!)).toMatchObject({ id: ID, g: 0, state: "superseded" })
+    expect(w.reg.resolve(w.reg.handleOf({ id: ID, g: 1 })!)).toMatchObject({ id: ID, g: 1, state: "current" })
+  })
+
+  test("a generation never issued in this lifetime is undefined: an unknown ID, a generation beyond the last, another ID's generation, and a refused read", () => {
+    const w = world()
+    twoGenerations(w)
+    expect(w.reg.handleOf({ id: "ses_never", g: 0 })).toBeUndefined()
+    expect(w.reg.handleOf({ id: ID, g: 2 })).toBeUndefined()
+    expect(w.reg.handleOf({ id: "ses_other", g: 1 })).toBeUndefined()
+    // T7: a refused read changes no registry state and issues nothing, so its (id, 0) was never issued.
+    const refused = w.answer([w.read(w.take(30), 100, null, { id: "ses_refused", lookup: "mismatch" })])
+    expect(issuedOnly(refused, "ses_refused")).toEqual({ kind: "stale", transition: "T7" })
+    expect(w.reg.handleOf({ id: "ses_refused", g: 0 })).toBeUndefined()
+  })
+
+  test("it is read-only: no handle is minted, no observation is taken, no table grows, and the next issuance is the one it would have been", () => {
+    let minted = 0
+    const w = world({ mint: () => { minted++; return minted.toString(16).padStart(64, "0") } })
+    twoGenerations(w)
+    const before = { minted, size: w.reg.size(), live: w.reg.live() }
+    const next = w.reg.observe().startObs
+    for (const binding of [{ id: ID, g: 0 }, { id: ID, g: 1 }, { id: ID, g: 2 }, { id: "ses_never", g: 0 }, { id: ID, g: -1 }, null, undefined, "x", {}]) w.reg.handleOf(binding as never)
+    expect({ minted, size: w.reg.size(), live: w.reg.live() }).toEqual(before)
+    expect(w.reg.observe().startObs).toBe(next + 1) // the lookups took no observation
+    // A later issuance still mints the next handle in sequence: a lookup of an absent generation reserved nothing.
+    const h2 = handleOf(w.one(w.take(40), 400, A, 41))
+    expect(h2).toBe((before.minted + 1).toString(16).padStart(64, "0"))
+    expect(w.reg.handleOf({ id: ID, g: 2 })).toBe(h2)
+  })
+
+  test("it never selects by ID alone: a binding without a usable generation, or that is not a binding, is undefined and never throws", () => {
+    const w = world()
+    twoGenerations(w)
+    const bad: unknown[] = [
+      null, undefined, "", ID, 0, [], [ID, 0], () => undefined, Symbol("b"),
+      {}, { id: ID }, { g: 0 }, { id: ID, g: undefined }, { id: ID, g: null }, { id: ID, g: "0" }, { id: ID, g: -1 }, { id: ID, g: 0.5 }, { id: ID, g: 1.5 },
+      { id: ID, g: Number.NaN }, { id: ID, g: Number.POSITIVE_INFINITY }, { id: ID, g: 2 ** 53 }, { id: ID, g: Number.MAX_SAFE_INTEGER }, { id: ID, g: [0] },
+      { id: "", g: 0 }, { id: 5, g: 0 }, { id: null, g: 0 }, { id: [ID], g: 0 },
+      { id: "__proto__", g: 0 }, { id: "constructor", g: 0 }, { id: "toString", g: 0 }, { id: "length", g: 0 },
+    ]
+    for (const binding of bad) expect(w.reg.handleOf(binding as never)).toBeUndefined()
+  })
+
+  test("it reads the binding's id and g only: extra properties, a frozen binding and a changed binding afterwards change nothing", () => {
+    const w = world()
+    const { h0 } = twoGenerations(w)
+    const binding = { id: ID, g: 0, extra: "ignored" }
+    expect(w.reg.handleOf(binding)).toBe(h0)
+    expect(w.reg.handleOf(Object.freeze({ id: ID, g: 0 }))).toBe(h0)
+    binding.g = 1
+    expect(w.reg.handleOf({ id: ID, g: 0 })).toBe(h0)
+  })
+
+  test("after the abort it names nothing, on a registry that had issued and on one made on an aborted signal", () => {
+    const w = world()
+    const { h0 } = twoGenerations(w)
+    expect(w.reg.handleOf({ id: ID, g: 0 })).toBe(h0)
+    w.abort.abort()
+    expect(w.reg.handleOf({ id: ID, g: 0 })).toBeUndefined()
+    expect(w.reg.handleOf({ id: ID, g: 1 })).toBeUndefined()
+    const dead = new AbortController()
+    dead.abort()
+    expect(createSessionRegistry({ signal: dead.signal, ledgerBoundary: () => 0 }).handleOf({ id: ID, g: 0 })).toBeUndefined()
+  })
+
+  test("a new lifetime starts again at g 0 with a new handle: a binding recorded under the old lifetime never names the new one's generation", () => {
+    const first = world()
+    const { h0 } = twoGenerations(first)
+    let n = 0x1000 // a handle source of its own: the default test source would reproduce the first lifetime's handles
+    const second = world({ mint: () => (++n).toString(16).padStart(64, "0") })
+    expect(second.reg.handleOf({ id: ID, g: 0 })).toBeUndefined() // nothing issued yet in this lifetime
+    const fresh = handleOf(second.one(second.take(5), 100, A))
+    expect(second.reg.handleOf({ id: ID, g: 0 })).toBe(fresh)
+    expect(second.reg.resolve(h0)).toBeUndefined() // the old lifetime's handle is not this one's
   })
 })
 
