@@ -12,6 +12,7 @@ import {
   type DispatchReads,
   type FamilyMember,
   type LookupRead,
+  type LookupResult,
 } from "../src/dispatch-recipient.js"
 import { releaseDispatchPage, type GenerationGuard } from "../src/dispatch-release.js"
 
@@ -88,13 +89,13 @@ describe("B1 base selection (L0): row-local conditions only", () => {
 
   test("a marked, paired, exact-keyed subagent call completed or errored is a candidate, with its full identity", () => {
     expect(selected(call(), 100)).toEqual([{ startSeq: 40, startId: "s40", finishSeq: 60, finishId: "e60", messageId: "msg1", callId: "call1", status: "completed" }])
-    expect(selected(call({}, { status: "error" }), 100)[0]?.status).toBe("error")
   })
 
   test.each<[string, DispatchFact[]]>([
     ["a start whose tool is not exactly subagent", call({ tool: "Subagent" })],
     ["a start of subagent2", call({ tool: "subagent2" })],
     ["a finish whose status is neither completed nor error", call({}, { status: "running" })],
+    ["an error finish, although every author mark and the reported-child mark are present (H15, amendment 5)", call({}, { status: "error", mark: true, reported: true })],
     ["a finish with no reported-child mark (every legacy finish)", call({}, { reported: false })],
     ["a start with no author mark", call({ mark: false }, { mark: true })],
     ["a finish with no author mark", call({}, { mark: false })],
@@ -227,9 +228,34 @@ describe("B2 final release: exact occurrence, exact keys and revocation", () => 
     expect(startItem(answer(restarted, { base }), 41)?.handle).toBeNull()
   })
 
-  test("an error finish binds like a completed one and shows its host outcome; a pair whose status is neither completed nor error shows none", () => {
-    const errored = [start(40, { key: 1 }), finish(60, 40, { key: 1, status: "error" })]
-    expect(startItem(answer(errored), 40)).toEqual({ outcome: "error", handle: "hC" })
+  test("R11 a failed call never binds: an error finish with every mark is not a candidate, no lookup or class is asked, the start shows error and the child keeps its note", () => {
+    const errored = [start(40, { key: 1 }), finish(60, 40, { key: 1, status: "error", reported: true })]
+    expect(selected(errored, 100)).toEqual([]) // nothing reaches the host lookup
+    const asked: string[] = []
+    const result = answer(errored, { recipientClass: (_f, child) => { asked.push(child); return "matched" } })
+    expect(startItem(result, 40)).toEqual({ outcome: "error", handle: null })
+    expect(labels(result)).toEqual(["#40", "n:ses_C", "#60"]) // family navigation only
+    expect(asked).toEqual([])
+    // Even a host result forged for the error finish, and a result stored while the finish still read completed, is not applied at the release.
+    const forged = { identity: { startSeq: 40, startId: "s40", finishSeq: 60, finishId: "e60", messageId: "msg1", callId: "call1", status: "error" }, recipient: "ses_C" }
+    const withForged = run({ reads: reads(errored, { lookups: { status: "ok", results: [forged as unknown as LookupResult] } }),
+      recipientClass: (_f, child) => { asked.push(child); return "matched" } })
+    expect(startItem(withForged, 40)).toEqual({ outcome: "error", handle: null })
+    expect(startItem(answer(errored, { base: [start(40, { key: 1 }), finish(60, 40, { key: 1 })] }), 40)).toEqual({ outcome: "error", handle: null })
+    expect(asked).toEqual([])
+    // The nearby permitted case: the same call completed binds.
+    expect(startItem(answer([start(40, { key: 1 }), finish(60, 40, { key: 1 })]), 40)).toEqual({ outcome: "completed", handle: "hC" })
+  })
+
+  test("an error finish still counts for key uniqueness: it rejects a completed call that shares the key, whether paired or not", () => {
+    const completed = [start(40, { key: 1 }), finish(60, 40, { key: 1 })]
+    expect(startItem(answer([...completed, finish(70, null, { key: 1, status: "error", author: "unestablished" })]), 40)).toEqual({ outcome: "completed", handle: null })
+    expect(startItem(answer([...completed, start(50, { key: 1, tool: "task" }), finish(55, 50, { key: 1, tool: "task", status: "error" })]), 40)).toEqual({ outcome: "completed", handle: null })
+    // A hidden error finish of another lifetime does not.
+    expect(startItem(answer([...completed, finish(70, null, { key: 1, status: "error", author: "different" })]), 40)).toEqual({ outcome: "completed", handle: "hC" })
+  })
+
+  test("a pair whose status is neither completed nor error shows no outcome", () => {
     const unknown = [start(40, { key: 1 }), finish(60, 40, { key: 1, status: "running" })]
     expect(startItem(answer(unknown), 40)).toEqual({ outcome: null, handle: null })
   })
@@ -330,7 +356,7 @@ describe("what binds is exactly the eligible, unique, matched candidate (seeded 
     let state = 12345
     const random = () => { state = (state * 1103515245 + 12345) & 0x7fffffff; return state / 0x7fffffff }
     const pick = <T,>(values: readonly T[]) => values[Math.floor(random() * values.length)]!
-    let bound = 0, unboundByKey = 0
+    let bound = 0, unboundByKey = 0, failedUnbound = 0
     for (let world = 0; world < 1500; world++) {
       const facts: DispatchFact[] = []
       let seq = 1
@@ -339,7 +365,7 @@ describe("what binds is exactly the eligible, unique, matched candidate (seeded 
         const tool = pick(["subagent", "subagent", "subagent", "subagent", "task"]), s = seq++
         facts.push(start(s, { key, tool, author, mark: random() > 0.05, gap: random() < 0.05 }))
         if (random() < 0.9) facts.push(finish(seq++, random() < 0.95 ? s : null, { key, tool, author: pick<Classification>(["matched", "matched", "matched", "matched", "different", "unestablished"]),
-          status: pick(["completed", "error"]), reported: random() > 0.05, mark: random() > 0.05 }))
+          status: pick(["completed", "completed", "completed", "error"]), reported: random() > 0.05, mark: random() > 0.05 }))
       }
       const members = pick([[C], [C], [C], [{ ...C, handle: null }], []])
       const recipient = pick(["ses_C", "ses_C", "ses_C", "ses_other", null])
@@ -355,14 +381,16 @@ describe("what binds is exactly the eligible, unique, matched candidate (seeded 
         const namedFinishes = eligible.filter(fact => fact.call?.startId === row.id)
         const permitted = chosen.has(row.id) && finishOf !== undefined && row.author === "matched" && finishOf.author === "matched"
           && carriers.filter(fact => fact.call!.phase === "started").length === 1 && carriers.filter(fact => fact.call!.phase === "finished").length === 1
-          && sameStarts.length === 1 && namedFinishes.length === 1 && recipient === "ses_C" && members.length === 1 && members[0]!.handle !== null
+          && sameStarts.length === 1 && namedFinishes.length === 1 && finishOf.call!.status === "completed" && recipient === "ses_C" && members.length === 1 && members[0]!.handle !== null
         expect({ seq: row.seq, bound: item.dispatch.handle !== null }).toEqual({ seq: row.seq, bound: permitted })
         if (permitted) bound++
+        else if (finishOf?.call?.status === "error" && finishOf.call.reportedChildMark) failedUnbound++
         else if (chosen.has(row.id) && (carriers.length > 2 || sameStarts.length > 1)) unboundByKey++
       }
     }
     expect(bound).toBeGreaterThan(150)
     expect(unboundByKey).toBeGreaterThan(30)
+    expect(failedUnbound).toBeGreaterThan(30) // marked error finishes were present and never bound
   })
 })
 
