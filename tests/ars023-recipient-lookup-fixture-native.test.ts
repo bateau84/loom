@@ -98,9 +98,11 @@ describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
     expect(columns("p")).toEqual(["call_id", "message_id", "ordinal", "session_id"])
     expect(columns("q")).toEqual(["data", "message_id", "ordinal", "session_id", "type"])
     expect(columns("s")).toEqual(["fork_session_id", "id", "parent_id"])
-    // The only whole-value functions on `data` are typeof and json_valid(..., 1); `g` never touches `data`.
+    // The only whole-value functions on `data` are typeof, the byte test (CAST to BLOB, only inside instr) and json_valid(..., 1); `g` never touches `data`.
     const uses = [...LOOKUP_SQL.matchAll(/(\w+)\(q\.data/g)].map(m => m[1])
-    expect([...new Set(uses)].sort()).toEqual(["json_extract", "json_type", "json_valid", "typeof"])
+    expect([...new Set(uses)].sort()).toEqual(["CAST", "json_extract", "json_type", "json_valid", "typeof"])
+    expect([...LOOKUP_SQL.matchAll(/instr\(CAST\(q\.data AS BLOB\), x'00'\) = 0/g)].length).toBe(1)
+    expect(LOOKUP_SQL.match(/\bCAST\(/g)?.length).toBe(2) // the data byte test and the recipient byte test, nothing else
     expect([...LOOKUP_SQL.matchAll(/json_valid\(q\.data[^)]*\)/g)].map(m => m[0])).toEqual(["json_valid(q.data, 1)"])
     const innermost = LOOKUP_SQL.indexOf("CASE WHEN json_valid(q.data, 1) = 1 THEN")
     const firstPath = Math.min(LOOKUP_SQL.indexOf("json_type(q.data"), LOOKUP_SQL.indexOf("json_extract(q.data"))
@@ -111,13 +113,13 @@ describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
     // The ordinal is selected inside `g` and consumed by the full-key probe in `u`; it is not in the final select list.
     expect(g).toContain("min(p.ordinal) AS ord")
     expect(LOOKUP_SQL).toContain("q.ordinal = g.ord")
-    expect(LOOKUP_SQL.slice(LOOKUP_SQL.lastIndexOf("SELECT u.i"))).toBe("SELECT u.i AS i, u.part_rows AS part_rows,\n  (SELECT s.id FROM session_v2 AS s\n   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL) AS recipient\nFROM u\nORDER BY u.i")
+    expect(LOOKUP_SQL.slice(LOOKUP_SQL.lastIndexOf("SELECT u.i"))).toBe("SELECT u.i AS i, u.part_rows AS part_rows,\n  (SELECT s.id FROM session_v2 AS s\n   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL\n     AND instr(CAST(s.id AS BLOB), x'00') = 0) AS recipient\nFROM u\nORDER BY u.i")
   })
 
-  test("D18 containment: the whole approved expression is exactly three nested CASEs, every q.data read is inside them, and nothing else in R4 reads data", () => {
+  test("D18 containment: the whole approved expression is exactly four nested CASEs, every q.data read is inside them, and nothing else in R4 reads data", () => {
     expect(parseCase(reportedExpression(LOOKUP_SQL).expression)).toEqual(APPROVED_REPORTED_CASE)
     expect(containment(LOOKUP_SQL)).toEqual({ ok: true, problems: [] })
-    expect((reportedExpression(LOOKUP_SQL).expression.match(/q\.data/g) ?? []).length).toBe(10)
+    expect((reportedExpression(LOOKUP_SQL).expression.match(/q\.data/g) ?? []).length).toBe(11)
     // The checker's own limits, on text alone: shapes it must refuse (each also passes a first-path-only check).
     for (const differs of [
       "CASE WHEN typeof(q.data) = 'text' THEN CASE WHEN json_valid(q.data, 1) = 1 THEN json_extract(q.data, '$.id') END END", // one level short
@@ -155,22 +157,29 @@ type Hoist = Readonly<{ name: string; edits: readonly (readonly [string, string]
 const HOISTS: readonly Hoist[] = [
   { name: "the final recipient json_extract moved out of the innermost CASE", edits: [
     ["CASE WHEN json_type(q.data, '$.id') = 'text'\n", "CASE WHEN CASE WHEN json_type(q.data, '$.id') = 'text'\n"],
-    ["\n            THEN json_extract(q.data, '$.state.metadata.sessionID') END", "\n            THEN 1 END = 1\n            THEN json_extract(q.data, '$.state.metadata.sessionID') END"],
+    ["\n              THEN json_extract(q.data, '$.state.metadata.sessionID') END", "\n              THEN 1 END = 1\n              THEN json_extract(q.data, '$.state.metadata.sessionID') END"],
   ] },
   { name: "json_type($.state.status) moved to the json_valid CASE", edits: [
-    ["\n                  AND json_type(q.data, '$.state.status') = 'text'", ""],
+    ["\n                    AND json_type(q.data, '$.state.status') = 'text'", ""],
     ["CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN json_valid(q.data, 1) = 1 AND json_type(q.data, '$.state.status') = 'text' THEN"],
   ] },
   { name: "json_extract($.id) = k.cid moved to the json_valid CASE", edits: [
-    ["\n                  AND json_extract(q.data, '$.id') = k.cid", ""],
+    ["\n                    AND json_extract(q.data, '$.id') = k.cid", ""],
     ["CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN json_valid(q.data, 1) = 1 AND json_extract(q.data, '$.id') = k.cid THEN"],
   ] },
   { name: "json_type($.state.metadata.sessionID), the last condition, moved to the json_valid CASE", edits: [
-    ["\n                  AND json_type(q.data, '$.state.metadata.sessionID') = 'text'", ""],
+    ["\n                    AND json_type(q.data, '$.state.metadata.sessionID') = 'text'", ""],
     ["CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN json_valid(q.data, 1) = 1 AND json_type(q.data, '$.state.metadata.sessionID') = 'text' THEN"],
   ] },
   { name: "an ELSE NULL added to the innermost CASE", edits: [
-    ["\n            THEN json_extract(q.data, '$.state.metadata.sessionID') END", "\n            THEN json_extract(q.data, '$.state.metadata.sessionID') ELSE NULL END"],
+    ["\n              THEN json_extract(q.data, '$.state.metadata.sessionID') END", "\n              THEN json_extract(q.data, '$.state.metadata.sessionID') ELSE NULL END"],
+  ] },
+  // Amendment 2's byte guard. json_valid never raises, so the order of the two guards cannot change a row; only the shape check can see it.
+  { name: "the raw-U+0000 byte guard moved after json_valid", edits: [
+    ["CASE WHEN instr(CAST(q.data AS BLOB), x'00') = 0 THEN\n            CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN json_valid(q.data, 1) = 1 THEN\n            CASE WHEN instr(CAST(q.data AS BLOB), x'00') = 0 THEN"],
+  ] },
+  { name: "the raw-U+0000 byte guard folded into the json_valid CASE", edits: [
+    ["CASE WHEN instr(CAST(q.data AS BLOB), x'00') = 0 THEN\n            CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN 1 = 1 THEN\n            CASE WHEN json_valid(q.data, 1) = 1 AND instr(CAST(q.data AS BLOB), x'00') = 0 THEN"],
   ] },
 ]
 const hoisted = (hoist: Hoist): string => hoist.edits.reduce((sql, [from, to]) => {
@@ -199,8 +208,9 @@ suite(`ARS-023 D fixture: containment of the whole R4 expression${gate.mode === 
     part("c_sib", subagentData("c_sib", FAMILY.sibling))
     part("c_txt", subagentData("c_txt", C1), { type: "text" })
     part("c_dup", subagentData("c_dup", C1)); part("c_dup", "{oops")
+    part("c_nul", JSON.stringify(subagentData("c_nul", C1)) + "\u0000junk") // raw U+0000 after a complete report: json_valid alone accepts it (concern a413586d)
     seedSession(db, { id: "123", parent: X })
-    return [CONTROL, ...["c_ok", "c_err", "c_task", "c_id", "c_run", "c_num", "c_nostate", "c_bad", "c_j5", "c_blob", "c_bytes", "c_jsonb", "c_sib", "c_txt", "c_dup", "c_missing"].map(call => key("m_h", call, call === "c_err" ? "error" : "completed"))]
+    return [CONTROL, ...["c_ok", "c_err", "c_task", "c_id", "c_run", "c_num", "c_nostate", "c_bad", "c_j5", "c_blob", "c_bytes", "c_jsonb", "c_sib", "c_txt", "c_dup", "c_nul", "c_missing"].map(call => key("m_h", call, call === "c_err" ? "error" : "completed"))]
   }
 
   test("the approved R4 passes the containment check, and the corpus is not vacuous (several keys bind, many do not)", () => {
@@ -208,7 +218,7 @@ suite(`ARS-023 D fixture: containment of the whole R4 expression${gate.mode === 
     const db = track(createFixture()); const keys = corpus(db)
     const rows = lookup(db, X, keys)
     expect(rows.filter(r => r.recipient !== null).length).toBe(3) // control, c_ok, c_err
-    expect(rows.filter(r => r.recipient === null && r.part_rows === 1).length).toBe(12)
+    expect(rows.filter(r => r.recipient === null && r.part_rows === 1).length).toBe(13) // 12 earlier shapes and the NUL-suffixed part
     expect(rows.filter(r => r.part_rows === 2).length).toBe(1)
     expect(rows.filter(r => r.part_rows === 0).length).toBe(1)
   })
@@ -672,13 +682,14 @@ for (const variant of VARIANTS) {
         const ids = ["ses_'\"; DROP TABLE x;--", "ses_%_\\", "ses_💥", "ses_a\u0000b", "ses_" + "y".repeat(190)]
         ids.forEach((id, n) => { seedSession(db, { id, parent: X }); seedPart(db, { message: "m1", session: X, ordinal: n, call: `c${n}`, data: subagentData(`c${n}`, id) }) })
         const rows = lookup(db, X, ids.map((_, n) => key("m1", `c${n}`)))
-        expect(rows.map(r => r.recipient)).toEqual(ids)
-        expect(rows[3]!.recipient!.length).toBe("ses_a\u0000b".length) // the NUL is preserved, not truncated
+        // Amendment 2's recipient guard: an ID holding a raw U+0000 byte stays inside the engine (NULL), with its part still counted; every other hostile ID is returned unchanged.
+        expect(rows.map(r => r.recipient)).toEqual(ids.map(id => (id.includes("\u0000") ? null : id)))
+        expect(rows.map(r => r.part_rows)).toEqual(ids.map(() => 1))
       })
     })
 
     // -------------------------------------------------------------------------------------------------------------------------
-    describe("NUL and length of the returned ID (AMB-4 resolved): raw R4 returns it unchanged, Loom's per-call acceptance unbinds it", () => {
+    describe("NUL and length of the returned ID (AMB-4 resolved): raw R4 returns it unchanged (a raw U+0000 ID stays in the engine), Loom's per-call acceptance unbinds it", () => {
       const units = (n: number) => "ses_" + "y".repeat(n - 4)
       const cases: [string, string, boolean][] = [
         ["1 code unit", "a", true], ["200 code units (the maximum)", units(200), true], ["201 code units", units(201), false], ["a much longer ID", units(5000), false],
@@ -690,16 +701,17 @@ for (const variant of VARIANTS) {
         cases.forEach(([, id], n) => { seedSession(db, { id, parent: X }); seedPart(db, { message: "m_len", session: X, ordinal: n, call: `c${n}`, data: subagentData(`c${n}`, id) }) })
         const keys = [CONTROL, ...cases.map((_, n) => key("m_len", `c${n}`))]
         const rows = lookup(db, X, keys)
-        expect(rows.map(r => r.recipient)).toEqual([C1, ...cases.map(([, id]) => id)]) // raw SQL: unchanged, never truncated, never nulled
+        // raw SQL: unchanged and never truncated, except an ID with a raw U+0000 byte, which the recipient guard keeps inside the engine (NULL); part_rows stays 1
+        expect(rows.map(r => r.recipient)).toEqual([C1, ...cases.map(([, id]) => (id.includes("\u0000") ? null : id))])
         expect(rows.every(r => r.part_rows === 1)).toBe(true)
         // A bad ID is never a dispatch-result: exactly that call is unbound.
-        expect(readBatch(db, X, keys)).toEqual({ ok: true, recipients: [C1, ...cases.map(([, id, ok]) => (ok ? id : null))] })
+        expect(readBatch(db, X, keys)).toEqual({ ok: true, provisional: true, recipients: [C1, ...cases.map(([, id, ok]) => (ok ? id : null))] })
       })
 
       test("a structural violation is a dispatch-result for the whole batch: injected into otherwise real rows", () => {
         const db = make(); seedFamily(db); seedControl(db)
         const keys = [CONTROL, key("m_ctl", "call_ctl")]
-        expect(readBatch(db, X, keys)).toEqual({ ok: true, recipients: [C1, C1] })
+        expect(readBatch(db, X, keys)).toEqual({ ok: true, provisional: true, recipients: [C1, C1] })
         const tamper = (change: (rows: unknown[][]) => unknown[][]) => readBatch(db, X, keys, { rows: (sql, rows) => (sql === LOOKUP_SQL ? change(rows) : rows) })
         const broken: DispatchBatchResult = { ok: false, failure: "dispatch-result", latch: false }
         expect(tamper(rows => [[undefined, ...rows[0]!.slice(1)], rows[1]!])).toEqual(broken)

@@ -115,19 +115,26 @@ export function reportedExpression(sql: string): { before: string; expression: s
   return { before: sql.slice(0, start), expression: sql.slice(start, end), after: sql.slice(end) }
 }
 
-/** B4's approved expression as a tree: typeof guard -> strict json_valid guard -> seven typed conditions and the one extraction, with no ELSE anywhere. */
+/**
+ * B4's approved expression as a tree (amendment 2, 2b1d7dc): typeof guard -> raw-U+0000 byte guard on the BLOB cast -> strict json_valid guard -> seven typed
+ * conditions and the one extraction, with no ELSE anywhere.
+ */
 export const APPROVED_REPORTED_CASE: CaseNode = {
   when: ["typeof(q.data) = 'text'"],
   then: [{
-    when: ["json_valid(q.data, 1) = 1"],
+    when: ["instr(CAST(q.data AS BLOB), x'00') = 0"],
     then: [{
-      when: [[
-        "json_type(q.data, '$.id') = 'text'", "json_extract(q.data, '$.id') = k.cid",
-        "json_type(q.data, '$.name') = 'text'", "json_extract(q.data, '$.name') = 'subagent'",
-        "json_type(q.data, '$.state.status') = 'text'", "json_extract(q.data, '$.state.status') = k.st",
-        "json_type(q.data, '$.state.metadata.sessionID') = 'text'",
-      ].join(" AND ")],
-      then: ["json_extract(q.data, '$.state.metadata.sessionID')"],
+      when: ["json_valid(q.data, 1) = 1"],
+      then: [{
+        when: [[
+          "json_type(q.data, '$.id') = 'text'", "json_extract(q.data, '$.id') = k.cid",
+          "json_type(q.data, '$.name') = 'text'", "json_extract(q.data, '$.name') = 'subagent'",
+          "json_type(q.data, '$.state.status') = 'text'", "json_extract(q.data, '$.state.status') = k.st",
+          "json_type(q.data, '$.state.metadata.sessionID') = 'text'",
+        ].join(" AND ")],
+        then: ["json_extract(q.data, '$.state.metadata.sessionID')"],
+        otherwise: null,
+      }],
       otherwise: null,
     }],
     otherwise: null,
@@ -150,7 +157,7 @@ export function containment(sql: string): Containment {
       const stray = text.match(/q\.data|\bjson\w*\(|\btypeof\(/gi)
       if (stray) problems.push(`${where}: ${[...new Set(stray)].join(", ")}`)
     }
-    if ((expression.match(/q\.data/g) ?? []).length !== 10) problems.push("the expression does not read q.data exactly ten times (typeof, json_valid, seven conditions, one extraction)")
+    if ((expression.match(/q\.data/g) ?? []).length !== 11) problems.push("the expression does not read q.data exactly eleven times (typeof, the byte test, json_valid, seven conditions, one extraction)")
   } catch (error) { problems.push(String(error)) }
   return { ok: problems.length === 0, problems }
 }
