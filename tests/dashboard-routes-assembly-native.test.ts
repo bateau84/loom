@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { readFileSync } from "node:fs"
 import { rm, symlink } from "node:fs/promises"
 import { openRouteAssembly, type NativeSpec, type RouteAssembly } from "./helpers/route-assembly-world.js"
@@ -17,6 +18,69 @@ afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
 const open = async (...args: Parameters<typeof openRouteAssembly>) => { const w = await openRouteAssembly(...args); worlds.push(w); return w }
 const family = (w: RouteAssembly, ...specs: NativeSpec[]) => { for (const spec of specs) w.session(spec) }
 const keys = (value: unknown) => Object.keys(value as object)
+
+// Seeded record times. The Store stamps a fact from the wall clock, and the journal never ends a page inside a group of facts that share a recorded time
+// (a page shorter than its limit is then correct), so claims written back to back can tie on a millisecond and move a page boundary from run to run.
+// A seeded fact is written at its own fixed second: row `tick` is recorded at `seededAt(tick)`, no two rows tie, and the page boundaries are the same on every run.
+const SEED_START = Date.UTC(2026, 11, 10, 12, 0, 0)
+const seededAt = (tick: number) => new Date(SEED_START + tick * 1000).toISOString()
+const claimAt = async (w: RouteAssembly, session: string, statement: string, tick: number) => {
+  setSystemTime(new Date(seededAt(tick)))
+  try { await w.claim(session, statement) } finally { setSystemTime() }
+}
+
+// Host-read attribution. The simulated host counts every `session.get` in ONE list, and the plugin's automatic learning (left on, as in every installed build) reads
+// Sessions through the same API from its own background work (the Session a hook just saw and its ancestry). A count taken around a Timeline request therefore also
+// counts whatever the learning worker read in the same window, and a read of the parent or the child by that worker looks like a second read by the request.
+// Here every Timeline request runs in an AsyncLocalStorage scope that names it, and the host's session table (the Map that serves each read) records the scope it
+// was called in: a read is the request's own exactly when the request's own async flow made it. Nothing is disabled, nothing in the shared helpers changes, and
+// `complete()` fails if a host read ever reaches the helper's list without passing the table, so a read cannot go unattributed.
+//
+// A read outside every request is one of two things. The test's own foreground calls read the Session too: a claim's admission (`ctx.session.get`) happens inside the
+// awaited call, BEFORE it tells the learning runtime anything, so it is not the worker's read. The worker's reads come later, from the runtime's timer after its
+// coalesce window. `foreground(run)` marks the reads a foreground call makes while it is in flight, and `worker()` is every read outside a request with no foreground
+// call in flight. A worker read that lands while a foreground call is in flight is counted as foreground, so the rule can miss a worker read but can never take a
+// foreground read for one.
+type HostRead = { id: string; request: number | undefined; foreground: boolean }
+const attributeReads = (w: RouteAssembly) => {
+  const scope = new AsyncLocalStorage<number>()
+  const reads: HostRead[] = []
+  const baseline = w.f.sessionReads.length
+  let requests = 0, foregroundCalls = 0
+  let hold: ((id: string) => Promise<void> | undefined) | undefined
+  const table = w.f.sessions, serve = table.get.bind(table)
+  table.get = (id: string) => {
+    const request = scope.getStore()
+    reads.push({ id, request, foreground: foregroundCalls > 0 })
+    const held = request === undefined ? undefined : hold?.(id)
+    return held ? held.then(() => serve(id)) : serve(id)
+  }
+  const timeline = w.routes.timeline.bind(w.routes)
+  const requestScope = <T>(run: () => T): { request: number; result: T } => { const request = ++requests; return { request, result: scope.run(request, run) } }
+  w.routes.timeline = (handle, continuation, send) => requestScope(() => timeline(handle, continuation, send)).result
+  return {
+    /** Requests started so far; the next Timeline request is `requests() + 1`. */
+    requests: () => requests,
+    /** The Session ids the given Timeline request read itself, in order. */
+    ownedBy: (request: number) => reads.filter(read => read.request === request).map(read => read.id),
+    /** Runs one foreground call of the test (a claim, a hook event, a status poll): the reads made while it is in flight are its own admission reads, not the worker's. */
+    foreground: async <T>(run: () => Promise<T>): Promise<T> => { foregroundCalls++; try { return await run() } finally { foregroundCalls-- } },
+    /** The Session ids the learning worker read (outside every request, with no foreground call in flight) from read number `from` of this table. */
+    worker: (from = 0) => reads.slice(from).filter(read => read.request === undefined && !read.foreground).map(read => read.id),
+    /** The Session ids read by foreground calls (outside every request) from read number `from`. */
+    foregroundReads: (from = 0) => reads.slice(from).filter(read => read.request === undefined && read.foreground).map(read => read.id),
+    /** Reads served so far; a window of reads is `[mark, served())`. */
+    served: () => reads.length,
+    /** True while every read the host counted went through the table, so none escaped attribution. */
+    complete: () => reads.length === w.f.sessionReads.length - baseline,
+    /** Holds each read a request makes when `decide(id)` returns a promise, until it settles. Reads outside a request are never held. */
+    holdRequestReads: (decide: (id: string) => Promise<void> | undefined) => { hold = decide },
+    /** Runs `run` as ONE request in its own scope, with the real Timeline route (not the scoping wrapper), for a request that makes more than one route call. */
+    asOneRequest: <T>(run: (route: typeof timeline) => T) => requestScope(() => run(timeline)),
+  }
+}
+/** One read per Session: a Session the request read twice is a duplicate read, whoever's work made it. */
+const readOnceEach = (ids: readonly string[]) => new Set(ids).size === ids.length
 
 describe("one handle space across every Session-handle route", () => {
   test("a handle the rail issues is the handle the select, Timeline, entry, statistics and Actions routes resolve, and no legacy owner remains", async () => {
@@ -177,13 +241,14 @@ describe("the page's fixed coverage wording without Part B", () => {
 describe("the instance-only journal (O3) through the real routes, tracking off (Option A)", () => {
   test("a moved Session's rows, its fresh family links, its paging and its retained fallback", async () => {
     const w = await open()
+    const host = attributeReads(w)
     family(w,
       { id: "ses_p", created: 1000, title: "Parent" },
       { id: "ses_a", created: 2000, parentID: "ses_p", title: "Moves away" },
       { id: "ses_b", created: 3000, parentID: "ses_a", title: "Child" })
-    await w.claim("ses_p", "PARENT-ROW")
-    await w.claim("ses_b", "CHILD-ROW")
-    for (let n = 0; n < 52; n++) await w.claim("ses_a", `A-ROW-${n}`)
+    await claimAt(w, "ses_p", "PARENT-ROW", 0)
+    await claimAt(w, "ses_b", "CHILD-ROW", 1)
+    for (let n = 0; n < 52; n++) await claimAt(w, "ses_a", `A-ROW-${n}`, 2 + n)
 
     // ses_a is reached as the parent's family note, which is how a handle for a non-root Session is issued.
     const rail = (await w.post("/catalog/sessions", {})).json
@@ -197,10 +262,24 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     expect(retained.scope).toBe("retained")
     expect(retained.occurrences).toHaveLength(50)
     expect(retained.continuation).toMatch(HANDLE)
+    // The seeded split, exactly. The retained page holds 50 OCCURRENCES: the child's family note (dated by its native creation, so it comes first) and the 49 earliest
+    // claims, and the next page holds the last three. Every claim is identified by its text and by its seeded record time, and no two of them tie.
+    const aRow = (n: number) => ({ excerpt: `A-ROW-${n}`, recorded_at: seededAt(2 + n) })
+    const claims = (page: any) => page.occurrences.filter((o: any) => o.occurrence === "fact").map((o: any) => ({ excerpt: o.fact.excerpt, recorded_at: o.fact.recorded_at }))
+    const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => aRow(from + i))
+    expect(retained.occurrences.map((o: any) => o.occurrence)).toEqual(["note", ...Array(49).fill("fact")])
+    expect(retained.occurrences[0].child.title).toBe("Child")
+    expect(claims(retained)).toEqual(rows(0, 49))
+    const retainedNext = (await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: retained.continuation })).json
+    expect(retainedNext).toMatchObject({ scope: "retained", continuation: null })
+    expect(retainedNext.occurrences.map((o: any) => o.occurrence)).toEqual(["fact", "fact", "fact"])
+    expect(claims(retainedNext)).toEqual(rows(49, 52))
+    expect([...retained.occurrences, ...retainedNext.occurrences].every((o: any) => o.dated === true && o.tied === false)).toBe(true)
+    expect(new Set([...claims(retained), ...claims(retainedNext)].map(claim => claim.recorded_at)).size).toBe(52)
 
     // The Session moves out of this instance's scope: its admission read refuses it.
     w.session({ id: "ses_a", created: 2000, parentID: "ses_p", title: "Moves away", moved: true })
-    const readsBefore = w.f.sessionReads.length
+    const firstRequest = host.requests() + 1
 
     // 1. First entry: X's refused record travels with the journal rule, so the owner may link the parent (named by that record) and the child, both admitted
     // fresh in this answer and each with rows to show. No title is ever sent (DS-004 O3: "never a title").
@@ -209,16 +288,24 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     expect(keys(first.json)).toEqual(["session", "scope", "tracking", "parent", "children", "facts", "continuation"])
     expect(first.json).toMatchObject({ session: { handle: moving.handle, title: null }, scope: "this-instance", tracking: false })
     expect(first.json.facts).toHaveLength(50)
+    // The O3 page counts FACTS (no family note): the 50 earliest claims, each named by its seeded record time (the O3 rows carry no text), then the last two below.
+    const recordedAt = (page: any) => page.facts.map((fact: any) => fact.recorded_at)
+    const seededTimes = (from: number, to: number) => rows(from, to).map(row => row.recorded_at)
+    expect(first.json.facts.map((fact: any) => fact.kind)).toEqual(Array(50).fill("claim"))
+    expect(recordedAt(first.json)).toEqual(seededTimes(0, 50))
     expect(first.json.facts.every((fact: any) => fact.attribution === null && keys(fact).join() === "kind,recorded_at,agent,attribution")).toBe(true)
     expect(first.json.parent).toEqual({ handle: expect.stringMatching(HANDLE), title: null })
     expect(first.json.children).toEqual([{ handle: expect.stringMatching(HANDLE), title: null }])
     expect(first.json.continuation).toMatch(HANDLE)
-    // One owner made the family reads: each candidate was read once (the background learning runtime reads Sessions of its own, so only these are counted),
-    // and the whole answer is within the 50-read bound (ARS-025 section 12.5).
-    const read = w.f.sessionReads.slice(readsBefore)
+    // One owner made the family reads: each candidate was read once, and the whole answer is within the 50-read bound (ARS-025 section 12.5). Only the reads this
+    // request made itself are counted: the background learning runtime reads Sessions of its own, at times of its own, and is not this request's read.
+    expect(host.requests()).toBe(firstRequest)
+    const read = host.ownedBy(firstRequest)
     expect(read.filter(id => id === "ses_p")).toHaveLength(1)
     expect(read.filter(id => id === "ses_b")).toHaveLength(1)
+    expect(readOnceEach(read)).toBe(true)
     expect(read.length).toBeLessThanOrEqual(50)
+    expect(host.complete()).toBe(true)
     // A link is a Session handle the Timeline route itself resolves.
     const linked = (await w.post("/catalog/session/timeline", { handle: first.json.parent.handle })).json
     expect(linked).toMatchObject({ scope: "retained", session: { title: "Parent" } })
@@ -227,6 +314,10 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     const next = (await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: first.json.continuation })).json
     expect(next).toMatchObject({ session: { handle: moving.handle, title: null }, scope: "this-instance", parent: null, children: [], continuation: null })
     expect(next.facts).toHaveLength(2)
+    expect(next.facts.map((fact: any) => fact.kind)).toEqual(["claim", "claim"])
+    expect(recordedAt(next)).toEqual(seededTimes(50, 52))
+    // Together the two O3 pages are the same 52 claims, in the same order and at the same record times, as the two retained pages.
+    expect([...recordedAt(first.json), ...recordedAt(next)]).toEqual([...claims(retained), ...claims(retainedNext)].map(claim => claim.recorded_at))
     // Under another handle it is unknown to both tables: unavailable, never a fresh first page or a retained read.
     expect((await w.post("/catalog/session/timeline", { handle: rail.rows[0].handle, continuation: first.json.continuation })).text).toBe(UNAVAILABLE)
 
@@ -234,11 +325,147 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     const fallback = (await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: retained.continuation })).json
     expect(fallback).toMatchObject({ scope: "this-instance", parent: null, children: [] })
     expect(fallback.facts).toHaveLength(50)
+    expect(recordedAt(fallback)).toEqual(seededTimes(0, 50)) // the same first O3 page, not a retained read
     expect(fallback.continuation).toMatch(HANDLE)
     expect(fallback.continuation).not.toBe(first.json.continuation)
     // The O3 token of the first chain still opens, and the retained token is not one of the O3 table's.
     expect((await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: first.json.continuation })).json.scope).toBe("this-instance")
     expect(w.reader.lookups + w.reader.recipients).toBe(0)
+  })
+
+  // A parent, a Session that has moved away, and its child, each with a few seeded rows; returns the moved Session's handle (issued as the parent's family note).
+  const movedFamily = async (w: RouteAssembly) => {
+    family(w,
+      { id: "ses_p", created: 1000, title: "Parent" },
+      { id: "ses_a", created: 2000, parentID: "ses_p", title: "Moves away" },
+      { id: "ses_b", created: 3000, parentID: "ses_a", title: "Child" })
+    await claimAt(w, "ses_p", "PARENT-ROW", 0)
+    await claimAt(w, "ses_b", "CHILD-ROW", 1)
+    for (let n = 0; n < 3; n++) await claimAt(w, "ses_a", `A-ROW-${n}`, 2 + n)
+    const rail = (await w.post("/catalog/sessions", {})).json
+    const parentTimeline = (await w.post("/catalog/session/timeline", { handle: rail.rows[0].handle })).json
+    const moving = parentTimeline.occurrences.find((o: any) => o.occurrence === "note").child
+    w.session({ id: "ses_a", created: 2000, parentID: "ses_p", title: "Moves away", moved: true })
+    return moving.handle as string
+  }
+  const until = async (what: string, done: () => boolean, within = 5000) => {
+    const deadline = Date.now() + within
+    while (!done()) {
+      if (Date.now() > deadline) throw new Error(`${what} did not happen`)
+      await new Promise<void>(resolve => setTimeout(resolve, 5))
+    }
+  }
+  // Waits until the learning runtime has no pending work for these Sessions, so every worker read a test then sees is caused by that test's own notifications.
+  // The polls are foreground calls: their admission reads are not the worker's.
+  const settled = async (w: RouteAssembly, host: ReturnType<typeof attributeReads>, sessions: readonly string[]) => {
+    const deadline = Date.now() + 5000
+    for (;;) {
+      const states = await host.foreground(async () => {
+        const out: any[] = []
+        for (const id of sessions) out.push((await w.f.invoke("insights", { operation: "evaluation-status" }, id, "author")).result)
+        return out
+      })
+      if (states.every(status => !status.queued && ["idle", "blocked"].includes(status.opportunity?.state))) return
+      if (Date.now() > deadline) throw new Error("the learning worker did not settle")
+      await new Promise<void>(resolve => setTimeout(resolve, 25))
+    }
+  }
+  const workerReadBoth = (host: ReturnType<typeof attributeReads>, mark: number) => ["ses_p", "ses_b"].every(id => host.worker(mark).includes(id))
+  /** Holds the request at its own read of the parent; `release` lets it go. */
+  const holdAtParent = (host: ReturnType<typeof attributeReads>) => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    host.holdRequestReads(id => id === "ses_p" ? gate : undefined)
+    return release
+  }
+
+  test("a learning worker that reads the parent and the child while the request is open is not the request's read", async () => {
+    const w = await open()
+    const host = attributeReads(w)
+    const handle = await movedFamily(w)
+    await settled(w, host, ["ses_p", "ses_b"])
+    const rawBefore = w.f.sessionReads.length
+    const request = host.requests() + 1
+
+    // Hold the request at its own read of the parent. While it waits, two new claims tell the learning runtime about the parent and the child (the worker is on, as
+    // in every installed build). Each claim also reads its own Session in the FOREGROUND, inside the awaited call and before it tells the runtime anything: those
+    // reads exist at once and must not stand for the worker. The request is released only after the WORKER itself has read both, which is a real overlap.
+    const release = holdAtParent(host)
+    const pending = w.post("/catalog/session/timeline", { handle })
+    try {
+      await until("the request's read of the parent", () => host.ownedBy(request).includes("ses_p"))
+      const mark = host.served()
+      await host.foreground(() => w.claim("ses_p", "OVERLAP-PARENT"))
+      await host.foreground(() => w.claim("ses_b", "OVERLAP-CHILD"))
+      expect(host.foregroundReads(mark)).toEqual(expect.arrayContaining(["ses_p", "ses_b"]))
+      await until("the learning worker's reads of the parent and the child", () => workerReadBoth(host, mark))
+    } finally { release() }
+    const answer = await pending
+
+    expect(answer.status).toBe(200)
+    expect(answer.json).toMatchObject({ scope: "this-instance", tracking: false, session: { handle } })
+    // The host's one list saw the worker's reads: counted as before, the parent and the child were each read at least twice and "one read per candidate" fails.
+    const raw = w.f.sessionReads.slice(rawBefore)
+    expect(raw.filter(id => id === "ses_p").length).toBeGreaterThanOrEqual(2)
+    expect(raw.filter(id => id === "ses_b").length).toBeGreaterThanOrEqual(2)
+    // Attributed to the request, each candidate was read exactly once and nothing else beyond the bound.
+    const read = host.ownedBy(request)
+    expect(read.filter(id => id === "ses_p")).toHaveLength(1)
+    expect(read.filter(id => id === "ses_b")).toHaveLength(1)
+    expect(readOnceEach(read)).toBe(true)
+    expect(read.length).toBeLessThanOrEqual(50)
+    expect(host.complete()).toBe(true)
+  })
+
+  test("foreground reads of the parent and the child do not stand for the worker: with the worker not run, the overlap is not met", async () => {
+    const w = await open()
+    const host = attributeReads(w)
+    const handle = await movedFamily(w)
+    await settled(w, host, ["ses_p", "ses_b"])
+    const request = host.requests() + 1
+
+    const release = holdAtParent(host)
+    const pending = w.post("/catalog/session/timeline", { handle })
+    try {
+      await until("the request's read of the parent", () => host.ownedBy(request).includes("ses_p"))
+      const mark = host.served()
+      // Host events of a tool that is not Loom's make the plugin read each Session in the foreground (its admission) and tell the learning runtime nothing, so the
+      // worker has no reason to run. The reads of the parent and the child are there, and the wait for the worker's own reads must still not be met.
+      for (const id of ["ses_p", "ses_b"])
+        await host.foreground(() => w.f.hooks.get("execute.before")({ sessionID: id, agent: "author", messageID: "message", id: `control-${id}`, tool: "read", input: { path: "unrelated.ts" } }))
+      expect(host.foregroundReads(mark)).toEqual(expect.arrayContaining(["ses_p", "ses_b"])) // what an unclassified count would have taken for the worker
+      await expect(until("the learning worker's reads of the parent and the child", () => workerReadBoth(host, mark), 800)).rejects.toThrow("did not happen") // 3 coalesce windows
+      expect(host.worker(mark)).toEqual([])
+      // The worker can run in this very world: a claim does tell the runtime, and the worker then reads the claimed Session.
+      const later = host.served()
+      await host.foreground(() => w.claim("ses_p", "LATER-PARENT"))
+      await until("the learning worker's read of the parent", () => host.worker(later).includes("ses_p"))
+    } finally { release() }
+    expect((await pending).status).toBe(200)
+    expect(host.complete()).toBe(true)
+  })
+
+  test("a duplicate read made by the request itself stays the request's read and is not excused as learning's", async () => {
+    const w = await open()
+    const host = attributeReads(w)
+    const handle = await movedFamily(w)
+
+    // A request that asks the real route owner twice in one flow reads every candidate twice: a real duplicate, made in the request's own scope.
+    const duplicate = host.asOneRequest(async timeline => {
+      await timeline(handle, undefined, () => {})
+      await timeline(handle, undefined, () => {})
+    })
+    await duplicate.result
+    const read = host.ownedBy(duplicate.request)
+    expect(read.filter(id => id === "ses_p")).toHaveLength(2)
+    expect(read.filter(id => id === "ses_b")).toHaveLength(2)
+    expect(readOnceEach(read)).toBe(false) // the one-read-per-candidate check refuses it
+
+    // Control: one ordinary request, with the same worker running, is clean.
+    const ordinary = host.requests() + 1
+    expect((await w.post("/catalog/session/timeline", { handle })).status).toBe(200)
+    expect(readOnceEach(host.ownedBy(ordinary))).toBe(true)
+    expect(host.complete()).toBe(true)
   })
 })
 
