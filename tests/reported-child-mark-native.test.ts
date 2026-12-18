@@ -706,9 +706,13 @@ describe("W7 and the boundary: no progress subscription, one caller, no activati
     const untouched = ["server.ts", "src/plugin.ts", "src/context.ts", "src/dashboard-listener.ts", "src/dashboard-page.ts", "src/dashboard-placement.ts", "src/placement-reader.ts", "src/placement-lookup.ts", "src/placement-admission.ts", "src/session-catalog.ts", "src/session-journal.ts"]
     for (const file of untouched) expect(code(file), file).not.toMatch(/reportedChild|reported-child-mark|writeReportedChild|reportedChildLookupKey/)
     // The capability is not listed and no host-visible permission or tool descriptor mentions the mark.
-    for (const file of sources) expect(code(file), file).not.toMatch(/session-fingerprint-read/)
-    expect(importers("session-lifetime-marks")).toEqual(["src/reported-child-mark.ts", "src/session-mark-capture.ts"])
-    expect(importers("session-mark-capture")).toEqual(["src/collaboration.ts", "src/reported-child-mark.ts", "src/store.ts"])
+    // Deliberate pin update at the F3a/F3b union: the F3a owner binding (src/session-mark-owner.ts) declares the qualification shape for the
+    // unlisted capability, so it is the one source that names it. No other source may, and no profile lists it.
+    for (const file of sources.filter(file => file !== "src/session-mark-owner.ts")) expect(code(file), file).not.toMatch(/session-fingerprint-read/)
+    // Deliberate pin update at the family union: the two read-only readers of the private rows (the Timeline projection and the family statistics
+    // owner) import the mark module beside the capture module and the reported-child writer; the F3a owner binding imports the capture types.
+    expect(importers("session-lifetime-marks")).toEqual(["src/family-statistics.ts", "src/reported-child-mark.ts", "src/retained-timeline.ts", "src/session-mark-capture.ts"])
+    expect(importers("session-mark-capture")).toEqual(["src/collaboration.ts", "src/reported-child-mark.ts", "src/session-mark-owner.ts", "src/store.ts"])
   })
 })
 
