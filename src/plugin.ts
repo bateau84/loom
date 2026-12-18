@@ -546,6 +546,7 @@ export function createLoomCore(semanticOwner?:SemanticRecordingOwner,semanticRea
     const rootsBridge = createRootsSourceBridge({
       reader: () => placementReader && placementReader.state() !== "disposed" ? placementReader : undefined,
       projectID: ctx.location.project.id, store: actionSQL, contain: () => store.containUnclosedTransaction(), key: () => markOwner?.lend()?.key ?? null,
+      report: message => warn(message),
     })
     const sessionRegistry = createSessionRegistry({ signal: lifetime.signal, ledgerBoundary: rootsBridge.ledgerBoundary })
     const capture = createSessionCapture({ registry: sessionRegistry, source: rootsBridge.source, witness, owner: () => markOwner })

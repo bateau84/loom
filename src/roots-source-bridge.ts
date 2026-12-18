@@ -62,6 +62,10 @@ import type { RetirableSQL, SQL } from "./store.js"
  *   - Unavailable: no verdict at all (`placement.available` false), whatever the cause. A refused read, a latched or unbound reader, a
  *     contradiction between records, an unusable snapshot row, an unavailable lookup and more IDs than one snapshot may hold (`SNAPSHOT_IDS`)
  *     are all the same answer. No stale verdict is kept: every call reads the reader, and nothing is remembered between calls.
+ *     One thing is said apart from the answer (ADR-011 section 4, "Complete latch set": "A fixed reason code is reported"): when the reader itself
+ *     reports that it is latched, `report` gets `Dashboard placement admission unavailable (<code>)` ONCE for this bridge, with the reader's own closed reason
+ *     code (`close-failed`, `close-residue`, `lifecycle-failure`, ...) and nothing else. A disposed reader is not a latch, and a refused read that did not
+ *     latch (busy, schema, a contradiction) reports nothing here, so a transient failure never makes noise.
  *   - A lookup entry exists for every admitted ID. `slug` carries the evidence (null when the input cannot be fingerprinted), `mismatch` carries none
  *     (private: it only ever makes the registry answer T7), and an ID the lookup found nothing for is `absent`, as is every admitted ID when no key is lent.
  *   - `marksSince` (inside `decide`, during that call only; at any other time it throws a `RangeError` and runs no statement): `contrary` only when every qualifying mark in the range is well formed and one of them, under the baseline's key, has
@@ -101,6 +105,8 @@ export type RootsSourceBridgeDeps = Readonly<{
   key(): Uint8Array | null
   /** The Loom Store connection. Only two `SELECT` statements are run on it. */
   store: SQL
+  /** The owner's diagnostic sink: called at most once per bridge, with the fixed latch message above. A throw is contained and never changes an answer. */
+  report?(message: string): void
 }>
 
 export type RootsSourceBridge = Readonly<{
@@ -128,6 +134,15 @@ const refuse = (what: string): never => { throw new Error(`Session roots source:
 
 export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourceBridge {
   const { projectID, store } = deps
+
+  /** The reader's latch, said once (see "Unavailable" in the module header). The code is the reader's own closed reason word; anything else is `internal-error`. */
+  let latchReported = false
+  const reportLatch = (result: { available: boolean; reason?: unknown; latched?: unknown }): void => {
+    if (latchReported || result.available || result.latched !== true || result.reason === "disposed") return
+    latchReported = true
+    const code = typeof result.reason === "string" && /^[a-z]+(-[a-z]+)*$/.test(result.reason) ? result.reason : "internal-error"
+    try { deps.report?.(`Dashboard placement admission unavailable (${code})`) } catch { /* A failed diagnostic sink never changes an answer. */ }
+  }
 
   /** The adapter's own report, read afresh each time: `undefined` when it cannot say (or when it throws, as a retired adapter does), which is never taken for "none". */
   const transaction = (): boolean | undefined => {
@@ -245,13 +260,14 @@ export function createRootsSourceBridge(deps: RootsSourceBridgeDeps): RootsSourc
     const lookups = new Map<string, RootsLookup>()
     if (key === null) {
       const taken = reader.read([...facts.keys()])
-      if (!taken.available) return UNAVAILABLE
+      if (!taken.available) { reportLatch(taken); return UNAVAILABLE }
       const verdict = admitSnapshot(taken.rows, facts, projectID)
       if (!verdict.ok) return UNAVAILABLE
       for (const id of verdict.admitted) lookups.set(id, { lookup: "absent", cur: null })
       return { placement: { available: true, admitted: verdict.admitted }, lookups }
     }
     const taken = reader.readLookup({ kind: "ordinary", sessions }, projectID)
+    reportLatch(taken.placement)
     if (!taken.placement.available || !taken.lookup.available) return UNAVAILABLE
     const verdict = admitSnapshot(taken.placement.rows, facts, projectID)
     if (!verdict.ok) return UNAVAILABLE
