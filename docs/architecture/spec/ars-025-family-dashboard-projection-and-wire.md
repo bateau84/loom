@@ -400,8 +400,8 @@ established loss and a transient failure; steps 6–10 are ARS-024 section 9
 | 2 | X's `issue` in this request gives T6 or T7 | unavailable (the page retries) |
 | 3 | The continuation is an O3 continuation and X is admitted now (a scope switch) | `changed` |
 | 4 | X is admitted now, and the handle is **superseded**, or superseded by T4 in this request | `changed`. The body carries no handle; the new generation's handle appears only in later answers that name X |
-| 5a | **Established loss by refusal:** X's admission read in this request completed and refused X (current or superseded handle; the module's `owner.status` `lost`) | the **journal rule**. On a later retained page the chain ends and its rows are cleared (ARS-023 B8 precedence 1) |
-| 5b | **Transient admission failure:** X's admission read, or the request's ledger boundary read, failed without completing (`owner.status` `failed`) | later **retained** page: `interrupted` **only if** the request handle's generation is still current at the final release (`GenerationGuard.callerCurrent()`); the rows shown stay and Retry posts the same continuation (ARS-023 B8 precedence 3, V1; `src/dispatch-recipient.ts:264–269` at `3f219600`). If it is no longer current, 5b does not apply and step 6 decides. First page: the journal rule, as today. O3 continuation: served as O3 (4.2) |
+| 5a | **Established loss by refusal:** X's admission read in this request completed and refused X (current or superseded handle; the module's `owner.status` `lost`). That includes a **positive absence**, the host's own not-found rejection for X's ID (4.3), and a record that was read but not admitted, such as X moved out of scope | the **journal rule**. On a later retained page the chain ends and its rows are cleared (ARS-023 B8 precedence 1) |
+| 5b | **Transient admission failure:** X's admission read, or the request's ledger boundary read, failed without completing (`owner.status` `failed`): any rejection that is not a positive absence (4.3) | later **retained** page: `interrupted` **only if** the request handle's generation is still current at the final release (`GenerationGuard.callerCurrent()`); the rows shown stay and Retry posts the same continuation (ARS-023 B8 precedence 3, V1; `src/dispatch-recipient.ts:264–269` at `3f219600`). If it is no longer current, 5b does not apply and step 6 decides. First page: the journal rule, as today. O3 continuation: served as O3 (4.2) |
 | 6 | Release row 1: the module returns `lost`, or X's generation is superseded at the final release under **any** module status, including after a failed admission read (ARS-024 section 9 row 1; `src/dispatch-release.ts:34–39` at `3f219600`) | The journal rule as ARS-024 section 6 reads it for a superseded handle: X admitted in this request gives `changed`, as step 4; otherwise the journal rule (O3 or unavailable). The chain ends and superseded content is cleared either way |
 | 7 | Release row 2: the module returns `changed` (later page only) | `changed` |
 | 8 | Release row 3: `interrupted` on a later page; `unavailable` on a first page | later page: `interrupted`. First page: unavailable (X was admitted, so the journal rule gives no O3) |
@@ -492,6 +492,103 @@ type WitnessFact = {
   retained request (steps 5a or 6) is always a first page of a new O3
   chain. It never continues the retained chain, and its continuation is an
   O3 continuation.
+
+### 4.3 Positive absence versus transient failure (X's admission read)
+
+Only a rejection that the reviewed host build itself uses for "this
+Session does not exist" counts as a completed refusal. A guess from a
+generic rejection does not (stock observation `04b34a51`; ADR-012
+profiles).
+
+| X's `get(id)` | Class | Step |
+| --- | --- | --- |
+| Returns a record with `id` equal to X's ID, and placement admits it | admitted | — |
+| Returns a record that is not admitted: another ID, outside this project, workspace or directory (X moved), or placement refuses it | completed refusal | 5a |
+| Rejects with the **positive-absence shape of this instance's ADR-012 profile**: an object whose `_tag` is exactly the string below, whose `name`, if present, is the same string, and whose `sessionID` is a string equal to X's ID | completed refusal: positive absence | 5a |
+| Any other rejection: another build's tag, another or missing `sessionID`, a `SchemaError`, an abort, a timeout, a storage or transport error, a non-object | transient failure | 5b |
+| Returns a record without a valid creation time, or placement is unavailable | transient failure | 5b |
+
+| ADR-012 profile | Positive-absence `_tag` | Source |
+| --- | --- | --- |
+| 2.5.1 | `"Session.NotFoundError"` (internal error, not normalized by the adapter) | `04b34a51`: never-created ID, and after a removal before recreation |
+| 2.6.1 | `"SessionNotFoundError"` (the promise adapter's protocol error) | `04b34a51`; `packages/plugin/src/promise/adapter.ts:226,325` at `v2.6.1`; the 2.6.1 record, A10 |
+
+- Each instance matches only its own profile's tag. A tag from the other
+  build is a transient failure.
+- Admission is unchanged: any rejection still means "not admitted"
+  (ADR-012; `src/session-catalog.ts:150–162`). This table only decides
+  which step of 4.1 applies on the Timeline.
+
+**Precedence that follows.**
+- **Retained continuation, positive absence:** step 5a. The journal rule
+  gives a fresh O3 first page when witness rows can be shown, otherwise
+  the unavailable body. The chain ends and is cleared; it is **never**
+  `interrupted`, so a Session that no longer exists never leaves the
+  reader with a Retry that cannot succeed.
+- **Retained continuation, transient failure:** step 5b (`interrupted`
+  while the caller's generation is current at release), otherwise step 6.
+- **First page:** the journal rule in both cases, as before.
+- **O3 continuation:** served as O3 in both cases (4.2). A fresh O3 first
+  page, requested without a continuation, also follows the journal rule.
+- A transient failure that repeats is `interrupted` each time. The reader
+  keeps **Back to Sessions** (DS-004), and no retry count is kept.
+
+### 4.4 Entry detail (`/catalog/session/entry`)
+
+The request stays `{ "handle": string, "entry": string }`. The body stays
+`{ session, entry: { kind, recorded_at, agent, work, attribution, ...per-kind keys } }`
+(`src/session-journal.ts:321`, `releasedEntry` at `1eb9001`), with one
+added key, `attribution`, after `work`. The owner method for the question
+link is `src/entry-question-link.ts` at `c1c64e0`. This section adds no
+permission: each rule below is ADR-014 section 5 ("Journal and entries")
+or ARS-024 sections 6 and 9.
+
+**Answer for X (ARS-024 section 6, fresh read).** First match wins:
+1. Unknown handle, or an entry handle that does not open for X:
+   unavailable.
+2. X's `issue` gives T6 or T7: unavailable.
+3. X is admitted, and the request's handle is superseded or this read
+   superseded it (T4): `{"status":"changed"}`, byte-identical to the
+   Timeline's. No entry content, link or title is released.
+4. X is not admitted, or its read failed: unavailable, as today. The entry
+   route has no O3 fallback.
+5. Otherwise the requested entry is classified (below).
+
+**Requested entry.** Its class is section 7.3 of ARS-024 against X's
+`cur`, on the entry's own effective mark and position (a finish matched
+exactly to its start takes the start's, ARS-024 section 7.1):
+- **matched:** released, `attribution: "best-effort"`;
+- **unestablished:** released, `attribution: "provisional"`, shown
+  "Provisional · Session attribution not established";
+- **different:** not released. "Entry handles open only for rows that are
+  shown" (ADR-014 section 5), so the answer is unavailable, exactly as for
+  an entry that is not eligible;
+- tracking off (section 1): released with `attribution: null`.
+
+**Links in the entry.**
+
+| Slot | Rule |
+| --- | --- |
+| `start`, `finish`, and each `links` citation naming X's own record r | ARS-024 rule 1: `{ session: null, entry, kind, recorded_at }` only if r is eligible in this answer's own journal read **and** r's fresh class against X's `cur` is not **different**. An unestablished r keeps the link. Otherwise the slot is `null` and a citation is left out of `links`, as today's no-handle path |
+| A `start`, `finish` or citation naming another Session | No link, as today: cross-Session citations are not linked (ADR-007) |
+| `question`, same Session | Rule 1, as above |
+| `question`, another Session t | ARS-024 rule 2: t's generation handle only with t's own fresh admission in this answer (T1, T2 or T4), a known `cur(t)`, the question's own **direct** author mark comparable and equal to it, an established history and section 7.3 matched, and t's generation still last at the release. Otherwise `question: null`, and the copied choice label is withheld with it; the answer's own text and reason stay (rule 3) |
+
+`c1c64e0` applies rule 1 to the question slot only, and keeps `start`,
+`finish` and citations "as today". Those slots must also pass rule 1's
+not-different check.
+
+**Page.**
+- `changed`: "This view changed". Offer the named return or **Back to
+  Sessions**, as for a first-page Timeline `changed` (4.1). Do not post
+  this handle again. It is title-neutral (section 1).
+- The unavailable body is the subject-unavailable reply: a `null` title
+  observation for X (section 1). The page keeps its existing handling of
+  an unavailable entry (DS-004 "Read fails or target disappears").
+- `attribution` is shown as on the Timeline. The page validates it as one
+  of the three values, and treats any other value as a malformed answer.
+- A withheld link shows the entry's activity without a control, and no
+  reason.
 
 ## 5. Continuation rules (owner)
 
@@ -638,15 +735,51 @@ at `f2743208`):
 | `subtotal` | `scope: "inclusive"` | "This Session and eligible descendants", and **Subtotal · counted Sessions only** beside every figure and breakdown |
 | `selected-only` | `scope: "own"` | **Combined figures unavailable**, then **This Session only · descendant coverage unknown** in place of the inclusive scope |
 | `unavailable` | the unavailable body | **Recorded activity unavailable**, and **Team counts unavailable** |
+| — (X is admitted, and the request's handle is superseded or this request superseded it, T4; ARS-024 section 6) | `{"status":"changed"}` | See "Changed" below |
+
+**Changed.** Statistics is a handle-only route of ARS-024 section 6, so a
+superseded handle never shows figures of X's current lifetime. The owner
+decides this from its one issuance, before any figure is read
+(`src/session-statistics-owner.ts` at `ba59f57`). The body is
+byte-identical to the Timeline's `changed`. The page:
+- shows "This view changed" in the Recorded activity panel, with no
+  figure, breakdown, Team count or Retry, and offers the named return or
+  **Back to Sessions**, as for a first-page `changed` on the Timeline
+  (4.1). It does not post this handle again, because that answer would be
+  `changed` again;
+- treats it as title-neutral (section 1);
+- does not clear any other panel of the view because of it: each answer
+  decides only its own panel.
+
+DS-004 has no Recorded-activity-specific wording for this state, so the
+page uses its general "This view changed" copy. The designer may refine
+the wording; the behavior above is the contract.
 
 - `counted_sessions` and `omission` are **not sent**. The figure is always
   a subtotal (U2). DS-004 gives no wording for an established omission, so
   none is shown; this ARS sends nothing extra.
-- Over-limit F, R_max, a second arrival or a known replacement give
-  `selected-only` or `unavailable` with no reason (ADR-013 rule 7).
-- The answer issues **no handle** other than `session`. The per-child
-  `members` list of today's body is removed, so statistics never become a
-  second family path (DS-004).
+- **Which limit gives which scope** (ADR-013 rule 7, unchanged):
+  - over-limit F at any node, more than R_max raw rows, a second arrival,
+    or a known replacement: `selected-only` (`scope: "own"`), or
+    unavailable when X itself cannot be counted;
+  - reaching N_max = 500 descendants read, or the budget B: still
+    **inclusive**, a subtotal. An omission there is only an internal fact
+    (`more_eligible_unread`, `omission`) and is never sent;
+  - the one N_max or B case that becomes `own`: a member that was read
+    and used one of the bounded places is ineligible in the final
+    snapshot. A hidden member must not decide which visible ones count
+    (`src/family-settlement.ts` at `ba59f57`);
+  - exactly 500 members, or exactly B entries, with nothing left, is not
+    an omission.
+- **Handles.** The answer **sends** no handle other than `session`. The
+  per-child `members` list of today's body is removed, so statistics
+  never become a second family path (DS-004). To qualify counted
+  lifetimes, the owner still runs one registry issuance per answer over X
+  and the descendants the walk read (ARS-024 L1). That records at most one
+  generation, with its private registry handle, per lifetime. It is never
+  sent. A repeated visit finds the same generations (T2) and allocates
+  nothing, so registry memory grows with distinct lifetimes read, not with
+  visits.
 
 **Attribution is separate from scope** (BR-012; DS-004 "Scope and
 attribution answer different questions").
@@ -735,8 +868,8 @@ That is the one interface change this specification requires.
 | --- | --- | --- | --- |
 | Family A, raw immediate rows | 2,000 (`FAMILY_CHILD_LIMIT`) | BR-010, BR-012 | over it: `family: "unavailable"`; statistics own-only |
 | Raw rows per walk | 20,000 (R_max) | BR-012 | statistics own-only; links unchanged |
-| Descendants read | 500 (N_max) | ADR-013, S-W may adjust | subtotal only |
-| Eligible entries | B = ARS-020 row budget | ADR-013 | subtotal only |
+| Descendants read | 500 (N_max) | ADR-013, S-W may adjust | inclusive subtotal; own-only only if a read member is lost in the final snapshot (section 7) |
+| Eligible entries | B = ARS-020 row budget | ADR-013 | inclusive subtotal; own-only only if a read member is lost in the final snapshot (section 7) |
 | Timeline page | 50 occurrences | `SESSION_TIMELINE_LIMITS.page` | `continuation` |
 | Rail page | Whole native pages: stop after the native page that reaches 20 rows (`ROW_TARGET`); at most 69 rows (19 + `NATIVE_PAGE_LIMIT` 50); at most 6 native pages (`SCAN_PAGE_BOUND`) | ADR-004; `src/session-catalog.ts:16–20` | `continuation`; `scan-incomplete` at the scan bound |
 | Continuations kept | 64 per table | today | an evicted one is unavailable |
@@ -851,6 +984,8 @@ stated):
 | Retained continuation | failed; X's generation still current at the final release | any | `{"status":"interrupted"}` (5b) | Rows kept; Retry posts the same continuation |
 | Retained continuation | failed; another answer superseded X's generation (for example by T4) before the final release | yes / no | O3 first page / unavailable (6, journal rule; X was not admitted in this request) | Retained rows cleared; the chain ends. Never `interrupted` |
 | Retained continuation | refused | yes | O3 first page (5a) | Retained rows cleared; O3 chain starts |
+| Retained continuation | rejected with this profile's positive-absence shape for X's ID (4.3) | yes / no | O3 first page / unavailable (5a) | Chain cleared; never `interrupted` |
+| Retained continuation | rejected with another build's tag, or a mismatched or missing `sessionID` (4.3) | any | `{"status":"interrupted"}` (5b, X's generation current) | Rows kept; Retry |
 | Retained continuation | refused | no | unavailable (5a) | "History unavailable"; chain cleared |
 | Retained continuation | admitted, chain lifetime differs | any | `{"status":"changed"}` (4 or 6) | Chain cleared; reload |
 | First page | failed | yes | O3 first page (5b, journal rule) | O3 chain starts |
@@ -902,6 +1037,12 @@ the same visible work text, because they are distinct groups.
 
 The provisional `skill_loads` of 0 is a recorded zero inside a counted
 scope.
+
+**Recorded activity, superseded handle.**
+
+```json
+{"status":"changed"}
+```
 
 **Recorded activity, own figures without tracking.**
 

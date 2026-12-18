@@ -333,7 +333,13 @@ product qualification):
      children are pre-checked for B1 by one EngineeringHistory call per
      level, which throws on a Store error. Only pre-eligible children
      continue. A second arrival at an ID makes the descendant scope
-     unavailable. The answer issues no handles.
+     unavailable. The answer **sends** no handle other than the selected
+     Session's own. To qualify the counted lifetimes, the owner runs one
+     registry issuance per answer over S and the descendants the walk read
+     (ARS-024 L1). That records at most one private generation, with its
+     registry handle, per lifetime. It is never sent, and a repeated visit
+     allocates nothing new ([ARS-025](../spec/ars-025-family-dashboard-projection-and-wire.md)
+     section 7).
    - **Raw bounds**, which rows the site may not show can reach:
      - F over C at any node reached;
      - more than R_max = 20,000 raw rows read in the walk.
