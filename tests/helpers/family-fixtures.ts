@@ -4,8 +4,12 @@ import { iso } from "./retained-owner.js"
 /**
  * Synthetic native Session families for the family-timeline tests (BR-010 Family A, BR-012, DS-004). They are plain `NativeRow` lists for the
  * existing `nativeInventory(rows)` / `openOwner(file, rows)` harness and add no wire, handle or generation shape. A row is "excluded" when
- * the owner's own checks refuse it at row level: `local: false` (outside this site) or `fork: true`. An empty Session is one the test writes
- * no facts for; a reused child is one the test names in two dispatch calls. Ledger facts, dispatch calls and placement verdicts stay with the test.
+ * the owner's path check refuses it: `local: false` (outside this site); that is ordinary and keeps its siblings. An empty Session is one the
+ * test writes no facts for; a reused child is one the test names in two dispatch calls. Ledger facts, dispatch calls and placement verdicts stay
+ * with the test.
+ *
+ * `familyRows()` is READABLE: every row is a well-formed native row, so a whole-family read of any parent succeeds. A row that makes a read fail
+ * (ADR-013 rule 2, ADR-014 "incomplete native record") is never part of it; `MALFORMED_CHILD` holds those, one at a time, for `familyRowsWith`.
  *
  * The harness `inventory.children(parent)` still returns at most 50 rows, as the journal's own read does (`slice(0, 50)`): these lists are the
  * raw native rows, and `rawChildren` / `rawTraversal` are their counts. A test that needs the production read to see more than 50 rows
@@ -43,7 +47,7 @@ export function traversalRows(total: number, hidden = 0): NativeRow[] {
   return rows
 }
 
-/** The named family. Native order of the root's raw children: empty, cut, reused, kid, unknown, fork. */
+/** The named family. Native order of the root's raw children: empty, cut, reused, kid. */
 export const FAMILY = {
   root: "ses_root",
   empty: "ses_empty",          // Eligible child; the test writes it no facts.
@@ -53,17 +57,15 @@ export const FAMILY = {
   kid: "ses_kid",              // Eligible child with two eligible grandchildren.
   grandA: "ses_grand_a",
   grandB: "ses_grand_b",
-  unknownTime: "ses_unknown",  // Eligible child whose row has no creation time.
-  forkChild: "ses_fork_child", // A fork row that also carries the root's `parentID`: raw, never a child.
   archivedRoot: "ses_archived_root",
-  forkRoot: "ses_fork_root",   // A fork with no `parentID`: a top-level Session, not a child of what it was forked from.
+  forkRoot: "ses_fork_root",   // A fork with no `parentID`: an ordinary top-level Session, independent of every family.
   orphan: "ses_orphan",        // `parentID` names a Session that is not in the inventory: not evidence that it is top-level.
 } as const
 
-/** Creation times, in seconds on the `iso` clock; `unknownTime` has none. */
-export const FAMILY_CREATED = { root: 0, empty: 10, cut: 20, cutKid: 30, reused: 40, kid: 50, grandA: 60, grandB: 70, forkChild: 80, archivedRoot: 5, forkRoot: 6, orphan: 7 } as const
+/** Creation times, in seconds on the `iso` clock. */
+export const FAMILY_CREATED = { root: 0, empty: 10, cut: 20, cutKid: 30, reused: 40, kid: 50, grandA: 60, grandB: 70, archivedRoot: 5, forkRoot: 6, orphan: 7 } as const
 
-/** A fresh list on each call, so a test may change a row. */
+/** A fresh readable list on each call, so a test may change a row. */
 export function familyRows(): NativeRow[] {
   const f = FAMILY, c = FAMILY_CREATED, made = (seconds: number) => createdAt(seconds)
   return [
@@ -75,17 +77,29 @@ export function familyRows(): NativeRow[] {
     { id: f.kid, parentID: f.root, created: made(c.kid) },
     { id: f.grandA, parentID: f.kid, created: made(c.grandA) },
     { id: f.grandB, parentID: f.kid, created: made(c.grandB) },
-    { id: f.unknownTime, parentID: f.root, created: null },
-    { id: f.forkChild, parentID: f.root, fork: true, created: made(c.forkChild) },
     { id: f.archivedRoot, archived: true, created: made(c.archivedRoot) },
     { id: f.forkRoot, fork: true, created: made(c.forkRoot) },
     { id: f.orphan, parentID: "ses_missing", created: made(c.orphan) },
   ]
 }
 
+/**
+ * The rows that fail a whole-family read, each a child of `FAMILY.root` and each isolated: a fork that also names a parent (OpenCode stores a fork
+ * with no parent; ADR-013 rule 2), and a child with no creation time (ADR-013 rule 1; ADR-014 "incomplete native record"). Neither is a readable
+ * member, so neither is a Time-unknown note: a note is Time unknown only for an admitted child whose valid time cannot be placed, which a pure
+ * sequence test states directly with `created: null` on its own input.
+ */
+export const MALFORMED_CHILD = {
+  forkWithParent: { id: "ses_fork_child", parentID: FAMILY.root, fork: true, created: createdAt(80) },
+  missingTime: { id: "ses_no_time", parentID: FAMILY.root, created: null },
+} as const satisfies Record<string, NativeRow>
+
+/** The readable family with exactly one malformed child appended to the root's raw children. */
+export const familyRowsWith = (malformed: keyof typeof MALFORMED_CHILD): NativeRow[] => [...familyRows(), MALFORMED_CHILD[malformed]]
+
 /** Raw immediate child rows of `parent` in native order, before any eligibility filtering (the Family A measure). */
 export const rawChildren = (rows: NativeRow[], parent: string) => rows.filter(row => row.parentID === parent)
-/** Those rows the row-level checks keep: not a fork and not `local: false`. Placement and journal eligibility are the owner's and the test's. */
+/** Those rows the path check keeps: not `local: false`. A fork row is never kept (it is malformed, not merely refused). Placement and journal eligibility are the owner's and the test's. */
 const kept = (row: NativeRow) => !row.fork && row.local !== false
 export const eligibleChildren = (rows: NativeRow[], parent: string) => rawChildren(rows, parent).filter(kept)
 /** Raw child rows across one traversal from `root`: the sum of the raw count of the root and of each descendant reached through eligible children only (BR-010 does not bridge an ineligible link). */
