@@ -1,0 +1,232 @@
+import { Database } from "bun:sqlite"
+import { setSystemTime } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { DispatchCandidate } from "../../src/dispatch-recipient-lookup.js"
+import { createNativeFamilyInventory, type NativeSessionQuery } from "../../src/native-family-inventory.js"
+import type { LookupRead, PlacementEvidence, PlacementRow, RecipientsResult, SharedReader } from "../../src/placement-reader.js"
+import { createRootsSourceBridge } from "../../src/roots-source-bridge.js"
+import { createEntryHandles } from "../../src/session-catalog.js"
+import { installSessionMarkSchema, sessionKeyId } from "../../src/session-lifetime-marks.js"
+import { captureFingerprint, createSessionRegistry, type Evidence, type SessionRegistry } from "../../src/session-registry.js"
+import { createRetainedTimelineOwner, type RetainedTimelineOwner, type TimelineAnswer, type TimelinePage } from "../../src/session-timeline-owner.js"
+import { sqliteConnection } from "../../src/sqlite-connection.js"
+import { Store } from "../../src/store.js"
+
+// A disposable synthetic world for the retained Timeline OWNER (`src/session-timeline-owner.ts`): the real Store with the private mark tables, the real
+// registry, the real roots-source bridge (so `decide` is a real Store read snapshot), the real native family inventory, the real entry codec and the real
+// projection. Only what the host would supply is scripted: the native Session list/get and path check, the shared placement reader's snapshots (placement
+// rows, the F2 lookup, the recipient batches) and the clock. No native or live database, key, data or route is touched.
+
+export const PROJECT = "proj_synthetic"
+export const DIRECTORY = "/synthetic/work"
+export const X = "ses_x"
+export const KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1)
+export const KEY_ID = sessionKeyId(KEY)
+export const actor = (session: string, agent = "fixture-engineer") => ({ session_id: session, agent })
+export const ms = (seconds: number) => Date.UTC(2026, 11, 10, 12, 0, 0) + seconds * 1000
+const iso = (seconds: number) => new Date(ms(seconds)).toISOString()
+export const at = <T>(seconds: number, write: () => T): T => { setSystemTime(new Date(iso(seconds))); try { return write() } finally { setSystemTime() } }
+export const pad = (n: number) => String(n).padStart(4, "0")
+
+type Row = { id: string; parentID: string | null; created: number; title: string | null; slug: string }
+const NO_EVIDENCE: PlacementEvidence = {}
+
+const callData = (phase: "started" | "finished", id: string) => ({
+  phase, tool: "subagent", message_id: `msg-${id}`, call_id: `call-${id}`, correlation_key: `key-${id}`, observer_epoch: "epoch", input_digest: "d".repeat(64),
+  ...(phase === "started" ? { capture_gap: false } : { result_digest: "r".repeat(64), status: "completed" }),
+})
+
+export type Hooks = {
+  /** Runs inside the host's native child list, after it counted the read. */
+  list?: () => void | Promise<void>
+  /** Runs inside the host's recipient batch, with the zero-based batch index and its size; it may throw as the reader would not. */
+  batch?: (index: number, size: number) => void
+}
+
+/** What every scripted dependency was asked, in order: the evidence that nothing was reused between requests. */
+export type Calls = { get: string[]; list: Array<string | null>; snapshots: string[][]; batches: number[]; issued: string[][]; releases: number }
+
+export class World {
+  readonly dir = mkdtempSync(join(tmpdir(), "loom-timeline-owner-"))
+  readonly db = new Database(join(this.dir, "ledger.sqlite"))
+  readonly raw = sqliteConnection(this.db)
+  readonly store: Store
+  readonly abort = new AbortController()
+  readonly rows = new Map<string, Row>()
+  /** Rows the owner's path check refuses. */
+  readonly hidden = new Set<string>()
+  readonly getFails = new Set<string>()
+  /** Ids whose placement snapshot says refused (no placement row). */
+  readonly unplaced = new Set<string>()
+  /** What the F2 lookup says per id when it is not `slug`. */
+  readonly lookupAs = new Map<string, "absent" | "mismatch">()
+  /** What the persisted subagent part reports for a call (by `call_id`): a child ID, or nothing. */
+  readonly reports = new Map<string, string | null>()
+  readonly calls: Calls = { get: [], list: [], snapshots: [], batches: [], issued: [], releases: 0 }
+  readonly hooks: Hooks = {}
+  readonly reported: string[] = []
+  placementDown = false
+  /** Thrown by the projection call itself, as a broken contract of its own would be. */
+  projectionError: Error | undefined
+  batchFails = new Set<number>()
+  /** The reader released one result fewer than it was asked about. */
+  shortBatch = false
+  keyOn = true
+  /** The history the owner is given: the real one, observed, so a test can see what the projection was handed. */
+  readonly seen: Array<Parameters<Store["engineeringHistory"]["sessionRetainedTimeline"]>[0]> = []
+  readonly registry: SessionRegistry
+  readonly bridge
+  readonly owner: RetainedTimelineOwner
+  private slugs = 0
+
+  constructor() {
+    // The private objects move the schema generation, so they are installed into a stopped Store and the Store is opened again (`session-marks-private-state.ts`).
+    new Store(this.raw)
+    if (installSessionMarkSchema(this.raw) !== "intact") throw new Error("fixture: mark schema")
+    this.store = new Store(this.raw)
+    this.bridge = createRootsSourceBridge({ reader: () => this.reader, projectID: PROJECT, key: () => (this.keyOn ? KEY : null), store: this.raw, contain: () => this.store.containUnclosedTransaction() })
+    this.registry = createSessionRegistry({ signal: this.abort.signal, ledgerBoundary: () => this.bridge.ledgerBoundary() })
+    const real = this.store.engineeringHistory
+    const history = {
+      sessionTimelineCandidates: (input: Parameters<typeof real.sessionTimelineCandidates>[0]) => real.sessionTimelineCandidates(input),
+      sessionRetainedTimeline: (input: Parameters<typeof real.sessionRetainedTimeline>[0]) => { this.seen.push(input); this.calls.releases++; if (this.projectionError) throw this.projectionError; return real.sessionRetainedTimeline(input) },
+    }
+    const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) } }
+    this.owner = createRetainedTimelineOwner({
+      registry,
+      inventory: createNativeFamilyInventory({ project: PROJECT, list: query => this.list(query), isLocal: async record => !this.hidden.has(record.id as string), signal: this.abort.signal }),
+      get: async id => this.get(id),
+      isLocal: async record => !this.hidden.has(record.id as string),
+      source: {
+        snapshot: records => this.bridge.source.snapshot(records),
+        decide: run => this.bridge.source.decide(run),
+        recipients: (session, candidates) => this.recipients(session, candidates),
+      },
+      history,
+      entries: createEntryHandles(this.abort.signal),
+      fingerprints: () => (this.keyOn ? { status: "on", keyId: KEY_ID } : { status: "off" }),
+      report: message => this.reported.push(message),
+    })
+    this.session(X, null, ms(-100), "Fix cache expiry")
+  }
+
+  /** One native Session. A child of `parent` when one is named. */
+  session(id: string, parent: string | null, created: number, title: string | null = `Title of ${id}`) {
+    this.rows.set(id, { id, parentID: parent, created, title, slug: `slug-secret-${id}-${++this.slugs}` })
+  }
+  children(parent: string, count: number, created = (i: number) => ms(100 + i), prefix = "ses_k") {
+    for (let i = 0; i < count; i++) this.session(`${prefix}${pad(i)}`, parent, created(i))
+  }
+
+  // ---- the host the world scripts ----------------------------------------------------------------------------------------------------
+
+  record(id: string): Record<string, unknown> {
+    const row = this.rows.get(id)!
+    return { id, projectID: PROJECT, ...(row.parentID === null ? {} : { parentID: row.parentID }), ...(row.title === null ? {} : { title: row.title }),
+      time: { created: row.created, updated: row.created + 5 }, location: { directory: DIRECTORY } }
+  }
+  private async get(id: string) {
+    this.calls.get.push(id)
+    if (this.getFails.has(id) || !this.rows.has(id)) throw new Error("not found /home/secret ses_leak")
+    return this.record(id)
+  }
+  private async list(query: NativeSessionQuery) {
+    if (!("parentID" in query)) throw new Error("fixture: only family reads are scripted")
+    this.calls.list.push(query.parentID)
+    await this.hooks.list?.()
+    const data = [...this.rows.values()].filter(row => row.parentID === query.parentID).slice(0, query.limit).map(row => this.record(row.id))
+    return { data, cursor: { next: null } }
+  }
+  private readonly reader: Pick<SharedReader, "readLookup" | "state"> = {
+    state: () => "ready",
+    readLookup: (request): LookupRead => {
+      if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
+      const ids = request.sessions.map(session => session.id as string)
+      this.calls.snapshots.push(ids)
+      if (this.placementDown) return { placement: { available: false, reason: "busy", latched: false, evidence: NO_EVIDENCE }, lookup: { available: false, reason: "placement-unavailable" } }
+      const rows: PlacementRow[] = ids.filter(id => this.rows.has(id) && !this.unplaced.has(id)).map(id => ({
+        id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: this.rows.get(id)!.created + 5 }))
+      const results = new Map<string, { state: "slug"; slug: string } | { state: "mismatch" }>()
+      for (const id of ids) {
+        const mode = this.lookupAs.get(id)
+        if (mode === "absent" || !this.rows.has(id)) continue
+        results.set(id, mode === "mismatch" ? { state: "mismatch" } : { state: "slug", slug: this.rows.get(id)!.slug })
+      }
+      return { placement: { available: true, rows, evidence: NO_EVIDENCE }, lookup: { available: true, results } }
+    },
+  }
+  private recipients(session: string, candidates: readonly DispatchCandidate[]): RecipientsResult {
+    if (session !== X) throw new Error("fixture: one Session")
+    const index = this.calls.batches.length
+    this.calls.batches.push(candidates.length)
+    this.hooks.batch?.(index, candidates.length)
+    if (this.batchFails.has(index)) return { available: true, batch: { released: false, failure: "dispatch-error" }, evidence: NO_EVIDENCE }
+    const recipients = candidates.map(candidate => this.reports.get(candidate.callID) ?? null)
+    return { available: true, batch: { released: true, recipients: this.shortBatch ? recipients.slice(1) : recipients }, evidence: NO_EVIDENCE }
+  }
+
+  // ---- what Loom would have recorded -------------------------------------------------------------------------------------------------
+
+  /** The fingerprint the real capture computes for this Session's own native read: what a mark of that Session carries. */
+  ev(id: string): NonNullable<Evidence> {
+    const row = this.rows.get(id)!
+    const evidence = captureFingerprint(KEY, "slug", { id, slug: row.slug, timeCreated: row.created })
+    if (evidence === null) throw new Error("fixture: no fingerprint")
+    return evidence
+  }
+  claim(seconds: number, statement: string, session = X) {
+    return at(seconds, () => this.store.record(actor(session), undefined, { kind: "claim", statement }, { provenance: "explicit", author: this.ev(session) }))
+  }
+  /** One `subagent` call: a start, its paired finish a second later and, when a child is named, the reported-child mark the dispatch capture writes for it. */
+  call(seconds: number, id: string, child?: string, markOf = child) {
+    const started = at(seconds, () => this.store.startObservation(actor(X), callData("started", id), { author: this.ev(X) }))
+    const finished = at(seconds + 1, () => this.store.finishObservation(actor(X), callData("finished", id), true, true, { copy: true }))!
+    if (markOf !== undefined) {
+      const seq = (this.db.query("SELECT seq FROM ledger WHERE id=?").get(finished.id) as { seq: number }).seq
+      const { fp } = this.ev(markOf)
+      this.db.query("INSERT INTO session_lifetime_mark(subject,subject_id,role,session_id,fp,key_id,kind,basis,ledger_hw) VALUES('ledger',?,'reported-child',NULL,?,?,'direct',NULL,NULL)").run(seq, fp, KEY_ID)
+    }
+    this.reports.set(`call-${id}`, child ?? null)
+    return { started, finished }
+  }
+
+  // ---- the owner's callers ------------------------------------------------------------------------------------------------------------
+
+  /** The handle a roots page or a select would have issued for `id`, by the real registry and the real bridge: the handle a Timeline request arrives with. */
+  issue(id: string): string {
+    const created = this.rows.get(id)!.created
+    const observation = this.registry.observe()
+    const snapshot = this.bridge.source.snapshot([this.record(id)])
+    const known = snapshot.lookups.get(id)
+    const answer = this.bridge.source.decide(({ hPost, marksSince }) => this.registry.issueAnswer({
+      reads: [{ id, created, cur: known?.cur ?? null, lookup: known?.lookup ?? "absent", observation }], hPost, marksSince }))
+    const issued = answer.kind === "issued" ? answer.byId.get(id) : undefined
+    if (issued?.kind !== "issued") throw new Error("fixture: not issued")
+    return issued.handle
+  }
+  ask(handle: unknown, continuation?: unknown): Promise<TimelineAnswer> { return this.owner.page({ handle, ...(continuation === undefined ? {} : { continuation }) }) }
+  async page(handle: unknown, continuation?: unknown): Promise<TimelinePage> {
+    const answer = await this.ask(handle, continuation)
+    if (answer.status !== "page") throw new Error(`expected a page, got ${answer.status}`)
+    return answer.body
+  }
+  /** Every page of one chain, by the continuation each body names. */
+  async walk(handle: string): Promise<TimelinePage[]> {
+    const pages: TimelinePage[] = []
+    let continuation: string | undefined
+    for (let guard = 0; guard < 100; guard++) {
+      const body = await this.page(handle, continuation)
+      pages.push(body)
+      if (body.continuation === null) return pages
+      continuation = body.continuation
+    }
+    throw new Error("the chain did not end")
+  }
+  close() {
+    this.abort.abort()
+    try { this.db.close(true) } catch { /* already retired */ }
+    rmSync(this.dir, { recursive: true, force: true })
+  }
+}

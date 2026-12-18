@@ -1,0 +1,340 @@
+import { randomBytes } from "node:crypto"
+import { DISPATCH_BATCH_SIZE, type DispatchCandidate } from "./dispatch-recipient-lookup.js"
+import type { DispatchPosition, FamilyMember, LookupRead, LookupResult } from "./dispatch-recipient.js"
+import type { EngineeringHistory } from "./engineering-history.js"
+import type { NativeFamilyInventory } from "./native-family-inventory.js"
+import { SNAPSHOT_IDS } from "./placement-admission.js"
+import type { RecipientsResult } from "./placement-reader.js"
+import { releasedTitle, type EntryHandles, type SessionIdentity } from "./session-catalog.js"
+import { JOURNAL_CONTINUATION_BOUND, JOURNAL_PAGE_LIMIT } from "./session-journal.js"
+import type { AdmittedRead, AnswerOutcome, Evidence, Observation, SessionRegistry } from "./session-registry.js"
+import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-catalog.js"
+
+/**
+ * The owner side of the retained parent Timeline (ARS-025 sections 3, 4.1 steps 1-5b and 5; ARS-024 sections 3, 6, 9 and 13; ARS-023 B2 and D27 R7),
+ * over the isolated retained projection `EngineeringHistory.sessionRetainedTimeline`.
+ *
+ * ISOLATED PRODUCTION MODULE. Nothing imports it: no route, listener, plugin entry point or page uses it, the live flat discovery and the live
+ * Session journal are untouched, and nothing in a shipping profile builds one. It is switched in only with the other slices under ADR-014's holds
+ * (F4, F5) and ARS-024's Confirmation. It adds no route, gate, scope or wire change beyond ARS-025.
+ *
+ * What it owns, and nothing else: the ONE answer of a Timeline request. It sequences the reads the projection needs, issues every handle that
+ * answer names in ONE registry issuance, gives the projection that issuance's own evidence, and returns what the projection returned.
+ *
+ *   1. The ledger boundary b is the hPre of X's own observation, taken in the same synchronous step that starts X's admission read (ARS-023 B2 step 1).
+ *   2. N_X. X's native `get`, the path check and ONE placement snapshot (`source.snapshot`).
+ *   3. N_F. ONE unpaged native family read (`inventory.family`, with its own observation), then the children in placement snapshots of at most
+ *      `SNAPSHOT_IDS` records each, each acquired after every native read of it. A family of one read is never several reads of one family: a failed
+ *      or refused snapshot, an over-limit family or a stale child makes the WHOLE family read failed, never a shorter list.
+ *   4. ONE `registry.issueAnswer` for X and every admitted child, inside one Store snapshot (`source.decide`: hPost, every `marksSince` and the
+ *      registry's own decision). This is what makes the caller's and the children's admissions one answer (ARS-024 section 9; D27 R7): the
+ *      projection's `FamilyMember.handle`, its `child` evidence and its `subject` are all taken from THIS issuance, in the synchronous step that
+ *      follows it, and nothing is read from an earlier answer, a table or the registry's stored fingerprints.
+ *   5. N_B1..N_Bk. The reported-recipient host batches, each its own independent snapshot of at most `DISPATCH_BATCH_SIZE` candidates, asked about
+ *      exactly the candidates the projection's own base read L0 selected at b (`sessionTimelineCandidates`). One failed batch fails the lookups
+ *      whole; no batch is retried, and nothing claims that two batches agree.
+ *   6. L_f and the release: ONE synchronous `sessionRetainedTimeline` call, with the registry's `current` as the generation guard evaluated in that
+ *      call's own turn. The projection decides eligibility, classification, the recipient lifetime, notes, order and the release table of ARS-024
+ *      section 9, and calls `remember` once for a released page. This module adds no eligibility rule and no fallback.
+ *
+ * What it does not own, and passes through unchanged. The journal rule (ARS-025 section 4.1, steps 5a, 5b and 6: the O3 body, or the unavailable
+ * body) is the journal owner's: the answer `{ status: "journal-rule" }` is returned untouched and nothing here builds an O3 body.
+ *
+ * Outcomes of steps 1 to 4 of ARS-025 section 4.1, decided here because they need this answer's issuance: an unknown handle or continuation
+ * (including a continuation of another Session) and T6 or T7 for X are `unavailable`; a superseded handle, or one this answer superseded (T4), is
+ * `changed`. An O3 (`this-instance`) continuation is the journal owner's table, not this one: the route that recognised it says so
+ * (`instanceContinuation`), and this module answers only what depends on X's admission now (step 3): `changed` when X is admitted, `journal-rule` when
+ * it is not admitted (refused or failed), `unavailable` for T6 or T7.
+ *
+ * Lifecycle. One registry, one `AbortSignal`, one owner instance key and one continuation table (bound `JOURNAL_CONTINUATION_BOUND`, oldest forgotten
+ * first). A continuation is the stored position of one Session; it is revisitable (a retry after `interrupted`, or going back, reads the same position
+ * again) and is never consumed. After the abort every call is `unavailable`, the table is dropped, an answer in flight is abandoned before it issues
+ * a handle or stores a continuation. Nothing else outlives a call: no admission, evidence, reference, handle or title is kept between requests.
+ *
+ * Non-disclosure (OC-003). The answer is the projection's closed body: no native ID, record, cursor, fingerprint, key, slug, ledger position, digest
+ * or count. A dependency failure is reported as ONE of two fixed messages (a failed read, or a broken contract of the projection), and nothing that was
+ * thrown is read.
+ *
+ * Interface the accepting caller must supply (and nothing more):
+ *   - `registry`      the owner's one registry; `source.decide` and the registry's `ledgerBoundary` come from one `createRootsSourceBridge`;
+ *   - `inventory`     `NativeFamilyInventory`, for the one family read;
+ *   - `get`, `isLocal` X's admission read and the owner's path check;
+ *   - `source`        `RootsSource` (`snapshot` for at most `SNAPSHOT_IDS` records, `decide`) plus `recipients`: one host batch, which is
+ *                     `reader.readRecipients` of the SAME bound reader the bridge reads, or an unavailable result while it is unbound;
+ *   - `history`       `store.engineeringHistory` of the SAME Store whose connection the bridge reads;
+ *   - `entries`       the owner's entry handle codec; `fingerprints` the owner's one decision per instance (ADR-014 section 1).
+ */
+
+/** The projection's own types, taken from the one module that exposes it, so this module imports nothing from the projection's file. */
+type Projection = Pick<EngineeringHistory, "sessionTimelineCandidates" | "sessionRetainedTimeline">
+type TimelineInput = Parameters<Projection["sessionRetainedTimeline"]>[0]
+export type TimelineAnswer = ReturnType<Projection["sessionRetainedTimeline"]>
+export type TimelinePage = Extract<TimelineAnswer, { status: "page" }>["body"]
+type TimelineSubject = NonNullable<TimelineInput["subject"]>
+type FingerprintKey = TimelineInput["fingerprints"]
+type FamilyReads = TimelineInput["reads"]["family"]
+
+/** `source.recipients` is one ARS-023 N_B snapshot: `SharedReader.readRecipients` (`src/placement-reader.ts`), 1 to `DISPATCH_BATCH_SIZE` candidates. */
+export type TimelineSource = Pick<RootsSource, "snapshot" | "decide"> & Readonly<{
+  recipients(session: string, candidates: readonly DispatchCandidate[]): RecipientsResult
+}>
+
+/**
+ * `instanceContinuation`: the route found `continuation` in the journal owner's O3 table, not in this one (ARS-025 section 4.1 step 3). It is the only
+ * thing this module knows about that table. `continuation` is then ignored.
+ */
+export type TimelineRequest = Readonly<{ handle: unknown; continuation?: unknown; instanceContinuation?: true }>
+
+export interface RetainedTimelineOwner {
+  /** True until the owner lifetime ends. Callers check it again when they write a response. */
+  live(): boolean
+  /**
+   * The projection's answer: `{ status: "page", body }`, or one of the four plain statuses. `journal-rule` is the journal owner's to answer (an O3 body
+   * or the unavailable body); every other status is a body of its own. This call never throws.
+   */
+  page(request: TimelineRequest): Promise<TimelineAnswer>
+}
+
+export const TIMELINE_FAILED_MESSAGE = "Dashboard Session timeline read failed"
+export const TIMELINE_CONTRACT_MESSAGE = "Dashboard Session timeline projection contract violated"
+
+const UNAVAILABLE: TimelineAnswer = Object.freeze({ status: "unavailable" })
+const CHANGED: TimelineAnswer = Object.freeze({ status: "changed" })
+const JOURNAL_RULE: TimelineAnswer = Object.freeze({ status: "journal-rule" })
+
+type Stored = Readonly<{ session: string; position: DispatchPosition }>
+/** A native child that placement admitted, with what its snapshot said about it, before any handle exists. */
+type Child = Readonly<{ id: string; created: number; record: Readonly<Record<string, unknown>>; lookup: Pick<AdmittedRead, "cur" | "lookup"> }>
+type Family =
+  | Readonly<{ status: "failed" | "over-limit" }>
+  | Readonly<{ status: "ok"; children: readonly Child[]; observation: Observation }>
+
+export function createRetainedTimelineOwner(deps: Readonly<{
+  /** The owner's one registry, and so the owner lifetime (I3). */
+  registry: SessionRegistry
+  inventory: NativeFamilyInventory
+  /** The admission read of one Session: the record the host returns for exactly this Session. */
+  get(sessionID: string): Promise<Record<string, unknown>>
+  /** The owner's path check (`sessionIsLocal`). */
+  isLocal(session: Record<string, unknown>): Promise<boolean>
+  source: TimelineSource
+  history: Projection
+  entries: Pick<EntryHandles, "seal">
+  /** The owner's one decision about fingerprints, read once per request; never kept (ADR-014 section 1, "Decided once"). */
+  fingerprints(): FingerprintKey
+  /** Receives one of two fixed messages only; never native text, identifiers or paths. */
+  report(message: string): void
+}>): RetainedTimelineOwner {
+  const { registry, inventory, source, history } = deps
+  const { signal } = registry
+  const live = () => registry.live()
+  const continuations = new Map<string, Stored>()
+  /** The owner instance key of the three keyed digests of every position. It lives and dies with the table. */
+  const ownerKey = randomBytes(32)
+  if (signal.aborted) continuations.clear()
+  else signal.addEventListener("abort", () => continuations.clear(), { once: true })
+
+  const remember = (session: string) => (position: DispatchPosition): string => {
+    // An answer that was abandoned stores nothing: the call that reaches here is synchronous, so only a table that is already dropped can say so.
+    if (!live()) throw new Error("the owner lifetime ended")
+    const key = randomBytes(32).toString("hex")
+    continuations.set(key, { session, position })
+    if (continuations.size > JOURNAL_CONTINUATION_BOUND) continuations.delete(continuations.keys().next().value!)
+    return key
+  }
+
+  /**
+   * A dependency that threw (the family read, a placement snapshot, the Store snapshot or a host batch) reports one fixed message and nothing that was
+   * thrown. A refusal is not a failure and reports nothing: a host `get` or path check that did not admit X, a placement source that is unavailable.
+   */
+  const diagnose = (message: string = TIMELINE_FAILED_MESSAGE) => { if (live()) deps.report(message) }
+  const failed = (message: string = TIMELINE_FAILED_MESSAGE): TimelineAnswer => { diagnose(message); return UNAVAILABLE }
+  const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<AdmittedRead, "cur" | "lookup"> => {
+    const known: RootsLookup | undefined = snapshot.lookups.get(id)
+    return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
+  }
+
+  /** X: the record this request's `get` returned, and the placement snapshot's verdict. `refused` is a completed read that did not admit X (5a), `failed` one that did not complete (5b). */
+  async function admitX(id: string): Promise<Readonly<{ kind: "admitted"; record: Record<string, unknown>; created: number; lookup: Pick<AdmittedRead, "cur" | "lookup"> }> | Readonly<{ kind: "refused" | "failed" }>> {
+    let record: Record<string, unknown>
+    try { record = await deps.get(id) } catch { signal.throwIfAborted(); return { kind: "failed" } }
+    signal.throwIfAborted()
+    if (record.id !== id) return { kind: "refused" }
+    try {
+      if (!await deps.isLocal(record)) { signal.throwIfAborted(); return { kind: "refused" } }
+      signal.throwIfAborted()
+      const time = record.time
+      const created = typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined
+      if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) return { kind: "failed" }
+      const snapshot = source.snapshot([record])
+      if (!snapshot.placement.available) return { kind: "failed" }
+      return snapshot.placement.admitted.has(id) ? { kind: "admitted", record, created, lookup: lookupOf(snapshot, id) } : { kind: "refused" }
+    } catch { signal.throwIfAborted(); diagnose(); return { kind: "failed" } }
+  }
+
+  /** N_F: ONE native read, then the children in snapshots of at most `SNAPSHOT_IDS`. Any failure fails the whole family. */
+  async function readFamily(id: string): Promise<Family> {
+    let observation: Observation
+    try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose(); return { status: "failed" } }
+    let read: Awaited<ReturnType<NativeFamilyInventory["family"]>>
+    try { read = await inventory.family(id) } catch { signal.throwIfAborted(); diagnose(); return { status: "failed" } }
+    signal.throwIfAborted()
+    if (read.kind === "over-limit") return { status: "over-limit" }
+    const children: Child[] = []
+    try {
+      for (let at = 0; at < read.children.length; at += SNAPSHOT_IDS) {
+        const chunk = read.children.slice(at, at + SNAPSHOT_IDS)
+        // One snapshot per chunk, acquired after every native read of it. An unavailable one fails the whole family: a shorter list reads as a complete one.
+        const snapshot = source.snapshot(chunk.map(row => row.record))
+        if (!snapshot.placement.available) return { status: "failed" }
+        for (const row of chunk) {
+          if (snapshot.placement.admitted.has(row.id)) children.push({ id: row.id, created: row.created, record: row.record, lookup: lookupOf(snapshot, row.id) })
+        }
+        signal.throwIfAborted()
+      }
+    } catch { signal.throwIfAborted(); diagnose(); return { status: "failed" } }
+    return { status: "ok", children, observation }
+  }
+
+  /** N_B1..N_Bk: one independent snapshot per at most 50 of the candidates the projection's own base read selected at `boundary`. */
+  async function readLookups(id: string, boundary: number): Promise<LookupRead> {
+    const candidates = history.sessionTimelineCandidates({ session: id, boundary, tracking: true })
+    if (candidates.status !== "available") return { status: "failed" }
+    const results: LookupResult[] = []
+    for (let at = 0; at < candidates.candidates.length; at += DISPATCH_BATCH_SIZE) {
+      // Each batch is one synchronous turn, and the owner yields between them.
+      if (at > 0) { await Promise.resolve(); signal.throwIfAborted() }
+      const batch = candidates.candidates.slice(at, at + DISPATCH_BATCH_SIZE)
+      let read: RecipientsResult
+      try { read = source.recipients(id, batch.map(identity => ({ messageID: identity.messageId, callID: identity.callId, status: identity.status }))) } catch { diagnose(); return { status: "failed" } }
+      // A mandatory failure (the reader's own latch) and an optional dispatch failure are the same failed batch: nothing is released from it.
+      const released = read.available ? read.batch : undefined
+      if (released === undefined || !released.released || released.recipients.length !== batch.length) return { status: "failed" }
+      batch.forEach((identity, index) => results.push({ identity, recipient: released.recipients[index] ?? null }))
+    }
+    return { status: "ok", results }
+  }
+
+  async function answer(handle: string, id: string, scope: "first" | "retained" | "instance", after: DispatchPosition | undefined): Promise<TimelineAnswer> {
+    const fingerprints = deps.fingerprints()
+    const tracking = fingerprints.status === "on"
+    // The boundary b is X's own hPre: taken before the asynchronous admission read, in the same synchronous step as the observation (ARS-023 B2 step 1).
+    let observation: Observation | undefined
+    try { observation = registry.observe() } catch { signal.throwIfAborted(); diagnose() }
+    const boundary = observation?.hPre ?? 0
+    const generations = { callerCurrent: () => registry.current(handle), handleCurrent: (other: string) => registry.current(other) }
+
+    /** The journal's outcome for an X that is not admitted, decided by the projection's own release block over a failed or lost owner read. No page is released. */
+    const stopped = (owner: { status: "failed" } | { status: "lost" }): TimelineAnswer => {
+      if (scope === "instance") return JOURNAL_RULE
+      const input: TimelineInput = {
+        session: id, self: { handle, title: null }, boundary, limit: JOURNAL_PAGE_LIMIT, ...(after ? { after } : {}), key: ownerKey, tracking: false, fingerprints,
+        child: () => undefined, reads: { owner, family: { status: "failed" }, lookups: { status: "failed" } }, generations,
+        identity: () => { throw new RangeError("no member is read for a Session that is not admitted") }, entry: () => undefined,
+        remember: () => { throw new RangeError("no page is released for a Session that is not admitted") },
+      }
+      return history.sessionRetainedTimeline(input)
+    }
+
+    if (observation === undefined) return stopped({ status: "failed" })
+    const x = await admitX(id)
+    if (x.kind !== "admitted") return stopped({ status: x.kind === "refused" ? "lost" : "failed" })
+
+    // A chain without family links asks no family read; a chain without recipients asks no host read (ARS-023 B8, "a later page reads only what the stored modes need").
+    const needsFamily = scope !== "instance" && (after === undefined || after.modes.family === "family-links")
+    const family: Family = needsFamily ? await readFamily(id) : { status: "failed" }
+    signal.throwIfAborted()
+
+    // ONE issuance for X and every admitted child (ARS-024 sections 3 and 9; D27 R7), after every native read and every placement snapshot of the answer.
+    const reads: AdmittedRead[] = [{ id, created: x.created, ...x.lookup, observation }]
+    if (family.status === "ok") for (const child of family.children) reads.push({ id: child.id, created: child.created, ...child.lookup, observation: family.observation })
+    let outcome: AnswerOutcome
+    try { outcome = source.decide(({ hPost, marksSince }) => registry.issueAnswer({ reads, hPost, marksSince })) } catch { signal.throwIfAborted(); diagnose(); return stopped({ status: "failed" }) }
+    if (outcome.kind === "aborted") return UNAVAILABLE
+    // I3b: reads of one ID conflict. Nothing was issued, so X's admission did not complete as an answer.
+    if (outcome.kind === "unavailable") return stopped({ status: "failed" })
+    const issuedX = outcome.byId.get(id)
+    // Step 2: T6 or T7. The page retries.
+    if (issuedX === undefined || issuedX.kind !== "issued") return UNAVAILABLE
+    // Step 3 (an O3 continuation and X admitted now) and step 4 (a superseded handle, or one this answer superseded) are a changed view; no handle is named.
+    if (scope === "instance" || issuedX.transition === "T4" || issuedX.handle !== handle) return CHANGED
+
+    // From here on, in this one synchronous step: the evidence of THIS issuance, and nothing older.
+    const subject = subjectOf(issuedX.handle, id, x.lookup.cur)
+    const subjects = new Map<string, TimelineSubject>()
+    const members: FamilyMember[] = []
+    const titles = new Map<string, string | null>()
+    let familyRead: FamilyReads = { status: family.status === "ok" ? "failed" : family.status }
+    if (family.status === "ok") {
+      let complete = true
+      for (const child of family.children) {
+        const issued = outcome.byId.get(child.id)
+        const evidence = issued?.kind === "issued" ? subjectOf(issued.handle, child.id, child.lookup.cur, issued.g) : undefined
+        // A child that is stale (T6, T7) or whose reference is not this issuance's own is no member: the family is then failed, never a shorter list.
+        if (issued?.kind !== "issued" || evidence === undefined) { complete = false; break }
+        members.push({ child: child.id, lifetime: issued.handle, created: child.created, handle: issued.handle })
+        subjects.set(child.id, evidence)
+        titles.set(child.id, releasedTitle(child.record as Record<string, unknown>))
+      }
+      familyRead = complete ? { status: "ok", members } : { status: "failed" }
+    }
+    if (subject === undefined) return stopped({ status: "failed" })
+
+    const recipientsNeeded = tracking && familyRead.status === "ok" && (after === undefined || after.modes.dispatch === "recipients")
+    let lookups: LookupRead
+    try { lookups = recipientsNeeded ? await readLookups(id, boundary) : { status: "ok", results: [] } } catch { signal.throwIfAborted(); lookups = { status: "failed" } }
+
+    // The release: ONE synchronous call, with the generation guard evaluated inside it. An answer abandoned by the abort stores nothing.
+    signal.throwIfAborted()
+    return history.sessionRetainedTimeline({
+      session: id, self: { handle, title: releasedTitle(x.record) }, boundary, limit: JOURNAL_PAGE_LIMIT, ...(after ? { after } : {}), key: ownerKey, tracking, fingerprints,
+      ...(tracking ? { subject } : {}),
+      child: child => subjects.get(child),
+      reads: { owner: { status: "admitted", lifetime: handle }, family: familyRead, lookups },
+      generations,
+      identity: (member): SessionIdentity => ({ handle: member.handle!, title: titles.get(member.child) ?? null }),
+      entry: fact => deps.entries.seal({ session: id, seq: fact.seq, record_id: fact.record_id, sha256: fact.sha256 }),
+      remember: remember(id),
+    })
+  }
+
+  /**
+   * The registry's reference for the handle THIS issuance returned, resolved in the synchronous step that follows it, paired with the evidence of the very
+   * read that was issued. Undefined when the reference is not that issuance's own (another ID, another generation, another handle).
+   */
+  function subjectOf(handle: string, id: string, cur: Evidence, g?: number): TimelineSubject | undefined {
+    const reference = registry.resolve(handle)
+    if (reference === undefined || reference.id !== id || reference.state !== "current" || reference.generations[reference.g]?.handle !== handle) return undefined
+    if (g !== undefined && reference.g !== g) return undefined
+    return { reference, cur }
+  }
+
+  return {
+    live,
+    async page(request) {
+      if (!live()) return UNAVAILABLE
+      const handle = request.handle
+      const reference = typeof handle === "string" ? registry.resolve(handle) : undefined
+      // Step 1: an unknown handle (malformed, never issued, another owner instance), after the abort included.
+      if (typeof handle !== "string" || reference === undefined) return UNAVAILABLE
+      let after: DispatchPosition | undefined
+      let scope: "first" | "retained" | "instance" = "first"
+      if (request.instanceContinuation === true) scope = "instance"
+      else if (request.continuation !== undefined) {
+        const stored = typeof request.continuation === "string" ? continuations.get(request.continuation) : undefined
+        // Unknown or evicted, or the position of another Session: the same unavailable answer.
+        if (stored === undefined || stored.session !== reference.id) return UNAVAILABLE
+        scope = "retained"
+        after = stored.position
+      }
+      try {
+        const result = await answer(handle, reference.id, scope, after)
+        return live() ? result : UNAVAILABLE
+      } catch (error) {
+        // An abort abandons the answer: not a failure, nothing reported. A broken input contract of the projection is the caller's bug, reported apart.
+        if (!live()) return UNAVAILABLE
+        return failed(error instanceof RangeError || error instanceof TypeError ? TIMELINE_CONTRACT_MESSAGE : TIMELINE_FAILED_MESSAGE)
+      }
+    },
+  }
+}
