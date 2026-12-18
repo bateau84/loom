@@ -1,11 +1,13 @@
+import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS } from "./placement-admission.js"
 import { bindPlacementReader, type PlacementReader } from "./placement-reader.js"
 import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"
 
 // Workspace-placement admission for the local site (ADR-011 sections 6 and 7).
 //
-// The placement reader (`placement-reader.ts`, qualified and unchanged) returns the five placement columns of up to 50 Sessions from ONE
+// The placement reader (`placement-reader.ts`) returns the five placement columns of up to 50 Sessions from ONE
 // read-only snapshot of the host's own database. This module owns the other half of the decision: whether those columns agree with the
-// native record that admitted each Session. It keeps nothing: no cache, no row, no ID, no title, no path and no log of any of them.
+// native record that admitted each Session (the rule itself is the pure `placement-admission.ts`, which the F2 lookup shares). It keeps
+// nothing: no cache, no row, no ID, no title, no path and no log of any of them. It uses only the reader's plain `read`.
 //
 // A verdict is `available` with the IDs eligible in THAT snapshot, or unavailable. Unavailable is whatever the reader reports (not bound,
 // not P1, latched, busy, schema, ...) AND a contradiction: a snapshot row whose `time_updated` is older than the native record's cannot come
@@ -17,23 +19,12 @@ import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"
 export type PlacementAdmission = Readonly<{ check: PlacementCheck; dispose(): void }>
 export type PlacementStarter = (owner: Readonly<{ projectID: string; workspaceID: string | undefined; lifetime: AbortSignal; app: { version: unknown; channel: unknown }; report(message: string): void }>) => PlacementAdmission
 
-/** The reader's own bound on one snapshot (ADR-011 section 4 step 6). A longer list is read in several snapshots, each acquired after the native reads. */
-const SNAPSHOT_IDS = 50
-
-type NativeFacts = Readonly<{ projectID: string; directory: string; updated: number }>
-const object = (value: unknown): Record<string, unknown> | undefined => (value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined)
-
-/** The four facts section 6 compares, from the native record that admitted the Session; any missing or malformed one means it cannot be shown. */
-function nativeFacts(record: Record<string, unknown>): NativeFacts | undefined {
-  const directory = object(record.location)?.directory, updated = object(record.time)?.updated
-  if (typeof record.id !== "string" || record.id === "" || typeof record.projectID !== "string" || typeof directory !== "string"
-    || typeof updated !== "number" || !Number.isSafeInteger(updated)) return undefined
-  return { projectID: record.projectID, directory, updated }
-}
-
 /**
  * ADR-011 section 6 over the reader. `reader` is read on every call, so a source that is not bound yet (or never will be) is
  * unavailable, never admitting. `report` receives fixed reason codes only, never an ID, path, title or row.
+ *
+ * The predicate itself is `placement-admission.ts`, shared with the F2 lookup that the reader runs inside the snapshot: this function adds only the reads
+ * (one snapshot per 50 Sessions, each acquired after the native reads) and the unavailable reporting around it.
  */
 export function createPlacementCheck(deps: { reader(): PlacementReader | undefined; projectID: string; report(message: string): void }): PlacementCheck {
   const unavailable = (code: string): PlacementVerdict => {
@@ -41,18 +32,10 @@ export function createPlacementCheck(deps: { reader(): PlacementReader | undefin
     return { available: false }
   }
   return records => {
-    // One entry per Session. A record that cannot be compared (no numeric update time, ...) or that two records of one Session disagree on is not
-    // a refusal by the database: it is unknown, so the whole check is unavailable. Dropping such a Session would show a shorter list, or an empty one,
-    // as if it were complete.
-    const facts = new Map<string, NativeFacts>()
-    for (const record of records) {
-      if (typeof record.id !== "string") continue
-      const own = nativeFacts(record)
-      if (!own) return unavailable("native-record-incomplete")
-      const known = facts.get(record.id)
-      if (known && (own.projectID !== known.projectID || own.directory !== known.directory || own.updated !== known.updated)) return unavailable("native-records-conflict")
-      facts.set(record.id, own)
-    }
+    // One entry per Session; an incomplete or self-contradicting native record makes the whole check unavailable, never a shorter list.
+    const collected = collectNativeFacts(records)
+    if (!collected.ok) return unavailable(collected.code)
+    const facts = collected.facts
     const admitted = new Set<string>()
     const ids = [...facts.keys()]
     const reader = deps.reader()
@@ -67,16 +50,9 @@ export function createPlacementCheck(deps: { reader(): PlacementReader | undefin
       const snapshot = reader.read(ids.slice(start, start + SNAPSHOT_IDS))
       if (!snapshot.available) return unavailable(snapshot.reason)
       // A row that contradicts its native record voids the whole snapshot before any row of it is admitted.
-      for (const row of snapshot.rows) {
-        const native = facts.get(row.id)
-        if (!native) return unavailable("unexpected-row")
-        if (row.timeUpdated < native.updated) return unavailable("older-than-native")
-      }
-      for (const row of snapshot.rows) {
-        const native = facts.get(row.id)!
-        // Section 6 item 2: no workspace, the owner's project (the native record's too), and the directory the native record named.
-        if (row.workspaceType === "null" && row.projectID === deps.projectID && native.projectID === deps.projectID && row.directory === native.directory) admitted.add(row.id)
-      }
+      const verdict = admitSnapshot(snapshot.rows, facts, deps.projectID)
+      if (!verdict.ok) return unavailable(verdict.code)
+      for (const id of verdict.admitted) admitted.add(id)
     }
     return { available: true, admitted }
   }

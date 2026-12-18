@@ -232,10 +232,13 @@ describe("static constraints", () => {
   const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8")
   const code = (file: string) => read(file).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "")
 
-  test("the module imports only the reader's public binder and types, reads no file, environment or process, and holds no state of its own", () => {
+  test("the module imports only the shared pure admission, the reader's public binder and types, reads no file, environment or process, and holds no state of its own", () => {
     const source = code("dashboard-placement.ts")
     expect([...source.matchAll(/^import .*$/gm)].map(match => match[0])).toEqual([
+      'import { admitSnapshot, collectNativeFacts, SNAPSHOT_IDS } from "./placement-admission.js"',
       'import { bindPlacementReader, type PlacementReader } from "./placement-reader.js"', 'import type { PlacementCheck, PlacementVerdict } from "./session-catalog.js"'])
+    // The section 6 predicate is not written here: this module calls the one shared function (which the F2 lookup calls too) and compares nothing itself.
+    expect(source).not.toMatch(/workspaceType|timeUpdated|older-than-native|unexpected-row|native-record-incomplete|native-records-conflict|\.directory\b|\.updated\b/)
     expect(source.match(/bindPlacementReader\(/g)).toHaveLength(1)
     expect(source).not.toMatch(/bindPlacementReaderOnHost|realPlacementHost|PLACEMENT_SQL|placement-qualification|injectPlacementFault/)
     expect(source).not.toMatch(/node:|bun:|process\.|console\.|readFile|writeFile|\bfs\b|\.env\b|Database|setTimeout|setInterval|JSON\.stringify|localStorage|Bun\./)
