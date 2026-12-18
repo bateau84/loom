@@ -16,8 +16,11 @@
  *    shared adapter so the possibly open write transaction cannot be reused or keep its lock; on a non-retirable adapter the caller's
  *    marks are ignored and the Store writes exactly as it did without them.
  *
- * Not covered here, and why (ADR-014 section 2): an answer's reference copy (`ref:<field>` names no field in the ADR), the reported-child
- * mark (F3b) and every reader or route.
+ * Collaboration records (`src/collaboration.ts`) take the same optional last argument. Rule 3.5 separates the actor, the only Session that
+ * gets a direct `author` mark, from the origins a record names, which get only a copied `ref:<field>` mark from a closed list
+ * (`copyReferenceMarks`). A system record has no actor and takes only those copies.
+ *
+ * Not covered here, and why (ADR-014 section 2): the reported-child mark (F3b) and every reader or route.
  */
 import { timingSafeEqual } from "node:crypto"
 import type { Focus } from "./model.js"
@@ -46,6 +49,20 @@ export type SessionMarkCapture = Readonly<{ author?: SessionMarkAuthor }>
 export type RecordMarkCapture = SessionMarkCapture & Readonly<{ provenance: "explicit" | "implicit" }>
 /** A finish copies its start's marks. It takes no fingerprint: a delayed finish must never acquire a replacement's mark. */
 export type FinishMarkCapture = Readonly<{ copy: true }>
+/**
+ * For a record with no actor (rule 3.5: `agent` is `system`, so its row `session_id` names an origin, not an author). It carries no
+ * fingerprint: such a record gets no `author` mark and no `basis`, only the permitted copies of the origins it names.
+ */
+export type OriginMarkCapture = Readonly<{ copy: true }>
+/**
+ * The closed list of `data` members that name an earlier record whose author is an origin (rule 3.5): `question_id` of an answer, of a
+ * respondent binding and of an answer-resume annotation, and `answer_id` of an answer-resume annotation. Each becomes the role
+ * `ref:<field>`. No other field has a role: a Session ID in data is an arbitrary ID, an array such as `evidence_ids` names no single
+ * origin and `previous_report_id` is not listed. Extending the list needs an ADR amendment, so the type is the whole vocabulary.
+ */
+export type ReferenceField = "question_id" | "answer_id"
+/** `recordId` is the exact ledger ID of the earlier record that this write's own validation already read in the same transaction. */
+export type ReferenceSource = Readonly<{ field: ReferenceField; recordId: string }>
 
 /** Fixed text appended to the existing scope error when an implicit selection was blocked (rule 3.3). It discloses no mark or reason. */
 export const SELECTION_NOT_APPLIED = "the saved selection was not applied; name action_id or select again"
@@ -146,6 +163,25 @@ export function writeRecordMarks(db: SQL, recordId: string, session: string, aut
   const seq = ledgerSeq(db, recordId)
   if (validAuthor(author)) write(db, [{ subject: "ledger", subjectId: seq, role: "author", sessionId: session, fp: author.fp, keyId: author.keyId, kind: "direct", basis }])
   if (selection) write(db, [copyOf(seq, "selection", selection)])
+}
+
+/**
+ * The origins a record names (rule 3.5): for each permitted `ref:<field>`, a copy of the source record's `author` mark, and nothing else.
+ *  - Only the `author` mark of the source is taken, never its `selection` or `ref:` marks, so links never chain.
+ *  - A source with no row, no mark or a malformed mark copies as missing. Nothing stands in for it: not the actor's mark, not the focus
+ *    mark and not a fresh read.
+ *  - Each copy is its own group and stands alone, whether or not the record has an author mark, and a failed copy never removes
+ *    another mark. A field outside the closed list is skipped, so an untyped caller cannot add a role.
+ */
+export function copyReferenceMarks(db: SQL, recordId: string, sources: readonly ReferenceSource[]): void {
+  const seq = ledgerSeq(db, recordId)
+  for (const { field, recordId: sourceId } of sources) {
+    if (field !== "question_id" && field !== "answer_id") continue
+    const source = db.prepare("SELECT seq FROM ledger WHERE id=?").get(sourceId) as { seq?: unknown } | undefined
+    if (!source || typeof source.seq !== "number" || !Number.isSafeInteger(source.seq) || source.seq < 1) continue
+    const stored = sanitized(() => readSessionMark(db, "ledger", source.seq as number, "author"))
+    if (stored.status === "present") write(db, [copyOf(seq, `ref:${field}`, stored.mark)])
+  }
 }
 
 /**
