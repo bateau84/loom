@@ -8,6 +8,8 @@ and [moves versus replacements](ds-004-loom-ltd-journal.md#when-a-session-moves-
 See [start-only and paired calls](ds-004-loom-ltd-journal.md#isolated-part-a--calls-without-recipients),
 [fixed coverage wording](ds-004-loom-ltd-journal.md#fixed-coverage-wording)
 and [family navigation and reported recipients](ds-004-loom-ltd-journal.md#family-path-and-reported-recipients).
+For untitled witness links see [instance-only navigation](ds-004-loom-ltd-journal.md#instance-only-family-navigation-o3)
+and [exact return and recovery](ds-004-loom-ltd-journal.md#open-and-return).
 
 - [Understand a Session and its accumulated learning](ds-001-session-learning.md)
 - [DS-002 — Discover and reuse engineering knowledge (D01)](ds-002-semantic-knowledge-experience.md)

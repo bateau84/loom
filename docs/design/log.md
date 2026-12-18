@@ -8,6 +8,11 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Clarified [instance-only navigation and exact return](design-spec/ds-004-loom-ltd-journal.md#instance-only-family-navigation-o3)
+  in DS-004, its [index](design-spec/index.md) and [SC-011](scenarios/sc-011-recover-journal-access.md).
+  Untimed witness links stay in Timeline. Accepted subject unavailability
+  still clears the title; an interrupted return does not.
+
 - Updated [DS-004](design-spec/ds-004-loom-ltd-journal.md) and its
   [index](design-spec/index.md) for best-effort tracking (`b5ac80ef`),
   fixed coverage and separate A0, A1 and B presentations. Keep update
