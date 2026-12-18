@@ -32,19 +32,25 @@ const claimAt = async (w: RouteAssembly, session: string, statement: string, tic
 // Sessions through the same API from its own background work (the Session a hook just saw and its ancestry). A count taken around a Timeline request therefore also
 // counts whatever the learning worker read in the same window, and a read of the parent or the child by that worker looks like a second read by the request.
 // Here every Timeline request runs in an AsyncLocalStorage scope that names it, and the host's session table (the Map that serves each read) records the scope it
-// was called in: a read is the request's own exactly when the request's own async flow made it. Learning's reads carry no scope. Nothing is disabled, nothing in
-// the shared helpers changes, and `complete()` fails if a host read ever reaches the helper's list without passing the table, so a read cannot go unattributed.
-type HostRead = { id: string; request: number | undefined }
+// was called in: a read is the request's own exactly when the request's own async flow made it. Nothing is disabled, nothing in the shared helpers changes, and
+// `complete()` fails if a host read ever reaches the helper's list without passing the table, so a read cannot go unattributed.
+//
+// A read outside every request is one of two things. The test's own foreground calls read the Session too: a claim's admission (`ctx.session.get`) happens inside the
+// awaited call, BEFORE it tells the learning runtime anything, so it is not the worker's read. The worker's reads come later, from the runtime's timer after its
+// coalesce window. `foreground(run)` marks the reads a foreground call makes while it is in flight, and `worker()` is every read outside a request with no foreground
+// call in flight. A worker read that lands while a foreground call is in flight is counted as foreground, so the rule can miss a worker read but can never take a
+// foreground read for one.
+type HostRead = { id: string; request: number | undefined; foreground: boolean }
 const attributeReads = (w: RouteAssembly) => {
   const scope = new AsyncLocalStorage<number>()
   const reads: HostRead[] = []
   const baseline = w.f.sessionReads.length
-  let requests = 0
+  let requests = 0, foregroundCalls = 0
   let hold: ((id: string) => Promise<void> | undefined) | undefined
   const table = w.f.sessions, serve = table.get.bind(table)
   table.get = (id: string) => {
     const request = scope.getStore()
-    reads.push({ id, request })
+    reads.push({ id, request, foreground: foregroundCalls > 0 })
     const held = request === undefined ? undefined : hold?.(id)
     return held ? held.then(() => serve(id)) : serve(id)
   }
@@ -56,8 +62,12 @@ const attributeReads = (w: RouteAssembly) => {
     requests: () => requests,
     /** The Session ids the given Timeline request read itself, in order. */
     ownedBy: (request: number) => reads.filter(read => read.request === request).map(read => read.id),
-    /** The Session ids read outside every Timeline request (learning's work) from read number `from` of this table. */
-    background: (from = 0) => reads.slice(from).filter(read => read.request === undefined).map(read => read.id),
+    /** Runs one foreground call of the test (a claim, a hook event, a status poll): the reads made while it is in flight are its own admission reads, not the worker's. */
+    foreground: async <T>(run: () => Promise<T>): Promise<T> => { foregroundCalls++; try { return await run() } finally { foregroundCalls-- } },
+    /** The Session ids the learning worker read (outside every request, with no foreground call in flight) from read number `from` of this table. */
+    worker: (from = 0) => reads.slice(from).filter(read => read.request === undefined && !read.foreground).map(read => read.id),
+    /** The Session ids read by foreground calls (outside every request) from read number `from`. */
+    foregroundReads: (from = 0) => reads.slice(from).filter(read => read.request === undefined && read.foreground).map(read => read.id),
     /** Reads served so far; a window of reads is `[mark, served())`. */
     served: () => reads.length,
     /** True while every read the host counted went through the table, so none escaped attribution. */
@@ -337,33 +347,57 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     w.session({ id: "ses_a", created: 2000, parentID: "ses_p", title: "Moves away", moved: true })
     return moving.handle as string
   }
-  const until = async (what: string, done: () => boolean) => {
-    const deadline = Date.now() + 5000
+  const until = async (what: string, done: () => boolean, within = 5000) => {
+    const deadline = Date.now() + within
     while (!done()) {
       if (Date.now() > deadline) throw new Error(`${what} did not happen`)
       await new Promise<void>(resolve => setTimeout(resolve, 5))
     }
+  }
+  // Waits until the learning runtime has no pending work for these Sessions, so every worker read a test then sees is caused by that test's own notifications.
+  // The polls are foreground calls: their admission reads are not the worker's.
+  const settled = async (w: RouteAssembly, host: ReturnType<typeof attributeReads>, sessions: readonly string[]) => {
+    const deadline = Date.now() + 5000
+    for (;;) {
+      const states = await host.foreground(async () => {
+        const out: any[] = []
+        for (const id of sessions) out.push((await w.f.invoke("insights", { operation: "evaluation-status" }, id, "author")).result)
+        return out
+      })
+      if (states.every(status => !status.queued && ["idle", "blocked"].includes(status.opportunity?.state))) return
+      if (Date.now() > deadline) throw new Error("the learning worker did not settle")
+      await new Promise<void>(resolve => setTimeout(resolve, 25))
+    }
+  }
+  const workerReadBoth = (host: ReturnType<typeof attributeReads>, mark: number) => ["ses_p", "ses_b"].every(id => host.worker(mark).includes(id))
+  /** Holds the request at its own read of the parent; `release` lets it go. */
+  const holdAtParent = (host: ReturnType<typeof attributeReads>) => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    host.holdRequestReads(id => id === "ses_p" ? gate : undefined)
+    return release
   }
 
   test("a learning worker that reads the parent and the child while the request is open is not the request's read", async () => {
     const w = await open()
     const host = attributeReads(w)
     const handle = await movedFamily(w)
+    await settled(w, host, ["ses_p", "ses_b"])
     const rawBefore = w.f.sessionReads.length
     const request = host.requests() + 1
 
-    // Hold the request at its own read of the parent. While it waits, the hooks of two new facts make the learning worker read the parent and the child (the
-    // worker is on, as in every installed build), and the request is released only once both reads have happened: a real overlap, not a lucky one.
-    let release!: () => void
-    const gate = new Promise<void>(resolve => { release = resolve })
-    host.holdRequestReads(id => id === "ses_p" ? gate : undefined)
+    // Hold the request at its own read of the parent. While it waits, two new claims tell the learning runtime about the parent and the child (the worker is on, as
+    // in every installed build). Each claim also reads its own Session in the FOREGROUND, inside the awaited call and before it tells the runtime anything: those
+    // reads exist at once and must not stand for the worker. The request is released only after the WORKER itself has read both, which is a real overlap.
+    const release = holdAtParent(host)
     const pending = w.post("/catalog/session/timeline", { handle })
     try {
       await until("the request's read of the parent", () => host.ownedBy(request).includes("ses_p"))
       const mark = host.served()
-      await w.claim("ses_p", "OVERLAP-PARENT")
-      await w.claim("ses_b", "OVERLAP-CHILD")
-      await until("the learning worker's reads of the parent and the child", () => ["ses_p", "ses_b"].every(id => host.background(mark).includes(id)))
+      await host.foreground(() => w.claim("ses_p", "OVERLAP-PARENT"))
+      await host.foreground(() => w.claim("ses_b", "OVERLAP-CHILD"))
+      expect(host.foregroundReads(mark)).toEqual(expect.arrayContaining(["ses_p", "ses_b"]))
+      await until("the learning worker's reads of the parent and the child", () => workerReadBoth(host, mark))
     } finally { release() }
     const answer = await pending
 
@@ -379,6 +413,34 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     expect(read.filter(id => id === "ses_b")).toHaveLength(1)
     expect(readOnceEach(read)).toBe(true)
     expect(read.length).toBeLessThanOrEqual(50)
+    expect(host.complete()).toBe(true)
+  })
+
+  test("foreground reads of the parent and the child do not stand for the worker: with the worker not run, the overlap is not met", async () => {
+    const w = await open()
+    const host = attributeReads(w)
+    const handle = await movedFamily(w)
+    await settled(w, host, ["ses_p", "ses_b"])
+    const request = host.requests() + 1
+
+    const release = holdAtParent(host)
+    const pending = w.post("/catalog/session/timeline", { handle })
+    try {
+      await until("the request's read of the parent", () => host.ownedBy(request).includes("ses_p"))
+      const mark = host.served()
+      // Host events of a tool that is not Loom's make the plugin read each Session in the foreground (its admission) and tell the learning runtime nothing, so the
+      // worker has no reason to run. The reads of the parent and the child are there, and the wait for the worker's own reads must still not be met.
+      for (const id of ["ses_p", "ses_b"])
+        await host.foreground(() => w.f.hooks.get("execute.before")({ sessionID: id, agent: "author", messageID: "message", id: `control-${id}`, tool: "read", input: { path: "unrelated.ts" } }))
+      expect(host.foregroundReads(mark)).toEqual(expect.arrayContaining(["ses_p", "ses_b"])) // what an unclassified count would have taken for the worker
+      await expect(until("the learning worker's reads of the parent and the child", () => workerReadBoth(host, mark), 800)).rejects.toThrow("did not happen") // 3 coalesce windows
+      expect(host.worker(mark)).toEqual([])
+      // The worker can run in this very world: a claim does tell the runtime, and the worker then reads the claimed Session.
+      const later = host.served()
+      await host.foreground(() => w.claim("ses_p", "LATER-PARENT"))
+      await until("the learning worker's read of the parent", () => host.worker(later).includes("ses_p"))
+    } finally { release() }
+    expect((await pending).status).toBe(200)
     expect(host.complete()).toBe(true)
   })
 
