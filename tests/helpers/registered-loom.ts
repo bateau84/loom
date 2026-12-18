@@ -161,7 +161,7 @@ export async function registeredLoom(initialSkills: any[] = [], options: { befor
     await options.beforeSetup?.(directory)
     dispose = await ((options.core ?? plugin) as any).setup(ctx)
     return {
-      cleanup: dispose as (() => Promise<void>) & { dashboardCatalog?: import("../../src/session-catalog.js").SessionCatalog },
+      cleanup: dispose as (() => Promise<void>) & { dashboardRoutes?: import("../../src/dashboard-routes.js").DashboardRoutes },
       tools, namespaces, close, directory, hooks, sessions, skills, reloadSkills, nativeInputs, sessionReads, nativeListRequests, nativePages, nativeContexts,
       nativeAgents, sessionCreates, sessionPrompts, nativeSubagent, nativeSynthetic,
       permission, permissionRequests, permissionEvaluations, skillRequests,

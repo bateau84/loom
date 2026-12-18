@@ -33,7 +33,7 @@ export type NativeSpec = { id: string; created: number; parentID?: string; title
 export async function openRouteAssembly(options: { bind?: "reader" | "never"; hostVersion?: string; skills?: any[]; directory?: string; config?: string } = {}) {
   const natives = new Map<string, NativeSpec>()
   /** Everything the placement reader (the host's database) was asked, so a test can say what it did NOT do. */
-  const reader = { reads: [] as string[][], lookups: 0, recipients: 0, placed: new Set<string>() }
+  const reader = { reads: [] as string[][], lookups: 0, recipients: 0, placed: new Set<string>(), unavailable: false, disposed: 0 }
   let directory = ""
   const record = (spec: NativeSpec) => ({
     id: spec.id, projectID: PROJECT, ...(spec.parentID === undefined ? {} : { parentID: spec.parentID }),
@@ -43,6 +43,7 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
   })
   const placementOf = (ids: readonly string[]): PlacementResult => {
     reader.reads.push([...ids])
+    if (reader.unavailable) return { available: false, reason: "busy", latched: false, evidence: {} }
     const rows: PlacementRow[] = ids.filter(id => natives.has(id) && !reader.placed.has(id)).map(id => {
       const spec = natives.get(id)!
       return { id, projectID: PROJECT, workspaceType: "null", directory: spec.moved ? "/elsewhere/not-this-instance" : directory, timeUpdated: spec.updated ?? spec.created + 5 }
@@ -50,7 +51,7 @@ export async function openRouteAssembly(options: { bind?: "reader" | "never"; ho
     return { available: true, rows, evidence: {} }
   }
   const scripted = {
-    state: () => "ready", engine: {}, dispose: () => {},
+    state: () => reader.disposed > 0 ? "disposed" : "ready", engine: {}, dispose: () => { reader.disposed++ },
     read: (ids: readonly string[]) => placementOf(ids),
     readLookup: () => { reader.lookups++; throw new Error("the fingerprint lookup is disabled in this composition") },
     readRecipients: () => { reader.recipients++; throw new Error("the reported-recipient lookup is disabled in this composition") },
