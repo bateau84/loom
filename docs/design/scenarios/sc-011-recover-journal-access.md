@@ -35,9 +35,21 @@ survives but the reference to A cannot be established, read the qualified
 answer without a guessed link. Changing the selected work during a call
 does not transfer the earlier work to the new selection.
 
-**Instance-only return:** With two untitled witness children, follow the
+**Instance-only activity:** With tracking off, revisit the moved Session
+before restart. Compare work witnessed by this instance inside and outside
+the reference’s observed lifetime window with work seen only by another
+instance. Only eligible local work inside the window appears, without
+verified attribution. A known refused replacement also rules out unbound
+work. Of three family targets, only the one independently admitted afresh
+in this answer has a link. Neither a previous admission nor a moved target
+produces a link or an explanation. The eligible activity remains readable.
+Repeat with tracking on: an eligible moved family link still works. If the
+reference lacks a fingerprint, only eligible in-window work bound to its
+lifetime appears, not unbound work even if separately marked.
+
+**Instance-only return:** With two eligible untitled witness children, follow the
 second link in Timeline. Return by name and repeat with Back. Focus reveals
-the same link even if it moved. Follow an independently available parent
+the same eligible link even if its list position changed. Follow an independently available parent
 link and retrace that visit too. If a link disappears or only a retained
 namesake remains, the reader hears the change without landing on a different
 child. Tab during the reread prevents a late focus jump. An accepted
