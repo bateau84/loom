@@ -109,11 +109,13 @@ export type DirectHistory =
  * Only marks that are `subject: "ledger"`, `role: "author"`, `kind: "direct"` and name `sessionId` count. Everything else is not
  * history: focus and Plan marks have no ledger `seq`, copied marks (however late) describe an earlier occurrence and must not imitate a
  * recurrence, and reference, selection and reported-child roles are not author evidence. Marks under another `keyId` are incomparable
- * and skipped. A qualifying mark that is malformed (no safe positive integer `subjectId`, no usable `fp` or `keyId`, even under another
- * key), or two that share a `seq`, make the order unknowable, so the whole history is unestablished instead of guessed.
+ * and skipped, but only after the checks below, which cover every qualifying mark whatever its key. A qualifying mark that is
+ * malformed (no safe positive integer `subjectId`, no usable `fp` or `keyId`), or two that share a `seq` (even under different keys),
+ * make the order unknowable, so the whole history is unestablished instead of guessed.
  */
 export function directHistory(sessionId: unknown, keyId: unknown, marks: readonly unknown[]): DirectHistory {
   if (!usableId(sessionId) || !isBytes(keyId, KEY_ID_BYTES)) return { kind: "unestablished" }
+  const qualifying = new Set<number>()
   const found: { seq: number; fp: Uint8Array }[] = []
   for (const mark of marks) {
     if (typeof mark !== "object" || mark === null) continue
@@ -122,10 +124,12 @@ export function directHistory(sessionId: unknown, keyId: unknown, marks: readonl
     if (typeof row.subjectId !== "number" || !Number.isSafeInteger(row.subjectId) || row.subjectId < 1 || !isBytes(row.fp, FP_BYTES) || !isBytes(row.keyId, KEY_ID_BYTES)) {
       return { kind: "unestablished" }
     }
+    // Uniqueness is a property of the ledger order, so it is checked over every qualifying mark, whatever its key.
+    if (qualifying.has(row.subjectId)) return { kind: "unestablished" }
+    qualifying.add(row.subjectId)
     if (timingSafeEqual(row.keyId, keyId)) found.push({ seq: row.subjectId, fp: row.fp })
   }
   found.sort((a, b) => a.seq - b.seq)
-  if (found.some((entry, i) => i > 0 && entry.seq === found[i - 1]!.seq)) return { kind: "unestablished" }
   const entries: HistoryEntry[] = []
   for (const { seq, fp } of found) {
     const previous = entries[entries.length - 1]

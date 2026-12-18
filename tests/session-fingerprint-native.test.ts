@@ -298,6 +298,41 @@ describe("direct history: ledger-author marks only, in seq order, adjacent repea
     expect(directHistory(ID, KEY_ID, [mark(1, FP.A), mark(2, FP.B), mark(2, FP.A)])).toEqual({ kind: "unestablished" })
   })
 
+  test("seq uniqueness holds across all qualifying marks before the key filter (review 4e6e548a)", () => {
+    const foreign = (name: keyof typeof slugs) => fpOf(name, OTHER_KEY)
+    // The finding: the same seq under the current key and under a foreign valid key cannot be ordered, so nothing may rest on it.
+    const mixed = [mark(7, FP.A), mark(7, foreign("B"))]
+    expect(directHistory(ID, KEY_ID, mixed)).toEqual({ kind: "unestablished" })
+    expect(directHistory(ID, KEY_ID, [...mixed].reverse())).toEqual({ kind: "unestablished" })
+    expect(directHistory(ID, KEY_ID, [mark(1, FP.A), mark(7, FP.A), mark(9, FP.B), mark(7, foreign("C"))])).toEqual({ kind: "unestablished" })
+    // Its consequence: an equal comparison with a false live flag is unestablished, never matched from the surviving [A].
+    const context = attributionContext(directHistory(ID, KEY_ID, mixed), FP.A)
+    expect(context).toEqual({ kind: "unestablished" })
+    expect(classifyAttribution(FP.A, FP.A, context, false)).toBe("unestablished")
+    expect(classifyAttribution(FP.A, FP.B, context, false)).toBe("different")
+    // The same duplicate among foreign-key marks alone, or under the current key alone, is just as unorderable.
+    expect(directHistory(ID, KEY_ID, [mark(7, foreign("A")), mark(7, foreign("B"))])).toEqual({ kind: "unestablished" })
+    expect(directHistory(ID, KEY_ID, [mark(7, FP.A), mark(7, FP.B)])).toEqual({ kind: "unestablished" })
+    // A duplicate of equal fingerprints is still a duplicate.
+    expect(directHistory(ID, KEY_ID, [mark(7, FP.A), mark(7, foreign("A"))])).toEqual({ kind: "unestablished" })
+  })
+
+  test("controls: seq values shared only with non-qualifying marks or with other Sessions leave the history established", () => {
+    const foreign = fpOf("B", OTHER_KEY)
+    // Distinct seq values under mixed keys: the foreign mark is skipped as incomparable, as before.
+    expect(names(historyOf([mark(6, FP.A), mark(7, foreign), mark(8, FP.B)]).entries)).toEqual(["A", "B"])
+    for (const other of [
+      mark(7, foreign, { kind: "copied" }), mark(7, foreign, { subject: "focus" }), mark(7, foreign, { subject: "plan" }),
+      mark(7, foreign, { role: "ref:question" }), mark(7, foreign, { role: "selection" }), mark(7, foreign, { role: "reported-child", sessionId: null }),
+      mark(7, foreign, { sessionId: "ses_other" }),
+    ]) {
+      const history = historyOf([mark(7, FP.A), other])
+      expect([names(history.entries), history.entries.map((entry) => entry.firstSeq)]).toEqual([["A"], [7]])
+    }
+    // Different seq values for the same fingerprint under two keys never collide.
+    expect(historyOf([mark(7, FP.A), mark(8, fpOf("A", OTHER_KEY))]).entries.map((entry) => entry.firstSeq)).toEqual([7])
+  })
+
   test("a malformed mark that does not qualify is ignored, a malformed id or key id is unestablished", () => {
     expect(directHistory(ID, KEY_ID, [mark(1, FP.A), mark("bad", FP.B, { kind: "copied" }), mark(null, FP.B, { subject: "focus" })]).kind).toBe("history")
     for (const sessionId of ["", "a b", 5, null, undefined]) expect(directHistory(sessionId, KEY_ID, [])).toEqual({ kind: "unestablished" })
