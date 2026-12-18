@@ -6,7 +6,10 @@ tags: [architecture, history, dashboard, sessions, disclosure, assignments]
 timestamp: 2026-12-16T00:00:00Z
 ---
 
-**Status:** Accepted for the **static unavailable disposition only**: the
+**Status:** Accepted; launch-receipt and binding part superseded by
+[ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
+(proposed) once that is accepted. As originally accepted, for the **static
+unavailable disposition only**: the
 dispatch prompt, the launch receipt and the subagent return are unavailable on
 the local site, and no assignment binding is claimed. Nothing else in this
 document is accepted: the withdrawn receipt choice stays withdrawn, and the
@@ -14,6 +17,61 @@ document is accepted: the withdrawn receipt choice stays withdrawn, and the
 authorization. The outcome is within existing authority and needed no user
 answer. **No user choice is offered.** Static decision: no code, capture,
 persistence, configuration or runtime change.
+
+**Amendment (ADR-015; proposed, not implemented).** The operator granted
+Dispatch A (`9d6784a9-cf6b-4d1f-9d34-fb2ee24e82a8`). It was then adjusted by
+`b5ac80ef-1972-43f0-b3fd-b43269626bf3`, and the requirements are BR-010 and
+OC-003 at `ed95113b`. Together they permit:
+- a read-only, in-engine check of the persisted `session_part` and the
+  parent and fork evidence;
+- at dispatch finish, a private keyed fingerprint of the reported child.
+
+Under
+[ADR-015](adr-015-reported-dispatch-recipient-from-persisted-subagent-part.md)
+and [ARS-023](../spec/ars-023-persisted-subagent-reported-recipient-lookup.md),
+the **launch receipt** row below no longer means "unavailable" for this site.
+
+Part A of ADR-015 (no database read) shows each retained `subagent` start
+as a dispatch start (A0), optionally with its host outcome (A1), and no
+recipient. Under Part B, a retained
+`subagent` start, completed or failed, can show **Reported recipient** when
+all of these hold:
+- its start/finish pair is unique among the answer's eligible facts up to
+  the read boundary (journal facts without rows of a different Session
+  lifetime), decided at the answer's final release;
+- both its author marks are matched to the caller (ADR-014), classified
+  once, at the answer's final release;
+- its finish carries ADR-014's reported-child mark;
+- exactly one persisted part has the key;
+- that part names a non-fork creation child of the caller;
+- the child is independently in the eligible family;
+- ADR-014's `recipientLifetime` is matched for that child, also at the
+  final release;
+- a usable, lifetime-bound control exists.
+
+That realizes the receipt this decision's "future proposal" conditions
+described: the transcript call's own persisted receipt, wording limited to a
+reported recipient, and explicit user approval.
+- **Retained:** only ADR-014's OC-003 mark. There is no raw ID, report copy,
+  prompt or result. Dispatch itself retains nothing.
+- **Hook value:** used only by ADR-014 to take that mark at finish, never as
+  the recipient itself. The recipient always comes from the persisted part,
+  so reason 1 below still holds for the link.
+- **Calls without a mark,** including all earlier calls, stay unbound with
+  family navigation only.
+
+**Unchanged:**
+- the dispatch prompt and the subagent return stay unavailable;
+- Loom's own dispatch binding stays ineligible;
+- nothing about delivery, a new run, effective instructions or completion is
+  claimed.
+
+**Superseded:** the fixed coverage passage's third sentence ("This site does
+not show which call sent work to a child Session") and the rule "No entry
+carries an assignment label, control or placeholder". Replacement wording
+belongs to DS-004. It must stay identical for every Session and must say
+that a reported recipient is not delivery or completion. Until the page
+changes, the published passage stays as accepted.
 
 **Current implemented behavior.** No assignment label, Dispatch prompt or
 Subagent return disclosure exists, and none is planned. The page's fixed coverage
@@ -60,7 +118,9 @@ holds any of them exactly, attributably and eligibly for this site:
   exists only in OpenCode's native message parts, which are excluded as raw
   native originals. Even that stored text is not the instructions the child
   actually worked from (see "Stored prompt is not the effective prompt").
-- **Launch receipt (the recipient a call reported): unavailable.** OpenCode's
+- **Launch receipt (the recipient a call reported): unavailable** *(at this
+  decision; now realized under ADR-015 from the persisted part, not the hook
+  value; see the amendment above)*. OpenCode's
   result names a recipient Session. Loom sees that value only inside a hook,
   where other hooks may already have changed it, and keeps only a digest. No
   positive source establishes the receipt exactly for the call the transcript
@@ -242,7 +302,9 @@ instructions, delivery, completion or a return.
 transcript call or adds a call ID to subagent reports, or the user changes the
 exclusion of raw native originals or the no-new-capture rule. Any such change
 needs its own decision and explicit user approval of the receipt exception
-described above.
+described above. *(Exercised: the user approved Dispatch A,
+`9d6784a9`; see ADR-015. The prompt and return parts of this decision are
+not affected.)*
 
 ## Confirmation
 
