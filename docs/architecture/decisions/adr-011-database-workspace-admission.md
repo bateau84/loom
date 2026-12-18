@@ -3,7 +3,7 @@ type: Architectural Decision
 title: ADR-011 — Check a Session's workspace placement in the serving host's own database before the local site admits it
 description: "Dashboard admission adds one read-only SQLite snapshot of five session_v2 columns from the exact database path a stock OpenCode 2.5.1 server resolves (stdio with the default path, or stdio or service with an absolute OPENCODE_DB), verified as held by a live WAL connection; source-cited descriptor lifecycles with enforced no-write and no-delete controls and a lock-ordering invariant against sidecar creation; placement judged at snapshot acquisition; fail closed elsewhere; per-route coverage and open owner questions."
 tags: [architecture, history, dashboard, sessions, admission, sqlite, opencode]
-timestamp: 2026-12-17T00:00:00Z
+timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, third revision. The second revision (`f9c8983`)
@@ -65,15 +65,23 @@ readers and fake verdicts; the reader was qualified in isolation on the stock
 and cost are not shown (W8). The code
 implements P1 only (section 1): there is no service-mode, P2 or override variant.
 
-**Proposed amendment (ADR-012, not implemented).** [ADR-012](adr-012-opencode-host-compatibility-profiles.md)
-proposes replacing the single executable digest and the single 2.5.1 pin with
+**Amendment (ADR-012; implemented in the local candidate, not released).** [ADR-012](adr-012-opencode-host-compatibility-profiles.md)
+replaces the single executable digest and the single 2.5.1 pin with
 exact per-version profiles, each listing reviewed builds by executable digest,
 so that 2.5.1 and 2.6.1 (dashboard only) can both be supported and no
 installation path, name, launcher or `PATH` order matters. It changes section 1
 item 2, the channel input of section 2 (now the verified build's channel), the
 inventory of section 4 step 4 and the inputs of section 8; the section 3 proof
-and every guarantee, latch and route rule here are unchanged. Until ADR-012 is accepted and implemented, the text
-below describes the release candidate as it is.
+and every guarantee, latch and route rule here are unchanged. ADR-012 is
+implemented in the local candidate (runtime commit `f37733f`), which is not
+published, installed or activated. The text below describes the **published
+baseline** `449df227` (one 2.5.1 digest, one qualified version) wherever it
+speaks of "the digest", "the single pin" or "the qualified host", and the
+guarantees, latches and route rules, which the candidate keeps. Where a passage
+carries an "ADR-012" note, the note states the candidate's behaviour. The
+evidence recorded here was gathered on the 2.5.1 host under the baseline; it is
+not evidence for the 2.6.1 profile, whose own results are in the
+[2.6.1 record](../qualification/opencode-2.6.1.md).
 
 # Check a Session's workspace placement in the serving host's own database before the local site admits it
 
@@ -178,7 +186,7 @@ makes placement **unavailable** (section 7).
    2.5.1 Linux artifact: initially `68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b`
    (Q-D1). Computed once per owner lifetime by streaming read, before the first
    check. This fixes the resolution code (OpenCode `d98c6c18`, tag v2.5.1),
-   `OPENCODE_CHANNEL`, and the embedded Bun and SQLite. *ADR-012 (proposed)
+   `OPENCODE_CHANNEL`, and the embedded Bun and SQLite. *ADR-012 (implemented in the local candidate)
    replaces the single digest with the reviewed builds of the profile for the
    exact reported host version; the digest is still of `/proc/self/exe`, so
    location, name and launcher do not matter.*
@@ -220,7 +228,7 @@ makes placement **unavailable** (section 7).
 
 ### 2. The exact host-resolved path
 
-*ADR-012 (proposed) keeps this derivation exactly, taking the channel from the
+*ADR-012 (implemented in the local candidate) keeps this derivation exactly, taking the channel from the
 matched reviewed build (which must equal `ctx.app.channel`) and applying the
 host's full channel rule (`database-path.ts:4–13`: the five release channels,
 including `beta`, give `opencode.db`). Overrides stay refused.*
@@ -352,7 +360,7 @@ while the snapshot runs; WAL readers do not wait for them.
    `packages/core/src/database/migration.gen.ts` at `d98c6c18`) and none sorting
    after its newest. Older unknown IDs are allowed (legacy seeding,
    `packages/core/src/database/migration.ts:82–124`). *Under ADR-012
-   (proposed) the inventory and the step 5 columns come from the profile of
+   (implemented in the local candidate) the inventory and the step 5 columns come from the profile of
    the reported host version.*
 5. `SELECT name, type, pk FROM pragma_table_info('session_v2')`: `id` `TEXT` primary
    key; `project_id`, `workspace_id`, `directory` `TEXT`; `time_updated` `INTEGER`.
@@ -597,7 +605,7 @@ change. `/proc/self/environ` is never read. Nothing is persisted,
 cached across reads, logged, returned or sent. Warnings carry a fixed reason
 code, never a path, ID or handle. The offline recovery scanner
 (`docs/user-docs/experiment-recovery.md`) is a separate case.
-*ADR-012 (proposed) section 5 adds `ctx.app.version` and `ctx.app.channel`;
+*ADR-012 (implemented in the local candidate) section 5 adds `ctx.app.version` and `ctx.app.channel`;
 everything else read here is unchanged.*
 
 ## Open owner questions
@@ -1333,7 +1341,7 @@ read yet; the database-descriptor gate applies from host start.
 plugins, the owner wants the background service supported (O1 chose
 `--standalone`), the schema or naming changes, Bun exposes a way to open
 the WAL without `O_CREAT`, or W8 cost is material. A new host version is
-handled by ADR-012 (proposed), not by changing the digest.
+handled by ADR-012 (implemented in the local candidate), not by changing the digest.
 
 ## Changes to authoritative documents
 

@@ -1,17 +1,30 @@
 ---
 type: Qualification Report
 title: OpenCode 2.6.1 compatibility profile
-description: The source settlement (A1–A10; G1 and G3 closed by source; G2 hook shape closed by source with component obligations C1–C7 open), the reviewed-build evidence and the bounded installed proof for the OpenCode 2.6.1 dashboard profile under ADR-012. Dashboard capabilities only. Unproven; no profile exists in code.
+description: The source settlement (A1–A10; G1–G3 closed by source; G2 component obligations C1–C7 passed in a sandboxed synthetic run), the reviewed-build evidence and the bounded installed proof for the OpenCode 2.6.1 dashboard profile under ADR-012. Dashboard capabilities only. A candidate profile exists in the local unpublished runtime; the installed proof is incomplete and no release qualification is recorded.
 tags: [opencode, upgrade, compatibility, qualification]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
 # OpenCode 2.6.1 compatibility profile
 
-Status: **UNPROVEN. No 2.6.1 profile exists in code, and Loom refuses 2.6.1
-today.** This record supports the proposed
+Status: **UNPROVEN as a release qualification; a candidate profile exists in
+the local runtime.** Two baselines are kept apart throughout this record:
+
+- The **published baseline** `449df227c69a4c8339f4a37c5e373c4f173386af` checks
+  one 2.5.1 executable digest and refuses 2.6.1. The "no profile exists in code"
+  and "refused" statements of the source settlement below describe it.
+- The **implemented candidate** is the local, unpublished runtime commit
+  `f37733f` (README `1d8421ee`, tree `92428f9d3f150682cb2f516cec9f7066e66d34e4`,
+  `src/` tree `f01993cd6459075ba4f16dae9ebb325f88fb7f22`). Its
+  `src/host-version.ts` holds profiles for 2.5.1 and 2.6.1 and every
+  host-gated capability asks the profile of the exact reported version. It is
+  not pushed, installed or activated.
+
+This record supports
 [per-version profiles of reviewed builds (ADR-012)](../decisions/adr-012-opencode-host-compatibility-profiles.md).
-The 2.6.1 profile is for the **dashboard only** (`dashboard-placement`,
+What the installed proof has and has not shown is in "Known results and what
+remains". The 2.6.1 profile is for the **dashboard only** (`dashboard-placement`,
 `dashboard-family`); semantic native read and request-local routing are not
 qualified for 2.6.1 and keep refusing it. The plugin SDK stays at 2.4.2. Loom
 Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`.
@@ -71,15 +84,16 @@ required for the dashboard profile".
   whatever its shape, as not admitted (`src/session-catalog.ts:150–162` at
   `449df227`: `catch { return { admitted: false } }`), so the new error fails
   closed. ADR-004, ADR-010 and ARS-022 need no change.
-- **G2 — witness hooks: hook shape closed by source; component tests open.**
+- **G2 — witness hooks: hook shape closed by source; component tests passed.**
   Every tool-hook event a 2.6.1 host emits comes from three trigger sites, all
   built by the same event builder; the new 2.6.1 producers add no trigger site,
   field or phase. Loom takes witness facts only from the tool hooks, its own
   tool routes and review-companion receipts, never from Session hooks. Which
   events each changed producer actually emits, and the component tests that
-  must show Loom's handling of them, are in
-  "G2: producer-to-event map and component obligations" below. G2 is not
-  settled until those tests pass. ADR-005 §B needs no change.
+  show Loom's handling of them, are in
+  "G2: producer-to-event map and component obligations" below. The tests
+  passed; their scope is Loom's handling, not a 2.6.1 host run. ADR-005 §B
+  needs no change.
 - **G3 — stop order: closed for the ADR-011 guarantee.** At both tags, with
   the files concerned byte-identical (`location-lifecycle.ts`,
   `location-services.ts`, `location-service-map.ts`, `plugin/supervisor.ts`,
@@ -107,8 +121,13 @@ required for the dashboard profile".
 
 Settled by the qualification owner on `8b242868` after reviewer concern
 `c330fcba` and assessment `24c68ee1` (finding `35a80213`). Host source is
-`v2.6.1` `a16cfc23` unless a line says otherwise; Loom source is `449df227`,
-which `a873e413` does not change in `src/`.
+`v2.6.1` `a16cfc23` unless a line says otherwise; Loom source is cited at the
+published baseline `449df227`. The implemented candidate `1d8421ee` (and
+`a873e413`, `a89cb166` after it) changes `src/` in seven files (host gates and
+placement), none in the witness hook path: the `src/plugin.ts` changes are at
+lines 7, 2677 and 2705–2712, after the hooks cited below, and `src/context.ts`,
+`src/store.ts` and `src/engineering-history.ts` are unchanged, so the line
+references stand.
 
 ### What the witness can observe
 
@@ -159,31 +178,79 @@ which `a873e413` does not change in `src/`.
 
 ### Component obligations
 
-Each test drives Loom's registered `execute.before` and `execute.after`
+The tests are in `tests/session-witness-producer-events-native.test.ts`
+(`9307fa0`, reviewed statically as `6df0dc38`; the comment at its line 126 was
+corrected on `a89cb166` and no assertion changed). Each test drives Loom's
+registered `execute.before` and `execute.after`
 hooks with events built as the adapter delivers them. Each one asserts that
 the witness stays `active`, that the released projection is exactly
 `agent`, `kind` and `recorded_at` and contains no tool name, input, output or
 error text, and that no other Session gains a row. These tests show Loom's
 handling only; that the host emits these events rests on the source above.
+The Status column states the result; the third column is what each test was
+required to show, kept as the specification.
 
 | ID | Status | What the test must show |
 | --- | --- | --- |
-| C1 | Open. `a873e413` `tests/session-witness-plugin-native.test.ts:162` uses `{ message }`, which is not the host's error | Every event carries `info` with a function `execute` and a non-plain schema value. Error finishes carry a real `Tool.Error` built from `Tool` in `@opencode/plugin/effect` (the declared 2.4.2 dependency re-exports `@opencode/schema/tool`, whose fields match `a16cfc23`), with `error` set to an `Error` whose cause refers to itself and with nested `metadata`; plus one instance of a subclass mirroring `ToolFailure`. The finish is `tool-finished:error`; its `result_digest` equals that of the same finish with a `{ message }` error, which shows the reduction; `input_digest` is the same with and without `info`; no serialization warning |
-| C2 | Open | P4: an owned Session's `wait` start, then a complete pair in a second owned Session, then the `wait` finish; then a `wait` pair that ends in a C1 error. Each Session's timeline holds only its own pairs, in order, and every finish pairs (`captured-at-start`) |
-| C3 | Open | P3: in an owned child Session, a `subagent` pair ending in a C1 `ToolFailure` with the depth-limit message gives `tool-finished:error`; an owned grandchild Session's pair is recorded under the grandchild only. Family and statistics handling of grandchildren is already covered by `tests/dashboard-statistics-native.test.ts:148` (S4) |
-| C4 | Open | P5: inside an outer `execute` pair, nested `opencode.session.prompt` (completed) and `opencode.session.create` (C1 error) pairs with `codemode: true`; then a pair in an owned target Session is recorded under the target only, and a pair in a Session this instance does not own writes nothing |
-| C5 | Open | P6a and P6b: an outer `execute` start; two nested pairs with distinct IDs and the outer `messageID`, one completed and one ending in a C1 error whose `error` holds a settlement-like defect; the outer finish ends in a C1 error. All finishes pair, in host order |
-| C6 | Open | P6c: a nested start with no finish, followed by further pairs under the same `messageID`, leaves one `tool-started` without a finish and does not disturb the later pairs |
-| C7 | Open | P6d: (i) a second plugin instance on the same ledger receives only the outer `execute` finish whose start the first instance recorded: one `tool-finished`, attribution beginning `observer-restarted`; (ii) a repeated finish with the same IDs: attribution beginning `already-finished-host-call`; (iii) a finish with no start: attribution beginning `missing-start`. If the harness cannot run two instances on one ledger, case (i) returns to the qualification owner and is not dropped |
+| C1 | **Passed.** The earlier `a873e413` fixture at `tests/session-witness-plugin-native.test.ts:162` used `{ message }`, which is not the host's error; `9307fa0` adds the real class | Every event carries `info` with a function `execute` and a non-plain schema value. Error finishes carry a real `Tool.Error` built from `Tool` in `@opencode/plugin/effect` (the declared 2.4.2 dependency re-exports `@opencode/schema/tool`, whose fields match `a16cfc23`), with `error` set to an `Error` whose cause refers to itself and with nested `metadata`; plus one instance of a subclass mirroring `ToolFailure`. The finish is `tool-finished:error`; its `result_digest` equals that of the same finish with a `{ message }` error, which shows the reduction; `input_digest` is the same with and without `info`; no serialization warning |
+| C2 | **Passed** | P4: an owned Session's `wait` start, then a complete pair in a second owned Session, then the `wait` finish; then a `wait` pair that ends in a C1 error. Each Session's timeline holds only its own pairs, in order, and every finish pairs (`captured-at-start`) |
+| C3 | **Passed** | P3: in an owned child Session, a `subagent` pair ending in a C1 `ToolFailure` with the depth-limit message gives `tool-finished:error`; an owned grandchild Session's pair is recorded under the grandchild only. Family and statistics handling of grandchildren is already covered by `tests/dashboard-statistics-native.test.ts:148` (S4) |
+| C4 | **Passed** | P5: inside an outer `execute` pair, nested `opencode.session.prompt` (completed) and `opencode.session.create` (C1 error) pairs with `codemode: true`; then a pair in an owned target Session is recorded under the target only, and a pair in a Session this instance does not own writes nothing |
+| C5 | **Passed** | P6a and P6b: an outer `execute` start; two nested pairs with distinct IDs and the outer `messageID`, one completed and one ending in a C1 error whose `error` holds a settlement-like defect; the outer finish ends in a C1 error. All finishes pair, in host order |
+| C6 | **Passed** | P6c: a nested start with no finish, followed by further pairs under the same `messageID`, leaves one `tool-started` without a finish and does not disturb the later pairs |
+| C7 | **Passed** | P6d: (i) a second plugin instance on the same ledger receives only the outer `execute` finish whose start the first instance recorded: one `tool-finished`, attribution beginning `observer-restarted`; (ii) a repeated finish with the same IDs: attribution beginning `already-finished-host-call`; (iii) a finish with no start: attribution beginning `missing-start`. If the harness cannot run two instances on one ledger, case (i) returns to the qualification owner and is not dropped |
 
 P1 and P2's delivery are settled as absences, not tested: no witness-hook
 event exists to put in a fixture. This disposition would be wrong if
 `a16cfc23` had a tool-hook trigger outside `tool.ts:260,275,298`, or if Loom
 recorded a witness fact from a Session hook. Both were checked by search
 (`git grep 'trigger("tool"'` at both tags; the `witness.bound` call sites in
-`src/plugin.ts`). G2 is settled when C1–C7 pass and are independently
-reviewed. No installed item is added for G2, and none of the dashboard installed
+`src/plugin.ts`). **Result.** At candidate `a89cb166b9a8a1914842b763a553b7b3f80621ce`
+(tree `377658675fcb3d9379d4fd57a9524c6d0917504d`; runtime identical to
+`1d8421ee`) all seven tests passed (7 pass, 0 fail), and
+`tests/session-witness-plugin-native.test.ts` passed (8 tests), in a sandbox
+with no network, a masked home, a read-only host and temporary synthetic Loom
+stores. No OpenCode host and no host database was involved: Loom's real
+registered callbacks ran against events built as the host's adapter builds
+them. The static fixture review `6df0dc38` passed; it stated that execution had
+to be evidenced separately, and that evidence is the run above (logs in the gate
+workspace `9d4d5a43-dd38-415d-bb77-c7b217b419ac`, `final-C1-C7.log`; the run is
+agent-reported and its logs have not been independently re-executed). The G2
+component obligations are therefore met at component scope. That a 2.6.1 host
+emits exactly these events rests on the source map above, not on an installed
+run. No installed item is added for G2, and none of the dashboard installed
 proof below is replaced by these tests.
+
+## Known results and what remains
+
+Each row is a reviewer or qualifier assessment recorded in Action
+`e3d57090-6332-4e77-9edf-b81ef452a3a5`, marked there as agent-reported and not
+independently validated by Loom. Rows 2–9 were observed on the exact runtime
+commit `1d8421ee9e542fa6c1470d36ea6360047fe04bb7` (tree
+`92428f9d3f150682cb2f516cec9f7066e66d34e4`) with the stock official builds
+whose digests are in "Reviewed build" (2.5.1 `68a16c6e…`, 2.6.1 `25c545e4…`).
+A result holds only for its stated case; none of them is a release,
+installation or activation approval.
+
+| # | Item | Result | Scope and limits | Record |
+| --- | --- | --- | --- | --- |
+| 1 | H0 build observation | Observed | The reviewed 2.6.1 build's engine, labels and database locks, as in "Reviewed build" | `b6fc144e` |
+| 2 | H1 launch independence | **Pass**, 8 of 8 | Four isolated `--standalone` cases on each stock build (npm layout symlink, renamed copy in a path with a space, symlinked third name, `exec` wrapper), the other version first on `PATH`, default data path; the plugin in a real browser shows the exact title once and a visible empty journal. No concurrency, upgrade, injected records or populated journal | `7601ad09` |
+| 3 | H3 exact database name | **Pass**, positive components only | Exact R under an absolute `XDG_DATA_HOME`; all 12 channel names against the stock embedded Bun through the pure file-name function. The K12 symlink and replacement refusals are separate from this record (the K8–K12 file and lock refusals have fixture cases in the pinned WAL suite, component scope) | `7601ad09` |
+| 4 | H2 refusals | **Pass**, native refusal decisions only | 2.6.0 → `unsupported-host`; 2.6.1 service → `unsupported-launch`; relative `XDG_DATA_HOME` → `unsupported-config`; every case bound nothing and opened nothing. The "catalog unavailable" display, the component refusals and H4 were not run | `28b07d3d` |
+| 5 | H5 W3.0–W3.8, including the G3 stop order | **Pass** | One controlled launch only (P1, `serve --stdio`, Driver S) on stock 2.6.1, with a native writer: 1,000 accepted checks and 12,000 writer updates inside the quiet-window gates, the three fault cases of W3.8, and the stopping read after the placement dispose marker. Direct observation of the order plus pinned source, not a continuous trace, and not a qualification of the default dashboard wiring. No launch mode other than P1; no W4, W5, browser or W8 | `e17c74f0` |
+| 6 | H5 W4 and W5 | **Unproven** (inconclusive) | Nine controlled reader snapshots were valid, but the required two-channel zero-through-close producer receipt failed (the producer finalizer emitted a legacy scalar). The run stopped without rerun; no product defect was shown. A separate in-memory producer run is not a file-backed substitute | `52d4c505`, concern `cdf9542d` |
+| 7 | H5 browser route smoke | **Not run** | Did not start after row 6 | `52d4c505` |
+| 8 | H4 upgrade and rollback | **Unproven**, not started | The provenance prerequisite is pending: the ambient executable paths hash to `ad17f724…`, not to the reviewed 2.5.1 digest | `072d8303` |
+| 9 | H5 W8 reader cost | **Not run** | | `52d4c505` |
+| 10 | H6 static checks, G1 component | **No result recorded** here | Static profile checks and the `SessionNotFoundError` admission test have no assessment in this record | |
+| 11 | G2 components C1–C7 | **Pass** (component scope) | See "G2: producer-to-event map and component obligations" | `6df0dc38` and the gate logs |
+
+**What remains before a 2.6.1 profile is relied on.** Rows 6–10, the H2
+"catalog unavailable" display, independent review of the implementation as a
+whole, and the open owner decisions of ADR-012 (P-1 and the runtime-named
+executable question). Source closure of G1–G3 and the passes above do not
+replace any of them.
 
 ## Installed proof required for the dashboard profile
 
@@ -214,8 +281,10 @@ waive it.
 
 ## Required before a 2.6.1 profile is relied on
 
-The installed proof above (ADR-012 Q-H1 H1–H6 for this build) and independent
-review of the implementation. ADR-012's second revision was approved for design
-and bounded implementation by Critic QA `585f5557`; the source closure addendum
-has not yet been critiqued. Installed
-workflows pinned to `@opencode/cli@2.5.1` stay as they are.
+The remaining installed proof listed under "Known results and what remains"
+(ADR-012 Q-H1 for this build) and independent review of the implementation.
+ADR-012's second revision was approved for design and bounded implementation by
+Critic QA `585f5557`; the source closure addendum has not yet been critiqued.
+A separate full repository gate of the final composition is recorded by its own
+gate records, not here. Installed workflows pinned to `@opencode/cli@2.5.1`
+stay as they are.

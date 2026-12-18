@@ -46,6 +46,18 @@
 >   results, and the evidence still outstanding is listed in ADR-011 "Still
 >   unproven or open". O1 chose `opencode --standalone`, so the background
 >   service stays unsupported.
+> - **2.6.1 evidence so far** (the unreleased dashboard candidate profile;
+>   see [its record](docs/architecture/qualification/opencode-2.6.1.md), each
+>   result for its stated case only): launch independence (H1), the exact
+>   database name (H3, positive components), the native launch and
+>   configuration refusals (H2), and the dashboard reader's effects and stop
+>   order on one controlled launch (H5 W3, including the stop order) passed in
+>   isolated runs; the G2 witness-hook component tests passed against synthetic
+>   Loom stores, not a 2.6.1 host. **Not proven:** upgrade and rollback (H4),
+>   the workspace-row and consistency checks (H5 W4 and W5, inconclusive), the
+>   browser route smoke, reader cost (W8) and the "catalog unavailable"
+>   display. The published baseline `449df227` still checks one 2.5.1 digest
+>   and refuses 2.6.1; the profiles exist only in this local candidate.
 > - **No activation:** this is a candidate, not a released or qualified build,
 >   and nothing here promises that it will be installed or enabled in any
 >   OpenCode configuration.
@@ -175,8 +187,9 @@ reported version lists it, and fails closed on any other host, including
 2.4.2, 2.5.0 and 2.6.0. 2.5.1 has all four capabilities. A 2.6.1 profile exists
 as an unreleased candidate for the dashboard (workspace-placement admission and
 family links) only: semantic native read and request-local routing stay
-refused on 2.6.1, and its qualification (ADR-012 Q-H1 and the open source gaps
-G1–G3) is not complete. Isolated native installation, scripted-provider, question,
+refused on 2.6.1. The source gaps G1–G3 are closed by source and the G2
+component tests pass, but its installed qualification (ADR-012 Q-H1) is not
+complete: H4, H5 W4/W5, the browser smoke and W8 are unproven. Isolated native installation, scripted-provider, question,
 routing guard, recovery and Stage 3/4 CI target CLI 2.5.1 with SDK 2.4.2.
 **The candidate is not permission to enable new host capabilities.**
 Qualification requires terminal checks against the exact released candidate.

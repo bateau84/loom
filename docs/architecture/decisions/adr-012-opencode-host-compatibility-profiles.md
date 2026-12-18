@@ -8,9 +8,17 @@ timestamp: 2026-12-18T00:00:00Z
 
 **Status:** Proposed, second revision, approved for design and bounded
 implementation by Critic QA `585f5557`, with a source closure addendum (end of
-this document; not yet critiqued). Not implemented; the release
-candidate (published baseline `449df227c69a4c8339f4a37c5e373c4f173386af`) still
-checks one 2.5.1 digest and refuses 2.6.1. The first revision (`1133f87d`)
+this document; not yet critiqued). **Implemented in the local candidate, not
+released:** runtime commit `f37733f` (profile table, channel rule and
+capability gates; README `1d8421ee`) puts this decision in code, with profiles
+for 2.5.1 (all four capabilities) and 2.6.1 (dashboard only). Two baselines must
+not be confused. The **published baseline**
+`449df227c69a4c8339f4a37c5e373c4f173386af` checks one 2.5.1 digest and refuses
+2.6.1; the words "today" and "currently" in the sections below describe that
+baseline. The **implemented candidate** admits the two reviewed builds, is not
+pushed, installed or activated, and its 2.6.1 qualification is incomplete (see
+"Remaining hard stops" and the [2.6.1 record](../qualification/opencode-2.6.1.md),
+"Known results and what remains"). The first revision (`1133f87d`)
 failed Critic QA `a9590c22` (concern `c123d556`): it found the database among
 held file names instead of deriving it from the build channel, so it accepted an
 `opencode-beta.db` that the beta channel can never produce, and it treated the
@@ -410,9 +418,10 @@ adapter is one more thrown error, and Loom's shared admission refuses on any
 thrown error (`src/session-catalog.ts:150–162` at `449df227`). The witness hooks
 carry no new field or phase from the new 2.6.1 producers. Which tool-hook
 events each changed producer causes, and component obligations C1–C7 that
-must pass before G2 is settled, are in the 2.6.1 record, "G2:
+had to pass before G2 was settled, are in the 2.6.1 record, "G2:
 producer-to-event map and component obligations" (added on `8b242868` after
-reviewer concern `c330fcba`).
+reviewer concern `c330fcba`). C1–C7 have since been executed and their
+fixtures statically reviewed; the record states the result and its scope.
 
 **G3 is adjudicated against ADR-011's stop gate, and the guarantee holds.**
 ADR-011 section 4 promises that a snapshot is one synchronous turn, that the
@@ -464,18 +473,27 @@ skipped.
 **Remaining hard stops** (each stops the dashboard on 2.6.1, or the
 qualification, until resolved; none is waived):
 
-1. The H-items and W-items of the 2.6.1 installed proof are unproven. Any
-   failure, or the W3.6 stop showing the host's database closing before the
-   placement dispose, returns to the architect.
-   G2 component obligations C1–C7 in the 2.6.1 record are open; G2 is not
-   settled until they pass and are reviewed.
+1. Part of the 2.6.1 installed proof is unproven. Observed, each for its stated
+   case only (details, records and limits in the 2.6.1 record): H1 and the
+   positive part of H3 passed; H2 passed for the native refusal decisions only;
+   H5 W3.0–W3.8, including the G3 stop order, passed on one controlled launch
+   (P1, Driver S). Not proven: H4 (upgrade and rollback, not started); H5 W4 and
+   W5 (inconclusive after a harness stop, no product defect shown); the browser
+   route smoke; W8 (not run); the H2 "catalog unavailable" display. Any
+   failure, or a stop showing the host's database closing before the placement
+   dispose, returns to the architect. G2 component obligations C1–C7 passed in a
+   sandboxed run against temporary synthetic Loom stores and their fixtures were
+   statically reviewed; that is component evidence, not a 2.6.1 host run.
 2. The W5 timestamp-unit assumption is unverified on both versions.
 3. P-1 (anything without a reviewed entry) stays pending; until decided there
    is no fallback.
 4. The requirements owner has not confirmed that runtime-named executables and
    rebuilt packages fall outside BR-011's "otherwise compatible host". Until
    then they stay refused, and that is recorded as a limit, not as path policy.
-5. Implementation does not exist; per Critic QA `585f5557`,
-   `tests/test_host_versions.py:13` and the native test and harness imports of
-   `QUALIFIED_OPENCODE_HOST` move to the profile table as constant changes,
-   with no workflow expansion.
+5. Implementation exists in the local candidate (`f37733f`) but is not
+   published, independently accepted as a whole, installed or activated. At the
+   published baseline `449df227` it did not exist. The migration planned by
+   Critic QA `585f5557` (`tests/test_host_versions.py` and the native test and
+   harness imports of `QUALIFIED_OPENCODE_HOST` move to the profile table, with
+   no workflow expansion) is done in the candidate; the constant no longer
+   exists in `src/`.

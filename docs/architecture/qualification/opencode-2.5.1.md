@@ -17,7 +17,7 @@ against 2.4.2 remain historical records.
 **Current host policy.** This record describes the adoption candidate as it
 was. Its single-host policy and its `QUALIFIED_OPENCODE_HOST` constant are
 **superseded** by [ADR-012](../decisions/adr-012-opencode-host-compatibility-profiles.md),
-implemented in runtime commit `f37733f`: `src/host-version.ts` now holds a
+implemented in the local, unpublished runtime commit `f37733f`: `src/host-version.ts` now holds a
 frozen table of per-version profiles, and each host-gated capability asks
 whether the profile of the exact reported `ctx.app.version` lists it. OpenCode
 2.5.1 has a profile listing all four capabilities (`dashboard-placement`,
@@ -33,9 +33,11 @@ marked where they no longer describe the code.
   `d98c6c183c72d0f9aa66108721b2a27c04936df2`). Host-gated native capabilities
   fail closed on any other reported `ctx.app.version`, including 2.4.2 and
   2.5.0. Loom does not support two host versions at once. *Superseded by
-  ADR-012 (implemented, see "Current host policy"): exact per-version profiles
+  ADR-012 (implemented in the local candidate, see "Current host policy"): exact per-version profiles
   of reviewed builds, each listing the capabilities qualified for it, so that
-  2.5.1 (all capabilities) and 2.6.1 (dashboard only) are supported together.
+  2.5.1 (all capabilities) and 2.6.1 (dashboard only) are admitted together in the
+  implemented local candidate (the published baseline `449df227` still admits
+  only 2.5.1; the 2.6.1 qualification is incomplete).
   The fail-closed rule for any version without a profile listing the capability
   is unchanged.*
 - The plugin SDK stays at `@opencode/plugin@2.4.2`; no incompatibility has been
