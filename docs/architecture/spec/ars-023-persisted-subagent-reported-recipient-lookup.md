@@ -9,6 +9,11 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Amendment 7 (S-C1e binary check, `9313e557`): H15 now also holds for
+  the embedded source of exactly the two reviewed binaries, SHA-256
+  `68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b` (2.5.1) and `25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6` (2.6.1). The check read the binaries
+  statically and did not run them. The outstanding binary-check gap is
+  removed. No rule or other qualification claim changes.
 - Amendment 6 (stock lifecycle evidence, on `79d6c05`): reconciles the
   stock proofs with observations `1047e6a6`, `728dc70a`, `76b8a66e` and
   source research `67dbfc39`.
@@ -33,7 +38,7 @@ timestamp: 2026-12-18T00:00:00Z
   documents in this tree. No rule of this specification changes.
 - Qualification closure (critic approval of `ee077e9`): H15 is scoped to
   the inspected stock package sources and makes no claim about binary
-  bytes. D12 and the fixture handoff now follow amendment 2's recipient
+  bytes (extended to the two reviewed binaries by amendment 7). D12 and the fixture handoff now follow amendment 2's recipient
   guard: raw R4 never returns a child ID with a raw U+0000. ADR-012
   section 6 cites H1–H15, D1–D27, S-C1 and S-C1e.
 - Amendment 5 (failed calls and `sep(G)`): in the inspected stock package sources of both pinned versions, no
@@ -247,7 +252,8 @@ Out of scope, owned elsewhere:
 
 Read at OpenCode `v2.5.1` (`d98c6c18`) and `v2.6.1` (`a16cfc23`). Lines are
 under `packages/core/src/`, except H15, which was read in the published
-package builds (its own row). None has been observed on an installed host;
+package builds and checked statically in the two reviewed binaries (its
+own row). None has been observed on an installed host;
 stock proofs S1–S6 and S-C1e do that.
 
 | # | Fact | 2.5.1 | 2.6.1 |
@@ -265,7 +271,7 @@ stock proofs S1–S6 and S-C1e do that.
 | H11 | A fork copies parts with the same `call_id` and has `parent_id: null` | `projector.ts:301–316` | `:303–317` |
 | H12 | Parts are rewritten or deleted when content is replaced | `projector.ts:544–559,788` | `:548–559,789` |
 | H13 | `subagent` has `codemode: false`; nested calls have their own IDs and no part | `subagent.ts:76`; `tool.ts:389–407` | `:88`; `tool.ts:829–841` |
-| H15 | **No stock failure carries `error.metadata`.** `Tool.Error` has an optional `metadata`. Every `ToolFailure` the subagent tool constructs has only `message` and, sometimes, `error`; only the success path adds `metadata: { sessionID, status }`. The runtime's error path passes the tool's own failure to the after-hook. `normalizeToolError` and `settleError` keep `metadata` only if it is already present. The bundled after-hooks either replace `error` without metadata (Plan, tool-input repair) or redact metadata that already exists (env-secret); none adds a `sessionID`. So, in these sources, `error.metadata.sessionID` is never a string at any after-hook of a stock subagent call. **Scope:** read only in the `@opencode/core` and `@opencode/schema` package builds of each version listed here. H15 makes **no claim about the reviewed binaries' bytes**, other builds, or non-stock plugins. S-C1e records what the installed binaries showed for the failures it exercised, and nothing more. B1 condition 2 does not depend on H15; H15 only explains why no supported link is lost | `schema/dist/tool.js:24–28`; subagent section of `dist/chunks/project-mhd7he0a.js:104–162` (prompt failure `:149`, success metadata `:162`); `project-29xt24vf.js:184–191,606–616`; `project-a5xdngd6.js:65–80` | `schema/dist/tool.js:24–28`; `pdf-2r7htmdp.js:113–175` (`:162`, `:175`); `pdf-t64s95ez.js:188–195,621–632`; `pdf-4xcmkk24.js:65–80` |
+| H15 | **No stock failure carries `error.metadata`.** `Tool.Error` has an optional `metadata`. Every `ToolFailure` the subagent tool constructs has only `message` and, sometimes, `error`; only the success path adds `metadata: { sessionID, status }`. The runtime's error path passes the tool's own failure to the after-hook. `normalizeToolError` and `settleError` keep `metadata` only if it is already present. The bundled after-hooks either replace `error` without metadata (Plan, tool-input repair) or redact metadata that already exists (env-secret); none adds a `sessionID`. So, in these sources, `error.metadata.sessionID` is never a string at any after-hook of a stock subagent call. **Scope:** read in the `@opencode/core` and `@opencode/schema` package builds of each version listed here, and checked statically in the embedded JavaScript of exactly two binaries: 2.5.1 SHA-256 `68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b` and 2.6.1 SHA-256 `25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6` (S-C1e, `9313e557`). In both, `Tool.Error` has an optional `metadata`, all ten subagent failure constructors carry only `message` and sometimes `error`, only success adds `metadata: { sessionID, status }`, `normalizeToolError` and `settleError` keep only existing metadata, and no bundled after-hook adds a `sessionID`. H15 makes **no claim about any other build's bytes** or about non-stock plugins, and the check ran nothing. S-C1e's genuine failures record what the installed binaries showed for the failures they exercised, and nothing more. B1 condition 2 does not depend on H15; H15 only explains why no supported link is lost | `schema/dist/tool.js:24–28`; subagent section of `dist/chunks/project-mhd7he0a.js:104–162` (prompt failure `:149`, success metadata `:162`); `project-29xt24vf.js:184–191,606–616`; `project-a5xdngd6.js:65–80`. Binary `68a16c6e…` (byte offsets): `Tool.Error` class `Xe`; `normalizeToolError` `nR` @180056358; `settleError` `JR` @179207607; after-hooks @184635675 (env-secret), 184905485 (Plan), 185073032 (console watch), 185129670 (input repair) | `schema/dist/tool.js:24–28`; `pdf-2r7htmdp.js:113–175` (`:162`, `:175`); `pdf-t64s95ez.js:188–195,621–632`; `pdf-4xcmkk24.js:65–80`. Binary `25c545e4…` (byte offsets): `Tool.Error` class `Ve`; `normalizeToolError` `Mm` @181925527; `settleError` `vO` @180978561; after-hooks @186611049, 186896519, 187096337, 187161446 |
 | H16 | **The depth limit differs by build.** On 2.6.1, `SessionContext.select` hides `subagent` at the depth limit, and the registry snapshot drops hidden tools. A call by that name triggers `tool.execute.before`, then returns `Tool.Error` "No tool named …" without `executeTool`, completion or failure, so `tool.execute.after` is not invoked. With a static configuration, the subagent tool's own depth branch is unreachable. Only a configuration change between selection and execution could reach it; that race is untested and not deterministic. On 2.5.1 nothing is hidden: the depth refusal runs inside the tool and reaches the after-hook. Code Mode's `agent()` / `agent.start` depth refusal runs inside `execute` and is no subagent hook event on either build. Read in the `@opencode/core` package builds (`67dbfc39`); observed on the stock binaries in `1047e6a6` (2.5.1) and `728dc70a` (2.6.1) | no hiding in `SessionContext.select`; depth refusal inside the tool | `pdf-0h570kba.js:277–279`; `pdf-t64s95ez.js:436–444,547–549`; tool branch `pdf-2r7htmdp.js:114–118` |
 | H17 | **A failure after progress has one deterministic stock trigger, and it is non-default.** With `experimental.codemode_agents=true` (default off in release builds), a Code Mode `execute` script creates a worker child with `agent.start`, keeps its ID, awaits `close()` (which marks the child closed) and returns the ID. An ordinary `subagent` follow-up to that child then passes the parent and child checks, publishes progress, and fails in `sessions.prompt` (`requireOpen`, `ClosedError`). The tool maps this to a `ToolFailure` without `metadata`. The persisted failure metadata carries the progress `sessionID` (H8), and Loom's after-hook sees no `error.metadata.sessionID` (H15). Read in the package builds (`67dbfc39`); observed on both stock binaries in `728dc70a` | `project-y9hefp5z.js:167–180,311–340,416–419`; `project-1cdmfdeq.js:90,154–183`; `project-mhd7he0a.js:144–149` | `pdf-geqqjk2e.js:353–366,557–586,697–700`; `pdf-pm8rwgdb.js:75,155–184`; `pdf-2r7htmdp.js:157–162` |
 | H14 | Progress is published as the ephemeral server event `session.tool.progress` `{ sessionID, assistantMessageID, id, metadata }`. It is in `SessionEvent.Definitions`, so a plugin can subscribe to it through `event.subscribe`. Delivery is an asynchronous stream, not ordered against the after-hook | `runner/publish-stream-event.ts:585–596`; `schema/src/session-event.ts:550–557,722`; `plugin/host.ts:706–722` | `schema/src/session-event.ts:551–558,724`; `plugin/host.ts:710` |
@@ -2000,7 +2006,8 @@ component. Until then, `dispatch-input` is the component's only defence.
     the error path or the bundled after-hooks add any (H15's items). The
     result is recorded for that binary only. If the bundle cannot be
     inspected, the reviewer records that. H15 then stays a statement about
-    the package sources, with no binary claim.
+    the package sources, with no binary claim. **Recorded** for
+    `68a16c6e…` and `25c545e4…` in `9313e557`: both match H15's items.
   - **Genuine failures.** Each supported pre-progress refusal (unknown
     agent, primary agent, permission denial, missing Session, not X's
     child, and the depth limit on 2.5.1), and a failure after progress
@@ -2059,7 +2066,7 @@ validated by Loom. None of it is downstream or release evidence.
 | --- | --- | --- | --- |
 | Completed new child and follow-up | Flag string, 1 reported-child mark per completed finish | Same | `1047e6a6` |
 | Pre-progress refusals (unknown or primary agent, missing Session, not X's child, permission denial) | Flag false, paired `error` finish, 0 marks | Same | `1047e6a6` |
-| Depth limit | Flag false, paired `error` finish, 0 marks | Start only: 1 `started` row, no after-hook and no finish, 0 marks (H16) | `1047e6a6`; `728dc70a`, `76b8a66e`, `67dbfc39` |
+| Depth limit | Flag false, paired `error` finish, 0 marks | Start only: before-hook only, no after-hook and no paired finish (`728dc70a`); 1 `started` row with a direct author mark, no finish and 0 reported-child marks (`76b8a66e`) (H16) | 2.5.1: `1047e6a6`. 2.6.1: `728dc70a`, `76b8a66e`; source `67dbfc39`, binary `9313e557` |
 | Failure after progress (non-default Code Mode, H17) | Part metadata names the child, flag false, paired `error` finish, 0 marks | Same | `728dc70a`, `67dbfc39` |
 
 `1047e6a6` was inconclusive only because it lacked the 2.6.1 depth case
@@ -2079,8 +2086,6 @@ real owner and route, must give:
 **Remaining mandatory stock gaps.**
 - S1: a follow-up to a running child, an abort (whether a Loom finish
   exists), and Code Mode in the same message.
-- S-C1e: the static check of each binary by SHA-256 is not recorded.
-  Until it is, H15 stays a statement about the package sources only.
 - S2–S6 and S-D: not covered by these records.
 - The 2.6.1 configuration-change race between selection and execution
   (H16) is untested. It is a residual, not a supported trigger, and no
