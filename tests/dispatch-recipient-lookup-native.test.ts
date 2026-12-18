@@ -1,4 +1,4 @@
-// ARS-023 r7 with amendment 2 (2b1d7dc; contains amendment 1 ed15467, D26 exact text) B3/B4: the PRIVATE, UNCONNECTED component src/dispatch-recipient-lookup.ts, exercised as production code.
+// ARS-023 r7 with amendment 2 (2b1d7dc; contains amendment 1 ed15467, D26 exact text) B3/B4: the PRIVATE component (reached only through the shared reader's `readRecipients`) src/dispatch-recipient-lookup.ts, exercised as production code.
 //
 // WHAT RUNS HERE: the real module (never a copy of its SQL, never a stand-in for it) over disposable in-memory SQLite databases built by the reviewed
 // fixture (tests/helpers/ars023-recipient-lookup-fixture.ts, host DDL byte for byte, `session_v2`/`session_message` reconstructed) on the pinned engine
@@ -48,7 +48,7 @@ const BAD_TEXT: readonly [string, string][] = [
 const EXACT_TEXT: readonly [string, string][] = [["an accented letter", "c_\u00e9"], ["an astral character", "c_\u{1F600}"], ["200 units of astral pairs", "\u{1F600}".repeat(100)], ["a CJK name", "c_\u65e5\u672c"]]
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// Always run: the text, the closed surface and the "unconnected" facts. No engine.
+// Always run: the text, the closed surface and the "reached only through the reader" facts. No engine.
 
 /** sha256 of each statement as the approved ARS-023 r7 amendment 2 text gives it (R4 with its elided row list expanded to the 50 fixed rows). Checked against the Git blob 2b1d7dc by a script outside the repository. R1-R3 are unchanged since 6269c6e. */
 const SPEC_SHA256 = Object.freeze({
@@ -127,10 +127,12 @@ describe("dispatch-recipient-lookup: statements and surface (always run)", () =>
     expect(moduleCode).not.toMatch(/\bdb\.(?:query|run|exec)\(|\.all\(|\.get\(|\.run\(/) // statements are prepared, run with `values`, finalized: never the cached `query` path
   })
 
-  test("UNCONNECTED: no module of src/ and not server.ts imports it; only tests do", () => {
+  test("REACHED ONLY THROUGH THE READER: no module of src/ other than placement-reader.ts, and not server.ts, imports it; nothing in the plugin, a route or capture reaches the reader operation yet", () => {
     const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => file !== "src/dispatch-recipient-lookup.ts")
     const importing = files.filter(file => /dispatch-recipient-lookup/.test(readFileSync(root + file, "utf8"))).sort()
-    expect(importing).toEqual([])
+    expect(importing).toEqual(["src/placement-reader.ts"])
+    // The reader's `readRecipients` is the one use, and no module outside the reader calls it (the consumer, the plugin and the routes use only `read`).
+    expect(files.filter(file => /readRecipients|readReportedRecipients/.test(readFileSync(root + file, "utf8"))).sort()).toEqual(["src/placement-reader.ts"])
     expect(JSON.parse(readFileSync(root + "package.json", "utf8")).exports).toEqual({ ".": "./server.ts", "./server": "./server.ts" })
   })
 })

@@ -2,7 +2,8 @@
  * ARS-023 (r7 with amendment 2, `2b1d7dc`; amendment 1 `ed15467` is contained in it) sections B3 and B4, and the ADR-011 section 8 amendment of ADR-015: the fixed statements R1-R4 of the reported-recipient
  * lookup, the validation of one batch of candidates, the acceptance of the engine's rows, and the projection to "the one reported child, or none".
  *
- * PRIVATE AND UNCONNECTED. Nothing in `src/` imports this module (a test enforces it); it opens no database, reads no file, process or environment
+ * PRIVATE. Only `placement-reader.ts` imports this module (a test enforces it), and it runs it inside the reader's own `readRecipients` snapshot; nothing in the
+ * plugin, a route or capture reaches that operation yet. This module opens no database, reads no file, process or environment
  * value, starts nothing, logs nothing and writes nothing. Importing it performs no I/O. Every effect sits behind the `DispatchSnapshot` the caller
  * supplies: ONE snapshot of a read-only host connection that the ADR-011 reader owns and has already set up (`query_only`, `busy_timeout = 0`,
  * `trusted_schema = 0`, the open transaction). The reader, its latches, the ordering of snapshots, batching across an answer, ADR-013's family
