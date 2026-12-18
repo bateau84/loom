@@ -1,6 +1,6 @@
 import { describe, expect, setSystemTime, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { CandidateIdentity, DispatchPosition, FamilyMember, LookupRead, OwnerRead } from "../src/dispatch-recipient.js"
@@ -141,7 +141,7 @@ function ask(w: World, o: Ask = {}): TimelineAnswer {
   const tracking = o.tracking ?? true
   return w.hist.sessionRetainedTimeline({
     session: X, self: { handle: w.x.handle, title: "Fix cache expiry" }, boundary, limit: o.limit ?? 50,
-    ...(o.after ? { after: o.after } : {}), key: "owner-key", tracking, ...(tracking || o.subject ? { subject: o.subject ?? w.x.subject } : {}),
+    ...(o.after ? { after: o.after } : {}), key: "owner-key", tracking, fingerprints: o.fingerprints ?? { status: "on", keyId: KEY }, ...(tracking || o.subject ? { subject: o.subject ?? w.x.subject } : {}),
     child: id => w.children.get(id)?.subject,
     reads: o.reads ?? { owner: o.owner ?? { status: "admitted", lifetime: w.x.handle }, family: { status: "ok", members: w.members }, lookups: w.lookups(boundary) },
     generations: o.generations ?? w.guard(),
@@ -658,9 +658,10 @@ describe("a child's recipient lifetime: the veto of ADR-014 section 7 at every f
       expect(notes(body).map(n => n.child.handle)).toEqual([next.handle])
       // The same snapshot, mark and position: section 4's fresh table says matched; section 7's veto is what withholds it.
       const snapshot = prepareSession(next.subject.reference, ev(21), [])
-      const item = { eligible: true, position: { kind: "ledger", seq: w.seq(finished.id) }, mark: { fp: fpOf(21), keyId: KEY } } as const
+      const mark = { fp: fpOf(21), keyId: KEY }
+      const item = { eligible: true, position: { kind: "ledger", seq: w.seq(finished.id) }, mark } as const
       expect(classifyFresh(snapshot, item)).toBe("matched")
-      expect(classifyRecipientLifetime(snapshot, item)).toBe("unestablished")
+      expect(classifyRecipientLifetime(snapshot, mark)).toBe("unestablished")
       // Equal ID and generation number never stand for the same generation: a member whose handle is not the admission's own cannot match either.
       w.members.splice(0, 1, { ...w.members[0]!, handle: w.x.handle, lifetime: w.x.handle })
       expect(bound(w).reported_recipient).toBeNull()
@@ -696,8 +697,9 @@ describe("a child's recipient lifetime: the veto of ADR-014 section 7 at every f
     try {
       first.admitX(); first.addChild("ses_c", ms(5), 21); call(first, 10, "a", { id: "ses_c", fp: 21 })
       expect(bound(first).reported_recipient).not.toBeNull()
-      // R7: the admission must be the family read's own member generation. A member carrying any other handle, whatever its ID and generation
-      // number, is not that admission: unestablished, with the call and the child's note kept.
+      // Only the handle half of R7 is checkable here: a member carrying another handle than the admission's generation is not that admission.
+      // That the admission came from THIS answer's own issuance is the owner's obligation (see `TimelineInput.child`) and is not tested here.
+      // The call and the child's note are kept.
       first.members.splice(0, 1, { ...first.members[0]!, handle: first.x.handle, lifetime: first.x.handle })
       expect(bound(first).reported_recipient).toBeNull()
       expect(notes(page(ask(first)))).toHaveLength(1)
@@ -802,24 +804,93 @@ describe("a note's epoch, conflict and qualification are part of the consumed pr
   })
 })
 
-describe("stored replacement evidence survives a null current fingerprint (ADR-014 section 4: epoch is read from the marks)", () => {
+describe("the confirmed key decides the history: missing current, stale-only and mixed keys, and off (ADR-014 d6bf809 sections 2 and 4)", () => {
+  const OLD = new Uint8Array(8).fill(9)
   const asNull = (w: World): TimelineSubject => ({ reference: w.x.subject.reference, cur: null })
+  /** A claim of X whose author mark was computed under another key: what K lost or replaced leaves behind. */
+  const claimUnder = (w: World, seconds: number, statement: string, fp: number, keyId: Uint8Array) =>
+    at(seconds, () => w.store.record(actor(X), undefined, { kind: "claim", statement }, { provenance: "explicit", author: { fp: fpOf(fp), keyId } }))
+  const noteLabels = (body: TimelinePage) => notes(body).map(n => n.attribution)
 
-  test("a known replacement still qualifies the notes with the current read missing; an empty history does not", () => {
+  test("a missing current fingerprint keeps the epoch the marks under the confirmed key show; an empty history shows none", () => {
     const w = open()
     try {
-      w.admitX() // g0 was issued with fingerprint 1, so the history key is known to the registry
-      claim(w, 1, "an earlier lifetime", 9); claim(w, 2, "a later lifetime", 7)
-      w.addChild("ses_c", ms(30))
+      w.admitX(); claim(w, 1, "an earlier lifetime", 9); claim(w, 2, "a later lifetime", 7); w.addChild("ses_c", ms(30))
       const body = page(ask(w, { subject: asNull(w) }))
-      expect(notes(body).map(n => n.attribution)).toEqual(["provisional"])
+      expect(noteLabels(body)).toEqual(["provisional"])
       expect(body.occurrences.filter(o => o.occurrence === "fact").every(o => o.attribution === "provisional")).toBe(true)
     } finally { w.close() }
     const clean = open()
     try {
       clean.admitX(); claim(clean, 1, "one lifetime", 9); clean.addChild("ses_c", ms(30))
-      expect(notes(page(ask(clean, { subject: asNull(clean) }))).map(n => n.attribution)).toEqual([null])
+      expect(noteLabels(page(ask(clean, { subject: asNull(clean) })))).toEqual([null])
     } finally { clean.close() }
+  })
+
+  test("stale-only: marks under a lost key are incomparable, so they qualify nothing and change nothing, with the current read present or missing", () => {
+    for (const subject of [undefined, "null"] as const) {
+      const w = open()
+      try {
+        w.admitX(); for (let i = 0; i < 3; i++) w.addChild(`ses_n${i}`, ms(10 + i))
+        claimUnder(w, 100, "old key A", 9, OLD); claimUnder(w, 101, "old key B", 7, OLD) // epoch 1 under the OLD key only
+        const as = subject ? { subject: asNull(w) } : {}
+        const frozen = w.boundary()
+        table.length = 0
+        expect(noteLabels(page(ask(w, { boundary: frozen, limit: 2, ...as })))).toEqual([null, null])
+        const after = table[0]!
+        claimUnder(w, 102, "old key C", 5, OLD) // a further old-key change is invisible to the confirmed key
+        expect(page(ask(w, { boundary: frozen, limit: 2, after, ...as })).occurrences.length).toBeGreaterThan(0)
+      } finally { w.close() }
+    }
+  })
+
+  test("mixed keys: only the confirmed key's entries count, so a replacement under it qualifies even when the old key shows none, and the old key's never does", () => {
+    const w = open()
+    try {
+      w.admitX(); w.addChild("ses_c", ms(30))
+      claimUnder(w, 1, "old key A", 9, OLD); claimUnder(w, 2, "old key B", 7, OLD) // a replacement under the old key
+      claim(w, 3, "confirmed key", 4) // one entry under the confirmed key
+      expect(noteLabels(page(ask(w, { subject: asNull(w) })))).toEqual([null])
+      claim(w, 4, "confirmed key, changed", 6) // now [4, 6] under the confirmed key
+      expect(noteLabels(page(ask(w, { subject: asNull(w) })))).toEqual(["provisional"])
+    } finally { w.close() }
+  })
+
+  test("off: nothing is read or attributed; tracking without a confirmed key is the caller's bug, never a guessed one", () => {
+    const w = open()
+    try {
+      w.admitX(); claim(w, 1, "history", 9); claim(w, 2, "history", 7); call(w, 10, "a", { id: "ses_c" }); w.addChild("ses_c", ms(10.5))
+      const body = page(ask(w, { tracking: false, subject: w.x.subject, fingerprints: { status: "off" }, reads: { owner: { status: "admitted", lifetime: w.x.handle }, family: { status: "ok", members: w.members }, lookups: { status: "ok", results: [] } } }))
+      expect(body.tracking).toBe(false)
+      expect(body.occurrences.every(o => o.attribution === null)).toBe(true)
+      expect(dispatchOf(body).reported_recipient).toBeNull()
+      expect(() => ask(w, { fingerprints: { status: "off" } })).toThrow(/confirmed fingerprint key/)
+    } finally { w.close() }
+  })
+
+  test("a current fingerprint under another key than the confirmed one is not this instance's read: it classifies nothing, for X and for a child", () => {
+    const w = open()
+    try {
+      w.admitX(); claim(w, 1, "history", 1); call(w, 10, "a", { id: "ses_c" }); const c = w.addChild("ses_c", ms(10.5))
+      expect(dispatchOf(page(ask(w))).reported_recipient).not.toBeNull() // control: the same rows bind under the confirmed key
+      w.children.set("ses_c", { handle: c.handle, subject: { reference: c.subject.reference, cur: { fp: fpOf(21), keyId: OLD } } })
+      expect(dispatchOf(page(ask(w))).reported_recipient).toBeNull()
+      const foreign: TimelineSubject = { reference: w.x.subject.reference, cur: { fp: fpOf(CURRENT), keyId: OLD } }
+      expect(page(ask(w, { subject: foreign })).occurrences.filter(o => o.occurrence === "fact").every(o => o.attribution === "provisional")).toBe(true)
+    } finally { w.close() }
+    // The case that matters: everything is under the lost key (the marks AND the stale current read), which would match if it were accepted.
+    const stale = open()
+    try {
+      stale.admitX(); claimUnder(stale, 1, "old key", CURRENT, OLD)
+      const { finished } = call(stale, 10, "a", { id: "ses_c" }); stale.addChild("ses_c", ms(10.5))
+      stale.db.query("UPDATE session_lifetime_mark SET key_id=? WHERE subject='ledger' AND subject_id=? AND role='reported-child'").run(OLD, stale.seq(finished.id))
+      const c = stale.children.get("ses_c")!
+      stale.children.set("ses_c", { handle: c.handle, subject: { reference: c.subject.reference, cur: { fp: fpOf(21), keyId: OLD } } })
+      const foreignX: TimelineSubject = { reference: stale.x.subject.reference, cur: { fp: fpOf(CURRENT), keyId: OLD } }
+      const body = page(ask(stale, { subject: foreignX }))
+      expect(dispatchOf(body).reported_recipient).toBeNull()
+      expect(body.occurrences.filter(o => o.occurrence === "fact" && (o.fact as { kind: string }).kind === "claim").map(o => o.attribution)).toEqual(["provisional"])
+    } finally { w.close() }
   })
 
   test("the evidence is part of the note's identity: a read that lost the current fingerprint is not the read that had it", () => {
@@ -833,6 +904,97 @@ describe("stored replacement evidence survives a null current fingerprint (ADR-0
       const after = table[0]!
       expect(page(ask(w, { boundary: frozen, limit: 2, after, subject: asNull(w) })).occurrences.length).toBeGreaterThan(0) // same evidence without the current read
     } finally { w.close() }
+  })
+})
+
+describe("recipientLifetime has no position and its veto is independent (ARS-023 18d1d54 D27 R1 to R10)", () => {
+  type Row = { subjectId: number; fp: number; keyId?: Uint8Array }
+  const direct = (id: string, rows: Row[]) => rows.map(row => ({ subject: "ledger", subjectId: row.subjectId, role: "author", sessionId: id, kind: "direct", fp: fpOf(row.fp), keyId: row.keyId ?? KEY, basis: "none", ledgerHw: null }))
+  /** The child's registry reference after one issuance per entry (each a new creation time, so each a new generation), and the prepared snapshot. */
+  function snapshot(gens: Array<Evidence>, cur: Evidence, marks: Row[] = []) {
+    const w = open()
+    try {
+      let last!: Admitted
+      gens.forEach((evidence, index) => { last = w.subject(w.issue("ses_c", ms(5) + index, evidence, w.boundary() + index), evidence) })
+      return prepareSession(last.subject.reference, cur, direct("ses_c", marks))
+    } finally { w.close() }
+  }
+  const mark = (fp: number, keyId = KEY) => ({ fp: fpOf(fp), keyId })
+  const A = ev(20), B = ev(21)
+
+  test("R1 and R2: a first generation and a separable replacement match an equal mark; the earlier lifetime's mark is different", () => {
+    expect(classifyRecipientLifetime(snapshot([A], A), mark(20))).toBe("matched")
+    const sep = snapshot([A, B], B)
+    expect(classifyRecipientLifetime(sep, mark(21))).toBe("matched")
+    expect(classifyRecipientLifetime(sep, mark(20))).toBe("different")
+  })
+
+  test("R3: equal-tag generations A, B, A' are unestablished for an equal mark and different for a comparable unequal one, whatever the history", () => {
+    const veto = snapshot([A, B, A], A)
+    expect(classifyRecipientLifetime(veto, mark(20))).toBe("unestablished")
+    expect(classifyRecipientLifetime(veto, mark(21))).toBe("different")
+    // The veto does not depend on the history being established, empty or in conflict.
+    for (const marks of [[], [{ subjectId: 5, fp: 20 }, { subjectId: 5, fp: 21 }], [{ subjectId: 5, fp: 20 }, { subjectId: 6, fp: 21 }, { subjectId: 7, fp: 20 }]] satisfies Row[][]) {
+      const snap = snapshot([A, B, A], A, marks)
+      expect(classifyRecipientLifetime(snap, mark(20)), JSON.stringify(marks)).toBe("unestablished")
+      expect(classifyRecipientLifetime(snap, mark(21)), JSON.stringify(marks)).toBe("different")
+    }
+  })
+
+  test("a generation whose own issuance is unknown, or an earlier one that is incomparable, is not sep(G): the fresh read does not lift the veto", () => {
+    for (const gens of [[A, null], [{ fp: fpOf(20), keyId: new Uint8Array(8).fill(9) } as Evidence, B]]) {
+      const snap = snapshot(gens, B)
+      expect(classifyRecipientLifetime(snap, mark(21))).toBe("unestablished")
+      expect(classifyRecipientLifetime(snap, mark(20))).toBe("different")
+    }
+  })
+
+  test("R5 and R8: an unestablished or conflicted history gives unestablished for an equal mark and different for an unequal one; another key or no current read is unestablished", () => {
+    const dup = snapshot([A], A, [{ subjectId: 5, fp: 20 }, { subjectId: 5, fp: 21 }])
+    expect(classifyRecipientLifetime(dup, mark(20))).toBe("unestablished")
+    expect(classifyRecipientLifetime(dup, mark(21))).toBe("different")
+    const conflict = snapshot([A], A, [{ subjectId: 5, fp: 20 }, { subjectId: 6, fp: 21 }, { subjectId: 7, fp: 20 }])
+    expect(classifyRecipientLifetime(conflict, mark(20))).toBe("unestablished")
+    expect(classifyRecipientLifetime(conflict, mark(21))).toBe("different")
+    expect(classifyRecipientLifetime(snapshot([A], A), mark(20, new Uint8Array(8).fill(9)))).toBe("unestablished")
+    for (const probe of [mark(20), mark(21)]) expect(classifyRecipientLifetime(snapshot([A], null), probe)).toBe("unestablished")
+  })
+
+  test("R3 over a real Store: a finish before, AT and after openHw is unbound in all three, and the child keeps its one note", () => {
+    const w = open()
+    try {
+      w.admitX()
+      w.addChild("ses_c", ms(5), 21)
+      const replace = (created: number, fp: number) => {
+        const next = w.subject(w.issue("ses_c", created, ev(fp), w.boundary()), ev(fp))
+        w.members.splice(0, 1, { child: "ses_c", lifetime: next.handle, created, handle: next.handle }); w.children.set("ses_c", next)
+        return next
+      }
+      replace(ms(5) + 1, 30) // B
+      call(w, 10, "before", { id: "ses_c", fp: 21 })
+      const last = call(w, 20, "at", { id: "ses_c", fp: 21 })
+      const a2 = replace(ms(5) + 2, 21) // A', equal tags to A: openHw is the ledger boundary now, which is the last finish's seq
+      expect(a2.subject.reference.generations[2]!.openHw).toBe(w.seq(last.finished.id))
+      call(w, 30, "after", { id: "ses_c", fp: 21 })
+      const body = page(ask(w))
+      expect(startOf(body).map((_, i) => dispatchOf(body, i).reported_recipient)).toEqual([null, null, null])
+      expect(notes(body).map(n => n.child.handle)).toEqual([a2.handle])
+      expect(startOf(body).map((_, i) => dispatchOf(body, i).outcome)).toEqual(["completed", "completed", "completed"])
+    } finally { w.close() }
+  })
+
+  test("R10 (static): the reported-child mark is read by (subject, finish seq, role) and no position, openHw or fresh classifier feeds recipientLifetime", () => {
+    const window = readFileSync(join(import.meta.dir, "..", "src", "session-window.ts"), "utf8")
+    const body = window.slice(window.indexOf("export function classifyRecipientLifetime"), window.indexOf("// ---- links and controls"))
+    expect(body.length).toBeGreaterThan(100)
+    expect(classifyRecipientLifetime.length).toBe(2) // (snapshot, mark): there is no position or item to compare
+    const code = body.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")
+    for (const forbidden of [/position/i, /openHw/, /classifyFresh/, /downgrade/i, /numericPosition/]) expect(code, String(forbidden)).not.toMatch(forbidden)
+    const timeline = readFileSync(join(import.meta.dir, "..", "src", "retained-timeline.ts"), "utf8")
+    const recipient = timeline.slice(timeline.indexOf("const recipientClass"), timeline.indexOf("const released = releaseDispatchPage"))
+    expect(recipient).toContain("marks.get(finish.seq)?.reported")
+    expect(recipient.replace(/\/\/.*$/gm, "")).not.toMatch(/position|openHw|classifyFresh/i)
+    expect(timeline).toContain("l.seq=m.subject_id") // the mark rows are joined to the Session's own facts by the finish seq, never by a child ID
   })
 })
 

@@ -333,18 +333,26 @@ export function classifyFresh(snapshot: SessionSnapshot, item: Item): Fresh {
 }
 
 /**
- * `recipientLifetime` (ADR-014 section 7, ARS-023 B9 U3; authority `07228829` at `d6bf809`; dispatcher answer `9e277aed`, pending the architects'
- * reconciliation). The fresh table matches only when the ID is not vetoed, and the veto is section 7's own, not section 4's: a snapshot whose
- * generation G has g >= 1 and is not `sep(G)` (G's fingerprint unknown, or an earlier generation's unknown, under another key, or equal)
- * never matches, at ANY position of the finish: before, at or after `openHw`. Section 7.3's positional downgrade replaces only section 4's
- * table and is not consulted here. The veto reads the registry's own issuance records (G and the generations before it), never the fresh
- * `cur`: it is the same for every finish, so a later fresh read cannot lift it. A first generation (g = 0) and a separable one keep their
- * match; a comparable unequal mark stays different. Nothing here creates a match that `classifyFresh` does not give.
+ * `recipientLifetime` (ADR-014 section 7 at d6bf809, ARS-023 B9 U3 and D27 R1-R10 at 18d1d54). The class of a reported-child mark against the
+ * child's own admission, with NO position: the mark's subject is the finish row, and where that row sits against `openHw` is not an input.
+ * ARS-024 section 7.3's positional downgrade replaces only section 4's author-mark condition and is never consulted here.
+ *
+ * - Unknown current fingerprint, an unusable or other-key mark: unestablished.
+ * - Comparable and unequal: different, whatever the history and whatever the veto below.
+ * - Comparable and equal: matched only when the ID's direct history is established with no conflict AND the veto does not hold; otherwise
+ *   unestablished.
+ * - The veto holds for a generation G with g >= 1 that is not `sep(G)` (G's own fingerprint unknown, or an earlier generation's unknown,
+ *   under another key, or equal). It is read from the registry's issuance records alone, never from the fresh `cur`, and it is independent of
+ *   the history, so an unestablished history or a conflict cannot lift or hide it.
+ * - g = 0 and `sep(G)` keep their match.
+ *
+ * Whether the snapshot is this answer's own issuance of the child is the owner's (R7); nothing here can prove it.
  */
-export function classifyRecipientLifetime(snapshot: SessionSnapshot, item: Item): Fresh {
-  const fresh = classifyFresh(snapshot, item)
-  const { G, generations } = stateOf(snapshot)
-  return fresh === "matched" && G.g >= 1 && !separable(generations, G) ? "unestablished" : fresh
+export function classifyRecipientLifetime(snapshot: SessionSnapshot, mark: unknown): Fresh {
+  const { cur, context, G, generations } = stateOf(snapshot)
+  // `cur` null (no fresh read) compares as unestablished inside `classifyAttribution`, for an equal and an unequal mark alike.
+  const vetoed = G.g >= 1 && !separable(generations, G)
+  return classifyAttribution(cur, mark, context ?? { kind: "unestablished" }, vetoed)
 }
 
 // ---- links and controls (section 9, rules 1 and 2) ----------------------------------------------------------------------------------

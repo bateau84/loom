@@ -52,6 +52,13 @@ const MARK_COLUMNS = "m.subject,m.subject_id,m.role,m.session_id,m.fp,m.key_id,m
 /** One fresh admission of a Session as the answer's own read and `issue` left it: the registry's reference and the fingerprint of that read. */
 export type TimelineSubject = Readonly<{ reference: Reference; cur: Evidence }>
 
+/**
+ * The owner's one decision per instance about fingerprints (ADR-014 section 2, "Decided once"): the CONFIRMED current key ID every mark and
+ * every current fingerprint is compared under, or off (K not loaded). It is supplied, never inferred: not from a generation of a cached
+ * reference, not from the stored marks (K lost or replaced leaves old marks under another key, and those are incomparable, never a history).
+ */
+export type FingerprintKey = Readonly<{ status: "on"; keyId: Uint8Array }> | Readonly<{ status: "off" }>
+
 export type FactOccurrence = Readonly<{
   occurrence: "fact"; dated: boolean; tied: boolean
   attribution: "best-effort" | "provisional" | null
@@ -93,13 +100,22 @@ export type TimelineInput = Readonly<{
   key: string | Uint8Array
   /** The owner's one decision per instance (ARS-025 section 1). False: no mark is read, nothing is attributed and no recipient binds. */
   tracking: boolean
+  /** The confirmed fingerprint key, or off. `tracking: true` requires it on; with it off no history can be read and no mark can match. */
+  fingerprints: FingerprintKey
   /** X's fresh admission. Required when `tracking` is true; with `cur` null (K off, an optional miss) nothing classifies beyond unestablished. */
   subject?: TimelineSubject
   /**
    * A family member's fresh admission, asked only when a recipient lifetime must be decided (B2 step 6.5). Undefined: unestablished.
-   * Downstream requirement (R7): the admission, the member's `handle` in `reads.family` and the generation guard must all come from the SAME
-   * answer. A reference whose generation is not the member's handle, or not its ID's last, never matches; equal ID and `g` are never inferred
-   * to be the same generation. A generation g >= 1 that is not sep(G) never binds a recipient, at any position (ADR-014 section 7).
+   *
+   * HANDOFF TO THE OWNER (ARS-023 D27 R7; not proven here, and not provable from these values). This module checks that the admission names the
+   * child, is its ID's last generation and carries the family member's own handle. It cannot tell WHERE the reference and `cur` came from. The
+   * owner must supply, from the ONE answer's own issuance that admitted the child into E(X) and issued its `FamilyMember.handle`:
+   *   (a) the `Reference` that answer's `issueAnswer` result resolved for that handle, never a cached one;
+   *   (b) the `cur` fingerprint of that answer's own fresh native read of the child, under the confirmed key (a null or other-key `cur`
+   *       classifies nothing, so a cached non-null `cur` must never stand in for a missing fresh one);
+   *   (c) the same answer's `generations` guard, evaluated in the release's synchronous turn.
+   * An equal ID, generation number or handle from another read, answer or registry must be refused before it reaches this call.
+   * An ID with g >= 1 whose generation is not sep(G) never binds, at any finish position (ADR-014 section 7).
    */
   child: (child: string) => TimelineSubject | undefined
   /** N_X, N_F and the released host batches. L_f is read here. */
@@ -151,22 +167,9 @@ function contained<T>(read: () => T): T | undefined {
   }
 }
 
-/**
- * The key the Session's stored direct history is read under when no current fingerprint names one: the latest generation that knows it, else the
- * one key every stored direct mark of the ID carries. Marks under several keys name no key (nothing is guessed): the history is then unestablished.
- */
-function storedKey(reference: Reference, direct: readonly unknown[]): Uint8Array | undefined {
-  for (let index = reference.generations.length - 1; index >= 0; index--) {
-    const generation = reference.generations[index]!
-    const key = generation.keyId ?? generation.cmpKeyId
-    if (key !== null) return key
-  }
-  const keys = new Map<string, Uint8Array>()
-  for (const mark of direct as Array<Record<string, unknown>>) {
-    if (mark.sessionId === reference.id && mark.keyId instanceof Uint8Array) keys.set(Buffer.from(mark.keyId).toString("hex"), mark.keyId)
-  }
-  return keys.size === 1 ? [...keys.values()][0] : undefined
-}
+/** The current fingerprint when it is under the confirmed key; otherwise null, which classifies nothing. */
+const underKey = (cur: Evidence, key: Uint8Array | undefined): Evidence =>
+  cur !== null && key !== undefined && cur.keyId.length === key.length && cur.keyId.every((byte, index) => byte === key[index]) ? cur : null
 
 /** What a note carries when no history was read (no tracking): nothing is established, nothing is qualified. */
 const UNREAD_NOTE: NoteEvidence = { epoch: null, conflict: null, qualified: false }
@@ -207,6 +210,7 @@ export class RetainedTimeline {
     if (input.tracking) {
       if (input.subject === undefined) caller("tracking needs the viewed Session's fresh admission")
       else if (input.subject.reference.id !== input.session) caller("the subject is another Session")
+      if (input.fingerprints.status !== "on") caller("tracking needs the confirmed fingerprint key")
     }
   }
 
@@ -223,7 +227,7 @@ export class RetainedTimeline {
         final = { status: "ok", facts: [] }
       } catch { /* A failed read is a failed L_f, decided with the owner's loss first (precedence 1). */ }
     }
-    const tracked = input.tracking && input.subject !== undefined ? this.prepare(input.subject, direct) : undefined
+    const tracked = input.tracking && input.subject !== undefined ? this.prepare(input.subject, direct, input.fingerprints) : undefined
     const classes = new Map<number, Classification>()
     if (final.status === "ok" && rows.status === "available") {
       const facts = dispatchFacts(rows.rows, marks)
@@ -238,9 +242,9 @@ export class RetainedTimeline {
     const recipientClass = (finish: Readonly<{ seq: number; id: string }>, child: string): Classification => {
       const mark = marks.get(finish.seq)?.reported
       if (!tracked || mark === undefined) return "unestablished"
-      if (!children.has(child)) children.set(child, this.prepareChild(input.child(child), child, memberHandles.get(child)))
+      if (!children.has(child)) children.set(child, this.prepareChild(input.child(child), child, memberHandles.get(child), input.fingerprints.status === "on" ? input.fingerprints.keyId : undefined))
       const snapshot = children.get(child)
-      return snapshot ? classifyRecipientLifetime(snapshot, { eligible: true, position: { kind: "ledger", seq: finish.seq }, mark }) : "unestablished"
+      return snapshot ? classifyRecipientLifetime(snapshot, mark) : "unestablished"
     }
     const released = releaseDispatchPage({ boundary: input.boundary, limit: input.limit, ...(input.after ? { after: input.after } : {}), key: input.key,
       reads: { owner: input.reads.owner, final, family: input.reads.family, lookups: input.reads.lookups }, recipientClass, generations: input.generations,
@@ -260,13 +264,14 @@ export class RetainedTimeline {
     return { kind: "stopped", status: released.status === "page" ? (input.after ? "interrupted" : "unavailable") : stoppedAnswer(released, input.reads.owner, input.after !== undefined) }
   }
 
-  private prepare(subject: TimelineSubject, direct: readonly unknown[]) {
-    const snapshot = prepareSession(subject.reference, subject.cur, direct)
-    // A note is qualified only when ADR-014 section 4 establishes a known replacement of the viewed Session. The stored history is the evidence:
-    // a null current fingerprint (K off, an optional miss) removes only the current comparison, never the epoch the marks already show.
-    const key = subject.cur?.keyId ?? storedKey(subject.reference, direct)
+  private prepare(subject: TimelineSubject, direct: readonly unknown[], fingerprints: FingerprintKey) {
+    const key = fingerprints.status === "on" ? fingerprints.keyId : undefined
+    // A current fingerprint under another key than the confirmed one is not this instance's read: it classifies nothing.
+    const snapshot = prepareSession(subject.reference, underKey(subject.cur, key), direct)
+    // A note is qualified only when ADR-014 section 4 establishes a known replacement of the viewed Session, from the direct history under the
+    // confirmed key alone. A missing current fingerprint removes only the current comparison, never the epoch the marks under that key show.
     const history = key ? directHistory(subject.reference.id, key, direct) : undefined
-    const context = history ? attributionContext(history, subject.cur) : undefined
+    const context = history ? attributionContext(history, underKey(subject.cur, key)) : undefined
     const replaced = context?.kind === "context" && context.knownReplacement
     const note: NoteEvidence = { epoch: history?.kind === "history" ? history.epoch : null, conflict: context?.kind === "context" ? context.conflict : null, qualified: replaced }
     return { snapshot, replaced, note }
@@ -276,12 +281,12 @@ export class RetainedTimeline {
    * A child's snapshot for the lifetime of a reported-child mark. Only the admission that IS the family read's member handle, and is its ID's
    * LAST generation, can match (ADR-014 section 7; R7): equal ID and generation number prove nothing. Anything else is unestablished.
    */
-  private prepareChild(subject: TimelineSubject | undefined, child: string, memberHandle: string | null | undefined): SessionSnapshot | null {
+  private prepareChild(subject: TimelineSubject | undefined, child: string, memberHandle: string | null | undefined, key: Uint8Array | undefined): SessionSnapshot | null {
     if (subject === undefined) return null
     if (subject.reference.id !== child) caller("a child's admission names another Session")
     if (subject.reference.g !== subject.reference.generations.length - 1) return null
     if (memberHandle === undefined || subject.reference.generations[subject.reference.g]!.handle !== memberHandle) return null
-    return prepareSession(subject.reference, subject.cur, this.directMarks(child))
+    return prepareSession(subject.reference, underKey(subject.cur, key), this.directMarks(child))
   }
 
   /** The author and reported-child marks written WITH the Session's own facts at or before the boundary. Nothing is inferred from another row. */
