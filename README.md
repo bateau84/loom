@@ -377,12 +377,22 @@ Limits of what the site shows:
   assigned work succeeded."). Loom has no eligible source for those three, so
   it does not infer an assignment from family, timing or names. In the retained
   Timeline, a start whose tool is exactly `subagent` is labelled "Tool call ·
-  Dispatch started", in its own row at its own time. That label is the only
-  change to the row: it adds no outcome, pairing or child Session to the row,
-  and the finish stays its own "Tool finished" row with its own host status.
-  Entry details, including the links Loom validated when it wrote a start and
-  its finish, are unchanged and keep "Tool started". A start that only this
-  instance witnessed has no tool name and keeps "Tool started".
+  Dispatch started", in its own row at its own time, with one more line,
+  "Host outcome: completed", "Host outcome: error" or "Host outcome: unknown".
+  The outcome is the host status of that start's finish, shown only when the
+  start and the finish pair uniquely in both directions by the same rule that
+  links them in entry details, as Loom's records stand when the page is read.
+  Without such a finish (none yet, an unpaired or an ambiguous one) the line says
+  unknown, which does not mean the call is still running or was refused. It
+  reports what the host said for the call, not whether the assigned work
+  succeeded, and the row still names no child Session or recipient. The finish
+  stays its own "Tool finished" row with its own host status. If a finish is
+  recorded, or a pairing breaks, for a start you have already read, the next
+  page is the changed view and the Session reads again from the start. Entry
+  details, including the links Loom validated when it wrote a start and its
+  finish, are unchanged, say nothing of an outcome and keep "Tool started". A
+  start that only this instance witnessed has no tool name and no outcome, and
+  keeps "Tool started".
 - The journal is not a complete history. Work Loom did not record, other
   instances' unrecorded work and some later activity can be missing. A Session
   with nothing verified says so without claiming that nothing happened.
