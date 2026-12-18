@@ -6,6 +6,7 @@ import { attachLocalMaterial, inspectLocalMeaning, type ReturnedReferenceResolve
 import { FullHistory } from "./history.js"
 import { EngineeringHistory } from "./engineering-history.js"
 import { ReviewRequests } from "./review-requests.js"
+import { writeReportedChildMark, type ReportedChildSeam } from "./reported-child-mark.js"
 import { containUnconfirmedRollback, copyStartMarks, implicitSelection, markCaptureAvailable, SELECTION_NOT_APPLIED, SessionMarkWriteError, writeFocusMark, writePlanMark, writeRecordMarks, type FinishMarkCapture, type RecordMarkCapture, type SessionMarkCapture } from "./session-mark-capture.js"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -537,7 +538,7 @@ export class Store {
    * equal inputs, and elapsed time never disambiguate a reused host call key.
    * The transaction also prevents two writers from claiming the same start.
    */
-  finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true, requested?: FinishMarkCapture): LedgerRecord | undefined {
+  finishObservation(actor: Actor, data: Record<string, unknown>, allowPairing: boolean, recordUnpaired = true, requested?: FinishMarkCapture & ReportedChildSeam): LedgerRecord | undefined {
     const marks = this.captured(requested)
     return this.transaction(() => {
       const key = String(data.correlation_key)
@@ -575,7 +576,11 @@ export class Store {
         { ...data, ...(matched ? { start_id: matched.id } : {}), work_scope: workScope,
           attribution: matched ? "captured-at-start" : `${reason}; not assigned to current work` }, matched?.fingerprint)
       // Only a finish paired to its start has an origin to copy. An unmatched one, whatever the reason, gets no mark.
-      if (marks && matched) copyStartMarks(this.db, matched.id, recorded.id)
+      if (marks && matched) {
+        copyStartMarks(this.db, matched.id, recorded.id)
+        // ADR-014 F3b: the supplied fingerprint of the child this finish reported, judged against the stored finish and start (src/reported-child-mark.ts).
+        if (marks.reportedChild) writeReportedChildMark(this.db, recorded.id, marks.reportedChild)
+      }
       return recorded
     })
   }
