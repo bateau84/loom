@@ -1,25 +1,27 @@
-// F2 groundwork (Action e3d57090). Contract: ADR-014 at 02ffa95 ("F2 Isolated P1 reader fixture", R1-R7) and the mandatory narrow correction 13a45bcb
-// (validated native comparison inputs; the ACTUAL existing admission predicate inside the same transaction before any optional fingerprint access;
-// guarded child positives need `parent_id` and `fork_session_id` as well as `slug` and `time_created`; every latch preserved; no optional-data effect on
-// placement). TEST-ONLY: nothing here is imported by `src/`, and nothing here is a production interface. Every name below is fixture-local. The shared F2
-// reader contract (result shape, how admission reaches the reader, statement text) is NOT settled; see the handback for the exact gaps.
+// F2 groundwork (Action e3d57090). Contract: ADR-014 at a136c15 (rule 3.1, section 7, "F2 Isolated P1 reader fixture", R1-R8), which supersedes 02ffa95; it folds
+// the narrow corrections 13a45bcb (validated native comparison inputs; the ACTUAL existing admission predicate inside the same transaction before any
+// optional fingerprint access; guarded child positives need `parent_id` and `fork_session_id`) and b1750ffb / 1cf29c30 (the native `time.created` is BOUND INSIDE
+// THE SQL PREDICATE, so a mismatching slug is never projected). TEST-ONLY: nothing here is imported by `src/`, and nothing here is a production interface. Every
+// name below is fixture-local. The shared F2 reader contract (result shape, how the shared predicate reaches the reader) is NOT settled; see the handback.
 //
 // What it does. It wraps the real reader's SQLite seam (`PlacementSqlite`, the injection point `bindPlacementReaderOnHost` already offers). The real,
 // unmodified reader performs the whole of ADR-011 sections 3-5 (proof of a live WAL connection, PERSIST_WAL, pragmas, snapshot, placement rows,
 // journal-mode check, COMMIT, finalization, `close(true)`, release check). After the placement rows are read and checked, and before the journal-mode
 // check, the probe does these things INSIDE that same transaction, in this order:
-//   1. Admission. It drives the REAL `createPlacementCheck` (src/dashboard-placement.ts, unchanged) with the caller's native records and a stub reader
-//      that serves exactly the placement rows this snapshot just returned. No admission rule is re-implemented here: native-record validation, the
+//   1. In-snapshot admission. It drives the REAL `createPlacementCheck` (src/dashboard-placement.ts, unchanged) with the caller's native records and a stub
+//      reader that serves exactly the placement rows this snapshot just returned. No admission rule is re-implemented here: native-record validation, the
 //      project / workspace / directory comparison and the "older than native" contradiction all run in that existing code. Nothing optional is touched
-//      unless it says the snapshot is available.
+//      unless it says the snapshot is available. (Production would move the predicate into one shared pure function; here the existing closure is reused.)
 //   2. The declaration check, from the `pragma_table_info('session_v2')` rows the reader already read (no new statement): `slug TEXT`,
 //      `time_created INTEGER`, and for the child variant also `parent_id TEXT`, `fork_session_id TEXT` (ARS-023 R3 / H2). Anything else is "no fingerprint".
-//   3. The fingerprint statement, for the ADMITTED supplied IDs only:
-//        SELECT id, slug, time_created FROM session_v2 WHERE id IN (?, ...)                                   -- 1 to 50 IDs
-//      and, for one (child, parent) pair, the guarded child variant:
-//        SELECT slug, time_created FROM session_v2 WHERE id = ? AND parent_id = ? AND fork_session_id IS NULL
-//      The child text adds `fork_session_id IS NULL`, which ADR-014 section 7 does not spell out (it relies on "a fork has parent_id null"); ARS-023 B4
-//      uses both conditions. A stricter statement can only return fewer rows. The exact text is a fixture choice and is reported as a gap.
+//   3. The fingerprint statement, run once per ADMITTED supplied ID whose native `time.created` is a valid creation time, binding that native value:
+//        SELECT slug FROM session_v2 WHERE id = ? AND time_created = ?
+//      and, for one (child r, parent X) pair with BOTH admitted independently, the guarded child variant (section 7):
+//        SELECT slug FROM session_v2 WHERE id = ? AND time_created = ? AND parent_id = ? AND fork_session_id IS NULL
+//      The creation time is part of the predicate, not a filter after the projection: an incoherent row yields no row, so its slug never leaves SQL.
+//      No row means incoherent or gone, and the two are indistinguishable by design.
+//   4. After close (back in `probe.read`), the EXISTING after-close decision (`createPlacementCheck` over the reader's returned result) is computed. A
+//      fingerprint is released only for an ID that BOTH decisions admitted; any disagreement discards every fingerprint of the call (R8).
 // Both statements are prepared and finalized by the probe, never through the reader's own allowlist (which stays unchanged: `isPlacementSql` refuses them,
 // and a test pins that).
 //
@@ -124,14 +126,13 @@ export const LOOKUP_MAX_IDS = 50
 /** ADR-014 section 1: `slug` is non-empty, at most 256 UTF-16 code units, no U+0000. */
 export const LOOKUP_SLUG_MAX_UNITS = 256
 
-export function lookupSql(count: number): string {
-  if (!Number.isInteger(count) || count < 1 || count > LOOKUP_MAX_IDS) throw new RangeError("the lookup takes 1 to 50 IDs")
-  return `SELECT id, slug, time_created FROM session_v2 WHERE id IN (${Array.from({ length: count }, () => "?").join(", ")})`
-}
-export const CHILD_SQL = "SELECT slug, time_created FROM session_v2 WHERE id = ? AND parent_id = ? AND fork_session_id IS NULL"
-const LOOKUP_SQL: ReadonlySet<string> = new Set([CHILD_SQL, ...Array.from({ length: LOOKUP_MAX_IDS }, (_, index) => lookupSql(index + 1))])
-/** The probe's own, separate, complete list of optional statements: the fingerprint statement per ID count, and the one guarded child statement. */
-export const isLookupSql = (sql: string) => LOOKUP_SQL.has(sql)
+/** ADR-014 rule 3.1: the native `time.created` is bound IN the predicate, so a slug is projected only for a coherent row. */
+export const LOOKUP_SQL = "SELECT slug FROM session_v2 WHERE id = ? AND time_created = ?"
+/** ADR-014 section 7: r, r's native `time.created`, X; the fork filter is explicit. */
+export const CHILD_SQL = "SELECT slug FROM session_v2 WHERE id = ? AND time_created = ? AND parent_id = ? AND fork_session_id IS NULL"
+const OPTIONAL_SQL: ReadonlySet<string> = new Set([LOOKUP_SQL, CHILD_SQL])
+/** The probe's own, separate, complete list of optional statements. */
+export const isLookupSql = (sql: string) => OPTIONAL_SQL.has(sql)
 
 const boundedText = (value: unknown, max: number): value is string => typeof value === "string" && value.length >= 1 && value.length <= max && !value.includes("\u0000")
 /** ADR-014 section 1: `id` matches `uid` (`src/model.ts:11-14`, `^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$`). The existing validator, not a copy. */
@@ -150,16 +151,16 @@ export function declares(columnRows: readonly (readonly unknown[])[], wanted: Re
 }
 
 /**
- * Why an ID has no input. Fixed codes only: a value, a message or a path never appears in an observation. `time_created` is judged FIRST (valid, then equal to
- * the validated native `time.created` of the same Session), and only a coherent time lets the slug be projected at all; so when both fields are faulty the
- * time code is the one reported (a deliberate, tested order). A slug that fails its own check, or follows an incoherent time, is never released.
+ * Why an ID has no input. Fixed codes only: a value, a message or a path never appears in an observation. `no-row` is every case of "the predicate selected
+ * nothing": the ID is gone, or its stored `time_created` is not the native one (incoherent), or it is null or invalid; ADR-014 rule 3.1 does not distinguish
+ * them and neither does this fixture. `native-time-invalid` is the caller's own native fact failing validation, so nothing is bound or run.
  */
-export type LookupAbsent = "id-invalid" | "no-row" | "time-null" | "time-invalid" | "native-time-invalid" | "time-incoherent" | "slug-null" | "slug-invalid"
+export type LookupAbsent = "id-invalid" | "no-row" | "native-time-invalid" | "slug-null" | "slug-invalid"
 export type LookupInputs = Readonly<{ slug: string; timeCreated: number }>
 export type LookupEntry = Readonly<{ id: string; inputs: LookupInputs }> | Readonly<{ id: string; absent: LookupAbsent }>
-/** The lookup rows disagree with what was asked or with the placement rows of the same snapshot. */
-export type LookupContradiction = "row-shape" | "unrequested-row" | "duplicate-row" | "presence-disagreement"
-export type LookupNone = "not-requested" | "admission-unavailable" | "undeclared" | "statement-error" | "contradiction"
+/** A statement answered with more rows than its predicate can select (the id is a primary key), or with a row of the wrong shape. */
+export type LookupContradiction = "row-shape" | "duplicate-row"
+export type LookupNone = "not-requested" | "admission-unavailable" | "admission-disagreement" | "undeclared" | "statement-error" | "contradiction"
 export type LookupObservation =
   /** Placement succeeded and the optional read was coherent: one entry per ADMITTED supplied ID, in supplied order. Others get no entry at all. */
   | Readonly<{ status: "released"; entries: readonly LookupEntry[] }>
@@ -173,17 +174,7 @@ export type ChildObservation =
   | Readonly<{ status: "none"; reason: ChildReason; contradiction?: LookupContradiction }>
   | Readonly<{ status: "withheld"; reason: "placement-unavailable" }>
 
-/** `nativeCreated` is the validated local native fact (`time.created` of the Session's native record). Coherence is judged before the slug is looked at. */
-const classify = (id: string, slug: unknown, created: unknown, nativeCreated: unknown): LookupEntry => {
-  if (created === null) return { id, absent: "time-null" }
-  if (!validTimeCreated(created)) return { id, absent: "time-invalid" }
-  if (!validTimeCreated(nativeCreated)) return { id, absent: "native-time-invalid" }
-  if (created !== nativeCreated) return { id, absent: "time-incoherent" }
-  if (slug === null) return { id, absent: "slug-null" }
-  if (!validSlug(slug)) return { id, absent: "slug-invalid" }
-  return { id, inputs: { slug, timeCreated: created } }
-}
-/** The native `time.created` per native Session ID, unvalidated (classify validates). The existing admission has already refused conflicting duplicates. */
+/** The native `time.created` per native Session ID, unvalidated (the plan validates). The existing admission has already refused conflicting duplicates. */
 export type NativeCreated = ReadonlyMap<string, unknown>
 export const nativeCreatedOf = (records: readonly Record<string, unknown>[]): NativeCreated =>
   new Map(records.flatMap((record): [string, unknown][] => {
@@ -191,44 +182,65 @@ export const nativeCreatedOf = (records: readonly Record<string, unknown>[]): Na
     return typeof record.id === "string" ? [[record.id, typeof time === "object" && time !== null ? (time as Record<string, unknown>).created : undefined]] : []
   }))
 
-export type LookupPlan = Readonly<{ bind: readonly string[]; unique: readonly string[] }>
-/** Narrow input: the ADMITTED IDs, de-duplicated in order. An ID that is not a valid lookup ID is never bound; it keeps its place with `id-invalid`. */
-export const planLookup = (admitted: readonly string[]): LookupPlan => {
-  const unique = [...new Set(admitted)]
-  return { bind: unique.filter(validLookupId), unique }
+/** One planned lookup: either decided without SQL (`absent`) or to be run with its bound native creation time. */
+export type PlanItem = Readonly<{ id: string; absent: LookupAbsent }> | Readonly<{ id: string; created: number }>
+export type LookupPlan = readonly PlanItem[]
+/**
+ * Narrow input: the ADMITTED IDs, de-duplicated in order. An ID that is not a valid lookup ID, or whose validated native creation time is not a valid
+ * creation time, is decided here (`id-invalid`, `native-time-invalid`): it is never bound and no SQL runs for it. Everything else is run with its native value.
+ */
+export const planLookup = (admitted: readonly string[], nativeCreated: NativeCreated): LookupPlan =>
+  [...new Set(admitted)].map((id): PlanItem => {
+    if (!validLookupId(id)) return { id, absent: "id-invalid" }
+    const created = nativeCreated.get(id)
+    return validTimeCreated(created) ? { id, created } : { id, absent: "native-time-invalid" }
+  })
+export const runnable = (plan: LookupPlan): readonly Readonly<{ id: string; created: number }>[] => plan.filter((item): item is { id: string; created: number } => "created" in item)
+
+const contradictionOf = (code: LookupContradiction): { status: "none"; reason: "contradiction"; contradiction: LookupContradiction } => ({ status: "none", reason: "contradiction", contradiction: code })
+/** One `(slug)` row of the predicate, the creation time being the bound one. Only the slug is judged: the row exists only for a coherent time. */
+const entryOf = (id: string, created: number, row: unknown): LookupEntry | LookupContradiction => {
+  if (!Array.isArray(row) || row.length !== 1) return "row-shape"
+  const slug: unknown = row[0]
+  if (slug === null) return { id, absent: "slug-null" }
+  if (!validSlug(slug)) return { id, absent: "slug-invalid" }
+  return { id, inputs: { slug, timeCreated: created } }
 }
+const isContradiction = (value: LookupEntry | LookupContradiction): value is LookupContradiction => typeof value === "string"
 
 /**
- * Pure interpretation of the fingerprint statement's rows. `placementPresent` is the set of IDs the placement rows statement returned in the SAME
- * snapshot, so the two statements must agree on which of the looked-up IDs exist; a disagreement is a contradiction and releases nothing at all.
+ * Pure interpretation of the fingerprint statement, one execution per planned ID: `rowsById` holds each executed ID's rows. A predicate on the primary key
+ * selects at most one row, so two rows, or a row of another shape, is a contradiction that releases nothing for any ID.
  */
-export function interpretLookup(plan: LookupPlan, placementPresent: ReadonlySet<string>, rows: readonly unknown[], nativeCreated: NativeCreated = new Map()): LookupObservation {
-  const contradiction = (code: LookupContradiction): LookupObservation => ({ status: "none", reason: "contradiction", contradiction: code })
-  const requested = new Set(plan.bind)
-  const found = new Map<string, readonly unknown[]>()
-  for (const row of rows) {
-    if (!Array.isArray(row) || row.length !== 3) return contradiction("row-shape")
-    const id: unknown = row[0]
-    if (typeof id !== "string" || !requested.has(id)) return contradiction("unrequested-row")
-    if (found.has(id)) return contradiction("duplicate-row")
-    found.set(id, row)
+export function interpretLookup(plan: LookupPlan, rowsById: ReadonlyMap<string, readonly unknown[]>): LookupObservation {
+  const entries: LookupEntry[] = []
+  for (const item of plan) {
+    if ("absent" in item) { entries.push({ id: item.id, absent: item.absent }); continue }
+    const rows = rowsById.get(item.id) ?? []
+    if (rows.length > 1) return contradictionOf("duplicate-row")
+    if (rows.length === 0) { entries.push({ id: item.id, absent: "no-row" }); continue }
+    const entry = entryOf(item.id, item.created, rows[0])
+    if (isContradiction(entry)) return contradictionOf(entry)
+    entries.push(entry)
   }
-  for (const id of plan.bind) if (found.has(id) !== placementPresent.has(id)) return contradiction("presence-disagreement")
-  const entries = plan.unique.map((id): LookupEntry => {
-    if (!validLookupId(id)) return { id, absent: "id-invalid" }
-    const row = found.get(id)
-    return row ? classify(id, row[1], row[2], nativeCreated.get(id)) : { id, absent: "no-row" }
-  })
   return { status: "released", entries }
 }
 
-/** Pure interpretation of the child statement's rows: none, or exactly one `(slug, time_created)` row. */
-export function interpretChild(id: string, rows: readonly unknown[], nativeCreated: NativeCreated = new Map()): ChildObservation {
+/** Pure interpretation of the child statement for r bound with its native creation time `created`: none, or exactly one `(slug)` row. */
+export function interpretChild(id: string, created: number, rows: readonly unknown[]): ChildObservation {
   if (rows.length === 0) return { status: "released", entry: { id, absent: "no-row" } }
-  if (rows.length > 1) return { status: "none", reason: "contradiction", contradiction: "duplicate-row" }
-  const row = rows[0]
-  if (!Array.isArray(row) || row.length !== 2) return { status: "none", reason: "contradiction", contradiction: "row-shape" }
-  return { status: "released", entry: classify(id, row[0], row[1], nativeCreated.get(id)) }
+  if (rows.length > 1) return contradictionOf("duplicate-row")
+  const entry = entryOf(id, created, rows[0])
+  return isContradiction(entry) ? contradictionOf(entry) : { status: "released", entry }
+}
+
+/**
+ * R8. The in-snapshot admission (computed inside the transaction) and the after-close placement decision must admit the same IDs. A fingerprint is used only
+ * for an ID both decisions admitted; any disagreement discards every fingerprint of the call. `undefined` is a decision of "unavailable".
+ */
+export function sameAdmission(inSnapshot: ReadonlySet<string> | undefined, afterClose: ReadonlySet<string> | undefined): boolean {
+  if (inSnapshot === undefined || afterClose === undefined) return inSnapshot === afterClose
+  return inSnapshot.size === afterClose.size && [...inSnapshot].every(id => afterClose.has(id))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -242,7 +254,7 @@ export type StatementFaults = Readonly<Partial<{
   values: Error
   /** Finalizing throws, after the real finalize ran. */
   finalize: Error
-  /** Replaces the engine's rows (an output the engine would not produce in one snapshot). */
+  /** Replaces the engine's rows of EVERY execution (an output the engine would not produce in one snapshot). */
   rows: (rows: unknown[][]) => unknown[][]
 }>>
 export type ArmedLookup = Readonly<{
@@ -254,6 +266,11 @@ export type ArmedLookup = Readonly<{
   child?: Readonly<{ id: string; parent: string }>
   fingerprint?: StatementFaults
   childFaults?: StatementFaults
+  /**
+   * Native facts the AFTER-CLOSE decision is given instead of `native` (default: the same). Production feeds both decisions from one native read; this
+   * knob only manufactures a disagreement so R8's discard can be exercised. Never used to prove parity.
+   */
+  afterCloseNative?: readonly Record<string, unknown>[]
 }>
 
 /** Faults of the placement connection itself, applied identically to a read with and without the optional statements (R2). */
@@ -280,10 +297,16 @@ export type LookupProbe = Readonly<{
   sqlite: PlacementSqlite
   /** One read. Without `armed` the probe adds nothing: the same wrapped reader, optional statements off. `world` faults apply either way. */
   read(reader: PlacementReader, ids: readonly string[], armed?: ArmedLookup, world?: WorldFaults): ProbeRead
-  /** Optional statements prepared / finalized, their bound parameters, across all reads. */
+  /** Optional statements prepared / finalized, the bound parameters of every execution, across all reads. */
   stats(): Readonly<{ prepared: number; finalized: number; bound: readonly (readonly unknown[])[]; sql: readonly string[] }>
+  /** How many armed reads compared the in-snapshot and after-close decisions (R8). */
+  parityChecks(): number
+  /** The rows the ENGINE returned for each optional execution, before any fault doctored them: what actually crossed out of SQL. */
+  engineRows(): readonly (readonly (readonly unknown[])[])[]
   /** The placement rows the admission predicate was fed in the last armed read, as the reader's own `PlacementRow` shape. */
   lastAdmissionRows(): readonly PlacementRow[] | undefined
+  /** R8: the IDs admitted by the in-snapshot decision and by the after-close decision of the last armed read (`undefined`: that decision was unavailable). */
+  lastAdmitted(): Readonly<{ inSnapshot: readonly string[] | undefined; afterClose: readonly string[] | undefined }>
   /** Connections a leak fault left open, so the test can close them. */
   releaseLeaked(): number
 }>
@@ -304,9 +327,16 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
   let observation: LookupObservation | undefined
   let childObservation: ChildObservation | undefined
   let admissionRows: readonly PlacementRow[] | undefined
+  let admittedInSnapshot: ReadonlySet<string> | undefined
+  let afterCloseAdmitted: ReadonlySet<string> | undefined
+  const engineRows: unknown[][][] = []
+  let parityChecks = 0
 
-  /** Runs one optional statement. Never throws: its failure must not reach the placement result. Returns its finalize failure, which is NOT contained (cleanup is mandatory). */
-  const runStatement = (db: PlacementDatabase, sql: string, params: readonly string[], faults: StatementFaults, onRows: (rows: unknown[][]) => void, onError: () => void): unknown => {
+  /**
+   * Prepares one optional statement and executes it once per parameter set. Never throws: its failure must not reach the placement result. Returns its finalize
+   * failure, which is NOT contained (cleanup is mandatory). `onRows` gets the rows of every execution, in order.
+   */
+  const runStatement = (db: PlacementDatabase, sql: string, paramSets: readonly (readonly (string | number)[])[], faults: StatementFaults, onRows: (rows: unknown[][][]) => void, onError: () => void): unknown => {
     let statement: PlacementStatement | undefined
     let finalizeFailure: unknown
     try {
@@ -315,10 +345,16 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
       statement = db.prepare(sql)
       stats.prepared++
       stats.sql.push(sql)
-      stats.bound.push([...params])
-      if (faults.values) throw faults.values
-      const rows = statement.values(...params)
-      onRows(faults.rows ? faults.rows(rows) : rows)
+      const run = statement.values as (...params: (string | number)[]) => unknown[][] // the engine binds numbers; the reader's own type says strings only (a production gap)
+      const all: unknown[][][] = []
+      for (const params of paramSets) {
+        stats.bound.push([...params])
+        if (faults.values) throw faults.values
+        const rows = run.call(statement, ...params)
+        engineRows.push(rows.map(row => [...row]))
+        all.push(faults.rows ? faults.rows(rows) : rows)
+      }
+      onRows(all)
     } catch {
       onError()
     } finally {
@@ -338,25 +374,32 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
     return rows
   }
 
-  /** Step 1: the EXISTING admission over this snapshot's rows, called in this transaction. */
-  const admit = (arm: ArmedLookup, asked: readonly string[], raw: readonly (readonly unknown[])[]): ReadonlySet<string> | undefined => {
-    const rows = mapRows(raw)
-    admissionRows = rows
-    if (!rows) return undefined
+  /**
+   * The EXISTING admission (`createPlacementCheck`) over `result` for `native`. `result` is served once, for exactly the IDs it was read for; any other ask
+   * is an unavailable source (fail closed). In-snapshot it is the rows this transaction just read; after close it is the reader's returned result.
+   */
+  const decide = (arm: ArmedLookup, native: readonly Record<string, unknown>[], asked: readonly string[], result: PlacementResult): ReadonlySet<string> | undefined => {
     let served = false
     const stub: PlacementReader = {
       engine: { sqliteVersion: "stub" },
-      // Serves ONLY the snapshot just read, once, for exactly the IDs it was read for; any other ask is an unavailable source (fail closed).
       read: ids => {
         if (served || !sameList(ids, asked)) return { available: false, reason: "invalid-ids", latched: false, evidence: {} }
         served = true
-        return { available: true, rows, evidence: {} }
+        return result
       },
       dispose: () => {},
       state: () => "ready",
     }
-    const verdict = createPlacementCheck({ reader: () => stub, projectID: arm.projectID, report: () => {} })(arm.native)
+    const verdict = createPlacementCheck({ reader: () => stub, projectID: arm.projectID, report: () => {} })(native)
     return verdict.available ? verdict.admitted : undefined
+  }
+
+  /** Step 1: the admission inside this transaction, over this snapshot's rows. */
+  const admit = (arm: ArmedLookup, asked: readonly string[], raw: readonly (readonly unknown[])[]): ReadonlySet<string> | undefined => {
+    const rows = mapRows(raw)
+    admissionRows = rows
+    if (!rows) return undefined
+    return decide(arm, arm.native, asked, { available: true, rows, evidence: {} })
   }
 
   const runOptional = (db: PlacementDatabase, asked: readonly string[], raw: readonly (readonly unknown[])[], columns: readonly (readonly unknown[])[]): unknown => {
@@ -364,34 +407,39 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
     const arm = armed
     const failures: unknown[] = []
     const admitted = admit(arm, asked, raw)
+    admittedInSnapshot = admitted
     if (!admitted) {
       observation = { status: "none", reason: "admission-unavailable" }
       childObservation = arm.child ? { status: "none", reason: "admission-unavailable" } : { status: "none", reason: "not-requested" }
       return undefined
     }
-    const present = new Set(raw.map(row => row[0] as string))
     const created = nativeCreatedOf(arm.native)
-    // Fingerprint statement: ADMITTED supplied IDs only, in supplied order.
-    const order = asked.filter(id => admitted.has(id))
+    // Fingerprint statement: ADMITTED supplied IDs only, in supplied order, each bound with its own validated native creation time.
     if (!declares(columns, FINGERPRINT_DECLARATIONS)) observation = { status: "none", reason: "undeclared" }
     else {
-      const plan = planLookup(order)
-      if (plan.bind.length === 0) observation = { status: "released", entries: plan.unique.map(id => ({ id, absent: "id-invalid" as const })) }
+      const plan = planLookup(asked.filter(id => admitted.has(id)), created)
+      const todo = runnable(plan)
+      if (todo.length === 0) observation = interpretLookup(plan, new Map())
       else {
-        const failure = runStatement(db, lookupSql(plan.bind.length), plan.bind, arm.fingerprint ?? {}, rows => { observation = interpretLookup(plan, present, rows, created) }, () => { observation = { status: "none", reason: "statement-error" } })
+        const failure = runStatement(db, LOOKUP_SQL, todo.map(item => [item.id, item.created]), arm.fingerprint ?? {}, all => {
+          observation = interpretLookup(plan, new Map(todo.map((item, index) => [item.id, all[index]!])))
+        }, () => { observation = { status: "none", reason: "statement-error" } })
         if (failure !== undefined) failures.push(failure)
       }
     }
-    // Guarded child variant: r AND the dispatching Session X must each be admitted, independently, in this same snapshot.
+    // Guarded child variant: r AND the dispatching Session X must each be admitted, independently, in this same snapshot; r's native creation time is bound.
     if (!arm.child) childObservation = { status: "none", reason: "not-requested" }
     else if (!validLookupId(arm.child.id) || !validLookupId(arm.child.parent)) childObservation = { status: "none", reason: "invalid-ids" }
     else if (!admitted.has(arm.child.id)) childObservation = { status: "none", reason: "not-admitted" }
     else if (!admitted.has(arm.child.parent)) childObservation = { status: "none", reason: "parent-not-admitted" }
     else if (!declares(columns, CHILD_DECLARATIONS)) childObservation = { status: "none", reason: "undeclared" }
     else {
-      const id = arm.child.id
-      const failure = runStatement(db, CHILD_SQL, [id, arm.child.parent], arm.childFaults ?? {}, rows => { childObservation = interpretChild(id, rows, created) }, () => { childObservation = { status: "none", reason: "statement-error" } })
-      if (failure !== undefined) failures.push(failure)
+      const id = arm.child.id, parent = arm.child.parent, nativeTime = created.get(id)
+      if (!validTimeCreated(nativeTime)) childObservation = { status: "released", entry: { id, absent: "native-time-invalid" } }
+      else {
+        const failure = runStatement(db, CHILD_SQL, [[id, nativeTime, parent]], arm.childFaults ?? {}, all => { childObservation = interpretChild(id, nativeTime, all[0]!) }, () => { childObservation = { status: "none", reason: "statement-error" } })
+        if (failure !== undefined) failures.push(failure)
+      }
     }
     return failures[0]
   }
@@ -465,11 +513,25 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
       observation = undefined
       childObservation = undefined
       admissionRows = undefined
+      admittedInSnapshot = undefined
+      afterCloseAdmitted = undefined
       let placement: PlacementResult
       try { placement = reader.read(ids) } finally { armed = undefined; world = {} }
       const withheld = { status: "withheld", reason: "placement-unavailable" } as const
-      const lookup = observation as LookupObservation | undefined
-      const child = childObservation as ChildObservation | undefined
+      let lookup = observation as LookupObservation | undefined
+      let child = childObservation as ChildObservation | undefined
+      if (arm && placement.available) {
+        // R8. The existing after-close decision, over what the reader returned; both decisions must admit the same IDs or nothing is used.
+        afterCloseAdmitted = decide(arm, arm.afterCloseNative ?? arm.native, ids, placement)
+        parityChecks++
+        // With one native read feeding both decisions (the production shape) a difference is a defect of the fixture or of the reader's rows, never an outcome:
+        // fail the test that caused it, on whatever fixture it is. Only a manufactured disagreement (`afterCloseNative`) may differ.
+        if (!arm.afterCloseNative && !sameAdmission(admittedInSnapshot, afterCloseAdmitted)) throw new Error(`R8 violated: in-snapshot ${JSON.stringify(admittedInSnapshot && [...admittedInSnapshot])} vs after-close ${JSON.stringify(afterCloseAdmitted && [...afterCloseAdmitted])}`)
+        if (!sameAdmission(admittedInSnapshot, afterCloseAdmitted)) {
+          lookup = { status: "none", reason: "admission-disagreement" }
+          child = arm.child ? { status: "none", reason: "admission-disagreement" } : { status: "none", reason: "not-requested" }
+        }
+      }
       return {
         placement,
         lookup: !placement.available ? withheld : lookup ?? { status: "none", reason: "not-requested" },
@@ -477,6 +539,9 @@ export function createLookupProbe(rec: Recorder, options: { engineVersion?: stri
       }
     },
     stats: () => ({ prepared: stats.prepared, finalized: stats.finalized, bound: stats.bound.map(params => [...params]), sql: [...stats.sql] }),
+    parityChecks: () => parityChecks,
+    engineRows: () => engineRows.map(rows => rows.map(row => [...row])),
+    lastAdmitted: () => ({ inSnapshot: admittedInSnapshot && [...admittedInSnapshot], afterClose: afterCloseAdmitted && [...afterCloseAdmitted] }),
     lastAdmissionRows: () => admissionRows,
     releaseLeaked() {
       let closed = 0
