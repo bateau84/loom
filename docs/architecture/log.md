@@ -8,6 +8,7 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Recorded the F5 capture implementation in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) Confirmation (`51872eb`, `69eb89f` over `35a03b8`). Section 14 is implemented as an isolated qualification composition, default off: one registry and one roots-source bridge per plugin lifetime beside the witness, a capture module that takes one observation, one snapshot and at most one issuance per event, and a paired finish that takes its start's binding. The Confirmation lists the evidence of one offline run and what it does not show; the integration gate still waits for independent review and the critic's decision. No requirement, wire body or section 14 text changed.
 - Corrected [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 14 for critic QA `f596b8f0`, concern `7d649ff1` (named by reference correction `1bd0456c`), at `4416f5e`.
   - Section 14.4 decides the binding by transition alone. An admitted read with lookup `absent`, or `slug` with a null `cur`, is issued: T1 or T4 binds with no author mark, as in the approved model (`1455dc5` `tests/ars024/model.ts:299–301`). This keeps O3 qualification for a generation whose `fp` is null.
   - T3 (issued, keeps the generation, unbound) and a refused read (no registry change, unbound) are separate rows.
