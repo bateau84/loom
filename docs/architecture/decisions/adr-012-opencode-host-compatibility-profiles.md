@@ -261,11 +261,11 @@ Each serving process is judged by itself.
 | --- | --- |
 | A reviewed build installed by npm, Bun, pnpm, a copied file, a renamed file, a symlinked launcher or a wrapper that `exec`s it, anywhere, with any `PATH` order | Admitted when the other checks pass: the bytes are the reviewed ones. |
 | `--standalone` with another installation first on `PATH` | The child is the launcher's own executable: `selfCommand()` returns `process.execPath` (`packages/cli/src/util/process.ts:5–11`, identical at both tags), so `PATH` does not choose it. |
-| An executable whose file name is `bun`, `node` or `nodejs` (any case, any extension) | Upstream treats it as a runtime and starts the child with an extra entry-point argument (`util/process.ts:6–10`). The launch check refuses it as `unsupported-launch`. Stated limit, not tested; see "Open questions". |
+| An executable whose file name is `bun`, `node` or `nodejs` (any case, any extension) | Upstream treats it as a runtime and starts the child with an extra entry-point argument (`util/process.ts:6–10`). The launch check refuses it as `unsupported-launch` because the serving process's own command line is not `serve --stdio`, not because of the name. Not tested with a runtime-named executable; see "Open questions". |
 | The same version from another origin (rebuild, distribution package built from source, unreviewed official variant such as a baseline or musl build) | `artifact` until a reviewed build entry is added. |
 | Two versions on one shared database | The newer host migrates at start; the older host's reads then find newer migrations and are refused (`migration-inventory`). |
 | Upgrade 2.5.1 → 2.6.1 | 2.6.1 migrates at start and is admitted (H4). |
-| Rollback 2.6.1 → 2.5.1 on a database 2.6.1 migrated | Refused (`migration-inventory`) while the database carries 2.6.1 migrations. Loom never changes the database. Whether 2.5.1 starts on it is upstream behavior, not established. |
+| Rollback 2.6.1 → 2.5.1 on a database 2.6.1 migrated | Refused (`migration-inventory`) while the database carries 2.6.1 migrations. Loom never changes the database. Stock 2.5.1 was observed to start and bind on one disposable database that 2.6.1 had migrated, with the reader refusing that way (H4 native, record `d887b025`); that is one observation, not a statement about every database. |
 | An older Loom on 2.6.1 | `artifact`, as observed (`8e19790d`). |
 | A version with no profile | `unsupported-host`; **Catalog unavailable** until a Loom release adds a profile. |
 
@@ -298,16 +298,18 @@ that disagrees with the matched build.
   them on other evidence; BR-011 already excludes database structure as that
   evidence, so B would need a new basis and an owner decision. Until decided, A
   applies.
-- **Runtime-named executables (requirements owner).** BR-011 says the file
-  name must not affect access for an otherwise compatible host. An executable
-  named `bun`, `node` or `nodejs` follows a different upstream launch path
-  (section 3). Loom refuses it rather than widen the launch form; the
-  requirements owner should confirm this counts as not "otherwise compatible",
-  or ask for that case to be designed.
-- **"Otherwise compatible" means a reviewed build.** A rebuild of the same tag
-  is not reviewed code. The requirements owner should confirm that reading of
-  BR-011's "package manager" clause: package managers that install the reviewed
-  bytes are supported; ones that rebuild are not.
+- **Clarified by the requirements owner: what "otherwise compatible" excludes.**
+  The BR-011 owner (session `ses_d79b71a3cffeQSnnndSxx08zkC`)
+  clarified BR-011's "an otherwise compatible host" for two cases.
+  An executable named `bun`, `node` or `nodejs` follows a different upstream
+  launch path (section 3): its child gets an extra entry-point argument, so the
+  actual launch form is not `serve --stdio` and may be refused as
+  `unsupported-launch`. A rebuilt package has bytes that were not reviewed and
+  may be refused as `artifact`. In both cases the reason is the actual launch
+  form or the unreviewed bytes, never an executable name or path, and package
+  managers that install the reviewed bytes stay supported. There is no fallback
+  for either case: it is P-1 above, which stays pending. This replaces the
+  earlier request that the owner confirm this reading.
 
 ## Consequences
 
@@ -491,9 +493,12 @@ qualification, until resolved; none is waived):
    evidence for those cases, not a general proof.
 3. P-1 (anything without a reviewed entry) stays pending; until decided there
    is no fallback.
-4. The requirements owner has not confirmed that runtime-named executables and
-   rebuilt packages fall outside BR-011's "otherwise compatible host". Until
-   then they stay refused, and that is recorded as a limit, not as path policy.
+4. The former requirement question is clarified by the BR-011 owner (session `ses_d79b71a3cffeQSnnndSxx08zkC`):
+   an actual unsupported launch form (for example a runtime-named executable's
+   child) and unreviewed rebuilt bytes may be refused, never for a name or
+   path, and there is no P-1 fallback. They stay refused as `unsupported-launch`
+   and `artifact`. A runtime-named executable has not been run against a stock
+   host: it is a stated limit, not a tested one.
 5. Implementation exists in the local candidate (`f37733f`) but is not
    published, independently accepted as a whole, installed or activated. At the
    published baseline `449df227` it did not exist. The migration planned by
