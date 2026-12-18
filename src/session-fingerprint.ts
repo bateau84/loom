@@ -1,5 +1,5 @@
 /**
- * ADR-014 (revision 02ffa95) sections 1 and 4, F1 core: input validation, canonical encoding, keyed comparison and classification of
+ * ADR-014 (revision a136c15) sections 1 and 4, F1 core: input validation, canonical encoding, keyed comparison and classification of
  * private Session fingerprints. Pure: keys and marks are supplied by the caller, and nothing here stores, loads, creates or rotates a
  * key, reads or writes a mark, captures, routes, issues a handle or touches a database.
  *
@@ -7,7 +7,7 @@
  *   key_id = HMAC-SHA256(K, "loom.key-id.v1")[0..8]
  *   field  = u32-big-endian UTF-8 byte length || UTF-8 bytes   (time_created is its decimal string)
  *
- * The domain tags are mixed in as raw bytes, without a length prefix (ADR-014 shows them as literals outside `field`).
+ * Domain tags are raw ASCII bytes first, with no length prefix or separator; `key_id` is the tag alone, with no field (ADR-014 section 1).
  *
  * A fingerprint is best-effort evidence, never proof. A missing, invalid or incomparable input is never turned into a difference or a
  * match: it yields no fingerprint, or "unestablished". Results carry no key, fingerprint, id or slug in any diagnostic (OC-003): a
@@ -33,7 +33,7 @@ export type FingerprintResult =
   | Readonly<{ kind: "fingerprint"; fingerprint: SessionFingerprint }>
   | Readonly<{ kind: "none"; reason: FingerprintUnavailableReason }>
 /**
- * `equal` is only the comparison step: it is not "matched" until `classifyAttribution` has applied the recurrence conflict.
+ * `equal` is only the comparison step: it is not "matched" until `classifyAttribution` has applied the conflict and live-mismatch rules.
  * `unestablished` covers every mark that is missing, malformed or made under another key.
  */
 export type FingerprintComparison = "equal" | "different" | "unestablished"
@@ -90,22 +90,27 @@ function usableFingerprint(value: unknown): SessionFingerprint | undefined {
 
 // ---- ADR-014 section 4: recurrence and classification (synthetic marks in, verdicts out; no Store) ----
 
+/** One run of equal fingerprints in ledger order: the fingerprint and the `seq` of the run's first direct mark. */
+export type HistoryEntry = Readonly<{ fp: Uint8Array; firstSeq: number }>
+
 /**
  * The stored direct history of one Session ID under one key: its direct ledger-author marks in ledger `seq` order, adjacent repeats
- * collapsed. `entries` are the distinct consecutive fingerprints. `epoch` is their number of changes. `knownReplacement` is stored
- * evidence only (`epoch >= 1`); the answer's own current fingerprint is evaluated separately by `attributionContext`.
+ * collapsed into runs. Each entry keeps its `firstSeq`, so a later change point can be placed without re-reading marks. The entries
+ * themselves are kept (not only counts): [A, B] and [C, B] share `epoch`, `last` and `recurrence`, yet current A differs between them.
+ * `epoch` is the number of changes, `last` the final entry, `recurrence` whether a fingerprint recurs after a different one in stored
+ * evidence alone. The answer's own current fingerprint is evaluated separately by `attributionContext`.
  * `unestablished` means the supplied marks cannot give a trustworthy order, so no match may rest on them.
  */
 export type DirectHistory =
-  | Readonly<{ kind: "history"; keyId: Uint8Array; entries: readonly Uint8Array[]; epoch: number; knownReplacement: boolean; conflict: boolean }>
+  | Readonly<{ kind: "history"; keyId: Uint8Array; entries: readonly HistoryEntry[]; epoch: number; last: HistoryEntry | undefined; recurrence: boolean }>
   | Readonly<{ kind: "unestablished" }>
 
 /**
  * Only marks that are `subject: "ledger"`, `role: "author"`, `kind: "direct"` and name `sessionId` count. Everything else is not
  * history: focus and Plan marks have no ledger `seq`, copied marks (however late) describe an earlier occurrence and must not imitate a
  * recurrence, and reference, selection and reported-child roles are not author evidence. Marks under another `keyId` are incomparable
- * and skipped. A qualifying mark that is malformed (no safe positive integer `subjectId`, no usable `fp` or `keyId`), or two that share
- * a `seq`, make the order unknowable, so the whole history is unestablished instead of guessed.
+ * and skipped. A qualifying mark that is malformed (no safe positive integer `subjectId`, no usable `fp` or `keyId`, even under another
+ * key), or two that share a `seq`, make the order unknowable, so the whole history is unestablished instead of guessed.
  */
 export function directHistory(sessionId: unknown, keyId: unknown, marks: readonly unknown[]): DirectHistory {
   if (!usableId(sessionId) || !isBytes(keyId, KEY_ID_BYTES)) return { kind: "unestablished" }
@@ -121,14 +126,16 @@ export function directHistory(sessionId: unknown, keyId: unknown, marks: readonl
   }
   found.sort((a, b) => a.seq - b.seq)
   if (found.some((entry, i) => i > 0 && entry.seq === found[i - 1]!.seq)) return { kind: "unestablished" }
-  const entries: Uint8Array[] = []
-  for (const { fp } of found) {
-    const last = entries[entries.length - 1]
-    if (last === undefined || !timingSafeEqual(last, fp)) entries.push(Uint8Array.from(fp))
+  const entries: HistoryEntry[] = []
+  for (const { seq, fp } of found) {
+    const previous = entries[entries.length - 1]
+    if (previous === undefined || !timingSafeEqual(previous.fp, fp)) entries.push({ fp: Uint8Array.from(fp), firstSeq: seq })
   }
-  const distinct = new Set(entries.map((entry) => Buffer.from(entry).toString("hex")))
-  const epoch = Math.max(0, entries.length - 1)
-  return { kind: "history", keyId: Uint8Array.from(keyId), entries, epoch, knownReplacement: epoch >= 1, conflict: distinct.size < entries.length }
+  const distinct = new Set(entries.map((entry) => Buffer.from(entry.fp).toString("hex")))
+  return {
+    kind: "history", keyId: Uint8Array.from(keyId), entries, epoch: Math.max(0, entries.length - 1),
+    last: entries[entries.length - 1], recurrence: distinct.size < entries.length,
+  }
 }
 
 /** What one answer may conclude about an ID: the stored history extended, for this answer only, by its current fingerprint. */
@@ -137,28 +144,32 @@ export type AttributionContext =
   | Readonly<{ kind: "unestablished" }>
 
 /**
- * Evaluates `current` separately from the stored history and never writes it back. A current fingerprint that differs from the last
- * stored entry is a known replacement for this answer. If it also equals an earlier entry it is a recurrence (stored [A, B] with current
- * A reads as A, B, A), so a mark equal to it is a conflict, not a match: an old A is never re-attributed to a later A. A current
- * fingerprint that is absent, malformed or under another key adds nothing. No stored entry means no history for current to differ from.
+ * Evaluates `current` separately from the stored history and never writes it back. Known replacement: `epoch >= 1`, or current differs
+ * from `last`. Conflict: stored `recurrence`, or current differs from `last` and equals an earlier entry (stored [A, B] with current A
+ * reads as A, B, A, so an old A is never re-attributed to a later A). Current counts only under the history's key and only against a
+ * non-empty history: an empty history is never a mismatch, and an absent, malformed or other-key current adds nothing.
  */
 export function attributionContext(history: DirectHistory, current: unknown): AttributionContext {
   if (history.kind !== "history") return { kind: "unestablished" }
   const target = usableFingerprint(current)
-  const last = history.entries[history.entries.length - 1]
+  const last = history.last
   const comparable = target !== undefined && last !== undefined && timingSafeEqual(target.keyId, history.keyId)
-  const differsFromLast = comparable && !timingSafeEqual(target.fp, last)
-  const recurs = differsFromLast && history.entries.some((entry) => timingSafeEqual(entry, target.fp))
-  return { kind: "context", knownReplacement: history.knownReplacement || differsFromLast, conflict: history.conflict || recurs }
+  const differsFromLast = comparable && !timingSafeEqual(target.fp, last.fp)
+  const recurs = differsFromLast && history.entries.some((entry) => timingSafeEqual(entry.fp, target.fp))
+  return { kind: "context", knownReplacement: history.epoch >= 1 || differsFromLast, conflict: history.recurrence || recurs }
 }
 
 /**
  * The ADR-014 section 4 table for one mark against one target, both fingerprints of the same ID. Missing, incomparable or foreign-shaped
- * evidence is unestablished; comparable and unequal is different whatever the history; comparable and equal is matched only when the
- * history is trustworthy and the ID has no conflict. A match is best-effort continuity, never proof.
+ * evidence is unestablished; comparable and unequal is different whatever the history or live mismatch; comparable and equal is matched
+ * only when the history is trustworthy, the ID has no conflict and no live mismatch. `liveMismatch` is the caller's in-memory
+ * observation for this ID (never persisted here); only a literal `false` allows a match, so a missing value fails closed.
+ * A match is best-effort continuity, never proof.
  */
-export function classifyAttribution(target: unknown, mark: unknown, context: AttributionContext): "matched" | "different" | "unestablished" {
+export function classifyAttribution(
+  target: unknown, mark: unknown, context: AttributionContext, liveMismatch: boolean,
+): "matched" | "different" | "unestablished" {
   const comparison = compareFingerprints(target, mark)
-  if (comparison === "equal") return context.kind === "context" && !context.conflict ? "matched" : "unestablished"
+  if (comparison === "equal") return context.kind === "context" && !context.conflict && liveMismatch === false ? "matched" : "unestablished"
   return comparison
 }
