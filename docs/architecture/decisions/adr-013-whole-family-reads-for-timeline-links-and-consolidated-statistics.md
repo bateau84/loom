@@ -32,10 +32,12 @@ critic follow-up `fb647e69` with concern `30fb03e9`).
   depend on a descendant join through that parent become own-only.
 - **Fixed limits.** C = 2,000 and R_max = 20,000 are requirements, not
   proposals.
-- **Handles.** ADR-014's stateless sealed Session handles (67–226
-  characters) with optional evidence (67–110; BR owner X2; ARS-022
-  amendment A1): one handle per lifetime between detected live changes,
-  no owner map and no capacity cutoff.
+- **Handles.** Today's 64-hex Session handles, one per lifetime between
+  detected live changes, issued per generation by
+  [ARS-024](../spec/ars-024-session-reference-registry.md)'s in-memory
+  registry with no capacity cutoff (BR owner X2). ADR-014 section 6's
+  sealed handles and evidence, and ARS-022 amendment A1's sealed wire, are
+  withdrawn.
 - **Dispatch split** (ARS-023 `6269c6e` N4) in rule 5, and every mounted
   page state pinned in rule 8 (QA `b09ab709`).
 - **Occurrence identity** now includes a fact's outcome in DS-004's terms
@@ -147,13 +149,13 @@ If X has a **known replacement** (ADR-014 section 4):
 - [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
   no new source, capture, retention or export.
 - Not satisfied here: call binding (dispatch architect, with ADR-014
-  section 7); the ARS-022 sealed-token wire amendment; installed proof.
+  section 7); ARS-024's registry (replacing the withdrawn ARS-022 sealed-token amendment); installed proof.
 
 ## Depends on
 
 - [ADR-004](adr-004-local-host-session-catalog-without-pairing.md): catalog,
-  step paging, continuation handles. Rule 8 replaces its Session handles
-  with ADR-014's sealed tokens.
+  step paging, continuation handles. Rule 8 replaces its Session-handle
+  issuance with ARS-024's per-generation registry; the wire is unchanged.
 - [ADR-005](adr-005-live-witnessed-session-timeline.md) §B: the witness and
   its fallback (O3), unchanged.
 - [ADR-006](adr-006-session-action-associations-and-plans.md): Actions and
@@ -376,17 +378,17 @@ product qualification):
 ### Handles and reachability
 
 8. **Owner-only, lifetime-bound handles (ADR-014 section 6).**
-   - **Server.** Session handles are sealed with the existing entry-handle
-     construction and carry only the live generation, the creation-time
-     tag and the ID. Optional strength travels as separate evidence
-     (ADR-014 section 6). Handles are 67–226 characters, and the same for
-     one lifetime between detected live changes on every route, whatever
-     an optional read did. Nothing is stored
-     per Session or per visit, so there is no capacity cutoff. Every
-     admitted child gets a handle; a child with an incomplete native record
-     makes the family read unavailable, never shorter. Tokens expire at
-     restart, so O2 lasts until restart.
-   - **Page title and evidence states** (`464d24ea`, QA `b09ab709`). Every
+   - **Server** ([ARS-024](../spec/ars-024-session-reference-registry.md)).
+     Session handles stay 64 lowercase hexadecimal characters. The owner's
+     in-memory registry issues one handle per generation, the same for one
+     lifetime between detected live changes on every route, whatever an
+     optional read did. There is no capacity cutoff; ARS-024 L1 bounds
+     memory by measurement. Every admitted child gets a handle; a child
+     with an incomplete native record makes the family read unavailable,
+     never shorter. Handles end with the owner lifetime (ARS-024 I3), so
+     O2 lasts until then.
+   - **Page title states** (`464d24ea`, QA `b09ab709`; there are no
+     evidence states under ARS-024). Every
      state of a **mounted** name is pinned and never evicted, **however
      many are mounted**. That covers the rail, the parent, the selected
      Session, a full chain of 2,000 notes, statistics members and named
@@ -408,9 +410,9 @@ product qualification):
      that occurrence is no longer at that position with the same identity,
      DS-004's "This view changed" and nearest-control rule applies. A link is
      never replayed.
-   - **ARS-022.** The Session-handle wire changes from 64 hexadecimal
-     characters to the sealed base64url handle (67–226 characters), with
-     optional evidence (ARS-022 amendment A1). The owner and the page ship together.
+   - **ARS-022.** The Session-handle wire is unchanged: 64 hexadecimal
+     characters, with no evidence value. ARS-022 amendment A1's sealed
+     wire is withdrawn; its pinning rule (8.6) stays.
    - **Action handles** have their own bound (`src/session-actions.ts:37,79`)
      and are unaffected.
 
@@ -485,8 +487,8 @@ reached.
    child that no call links to.
 
 **Not needed:** native database columns beyond OC-003's `slug` and
-`time_created`, an index, a delay, or a rail signal. The one wire change is
-ARS-022's sealed Session token. Fingerprint marks are ADR-014's authorized
+`time_created`, an index, a delay, or a rail signal. There is no Session-handle
+wire change (ARS-024). Fingerprint marks are ADR-014's authorized
 persistence.
 
 ## Consequences
@@ -496,7 +498,7 @@ persistence.
   at the budget. A full note chain keeps every visible name. Going over a
   limit is indistinguishable from any other unavailable read. Detected
   replacements are kept apart, and uncertain attribution is qualified
-  (ADR-014). Session tokens are stateless, with no capacity cutoff.
+  (ADR-014). Session handles have no capacity cutoff (ARS-024).
 - **Price.**
   - Each Timeline page recomputes the sequence and reads F.
   - A walk makes up to N_max + 1 native calls.
@@ -515,7 +517,7 @@ persistence.
 - W7 and W8 are ADR-014's.
 
 **S-W cost:** F at 50, 500 and 2,000; a merged page at 2,000 notes; a walk at
-N_max; sealed-token seal and open cost; page memory with C + 2 pinned
+N_max; registry memory per generation (ARS-024 L1); page memory with C + 2 pinned
 states.
 
 **Conformance (implementer, independent reviewer):**

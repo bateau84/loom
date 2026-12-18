@@ -22,19 +22,21 @@ Critic QA `b09ab709` (concerns `82f14f97`, `b5deb003`, `464d24ea`) is folded
 in, with the ruling on F1 increment `6fb52eeb` and ARS-023 `6269c6e`'s
 interfaces N1–N4 (findings in section 10, "Critic follow-up `b09ab709`";
 N1–N4 in section 7).
-**Superseded in part, pending review (critic QA `d8db8b65`, concerns
-`1b356114`, `eb77a495`).** A stateless handle cannot keep one handle per
-lifetime and also carry the issuance baseline that O2 and O3 need, and
-client-carried evidence lets omission widen them.
-[ARS-024](../spec/ars-024-session-reference-registry.md) (proposed)
-replaces, if accepted:
+**Superseded in part by [ARS-024](../spec/ars-024-session-reference-registry.md),
+the operative realization** (critic QA `d8db8b65`, concerns `1b356114`,
+`eb77a495`). A stateless handle cannot keep one handle per lifetime and
+also carry the issuance baseline that O2 and O3 need, and client-carried
+evidence lets omission widen them. ARS-024 replaces:
 - section 4, "Live generations" through E5;
 - section 5's O2 and O3 rows;
-- section 6.
+- section 6, which is **withdrawn**. There is no sealed handle, no
+  evidence value, no K_seal or K_mac, and no `tag_t`, `tag_s`, `m` or
+  issued count. Do not build them.
 
-It does so with an in-memory per-lifetime registry, today's 64-hex
-handles and an executable transition table. Until then, section 6's sealed
-handle and evidence must not be built.
+Session handles stay 64 lowercase hexadecimal characters. An in-memory
+registry, one per owner lifetime, issues one per generation, under an
+executable transition table. Where this ADR's other sections mention the
+withdrawn pieces, ARS-024 governs.
 - ARS-024 section 8 is the **single F2 lookup semantics**. It overrides
   rule 3.1's and section 6's statements where they differ.
 - ARS-024 section 9 adds the release checks for caller X and recipient c
@@ -222,7 +224,8 @@ construction, no AES-SIV, no new dependency.
   must exclude both new tables; the implementer verifies the existing export
   paths.
 
-**Instance keys K_seal and K_mac.** 32 random bytes each, in memory, per
+**Instance keys K_seal and K_mac** (withdrawn with section 6; ARS-024 needs
+no instance key). 32 random bytes each, in memory, per
 process, zeroed on shutdown, as the entry handles already do
 (`src/session-catalog.ts:166–171`). They are used only for Session tokens,
 lifetime tags and O2 match tags (section 6). A restart invalidates all of
@@ -615,7 +618,13 @@ creation (`core/src/session/projector.ts:192,997` at `d98c6c18`;
 
 ## 6. Session tokens: identity handle and optional evidence (BR owner, X2)
 
-The exact wire contract is ARS-022 section 8 (amendment A1).
+**Withdrawn.** [ARS-024](../spec/ars-024-session-reference-registry.md)
+replaces this section: the 64-hex handle stays, issued per generation, and
+there is no evidence value. The text below is kept as the record of the
+rejected design. It has no implementation authority.
+
+The exact wire contract was ARS-022 section 8 (amendment A1), also withdrawn
+except its pinning rule.
 
 **Identity is separate from optional strength** (`f42b854d`, `464d24ea`).
 A Session is named by a **handle** whose content never depends on whether
@@ -824,9 +833,9 @@ ARS-023's V and Y tables are approved by QA `66064575`. Its integration
 still depends on these four answers.
 
 - **N1, the author class of a row inside L_f: confirmed, with a release
-  check** (`eb77a495`). `authorContext` records X's generation from N_X.
-  The final synchronous release requires that generation to be still X's
-  last one. Otherwise X was superseded after N_X, which is an established
+  check** (`eb77a495`). `authorContext` records the handle that N_X's
+  `issue` returned. The final synchronous release requires that handle to
+  be current in the answer's own registry (ARS-024 I3 and section 9). Otherwise X was superseded after N_X, which is an established
   loss (ARS-024 section 9, V19). The same check applies to recipient c
   (V20).
   - **Context.** `authorContext(X, coherentRow(X), L_f)` is built once per
@@ -917,7 +926,7 @@ The BR owner resolved X1–X3 (session `ses_d77b995adffeGs6zx0rkGMS02e`):
 | Item | Resolution | Realized by |
 | --- | --- | --- |
 | X1 | Live-context mismatch invalidation only; no fifth persistent role; after restart, qualify the absent evidence | Section 4, "Live generations"; L5 |
-| X2 | Change the opaque token wire if needed; no new visit cutoff; no bare-ID continuity | Section 6: stateless sealed tokens with the existing construction |
+| X2 | Change the opaque token wire if needed; no new visit cutoff; no bare-ID continuity | ARS-024: 64-hex handles per generation in an uncapped in-memory registry; section 6's sealed tokens are withdrawn |
 | Selection and O2 boundary (later ruling against `d849614`) | Missing tracking preserves normal implicit selection and scoped citations. Only a genuine mismatch for that particular selection blocks inheritance, never an older mismatch; a valid reselection works. After a block, ordinary validation applies, including scoped citations; an explicit Action or reselection restores it. The O2 boundary is not proof by itself: only independently eligible historical ties are kept, and the last supported tie at the detection high-water mark is kept | Rule 3.3; section 4, "Change point"; section 5, O2 and O3 |
 | X3 | No blanket loss of selection outside P1, nor of eligible historical ties. Normal selection and recording are preserved without tracking. An established conflict blocks inheritance (narrowed by the later ruling above to a genuine mismatch for that selection). Independently evidenced historical Action and Plan navigation stays, qualified, with recorded context. Missing marks alone neither revoke O2 or O3 nor establish new ties | Sections 3.3 and 5 |
 
@@ -944,7 +953,7 @@ best-effort limits:
 | No token truncates the catalog | Section 6: every admitted row gets a token; an incomplete record makes the answer unavailable |
 | Witness binding and a delayed finish | Rule 3.1 and O3: per-row bindings, copied from the start |
 | Family note and fact identity | ADR-013 rule 4: epoch, conflict, outcome and tie added |
-| Owner map exhaustion | Section 6: stateless tokens, no table |
+| Owner map exhaustion | ARS-024: no capacity cap; memory is measured by S-W (ARS-024 L1) |
 | Backup verifier prints private BLOB rows | Section 1, "Backup verifiers" |
 | Success field `result.metadata.sessionID`; S-C1 scope | Section 7 and Confirmation |
 
@@ -998,7 +1007,7 @@ mark; legacy ones without a position are shown only while no bound exists.
 | Omitting a row that gets no token | Rejected: a shorter list reads as complete (`30fb03e9`) |
 | Strength class and issued count inside the handle (`a136c15`) | Rejected: an optional miss would mint a weaker handle, or the answer would have to fail (`464d24ea`) |
 | Sealed `fp` in the evidence instead of `m` | Rejected: a persisted fingerprint would sit in browser state, even encrypted. `m` is keyed per instance and compared forward |
-| **Existing entry-handle AES-GCM construction for Session tokens (chosen)** | Fits a fixed maximum, stateless, the same for one lifetime between detected changes, and already in the source |
+| Existing entry-handle AES-GCM construction for Session tokens | Chosen by the second design; **withdrawn** by ARS-024 section 1, because a stateless token cannot carry the issuance baseline. It fitted a fixed maximum, was stateless and the same for one lifetime between detected changes, and was already in the source |
 | Tags derived from K | Rejected: a tag would change at the first write or after key loss (`3d046491`) |
 | Recurrence from all marks | Rejected: copied marks would imitate a conflict |
 | Recipient as family evidence for a known-replacement parent | Rejected: circular, and contrary to BR-012 (`043814e4`, ARS-023 I2) |
@@ -1011,9 +1020,10 @@ mark; legacy ones without a position are shown only while no bound exists.
   admitting read, and a private key whose loss makes every older mark
   unestablished.
 - **Changed by this amendment:**
-  - a one-time ARS-022 wire change: sealed handles of 67–226 characters,
-    plus optional evidence of 67–110 characters;
-  - in-memory live generations, which grow only on detection;
+  - no Session-handle wire change: the sealed handles and evidence this
+    amendment once listed are withdrawn (ARS-024);
+  - an in-memory registry of generations, one per lifetime named, with no
+    cap until the owner lifetime ends (ARS-024 L1);
   - 32 bytes of binding per witnessed row, within the witness's existing
     50,000-row bound;
   - an 8-byte `ledger_hw` on Plan and focus marks.
@@ -1052,6 +1062,10 @@ provides:
 - `tagT`, `tagS`, `o2Tag`, `sealHandle`/`openHandle` and
   `sealEvidence`/`openEvidence` with the existing entry-handle
   construction and supplied keys.
+
+**Under ARS-024:** the last item, K_seal and K_mac are withdrawn and are
+not built. `issuedCount`, `ledgerChangePoint` and `ledgerLowerBound` are
+superseded by ARS-024's window W(G) (see "Under ARS-024" below).
 
 No copied, selection, focus, Plan, reference or reported-child mark is ever
 history. Fixed test vectors are cross-checked by an independent HMAC
@@ -1112,7 +1126,7 @@ and is a correct subset of F1:
 Its header should cite this amendment once committed. Nothing else in
 `dedc9ccf` or `6fb52eeb` conflicts with the pending corrections.
 
-**Under ARS-024 (proposed):**
+**Under ARS-024 (operative):**
 - `issuedCount` and `ledgerChangePoint` of `6fb52eeb` are superseded by
   ARS-024's window W(G). They may be reused only if they reproduce its V1,
   V3, V11 and V14.
@@ -1192,7 +1206,7 @@ creation time, and keeps the five-column fixture for R5 and R7.
 | F1, F2 | As above | **Allowed** |
 | F3a | Key creation, mark table, focus triggers, author, copy, selection and Plan marks, backup verifiers and their documentation | **Isolated preparation allowed**; integration held (three holds above) |
 | F3b | Reported-child capture (section 7) | Held until F2's child variant and ARS-023 integrate |
-| F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted and its pure model passes V1–V36 |
+| F4 | Routes: ARS-024 sections 6 and 7 | **Blocked** until ARS-024 is accepted and its pure model passes V1–V43 |
 | F5 | ARS-024 registry, issuance and witness binding `{id, g}`; return; ADR-013 family identity; ARS-022 server issuance per generation | **Blocked** as F4; cross-Session question-link and Plan-reporter controls follow ARS-024 section 9 (BR owner ruling) |
 | F6 | `recipientLifetime` for ARS-023 | Match rule may be built in isolation; no journal binding until F2–F5 and ARS-023's B2 revalidation are proven |
 

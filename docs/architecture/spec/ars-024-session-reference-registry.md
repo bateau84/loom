@@ -1,18 +1,22 @@
 ---
 type: Architectural Specification
 title: "ARS-024 — Session reference registry: issuance, old and new references, and bounded windows"
-description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T7 (T5 withdrawn), the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V36 that a pure model must pass before further prose revision."
+description: "Executable state-transition contract that replaces ADR-014 sections 4–6's stateless handle and client-carried evidence. A stateless handle cannot keep one handle per lifetime and also carry the issuance baseline that O2 and O3 need; client-carried evidence lets omission, invalid or refreshed values widen O2 and O3. So the owner keeps an in-memory registry of observed Session generations, one per lifetime it names, with set-once baseline fields and no capacity cap, and keeps today's 64-hex handle wire. Issuance transitions T1–T7 (T5 withdrawn), the continuity comparison (same, changed, unverified), route behavior for current, superseded and unknown handles, per-item O2/O3 windows, release checks for caller and recipient, the F2 production lookup interface, and test vectors V1–V43 that a pure model must pass before further prose revision."
 tags: [loom, history, identity, sessions, dashboard, specification]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
 # ARS-024 — Session reference registry
 
-**Status:** Proposed. Not implemented, not reviewed. If accepted, it replaces
-ADR-014 sections 4 ("Live generations", "Bounds"), 5 (the O2 and O3 rows)
-and 6, and ARS-022 amendment A1's wire (sections 8.1–8.5 and 8.7–8.9). It
-keeps A1's page pinning rule (8.6, "Pinning"). Until accepted, ADR-014
-slices F4 and F5 stay blocked. Answers critic QA `d8db8b65` (concerns
+**Status:** Operative realization for implementation. It replaces ADR-014
+sections 4 ("Live generations", "Bounds"), 5 (the O2 and O3 rows) and 6,
+and ARS-022 amendment A1's sealed wire (sections 8.1–8.5 and 8.7–8.9),
+which are withdrawn. It keeps A1's page pinning rule (8.6, "Pinning") for
+title states. The pure model passed V1–V36 at `c698c11` (branch
+`test/ars024-pure-model-e3d57090`: 290 tests, 37 mutants caught); V37–V43,
+added by the third delta below, are not yet in the model. Independent
+critic review of this revision and implemented conformance (see
+Confirmation) are still owed. Answers critic QA `d8db8b65` (concerns
 `1b356114`, `eb77a495`) on ADR-014 `79c8f60`, following `82f14f97`,
 `b5deb003` and `464d24ea`.
 
@@ -49,6 +53,26 @@ grant).
 | F2 fixture: U+FFFD gives absence; a parent time mismatch is absence | 8 | V34, V35 |
 | Release-check precedence against ARS-023 B8 (`2b1d7dc`, integration of `41f7a62`): caller loss first, then a known difference, then interruption; a stop on an otherwise continuing page is Interrupted on a later page and a plain unavailable answer, with no fallback, on a first page | 9 | V36a–V36g |
 | A withheld control still records the target's observation (T1–T4 run); the "This view changed" body carries no handle, and G1's handle appears in later answers | 6, 9 | model trace F5 |
+
+**Delta for the executed model `c698c11`** (handoff gaps, and critic QA
+`993df373` with concerns `702f6c94` and `3eb1c94e`; no new decision or
+grant; the requirements owner's rulings are unchanged; the verified release
+guard of `95b6b3c`, reviewer `9e4e47f1`, is not reopened). The model red
+cases at `eb6b26d` (`tests/ars024/qa-993df373-red-cases.test.ts`) confirm
+each concern; section 10 says how each converts.
+
+| Gap | Ruling | Where | Vectors |
+| --- | --- | --- | --- |
+| G1: restart aliasing of `(id, g)` (model-only; QA `993df373` dismisses it as a production failure) | The production guard is the owner's liveness plus issued handles: one registry per owner lifetime, never cleared and reused; an aborted answer is abandoned; no check compares `(id, g)` across an `await` | 2 (I3), 9 | V37 |
+| G2 and the I3b batching gap (`702f6c94`): equal reads with different pairs, one known and one null fingerprint, a masked later conflict, a mismatch beside a slug | One coherent result per ID. Conflicts are checked across **every** pair of reads; then `mismatch` gives T7; otherwise the **newest** read with a known fingerprint, else the newest read, is the one representative, and all its fields come from that read. Known fingerprints under different key IDs conflict. Same result in every read order | 2 (I3b) | V38–V40 |
+| Stale-equal A→B→A (`702f6c94`): an answer that began before G was created, finishing with a fingerprint equal to G's and to an earlier generation's, received G's handle by T2 | T6 is evaluated **before** T2. A `same` observation with `startObs < G.obs`, for `G.g ≥ 1` and G not separable, is stale: no handle, no binding. When G is separable, the read can only be G's lifetime, so T2 stands | 5 | V42 |
+| V16 versus a comparable unequal mark (`3eb1c94e`) | An unestablished history stops **equal** from meaning matched; a comparable **unequal** mark stays different. Neither gives a link or a control | 7.3 | V16 |
+| Control evidence inputs (`3eb1c94e`) | Rule 2 also needs r eligible in this answer's own read, and r's mark to be its **direct author** mark; a copied, Plan or focus mark never counts. The model's record input carries the mark's kind, and the decision is derived from the inputs | 9 | V23, V27, V43 |
+| Vector input consistency (`3eb1c94e`) | One label per (id, slug, created); `mismatch` or `absent` means `cur` null; a written row or mark has `seq > hPre`; marks are immutable; synthetic robustness inputs are marked and never cited as proof | 10 | V17b, V28 |
+| F2 fixture `9e56b59` still accepts U+FFFD (`3eb1c94e`) | The fixture's slug check and its test move to V34 before F2 is consumed (F2 owner) | 8 | V34 |
+| Statuses the module cannot return | First-page `changed` or `interrupted` gives the plain unavailable body; later-page `unavailable` gives Interrupted; the stop is not consulted | 9 | V41 |
+| Family scan covers consumed recipients | Confirmed for `95b6b3c` (reviewer `9e4e47f1`), with two integration conditions | 9 | V36d, V36e |
+| Stable production interface | Registry and fingerprint capture shapes | 13 | — |
 
 ## What this does and why
 
@@ -170,21 +194,61 @@ Handle64   = 64 lowercase hexadecimal characters, 32 random bytes (today's token
   by T2 and by T3 (owner ruling F3).
   No generation exists without a native creation time: there is no bare-ID
   or provisional generation (BR owner, Q1).
-- **I3.** Handles are unique and are never reused or deleted before
-  restart. A restart (the owner's abort signal) clears everything.
+- **I3. One registry per owner lifetime** (model finding G1). The owner
+  lifetime is the owner's `AbortSignal`, as for today's handles
+  (`src/session-catalog.ts:71–77`).
+  - A registry is created with one signal and is never cleared and
+    reused: there is no reset operation.
+  - After the abort it issues nothing and resolves no handle, and it is
+    then discarded. A new owner lifetime creates a new registry, whose `g`
+    starts at 0 again.
+  - Handles are unique within a registry and are never reused or deleted
+    before the abort.
+  - An answer keeps the one registry it took its first observation from
+    until it ends. It never looks up "the current registry" later.
+  - So a generation index `g` means something only inside one registry.
+    Every check that crosses an `await` compares **handles** (section 9),
+    never `(id, g)`.
 - **I3a. One observation pair.** Every native admission read is one
   **observation**. Immediately before it, in one synchronous step with no
   `await` between, the owner takes `startObs := nextObs++` and reads
   `hPre`. So a later `startObs` never has a lower `hPre`, and T4 never
   sets `closeHw` below the closed generation's `issuedHw`. The Store read
   is synchronous, like `ledgerBoundary()` today
-  (`src/session-journal.ts:297`).
+  (`src/session-journal.ts:297`). A native read that returns several
+  Sessions, such as a family list or the Plan roster, is one observation,
+  shared by every ID it returns.
 - **I3b. One observation per ID per answer.** An answer calls `issue` at
-  most once per ID. If two of its native reads return different records
-  for one ID (a different `created`, or both fingerprints known and
-  different), the whole answer is unavailable and nothing is issued. This
-  follows the existing "native-records-conflict" rule
-  (`src/dashboard-placement.ts:51–53`). Equal records are issued once.
+  most once per ID. Two of its reads for one ID are:
+  - **conflicting** when `created` differs, when both fingerprints are
+    known and differ, or when both are known under different key IDs.
+    Then the whole answer is unavailable and nothing is issued. This
+    follows the existing "native-records-conflict" rule
+    (`src/dashboard-placement.ts:51–53`);
+  - otherwise **equal**, including one known and one null fingerprint.
+
+  One answer gives **one coherent result per ID**, the same in every read
+  order (concern `702f6c94`):
+  1. **Conflict first.** Every pair of the ID's reads is compared, not
+     only each read against the first. Any conflicting pair makes the whole
+     answer unavailable, and nothing is issued for any ID. So [null, A, B]
+     conflicts in every order.
+  2. **Then T7.** If any read's `lookup` is `mismatch`, the ID's result
+     is T7 and nothing is issued for it, in every order. A mismatch is
+     never hidden by an `absent` or `slug` read. A `mismatch` read has
+     `cur` = null (section 8 rule 3); a non-null `cur` with `mismatch` is
+     invalid input and is rejected.
+  3. **Otherwise one representative read:** the **newest** read (highest
+     `startObs`) whose fingerprint is known, or the newest read when none
+     is known. `issue` runs once, with it.
+
+  `cur`, `keyId`, `lookup`, `startObs` and `hPre` all come from the
+  representative read and are never combined across reads. The other
+  reads' observation numbers stay unused. Preferring a known fingerprint
+  keeps the evidence BR-013 says to preserve. Preferring the newest pair
+  follows F3 ("the newer observation wins") and is the least likely to be
+  stale (T6). Taking every field from one read never claims that a
+  fingerprint held before the read that saw it.
 - **I4.** No request field other than the handle is read by any
   transition or window. There is no evidence field.
 - **I5.** Fingerprints stay in owner memory, under the same rules as K
@@ -253,15 +317,29 @@ attribution.
 answer, after admission, for every Session the answer names from its own
 native read. It is the only writer of the registry.
 
-Rows are evaluated in order. `lookup = mismatch` for the ID (section 8)
-is handled first.
+Rows are evaluated in order: T7, T1, T6, T2, T4, T3. `lookup = mismatch`
+for the ID (section 8) is handled first. T6 comes **before** T2 (concern
+`702f6c94`): otherwise an answer that began before G was observed could
+receive G's handle for a read of an earlier, equal-fingerprint lifetime,
+and a capture could bind its row to G.
+- Clause (c) applies only to a non-separable G. When G is separable, every
+  earlier generation has a known, comparable and different fingerprint, so
+  a read equal to G can only be G's lifetime, and T2 stands.
+- Clause (c) does not apply to G0: there is no earlier generation.
+- Cost: an answer that overlaps a real detected change of a non-separable
+  Session is unavailable once, and its retry takes a new `startObs`.
+- An observation that passes T6 either has `startObs ≥ G.obs`, or read a
+  fingerprint that only G has (G separable). Either way its
+  intervening-mark probe concerns the generation it is issued for. When
+  its `hPre` is not above `G.cmpHw`, the probe's range is empty and gives
+  `clear`.
 
 | # | Condition | Effect | Handle returned |
 | --- | --- | --- | --- |
 | T7 | `lookup = mismatch`: the stored creation time is non-null and differs from the native one | none: the native record is stale against the snapshot | as T6 |
 | T1 | `gens[id]` absent | append G0 = {created, fp: cur, keyId, issuedHw: hPre, obs: startObs, lastObs: startObs, baseline: (cur, keyId, hPre) when `cur` is known, openHw: null} | new |
+| T6 | Any of: (a) `rel ≠ same` and `startObs < G.obs` (the answer began before G was created; `0e731254`); (b) `rel = changed` and `startObs < G.lastObs` (a newer answer confirmed G; V21b); (c) `rel = same`, `G.g ≥ 1`, `startObs < G.obs` and G is **not separable** (section 7.1): the read began before the change that created G was observed, and its fingerprint cannot tell G from an earlier generation (`702f6c94`, V42) | none: this answer's observation is stale | none. For the answer's own Session or a list row, the **whole answer is unavailable**, as for ADR-011's "older than native" rule, and a retry takes a new `startObs`. For a cross-Session control target (section 9), only that control is withheld |
 | T2 | `rel = same` | `G.lastObs := max(G.lastObs, startObs)` | `G.handle` |
-| T6 | `rel ≠ same` and `startObs < G.obs` (the answer began before G was created; `0e731254`), **or** `rel = changed` and `startObs < G.lastObs` (a newer answer confirmed G; V21b) | none: this answer's observation is stale | none. For the answer's own Session or a list row, the **whole answer is unavailable**, as for ADR-011's "older than native" rule, and a retry takes a new `startObs`. For a cross-Session control target (section 9), only that control is withheld |
 | T4 | `rel = changed` | `G.closeHw := hPre`; append G′ = {g+1, created, fp: cur, keyId, issuedHw: hPre, obs: startObs, lastObs: startObs, baseline: (cur, keyId, hPre) when `cur` is known, openHw: hPost} | new |
 | T3 | `rel = unverified` | `G.lastObs := max(G.lastObs, startObs)`. If G's baseline is null, `cur` is known and `startObs > G.lastObs` (before the update), the baseline is set once to (cur, keyId, hPre). `fp` and `issuedHw` never change, so a T3 never attributes retroactively (I2) | `G.handle` |
 | T5 | — | **Withdrawn** (BR owner, Q1: no bare-ID provisional control). The number is kept so the other numbers stay stable | — |
@@ -416,8 +494,16 @@ ADR-014 section 4's table, which had no position. An item after `openHw`
 of the current generation is matched when nothing else downgrades it
 (V7, p = 35). ADR-014's table now points here.
 
-An unestablished history (ADR-014 section 4) classifies every item as
-unestablished on fresh routes too. It is never matched (V16).
+An unestablished history (ADR-014 section 4) stops **equal** from meaning
+matched on fresh routes too: an item whose own mark is comparable and
+equal is unestablished, never matched (V16). A comparable **unequal** mark
+stays **different** whatever the history (concern `3eb1c94e`). A mismatch
+does not depend on the history: the history only decides whether equal
+can mean matched. This is ADR-014's "Comparable and unequal is different
+whatever the history" and `classifyAttribution` in
+`src/session-fingerprint.ts` (`46e055e`). Neither class gives a link or a
+control. A control needs matched (section 9, rule 2), and a same-Session
+link is refused for different (rule 1, V26).
 
 A recurrence in history [A, B, A] with current A gives unestablished, as
 today. A delayed finish matched exactly to its start takes the start's
@@ -553,15 +639,22 @@ LookupResult  = Map<id, { state: "slug", slug } | { state: "mismatch" }>   // ab
 
 **Release checks** for ARS-023's final synchronous release. There is no
 `await` between the check and the release.
-- **Caller X.** `authorContext` (N1) records X's generation `gX` from
-  N_X's `issue`. Release requires that `gX` is still the last generation of
-  X. Otherwise X was superseded after N_X and before L_f or the release.
+- **Owner lifetime first** (G1). The block starts with the answer's
+  registry signal check (`signal.throwIfAborted()`, as
+  `src/session-catalog.ts:152–157` does after each `await`). An aborted
+  answer is **abandoned**: it releases and stores nothing. It is not a
+  loss, a changed read, an interruption or an unavailable answer. The
+  route's existing abort handling applies; its exact reply is not
+  restated here [unverified].
+- **Caller X.** `authorContext` (N1) records the handle `hX` that N_X's
+  `issue` returned (generation `gX`). Release requires `current(hX)`: `hX`
+  is known in the answer's registry and its generation is still X's last.
+  Otherwise X was superseded after N_X and before L_f or the release.
   That is an **established loss** (ARS-023 B8 precedence 1): the journal
   rule applies and the chain ends.
 - **Recipient c: no stale fallback** (`046d8226`). The binding records
-  c's generation `gc`. Release requires that `gc` is still c's last
-  generation, and that every family note in the answer still names its
-  child's last generation.
+  c's handle (generation `gc`). Release requires `current` for that handle
+  and for the handle of every family note in the answer.
   - Otherwise the answer is **not released**: there is no reported link,
     and there is **no family note for the superseded generation** in its
     place (ARS-023 B7 would otherwise bring one back).
@@ -580,6 +673,27 @@ answer's evaluation used is no longer its ID's last generation". It covers:
 - every family member's handle that the answer used.
 
 The caller X is checked separately.
+
+*Coverage confirmed for `95b6b3c`* (reviewer `9e4e47f1`).
+`releaseDispatchPage` (`src/dispatch-release.ts:34–49` at `95b6b3c`)
+checks every non-null handle on this page's items, and every non-null
+handle of the family read on a `family-links` chain. That covers the
+recipients of consumed starts without the stored digests:
+- a binding is made only from a family member with a non-null handle
+  (`src/dispatch-recipient.ts:247–253` at `95b6b3c`), so every recipient
+  bound in this answer, for a consumed or a new start, is a member of F;
+- F is the whole family, one unpaged read within the Family A limit
+  (ADR-013 rule 6). Over the limit the chain is `no-family-links`, with no
+  binding or note to check;
+- a consumed recipient that is no longer in F, or whose member handle
+  differs from the stored one, changes C_bind, so the module returns
+  `changed` (row 2) before the stop is consulted.
+
+Two conditions on the integration:
+- `callerCurrent` and `handleCurrent` are `current(hX)` and `current(h)` on
+  the answer's own registry (I3);
+- each `FamilyMember.handle` is the handle this answer's own `issue`
+  returned for that child, never a cached one.
 
 *Order.* The owner runs the checks in the **same synchronous release
 block**, directly after `readDispatchPage` returns and before anything is
@@ -615,6 +729,24 @@ first match wins:
 - Neither ever reaches Continue.
 - Caller loss (row 1) outranks everything, including a module `changed`.
 
+**Statuses the module cannot return.** `readDispatchPage` returns
+`changed` only when it compares a stored position, and on a failed read
+returns `interrupted` with a stored position and `unavailable` without one
+(`src/dispatch-recipient.ts:303–310` at `41f7a62`). So a first page never
+gets `changed` or `interrupted`, and a later page never gets
+`unavailable`. If one arrives anyway, it is a contract violation. The
+release then fails closed, after row 1 and without consulting the stop:
+
+| Status | Page | Treatment |
+| --- | --- | --- |
+| `changed` or `interrupted` | First | The plain unavailable body (row 4's first-page treatment), nothing stored |
+| `unavailable` | Later | Interrupted (row 3), nothing stored |
+
+Tests check both that the module cannot produce these and that the
+release maps them as above. `95b6b3c` passes them through unchanged
+(`if (answer.status !== "page") return answer`), so the integration adds
+this mapping.
+
 **Cross-Session controls** (BR owner ruling on Q1,
 `ses_d77b995adffeGs6zx0rkGMS02e`, against `e6a6cf9`). The assumption of
 `e6a6cf9` was wrong: these positions **are** admitted in the same answer.
@@ -640,9 +772,10 @@ first match wins:
      `issue` for t gives T1, T2 or T4. No previously issued handle is
      required: T1 creates the generation. T3, T6 and T7 withhold the
      control (`69ea74f1`);
+   - r is independently eligible in this answer's own journal read;
    - `cur(t)` is known, and r's **own direct author mark** (the question
      record's author, or the task report's actor) is comparable and equal
-     to `cur(t)`;
+     to `cur(t)`. A copied mark never counts (concern `3eb1c94e`);
    - t's direct history is established, and section 7.3 classifies r as
      **matched**: no conflict, no recurrence, and no live downgrade.
 
@@ -682,13 +815,31 @@ first match wins:
 - t's admission in this answer: admitted or not, `created`, `cur`, `keyId`,
   `hPre`, `hPost`, `startObs`, `marksSince`, `lookup`;
 - whether t's generation is still last at the release;
-- r's `seq` and r's direct author mark (`fp`, `keyId`) or none;
+- r's `seq`, r's eligibility in this answer's own read, and r's author
+  mark with its kind (`direct`, `copied`, `plan`, `focus` or none) and
+  its `fp` and `keyId`. Only `direct` can release a control;
 - t's history M(t) and the registry state for t.
 
 ## 10. Executable test vectors
 
+**Input consistency** (concern `3eb1c94e`). Every vector that is cited as
+proof uses consistent inputs:
+- a fingerprint label names one `(id, slug, created)` tuple, so one label
+  never appears with two different `created` values;
+- `lookup = mismatch` or `absent` means `cur` = null;
+- a row or mark written by an answer has `seq > hPre` of that answer's
+  observation;
+- marks and records are immutable. A changed mark is a new mark with a new
+  `seq`, and a check reads the same M(t) that holds it;
+- a control's r is a record of this answer's own read, with its
+  eligibility and mark kind given.
+
+An input that breaks one of these on purpose is a **synthetic robustness**
+case. It is marked as such in the model and is never cited as proof of a
+requirement. V12 and V25 variant (ii) are of that kind.
+
 A pure model, with no I/O (`issue`, `resolve`, `window`, `classify`,
-`releaseCheck`), must pass V1–V36 before any further prose revision of
+`releaseCheck`), must pass V1–V43 before any further prose revision of
 ADR-014 sections 4–6. Notation:
 - `X@s` is a direct author mark with fingerprint X at `seq` s for ID i;
 - `iss(created, cur, hPre[, hPost])` is a call to `issue` for i. Each call
@@ -715,9 +866,9 @@ ADR-014 sections 4–6. Notation:
 | V14 E3 equal not-L entry | B@1. `iss(100,A,1)` → H. A@2, B@4 | O2(H): `loM` = 1, `upM` = 4 |
 | V15 Plan and focus `ledger_hw` | G0 = `iss(100,null,10)`. `iss(200,A,20,21)` → T4: G0 `closeHw` 20; G1 `issuedHw` 20, `openHw` 21, not separable. Marks X@5 and X@40 under the same key | Under G0 (`fp` null, so no mark is contrary): only `up` = 20, so h = 19 is inside (qualified) and h = 20 excluded. Under G1: `loM` 5, `upM` 40, `lo` 21, so h = 21 is excluded (a Plan, not an explicit ledger tie), h = 22 inside and h = 40 excluded. A legacy Plan without a mark is excluded under both |
 | V15b no bound is not 0 | G0 = `iss(100,A,0)`, no marks. A Plan with h = 0, and a legacy Plan without a mark | Both inside: every bound is none (`1e95c2f4`) |
-| V16 unestablished history | Duplicate `seq` across two keys | W empty: O2 and O3 show nothing for that reference. Fresh routes are served, and every item is unestablished, never matched |
+| V16 unestablished history | Duplicate `seq` across two keys. Items: one whose own mark is comparable and equal to `cur`, one whose mark is comparable and unequal | W empty: O2 and O3 show nothing for that reference. Fresh routes are served: the equal item is **unestablished**, never matched; the unequal item is **different**. Neither gives a link or a control |
 | V17 O3 | Witness rows bound to {i,0} @3, {i,1} @4, and an unbound row @5. O3(H0) with W = (0, 6) | @3 shown, @4 excluded, @5 qualified |
-| V17b unbound on T3 | G0 `fp` null. A capture whose `issue` is T3 writes witness row w@8 with its own direct mark X | w is unbound, and G0's `fp` is null, so w is **excluded** under O3(H0): it cannot inherit G0 by ID. X is not contrary (F1) |
+| V17b unbound on T3 | G0 `fp` null. A capture whose `issue` is T3, with `hPre` 8, writes witness row w@9 with its own direct mark X | w is unbound, and G0's `fp` is null, so w is **excluded** under O3(H0): it cannot inherit G0 by ID. X is not contrary (F1) |
 | V18 restart | Any handle after the abort signal | Unknown on every route |
 | V19 caller X superseded before release | N_X gives `gX` = 0. Another answer runs `iss` for X → T4. Then the release | Established loss: journal rule, chain ends |
 | V20 recipient superseded before release: no stale fallback | `gc` = 0 bound, then c gets T4 before the release | The answer is not released. There is no link and no family note naming generation 0. First page: unavailable and retried. Later page: Interrupted (ADR-013 rule 6). The retry issues generation 1 |
@@ -725,13 +876,13 @@ ADR-014 sections 4–6. Notation:
 | V21b a newer confirmation wins | G0 (100, A, `obs` 1). P takes startObs 7 and reads (200, B). Q takes startObs 8, reads (100, A) and completes: T2, `lastObs` 8. Then P completes | `changed`, but 7 < `lastObs` 8, so T6: P unavailable and G0 still current (`0e731254`) |
 | V21c stale unverified after T4 | G0 (100, A). Q takes startObs 8 and reads (100, B): T4 → G1, `obs` 8. P takes startObs 7, reads (100, null) and completes | `unverified`, but 7 < G1.obs 8, so T6: P unavailable. G1's handle is never served with P's stale record |
 | V22 question link, first sight | t never issued before. t admitted with created 300, `cur` = Q. r has direct mark Q @12. History [Q@12] | T1 creates G0 for t. Control released with G0's handle |
-| V23 question link without support | As V22, but r unmarked, or K off, or `cur` = null | Control withheld: the link object is omitted, `question` is `null`, and the copied choice label is withheld with it. The answer's own text and reason are released unchanged |
+| V23 question link without support | As V22, but each of: r unmarked; r's only mark copied; r not eligible in this answer's own read; K off; `cur` = null | The model's decision is **withheld** in every case, computed from these inputs, not asserted as a constant. The rendering (the link object omitted, `question` = `null`, the copied choice label withheld with it, the answer's own text and reason unchanged) is a route obligation, proved by the route tests of Confirmation, not by the pure model |
 | V24 question link with a conflict | t history [Q@3, P@8], `cur` = Q, r = Q@3 | Conflict, so withheld. And r = P@8 with `cur` = Q gives different: withheld |
 | V25 reporter after a real replacement, fresh versus O2 | G0 = `iss(300,P,10)`, with P@10. The Plan answer admits t: `iss(400,R,20,22)` → T4: G0 `closeHw` 20; G1 `openHw` 22, separable. Report r = R@18 | **Fresh** (the control): no downgrade, r matched, control = G1's handle. **O2(H1):** `loM` 10, `lo` none, r inside and attributed. Variant (i): G0 = `iss(300,null,10)`, so not separable. Fresh: r is unestablished and the control withheld. O2(H1): `lo` 22 is the only failed bound, so r is qualified if its `basis` is explicit, and otherwise excluded. Variant (ii), synthetic model input only: an earlier generation with fp R (generations R, X, R with created 400, 500, 400) gives the same as (i). This is not a claim that the host can produce that sequence |
 | V26 same-Session link | r is an eligible record in the viewed Session's own journal read, and its class against the viewed `cur` is not different | `session: null` with the sealed entry. With the same ID but r **different** (an earlier lifetime's record): no same-Session link |
-| V27 no inherited control | The viewer's Plan body is served without fresh admission. Reporter t is admitted fresh in the same answer | t's control is decided by section 9, rule 2, on its own admission. An earlier answer's control for t is never reused. The viewer's W(G) is unaffected |
+| V27 no inherited control | The viewer's Plan body is served without fresh admission. Reporter t is admitted fresh in the same answer. r at seq 12 carries Q, the same mark that M(t) holds at seq 12, in both answers | Each answer decides t's control by section 9, rule 2, on its own admission: the second answer, with t admitted again, is released again on its own decision; with t not admitted in the second answer, it is withheld although the first released. An earlier answer's control is never reused. The viewer's W(G) is unaffected. An r whose mark differs from M(t)'s mark at the same `seq` is invalid input |
 | V27b final supersession guard | As V22, but another answer gives t T4 between this answer's `issue` and its release | Control withheld |
-| V28 F2 private positive mismatch | Native created 100. The snapshot row has the same ID, project and directory, an update time at least the native one, and `time_created` 200. Placement admits it | `lookup = mismatch`, with no slug projected. Placement and R8 are byte-identical. T7: no registry change; the answer's own Session or list is unavailable; capture gives no mark and an unbound witness row. Stored time NULL: absence (`cur` = null). Child shape: parent time differs gives absence (no mark); the child's own non-null different time gives `mismatch` (no mark) |
+| V28 F2 private positive mismatch | Native created 100. The snapshot row has the same ID, project and directory, an update time at least the native one, and `time_created` 200. Placement admits it. `cur` is null: a mismatch projects no slug | `lookup = mismatch`, with no slug projected. Placement and R8 are byte-identical. T7: no registry change; the answer's own Session or list is unavailable; capture gives no mark and an unbound witness row. Stored time NULL: absence (`cur` = null). Child shape: parent time differs gives absence (no mark); the child's own non-null different time gives `mismatch` (no mark) |
 | V29 F3: the newer observation wins in both orders | G0 = `iss(100,null,1)`. P takes (startObs 7) and reads (200, B); Q takes (startObs 8) and reads (100, A), with `hPre` 5 and `hPost` 6 for both | **Q then P:** Q is T3 (baseline A, `lastObs` 8); P is `changed` with 7 < 8, so T6. Current: G0 (created 100, baseline A). **P then Q:** P is T4 (G1 = 200, B); Q is `changed` against G1 with 8 > 7, so T4 (G2 = 100, A). Current: created 100. Equal-creation variant, P reading (100, B): Q then P gives T3, T6, current baseline A; P then Q gives T3 (baseline B), T4 (G1 fp A), current A. Internal numbers may differ between orders. No T3 attributes retroactively: G0's `fp` stays null |
 | V30 F1: missing fp or another key | Single lifetime A, marks A@1 … A@50. `iss(100,null,25)` → H. Items m5, m10, m40 (ledger, marked A), plan@12 and plan@33. Repeat with `iss(100,A[k2],25)` and every mark under k1 | Both runs: no mark is contrary, `loM` and `upM` are none, and all five items are **qualified**. None is excluded and none attributed. Control with `iss(100,A,25)`: nothing excluded |
 | V31 F4: bound row with a null fp | `iss(100,null,5)` → H0, then `iss(100,X,7)` (T3, baseline X). Witness row w9 bound {i,0}, once without and once with its own mark X@9 | O3(H0): w9 is **qualified** in both runs, never attributed. Bound {i,1} instead: excluded |
@@ -746,6 +897,29 @@ ADR-014 sections 4–6. Notation:
 | V36e stop for a generation outside the consumed prefix | As V36d, but c is bound only on this page's new start | Row 4: Interrupted. Retry: C_bind over the consumed starts is equal, so the page is released with c's current generation (row 5) |
 | V36f stop on a first page | First page: the module returns `page` in `family-links` + `recipients`; a family member's generation is superseded | Row 4: the plain unavailable body, no O3 fallback, nothing stored. The retry is a new first page, and its modes are decided again |
 | V36g first-page caller loss with the stop | First page: `gX` superseded and a recipient's generation superseded | Row 1: the journal rule |
+| V37 owner lifetime (G1) | Registry R1 issues H0 for X (created 100, A); an answer records `hX` = H0. R1's signal aborts. A new registry R2 issues X (created 555, Z): g 0, a new handle. The in-flight answer reaches its release | **Abandoned**: nothing released or stored. Never `ok`, and not an established loss. `current(H0)` is false in R1 and unknown in R2. No check compares `(id, g)` across registries |
+| V38 equal reads, representative | One answer reads X twice: a = (100, A, `hPre` 5), then b = (100, A, `hPre` 6) | One `issue`, from the newest, b: G0 `obs` = b's `startObs`, `issuedHw` 6. The same when b's read finishes first |
+| V39 one known and one null fingerprint | a = (100, null, `hPre` 5), then b = (100, A, `hPre` 6) | One `issue`, from b: `fp` A, `issuedHw` 6, `obs` = b's `startObs`, baseline (A, 6). Reverse (a = A at 5, b = null at 6): from a, the newest known. Both null: from b, the newest. A `mismatch` read beside a `slug` read, in either order: T7 for the ID |
+| V40 conflicts across every pair | (i) a = (100, A under k1), b = (100, A under k2). (ii) Three reads [null, A, B] of one ID at created 100, in all six orders. (iii) A `mismatch` read at created 100 beside a read at created 200 | Each is a conflict: the answer is unavailable and nothing is issued for any ID. Conflict outranks T7 |
+| V41 statuses the module cannot return | A first page with `changed`; a first page with `interrupted`; a later page with `unavailable`; each also with a stop holding | The plain unavailable body, the plain unavailable body, Interrupted. The stop is not consulted and nothing is stored. With the caller also superseded: row 1 |
+| V42 stale-equal A→B→A (`702f6c94`) | G0 = (100, A). P takes `startObs` 7 and reads (100, A). Q takes 8 and reads (200, B): T4, G1. R takes 9 and reads (100, A): T4, G2. P finishes last, `marksSince` clear. Run with `hPre` P = 5, Q and R = 5, and with P = 4, Q and R = 6 | P is **T6** by clause (c): G2 has g 2, 7 < G2's `obs` 9, and G2 is not separable (G0's fingerprint equals it). P receives no handle, its witness binding is null (an unbound row), and P's answer is unavailable. As a control target (Q→R→Q for t, r = Q@7), P's stale admission withholds the control. Separable variant: Q reads (100, B), and P, also started at 7, reads (100, B) and finishes after Q: T2, G1's handle. Check the handle and binding returned to each observation, not only the final generation |
+| V43 control evidence from inputs (`3eb1c94e`) | As V22, with r ineligible in this answer's read; or r's mark copied from the record that introduced t; or r a Plan-position item carrying Q@12; or a later mark for t written as a **new** mark Q′@14 | Withheld, withheld, withheld. For Q′@14: r = Q@12 is still decided by its own unchanged mark against `cur(t)` and M(t) = [Q@12, Q′@14], and M(t) is the same list the classification reads |
+
+**Converting the `eb6b26d` red cases.** Each `[critic]` case becomes a
+required test without `test.failing` once the model follows this revision.
+Each `[trace]` case is re-pinned to the result below.
+
+| Red case | Result under this revision | Rule |
+| --- | --- | --- |
+| 702f6c94 (a): the stale read P after A→B→A, both `hPre` variants | T6: no handle, binding null. The P-stale control target: withheld. `lastObs` of G0–G2 unchanged | T6 (c), V42 |
+| 702f6c94 (a): the probe trace | Unchanged (the probe range is empty, `clear`); T6 now decides before the probe matters | 5 |
+| 702f6c94 (b): every pair and triple of missing, A and B | Every list holding both A and B: unavailable (12 of 12 triples). Missing with A only: T1 with `fp` A; with B only: T1 with `fp` B; all missing: T1 with `fp` null. `unspecified` never occurs | I3b, V39, V40 |
+| 702f6c94 (c): absent, slug A and mismatch, every ordered pair | Any pair with a mismatch: T7, no generation, in both orders. Absent with slug A: T1 with `fp` A. A mismatch with non-null `cur`: rejected as invalid input | I3b, V39 |
+| 3eb1c94e (a): V16 with an unequal mark | Unchanged: equal is unestablished, unequal is **different**, unmarked is unestablished. The same-Session link is withheld for the unequal record only | 7.3, V16 |
+| 3eb1c94e (b): ineligible r; Plan-position mark | Control withheld for both. The model's record input gains the mark's kind | 9 rule 2, V43 |
+| 3eb1c94e (c): V23, V27, V17b, V28 inputs | V23: the decision computed from the inputs; rendering is a route test. V27: consistent r, decided per answer. V17b: w@9, still excluded. V28: `cur` null, still T7 | 10, input consistency |
+| 3eb1c94e (d): world oracle | The proof run uses creation-consistent fingerprints (S1 and S2 hold there). The label-only generator is kept only as a synthetic robustness case | 10, input consistency |
+| 3eb1c94e (e): fixture `9e56b59` accepts U+FFFD | Owned by F2: the fixture's slug check and its expectation at `tests/placement-lookup-fixture-native.test.ts:877` move to V34 (absence) | 8 rule 4, V34 |
 
 **F2 conformance** (fixture, both profiles):
 - the eight rules of section 8;
@@ -784,13 +958,14 @@ ADR-014 sections 4–6. Notation:
   removed (X2).
 - A1's page pinning rule (8.6, "Pinning") and ADR-013 rule 8 stay
   required.
-- A1's sealed wire (8.1–8.5, 8.7–8.9) is withdrawn if this spec is
-  accepted.
+- A1's sealed wire (8.1–8.5, 8.7–8.9) is withdrawn.
 
 **ADR-013.**
 - Note identity and X's loss rule use the generation's handle, not
   optional tags.
 - Rule K4: established loss first (corrected there).
+- Rule 8's server part is this registry; the Session-handle wire is
+  unchanged.
 
 **ARS-023.**
 - B10's handle-only `{ handle, title }` is sufficient: no evidence is
@@ -824,6 +999,120 @@ ADR-014 sections 4–6. Notation:
 - **L5.** Unmarked items near a change are qualified, or excluded by
   `openHw`. They are never ordered by guesswork (ADR-014 L7).
 
+## 13. Production interface (stable)
+
+Implementation builds against this interface. Integration stays held
+(Confirmation). Its names follow the
+executed model (`tests/ars024/model.ts` at `c698c11`), so the vectors port
+directly. It fixes the shapes and duties at the boundary; private helpers
+are free.
+
+**Ownership.**
+- One new owner module, `src/session-registry.ts`, replaces
+  `createSessionHandles` (`src/session-catalog.ts:71–96`) for Session
+  handles. Entry handles and Action handles are unchanged.
+- The registry is the only writer of generations. Routes, the dispatch
+  release and O2/O3 read it only through the operations below.
+- Fingerprints are computed only by `computeSessionFingerprint`
+  (`src/session-fingerprint.ts`, `46e055e`), through `captureFingerprint`.
+
+**Registry.**
+
+```ts
+type Handle64 = string            // 64 lowercase hex characters, 32 random bytes
+type Evidence = Readonly<{ fp: Uint8Array /* 32 bytes */; keyId: Uint8Array /* 8 bytes */ }> | null
+type Observation = Readonly<{ startObs: number; hPre: number }>  // only from observe()
+type LookupState = "slug" | "absent" | "mismatch"                // section 8
+type MarksProbe = "contrary" | "clear" | "unknown"               // section 3
+
+type AdmittedRead = Readonly<{
+  id: string
+  created: number               // native time.created, a safe non-negative integer
+  cur: Evidence                 // captureFingerprint for this read
+  lookup: LookupState
+  observation: Observation      // the pair taken immediately before this read (I3a)
+}>
+
+type IssueOutcome =
+  | Readonly<{ kind: "issued"; transition: "T1" | "T2" | "T3" | "T4"; handle: Handle64; g: number;
+               superseded?: Readonly<{ handle: Handle64; g: number }> }>
+  | Readonly<{ kind: "stale"; transition: "T6" | "T7" }>
+
+type AnswerOutcome =
+  | Readonly<{ kind: "issued"; byId: ReadonlyMap<string, IssueOutcome> }>
+  | Readonly<{ kind: "unavailable"; reason: "native-records-conflict" }>   // I3b
+  | Readonly<{ kind: "aborted" }>                                          // I3
+
+/** A read-only copy. `Generation` is the section 2 record. */
+type Reference = Readonly<{ id: string; g: number; state: "current" | "superseded";
+                            generations: readonly Generation[] }>
+
+interface SessionRegistry {
+  /** The owner lifetime (I3). */
+  readonly signal: AbortSignal
+  live(): boolean
+  /** Synchronous: startObs := nextObs++ and hPre := ledgerBoundary(), with no await between (I3a). Throws when aborted. */
+  observe(): Observation
+  /**
+   * One call per answer, after hPost is read (section 3). Applies I3b, then T1–T7 per ID (section 5).
+   * marksSince is a synchronous read in the answer's Store snapshot; it is called only when the baseline is known.
+   */
+  issueAnswer(input: Readonly<{
+    reads: readonly AdmittedRead[]
+    hPost: number
+    marksSince: (id: string, baseline: Readonly<{ fp: Uint8Array; keyId: Uint8Array; hw: number }>, hPre: number) => MarksProbe
+  }>): AnswerOutcome
+  /** Undefined for a malformed, never-issued or other-lifetime handle, and after the abort. */
+  resolve(handle: unknown): Reference | undefined
+  /** True only if the handle is known in this registry and its generation is still the last of its ID. False after the abort. */
+  current(handle: Handle64): boolean
+}
+
+function createSessionRegistry(deps: Readonly<{
+  signal: AbortSignal
+  ledgerBoundary: () => number            // SELECT seq FROM sqlite_sequence WHERE name = 'ledger', or 0
+  mint?: () => Handle64                   // tests only; default 32 random bytes as hex
+}>): SessionRegistry
+```
+
+- Windows and classification are pure functions over a `Reference` and
+  the marks, with the model's names: `windowOf`, `classifyUnderReference`
+  and `classifyFresh` (section 7). They never change the registry.
+- The `95b6b3c` `GenerationGuard` is bound as `{ callerCurrent: () =>
+  registry.current(hX), handleCurrent: h => registry.current(h) }`, on
+  the answer's own registry.
+- The release mapping of section 9, including the statuses the module
+  cannot return, is one pure step after `releaseDispatchPage`.
+
+**Fingerprint capture**, once per admitted read, in the same snapshot as
+the read:
+
+```ts
+function captureFingerprint(
+  key: Uint8Array | null,          // K; null when K is off
+  lookup: LookupState,
+  row: Readonly<{ id: string; slug: string; timeCreated: number }> | null,
+): Evidence
+```
+
+- It gives `null` when K is off, when `lookup` is not `slug`, or when
+  `computeSessionFingerprint` returns `none`. Otherwise it gives that
+  function's `{ fp, keyId }`.
+- The slug rule has **one owner**: `computeSessionFingerprint`'s slug
+  check. It must also reject U+FFFD (section 8 rule 4). Today
+  `usableSlug` rejects U+0000 and lone surrogates but not U+FFFD
+  (`src/session-fingerprint.ts` at `c698c11`), so this is a required
+  change. The F2 lookup's own slug check gives absence on exactly the
+  same inputs.
+- F3a's direct-mark writes use the same `captureFingerprint`, so a mark
+  and a generation are computed by one rule.
+- `Evidence` never leaves the owner (I5): it is not in responses, logs,
+  errors or handles.
+
+**Stability.** These shapes change only by amending this section. Adding
+fields to `IssueOutcome` or `Reference` that no route exposes is not a
+contract change.
+
 ## Satisfies
 
 - **BR-013** (at `ed95113b`): attribution at the event, mismatch or stale
@@ -844,9 +1133,12 @@ ADR-014 sections 4–6. Notation:
 
 ## Confirmation
 
-**Ready for downstream work** when this spec is accepted by critic review
-and the pure model passes V1–V36. F2 may build section 8 now, in its
-isolated fixture.
+**Ready for downstream work.** The pure model passed V1–V36 at `c698c11`.
+Per critic QA `993df373`, these may proceed now: the F1 primitives, F3a's
+isolated preparation, F2's V34 fixture correction, the isolated `95b6b3c`
+guard, and an isolated build of section 13 with no route, control or
+release use. Registry, control and route **integration** stay held until
+the model passes V37–V43 and critic review accepts this revision.
 
 **Implemented conformance** additionally needs:
 - the F2 conformance above;

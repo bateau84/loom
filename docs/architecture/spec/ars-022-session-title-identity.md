@@ -14,11 +14,14 @@ site (owner and page) on the title-only increment; the fake-host and fixture
 proofs below ran, the installed proof and independent review are owed, and it is
 not activated. Base: local `83564f1b5ca44afad4f5a428acaecf1493b8b568`.
 
-**Amendment A1 (section 8), proposed.** Session handles become stateless
-sealed identity handles with optional sealed evidence (ADR-014 section 6, ADR-013 rule 8), as the BR owner
-allowed ("change opaque token wire if needed", X2). A1 is held with
-ADR-014's slice F5 until review and is not implemented. Until it ships,
-sections 1–7 describe the built behavior.
+**Amendment A1 (section 8): sealed wire withdrawn.**
+[ARS-024](ars-024-session-reference-registry.md) is the operative
+realization. The Session handle stays 64 lowercase hexadecimal characters,
+with no evidence value. Issuance moves from per native ID to per
+generation, and the server-side `HANDLE_BOUND` cap is removed. Only A1's
+pinning rule (8.6) remains, for title states. Sections 1–7 describe the
+built behavior; the owner's issuance behind section 3's seam changes with
+ADR-014 slice F5 under ARS-024.
 
 The owner and the page must agree on one thing: how a Session is named in
 every dashboard response. Today it is `{ handle, label: "Session N" }`. After
@@ -86,8 +89,8 @@ SessionIdentity = { "handle": string, "title": string | null }
 
 - Exactly these two keys, in this order.
 - `handle`: unchanged; 64 lowercase hex characters from the owner's handle
-  table (ADR-004). Amendment A1 (section 8) replaces it with a sealed
-  Session handle and adds an `evidence` key.
+  table (ADR-004). Under ARS-024 the format is unchanged and issuance is per
+  generation; A1's sealed handle and `evidence` key are withdrawn.
 - `title`: the result of `releasedTitle` (section 2) applied to the admitting
   record (section 3), or `null`.
 - No Session identity carries a `label` key: the Session label and its
@@ -318,15 +321,15 @@ response headers. Responses keep `Cache-Control: no-store` and
 
 ### 8. Amendment A1: Session handles and evidence (proposed)
 
-**Superseded in part, pending review.** If
-[ARS-024](ars-024-session-reference-registry.md) is accepted, A1's sealed
-wire (8.1–8.5 and 8.7–8.9) is withdrawn and the 64-hex Session handle
-stays. Issuance becomes per generation, and the server-side
-`HANDLE_BOUND` cap is removed. **8.6 "Pinning" stays required** under
-either design. The length minimum below was corrected to 67 (`eb77a495`).
+**Withdrawn except 8.6.**
+[ARS-024](ars-024-session-reference-registry.md) is operative. A1's sealed
+wire (8.1–8.5 and 8.7–8.9) is withdrawn and has no implementation
+authority; the 64-hex Session handle stays. Issuance becomes per generation, and the server-side
+`HANDLE_BOUND` cap is removed. **8.6 "Pinning" stays required**, for
+title states; there are no evidence states. The length minimum below was corrected to 67 (`eb77a495`).
 
-**Status:** Proposed with the amended ADR-014 (BR owner X2, critic
-`30fb03e9`). Held with ADR-014's slice F5; not implemented.
+**Status:** Withdrawn by ARS-024, except 8.6. The rest is kept as the
+record of the rejected design.
 
 **What changes.** Only the format and issuing of Session handles, and the
 page checks that validate them. Titles, admission, sources per position,

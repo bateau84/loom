@@ -8,6 +8,19 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Amended [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) for the executed model `c698c11` and critic QA `993df373` (concerns `702f6c94`, `3eb1c94e`); the verified release guard `95b6b3c` is not reopened:
+  - I3: one registry per owner lifetime, never cleared and reused; an aborted answer is abandoned; checks compare handles, not `(id, g)`.
+  - I3b: conflicts across every pair of reads, then T7, then the newest read with a known fingerprint as the one representative.
+  - T6 before T2: a `same` read that began before a non-separable generation was created is stale (stale-equal A→B→A).
+  - Section 7.3: a comparable unequal mark stays different under an unestablished history (V16).
+  - Control rule 2: r eligible in this answer and a direct mark; vector input consistency rules.
+  - Section 9: family-scan coverage of consumed recipients confirmed for `95b6b3c`; statuses the module cannot return fail closed.
+  - New section 13: stable production interface for the registry and fingerprint capture.
+  - Vectors V16, V17b, V23, V27 and V28 corrected; V37–V43 added; gate V1–V43; conversion table for the model red cases `eb6b26d`.
+- Aligned [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md), [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) and [ARS-022](/docs/architecture/spec/ars-022-session-title-identity.md) to ARS-024 as operative: the sealed Session wire, evidence and instance keys are withdrawn; ARS-022 8.6 pinning stays for title states.
+
+  Documentation only.
+
 - Ruled in [ARS-024](/docs/architecture/spec/ars-024-session-reference-registry.md) section 9 on the precedence of the release checks against ARS-023 B8 (`2b1d7dc`), for integrating `41f7a62`:
   - caller loss at release first, even over a module `changed`;
   - then a known difference (`changed`);
