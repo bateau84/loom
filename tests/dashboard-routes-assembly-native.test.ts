@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { openRouteAssembly, type NativeSpec, type RouteAssembly } from "./helpers/route-assembly-world.js"
 
@@ -16,6 +16,16 @@ afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
 const open = async (...args: Parameters<typeof openRouteAssembly>) => { const w = await openRouteAssembly(...args); worlds.push(w); return w }
 const family = (w: RouteAssembly, ...specs: NativeSpec[]) => { for (const spec of specs) w.session(spec) }
 const keys = (value: unknown) => Object.keys(value as object)
+
+// Seeded record times. The Store stamps a fact from the wall clock, and the journal never ends a page inside a group of facts that share a recorded time
+// (a page shorter than its limit is then correct), so claims written back to back can tie on a millisecond and move a page boundary from run to run.
+// A seeded fact is written at its own fixed second: row `tick` is recorded at `seededAt(tick)`, no two rows tie, and the page boundaries are the same on every run.
+const SEED_START = Date.UTC(2026, 11, 10, 12, 0, 0)
+const seededAt = (tick: number) => new Date(SEED_START + tick * 1000).toISOString()
+const claimAt = async (w: RouteAssembly, session: string, statement: string, tick: number) => {
+  setSystemTime(new Date(seededAt(tick)))
+  try { await w.claim(session, statement) } finally { setSystemTime() }
+}
 
 describe("one handle space across every Session-handle route", () => {
   test("a handle the rail issues is the handle the select, Timeline, entry, statistics and Actions routes resolve, and no legacy owner remains", async () => {
@@ -180,9 +190,9 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
       { id: "ses_p", created: 1000, title: "Parent" },
       { id: "ses_a", created: 2000, parentID: "ses_p", title: "Moves away" },
       { id: "ses_b", created: 3000, parentID: "ses_a", title: "Child" })
-    await w.claim("ses_p", "PARENT-ROW")
-    await w.claim("ses_b", "CHILD-ROW")
-    for (let n = 0; n < 52; n++) await w.claim("ses_a", `A-ROW-${n}`)
+    await claimAt(w, "ses_p", "PARENT-ROW", 0)
+    await claimAt(w, "ses_b", "CHILD-ROW", 1)
+    for (let n = 0; n < 52; n++) await claimAt(w, "ses_a", `A-ROW-${n}`, 2 + n)
 
     // ses_a is reached as the parent's family note, which is how a handle for a non-root Session is issued.
     const rail = (await w.post("/catalog/sessions", {})).json
@@ -196,6 +206,20 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     expect(retained.scope).toBe("retained")
     expect(retained.occurrences).toHaveLength(50)
     expect(retained.continuation).toMatch(HANDLE)
+    // The seeded split, exactly. The retained page holds 50 OCCURRENCES: the child's family note (dated by its native creation, so it comes first) and the 49 earliest
+    // claims, and the next page holds the last three. Every claim is identified by its text and by its seeded record time, and no two of them tie.
+    const aRow = (n: number) => ({ excerpt: `A-ROW-${n}`, recorded_at: seededAt(2 + n) })
+    const claims = (page: any) => page.occurrences.filter((o: any) => o.occurrence === "fact").map((o: any) => ({ excerpt: o.fact.excerpt, recorded_at: o.fact.recorded_at }))
+    const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => aRow(from + i))
+    expect(retained.occurrences.map((o: any) => o.occurrence)).toEqual(["note", ...Array(49).fill("fact")])
+    expect(retained.occurrences[0].child.title).toBe("Child")
+    expect(claims(retained)).toEqual(rows(0, 49))
+    const retainedNext = (await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: retained.continuation })).json
+    expect(retainedNext).toMatchObject({ scope: "retained", continuation: null })
+    expect(retainedNext.occurrences.map((o: any) => o.occurrence)).toEqual(["fact", "fact", "fact"])
+    expect(claims(retainedNext)).toEqual(rows(49, 52))
+    expect([...retained.occurrences, ...retainedNext.occurrences].every((o: any) => o.dated === true && o.tied === false)).toBe(true)
+    expect(new Set([...claims(retained), ...claims(retainedNext)].map(claim => claim.recorded_at)).size).toBe(52)
 
     // The Session moves out of this instance's scope: its admission read refuses it.
     w.session({ id: "ses_a", created: 2000, parentID: "ses_p", title: "Moves away", moved: true })
@@ -208,6 +232,11 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     expect(keys(first.json)).toEqual(["session", "scope", "tracking", "parent", "children", "facts", "continuation"])
     expect(first.json).toMatchObject({ session: { handle: moving.handle, title: null }, scope: "this-instance", tracking: false })
     expect(first.json.facts).toHaveLength(50)
+    // The O3 page counts FACTS (no family note): the 50 earliest claims, each named by its seeded record time (the O3 rows carry no text), then the last two below.
+    const recordedAt = (page: any) => page.facts.map((fact: any) => fact.recorded_at)
+    const seededTimes = (from: number, to: number) => rows(from, to).map(row => row.recorded_at)
+    expect(first.json.facts.map((fact: any) => fact.kind)).toEqual(Array(50).fill("claim"))
+    expect(recordedAt(first.json)).toEqual(seededTimes(0, 50))
     expect(first.json.facts.every((fact: any) => fact.attribution === null && keys(fact).join() === "kind,recorded_at,agent,attribution")).toBe(true)
     expect(first.json.parent).toEqual({ handle: expect.stringMatching(HANDLE), title: null })
     expect(first.json.children).toEqual([{ handle: expect.stringMatching(HANDLE), title: null }])
@@ -226,6 +255,10 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     const next = (await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: first.json.continuation })).json
     expect(next).toMatchObject({ session: { handle: moving.handle, title: null }, scope: "this-instance", parent: null, children: [], continuation: null })
     expect(next.facts).toHaveLength(2)
+    expect(next.facts.map((fact: any) => fact.kind)).toEqual(["claim", "claim"])
+    expect(recordedAt(next)).toEqual(seededTimes(50, 52))
+    // Together the two O3 pages are the same 52 claims, in the same order and at the same record times, as the two retained pages.
+    expect([...recordedAt(first.json), ...recordedAt(next)]).toEqual([...claims(retained), ...claims(retainedNext)].map(claim => claim.recorded_at))
     // Under another handle it is unknown to both tables: unavailable, never a fresh first page or a retained read.
     expect((await w.post("/catalog/session/timeline", { handle: rail.rows[0].handle, continuation: first.json.continuation })).text).toBe(UNAVAILABLE)
 
@@ -233,6 +266,7 @@ describe("the instance-only journal (O3) through the real routes, tracking off (
     const fallback = (await w.post("/catalog/session/timeline", { handle: moving.handle, continuation: retained.continuation })).json
     expect(fallback).toMatchObject({ scope: "this-instance", parent: null, children: [] })
     expect(fallback.facts).toHaveLength(50)
+    expect(recordedAt(fallback)).toEqual(seededTimes(0, 50)) // the same first O3 page, not a retained read
     expect(fallback.continuation).toMatch(HANDLE)
     expect(fallback.continuation).not.toBe(first.json.continuation)
     // The O3 token of the first chain still opens, and the retained token is not one of the O3 table's.
