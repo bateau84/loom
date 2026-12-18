@@ -13,6 +13,7 @@ import {
   type FamilyMember,
   type LookupRead,
 } from "../src/dispatch-recipient.js"
+import { releaseDispatchPage, type GenerationGuard } from "../src/dispatch-release.js"
 
 // ARS-023 Part B (2b1d7dc): B1 candidates and the eligible population (examples Y1-Y7), B2's exact occurrence and final-only classification,
 // and B8's chain modes, three comparable digests, decision table V1-V4 and interleavings F1-F8. The module is pure, so every case runs the
@@ -621,5 +622,132 @@ describe("B8 chain: modes, digests, decision table V1-V4 and interleavings F1-F8
     expect(() => run({ limit: 0, reads: reads(trace) })).toThrow("positive")
     expect(() => readDispatchPage({ boundary: 100, limit: 5, key: "", reads: reads(trace), recipientClass: matched })).toThrow("owner key")
     expect(() => run({ reads: reads(trace, { family: { status: "ok", members: [C, C] } }) })).toThrow("once")
+  })
+})
+
+// ARS-024 section 9 (e87b7b5), "Precedence of the release checks against ARS-023 B8": the real readDispatchPage runs, then one synchronous
+// step maps (module status, caller generation, release stop, first page) to a single treatment. The registry is external: the guard is an
+// injected answer to "is this generation still the last of its ID", never a model of one.
+describe("release precedence after readDispatchPage (ARS-024 V36a-V36g)", () => {
+  const trace = [start(40, { key: 1 }), finish(60, 40, { key: 1 }), start(70, { key: 2 }), plain(80), plain(90)]
+  const later = [...trace, finish(110, 70, { key: 2 })]
+  const afterBoundary = [...trace, plain(120, 1200)]
+  const D: FamilyMember = { child: "ses_D", lifetime: "LD", created: 5000, handle: "hD" }
+  const page1 = (facts: readonly DispatchFact[] = trace, members: FamilyMember[] = [C]) =>
+    page(run({ b: 100, limit: 3, reads: reads(facts, { family: { status: "ok", members }, lookups: lookupFor(facts, 100) }) }))
+  const guarded = (o: { caller?: boolean; superseded?: string[]; trap?: boolean } = {}) => {
+    const calls: string[] = []
+    const generations: GenerationGuard = {
+      callerCurrent: () => { calls.push("caller"); return o.caller ?? true },
+      handleCurrent: handle => { if (o.trap) throw new Error("a generation must not be consulted"); calls.push(handle); return !(o.superseded ?? []).includes(handle) },
+    }
+    return { calls, generations }
+  }
+  const release = (r: Run, generations: GenerationGuard) => releaseDispatchPage({ boundary: r.b ?? 100, limit: r.limit ?? 50, ...(r.after ? { after: r.after } : {}),
+    key: KEY, reads: r.reads, recipientClass: r.recipientClass ?? matched, generations })
+  const withheld = (result: unknown) => {
+    const text = bytes(result)
+    for (const leaked of ["items", "next", "modes", "handle", "hC", "hD", "ses_C", "ses_D", "#", "LC"]) expect(text).not.toContain(leaked)
+  }
+
+  test("V36a caller loss at release outranks a changed read, and every other module status", () => {
+    const changed = run({ b: 130, limit: 3, after: page1().next!, reads: reads(later, { lookups: lookupFor(later, 130) }) })
+    expect(changed).toEqual({ status: "changed" })
+    const g = guarded({ caller: false, trap: true })
+    expect(release({ b: 130, limit: 3, after: page1().next!, reads: reads(later, { lookups: lookupFor(later, 130) }) }, g.generations)).toEqual({ status: "lost" })
+    expect(g.calls).toEqual(["caller"])
+    // The nearby case: X still current, the same read is the changed read.
+    expect(release({ b: 130, limit: 3, after: page1().next!, reads: reads(later, { lookups: lookupFor(later, 130) }) }, guarded({ trap: true }).generations)).toEqual({ status: "changed" })
+    // Under a continuing page, an interrupted read and an unavailable first page too.
+    const continuing = reads(afterBoundary, { lookups: lookupFor(afterBoundary, 130) })
+    expect(release({ b: 130, limit: 3, after: page1().next!, reads: continuing }, guarded({ caller: false }).generations)).toEqual({ status: "lost" })
+    expect(release({ b: 130, limit: 3, after: page1().next!, reads: reads(trace, { lookups: { status: "failed" } }) }, guarded({ caller: false }).generations)).toEqual({ status: "lost" })
+    expect(release({ reads: reads(trace, { owner: { status: "failed" } }) }, guarded({ caller: false }).generations)).toEqual({ status: "lost" })
+  })
+
+  test("a module `lost` is a loss without consulting any generation", () => {
+    const g = guarded({ trap: true })
+    expect(release({ b: 130, limit: 3, after: page1().next!, reads: reads(trace, { owner: { status: "lost" } }) }, { ...g.generations, callerCurrent: never("caller") }).status).toBe("lost")
+  })
+
+  test("V36b a known difference outranks the stop: changed, and no generation is consulted", () => {
+    const g = guarded({ superseded: ["hC"], trap: true })
+    expect(release({ b: 130, limit: 3, after: page1().next!, reads: reads(later, { lookups: lookupFor(later, 130) }) }, g.generations)).toEqual({ status: "changed" })
+    expect(g.calls).toEqual(["caller"])
+  })
+
+  test("V36c an uncomputed component with a superseded noted child: interrupted, as the module says, with the stop never consulted", () => {
+    const g = guarded({ superseded: ["hC", "hD"], trap: true })
+    const failed = reads(trace, { family: { status: "ok", members: [C, D] }, lookups: { status: "failed" } })
+    expect(release({ b: 130, limit: 3, after: page1(trace, [C, D]).next!, reads: failed }, g.generations)).toEqual({ status: "interrupted" })
+    expect(release({ reads: reads(trace, { owner: { status: "failed" } }) }, guarded({ trap: true }).generations)).toEqual({ status: "unavailable" }) // row 3, first page: unchanged
+  })
+
+  test("V36d a stop on an otherwise continuing later page: interrupted, nothing exposed; the retry sees the new generation and reports a change", () => {
+    const stored = page1().next!
+    const continuing = reads(afterBoundary, { lookups: lookupFor(afterBoundary, 130) })
+    const moduleAnswer = page(run({ b: 130, limit: 3, after: stored, reads: continuing }))
+    expect(moduleAnswer.items.map(item => item.dispatch?.handle ?? null)).toEqual([null, null, null]) // hC is on no item of this page, only in the family read
+    const g = guarded({ superseded: ["hC"] })
+    const stopped = release({ b: 130, limit: 3, after: stored, reads: continuing }, g.generations)
+    expect(stopped).toEqual({ status: "interrupted" })
+    withheld(stopped)
+    expect(g.calls).toEqual(["caller", "hC"])
+    // Retry: the registry now issues C's current generation. s40 was consumed bound to hC, so C_bind differs: a changed read, never a splice.
+    const retried = reads(afterBoundary, { family: { status: "ok", members: [{ ...C, handle: "hC2" }] }, lookups: lookupFor(afterBoundary, 130) })
+    expect(release({ b: 130, limit: 3, after: stored, reads: retried }, guarded({ trap: true }).generations)).toEqual({ status: "changed" })
+  })
+
+  test("V36e a stop for a generation outside the consumed prefix: interrupted, and the retry releases the page with the current generation", () => {
+    const Cl: FamilyMember = { ...C, created: 5000 }
+    const earlier = [plain(10), start(40, { key: 1 }), finish(60, 40, { key: 1 }), plain(80)]
+    const newer = [...earlier, start(300, { key: 3 }), finish(310, 300, { key: 3 })]
+    const first = page(run({ b: 100, limit: 3, reads: reads(earlier, { family: { status: "ok", members: [Cl] }, lookups: lookupFor(earlier, 100, null) }) }))
+    expect(first.items.map(label)).toEqual(["#10", "#40", "#60"])
+    const named = (handle: string): DispatchReads => reads(newer, { family: { status: "ok", members: [{ ...Cl, handle }] }, lookups: { status: "ok",
+      results: selected(newer, 400).map(identity => ({ identity, recipient: identity.startSeq === 300 ? "ses_C" : null })) } })
+    const stopped = release({ b: 400, limit: 3, after: first.next!, reads: named("hC") }, guarded({ superseded: ["hC"] }).generations)
+    expect(stopped).toEqual({ status: "interrupted" })
+    withheld(stopped)
+    const retried = release({ b: 400, limit: 3, after: first.next!, reads: named("hC2") }, guarded({ superseded: ["hC"] }).generations)
+    expect(retried.status).toBe("page")
+    expect(retried.status === "page" && retried.items.map(item => (item.kind === "fact" ? [item.fact.seq, item.dispatch?.handle ?? null] : "note"))).toEqual([[80, null], [300, "hC2"], [310, null]])
+  })
+
+  test("V36f a stop on a first page is the plain unavailable body with nothing stored; the retry is a new first page that decides its modes again", () => {
+    for (const superseded of ["hC", "hD"]) { // a bound recipient, and a family member that no call names
+      const stopped = release({ limit: 3, reads: reads(trace, { family: { status: "ok", members: [C, D] }, lookups: lookupFor(trace, 100) }) }, guarded({ superseded: [superseded] }).generations)
+      expect(stopped).toEqual({ status: "unavailable-plain" })
+      withheld(stopped)
+    }
+    const retry = release({ limit: 3, reads: reads(trace, { family: { status: "failed" } }) }, guarded({ trap: true }).generations)
+    expect(retry.status === "page" && retry.modes).toEqual({ family: "no-family-links", dispatch: "outcomes-only" })
+  })
+
+  test("V36g first-page caller loss with a superseded recipient: the journal rule, no generation consulted", () => {
+    const g = guarded({ caller: false, superseded: ["hC"], trap: true })
+    expect(release({ limit: 3, reads: reads(trace, { lookups: lookupFor(trace, 100) }) }, g.generations)).toEqual({ status: "lost" })
+    expect(g.calls).toEqual(["caller"])
+  })
+
+  test("row 5: with every generation current the page is released exactly as the module returned it, each handle asked once and null handles never", () => {
+    const stored = page1().next!
+    const continuing = reads(afterBoundary, { family: { status: "ok", members: [C, { ...D, handle: null }] }, lookups: lookupFor(afterBoundary, 130) })
+    const g = guarded()
+    const released = release({ b: 130, limit: 3, after: stored, reads: continuing }, g.generations)
+    expect(bytes(released)).toBe(bytes(run({ b: 130, limit: 3, after: stored, reads: continuing })))
+    expect(g.calls).toEqual(["caller", "hC"])
+    const first = guarded()
+    const one = release({ limit: 3, reads: reads(trace, { lookups: lookupFor(trace, 100) }) }, first.generations)
+    expect(one.status === "page" && one.next).not.toBeNull() // the continuation is the caller's to store, only from a released answer
+    expect(first.calls).toEqual(["caller", "hC"]) // the bound start and the family member share one generation, asked once
+  })
+
+  test("a chain without family links offers no family generation: its later pages consult the caller only", () => {
+    const first = page(run({ limit: 3, reads: reads(trace, { family: { status: "failed" } }) }))
+    const noFamily = Object.defineProperty({ owner: reads(trace).owner, final: reads(trace).final, lookups: reads(trace).lookups } as DispatchReads, "family", { get: never("reads.family"), enumerable: true })
+    const g = guarded({ superseded: ["hC"] })
+    expect(release({ b: 130, limit: 3, after: first.next!, reads: noFamily }, g.generations).status).toBe("page")
+    expect(g.calls).toEqual(["caller"])
   })
 })
