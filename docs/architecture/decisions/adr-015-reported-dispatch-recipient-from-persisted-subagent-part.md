@@ -7,6 +7,9 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, seventh revision, base `915d301`.
+- Amendment 2: a raw U+0000 in stored `data` or a child ID leaves its own
+  call unbound (ARS-023 B4 guard 2, concern `a413586d`); results are used
+  only after the shared close reports no latch (concern `77fdb4c8`).
 - Amendment 1: exact keys and child IDs across the UTF-16 to UTF-8 binding
   (ARS-023 B4 "Exact text across the binding"; concern `bd118dc8`). A
   malformed key leaves its own call unbound and never reaches the batch.

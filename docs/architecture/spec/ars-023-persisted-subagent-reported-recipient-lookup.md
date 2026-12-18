@@ -9,6 +9,12 @@ timestamp: 2026-12-18T00:00:00Z
 # ARS-023 — Dispatch occurrences and the reported-recipient link
 
 **Status:** Proposed contract, seventh revision, base `915d301`.
+- Amendment 2 (raw U+0000 and release): R4 adds a byte-wise U+0000 guard
+  on `data` and on the returned `session_v2.id`, comparisons are dense, and
+  acceptance is separated from release after the shared close. It answers
+  review concerns `a413586d` and `77fdb4c8`. See B3, B4 guard 2,
+  "Recipient guard", "Result acceptance and release", D6, D11–D13 and the
+  component handoff.
 - Amendment 1 (exact text): Loom keys, X's ID and the returned child ID
   must be **exact** (well-formed, no U+0000 and no U+FFFD), so that no
   UTF-16 to UTF-8 conversion can create a false link. It answers concern
@@ -528,7 +534,8 @@ one snapshot. There is no broader read.
 
 These run once per snapshot, before R4. A mismatch gives `dispatch-schema`:
 no part rows are read, and nothing latches. Each statement has an
-`ORDER BY`, so "exactly" means the listed rows **in the listed order**.
+`ORDER BY`, so "exactly" means the listed rows **in the listed order**,
+compared densely, index by index (B4 "Dense comparison").
 - **R1:** `SELECT name, type, pk FROM pragma_table_info('session_part') ORDER BY cid`
   must return exactly:
   - `message_id TEXT 1`
@@ -604,15 +611,17 @@ u AS (
     CASE WHEN g.part_rows = 1 THEN (
       SELECT
         CASE WHEN typeof(q.data) = 'text' THEN
-          CASE WHEN json_valid(q.data, 1) = 1 THEN
-            CASE WHEN json_type(q.data, '$.id') = 'text'
-                  AND json_extract(q.data, '$.id') = k.cid
-                  AND json_type(q.data, '$.name') = 'text'
-                  AND json_extract(q.data, '$.name') = 'subagent'
-                  AND json_type(q.data, '$.state.status') = 'text'
-                  AND json_extract(q.data, '$.state.status') = k.st
-                  AND json_type(q.data, '$.state.metadata.sessionID') = 'text'
-            THEN json_extract(q.data, '$.state.metadata.sessionID') END
+          CASE WHEN instr(CAST(q.data AS BLOB), x'00') = 0 THEN
+            CASE WHEN json_valid(q.data, 1) = 1 THEN
+              CASE WHEN json_type(q.data, '$.id') = 'text'
+                    AND json_extract(q.data, '$.id') = k.cid
+                    AND json_type(q.data, '$.name') = 'text'
+                    AND json_extract(q.data, '$.name') = 'subagent'
+                    AND json_type(q.data, '$.state.status') = 'text'
+                    AND json_extract(q.data, '$.state.status') = k.st
+                    AND json_type(q.data, '$.state.metadata.sessionID') = 'text'
+              THEN json_extract(q.data, '$.state.metadata.sessionID') END
+            END
           END
         END
       FROM session_part AS q
@@ -623,7 +632,8 @@ u AS (
   WHERE k.mid IS NOT NULL)
 SELECT u.i AS i, u.part_rows AS part_rows,
   (SELECT s.id FROM session_v2 AS s
-   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL) AS recipient
+   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL
+     AND instr(CAST(s.id AS BLOB), x'00') = 0) AS recipient
 FROM u
 ORDER BY u.i
 ```
@@ -691,22 +701,52 @@ DEF-1). On SQLite 3.53.4, `json_extract` and `json_type` raise
 `malformed JSON` for text that is not JSON, and for a BLOB that is not
 JSONB. Under r3, one such part in a requested key aborted the whole batch
 of 50 as `dispatch-error`, and so lost unrelated valid associations. R4 now
-reaches those functions only through three nested `CASE` guards. SQLite
+reaches those functions only through four nested `CASE` guards. SQLite
 documents `CASE` as lazy, short-circuit evaluation (SQL Language
 Expressions, section 7). The guards are:
 1. `typeof(q.data) = 'text'`: a BLOB, or any non-text value, gives `NULL`.
-2. `json_valid(q.data, 1) = 1`: strict RFC-8259 text only. This never raises
+2. `instr(CAST(q.data AS BLOB), x'00') = 0`: **no raw U+0000 byte anywhere
+   in the stored value**.
+   - SQLite's text functions stop at the first U+0000. `length(X)` is
+     documented as counting code points "prior to the first U+0000"
+     (SQLite core functions). On the pinned Bun 1.4.4 and SQLite 3.53.4, in
+     both profiles, a valid report followed by a raw U+0000 and junk, stored
+     as TEXT, gave `length` 109 against 114 bytes as a BLOB, and
+     `json_valid(data, 1) = 1`. R4 then bound it: a batch of [valid, bad]
+     returned [C1, C1] instead of [C1, `NULL`] (review concern `a413586d`,
+     component `9fc39336`). So `json_valid` alone does not see the whole
+     stored value.
+   - `instr` on two BLOBs is documented as byte-wise, so this guard sees
+     every byte. The host writes `JSON.stringify` output, which escapes
+     U+0000 as `\u0000`, so a raw U+0000 byte means the value is not what
+     the host wrote. It gives `NULL` for that call alone.
+   - An **escaped** `\u0000` is valid JSON and passes this guard. Inside a
+     path value it yields a string containing U+0000, which can never equal
+     an exact key, and as `sessionID` it can name only a `session_v2.id`
+     containing U+0000. The recipient guard below and the per-call exact
+     rule exclude that. That is the separate escaped-NUL case.
+   - It returns only a number, inside the engine. If the host database were
+     UTF-16 encoded, the cast bytes would contain zero bytes and every call
+     would be unbound: fail closed, never a false link. The host encoding
+     is expected to be UTF-8 `[unverified]`; stock proof S1 records it.
+3. `json_valid(q.data, 1) = 1`: strict RFC-8259 text only. This never raises
    for a fixed flag of 1 (SQLite JSON functions, `json_valid`). JSON5 text,
    such as single quotes, unquoted keys, comments or trailing commas, gives
    `NULL`. That settles AMB-5: the persisted part is accepted only as strict
    JSON, as the host writes it. Nesting beyond SQLite's JSON depth limit is
    not valid either, and gives `NULL`.
-3. Only then the four typed paths.
+4. Only then the four typed paths.
 
 A part that fails a guard gives `reported = NULL`, so that call alone is
 unbound. Its neighbours in the batch are unaffected. **No `AND` ordering is
 relied on for safety**: the `AND` chain runs only on text already known to
 be valid, where none of its terms can raise.
+
+**Recipient guard.** `instr(CAST(s.id AS BLOB), x'00') = 0` keeps a
+`session_v2.id` that contains a raw U+0000 inside the engine. The ID is
+never handed to the driver, whose decoding past an embedded U+0000 ARS-023
+does not rely on. The per-call exact rule (below) still applies to every
+returned ID.
 
 **Statement rules.**
 - **A non-unique key gives `NULL` in-engine.** A recipient is produced only
@@ -722,13 +762,15 @@ be valid, where none of its terms can raise.
   engine only:
   - `session_part`: `session_id`, `message_id`, `ordinal`, `call_id` and
     `type`, and `data`.
-    - `data` is examined whole only by `typeof` and `json_valid`, which
-      return nothing but a type name and a truth value. Its values are read
+    - `data` is examined whole only by `typeof`, the U+0000 byte test and
+      `json_valid`, which return nothing but a type name, a position and a
+      truth value, inside the engine. Its values are read
       only at the four JSON paths `$.id`, `$.name`, `$.state.status` and
       `$.state.metadata.sessionID`.
     - `ordinal` is used only in `g` (`min(p.ordinal)`) and in `u`'s
       full-key lookup. It is never returned.
-  - `session_v2`: `id`, `parent_id` and `fork_session_id`.
+  - `session_v2`: `id` (also by the U+0000 byte test), `parent_id` and
+    `fork_session_id`.
 
   No `session_message` row, input, content, error, output or `native` field
   is returned, and `session_part.time_created` and `time_updated` are not
@@ -759,7 +801,29 @@ verified rowid layout.
   nor the cost is proven. D17 checks the plan on fixtures, and S-D measures
   cost on stock hosts.
 
-**Result acceptance (after close).**
+**Result acceptance and release.** Acceptance is a check of values; release
+is a lifecycle step. They are separate.
+- **Acceptance** may run inside the snapshot, as soon as R4's rows are
+  materialized, because it reads only copied primitive values (integers,
+  strings and `NULL`), never an engine object. Its output is
+  **provisional**.
+- **Release.** A provisional result of a snapshot is used (for E(X),
+  `recipientLifetime`, a handle or a binding) only after that snapshot's
+  shared ADR-011 close completes with **no latch condition**: no finalize,
+  rollback or close throw, and no lock-row, `close-residue` or
+  `release-unverifiable` finding (ADR-011 "Complete latch set").
+  - If close latches, every provisional result of that snapshot is
+    discarded. The outcome is the latch (ADR-011, B5), not
+    `dispatch-result`, and nothing binds.
+  - The component's interface may return a provisional result; the shared
+    reader owns release. That ownership is the integration's, ADR-011's
+    reader (B5).
+- **Dense comparison.** Every check below, and every R1–R3 comparison in
+  B3, tests **each required index explicitly**: the array length equals the
+  expected count, and every index from 0 to count − 1 is an own element. A
+  missing element (a hole), an extra element or a non-array row is a
+  mismatch. Iteration that skips holes, such as `every` over a sparse
+  array, never counts as a check (review concern `77fdb4c8`).
 - **Batch level.** Any of these failing gives `dispatch-result` for the
   batch, because it means the engine broke R4's contract:
   - one row per bound key, with `i` covering them once, in order;
@@ -775,8 +839,9 @@ verified rowid layout.
   This settles the NUL half of AMB-4, and the decoding half of the
   surrogate case. A `session_v2.id` stored as invalid UTF-8 decodes with
   U+FFFD, so it can never equal a different ID that decodes the same way.
-  The check is in Loom, after close, because SQLite string functions are not
-  defined past an embedded NUL.
+  The check is in Loom, on the copied value, because SQLite string
+  functions are not defined past an embedded NUL. Like every acceptance
+  result, it is provisional until release.
 
 **Handling of the returned ID.** It is held in memory only for this answer,
 and used only for the E(X) membership test, `recipientLifetime` and the
@@ -1348,7 +1413,22 @@ These are obligations; none has run.
     give `NULL`, even where every path would match;
   - nesting deeper than SQLite's JSON limit gives `NULL`, with no error;
   - an otherwise valid JSONB BLOB gives `NULL`;
-  - the earlier 2,000,000-character and 500-deep valid parts still bind.
+  - the earlier 2,000,000-character and 500-deep valid parts still bind;
+  - **raw U+0000 in stored TEXT** (concern `a413586d`), each in a batch
+    [control, bad] on both profiles, asserting [C1, `NULL`] with no error:
+    - (a) `JSON.stringify(validReport(C1)) + "\u0000junk"` stored as TEXT,
+      so that `length(data)` is less than `length(CAST(data AS BLOB))` and
+      `json_valid(data, 1) = 1` (assert both as preconditions);
+    - (b) a valid report whose `$.id` string value is written with a raw
+      U+0000 byte inside it;
+    - (c) a raw U+0000 as the first byte of `data`;
+  - **escaped `\u0000`** (the separate case): a report whose `$.id` is
+    `"c\u0000"` (escaped) gives `NULL`, because it cannot equal an exact
+    key; and one whose `sessionID` is `"ses_C1\u0000x"` (escaped) gives
+    `NULL`, with a hostile `session_v2` row of that ID under X present;
+  - a `session_v2` child of X whose ID holds a raw U+0000 byte, named by an
+    otherwise valid part: `NULL` in-engine (the recipient guard), and the
+    control in the same batch still binds.
 - **D7 canary:**
   - non-text, non-ID and non-child `sessionID` values;
   - canaries in input, content, error and output;
@@ -1377,7 +1457,11 @@ These are obligations; none has run.
   - the search triggers on `session_part` exist in the fixture DDL and
     never fire;
   - `trusted_schema = 0`;
-  - Bun's tracked statements reach zero before close.
+  - Bun's tracked statements reach zero before close;
+  - dense comparison (concern `77fdb4c8`): a test double returns R1's rows
+    with index 0 deleted and the length kept (a sparse array), and
+    separately with an extra row and with a non-array row. Each gives
+    `dispatch-schema`, and R4 is never prepared.
 - **D12 errors:** `dispatch-error` and `dispatch-result` do not latch and do
   not bind. In addition:
   - a `dispatch-error` is produced only by injected engine or source faults
@@ -1387,8 +1471,17 @@ These are obligations; none has run.
     that call unbound and leaves the rest of the batch bound; it is not
     `dispatch-result`;
   - a structural violation injected through a test double of the reader
-    (a missing `i`, a non-integer `part_rows`) is `dispatch-result`.
-- **D13 latch:** an injected close throw gives **Catalog unavailable** next.
+    (a missing `i`, a non-integer `part_rows`) is `dispatch-result`;
+  - a sparse R4 row array (an index deleted, length kept), and a row array
+    with a hole in one row, are `dispatch-result`, and nothing binds.
+- **D13 latch and release:**
+  - an injected close throw gives **Catalog unavailable** next;
+  - **release after close:** a batch whose acceptance succeeded, followed by
+    an injected finalize, rollback or close throw, or a changed lock row,
+    has every provisional result discarded: nothing binds, no E(X) test or
+    handle uses them, and the outcome is the latch, not `dispatch-result`;
+  - the same batch with a clean close releases exactly the accepted
+    results.
 - **D14 chain modes and precedence:** run B8 F1 to F8 exactly as tabled,
   and B8 decision-table rows V1 to V3 (one injected failure each) and V4
   (none),
@@ -1464,9 +1557,10 @@ These are obligations; none has run.
   - no `data` paths beyond the four;
   - the columns read by R4 are exactly B4's exhaustive list, including
     `ordinal`; no `slug` or `time_created` in any ARS-023 statement;
-  - the only whole-value functions on `data` are `typeof` and
-    `json_valid(…, 1)`; every `json_type` and `json_extract` sits inside
-    B4's innermost `CASE`;
+  - the only whole-value functions on `data` are `typeof`, the byte test
+    `instr(CAST(q.data AS BLOB), x'00')` and `json_valid(…, 1)`, in that
+    nesting order; every `json_type` and `json_extract` sits inside B4's
+    innermost `CASE`;
   - the production R1–R4 text equals B3 and B4 byte for byte;
   - closed wire;
   - ARS-023 code writes nothing to the Store.
@@ -1582,6 +1676,36 @@ follows. It stays private and unconnected, with no native or live database.
 
 The B1 per-key exclusion itself belongs to the integration, outside the
 component. Until then, `dispatch-input` is the component's only defence.
+
+**Amendment 2 (raw U+0000, dense rows, release).**
+6. **SQL.** Replace R4 with B4 of amendment 2, byte for byte: the
+   `instr(CAST(q.data AS BLOB), x'00') = 0` guard between `typeof` and
+   `json_valid`, and the recipient guard on `s.id`. Update the pinned
+   SHA-256 of the production text and the allowlist entry. R1–R3 are
+   unchanged.
+7. **Dense comparison.** `sameRows` (`src/dispatch-recipient-lookup.ts:141–143`)
+   and `accept` check every required index explicitly, as B4 "Dense
+   comparison" states, instead of `every`.
+8. **Provisional results.** `accept` (`:195`) may keep running inside the
+   snapshot, but its output is provisional. The component returns it
+   marked as such, or releases it only after its own `finalize` and the
+   shared close report no latch. With a `finalize` throw it already returns
+   `lifecycle-failure` with `latch: true` and no rows; keep that.
+9. **Fixtures** (D6, D11, D12, D13 above), exactly:
+   - D6 (a)–(c), the two escaped-`\u0000` cases and the raw-U+0000
+     `session_v2.id` case, each as [control, bad] → [C1, `NULL`] on both
+     profiles, with (a)'s `length` and `json_valid` preconditions asserted;
+   - D11 sparse, extra-row and non-array R1 doubles → `dispatch-schema`,
+     R4 never prepared;
+   - D12 sparse R4 rows → `dispatch-result`;
+   - D13 accepted-then-latched → nothing released; clean close → exactly
+     the accepted results;
+   - the existing reviewer reproduction `[valid, bad] → [ses_C1, ses_C1]`
+     becomes a pass asserting `[ses_C1, null]`.
+10. **Mutations that must be killed:** drop the U+0000 guard; move it after
+    `json_valid`; apply it to the text instead of the BLOB cast (for
+    example `instr(q.data, char(0))`); drop the recipient guard; revert
+    `sameRows` to `every`; release before close.
 
 ### Part B stock proof (reviewer; builds `68a16c6e…` and `25c545e4…`)
 

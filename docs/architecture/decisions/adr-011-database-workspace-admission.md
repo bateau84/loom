@@ -636,12 +636,15 @@ The lookup reads, inside the engine only:
 - the `session_part` columns `session_id`, `message_id`, `ordinal`,
   `call_id` and `type`. `ordinal` is used only to group and to look up by
   the full key, and is never returned;
-- `data`, examined whole only by `typeof` and strict `json_valid(…, 1)`,
+- `data`, examined whole only by `typeof`, a byte test for U+0000 and
+  strict `json_valid(…, 1)`,
   inside `CASE` guards, and read only at the four JSON paths `$.id`,
   `$.name`, `$.state.status` and `$.state.metadata.sessionID`. A malformed,
-  BLOB or JSON5 part gives `NULL` for its own key and never an engine error
+  BLOB or JSON5 part, or one with a raw U+0000 byte, gives `NULL` for its own
+  key and never an engine error
   (ARS-023 B4);
-- the `session_v2` columns `id`, `parent_id` and `fork_session_id`.
+- the `session_v2` columns `id` (also by a byte test for U+0000), `parent_id`
+  and `fork_session_id`.
 
 Keys are bound as a fixed `VALUES` list of 50 parameter triples.
 
