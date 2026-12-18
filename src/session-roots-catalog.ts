@@ -31,13 +31,17 @@ import type { AdmittedRead, Evidence, LookupState, MarksSince, Observation, Sess
  * dropped, and an answer that was in flight is abandoned before it issues a handle or stores a continuation.
  *
  * Non-disclosure (OC-003). A response is exactly the closed key sets of ARS-025 section 1: no native ID, path, time, cursor, slug,
- * fingerprint, count, reason or limit. A report carries a fixed message with at most an error class name.
+ * fingerprint, count, reason or limit. A report is one fixed message, whatever failed: no error name, message, cause or stack.
  */
 
 /** ARS-025 section 2, exact keys in this order. */
 export type RootsPage = Readonly<{
   status: "ok"
-  /** Admitted roots in native order, each once. A native page is never cut: a response stops after the native page that reaches `ROW_TARGET` rows. */
+  /**
+   * Admitted roots in native order, each once. `ROW_TARGET` (20) is a stopping target, not a cap (architect ruling 28722b60 at 69784f7): the
+   * scan stops after the native page that brings the response to at least that many rows, and a native page is never cut. So a response holds
+   * at most `ROW_TARGET - 1 + NATIVE_PAGE_LIMIT` = 69 rows.
+   */
   rows: readonly SessionIdentity[]
   /** An owner table key for a native cursor, or null. Never the cursor. */
   continuation: string | null
@@ -53,6 +57,7 @@ export interface RootsCatalog {
   live(): boolean
   page(continuation?: string): Promise<RootsPage | "unavailable">
   /**
+   * Three outcomes, which the route sends as exactly three status bodies: `{ title }` (ok), `"changed"` and `"unavailable"`.
    * `{ title }` for a handle whose generation is current and whose Session this read admitted (ARS-024 section 6, T2 and T3).
    * `"changed"` when the handle names a superseded lifetime of a Session that is admitted now, or when this read superseded it (T4): no title,
    * no handle. Everything else, including T6, T7, an unknown handle and a Session that is not admitted, is `"unavailable"`.
@@ -103,8 +108,12 @@ export function createRootsCatalog(deps: Readonly<{
     if (continuations.size > CONTINUATION_BOUND) continuations.delete(continuations.keys().next().value!)
     return key
   }
-  const failed = (error: unknown): "unavailable" => {
-    if (live()) deps.report(`Dashboard Session roots read failed (${error instanceof Error ? error.name : "error"})`)
+  /**
+   * Every dependency failure (the host, the path check, the supplied source, the registry, the Store probes) reports this one fixed message. It
+   * takes no argument and reads nothing from what was thrown, not even a class name: a thrown value is foreign and may name anything.
+   */
+  const failed = (): "unavailable" => {
+    if (live()) deps.report("Dashboard Session roots read failed")
     return "unavailable"
   }
   const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<AdmittedRead, "cur" | "lookup"> => {
@@ -158,7 +167,7 @@ export function createRootsCatalog(deps: Readonly<{
         const answer = reads.length === 0 ? undefined
           : registry.issueAnswer({ reads, hPost: source.highWater(), marksSince: source.marksSince })
         if (answer?.kind === "aborted") return "unavailable"
-        if (answer?.kind === "unavailable") return failed(new Error("conflict"))
+        if (answer?.kind === "unavailable") return failed()
         const rows: SessionIdentity[] = []
         for (const row of shown) {
           const issued = answer?.kind === "issued" ? answer.byId.get(row.id) : undefined
@@ -174,8 +183,8 @@ export function createRootsCatalog(deps: Readonly<{
           coverage,
           empty: continuation === undefined && firstReadEmpty && next === null,
         })
-      } catch (error) {
-        return failed(error)
+      } catch {
+        return failed()
       }
     },
     async select(handle) {
@@ -184,7 +193,7 @@ export function createRootsCatalog(deps: Readonly<{
       if (reference === undefined) return "unavailable"
       const id = reference.id
       let observation: Observation
-      try { observation = registry.observe() } catch (error) { return failed(error) }
+      try { observation = registry.observe() } catch { return failed() }
       let session: Record<string, unknown>
       try {
         session = await deps.get(id)
@@ -212,8 +221,8 @@ export function createRootsCatalog(deps: Readonly<{
         // The Session is admitted now. Only an unchanged lifetime is served; a superseded handle, or one this read superseded (T4), is changed.
         if ((issued.transition === "T2" || issued.transition === "T3") && issued.handle === handle) return Object.freeze({ title: releasedTitle(session) })
         return "changed"
-      } catch (error) {
-        return failed(error)
+      } catch {
+        return failed()
       }
     },
   }

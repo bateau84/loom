@@ -16,6 +16,9 @@ const SECRET_ID = "ses_NATIVE_ID_do_not_leak"
 const SECRET_PATH = "/home/secret/project"
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1)
 const HEX64 = /^[a-f0-9]{64}$/
+/** The one diagnostic the owner may report, whatever failed. */
+const FIXED_REPORT = "Dashboard Session roots read failed"
+const CANARY = "CANARY_do_not_report"
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
 
 type Row = {
@@ -76,7 +79,11 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     /** Runs after the n-th native list read returned, before the next one: a host that moves rows while a scan is under way. */
     afterList: undefined as ((call: number) => void) | undefined,
     ignoreRootFilter: false,
+    /** Dependencies that throw `thrown` itself, whatever it is: `list`, `isLocal`, `get`, `snapshot`, `highWater`, `boundary`, `marks`. */
+    throwIn: new Set<string>(),
+    thrown: undefined as unknown,
   }
+  const maybeThrow = (where: string) => { if (state.throwIn.has(where)) throw state.thrown }
   let listCalls = 0
   let isLocalCalls = 0
   let snapshots = 0
@@ -96,6 +103,7 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
   const list: NativeSessionList = async query => {
     requests.push({ ...query })
     events.push("list")
+    maybeThrow("list")
     listCalls++
     const call = listCalls
     if (state.listFails || (state.failListAt !== undefined && call > state.failListAt)) throw new Error(`native failure for ${SECRET_PATH} ${SECRET_ID}`)
@@ -117,12 +125,14 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
   }
   const isLocal = async (session: Record<string, unknown>) => {
     isLocalCalls++
+    maybeThrow("isLocal")
     if (state.isLocalThrowsAfter !== undefined && isLocalCalls > state.isLocalThrowsAfter) throw new Error(`path check failed ${SECRET_PATH}`)
     return session.local === true
   }
   const get = async (id: string) => {
     events.push("get")
     gets.push(id)
+    maybeThrow("get")
     const hold = state.holdGet
     state.holdGet = undefined
     if (hold) await hold
@@ -138,6 +148,7 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
     snapshot(records): RootsSnapshot {
       events.push("snapshot")
       snapshots++
+      maybeThrow("snapshot")
       if (state.snapshotThrows) throw new Error(`source exploded ${SECRET_PATH}`)
       if (state.abortAtSnapshot === snapshots) abort.abort()
       if (state.placementUnavailableAt === snapshots) return { placement: { available: false }, lookups: new Map() }
@@ -153,14 +164,15 @@ function world(initial: Row[], options: { signal?: AbortSignal } = {}) {
       }
       return { placement: { available: true, admitted }, lookups }
     },
-    highWater: () => { events.push("hPost"); return hw },
+    highWater: () => { events.push("hPost"); maybeThrow("highWater"); return hw },
     marksSince: (id, baseline, hPre) => {
       events.push("marks")
+      maybeThrow("marks")
       probes.push({ id, baselineHw: baseline.hw, hPre })
       return state.contrary.has(id) ? "contrary" : "clear"
     },
   }
-  const registry = createSessionRegistry({ signal, ledgerBoundary: () => { events.push("boundary"); return hw } })
+  const registry = createSessionRegistry({ signal, ledgerBoundary: () => { events.push("boundary"); maybeThrow("boundary"); return hw } })
   const inventory = createNativeFamilyInventory({ project: PROJECT, list, isLocal, signal })
   const catalog = createRootsCatalog({ registry, inventory, get, isLocal, source, report: message => reports.push(message) })
 
@@ -265,10 +277,9 @@ describe("continuations and paging", () => {
     const w = world(roots(120))
     const first = await w.ok()
     expect(first).toMatchObject({ coverage: "more-available", empty: false })
-    // As today, a native page is never cut: the response stops after the native page that reaches ROW_TARGET rows. (ARS-025's type comment says
-    // "at most 20"; its own "as today" and the reviewed tests keep the native page whole. See the handback.)
+    // ROW_TARGET is a stopping target, not a cap (architect ruling 28722b60 at 69784f7): a native page is never cut.
     expect(first.rows).toHaveLength(NATIVE_PAGE_LIMIT)
-    expect(NATIVE_PAGE_LIMIT).toBeGreaterThanOrEqual(ROW_TARGET)
+    expect(NATIVE_PAGE_LIMIT).toBeGreaterThan(ROW_TARGET)
     expect(first.continuation).toMatch(HEX64)
     w.noNativeValue(first.continuation)
     const second = await w.ok(first.continuation!)
@@ -284,6 +295,40 @@ describe("continuations and paging", () => {
     const all = [first, second, last].flatMap(page => w.idOf(page))
     expect(all).toHaveLength(120)
     expect(new Set(all).size).toBe(120)
+  })
+
+  test("the stopping target is not a cap: 19 rows then a whole native page of 50 give 69, and 20 rows stop at once", async () => {
+    // The first native page admits ROW_TARGET - 1 roots and refuses the rest of its 50 rows, so the scan must continue to a second page of 50.
+    const first = [...roots(ROW_TARGET - 1), ...Array.from({ length: NATIVE_PAGE_LIMIT - (ROW_TARGET - 1) }, (_, i) => root(500 + i, { local: false }))]
+    const w = world([...first, ...roots(NATIVE_PAGE_LIMIT, 1000), ...roots(5, 2000)])
+    const page = await w.ok()
+    expect(first).toHaveLength(NATIVE_PAGE_LIMIT)
+    expect(page.rows).toHaveLength(ROW_TARGET - 1 + NATIVE_PAGE_LIMIT)
+    expect(page.rows).toHaveLength(69)
+    expect(page).toMatchObject({ coverage: "more-available", empty: false })
+    expect(w.requests).toHaveLength(2)
+    expect(new Set(w.idOf(page)).size).toBe(69)
+    // The second native page was kept whole: the next request starts at the third.
+    const rest = await w.ok(page.continuation!)
+    expect(rest.rows.map(row => row.title)).toEqual(Array.from({ length: 5 }, (_, i) => `Root title ${2000 + i}`))
+    expect(w.requests[2]).toEqual({ cursor: `cursor-${2 * NATIVE_PAGE_LIMIT}-${SECRET_ID}`, limit: NATIVE_PAGE_LIMIT })
+    // Exactly ROW_TARGET rows on the first native page stop the scan there.
+    const exact = world([...roots(ROW_TARGET), ...Array.from({ length: NATIVE_PAGE_LIMIT - ROW_TARGET }, (_, i) => root(500 + i, { local: false })), ...roots(3, 3000)])
+    const stopped = await exact.ok()
+    expect(stopped.rows).toHaveLength(ROW_TARGET)
+    expect(exact.requests).toHaveLength(1)
+    expect(stopped.coverage).toBe("more-available")
+  })
+
+  test("select has exactly three outcomes: the title alone, changed, or unavailable", async () => {
+    const w = world([root(0, { title: "Seen" })])
+    const first = await w.ok()
+    const ok = await w.catalog.select(first.rows[0]!.handle)
+    expect(ok).toEqual({ title: "Seen" })
+    expect(Object.keys(ok as object)).toEqual(["title"])
+    w.rows.splice(0, 1, root(0, { created: 5_000 }))
+    expect(await w.catalog.select(first.rows[0]!.handle)).toBe("changed")
+    expect(await w.catalog.select("0".repeat(64))).toBe("unavailable")
   })
 
   test("51 roots cross a native page, and 2,001 roots are issued with no handle cap", async () => {
@@ -373,12 +418,11 @@ describe("continuations and paging", () => {
     }
     expect(await w.catalog.page()).toBe("unavailable")
     expect(w.registry.size()).toEqual({ ids: 0, generations: 0 })
-    expect(w.reports).toEqual(["Dashboard Session roots read failed (Error)"])
+    expect(w.reports).toEqual([FIXED_REPORT])
   })
 })
 
 describe("failed and hostile sources", () => {
-  const FIXED = /^Dashboard Session roots read failed \((Error|TypeError|RangeError)\)$/
   /** What the registry may hold after the failure: the IDs of the same read that were observed before the stale one was found (ARS-024 section 9, "a withheld control still records the observation"). */
   const failures: Array<[string, (w: ReturnType<typeof world>) => void, Row[], { ids: number; generations: number }?]> = [
     ["the first native read fails", w => { w.state.listFails = true }, roots(3)],
@@ -400,7 +444,7 @@ describe("failed and hostile sources", () => {
       expect(w.registry.size()).toEqual(held ?? { ids: 0, generations: 0 })
       expect(w.registry.resolve("0".repeat(64))).toBeUndefined()
       for (const report of w.reports) {
-        expect(report).toMatch(FIXED)
+        expect(report).toBe(FIXED_REPORT)
         w.noNativeValue(report)
       }
       // Not stuck: the same owner answers the next request once the source recovers, and a continuation issued earlier still works.
@@ -439,6 +483,97 @@ describe("failed and hostile sources", () => {
     // Refused: no row, no handle issued. No F2 row: still admitted, with an unverified generation.
     expect(page.rows.map(row => row.title)).toEqual(["Root title 0", "Root title 2", "Root title 3"])
     expect(w.registry.size()).toEqual({ ids: 3, generations: 3 })
+  })
+})
+
+describe("diagnostics are one fixed message (canaries)", () => {
+  let nameReads = 0
+  /** Foreign thrown values: nothing about any of them may reach a report or a response, and the owner never even asks for a name. */
+  const thrown: Array<[string, () => unknown]> = [
+    ["an error with a hostile name, message, cause and stack", () => Object.assign(new Error(`${CANARY} message ${SECRET_PATH}`, { cause: `${CANARY} cause` }), { name: `${CANARY}_NAME ${SECRET_ID}`, stack: `${CANARY} stack` })],
+    ["an error whose name is a getter", () => Object.defineProperty(new Error(CANARY), "name", { get() { nameReads++; return CANARY } })],
+    ["an error whose name getter throws", () => Object.defineProperty(new Error(CANARY), "name", { get() { nameReads++; throw new Error(CANARY) } })],
+    ["a string", () => `${CANARY} ${SECRET_PATH}`],
+    ["a plain object with a name and message", () => ({ name: CANARY, message: CANARY, cause: CANARY })],
+    ["null", () => null],
+    ["undefined", () => undefined],
+  ]
+  const noCanary = (value: unknown) => {
+    const text = JSON.stringify(value) ?? ""
+    for (const leaked of [CANARY, SECRET_ID, SECRET_PATH, "NAME", "stack"]) expect(text).not.toContain(leaked)
+  }
+
+  for (const [name, make] of thrown) {
+    test(`roots page, ${name}: every failing dependency reports only the fixed message`, async () => {
+      for (const where of ["list", "isLocal", "snapshot", "highWater", "boundary"]) {
+        const w = world(roots(3))
+        w.state.thrown = make()
+        w.state.throwIn.add(where)
+        expect(await w.catalog.page(), where).toBe("unavailable")
+        expect(w.reports, where).toEqual([FIXED_REPORT])
+        noCanary(w.reports)
+        expect(w.registry.size().generations, where).toBe(0)
+        // The owner is not stuck, and a retry is clean.
+        w.state.throwIn.clear()
+        const page = await w.ok()
+        noCanary(withoutTitles(page))
+        expect(w.reports, where).toEqual([FIXED_REPORT])
+      }
+      expect(nameReads).toBe(0)
+    })
+
+    test(`select, ${name}: the source, the registry and the probe report only the fixed message; the host and path check are silent`, async () => {
+      for (const where of ["get", "isLocal", "snapshot", "highWater", "boundary"]) {
+        const w = world(roots(2))
+        const page = await w.ok()
+        w.state.thrown = make()
+        w.state.throwIn.add(where)
+        expect(await w.catalog.select(page.rows[0]!.handle), where).toBe("unavailable")
+        expect(w.reports, where).toEqual(["get", "isLocal"].includes(where) ? [] : [FIXED_REPORT])
+        noCanary(w.reports)
+        w.state.throwIn.clear()
+        expect(await w.catalog.select(page.rows[0]!.handle), where).toEqual({ title: "Root title 0" })
+      }
+      expect(nameReads).toBe(0)
+    })
+
+    test(`a throwing mark probe, ${name}, is unverified: the handle stays and nothing is reported`, async () => {
+      const w = world(roots(2))
+      const first = await w.ok()
+      w.hw(3)
+      w.state.thrown = make()
+      w.state.throwIn.add("marks")
+      const second = await w.ok()
+      expect(w.idOf(second)).toEqual(w.idOf(first))
+      expect(await w.catalog.select(first.rows[1]!.handle)).toEqual({ title: "Root title 1" })
+      expect(w.events).toContain("marks")
+      expect(w.reports).toEqual([])
+      noCanary(second)
+      expect(nameReads).toBe(0)
+    })
+  }
+
+  test("a registry or source contract violation names no value either", async () => {
+    const w = world(roots(2))
+    w.state.badLookup = true
+    expect(await w.catalog.page()).toBe("unavailable")
+    const page = world(roots(1))
+    const ok = await page.ok()
+    page.hw(0)
+    page.state.badLookup = true
+    expect(await page.catalog.select(ok.rows[0]!.handle)).toBe("unavailable")
+    for (const report of [...w.reports, ...page.reports]) expect(report).toBe(FIXED_REPORT)
+    expect(w.reports).toHaveLength(1)
+    expect(page.reports).toHaveLength(1)
+  })
+
+  test("no report is made once the owner has ended", async () => {
+    const w = world(roots(2))
+    w.state.thrown = new Error(CANARY)
+    w.state.throwIn.add("snapshot")
+    w.abort.abort()
+    expect(await w.catalog.page()).toBe("unavailable")
+    expect(w.reports).toEqual([])
   })
 })
 
