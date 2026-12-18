@@ -833,7 +833,7 @@ test("a journal is read on while it holds fewer facts than its bound, not for a 
   await withSite(nativeInventory(sessions(1)), async origin => {
     const tab = await openTab(origin, synthetic(origin, 2100))
     await openSession(tab, "Session 1", 1)
-    await reopen(tab, { reached: 2100 })
+    await reopen(tab, { through: "f:Q" + String(2099).padStart(44, "0") }) // the last entry, named by its handle: history keeps no count
     await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 2100)
     expect(timelinePosts(tab).length).toBeGreaterThanOrEqual(2100)
     expect(tab.dom.views()).toEqual(["session"])
@@ -842,21 +842,23 @@ test("a journal is read on while it holds fewer facts than its bound, not for a 
   await withSite(nativeInventory(sessions(1)), async origin => {
     const tab = await openTab(origin, synthetic(origin, 50, { emptyAt: 7 }))
     await openSession(tab, "Session 1", 1)
-    await reopen(tab, { reached: 41 })
+    await reopen(tab, { through: "f:Q" + String(40).padStart(44, "0") })
     await until("changed", () => tab.dom.views()[0] === "changed")
     expect(timelinePosts(tab).length).toBeLessThan(20)
   })
-  // The reader had read 3 entries that share one recorded time. A state that says more than the journal has (here 60,000) is a range that
+  // The reader had read 3 entries that share one recorded time. A state that names an entry the journal does not have is a range that
   // cannot be reached again, not one entry.
   await withSite(nativeInventory(sessions(1)), async (origin, site) => {
     for (let i = 0; i < 3; i++) claim(site, "ses_0", 0, `Same time ${i}`)
     const tab = await openTab(origin)
     await openSession(tab, "Session 1", 3)
-    // The history entry keeps only how many occurrences were loaded, a hint for how many pages to read again.
-    expect((tab.history.state as { reached: number }).reached).toBe(3)
-    await reopen(tab, { reached: 3 })
+    // The history entry keeps only the identity of the last occurrence read, never a count (ARS-025 section 6).
+    const kept = tab.history.state as { reached?: number; through: string }
+    expect(kept.reached).toBeUndefined()
+    expect(kept.through).toMatch(/^f:[A-Za-z0-9_-]{40,256}$/)
+    await reopen(tab, { through: kept.through })
     await until("restored", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 3)
-    await reopen(tab, { reached: 60000 })
+    await reopen(tab, { through: "f:" + "Z".repeat(45) })
     await until("changed", () => tab.dom.views()[0] === "changed")
   })
 })

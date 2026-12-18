@@ -15,12 +15,18 @@ const FAILURE = "Loom gave an unexpected answer (status "
 type Request = { handle: string; continuation?: string }
 type Answer = unknown
 /** A page whose Timeline answers are made by `timeline` (request, and how many Timeline requests came before it); the rail is the first-page fixture. */
-async function inPage<T>(timeline: (request: Request, before: number) => Answer, body: (tab: Tab, sent: Request[]) => Promise<T>, options: { rail?: string; viewport?: number } = {}) {
+async function inPage<T>(timeline: (request: Request, before: number) => Answer, body: (tab: Tab, sent: Request[]) => Promise<T>,
+  options: { rail?: string | ((read: number) => string); viewport?: number; hold?: (request: Request) => Promise<void> | undefined } = {}) {
   return withSite(undefined, async origin => {
     const sent: Request[] = []
+    let rail = 0
     const tab = await openTab(origin, (path, text) => {
-      if (path === "/catalog/sessions") return json(load(options.rail ?? "rail/valid/first-page.json"))
-      if (path === "/catalog/session/timeline") { const request = JSON.parse(text) as Request; sent.push(request); return json(timeline(request, sent.length - 1)) }
+      if (path === "/catalog/sessions") return json(load(typeof options.rail === "function" ? options.rail(rail++) : options.rail ?? "rail/valid/first-page.json"))
+      if (path === "/catalog/session/timeline") {
+        const request = JSON.parse(text) as Request; sent.push(request)
+        const answer = timeline(request, sent.length - 1), held = options.hold?.(request)
+        return held ? held.then(() => json(answer)) : json(answer)
+      }
       return json({ status: "unavailable" })
     }, options.viewport, undefined, { bridge: false }) // The fixtures are the wire as it is: no restating of the earlier owner's bodies.
     return body(tab, sent)
@@ -245,34 +251,231 @@ test("a control on a later page is reached again by reading on until it is found
     sent.length = 0
     tab.click("return")
     await until("returned", () => tab.dom.views()[0] === "session" && linksIn(tab, "children").length === 3 && tab.dom.active === linksIn(tab, "children")[1])
-    expect(sent.map(request => request.continuation)).toEqual([undefined, "c_tl_2"])
+    expect(sent.map(request => request.continuation)).toEqual([undefined, "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"])
   })
 })
 
-test("a return whose control is no longer there says so and lands on the nearest control, or the Timeline heading", async () => {
+test("a return whose control is no longer there says so and lands on a control of the same entry, else the Timeline: never a neighbouring child", async () => {
   const full = load("timeline/valid/retained-tracking-first-page.json")
-  let stage = 0 // 0: everything; 1: only the recipient's dispatch and the claims; 2: only the claims
-  const answers = [full.occurrences, full.occurrences.slice(0, 3), full.occurrences.slice(1, 3)]
+  let stage = 0 // 0: everything; 1: only the claims and the dispatch (the notes are gone); 2: the dispatch's recipient is no longer reported
+  const without = (occurrence: any) => ({ ...occurrence, fact: { ...occurrence.fact, dispatch: { outcome: occurrence.fact.dispatch.outcome, reported_recipient: null } } })
+  const answers = [full.occurrences, full.occurrences.slice(0, 3), [without(full.occurrences[0]), ...full.occurrences.slice(1, 3)]]
   await inPage(request => request.handle !== X ? own(request.handle) : forHandle({ ...full, occurrences: answers[stage] }, X, SELF), async tab => {
     await openSelf(tab)
     await until("controls", () => linksIn(tab, "children").length === 3)
     linksIn(tab, "children")[2]!.focus() // the undated note for e
     linksIn(tab, "children")[2]!.click()
     await until("child", () => tab.dom.visible("return"))
-    stage = 1 // While the reader was away, both notes were gone.
+    stage = 1 // While the reader was away, both notes were gone. A note has no entry, so nothing of it survives: the recipient's link is a neighbour, not a substitute.
     tab.click("return")
     await until("returned", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 3)
     expect(tab.dom.text("announce")).toContain("This view changed")
     expect(linksIn(tab, "children")).toHaveLength(1)
-    expect(tab.dom.active).toBe(linksIn(tab, "children")[0]!) // The nearest control: the only one left.
-    // And with no control at all, the Timeline heading takes focus.
+    expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+    expect(tab.dom.active).not.toBe(linksIn(tab, "children")[0]!)
+  })
+  // The dispatch's own control is the one used, and its call is still there but no longer reports that recipient: focus goes to that same entry's control.
+  await inPage(request => request.handle !== X ? own(request.handle) : forHandle({ ...full, occurrences: answers[stage] }, X, SELF), async tab => {
+    stage = 0
+    await openSelf(tab)
+    await until("controls", () => linksIn(tab, "children").length === 3)
+    linksIn(tab, "children")[0]!.focus() // the dispatch's recipient control
     linksIn(tab, "children")[0]!.click()
-    await until("child again", () => tab.dom.visible("return"))
+    await until("child", () => tab.dom.visible("return"))
     stage = 2
     tab.click("return")
-    await until("again", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 2)
-    expect(linksIn(tab, "children")).toEqual([])
+    await until("returned", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 3)
     expect(tab.dom.text("announce")).toContain("This view changed")
+    expect(linksIn(tab, "children")).toEqual([])
+    expect(tab.dom.active!.id).toBe("eb-0") // The disclosure of the same entry.
+    expect(rows(tab)[0]!.contains(tab.dom.active!)).toBe(true)
+  })
+})
+
+test("History keeps handles, the view and a return key, never a count or a title", async () => {
+  await inPage(request => request.handle === X ? forHandle(load("timeline/valid/retained-tracking-first-page.json"), X, SELF) : own(request.handle), async tab => {
+    await openSelf(tab)
+    await until("controls", () => linksIn(tab, "children").length === 3)
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    const departed = tab.history.entries[tab.history.index - 1] as Record<string, any>
+    expect(departed.reached).toBeUndefined()
+    expect(departed.through).toMatch(/^(?:f:[A-Za-z0-9_-]{40,256}|n:[0-9a-f]{64}|t:\d{4}[0-9T:.\-]+Z)?$/)
+    expect(departed.rk).toEqual({ parent: X, control: "recipient", entry: "e1_" + "A".repeat(37), child: C, outcome: "completed", attribution: "best-effort", hint: 0 })
+    expect(JSON.stringify(tab.history.entries)).not.toMatch(/Fix cache expiry|Run tests/)
+  })
+})
+
+/** A held read: the answer to a Timeline request waits until `release`. */
+const gate = () => { let release!: () => void; const wait = new Promise<void>(resolve => { release = resolve }); return { wait, release } }
+
+for (const input of ["keydown", "wheel", "touchstart", "pointerdown", "mousedown"]) {
+  for (const viewport of [1280, 320]) {
+    test(`${input} while a return is still reading ends it: nothing is focused or scrolled afterwards, and a surviving focus stays (${viewport} px)`, async () => {
+      let held: ReturnType<typeof gate> | undefined
+      await inPage(request => request.handle === X ? forHandle(load("timeline/valid/retained-tracking-first-page.json"), X, SELF) : own(request.handle), async tab => {
+        await openSelf(tab)
+        await until("controls", () => linksIn(tab, "children").length === 3)
+        linksIn(tab, "children")[1]!.click()
+        await until("child", () => tab.dom.visible("return"))
+        held = gate()
+        tab.click("return")
+        await until("held in the list", () => tab.dom.views()[0] === "list")
+        // The reader acts: the key, wheel, touch or pointer, and moves focus to the Session list's first link.
+        tab.dom.window.dispatch(input, {})
+        const own0 = tab.dom.links()[0]!
+        own0.focus()
+        const place = tab.dom.scrollY
+        held.release()
+        await until("returned", () => tab.dom.views()[0] === "session" && entriesOf(tab).length === 4)
+        expect(tab.dom.active).not.toBe(linksIn(tab, "children")[1])
+        expect(tab.dom.scrollY).toBe(place)
+        // Focus is a control the reader can see: still the list link where the list stays (wide), else the first entry shown, or the heading.
+        expect(tab.dom.rendered(tab.dom.active!)).toBe(true)
+        if (viewport === 1280) expect(tab.dom.active).toBe(own0)
+        else expect([...rows(tab), tab.dom.get("h-session")]).toContain(tab.dom.active!)
+      }, { viewport, hold: request => request.handle === X && held ? held.wait : undefined })
+    })
+  }
+}
+
+test("an interrupted reread of the parent keeps the rows and offers an exact Retry; the search resumes and finds the control", async () => {
+  let interrupt = false
+  await inPage((request, before) => request.handle !== X ? own(request.handle)
+    : request.continuation === undefined ? forHandle(load("timeline/valid/retained-tracking-page-1.json"), X, SELF)
+    : interrupt ? load("timeline/valid/status-interrupted.json") : forHandle(load("timeline/valid/retained-tracking-page-2.json"), X, SELF), async (tab, sent) => {
+    await openSelf(tab)
+    await until("page 1", () => rows(tab).length === 3)
+    tab.click("more")
+    await until("page 2", () => linksIn(tab, "children").length === 3)
+    linksIn(tab, "children")[1]!.focus() // the note for d, on the second page
+    linksIn(tab, "children")[1]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    interrupt = true
+    sent.length = 0
+    tab.click("return")
+    await until("the notice", () => tab.dom.views()[0] === "session" && tab.dom.visible("timeline-notice"))
+    // Not a catalog failure: the Session is on screen with what was read, and says what happened.
+    expect(tab.dom.views()).toEqual(["session"])
+    expect(tab.dom.visible("view-unavailable")).toBe(false)
+    expect(rows(tab)).toHaveLength(3)
+    expect(tab.dom.text("timeline-notice-text")).toBe("Loading later activity was interrupted. The activity already shown is unchanged.")
+    expect(tab.dom.text("timeline-notice-action")).toBe("Retry")
+    expect(tab.dom.visible("more")).toBe(true)
+    interrupt = false
+    tab.click("timeline-notice-action")
+    await until("resumed", () => rows(tab).length === 6 && linksIn(tab, "children").length === 3 && tab.dom.active === linksIn(tab, "children")[1])
+    const asked = sent.map(request => request.continuation)
+    expect(asked).toEqual([undefined, "a2".repeat(32), "a2".repeat(32)]) // The same continuation, asked again.
+    expect(tab.dom.visible("timeline-notice")).toBe(false)
+  })
+})
+
+test("a root that is gone from the rail on return says the view changed and focuses Refresh Sessions, never a neighbour", async () => {
+  await inPage(request => forHandle(load("timeline/valid/retained-tracking-first-page.json"), request.handle, SELF), async tab => {
+    await until("list", () => tab.dom.labels().length === 2)
+    tab.open(SELF)
+    await until("journal", () => entriesOf(tab).length === 4)
+    tab.click("back") // The list the reader came from no longer holds this Session.
+    await until("list", () => tab.dom.views()[0] === "list" && tab.dom.labels().join() === "Docs")
+    expect(tab.dom.active).toBe(tab.dom.get("rail-refresh"))
+    expect(tab.dom.text("announce")).toContain("This view changed")
+  }, { rail: read => read === 0 ? "rail/valid/first-page.json" : "rail/valid/later-page.json" })
+})
+
+test("a return to a Session whose history is no longer available says the view changed and focuses Back to Sessions", async () => {
+  let gone = false
+  await inPage(request => request.handle !== X ? own(request.handle) : gone ? load("timeline/valid/status-unavailable.json") : forHandle(load("timeline/valid/retained-tracking-first-page.json"), X, SELF), async tab => {
+    await openSelf(tab)
+    await until("controls", () => linksIn(tab, "children").length === 3)
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    gone = true
+    tab.click("return")
+    await until("returned", () => tab.dom.visible("journal-unavailable"))
+    expect(tab.dom.active).toBe(tab.dom.get("back"))
+    expect(tab.dom.text("announce")).toContain("This view changed")
+  })
+})
+
+test("the named return sits above the Session heading, through view switches", async () => {
+  await inPage(request => request.handle === X ? forHandle(load("timeline/valid/retained-tracking-first-page.json"), X, SELF) : own(request.handle), async tab => {
+    await openSelf(tab)
+    await until("controls", () => linksIn(tab, "children").length === 3)
+    linksIn(tab, "children")[0]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    const view = tab.dom.get("view-session").descendants()
+    expect(view.indexOf(tab.dom.get("return"))).toBeGreaterThanOrEqual(0)
+    expect(view.indexOf(tab.dom.get("return"))).toBeLessThan(view.indexOf(tab.dom.get("h-session")))
+    expect(view.indexOf(tab.dom.get("return"))).toBeLessThan(view.indexOf(tab.dom.get("journal")))
+  })
+})
+
+// --- Instance-only family links (DS-004 "Instance-only family navigation (O3)", ARS-025 section 6) ---
+
+const o3 = (handle: string, parent: string | null, children: string[]) => ({ ...load("timeline/valid/o3-first-page.json"), session: { handle, title: null },
+  parent: parent ? { handle: parent, title: null } : null, children: children.map(child => ({ handle: child, title: null })), continuation: null })
+const familyOf = (tab: Tab) => linksIn(tab, "family").map(link => link.textContent)
+
+test("a witnessed Timeline lists its family links once, after the loaded entries and their paging control, parent first, with no header grid", async () => {
+  await inPage(request => request.handle === X ? o3(X, Y, [C, D]) : request.handle === Y ? o3(Y, null, [X]) : o3(request.handle, X, []), async (tab, sent) => {
+    await openSelf(tab)
+    await until("links", () => linksIn(tab, "family").length === 3)
+    expect(familyOf(tab).map(text => /Open (?:parent|child) Session(?: · link \d)?/.exec(text)![0])).toEqual(["Open parent Session", "Open child Session · link 1", "Open child Session · link 2"])
+    expect(tab.dom.text("h-family")).toBe("Family links · time unknown")
+    expect(tab.dom.text("family")).toContain("Family relationship only. These links don't identify a dispatch.")
+    // After the entries and the paging control, inside the Timeline, and nowhere else.
+    const pane = tab.dom.get("timeline-pane").descendants()
+    expect(pane.indexOf(tab.dom.get("journal"))).toBeLessThan(pane.indexOf(tab.dom.get("more")))
+    expect(pane.indexOf(tab.dom.get("more"))).toBeLessThan(pane.indexOf(tab.dom.get("family")))
+    expect(tab.html).not.toMatch(/id="(?:parent-row|children-row)"/)
+    expect(linksIn(tab, "children")).toEqual([]) // No retained note or reported recipient is made of them.
+    // Following a child and coming back asks for a fresh first page and focuses the very control used.
+    const second = linksIn(tab, "family")[2]!
+    second.focus(); second.click()
+    await until("child", () => tab.dom.visible("return") && titleOf(tab.dom.get("h-session")) !== SELF)
+    const departed = tab.history.entries[tab.history.index - 1] as Record<string, any>
+    expect(departed.rk).toEqual({ origin: X, control: "witness", direction: "child", target: D, hint: 1 })
+    sent.length = 0
+    tab.click("return")
+    await until("returned", () => tab.dom.views()[0] === "session" && linksIn(tab, "family").length === 3 && tab.dom.active === linksIn(tab, "family")[2])
+    expect(sent.map(request => request.continuation)).toEqual([undefined])
+  })
+})
+
+test("a witness parent link is not offered where the named return already goes to that parent, and a lost witness control never focuses a neighbouring child", async () => {
+  let children = [C, D]
+  await inPage(request => request.handle === X ? o3(X, null, children) : o3(request.handle, X, []), async tab => {
+    await openSelf(tab)
+    await until("links", () => linksIn(tab, "family").length === 2)
+    linksIn(tab, "family")[0]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    // The child's own parent is the Session the reader came from: that is the named return, so no second link to it.
+    expect(linksIn(tab, "family")).toEqual([])
+    expect(tab.dom.visible("family")).toBe(false)
+    children = [D] // While the reader was away the control they used went.
+    tab.click("return")
+    await until("returned", () => tab.dom.views()[0] === "session" && linksIn(tab, "family").length === 1)
+    expect(tab.dom.text("announce")).toContain("This view changed")
+    expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+    expect(tab.dom.active).not.toBe(linksIn(tab, "family")[0]!)
+  })
+})
+
+test("a retained chain answered by a witnessed body on a continuation says its family links need a fresh read and offers Reload Timeline", async () => {
+  await inPage((request, before) => request.continuation === undefined ? (request.handle === X && before > 1 ? o3(X, Y, [C]) : forHandle(load("timeline/valid/retained-tracking-page-1.json"), X, SELF))
+    : { ...load("timeline/valid/o3-first-page.json"), session: { handle: X, title: null } }, async (tab, sent) => {
+    await openSelf(tab)
+    await until("page 1", () => rows(tab).length === 3)
+    tab.click("more")
+    await until("replaced", () => rows(tab).length === 2)
+    expect(linksIn(tab, "family")).toEqual([]) // No links on a continuation, and that is not "no children".
+    expect(tab.dom.visible("family")).toBe(false)
+    expect(tab.dom.text("timeline-notice-action")).toBe("Reload Timeline")
+    expect(tab.dom.active).toBe(tab.dom.get("timeline-notice-action"))
+    tab.click("timeline-notice-action")
+    await until("links", () => linksIn(tab, "family").length === 2)
+    expect(sent.at(-1)!.continuation).toBeUndefined()
     expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
   })
 })
@@ -288,7 +491,7 @@ test("a later retained page is appended, with focus on its first new occurrence"
     await until("page 1", () => rows(tab).length === 3 && tab.dom.visible("more"))
     tab.click("more")
     await until("page 2", () => rows(tab).length === 6)
-    expect(sent.at(-1)).toEqual({ handle: X, continuation: "c_tl_2" })
+    expect(sent.at(-1)).toEqual({ handle: X, continuation: "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2" })
     expect(tab.dom.visible("more")).toBe(false)
     expect(tab.dom.active).toBe(rows(tab)[3]!)
     expect(groups(tab).at(-1)).toBe("Time unknown")
@@ -308,7 +511,7 @@ test("an interrupted later page keeps the rows and offers Retry for the same con
     expect(tab.dom.active?.id).toBe("timeline-notice-action")
     tab.click("timeline-notice-action")
     await until("page 2", () => rows(tab).length === 6)
-    expect(sent.slice(-2).map(request => request.continuation)).toEqual(["c_tl_2", "c_tl_2"])
+    expect(sent.slice(-2).map(request => request.continuation)).toEqual(["a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"])
     expect(tab.dom.visible("timeline-notice")).toBe(false)
   })
 })
@@ -361,7 +564,7 @@ test("a page that does not continue the chain is the changed notice, never a spl
 
 test("a witnessed body on a retained later page replaces the chain, and witnessed pages then append", async () => {
   await inPage((request, before) => request.continuation === undefined ? forHandle(load("timeline/valid/retained-tracking-page-1.json"), X, SELF)
-    : request.continuation === "c_tl_2" ? { ...load("timeline/valid/o3-first-page.json"), session: { handle: X, title: null } }
+    : request.continuation === "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2" ? { ...load("timeline/valid/o3-first-page.json"), session: { handle: X, title: null } }
     : { ...load("timeline/valid/o3-later-page.json"), session: { handle: X, title: null } }, async (tab, sent) => {
     await openSelf(tab)
     await until("page 1", () => rows(tab).length === 3)
@@ -374,7 +577,7 @@ test("a witnessed body on a retained later page replaces the chain, and witnesse
     expect(quals(rows(tab)[1]!)).toContain("Provisional · Session attribution not established")
     tab.click("more")
     await until("appended", () => rows(tab).length === 3)
-    expect(sent.at(-1)).toEqual({ handle: X, continuation: "c_o3_1" })
+    expect(sent.at(-1)).toEqual({ handle: X, continuation: "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1" })
     expect(tab.dom.visible("more")).toBe(false)
   })
 })
@@ -437,4 +640,188 @@ test("every Child Session control is a native link with a 44px target and no pos
     }
     expect(/\.child a\{[^}]*min-height:44px/.test(tab.html)).toBe(true)
   })
+})
+
+// --- Return rules of ARS-025 section 6 at 7e32cb6 ---
+
+const WITNESS = "b1".repeat(32), RETAINED = "a2".repeat(32)
+/** An O3 first page that has a next page and links, and its later page. */
+const o3Paged = (handle: string, parent: string | null, children: string[]) => ({ ...o3(handle, parent, children), continuation: WITNESS })
+const o3Later = (handle: string) => ({ ...load("timeline/valid/o3-later-page.json"), session: { handle, title: null } })
+
+test("a witness control is looked for in the fresh first page only: no later page is read for it", async () => {
+  await inPage(request => request.handle === X ? (request.continuation === undefined ? o3Paged(X, Y, [C, D]) : o3Later(X)) : o3(request.handle, X, []), async (tab, sent) => {
+    await openSelf(tab)
+    await until("links", () => linksIn(tab, "family").length === 3)
+    tab.click("more")
+    await until("page 2", () => rows(tab).length === 3)
+    linksIn(tab, "family")[2]!.focus(); linksIn(tab, "family")[2]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    sent.length = 0
+    tab.click("return")
+    await until("returned", () => tab.dom.views()[0] === "session" && linksIn(tab, "family").length === 3 && tab.dom.active === linksIn(tab, "family")[2])
+    expect(sent.map(request => request.continuation)).toEqual([undefined]) // the fresh first page, never the continuation
+    expect(rows(tab)).toHaveLength(2) // what the fresh first page holds, not the depth the reader had
+  })
+})
+
+test("an origin that now answers in the other scope ends the search at its first page: no control of the key's source is in it and no later page is read", async () => {
+  // A witness control, and the origin now answers retained (with a next page that must not be asked for).
+  let retained = false
+  await inPage(request => request.handle !== X ? o3(request.handle, X, []) : retained ? forHandle(load("timeline/valid/retained-tracking-page-1.json"), X, SELF) : o3(X, Y, [C, D]), async (tab, sent) => {
+    await openSelf(tab)
+    await until("links", () => linksIn(tab, "family").length === 3)
+    linksIn(tab, "family")[1]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    retained = true; sent.length = 0
+    tab.click("return")
+    await until("returned", () => tab.dom.views()[0] === "session" && rows(tab).length === 3)
+    expect(sent.map(request => request.continuation)).toEqual([undefined])
+    expect(tab.dom.text("announce")).toContain("This view changed")
+    expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+    expect(linksIn(tab, "children").includes(tab.dom.active!)).toBe(false) // no retained control stands in for the witness one
+    expect(tab.dom.visible("more")).toBe(true) // usable: its own next page is still the reader's to ask for
+  })
+  // A retained control, and the origin now answers O3 (which has links and a next page that must not be asked for).
+  let witnessed = false
+  await inPage(request => request.handle !== X ? own(request.handle) : witnessed ? o3Paged(X, Y, [C, D]) : forHandle(load("timeline/valid/retained-tracking-first-page.json"), X, SELF), async (tab, sent) => {
+    await openSelf(tab)
+    await until("controls", () => linksIn(tab, "children").length === 3)
+    linksIn(tab, "children")[1]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    witnessed = true; sent.length = 0
+    tab.click("return")
+    await until("returned", () => tab.dom.views()[0] === "session" && rows(tab).length === 2)
+    expect(sent.map(request => request.continuation)).toEqual([undefined])
+    expect(tab.dom.text("announce")).toContain("This view changed")
+    expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+    expect(linksIn(tab, "family")).toHaveLength(3) // its own links are there to use, and none of them was focused as a substitute
+    expect(linksIn(tab, "family").includes(tab.dom.active!)).toBe(false)
+    expect(tab.dom.text("h-session")).toContain("Title unavailable") // an O3 body is a missing-title observation
+  })
+})
+
+test("a fallback that switches scope during the search is a usable fresh witnessed chain with the title observed, and offers a fresh first read, never links of its own making", async () => {
+  let witnessed = false, reloaded = false
+  await inPage((request, before) => request.handle !== X ? own(request.handle)
+    : request.continuation === undefined ? (witnessed && reloaded ? o3(X, Y, [C]) : forHandle(load("timeline/valid/retained-tracking-page-1.json"), X, SELF))
+    : witnessed ? { ...load("timeline/valid/o3-first-page.json"), session: { handle: X, title: null } } : forHandle(load("timeline/valid/retained-tracking-page-2.json"), X, SELF), async (tab, sent) => {
+    await openSelf(tab)
+    await until("page 1", () => rows(tab).length === 3)
+    tab.click("more")
+    await until("page 2", () => linksIn(tab, "children").length === 3)
+    expect(tab.dom.text("h-session")).toContain(SELF)
+    linksIn(tab, "children")[1]!.focus(); linksIn(tab, "children")[1]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    witnessed = true; sent.length = 0
+    tab.click("return")
+    await until("returned", () => tab.dom.views()[0] === "session" && rows(tab).length === 2)
+    expect(sent.map(request => request.continuation)).toEqual([undefined, RETAINED])
+    expect(tab.dom.text("announce")).toContain("This view changed")
+    expect(tab.dom.text("h-session")).toContain("Title unavailable") // the old title is gone with the observation, not left beside a chain that does not name it
+    expect(tab.dom.text("h-session")).not.toContain(SELF)
+    expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+    expect(linksIn(tab, "children")).toEqual([])
+    expect(linksIn(tab, "family")).toEqual([]) // a continuation's answer has none, and none are made up
+    expect(tab.dom.text("timeline-notice-action")).toBe("Reload Timeline")
+    // It is usable: Reload Timeline reads a first page and the links come.
+    reloaded = true
+    tab.click("timeline-notice-action")
+    await until("links", () => linksIn(tab, "family").length === 2)
+    expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+  })
+})
+
+test("history holds no title, time or count, and a witnessed chain's depth is kept in the tab only", async () => {
+  const all = (tab: Tab) => JSON.stringify(tab.history.entries)
+  await inPage(request => request.handle === X ? (request.continuation === undefined ? o3Paged(X, Y, [C, D]) : o3Later(X)) : o3(request.handle, X, []), async (tab, sent) => {
+    await openSelf(tab)
+    await until("links", () => linksIn(tab, "family").length === 3)
+    tab.click("more")
+    await until("page 2", () => rows(tab).length === 3)
+    linksIn(tab, "family")[1]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    expect(all(tab)).not.toMatch(/"loaded"|"reached"|T\d\d:\d\d|\d{4}-\d\d-\d\dT|Fix cache expiry|Run tests/)
+    expect(JSON.stringify(tab.history.entries[tab.history.index - 1])).toMatch(/"through":""/) // a witnessed row has no handle to name
+    // A return reads the first page only. A plain Back and Forward to the same chain reads it to the depth this tab remembers.
+    sent.length = 0
+    tab.history.back()
+    await until("returned", () => tab.dom.views()[0] === "session" && linksIn(tab, "family").length === 3 && rows(tab).length === 2)
+    expect(sent.map(request => request.continuation)).toEqual([undefined])
+    tab.click("more")
+    await until("page 2 again", () => rows(tab).length === 3)
+    tab.history.back()
+    await until("list", () => tab.dom.views()[0] === "list")
+    sent.length = 0
+    tab.history.forward()
+    await until("restored", () => tab.dom.views()[0] === "session" && rows(tab).length === 3)
+    expect(sent.filter(request => request.handle === X).map(request => request.continuation)).toEqual([undefined, WITNESS])
+    expect(all(tab)).not.toMatch(/"loaded"|"reached"|\d{4}-\d\d-\d\dT|Fix cache expiry|Run tests/)
+  })
+})
+
+test("after Back shows a shorter chain, that is the boundary the entry has: Back to the list and Forward again is not the changed view", async () => {
+  let shorter = false
+  const page2 = () => { const body = forHandle(load("timeline/valid/retained-tracking-page-2.json"), X, SELF); return shorter ? { ...body, occurrences: body.occurrences.slice(0, 2) } : body }
+  await inPage(request => request.handle !== X ? own(request.handle) : forHandle(request.continuation === undefined ? load("timeline/valid/retained-tracking-page-1.json") : page2() && page2(), X, SELF), async (tab, sent) => {
+    await openSelf(tab)
+    await until("page 1", () => rows(tab).length === 3)
+    tab.click("more")
+    await until("all", () => rows(tab).length === 6 && linksIn(tab, "children").length === 3)
+    linksIn(tab, "children")[1]!.focus(); linksIn(tab, "children")[1]!.click()
+    await until("child", () => tab.dom.visible("return"))
+    shorter = true // the last note went while the reader was away
+    tab.click("return")
+    await until("returned", () => tab.dom.views()[0] === "session" && rows(tab).length === 5)
+    expect(tab.dom.active).toBe(linksIn(tab, "children")[1]!)
+    // Back to the list and Forward to this entry again: unchanged, it reads to the end it now has.
+    tab.history.back()
+    await until("list", () => tab.dom.views()[0] === "list")
+    tab.history.forward()
+    await until("forward", () => tab.dom.views()[0] === "session" || tab.dom.views()[0] === "changed")
+    await until("settled", () => rows(tab).length === 5 || tab.dom.views()[0] === "changed")
+    expect(tab.dom.views()).toEqual(["session"])
+    expect(rows(tab)).toHaveLength(5)
+  })
+})
+
+test("reader input while Reload Timeline is reading ends its delayed focus and scroll; with none, focus goes to the Timeline heading", async () => {
+  for (const input of [undefined, "keydown", "wheel"] as const) {
+    let held: ReturnType<typeof gate> | undefined
+    let reloads = 0
+    await inPage(request => request.continuation === undefined ? (request.handle === X && reloads > 0 ? o3(X, Y, [C]) : forHandle(load("timeline/valid/retained-tracking-page-1.json"), X, SELF))
+      : { ...load("timeline/valid/o3-first-page.json"), session: { handle: X, title: null } }, async tab => {
+      await openSelf(tab)
+      await until("page 1", () => rows(tab).length === 3)
+      tab.click("more")
+      await until("notice", () => tab.dom.text("timeline-notice-action") === "Reload Timeline")
+      reloads = 1
+      held = gate()
+      tab.click("timeline-notice-action")
+      expect(tab.dom.active).toBe(tab.dom.get("timeline-notice-action")) // focus stays on the button while it reads
+      if (input) { tab.dom.window.dispatch(input, {}); tab.dom.links()[0]!.focus() }
+      const place = tab.dom.scrollY
+      held.release()
+      await until("links", () => linksIn(tab, "family").length === 2)
+      if (input) { expect(tab.dom.active).not.toBe(tab.dom.get("h-timeline")); expect(tab.dom.scrollY).toBe(place) }
+      else expect(tab.dom.active).toBe(tab.dom.get("h-timeline"))
+    }, { hold: request => request.continuation === undefined && held && reloads > 0 ? held.wait : undefined })
+  }
+})
+
+test("reader input while Show later activity is reading ends the delayed move to Reload Timeline", async () => {
+  let held: ReturnType<typeof gate> | undefined
+  await inPage(request => request.continuation === undefined ? forHandle(load("timeline/valid/retained-tracking-page-1.json"), X, SELF)
+    : { ...load("timeline/valid/o3-first-page.json"), session: { handle: X, title: null } }, async tab => {
+    await openSelf(tab)
+    await until("page 1", () => rows(tab).length === 3)
+    held = gate()
+    tab.click("more")
+    tab.dom.window.dispatch("keydown", {})
+    tab.dom.links()[0]!.focus()
+    held.release()
+    await until("notice", () => tab.dom.text("timeline-notice-action") === "Reload Timeline")
+    expect(tab.dom.active).not.toBe(tab.dom.get("timeline-notice-action"))
+    expect(tab.dom.active).not.toBe(tab.dom.get("h-timeline"))
+  }, { hold: request => request.continuation !== undefined && held ? held.wait : undefined })
 })

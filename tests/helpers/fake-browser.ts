@@ -62,6 +62,8 @@ export class FakeNode extends Events {
     if (!options?.preventScroll) this.dom.reveal(this)
   }
   getBoundingClientRect() { return this.dom.rect(this) }
+  /** A browser's `getClientRects`: no boxes for a node that is not rendered. */
+  getClientRects() { return this.dom.rendered(this) ? [this.dom.rect(this)] : [] }
   contains(other: FakeNode | undefined): boolean { return !!other && (other === this || this.contains(other.parent)) }
   /** The parent element, as a browser's `parentElement`. */
   get parentElement(): FakeNode | undefined { return this.parent }
@@ -177,7 +179,7 @@ export class FakeDom {
     if (index >= 0) return this.journalBase + this.activityShift() + index * this.rowHeight
     const planned = this.planNodes().indexOf(node)
     if (planned >= 0) return this.planBase + this.activityShift() + planned * 40
-    return ["more", "back", "return"].includes(node.id) ? this.journalBase + this.activityShift() + entries.length * this.rowHeight + 200 : 0
+    return ["more", "back"].includes(node.id) ? this.journalBase + this.activityShift() + entries.length * this.rowHeight + 200 : 0
   }
   private contentHeight() {
     const journal = this.rendered(this.get("journal")) ? this.get("journal").descendants().filter(node => node.tag === "li" && node.parent?.className === "events").length * this.rowHeight : 0
@@ -465,12 +467,12 @@ export const isEntry = (node: FakeNode) => node.tag === "li" && node.parent?.cla
 export const entriesOf = (tab: Tab) => tab.dom.get("journal").descendants().filter(isEntry)
 export const withinNode = (node: FakeNode, tag: string, cls = "") => node.descendants().find(child => child.tag === tag && (!cls || child.className === cls))
 /**
- * "children": the Timeline's child controls (family notes and reported recipients), in reading order. "parent": the witnessed (O3) answer's parent link,
- * the only header grid left; a retained Timeline has none.
+ * "children": the Timeline's child controls (family notes and reported recipients), in reading order. "family": the witnessed (O3) answer's compact
+ * "Family links" list in the Timeline, and "parent" its Open parent Session link alone; a retained Timeline has none.
  */
-export const linksIn = (tab: Tab, id: "parent" | "children") => id === "children"
+export const linksIn = (tab: Tab, id: "parent" | "children" | "family") => id === "children"
   ? tab.dom.get("journal").descendants().filter(node => node.tag === "a" && node.parent?.className === "child")
-  : tab.dom.get(id).descendants().filter(node => node.tag === "a")
+  : tab.dom.get("family-list").descendants().filter(node => node.tag === "a" && (id === "family" || node.textContent.includes("Open parent Session")))
 
 /** Reads a Timeline on to its end: "Show later activity" until it is gone, waiting for each page. Family notes of the transitional bridge arrive with the last one. */
 export async function loadRest(tab: Tab) {

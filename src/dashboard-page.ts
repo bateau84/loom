@@ -63,10 +63,12 @@ h2.doc{font:normal 24px/1.2 Georgia,serif;margin:0 0 10px}
 .notice{padding:13px 16px;margin:0 0 22px;border-left:3px solid #728988;background:#eff0e9}
 .notice.warn{border-color:#b35425;background:#faeee2;color:#973b17}
 .sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-.family{margin:0 0 18px}
-.family p{margin:0 0 6px}
-.family ul{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.family{margin:8px 0 18px}
+.family p{margin:0 0 8px}
+.family ul{list-style:none;margin:0;padding:0}
+.family li{margin:0 0 8px}
 .family a{display:inline-block;min-height:44px;padding:9px 14px;border:1px solid #c6cec6;background:#fffef9}
+.return{display:inline-block;min-height:44px;padding:9px 0;margin:0 0 4px}
 .day{font:normal 20px/1.25 Georgia,serif;margin:26px 0 14px;padding:0 0 6px;border-bottom:1px solid #d8dcd4}
 .events{margin:0 0 8px;padding:0;list-style:none}
 .events>li{position:relative;display:grid;grid-template-columns:5.75em 43px minmax(0,1fr);gap:0 13px;padding:0 0 25px}
@@ -109,7 +111,7 @@ bdi{unicode-bidi:isolate}
 .name bdi{white-space:pre-wrap}
 .name .none{font-style:italic}
 .cue{display:block;font-size:13px;font-weight:400;color:#53656b;overflow-wrap:anywhere}
-.rail a,.family a,.actions a,.child a{max-width:100%;overflow-wrap:anywhere}
+.rail a,.family a,.actions a,.child a,.return{max-width:100%;overflow-wrap:anywhere}
 .line{display:block}
 .child{margin:6px 0 2px}
 .child .rl{display:block;font:700 11px/1.6 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#3c6262}
@@ -214,7 +216,7 @@ button.disclose{min-height:44px}.coverage summary,.related summary,.stats>summar
 }
 @media(max-width:760px){.tally .face{width:32px;height:32px}.activity dd .part{text-align:left}}
 @media(max-width:480px){.activity .m{display:block}.activity dd{margin:2px 0 0}}
-@media(forced-colors:active){button{border:2px solid ButtonText}button.disclose{border:0}.entry.warn{border:2px solid CanvasText}.child a{border:2px solid LinkText}.face{outline:1px solid CanvasText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
+@media(forced-colors:active){button{border:2px solid ButtonText}button.disclose{border:0}.entry.warn{border:2px solid CanvasText}.child a,.family a{border:2px solid LinkText}.face{outline:1px solid CanvasText}button[aria-disabled=true]{border-style:dashed}.notice{border:2px solid CanvasText}.rail a.sel,.rail a[aria-current]{border-left:4px solid CanvasText}.views a{border-bottom:3px solid Canvas}.views a[aria-current]{border-bottom:3px solid CanvasText}.status{border:2px solid CanvasText}}
 `
 
 // The fixed coverage passage of DS-004 "Fixed coverage wording" for each tracking presentation; the page chooses between the two by the owner's flag.
@@ -237,8 +239,7 @@ const el = {
   prev: $("prev"), next: $("next"), coverage: $("coverage"), announce: $("announce"), main: $("main"),
   status: $("list-status"), back: $("back"), restart: $("restart"), retryDown: $("retry-unavailable"),
   sessionHeading: $("h-session"), downText: $("down-text"), changedText: $("changed-text"),
-  openStatus: $("open-status"), family: $("family"), parentRow: $("parent-row"), parent: $("parent"),
-  childrenRow: $("children-row"), children: $("children"), journalView: $("journal-view"), reading: $("reading-note"),
+  openStatus: $("open-status"), family: $("family"), familyList: $("family-list"), journalView: $("journal-view"), reading: $("reading-note"),
   journal: $("journal"), empty: $("journal-empty"), more: $("more"), noHistory: $("journal-unavailable"), ret: $("return"),
   views: $("views"), goTimeline: $("go-timeline"), goPlan: $("go-plan"), related: $("related"), relatedSummary: $("related-summary"),
   relatedList: $("related-list"), relatedNote: $("related-note"), moreActions: $("more-actions"), timelinePane: $("timeline-pane"),
@@ -269,12 +270,13 @@ const TAB_TITLE = "Sessions · Loom Ltd."
 const COVERAGE_TEXT = ${JSON.stringify({ plain: coverageFor(false), tracked: coverageFor(true) })}
 const coverageText = tracking => tracking ? COVERAGE_TEXT.tracked : COVERAGE_TEXT.plain
 const COVERAGE = ["end-reached", "more-available", "scan-incomplete"]
-const MAX_ROWS = 200
+// ARS-025 section 2: a rail page is whole native pages, at most ROW_TARGET - 1 + NATIVE_PAGE_LIMIT = 19 + 50 rows; a longer array is not the wire.
+const MAX_ROWS = 69
 const MAX_FACTS = 50
 const MAX_CHILDREN = 50
-// ARS-025: the continuation of a retained answer is an opaque string the owner sealed; the page keeps no other assumption about it. The
-// witnessed (this-instance) answer keeps today's 64-hex handle.
-const CONT = /^[A-Za-z0-9_-]{1,256}$/
+// ARS-025 section 1: every non-null continuation (rail, retained Timeline and witnessed bodies) is an opaque owner key of exactly 64 lowercase
+// hexadecimal characters. The page posts it back unchanged and never reads it.
+const CONT = /^[0-9a-f]{64}$/
 const ATTRIBUTIONS = ["best-effort", "provisional"]
 const AGENT = /^(?:Agent|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/
 const WHEN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/
@@ -360,6 +362,8 @@ let links = new Map()
 let selected = ""
 let busy = false
 let reading = null   // the Session journal on screen: { target, facts, continuation, loading }
+// Deliberate reader input (keys, wheel, touch, pointer), counted. A restoration that began before some input ends its own delayed focus and scroll (DS-004 "Open and return").
+let inputs = 0
 let familyLinks = new Map()  // controls a history entry can name as the one that opened it: family links, view links, Action links
 // The Session on screen: its Related Actions read, the view showing, and the Plan panels of this view.
 // { target, pane: "timeline" | "plan", related: { status: "ok" | "down", text, tracking (ok only), actions, continuation, loading }, panels, saved: the reading place the Timeline was left at,
@@ -457,9 +461,8 @@ function validState(state) {
   if (!state || state.app !== "loom-catalog" || state.epoch !== epoch || typeof state.n !== "number") return false
   if (state.view === "list") return true
   return state.view === "session" && typeof state.handle === "string" && HANDLE.test(state.handle) && !!state.list &&
-    (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) && Number.isInteger(state.loaded) && state.loaded >= 0 && state.loaded <= MAX_LISTED &&
-    Array.isArray(state.open) && state.open.length <= MAX_OPEN && state.open.every(entry => typeof entry === "string" && ENTRY.test(entry)) &&
-    typeof state.arrived === "string" && (state.arrived === "" || ENTRY.test(state.arrived))
+    (state.pane === "timeline" || state.pane === "plan") && validSeen(state.seen) &&     Array.isArray(state.open) && state.open.length <= MAX_OPEN && state.open.every(entry => typeof entry === "string" && ENTRY.test(entry)) &&
+    typeof state.arrived === "string" && (state.arrived === "" || ENTRY.test(state.arrived)) && (state.through === undefined || (typeof state.through === "string" && THROUGH.test(state.through)))
 }
 // The Plans a Plan entry had open: [Action handle, revision, task positions] entries. They say which panels to open again,
 // which revision the reader had read and which task details were expanded in it, so a revision that moved is the changed
@@ -471,10 +474,19 @@ function validSeen(seen) {
     Array.isArray(open[2]) && open[2].length <= MAX_NODES && open[2].every(at => Number.isInteger(at) && at >= 0 && at < MAX_NODES))
 }
 function position(state) { return state.view === "session" ? state.list : state }
-// How far into a Session's Timeline the reader had read when this history entry was left: how many occurrences were loaded. It is only a hint
-// for how many pages to read again (ARS-025 section 6: the count is over what was received, not a server index) and never selects an
-// occurrence: reading places and returns are found by an occurrence's own identity (keyOf, the return key below).
-const reachedOf = state => Number.isInteger(state.reached) && state.reached >= 0 && state.reached <= MAX_JOURNAL + 2000 ? state.reached : 0
+// How far into a Session's Timeline the reader had read when this history entry was left, named by the identity of the last occurrence read (ARS-025 section 6: history holds
+// handles, the view and return keys only, never a title, a time or a count): "f:" and its entry handle, or "n:" and a note's child handle. A witnessed (O3) row has no handle,
+// so its chain keeps no name here. Reading it again goes on until that occurrence is on screen; it never selects one by position.
+const THROUGH = /^(?:f:[A-Za-z0-9_-]{40,256}|n:[a-f0-9]{64})?$/
+const throughOf = chain => {
+  const last = chain.occurrences && chain.occurrences[chain.occurrences.length - 1]
+  return last ? keyOf(last) : ""
+}
+// What a history entry had loaded when it was left, kept in memory for this page's life and keyed by the entry's own id, never in history: how many occurrences of a
+// witnessed chain (whose rows have no handle to name) and how many Related Actions. A page that was reloaded has none and reads a first page.
+const reach = new Map()
+// Whether a chain has been read far enough: to the occurrence "through" names (a witnessed chain: as many as it had), and for a return to the control the return key names.
+const readDone = (through, depth, rk) => chain => (through ? chain.occurrences.some(occurrence => keyOf(occurrence) === through) : chain.occurrences.length >= depth) && (!rk || locate(chain, rk) >= 0)
 
 // Where the reader was in a journal when a history entry was left: the entry at the top of the viewport (its place in
 // the list, its recorded time and its offset), kept in memory for this page's life and keyed by the entry's own id.
@@ -482,6 +494,7 @@ const reachedOf = state => Number.isInteger(state.reached) && state.reached >= 0
 const positions = new Map()
 function savePosition() {
   if (!current || current.view !== "session" || !current.id || !screen || views.session[0].hidden) return
+  reach.set(current.id, { depth: reading ? reading.occurrences.length : 0, actions: screen.related.actions.length })
   const related = !el.related.hidden && el.related.open === true
   // Coverage and limitations belongs to this history entry like Related Actions does: it is one <details> shared by every Session
   // destination, so what each entry had open is kept here and put back (or reset) on arrival.
@@ -550,6 +563,36 @@ function fitRail() {
 function setRail(open) {
   el.rail.classList.toggle("collapsed", !open)
   el.browse.setAttribute("aria-expanded", String(open))
+}
+
+// A reader deep in a Session who goes up to Browse Sessions (the button is above the title and not sticky) comes back to the place they were reading: the same entry at the same
+// distance from the top of the window, with focus on the control they had (DS-004 "Refresh Sessions": preserve the reading pane, position and return context), also after a
+// Refresh Sessions that made the list longer. The place is the one they were at before they went up. Going to the button by Home or by Shift+Tab, which walks back up through the
+// controls and their focus, is travelling and does not move it; so is the button taking focus (a jump to it). Travelling ends when the reader reads again: the wheel, touch, a pointer
+// press, or any other key (Tab forward is reading, whatever the distance to the next control). A reader who scrolls up to the button with the wheel or scrollbar takes the place with them.
+// Nothing moves the place while the list is open. It belongs to the Session shown when the list was opened and is dropped with it.
+let calmY = 0, travelling = false, paneFocus = null, railTrip = null
+function trackReading() {
+  if (!travelling && el.rail.classList.contains("collapsed") && document.activeElement !== el.browse) calmY = window.scrollY
+}
+function startRailTrip() {
+  if (!screen || views.session[0].hidden) return null
+  const items = !el.planView.hidden ? planBoxes() : reading && !el.journalView.hidden && !el.timelinePane.hidden ? reading.items || [] : []
+  const shift = window.scrollY - calmY   // nothing has changed the layout since the reader was at calmY, so an item's place there is its place now plus this
+  const node = [...items, el.sessionHeading].find(item => item.getBoundingClientRect().bottom + shift > 0)
+  return node ? { screen, pane: current.pane, node, offset: node.getBoundingClientRect().top + shift, focus: paneFocus } : null
+}
+function endRailTrip() {
+  const trip = railTrip
+  railTrip = null
+  if (!trip || trip.screen !== screen || trip.pane !== current.pane || views.session[0].hidden || !trip.node.isConnected || trip.node.getClientRects().length === 0) return
+  window.scrollTo(0, Math.max(0, window.scrollY + trip.node.getBoundingClientRect().top - trip.offset))
+  calmY = window.scrollY
+  travelling = false
+  if (inView(el.browse)) return   // the button the reader pressed is still where they can see it: it keeps focus
+  const had = trip.focus
+  if (had && had.isConnected && views.session[0].contains(had) && had.getClientRects().length > 0 && inView(had)) had.focus({ preventScroll: true })
+  else keepSight()
 }
 
 function setBusy(on) {
@@ -1003,8 +1046,7 @@ function problem(name, text) {
   screen = null
   familyLinks = new Map()
   el.journal.replaceChildren()
-  el.parent.replaceChildren()
-  el.children.replaceChildren()
+  el.familyList.replaceChildren()
   el.relatedList.replaceChildren()
   el.team.replaceChildren()
   el.plans.replaceChildren()
@@ -1105,11 +1147,13 @@ async function loadList(state, focus, move) {
   // Opening the site leaves focus at the top (skip link first); a reader's own
   // navigation moves it to where they were, or to the heading. The list is the
   // rail, so it is shown (not left collapsed from a Session view) before focus.
+  // A root that is gone from the list the reader returns to is a changed view: it is said, and focus goes to Refresh Sessions, never to a neighbour.
+  const lost = move && !!focus && !links.has(focus)
   if (move) {
     setRail(true)
-    ;((focus && links.get(focus)) || views.list[1]).focus()
+    if (lost) el.refresh.focus(); else ((focus && links.get(focus)) || views.list[1]).focus()
   }
-  say(text)
+  say(lost ? "This view changed. " + text : text)
   return true
 }
 
@@ -1155,7 +1199,7 @@ async function openJournal(target, via, key, entry, rk) {
     if (page.unavailable || page.superseded || page.scope !== "retained") { changed(); return }
     const reached = await readThrough(target, page, (chain, added) => added.some(occurrence => occurrence.type === "fact" && occurrence.fact.entry === entry), mine)
     if (reached === "gone") return
-    if (reached === "changed" || reached === "stopped") { changed(); return }
+    if (reached === "changed" || reached.interrupted === true || reached.fallback) { changed(); return }
     page = reached
   }
   const at = { handle: target.handle }
@@ -1174,7 +1218,7 @@ async function openJournal(target, via, key, entry, rk) {
   // whether the browser's own Back already reaches the list.
   current = { app: "loom-catalog", epoch, n: current.n + 1, view: "session", handle: at.handle,
     from: current.view, via, list: { cont: base.cont, trail: base.trail }, focus: "", id: ++ids, openedFrom: current.id,
-    pane: "timeline", seen: [], hops: 0, loaded: related.actions.length, open: entry ? [entry] : [], arrived: entry || "", reached: page.unavailable || page.superseded ? 0 : page.occurrences.length }
+    pane: "timeline", seen: [], hops: 0, open: entry ? [entry] : [], arrived: entry || "", through: page.unavailable || page.superseded ? "" : throughOf(page) }
   history.pushState(current, "")
   enterSession(at, via, page, "", undefined, { pane: "timeline", related, opened: new Map(entry ? [[entry, null]] : []), arrive: entry, superseded: known })
 }
@@ -1227,8 +1271,9 @@ const keyOf = occurrence => occurrence.type === "note" ? "n:" + occurrence.child
 // page can be short, because the owner never ends one inside a group of equal recorded times, and every page before the end
 // has at least one occurrence, so this ends. It returns "changed" when the journal ends first (unless "lenient": then the chain as read),
 // holds that many facts without reaching the point, is another Session's or the other scope's, does not continue what was read,
-// repeats an entry or gives an empty page that is not the last; "stopped" when the owner interrupted or could not continue it;
-// "gone" when the reader has moved on meanwhile.
+// repeats an entry or gives an empty page that is not the last; { interrupted, chain } when the owner interrupted it, with every page read so far and the same
+// continuation still to ask (ARS-023 B8: progress is kept, Retry asks again); { fallback } with the answer when the Session now answers in the other scope (a
+// fresh chain of its own, never a continuation of this one); "gone" when the reader has moved on meanwhile.
 async function readThrough(target, first, done, mine, lenient) {
   const chain = chainOf(first)
   if (!chain) return "changed"
@@ -1236,23 +1281,25 @@ async function readThrough(target, first, done, mine, lenient) {
   while (!done(chain, added)) {
     if (chain.continuation === null) return lenient ? chain : "changed"
     if (chain.facts.length >= MAX_JOURNAL) return "changed"
-    const accepts = journalFor(target.handle, chain.scope)
+    // A continuation is answered by whichever scope the Session has now, and a valid answer of either is an observation of its titles (ARS-025 section 1, P3).
+    const accepts = journalFor(target.handle)
     const next = readJournal(await post("/catalog/session/timeline", { handle: target.handle, continuation: chain.continuation }, accepts))
     if (mine !== nav) return "gone"
     if (!next) return "changed"
-    if (next.interrupted) return "stopped"
+    if (next.interrupted) return { interrupted: true, chain }
+    if (!next.unavailable && !next.superseded && accepts(next) && next.scope !== chain.scope) return { fallback: next }
     if (next.unavailable || next.superseded || !accepts(next) || (next.occurrences.length === 0 && next.continuation !== null) || !grow(chain, next)) return "changed"
     added = next.occurrences
   }
   return chain
 }
 
-function familyLink(link, key, via, cue) {
+function familyLink(link, key, via, cue, rk) {
   const anchor = document.createElement("a")
   anchor.href = "/"
   anchor.appendChild(nameOf(link.handle))
   anchor.appendChild(make("span", "cue", cue))
-  anchor.addEventListener("click", event => { event.preventDefault(); void openJournal({ handle: link.handle }, via, key) })
+  anchor.addEventListener("click", event => { event.preventDefault(); void openJournal({ handle: link.handle }, via, key, undefined, rk) })
   familyLinks.set(key, anchor)
   return anchor
 }
@@ -1371,7 +1418,6 @@ function openChild(occurrence, index, key) {
   const child = occurrence.type === "note" ? occurrence.child : occurrence.fact.dispatch.recipient
   void openJournal({ handle: child.handle }, { handle: parent }, key, undefined, returnKeyOf(occurrence, index, parent))
 }
-const hasChild = occurrence => occurrence.type === "note" || !!(occurrence.fact.dispatch && occurrence.fact.dispatch.recipient)
 
 function renderSequence(from) {
   el.journal.replaceChildren()
@@ -1598,7 +1644,7 @@ function entryChanged(owner) {
   el.noticeBox.hidden = true
   el.openStatus.hidden = true
   // The history entry no longer remembers entries of a journal that cannot be shown: Back and Forward do not ask for them again.
-  if (validState(current) && current.view === "session") { current = { ...current, open: [], reached: 0 }; history.replaceState(current, "") }
+  if (validState(current) && current.view === "session") { current = { ...current, open: [], through: "" }; history.replaceState(current, "") }
   supersededStatistics(on)
   // Nothing of its Actions and Plans is offered or read again: the Plan view link, the Plan links and "Show more Actions" go, and the reader is told once.
   for (const key of [...familyLinks.keys()]) if (key.startsWith("action:")) familyLinks.delete(key)
@@ -1841,17 +1887,23 @@ function holdPlace(change, keepFocus) {
   const shows = item => { const box = item.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
   const top = node => node.getBoundingClientRect().top
   const anchor = window.scrollY > 0 ? items.find(shows) : undefined
-  const active = keepFocus ? document.activeElement : null
-  const focus = active && active !== document.body && typeof active.getBoundingClientRect === "function" && shows(active) ? active : undefined
+  const seen = document.activeElement && document.activeElement !== document.body && typeof document.activeElement.getBoundingClientRect === "function" && shows(document.activeElement) ? document.activeElement : undefined
+  const focus = keepFocus ? seen : undefined
   const box = focus ? scrollerOf(focus) : null
+  // The control with focus, when it is wholly on screen, stays wholly on screen: holding the reading place cannot always hold it too (the page cannot scroll above its top, and a
+  // change above it at the top of the page has no reading place to hold).
+  const whole = seen ? !(top(seen) < 0 || seen.getBoundingClientRect().bottom > window.innerHeight) : false
   const before = { anchor: anchor ? top(anchor) : 0, focus: focus ? top(focus) : 0 }
   change()
   if (anchor) { const moved = top(anchor) - before.anchor; if (moved !== 0) window.scrollTo(0, window.scrollY + moved) }
-  if (!focus) return
-  const moved = top(focus) - before.focus
-  if (moved === 0) return
-  if (box) box.scrollTop += moved
-  else if (!anchor || !shows(focus)) window.scrollTo(0, window.scrollY + moved)
+  if (focus) {
+    const moved = top(focus) - before.focus
+    if (moved !== 0) {
+      if (box) box.scrollTop += moved
+      else if (!anchor || !shows(focus)) window.scrollTo(0, window.scrollY + moved)
+    }
+  }
+  if (whole && seen.isConnected) reveal(seen)
 }
 // The nearest ancestor that scrolls on its own (an overflow of auto or scroll), or null when the window does the scrolling.
 function scrollerOf(node) {
@@ -2186,8 +2238,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   el.sessionHeading.replaceChildren(nameOf(target.handle))
   el.openStatus.hidden = true
   familyLinks = new Map()
-  el.parent.replaceChildren()
-  el.children.replaceChildren()
+  el.familyList.replaceChildren()
   reading = null
   // Nothing of the Timeline that was on screen stays under a view that has no history to show: a hidden list is still a list a script could read.
   el.journal.replaceChildren()
@@ -2216,24 +2267,30 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     el.reading.textContent = "Times are when Loom recorded each entry, shown in your time zone (" + zone + "), oldest first. They are not when the work ran. " +
       "Entries and Child Session notes with the same time are marked: their relative order is unknown. Anything Loom could not place in time is listed last, under Time unknown. " +
       "Observed entries are recorded by Loom when a tool or skill runs; reported entries are written by the agent. The name is the configured agent that ran the step."
+    // DS-004 "Instance-only family navigation (O3)": a witnessed answer's links are one compact list after the loaded entries and their paging control, in the Timeline,
+    // the parent first unless the named return already goes to that same parent, then the children in the order supplied. A retained answer has none. The key a return
+    // keeps is the control's source, direction and destination (ARS-025 section 6); its place in the list is a search hint only.
     const here = { handle: target.handle }
-    el.parentRow.hidden = page.parent === null
-    if (page.parent) {
+    const witness = (direction, handle, hint) => ({ origin: target.handle, control: "witness", direction, target: handle, hint })
+    let links = 0
+    if (page.parent && !(via && via.handle === page.parent.handle)) {
       const item = document.createElement("li")
-      item.appendChild(familyLink(page.parent, "parent", here, "Parent Session"))
-      el.parent.appendChild(item)
+      item.appendChild(familyLink(page.parent, "parent", here, "Open parent Session", witness("parent", page.parent.handle, 0)))
+      el.familyList.appendChild(item)
+      links++
     }
     page.children.forEach((child, index) => {
       const item = document.createElement("li")
-      item.appendChild(familyLink(child, "child:" + child.handle, here, "Child Sessions · row " + (index + 1)))
-      el.children.appendChild(item)
+      item.appendChild(familyLink(child, "child:" + child.handle, here, "Open child Session · link " + (index + 1), witness("child", child.handle, index)))
+      el.familyList.appendChild(item)
+      links++
     })
-    el.childrenRow.hidden = page.children.length === 0
-    el.family.hidden = page.parent === null && page.children.length === 0
+    el.family.hidden = links === 0
     el.timeLabel.textContent = "Times in " + zone
     renderSequence(-1)
   }
   paintReturn(via, target)
+  railTrip = null
   setRail(false)
   renderRelated()
   renderStatistics(kept)
@@ -2248,14 +2305,17 @@ function enterSession(target, via, page, focusKey, kept, extra) {
   // entry had. Both are set here, before the reading position is restored, because an open note moves the journal below it.
   el.limits.open = !!kept && kept.coverage === true
   show("session", null)
-  if (extra.pane === "plan") restorePlan(kept); else restoreReading(kept)
+  // A restoration the reader has interrupted by any input since it began moves nothing: no scroll, and focus stays where they put it.
+  const touched = extra.input !== undefined && extra.input !== inputs
+  if (!touched) { if (extra.pane === "plan") restorePlan(kept); else restoreReading(kept) }
   // A link's target arrives focused, in view and opened; the entries the reader had opened come back opened. Reaching that
   // destination again by Back or Forward is the same continuation: focus goes to the target when the restored reading place
   // shows it, otherwise to the entry at the top of that place, never to a heading the place has scrolled out of view.
   const place = extra.arrive && !invoker && reading && extra.pane === "timeline" ? reading.occurrences.findIndex(occurrence => occurrence.type === "fact" && occurrence.fact.entry === extra.arrive) : -1
   const arrived = place >= 0 && !kept ? place : -1
-  if (extra.lost) lostReturn(extra.lost)
-  else if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }) }
+  if (touched) keepSight()
+  else if (extra.lost) lostReturn(extra.lost, !!page.unavailable)
+  else if (invoker) { invoker.focus(); if (document.activeElement !== invoker) el.sessionHeading.focus({ preventScroll: true }); else reveal(invoker) }
   else if (arrived >= 0) reading.items[arrived].focus()
   else if (place >= 0) focusInView(reading.items[place])
   // An ordinary Back or Forward (a restored place, no invoking link) with the heading scrolled out of view: focus goes to a control the
@@ -2265,7 +2325,7 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     else if (reading && reading.items.length) focusInView(reading.items[Math.min(kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
     else focusVisible([])
   } else if (extra.pane === "plan") el.planHeading.focus()
-  else if (extra.heading === "timeline" && reading && reading.items.length && !inView(el.timelineHeading)) {
+  else if (extra.heading === "timeline" && kept && reading && reading.items.length && !inView(el.timelineHeading)) {
     // Choosing Timeline puts the reader back at the entry they were reading, which can be far below its heading: focus then goes
     // to that entry, on screen, and the place is not moved.
     focusInView(reading.items[Math.min(kept && kept.index !== undefined ? kept.index : 0, reading.items.length - 1)])
@@ -2276,6 +2336,8 @@ function enterSession(target, via, page, focusKey, kept, extra) {
     : reading.occurrences.length === 0 ? "No records to show for this Session."
     : arrived >= 0 ? "Opened the " + KINDS.get(reading.occurrences[arrived].fact.kind)[0] + " entry."
     : (reading.facts.length === 1 ? "1 entry" : reading.facts.length + " entries") + " shown." + (reading.continuation ? " More activity is available." : "")))
+  calmY = window.scrollY
+  travelling = false
   if (extra.superseded) supersededStatistics(screen)  // The handle is known to be a superseded lifetime: nothing is asked about it again.
   else void loadStatistics(screen)
   if (reading) pump(reading)
@@ -2296,6 +2358,17 @@ function paintReturn(via, target) {
   el.ret.appendChild(line)
 }
 
+// The focused control stays when the reader can still see it; otherwise focus goes to the first entry they can see (never moving the place), else the heading in view.
+function keepSight() {
+  const active = document.activeElement
+  if (active && active !== document.body && active.isConnected && typeof active.getClientRects === "function" && active.getClientRects().length > 0 && inView(active)) return
+  if (reading && reading.items.length) { focusInView(reading.items[0]); if (document.activeElement !== el.main && document.activeElement !== document.body) return }
+  // Nothing of the entries or the heading is on screen where the reader has scrolled to: the first control that is.
+  const near = [...document.querySelectorAll("#view-session a[href], #view-session button, #view-session summary")].find(node => typeof node.getClientRects === "function" && node.getClientRects().length > 0 && starts(node))
+  if (near) near.focus({ preventScroll: true }); else focusVisible([])
+}
+// A focused control is wholly on screen when it fits: the browser leaves one that is only partly shown where it is, and its focus ring would be cut.
+const reveal = node => { const box = node.getBoundingClientRect(); if ((box.top < 0 || box.bottom > window.innerHeight) && box.height <= window.innerHeight) node.scrollIntoView({ block: "nearest" }) }
 const inView = node => { const box = node.getBoundingClientRect(); return box.bottom > 0 && box.top < window.innerHeight }
 const starts = node => { const top = node.getBoundingClientRect().top; return top >= 0 && top < window.innerHeight }
 // Focus on a control the reader can see, without moving the reading place: the one asked for when it starts on screen, else the
@@ -2625,7 +2698,7 @@ async function togglePanel(panel) {
 // The Session read again as far as the reader had read it, which is how every view of it is redisplayed (DS-004: eligibility is
 // rechecked before anything is shown again): the journal from its first page until the last recorded time the reader had reached is
 // covered with all the entries that share it, and the Actions as far as they had been loaded. Work committed into that range
-// meanwhile appears in place; a range that cannot be reached again is the changed view. Returns { page, related } or exactly one of
+// meanwhile appears in place; a range that cannot be reached again is the changed view. Returns { page, related, interrupted, fresh, fallback } or exactly one of
 // { gone }, { changed }, { superseded } (the handle is known to be a superseded lifetime: nothing was asked), { network: the failed answer } and { down: the text to say }. "noJournal": the reader's view had no
 // journal, so a journal that is still unavailable is not a change.
 async function rereadSession(target, state, mine, noJournal, rk) {
@@ -2638,51 +2711,76 @@ async function rereadSession(target, state, mine, noJournal, rk) {
   if (!first || first.interrupted || (!first.unavailable && !first.superseded && !journalFor(target.handle)(first))) return { changed: true }
   if (first.superseded) { if (!rk) return { changed: true } }
   else if (first.unavailable && !noJournal && !rk) return { changed: true }
-  let page = first
+  let page = first, interrupted = false, fresh = false, fallback = false
   if (!first.unavailable && !first.superseded) {
-    const reached = reachedOf(state)
-    // A return finds its own control, by identity, as far as the chain goes (the hint does not choose it); every other restore reads as many pages as the reader had.
-    page = await readThrough(target, first, chain => chain.occurrences.length >= reached && (!rk || locate(chain, rk) >= 0), mine, !!rk)
-    if (page === "gone") return { gone: true }
-    if (page === "changed") return { changed: true }
-    if (page === "stopped") return { down: "Loom couldn't finish reading this Timeline just now. Open the Session again to retry." }
+    if (rk && (rk.control === "witness") !== (first.scope === "this-instance")) {
+      // The origin now answers in the other scope: no control of the key's source can be in it, so the search ends here, with this first page as the Session's fresh view
+      // (ARS-025 section 6). A witness control is likewise looked for in a first page only, and no later page is read for it.
+      fresh = true
+    } else if (rk && rk.control === "witness") page = first
+    else {
+      // A return finds its own control, by identity, as far as the chain goes (the hint does not choose it); every other restore reads on to the occurrence the reader had reached.
+      const had = reach.get(state.id)
+      page = await readThrough(target, first, readDone(state.through || "", had ? had.depth : 0, rk), mine, !!rk)
+      if (page === "gone") return { gone: true }
+      // A search that meets a changed lifetime or a page that does not continue the chain ends as "no match", not as a catalog failure (ARS-025 section 6).
+      if (page === "changed") { if (!rk) return { changed: true }; page = { superseded: true } }
+      else if (page.interrupted === true && page.chain) { interrupted = true; page = page.chain }
+      else if (page.fallback) { if (!rk) return { changed: true }; page = page.fallback; fresh = true; fallback = true }
+    }
   }
-  if (first.superseded) return { page, related: noRelated() }
-  const { related, found } = await readRelated(target, state.loaded)
+  if (first.superseded || page.superseded) return { page, related: noRelated() }
+  const { related, found } = await readRelated(target, (reach.get(state.id) || { actions: 0 }).actions)
   if (mine !== nav) return { gone: true }
   if (!related) return { down: "Loom gave an unexpected answer (status " + found.status + ")." }
   if (related.status === "changed") return { changed: true }
-  return { page, related }
+  return { page, related, interrupted, fresh, fallback }
 }
 
 // Where a return's control is in a chain, by the identity the return key holds (ARS-025 section 6), or -1. A call is its entry handle with the
 // child it reported, its outcome and attribution; a note is its child with its attribution. A rename alone is not a change, a replacement child has a
 // new handle, and no position ever stands in for a match.
 function locate(chain, rk) {
+  // A witness control matches only a witnessed answer's own links (they come on its first page only); a retained note or reported recipient never stands in for it, nor it for them.
+  if (rk.control === "witness") return chain.scope !== "this-instance" ? -1 : rk.direction === "parent" ? (chain.parent && chain.parent.handle === rk.target ? 0 : -1) : chain.children.findIndex(child => child.handle === rk.target)
+  if (chain.scope !== "retained") return -1
   return chain.occurrences.findIndex(occurrence => rk.control === "note"
     ? occurrence.type === "note" && occurrence.child.handle === rk.child && occurrence.attribution === rk.attribution
     : occurrence.type === "fact" && occurrence.fact.entry === rk.entry && !!occurrence.fact.dispatch && !!occurrence.fact.dispatch.recipient &&
       occurrence.fact.dispatch.recipient.handle === rk.child && occurrence.fact.dispatch.outcome === rk.outcome && occurrence.attribution === rk.attribution)
 }
-const returnControl = rk => rk.control === "note" ? "note:" + rk.child : "recipient:" + rk.entry
-// The return key a history entry holds, only if it is exactly the key of ARS-025 section 6 for this parent.
+const returnControl = rk => rk.control === "witness" ? (rk.direction === "parent" ? "parent" : "child:" + rk.target) : rk.control === "note" ? "note:" + rk.child : "recipient:" + rk.entry
+// The return key a history entry holds, only if it is exactly the key of ARS-025 section 6 for this Session: "parent" names the Session whose Timeline held a retained
+// control, "origin" the one whose witness list held a witness control.
 function returnKeyOfState(state) {
   const rk = state.rk
-  if (!isObject(rk) || rk.parent !== state.handle || typeof rk.child !== "string" || !HANDLE.test(rk.child) || !Number.isInteger(rk.hint) || rk.hint < 0 || rk.hint > MAX_JOURNAL + 2000) return null
-  if (!(rk.attribution === null || ATTRIBUTIONS.includes(rk.attribution))) return null
+  if (!isObject(rk) || !Number.isInteger(rk.hint) || rk.hint < 0 || rk.hint > MAX_JOURNAL + 2000) return null
+  if (rk.control === "witness") {
+    return inOrder(rk, ["origin", "control", "direction", "target", "hint"]) && rk.origin === state.handle && (rk.direction === "parent" || rk.direction === "child") &&
+      typeof rk.target === "string" && HANDLE.test(rk.target) ? rk : null
+  }
+  if (rk.parent !== state.handle || typeof rk.child !== "string" || !HANDLE.test(rk.child) || !(rk.attribution === null || ATTRIBUTIONS.includes(rk.attribution))) return null
   if (rk.control === "note") return inOrder(rk, ["parent", "control", "child", "attribution", "hint"]) ? rk : null
   return rk.control === "recipient" && inOrder(rk, ["parent", "control", "entry", "child", "outcome", "attribution", "hint"]) && typeof rk.entry === "string" && ENTRY.test(rk.entry) &&
     (rk.outcome === null || rk.outcome === "completed" || rk.outcome === "error") ? rk : null
 }
-// A return whose control is no longer in the Timeline (a replaced child, a changed call, a shorter chain, another scope). The reader is told, and focus goes to the
-// child control nearest where it was (by the hint, which only orders the search), otherwise to the Timeline view control: never to a substitute for the lost one.
-function lostReturn(rk) {
-  const controls = reading ? reading.occurrences.map((occurrence, index) => ({ occurrence, index })).filter(entry => hasChild(entry.occurrence)) : []
-  controls.sort((a, b) => Math.abs(a.index - rk.hint) - Math.abs(b.index - rk.hint) || a.index - b.index)
-  const near = controls.length ? familyLinks.get(controlKey(controls[0].occurrence)) : undefined
-  if (near) near.focus()
-  if (!near || document.activeElement !== near) (el.views.hidden ? el.timelineHeading : el.goTimeline).focus()
+// A return whose control is no longer in the Timeline (a replaced child, a changed call, a shorter chain, another scope). The reader is told, and focus goes to a
+// control of the same entry when the entry is still there (a reported recipient's call), otherwise to the Timeline view control: never to a neighbouring child or a
+// substitute for the lost control.
+function lostReturn(rk, unavailable) {
+  // The origin itself is unavailable: nothing of it survives, and the way out is Back to Sessions.
+  if (unavailable) { el.back.focus(); return }
+  let near
+  if (rk.control === "recipient" && reading) {
+    const index = reading.occurrences.findIndex(occurrence => occurrence.type === "fact" && occurrence.fact.entry === rk.entry)
+    const item = index >= 0 ? reading.items[index] : undefined
+    if (item) near = controlsIn(item).find(node => { node.focus(); return document.activeElement === node })
+    if (near) reveal(near)
+  }
+  if (!near) (el.views.hidden ? el.timelineHeading : el.goTimeline).focus()
 }
+// The controls of one Timeline entry, in reading order: its child control, then its disclosure.
+const controlsIn = item => item.descendants ? item.descendants().filter(node => node.tag === "a" || node.tag === "button") : [...item.querySelectorAll("a, button")]
 
 // The entries the reader had opened, read again, which is how they are redisplayed. Those the reader needs first are read before
 // the view is shown: the one holding the invoking link ("focusKey" names it), then the ones nearest the reading place ("near", an
@@ -2717,7 +2815,7 @@ async function readOpened(target, page, wanted, near, focusKey, mine) {
 // entry before it is the one it was reached from, so Back returns there with the invoking control focused, and a
 // named return leaves the whole run of views at once.
 function viewEntry(pane, seen) {
-  return { ...current, n: current.n + 1, from: "session", focus: "", id: ++ids, switchedFrom: current.id, hops: (current.hops || 0) + 1, pane, seen, loaded: screen.related.actions.length, arrived: "" }
+  return { ...current, n: current.n + 1, from: "session", focus: "", id: ++ids, switchedFrom: current.id, hops: (current.hops || 0) + 1, pane, seen, arrived: "" }
 }
 
 async function switchPane(pane, key, only) {
@@ -2748,7 +2846,7 @@ async function switchPane(pane, key, only) {
     history.replaceState({ ...current, focus: key }, "")
     if (!replaced) screen.related = read.related
     current = viewEntry("timeline", [])
-    if (replaced) current = { ...current, open: [], reached: 0 }
+    if (replaced) current = { ...current, open: [], through: "" }
     history.pushState(current, "")
     el.openStatus.hidden = true
     enterSession(target, current.via || null, replaced ? { superseded: true } : read.page, "", replaced ? undefined : saved, { pane: "timeline", related: replaced ? noRelated() : read.related, opened: replaced ? new Map() : opened.opened, heading: "timeline", superseded: replaced })
@@ -2835,8 +2933,6 @@ async function moreRelated() {
   const before = related.actions.length
   related.actions = related.actions.concat(answer.actions)
   related.continuation = answer.continuation
-  current = { ...current, loaded: related.actions.length }
-  history.replaceState(current, "")
   familyLinks = new Map([...familyLinks].filter(([name]) => !name.startsWith("action:")))
   renderRelated()
   renderViews()
@@ -2856,6 +2952,8 @@ function timelineNotice(text, label, action) {
   say(text)
 }
 let noticeAction = null
+// The Session answered a continuation in the other scope and the chain began again: its family links come on a first read, so a first read is offered.
+const offerReload = () => timelineNotice("This view changed. Reload the Timeline for this Session's family links.", "Reload Timeline", reload)
 
 // The chain on screen ends: its rows and notes leave the page together, so nothing of a superseded account is shown beside what replaces it.
 function endChain() {
@@ -2864,15 +2962,15 @@ function endChain() {
   el.journalView.hidden = true
   el.familyNote.hidden = true
   el.family.hidden = true
-  el.parent.replaceChildren()
-  el.children.replaceChildren()
+  el.familyList.replaceChildren()
   for (const key of [...familyLinks.keys()]) if (key.startsWith("note:") || key.startsWith("recipient:") || key === "parent" || key.startsWith("child:")) familyLinks.delete(key)
-  if (validState(current) && current.view === "session") { current = { ...current, reached: 0, open: [], arrived: "" }; history.replaceState(current, "") }
+  if (validState(current) && current.view === "session") { current = { ...current, through: "", open: [], arrived: "" }; history.replaceState(current, "") }
 }
 
 async function more() {
   if (!reading || reading.loading || reading.continuation === null || !validState(current)) return
   const owner = reading, target = reading.target, requested = reading.continuation
+  const input = inputs   // the press that asked for this page; anything after it is the reader going elsewhere
   const mine = ++nav
   owner.loading = true
   el.more.setAttribute("aria-disabled", "true")
@@ -2894,7 +2992,7 @@ async function more() {
   if (!page) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
   el.openStatus.hidden = true
   // The owner could not decide just now (ARS-023 B8, transient): the rows shown are still what they were, and Retry asks for the same continuation.
-  if (page.interrupted) { timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more); el.noticeAction.focus(); return }
+  if (page.interrupted) { timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more); if (!owner.seeking) el.noticeAction.focus(); return }
   // A known loss clears the superseded content: unavailable ends the chain, and a changed view or a page that does not continue it is read again from its first page.
   if (page.unavailable) { endChain(); el.noHistory.hidden = false; say("History isn't available for this Session right now."); el.timelineHeading.focus(); return }
   const sameScope = !page.superseded && page.scope === owner.scope
@@ -2907,9 +3005,12 @@ async function more() {
   }
   if (!sameScope) {
     // A retained chain answered by a witnessed body: the retained rows are discarded and this is the first page of a witnessed chain (a fresh fallback).
-    current = { ...current, reached: page.occurrences.length, open: [], arrived: "" }
+    current = { ...current, through: throughOf(page), open: [], arrived: "" }
     history.replaceState(current, "")
-    enterSession(owner.target, current.via || null, page, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), heading: "timeline" })
+    enterSession(owner.target, current.via || null, page, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), heading: "timeline", input })
+    // A continuation's answer carries no family links (they come on a first read only), and "no links" is not "no children": the old chain and its links are gone, and
+    // a fresh first read is offered (DS-004 O3).
+    if (page.scope === "this-instance") { offerReload(); if (inputs === input) el.noticeAction.focus() }
     return
   }
   const start = owner.occurrences.length
@@ -2921,9 +3022,22 @@ async function more() {
   }
   for (const fact of page.occurrences.flatMap(occurrence => occurrence.type === "fact" ? [occurrence.fact] : [])) if (fact.entry !== undefined) owner.byEntry.set(fact.entry, fact)
   // Remember how far this destination has been read, so Back or a named return can bring the same range back.
-  current = { ...current, reached: owner.occurrences.length }
+  current = { ...current, through: throughOf(owner) }
   history.replaceState(current, "")
   const first = renderSequence(start)
+  // A return whose search was interrupted goes on with this page: the control it names is focused when found, unless the reader has acted since, and a chain that ends
+  // without it is the lost control.
+  const seeking = owner.seeking
+  if (seeking) {
+    if (locate(owner, seeking.rk) >= 0) {
+      owner.seeking = undefined
+      const link = inputs === seeking.input ? familyLinks.get(returnControl(seeking.rk)) : undefined
+      if (link) link.focus(); else keepSight()
+      say("Found the place you came from.")
+    } else if (owner.continuation !== null) { void more() }
+    else { owner.seeking = undefined; if (inputs === seeking.input) lostReturn(seeking.rk); else keepSight(); say("This view changed.") }
+    return
+  }
   // The new occurrences are appended after the old ones; focus goes to the first of them, not the top.
   if (first) first.focus(); else if (owner.continuation !== null) el.more.focus(); else el.sessionHeading.focus()
   const facts = page.occurrences.filter(occurrence => occurrence.type === "fact").length, notes = page.occurrences.length - facts
@@ -2935,15 +3049,16 @@ async function more() {
 async function reload() {
   if (busy || !screen || !validState(current) || current.view !== "session") return
   const target = screen.target, mine = ++nav
+  const input = inputs   // the press on Reload Timeline; focus and scroll that follow the answer are the reader's only until they act
   say("Reloading the Timeline…")
   const result = await post("/catalog/session/timeline", { handle: target.handle }, journalFor(target.handle))
   if (mine !== nav) return
-  if (result.status === 0) { timelineNotice("Couldn't reload the Timeline. " + noAnswer(result), "Reload", reload); el.noticeAction.focus(); return }
+  if (result.status === 0) { timelineNotice("Couldn't reload the Timeline. " + noAnswer(result), "Reload", reload); if (inputs === input) el.noticeAction.focus(); return }
   const page = readJournal(result)
   if (!page || page.interrupted || (!page.unavailable && !page.superseded && !journalFor(target.handle)(page))) { problem("down", "Loom gave an unexpected answer (status " + result.status + ")."); return }
-  current = { ...current, reached: page.occurrences ? page.occurrences.length : 0, open: [], arrived: "" }
+  current = { ...current, through: page.occurrences ? throughOf(page) : "", open: [], arrived: "" }
   history.replaceState(current, "")
-  enterSession(target, current.via || null, page, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), heading: "timeline" })
+  enterSession(target, current.via || null, page, "", undefined, { pane: "timeline", related: screen.related, opened: new Map(), heading: "timeline", input })
 }
 
 async function turn(direction) {
@@ -2966,6 +3081,8 @@ async function turn(direction) {
 // "Refresh Sessions" (DS-004 "Root order and refresh"): the first page of this project's roots is read again and the rail's pages are replaced together. Focus stays on
 // the button, the Session being read stays where it is, and the status is title-free. A failed read changes nothing and can be tried again with the same button.
 let railRead = 0
+// Refresh Sessions does not move the page: the button the reader pressed stays where they see it, with its focus ring, while the rows below it change. (A reading pane that
+// sits below the narrow list is pushed down by them, and is where it was once the list is closed again.)
 async function refreshRail() {
   if (busy || !validState(current)) return
   const mine = ++railRead
@@ -2983,13 +3100,13 @@ async function refreshRail() {
   }
   model = { ...page, rows: page.rows.map(row => ({ handle: row.handle })) }
   renderRows()
+  el.railStatus.textContent = "Sessions refreshed."
   el.prev.hidden = true
   el.next.hidden = !page.continuation
   const first = { cont: null, trail: [] }
   current = current.view === "list" ? { ...current, ...first } : { ...current, list: first }
   history.replaceState(current, "")
   if (current.view === "list") el.coverage.textContent = describe(page, { trail: [] })
-  el.railStatus.textContent = "Sessions refreshed."
   say("Sessions refreshed. " + describe(page, { trail: [] }))
 }
 
@@ -3005,7 +3122,7 @@ async function restart() {
 // A Session whose handle names a superseded lifetime (the entry route said so, now or earlier on this page) is shown as the Timeline's changed view with the history
 // entry's own named return and Back to Sessions. No Plan, Action or entry of it comes back, nothing is asked about it, and the history entry stops remembering them.
 function restoreSuperseded(target, state) {
-  current = { ...state, pane: "timeline", seen: [], open: [], reached: 0, arrived: "" }
+  current = { ...state, pane: "timeline", seen: [], open: [], through: "", arrived: "" }
   history.replaceState(current, "")
   enterSession(target, state.via || null, { superseded: true }, "", undefined, { pane: "timeline", related: noRelated(), opened: new Map(), superseded: true })
 }
@@ -3013,6 +3130,7 @@ function restoreSuperseded(target, state) {
 // Back, Forward and restored pages: every destination is read again, so
 // eligibility is rechecked before anything is redisplayed.
 async function restore(state) {
+  const input = inputs
   nav++
   if (!validState(state)) { changed(); return }
   // Navigation intent: this is a RETURN (the invoking control is focused) only when the entry being left is the one this
@@ -3028,7 +3146,7 @@ async function restore(state) {
   if (!ok || !handle) return
   const mine = ++nav
   const target = { handle }
-  const kept = positions.get(state.id)
+  let kept = positions.get(state.id)
   // Bring back the range the reader had read here, and the Actions: the whole Session is read again, so work committed meanwhile
   // appears in place with its ties marked, and every continuation is also checked by the owner against what this read has
   // consumed, so nothing is skipped or spliced. A range that cannot be reached again is the changed view.
@@ -3040,10 +3158,13 @@ async function restore(state) {
   if (read.changed) { changed(); return }
   if (read.down) { problem("down", read.down); return }
   if (read.superseded) { restoreSuperseded(target, state); return }
-  const { page, related } = read
+  const { page, related, interrupted, fresh, fallback } = read
+  // A Session that answers in another scope starts a fresh chain: nothing of the old reading place or open entries is carried over to it.
+  if (fresh) kept = undefined
   // The control is where its identity says, or this view changed: the reader is told and focus goes to the nearest surviving control, never to a substitute.
   const found = rk && !page.unavailable && !page.superseded ? locate(page, rk) : -1
-  const lost = rk && found < 0 ? rk : undefined
+  // A search that was interrupted has not failed: the control may be on a page not read yet.
+  const lost = rk && found < 0 && !interrupted ? rk : undefined
   // A Plan view comes back only if every Plan the reader had open is still listed at the revision they read, and each is read
   // again; otherwise it is the changed view, not a different Plan.
   const plans = new Map(), expanded = new Map()
@@ -3061,7 +3182,7 @@ async function restore(state) {
   // The entries the reader had opened come back opened, each read again: a row that is gone from what was read, or that the owner
   // no longer opens, is the changed view rather than a different entry.
   const focusKey = rk ? (found >= 0 ? returnControl(rk) : "") : returning ? state.focus : ""
-  const opened = await readOpened(target, page, page.superseded ? [] : state.open, kept && kept.index !== undefined ? kept.index : 0, focusKey, mine)
+  const opened = await readOpened(target, page, page.superseded || fresh ? [] : state.open, kept && kept.index !== undefined ? kept.index : 0, focusKey, mine)
   if (opened.gone) return
   if (opened.changed) { changed(); return }
   if (opened.network) { problem("down", noAnswer(opened.network)); return }
@@ -3070,7 +3191,21 @@ async function restore(state) {
   // The Plan view is a different place from the Timeline it was reached from. Where the reader was reading that Timeline stays with
   // the history entry it was left as (the one this view was switched from), so it comes back when Timeline is chosen again.
   const saved = state.pane === "plan" ? positions.get(state.switchedFrom) : undefined
-  enterSession(target, state.via || null, page, focusKey, kept, { pane: state.pane, related, plans, expanded, opened: opened.opened, arrive: state.arrived || undefined, saved, lost: lost && !page.unavailable ? lost : undefined })
+  enterSession(target, state.via || null, page, focusKey, kept, { pane: state.pane, related, plans, expanded, opened: opened.opened, arrive: state.arrived || undefined, saved, lost, input })
+  // An interrupted reread keeps what it read, the Timeline says so, and Retry asks for the same continuation (ARS-023 B8); a return resumes its search with the page that follows.
+  if (interrupted && reading) {
+    if (rk) reading.seeking = { rk, input }
+    timelineNotice("Loading later activity was interrupted. The activity already shown is unchanged.", "Retry", more)
+    return
+  }
+  // The answer to a continuation carries no family links (they come on a first read only), and "no links" is not "no children": a fresh first read is offered.
+  if (fallback && reading) offerReload()
+  // What was accepted is now the boundary this entry has: Back, then Forward or any later return, reads to it and not to a range that has since shrunk or changed scope.
+  if (mine === nav && (reading || page.unavailable || page.superseded)) {
+    current = { ...current, through: reading ? throughOf(reading) : "", ...(fresh ? { open: [], arrived: "" } : {}) }
+    history.replaceState(current, "")
+    reach.set(current.id, { depth: reading ? reading.occurrences.length : 0, actions: related.actions.length })
+  }
 }
 
 // "Back to Sessions" always lands on the Session list. When the previous history
@@ -3101,12 +3236,29 @@ el.back.addEventListener("click", event => { event.preventDefault(); void goBack
 // The named return leaves every view of this Session at once: the Session it came from is just before the first of them.
 el.ret.addEventListener("click", event => { event.preventDefault(); if (validState(current) && current.view === "session" && current.via) history.go(-1 - (current.hops || 0)) })
 el.more.addEventListener("click", () => { void more() })
-el.noticeAction.addEventListener("click", () => { if (noticeAction) void noticeAction() })
+// Retry belongs to the search it resumes: the press that asks for it is not input that ends the search; anything after it is.
+el.noticeAction.addEventListener("click", () => { if (reading && reading.seeking) reading.seeking.input = inputs; if (noticeAction) void noticeAction() })
 el.moreActions.addEventListener("click", () => { void moreRelated() })
 el.goTimeline.addEventListener("click", event => { event.preventDefault(); void switchPane("timeline", "view:timeline") })
 el.goPlan.addEventListener("click", event => { event.preventDefault(); void switchPane("plan", "view:plan") })
 el.activityRetry.addEventListener("click", () => { if (el.activityRetry.getAttribute("aria-disabled") !== "true") retryStatistics() })
-el.browse.addEventListener("click", () => { setRail(el.rail.classList.contains("collapsed")) })
+// Deliberate reader input ends the wait of a return that is still reading the records, so focus is never pulled back to the link after
+// the reader has scrolled, pressed a key or pointed somewhere. The page's own scrolling is not input and does not.
+for (const type of ["wheel", "touchstart", "keydown", "pointerdown", "mousedown"]) window.addEventListener(type, () => { inputs++ }, { capture: true, passive: true })
+el.browse.addEventListener("click", () => {
+  const opening = el.rail.classList.contains("collapsed")
+  if (opening) railTrip = startRailTrip()
+  setRail(opening)
+  if (!opening) endRailTrip()
+})
+views.session[0].addEventListener("focusin", event => { if (!travelling) paneFocus = event.target })
+window.addEventListener("scroll", trackReading, { passive: true })
+window.addEventListener("keydown", event => {
+  if (event.key === "Tab") travelling = event.shiftKey
+  else if (event.key === "Home") travelling = true
+  else if (event.key !== "Shift" && event.key !== "Control" && event.key !== "Alt" && event.key !== "Meta") travelling = false
+}, { capture: true, passive: true })
+for (const type of ["wheel", "touchstart", "pointerdown"]) window.addEventListener(type, () => { travelling = false }, { capture: true, passive: true })
 $("skip").addEventListener("click", event => { event.preventDefault(); el.main.focus() })
 // The departing entry is still on screen when the browser reports a Back or Forward, so its reading position is saved first.
 window.addEventListener("popstate", event => { savePosition(); void restore(event.state) })
@@ -3198,6 +3350,7 @@ ${sprite}
 <p id="coverage" class="note"></p>
 </section>
 <section id="view-session" aria-labelledby="h-session" hidden>
+<a href="/" id="return" class="return" hidden></a>
 <p class="label">Session</p>
 <h1 id="h-session" tabindex="-1"></h1>
 <p class="note">${scope}</p>
@@ -3212,10 +3365,6 @@ ${sprite}
 <p class="more"><button type="button" class="quiet" id="activity-retry" aria-disabled="false" hidden>Retry</button></p>
 <p class="note">${activityNote}</p>
 </section>
-<nav id="family" class="family" aria-label="Related Sessions" hidden>
-<div id="parent-row" hidden><p>Parent Session</p><ul id="parent"></ul></div>
-<div id="children-row" hidden><p>Child Sessions</p><ul id="children"></ul></div>
-</nav>
 <nav id="views" class="views" aria-label="Session views" hidden><a href="/" id="go-timeline">Timeline</a><a href="/" id="go-plan">Plan</a></nav>
 <div class="columns solo" id="columns">
 <aside class="desk" id="desk" aria-label="Session team, skill-load records and related Actions" hidden>
@@ -3263,6 +3412,11 @@ ${sprite}
 <div id="journal"></div>
 <div class="paper" id="journal-empty" hidden><h2 class="doc">No records to show</h2><p>Loom has no records it can show for this Session. That is not a statement that nothing happened here.</p></div>
 <p class="more"><button type="button" class="quiet" id="more" aria-disabled="false" hidden>Show later activity</button></p>
+<section id="family" class="family" aria-labelledby="h-family" hidden>
+<h2 class="day" id="h-family">Family links · time unknown</h2>
+<p class="note">Family relationship only. These links don't identify a dispatch.</p>
+<ul id="family-list"></ul>
+</section>
 </div>
 <div class="paper" id="journal-changed" hidden><h2 class="doc">This view changed</h2><p>This Session has changed since this link was made, so its history can't be shown here. Go back to find its current version.</p></div>
 <div class="paper" id="journal-unavailable" hidden><h2 class="doc">History isn't available for this Session right now</h2><p>Loom can't show this Session's activity. That is not a statement that nothing was recorded, and nothing here changes it.</p></div>
@@ -3276,7 +3430,7 @@ ${sprite}
 </div>
 </div>
 </div>
-<div class="actions"><a href="/" id="return" hidden></a><a href="/" id="back">Back to Sessions</a></div>
+<div class="actions"><a href="/" id="back">Back to Sessions</a></div>
 </section>
 <section id="view-changed" aria-labelledby="h-changed" hidden>
 <p class="label">Status</p>
