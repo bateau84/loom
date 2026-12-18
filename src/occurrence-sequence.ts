@@ -23,8 +23,14 @@ export type SequenceFact = {
   readonly attribution: string
   readonly target: Destination | null
 }
-/** An eligible child, which becomes one family note unless a fact's usable target is its destination. */
-export type SequenceChild = Destination & { readonly created: number | null }
+/**
+ * What ADR-013 rule 4 adds to a note's identity beyond its child and lifetime: the change epoch and conflict state of the history the note's
+ * qualification rests on (null: that history is unestablished) and the qualification itself. A change of any of them is a different note, so a
+ * continuation that consumed the old one is a changed read (rule 5).
+ */
+export type NoteEvidence = Readonly<{ epoch: number | null; conflict: boolean | null; qualified: boolean }>
+/** An eligible child, which becomes one family note unless a fact's usable target is its destination. `evidence` absent: the caller binds none. */
+export type SequenceChild = Destination & { readonly created: number | null; readonly evidence?: NoteEvidence }
 export type OccurrenceInput = { readonly facts: readonly SequenceFact[]; readonly children: readonly SequenceChild[] }
 
 type Placement = {
@@ -104,7 +110,11 @@ function order(input: OccurrenceInput): Entry[] {
     children.add(child.child)
     const time = timeOf(child.created, "child created time")
     if (linked.has(destination(child))) continue
-    const identity = JSON.stringify(["family-note", child.child, child.lifetime])
+    const note = child.evidence
+    if (note && ((note.epoch !== null && (!Number.isSafeInteger(note.epoch) || note.epoch < 0)) || typeof note.qualified !== "boolean" || (note.conflict !== null && typeof note.conflict !== "boolean"))) {
+      throw new RangeError("note evidence must be a count or null, a boolean or null and a boolean")
+    }
+    const identity = JSON.stringify(["family-note", child.child, child.lifetime, ...(note ? [note.epoch, note.conflict, note.qualified] : [])])
     entries.push({ key: [time === null ? 1 : 0, time ?? 0, 1, child.child], subject: { kind: "note", child }, identity, evidence: identity, groupStart: 0, groupEnd: 0 })
   }
   entries.sort((a, b) => compareMergedKeys(a.key, b.key))
