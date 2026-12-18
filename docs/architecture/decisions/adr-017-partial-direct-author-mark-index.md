@@ -7,8 +7,10 @@ timestamp: 2026-12-18T00:00:00Z
 ---
 
 **Status:** Proposed, second revision, against `94aade3`. Architect ruling
-for Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`. Not implemented, not
-activated.
+for Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`. Not activated and not
+integrated. An isolated opt-in implementation exists on qualification
+branches only (`1ab943f`, with the one-to-one schema inspection of
+`375fd42`, documented up to `b4d3a70`).
 - **First revision** (`1cf0f66`) chose one batched probe statement per
   answer. Critic QA `f2576dc3` required changes (concerns `26e5ac6d`:
   real request sizes up to 2,001 and the enclosing window; `905fba3b`:
@@ -41,8 +43,22 @@ activated.
 - **What the approval covers.** QA `62e9c47a` and `aae1f392` approve the
   decision for an isolated opt-in implementation only, and only
   statically. They approve no evidence, activation, release or latency
-  budget. None of I1–I9 has run. An implementation may rely on this
-  decision only as far as I1–I9, actually run, show it.
+  budget. An implementation may rely on this decision only as far as
+  I1–I9, actually run, show it.
+- **Evidence so far** (details and limits in Confirmation, "Recorded
+  results"). This approves no release and no activation.
+  - **I4, I5, I6 and I9** ran on matched synthetic measurements,
+    `94aade3` against `5dce886` (reviewer assessment `9df585b1`, metrics
+    `2c57a4ce`, concern `7e3fa142`). The index removed most of the cost of
+    other Sessions' marks. It did **not** improve a hot author's own
+    history, and some hot-author and one-writer tails were worse.
+  - **I1, I2, I7 and the schema part of I8** at `b4d3a70`: reviewer
+    assessment `0636a32e` passed them against `5dce886`. It is a scoped
+    recheck of the failed assessment `de08b8dd`; commit `375fd42`
+    resolved that assessment's concern `3c4ce846`. The verdict rests on static review and the
+    producer's test logs; the reviewer ran nothing.
+  - **I3 and the rest of I8** (V1–V43, C1–C9, no message naming a value)
+    are **pending**.
 - It amends [ADR-014](adr-014-session-generations.md) section 2 (one more
   private object) and the schema inspection of F3a, and
   [ARS-024](../spec/ars-024-session-reference-registry.md) L6. It changes
@@ -175,9 +191,11 @@ against 58.403 ms with the index, and the ranges overlap. With 21 writers
 it fell from 18.347 to 3.538 ms. A probe still grows with its own
 Session's direct author marks since its baseline. Capture's measured
 start components (65 ms with one writer at 100k, `5545a993` on
-`31ab45d`) are not expected to fall much; the 21-writer case is.
-Neither is measured with the index yet. This stays ARS-024 L6's
-remaining limit.
+`31ab45d`) were not expected to fall much; the 21-writer case was. I5 and
+I6 confirmed both on synthetic owners (`9df585b1`): the hot author's
+probe and capture start did not improve, and the 21-writer capture start
+fell from 18.4 to 1.8 ms p50 (Confirmation, "Recorded results"). This
+stays ARS-024 L6's remaining limit.
 
 ## Satisfies
 
@@ -317,10 +335,14 @@ by outcome.
 - A sixth private object and a second intact shape in the inspection.
 - Every offline mirror of the definitions must copy the index.
 - One more B-tree insert per direct author mark on the capture write
-  path. Not measured yet.
-- File growth: in the synthetic run, about 160 KiB per 10,000 and
-  1,600 KiB per 100,000 marks. That is roughly 16 bytes per mark overall,
-  or about 41 bytes per indexed direct author mark. Real Session IDs may
+  path. I4 measured the write at under 1 ms p50 in every cell, with
+  higher tails in some indexed cells (up to 4.8 ms p99 at 100,000 marks
+  with one writer).
+- File growth: in the evaluator's synthetic run, about 160 KiB per
+  10,000 and 1,600 KiB per 100,000 marks. That is roughly 16 bytes per
+  mark overall, or about 41 bytes per indexed direct author mark. With
+  I4's role mix the index took 45–47 pages (180–188 KiB) at 10,000 marks
+  and 465–471 pages (1,860–1,884 KiB) at 100,000. Real Session IDs may
   differ.
 - Five-object qualification Stores keep the slow path.
 - A six-object Store turns tracking off in an earlier qualification
@@ -335,10 +357,13 @@ budgets. The index's content is deleted with the rows it indexes.
 None of these is a safety or financial risk. The following product
 choices are not mine to make:
 1. **Accepting the remaining cost for activation (requirements owner).**
-   This is the hot-author probe (about 55–75 ms at 40,000 own marks, in
-   `4eb11f2c`) and the capture start path (65 ms one-writer at 100k
-   before the index, `5545a993`), which the index does not change.
-   Nothing here sets or implies a budget.
+   This is the hot-author probe (about 55–75 ms at 40,000 own marks in
+   `4eb11f2c`; 73.8 ms p50 before and 63.5 ms after, with a higher p99,
+   in `9df585b1`) and the one-writer and hot-author capture start (about
+   29–31 and 71–77 ms p50 at 100,000 marks in `9df585b1`), which the
+   index does not improve. It also includes the worse tails and medians
+   that I5 recorded in some hot-author and one-writer cells. Nothing
+   here sets or implies a budget.
 2. **Any migration of an existing Store (user, if it ever arises).**
    Adding the index to five-object Stores, or turning on marks for a
    Store created before activation, is a migration. Today only
@@ -483,6 +508,152 @@ form. References to `94aade3` below name code that is unchanged at
 - **I9. Native database untouched.** The native placement database is
   opened read-only, and its file bytes are unchanged across every run.
 
+### Recorded results
+
+What has run so far. None of it approves a release, an activation or a
+latency budget. The requirements owner judges the costs (concern
+`99416605`).
+
+| Checks | Revisions | State | Records |
+| --- | --- | --- | --- |
+| I1, I2, I7, and I8's `index_xinfo` check | `b4d3a70` against `5dce886` | Reviewer verdict pass, from static review and producer logs only | `0636a32e`, recheck of `de08b8dd`; concerns `3c4ce846`, `0ee6959b` |
+| I4, I5, I6, I9 | `94aade3` before, `5dce886` after | Run on matched synthetic measurements; reviewer verdict pass, for these checks only | `9df585b1`, metrics `2c57a4ce`, concern `7e3fa142` |
+| I3 | — | **Pending** | — |
+| I8: V1–V43, C1–C9, no message naming a value | — | **Pending** | — |
+
+#### I1, I2, I7 and I8's `index_xinfo` check (`0636a32e`)
+
+- **What the verdict rests on.** Static reading of source and tests, and
+  the producer's logs; the reviewer executed nothing. The logs show a
+  green typecheck, the index suite at 49 of 49, and ten suites at 389 of
+  389. At `b4d3a70` they also include the install (34), backup (64) and
+  manual-backup (26) suites, with the counts as the record gives them.
+- **What the first assessment found.** `de08b8dd` failed `5dce886` on
+  concern `3c4ce846`:
+  - The inspection matched objects by name. SQLite keeps triggers in a
+    namespace of their own, so an extra trigger named like the index was
+    accepted as intact.
+  - The earlier build's real open and record were not proven; only its
+    inspection had been run.
+- **How `375fd42` resolved it.**
+  - The inspection now matches each object to one definition by type and
+    name, at most once (`src/session-lifetime-marks.ts:191–222` at
+    `b4d3a70`). Eight name-collision cases are tested.
+  - The real `94aade3` Store is built from a frozen 29-file closure whose
+    blobs match `94aade3`. It records over a six-object Store and over a
+    five-object control (`tests/session-mark-index-native.test.ts:233–269,292–395`).
+- **Carried from `de08b8dd`.** I2, I7, the concurrent-creation race, a
+  subset of the fault cases, and the schema part of I8. These rest on
+  the logs of the index, install, capture and lifetime-mark backup suites,
+  and on the source.
+- **Limits.**
+  - Neither record lists the sub-checks of I2 or the fault cases one by
+    one. Which fault cases form the subset is not stated. Whether I2's
+    frozen-writer comparison with an unmarked control was run as
+    Confirmation describes is not itemized either.
+  - I7 shows preservation and change detection only, as Confirmation
+    defines it.
+  - Minor concern `0ee6959b` (not blocking): at `b4d3a70`,
+    `docs/user-docs/manual-backup-restore.md:181–183` overstates the
+    verifier as catching "any other shared alteration". Its detection is
+    limited to the mandatory-table and integrity checks (`:232–262`).
+    That text belongs to the user documentation on that branch, not to
+    this record.
+  - The revision checked is `b4d3a70`, not the integration base.
+
+#### I4, I5, I6 and I9 (`9df585b1`)
+
+**How they were measured, and the limits that follow.**
+- **Revisions.** Before is `94aade3`, after is `5dce886`, whose only
+  runtime difference is `src/session-lifetime-marks.ts`. This is not the
+  integration base that Confirmation names. Between `94aade3` and
+  `fd1d394c` the only source change is `src/session-reference-marks.ts`
+  (`2e6b430`), which none of the measured owners calls. The one-to-one
+  schema inspection of `375fd42` (in `b4d3a70`) was not timed.
+- **Data and setting.** Synthetic data in a fresh opt-in Store, on tmpfs,
+  WAL with `synchronous=FULL`, no `ANALYZE`; Bun 1.4.4 and SQLite 3.53.4,
+  in a private sandbox. The cells are 10,000 and 100,000 marks with 1 or
+  21 writers, plus a hot cell at 100,000 marks in which one asked author
+  holds all direct marks. Each cell ran both arms alternately and
+  serially. The role mix is 4/2/2/1/1 (author direct, copied, selection,
+  reference, reported child).
+- **Placement.** The native placement database is a guarded fixture with
+  a 2.6.1 envelope and scripted native inventory and get, read by the
+  real placement code. There was no host run and no HTTP route. These
+  are qualification measurements of the private Store, not of real host
+  work.
+- **Windows.** The owners' windows are a common fresh upper bound,
+  staggered windows (30–50% and 70–90%), the primary writer at 60% (0%
+  in the hot cell), and an empty last window. The reviewer could not
+  reproduce the evaluator's disjoint upper windows (`4eb11f2c`) in the
+  normal synchronous owners, so the two runs are not directly
+  comparable.
+- **Samples.** Nearest-rank percentiles. Write, capture start and the
+  hot probe: 110 samples after 5 warm-ups. Roots, statistics and entry:
+  25 after 2, so p99 is the maximum. Timeline: 5 samples at 10,000 and 3
+  at 100,000 after 1, so p95, p99 and maximum coincide. No single pair
+  supports a causal claim, and the tails were not stable.
+
+**I4, capture write and footprint.** The capture write
+(`Observer.before`), p50 and p99, before and after, in ms:
+
+| Cell | p50 | p99 |
+| --- | --- | --- |
+| 0 marks | 0.585 → 0.361 | 1.179 → 0.714 |
+| 10k, 1 writer | 0.435 → 0.507 | 1.343 → 1.293 |
+| 10k, 21 writers | 0.387 → 0.407 | 0.695 → 1.317 |
+| 100k, 1 writer | 0.597 → 0.811 | 1.267 → 4.814 (maximum 2.230 → 6.700) |
+| 100k, 21 writers | 0.663 → 0.451 | 2.015 → 1.567 |
+| 100k, hot author | 0.698 → 0.801 | 1.160 → 3.256 |
+
+The index took 45–47 pages of 4,096 bytes at 10,000 marks and 465–471
+at 100,000 (`dbstat`). The main file and WAL sizes are in `2c57a4ce`.
+
+**I5, owner timings.** p50 before and after, in ms. Roots is a 50-Session
+page; Timeline is a warm family of 2,001.
+
+| Cell | Roots | Timeline | Statistics | Entry | Capture start |
+| --- | --- | --- | --- | --- | --- |
+| 10k, 1 writer | 50.2 → 5.5 | 4,398.7 → 370.7 | 51.2 → 50.9 | 35.0 → 32.6 | 2.9 → 2.7 |
+| 10k, 21 writers | 53.2 → 5.2 | 4,295.3 → 196.6 | 12.2 → 10.1 | 7.2 → 5.3 | 1.7 → 0.9 |
+| 100k, 1 writer | 528.8 → 28.9 | 22,921.9 → 223.8 | 487.9 → 360.9 | 256.9 → 280.0 | 28.8 → 30.9 |
+| 100k, 21 writers | 685.3 → 39.8 | 20,550.0 → 148.0 | 127.6 → 35.8 | 82.2 → 27.6 | 18.4 → 1.8 |
+| 100k, hot author | 698.3 → 64.9 | 21,793.3 → 261.5 | 453.7 → 653.7 | 393.2 → 458.7 | 76.8 → 70.5 |
+
+Where the index did not help:
+- **Hot author.** Statistics and entry got worse: p99 586.3 → 1,268.5 ms
+  for statistics, and 472.1 → 1,171.1 ms for entry. Concern `7e3fa142`
+  reads the median changes as high-variance and not causal.
+- **One writer at 100,000 marks.** Capture start's tail got worse (p99
+  39.8 → 190.8 ms, maximum 48.1 → 260.5 ms), and entry's p50 rose
+  slightly.
+- **A busy parent.** In one exploratory run at 10,000 marks, the parent
+  owned every fixture mark instead of the child. The family answer took
+  27,490 ms before and 17,792 ms after, of which issuance was 2,914 and
+  47 ms.
+  That was one sample, with skeletal ineligible ledger placeholders, and
+  its cause is not proven. The child-heavy family results above must not
+  be generalized to a busy parent.
+
+The measured Timeline before the index (20.6–22.9 s p50 at 100,000
+marks) replaces, for these owners and windows, the 14–17 s estimate from
+`4eb11f2c`.
+
+**I6, hot author.** The single full-range probe of the Session that owns
+all direct marks at 100,000, p50 / p95 / p99 / maximum, in ms:
+73.776 / 100.693 / 102.364 / 104.403 before, 63.494 / 95.657 / 106.670 /
+107.926 after. Concern `7e3fa142` confirms the residual: it is not
+improved, and no threshold failed because none is set.
+
+**I9, native database.** In all 22 final arms, the placement fixture's
+first open was observed as `O_RDONLY`, and the real read used
+`readOnly`. External SHA-256 hashes of the main file, the WAL and `-shm`
+were unchanged at all 108 checks, from after a setup holder read through
+reader disposal. In initial pilots taken before that holder read, `-shm`
+differed and the main file and WAL did not. This shows the fixture is
+untouched under these runs. It does not show the same for a real host's
+database.
+
 **Reconsider** if:
 - any statement's row multiset or ordered result, any consumer's outcome,
   or a non-eligible statement's plan differs in I3;
@@ -507,4 +678,8 @@ form. References to `94aade3` below name code that is unchanged at
   - assessments `5545a993` and `7a9c33bb`, concerns `99416605` and
     `6ae3ee91`;
   - QA `7778b24d`, concern `258ad4d4`;
-  - architect results `7c8cdbce` and `d63f3057`, and concern `e1b19bf9`.
+  - architect results `7c8cdbce` and `d63f3057`, and concern `e1b19bf9`;
+  - reviewer assessments `de08b8dd` (fail) and `0636a32e` (pass), with
+    concerns `3c4ce846` and `0ee6959b`;
+  - reviewer assessment `9df585b1`, metrics `2c57a4ce` and concern
+    `7e3fa142`.

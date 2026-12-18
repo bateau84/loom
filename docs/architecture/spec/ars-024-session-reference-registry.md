@@ -21,7 +21,8 @@ integration holds are still owed. Answers critic QA `d8db8b65` (concerns
 `b5deb003` and `464d24ea`.
 
 **Amendment for L6** ([ADR-017](../decisions/adr-017-partial-direct-author-mark-index.md),
-proposed, not implemented). The opt-in private mark schema gains one
+proposed; implemented on qualification branches only, not integrated or
+activated). The opt-in private mark schema gains one
 partial index of direct ledger author marks, created only at a fresh
 install, so that the intervening-mark probe walks only its own Session's
 marks. No transition, window, release rule, wire, interface or statement
@@ -1430,7 +1431,7 @@ Each `[trace]` case is re-pinned to the result below.
 
     A tested batched statement still took 6.4–6.7 s for 2,001 requests
     and is rejected (ADR-017).
-  - **Remedy (proposed, not implemented): [ADR-017](../decisions/adr-017-partial-direct-author-mark-index.md).**
+  - **Remedy (proposed; on qualification branches only, not integrated): [ADR-017](../decisions/adr-017-partial-direct-author-mark-index.md).**
     On a six-object Store the probe walks only its own Session's direct
     author marks, with the same rows, order and verdicts. A five-object
     Store keeps today's path and cost.
@@ -1439,13 +1440,22 @@ Each `[trace]` case is re-pinned to the result below.
     Session that wrote all marks itself, one full-range probe at 100,000
     marks took 54.800 ms without the index and 58.403 ms with it
     (`4eb11f2c`; the ranges overlap). The index does not improve this.
-    Capture's one-writer start components (65 ms p50 at 100,000 marks,
-    `5545a993`) are not expected to fall much (not measured). Whether
-    this is acceptable for activation is the requirements owner's
-    decision.
+    Reviewer assessment `9df585b1` (synthetic owners, `94aade3` against
+    `5dce886`) confirmed it: the hot author's full-range probe was
+    73.8 ms p50 before and 63.5 ms after, with a higher p99 (concern
+    `7e3fa142`). The hot author's capture start (76.8 → 70.5 ms p50) and
+    the one-writer one (28.8 → 30.9 ms p50) did not fall. Some hot-author
+    statistics and entry tails, and the one-writer capture start tail,
+    were worse. Whether this is acceptable for activation is the
+    requirements owner's decision.
+  - **Measured with the index on synthetic owners** (`9df585b1`, metrics
+    `2c57a4ce`). At 100,000 marks the 50-Session roots page fell from
+    528.8–698.3 to 28.9–64.9 ms p50, and the warm 2,001-Session Timeline
+    from 20.6–22.9 s to 148–262 ms p50. The capture write stayed under
+    1 ms p50, and the index took 465–471 pages. The conditions and
+    limits are in ADR-017, Confirmation, "Recorded results".
   - **Not measured.** Histories beyond 100,000 marks, contention, real
-    host dispatch and HTTP routes; the index's write cost and its timings
-    on real owners (ADR-017 Confirmation).
+    host dispatch, HTTP routes and a real host's native database.
   - **No scan cutoff.** A bound that answered `unknown` or `clear` past
     some size would withhold or wrongly confirm by history size alone. X2
     rules that out, and section 3 gives `unknown` only for a read failure
@@ -2169,7 +2179,10 @@ critic's decision on the rows marked owed.
 - the **ADR-017 evidence** (its Confirmation I1–I9): schema inspection
   and install, hold 1, statement semantics, write cost and footprint,
   real-owner timings, the unchanged hot author, backup paths, results and
-  privacy, and the native database untouched. After that, the
+  privacy, and the native database untouched. ADR-017's "Recorded
+  results" lists what has run: I4, I5, I6 and I9 on synthetic owners;
+  I1, I2, I7 and I8's `index_xinfo` check at `b4d3a70`, from static review
+  and producer logs; I3 and the rest of I8 pending. After that, the
   requirements owner decides whether the remaining cost is acceptable
   for activation. Every revision keeps each transition and probe result
   unchanged (V1–V43 and C1–C9 still pass) and adds no capacity cap and no
