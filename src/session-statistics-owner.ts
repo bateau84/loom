@@ -44,7 +44,7 @@ import type { SQL, Store } from "./store.js"
  * read the final snapshot (whose own `registry.current` checks are the generation guard of every Session the figures count, X included) and tallied it. No
  * Promise resolution lies between those checks and `send`, so another route's issuance cannot supersede a generation between the guard and the write. `send`
  * is the route's guarded block: it serializes and writes in that same turn. The owner ended before the block: `send` gets the unavailable answer (the route's
- * existing abort handling may still decide not to write it). A throw from `send` is reported once as the fixed failure message and is not retried.
+ * existing abort handling may still decide not to write it). A throw from `send` is reported once as the fixed failure message and is not retried, and a reporter that throws is contained: neither can start a second handover.
  *
  * Lifecycle. One registry, one `AbortSignal` (the registry's). After the abort every call is `unavailable` and an answer in flight is abandoned. Nothing
  * outlives a call: no admission, evidence, reference, handle, title, count or table is kept between requests.
@@ -122,7 +122,11 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   const { registry, inventory, source } = deps
   const { signal } = registry
   const live = () => registry.live()
-  const diagnose = (message: string = STATISTICS_FAILED_MESSAGE) => { if (live()) deps.report(message) }
+  /** The diagnostic channel is not part of the answer: a reporter that throws is contained here, so it can neither change an outcome nor start, repeat or replace a handover. */
+  const diagnose = (message: string = STATISTICS_FAILED_MESSAGE) => {
+    if (!live()) return
+    try { deps.report(message) } catch { /* nothing else can report that the reporter failed */ }
+  }
   const failed = (message?: string): StatisticsAnswer => { diagnose(message); return UNAVAILABLE }
 
   /** The request's own state, read by the walk's wrappers and by the statistics' callbacks. One per request, so two requests share nothing. */
@@ -172,7 +176,7 @@ export function createSessionStatisticsOwner(deps: Readonly<{
 
   const statistics: FamilyStatistics = createFamilyStatistics({
     journal: deps.journal, db: deps.db, store: deps.store, ...(deps.budget === undefined ? {} : { budget: deps.budget }), signal,
-    report: message => { if (live()) deps.report(message) },
+    report: message => diagnose(message),
   })
 
   /**
@@ -283,8 +287,14 @@ export function createSessionStatisticsOwner(deps: Readonly<{
   return {
     live,
     async read(request, send) {
-      /** The one hand-over: the owner is checked again here, in the turn of `send`, so an answer of an owner that ended is the unavailable one. */
+      /**
+       * The one hand-over: the owner is checked again here, in the turn of `send`, so an answer of an owner that ended is the unavailable one. Once it has begun
+       * it is never begun again, whatever `send` or the reporter then does: a `send` that wrote and then threw is reported, not answered a second time.
+       */
+      let begun = false
       const deliver = (answer: StatisticsAnswer): void => {
+        if (begun) return
+        begun = true
         try { send(live() ? answer : UNAVAILABLE) } catch { diagnose() }
       }
       if (!live()) return deliver(UNAVAILABLE)

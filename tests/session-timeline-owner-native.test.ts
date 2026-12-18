@@ -1333,6 +1333,49 @@ describe("ARS-025 section 12.9: the release guard and `send` are one synchronous
     expect(JSON.stringify(first)).not.toContain(oldHandle)
   })
 
+  describe("a handover that has begun is never repeated, whatever the diagnostics do", () => {
+    for (const reporter of ["once", "always"] as const) {
+      test(`a \`send\` that writes and then throws, with a reporter that throws ${reporter}: one handover, the throw is contained, and the call resolves`, async () => {
+        const w = open(), hx = paged(w)
+        w.reportThrows = reporter
+        const writes: string[] = []
+        await w.owner.page({ handle: hx }, answer => { writes.push(answer.status); throw new Error("SECRET connection reset after the write") })
+        expect(writes, "written once, never again").toEqual(["page"])
+        expect(w.reported, "the one failed handover was reported, once").toEqual([TIMELINE_FAILED_MESSAGE])
+        // The owner is intact: the next request is a normal page.
+        w.reportThrows = undefined
+        expect((await w.ask(hx)).status).toBe("page")
+      })
+
+      test(`a dependency that fails before publication, with a reporter that throws ${reporter}: the unavailable answer is handed over once and the call resolves`, async () => {
+        const w = open(), hx = paged(w)
+        w.reportThrows = reporter
+        w.projectionError = new RangeError("SECRET broken contract")
+        const writes: string[] = []
+        await w.owner.page({ handle: hx }, answer => { writes.push(answer.status) })
+        expect(writes).toEqual(["unavailable"])
+        expect(w.reported).toEqual([TIMELINE_CONTRACT_MESSAGE])
+        // A refused placement is reported by a dependency's own catch inside the answer: the reporter failing there changes nothing either.
+        w.projectionError = undefined
+        w.reportThrows = reporter
+        w.hooks.batch = () => { throw new Error("SECRET host batch failure") }
+        const second: string[] = []
+        await w.owner.page({ handle: hx }, answer => { second.push(answer.status) })
+        expect(second).toHaveLength(1)
+        expect(w.reported.length).toBeGreaterThan(1)
+      })
+
+    }
+
+    test("an owner that ended and a `send` that throws: the one unavailable answer, handed over once, and the call resolves", async () => {
+      const w = open(), hx = paged(w)
+      const writes: string[] = []
+      w.abort.abort()
+      await w.owner.page({ handle: hx }, answer => { writes.push(answer.status); throw new Error("SECRET") })
+      expect(writes).toEqual(["unavailable"])
+    })
+  })
+
   test("`send` is called exactly once for every outcome, including a dependency that throws and an owner that ended; a `send` that throws is reported once and never retried", async () => {
     const w = open(), hx = paged(w)
     const calls: string[] = []

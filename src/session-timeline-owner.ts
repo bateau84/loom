@@ -71,7 +71,7 @@ import type { RootsLookup, RootsSnapshot, RootsSource } from "./session-roots-ca
  * for every handle the page names) and `remember`; no Promise resolution lies between those checks and `send`, so another route's issuance cannot supersede
  * a generation between the guard and the write. Every other outcome is handed over the same way. `send` is the route's guarded block: it serializes and
  * writes in that same turn. The owner ended before the block: `send` gets the unavailable answer (the route's existing abort handling may still decide
- * not to write it). A throw from `send` is reported once as the fixed failure message and is not retried.
+ * not to write it). A throw from `send` is reported once as the fixed failure message and is not retried, and a reporter that throws is contained: neither can start a second handover.
  *
  * Non-disclosure (OC-003). The answer is the projection's closed body: no native ID, record, cursor, fingerprint, key, slug, ledger position, digest
  * or count. A dependency failure is reported as ONE of two fixed messages (a failed read, or a broken contract of the projection), and nothing that was
@@ -190,8 +190,13 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   /**
    * A dependency that threw (the family read, a placement snapshot, the Store snapshot or a host batch) reports one fixed message and nothing that was
    * thrown. A refusal is not a failure and reports nothing: a host `get` or path check that did not admit X, a placement source that is unavailable.
+   * The diagnostic channel is not part of the answer: a reporter that throws is contained here, so it can neither change an outcome nor start, repeat or
+   * replace a handover.
    */
-  const diagnose = (message: string = TIMELINE_FAILED_MESSAGE) => { if (live()) deps.report(message) }
+  const diagnose = (message: string = TIMELINE_FAILED_MESSAGE) => {
+    if (!live()) return
+    try { deps.report(message) } catch { /* nothing else can report that the reporter failed */ }
+  }
   const lookupOf = (snapshot: RootsSnapshot, id: string): Pick<AdmittedRead, "cur" | "lookup"> => {
     const known: RootsLookup | undefined = snapshot.lookups.get(id)
     return known === undefined ? { cur: null, lookup: "absent" } : { cur: known.cur, lookup: known.lookup }
@@ -378,8 +383,14 @@ export function createRetainedTimelineOwner(deps: Readonly<{
   return {
     live,
     async page(request, send) {
-      /** The one hand-over: the owner is checked again here, in the turn of `send`, so an answer of an owner that ended is the unavailable one. */
+      /**
+       * The one hand-over: the owner is checked again here, in the turn of `send`, so an answer of an owner that ended is the unavailable one. Once it has begun
+       * it is never begun again, whatever `send` or the reporter then does: a `send` that wrote and then threw is reported, not answered a second time.
+       */
+      let begun = false
       const deliver = (answer: TimelineAnswer): void => {
+        if (begun) return
+        begun = true
         try { send(live() ? answer : UNAVAILABLE) } catch { diagnose() }
       }
       if (!live()) return deliver(UNAVAILABLE)

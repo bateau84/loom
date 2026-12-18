@@ -171,6 +171,8 @@ function world(options: Options) {
     return { ...native, projectID: PROJECT, location: { directory: WORK }, time: { ...native.time, updated: 100 } }
   }
   const reports: string[] = []
+  /** The reporter itself fails: on its next call only, or on every call. `reports` lists every call, thrown or not. */
+  const reporter = { throws: undefined as "once" | "always" | undefined }
   const spied = {
     ledgerBoundary: () => { spy.boundaries++; return journal.ledgerBoundary() },
     decide: (session: string, boundary: number) => { spy.journalDecide.push(boundary); return journal.decide(session, boundary) },
@@ -185,7 +187,12 @@ function world(options: Options) {
     registry, inventory: host.inventory, get, isLocal: async session => session.local === true, ...(options.hostVersion ? { hostVersion: () => options.hostVersion!.value } : {}), source, journal: spied, db: seam, store,
     ...(options.budget === undefined ? {} : { budget: options.budget }),
     fingerprints: options.fingerprints ?? (() => (tracking ? { status: "on", keyId: options.keyId ?? KEY_ID } : { status: "off" })),
-    report: message => reports.push(message),
+    report: message => {
+      reports.push(message)
+      const throws = reporter.throws
+      if (throws === "once") reporter.throws = undefined
+      if (throws !== undefined) throw new Error(CANARY)
+    },
   })
 
   const writerDb = new Database(f.file)
@@ -202,7 +209,7 @@ function world(options: Options) {
   const ledgerIds: string[] = []
 
   const w = {
-    db, owner, store, writer, journal, host, reports, spy, fault, script, registry, issued, guard, events, gets, getFails, getRejections, abort, bridge, stats, ledgerIds,
+    db, owner, store, writer, journal, host, reports, reporter, spy, fault, script, registry, issued, guard, events, gets, getFails, getRejections, abort, bridge, stats, ledgerIds,
     /** The fingerprint a tracked Session has now: what the placement reader's slug and the native creation time give. */
     now: (id: string): Mark => evidenceOf(KEY, id, `slug-${id}`, created(options.rows.find(row => row.id === id)!)),
     old: (id: string): Mark => evidenceOf(KEY, id, `old-${id}`, created(options.rows.find(row => row.id === id)!)),
@@ -899,6 +906,45 @@ describe("ARS-025 section 12.9: the generation guard of the final snapshot and `
     expect(counted(sent!).tools.skill_loads, "the descendant's loads are in the figures: they were qualified by a guard that held").toBe(5)
     expect([...JSON.stringify(sent).matchAll(HEX64)].map(match => match[0]), "no handle but X's leaves the owner").toEqual([handle])
     expect(w.registry.current(descendant)).toBe(false)
+  })
+
+  describe("a handover that has begun is never repeated, whatever the diagnostics do", () => {
+    for (const reporter of ["once", "always"] as const) {
+      test(`a \`send\` that writes and then throws, with a reporter that throws ${reporter}: one handover, the throw is contained, and the call resolves`, async () => {
+        const w = world({ rows: familyRows() })
+        w.load(FAMILY.root, 1)
+        const handle = w.handleOf(FAMILY.root)
+        w.reporter.throws = reporter
+        const writes: string[] = []
+        await w.stats.read({ handle }, answer => { writes.push(answer.status); throw new Error(CANARY) })
+        expect(writes, "written once, never again").toEqual(["ok"])
+        expect(w.reports, "the one failed handover was reported, once").toEqual([STATISTICS_FAILED_MESSAGE])
+        w.reporter.throws = undefined
+        expect((await w.read(handle)).status).toBe("ok")
+      })
+
+      test(`a dependency that fails before publication, with a reporter that throws ${reporter}: the unavailable answer is handed over once and the call resolves`, async () => {
+        for (const [thrown, message] of [[new Error(CANARY), STATISTICS_FAILED_MESSAGE], [new TypeError(CANARY), STATISTICS_CONTRACT_MESSAGE]] as const) {
+          const w = world({ rows: familyRows(), fingerprints: () => { throw thrown } })
+          w.load(FAMILY.root, 1)
+          const handle = w.handleOf(FAMILY.root)
+          w.reporter.throws = reporter
+          const writes: string[] = []
+          await w.stats.read({ handle }, answer => { writes.push(answer.status) })
+          expect(writes).toEqual(["unavailable"])
+          expect(w.reports).toEqual([message])
+        }
+        // A failure inside the walk is reported by the family statistics' own reporter: it is contained the same way.
+        const w = world({ rows: familyRows(), failRead: new Set([FAMILY.kid]) })
+        w.load(FAMILY.root, 1)
+        const handle = w.handleOf(FAMILY.root)
+        w.reporter.throws = reporter
+        const writes: string[] = []
+        await w.stats.read({ handle }, answer => { writes.push(answer.status) })
+        expect(writes).toHaveLength(1)
+        expect(w.reports.length).toBeGreaterThan(0)
+      })
+    }
   })
 
   test("`send` is called exactly once, even for a dependency that throws or an owner that ended; a `send` that throws is reported once and never retried", async () => {

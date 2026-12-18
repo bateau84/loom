@@ -86,7 +86,10 @@ export class World {
   readonly reports = new Map<string, string | null>()
   readonly calls: Calls = { get: [], list: [], snapshots: [], batches: [], issued: [], releases: 0 }
   readonly hooks: Hooks = {}
+  /** Every report the owner attempted, in order. A reporter that throws has still been asked. */
   readonly reported: string[] = []
+  /** The reporter itself fails: on its next call only, or on every call. */
+  reportThrows: "once" | "always" | undefined
   placementDown = false
   /** Thrown by the projection call itself, as a broken contract of its own would be. */
   projectionError: Error | undefined
@@ -136,7 +139,12 @@ export class World {
       history,
       entries: createEntryHandles(this.abort.signal),
       fingerprints: () => (this.keyOn ? { status: "on", keyId: KEY_ID } : { status: "off" }),
-      report: message => this.reported.push(message),
+      report: message => {
+        this.reported.push(message)
+        const throws = this.reportThrows
+        if (throws === "once") this.reportThrows = undefined
+        if (throws !== undefined) throw new Error("SECRET reporter failure /home/secret ses_leak")
+      },
     })
     this.session(X, null, ms(-100), "Fix cache expiry")
   }
