@@ -2,7 +2,7 @@
 // WAL file (fault-injecting adapter, second writer), the real roots-source bridge (so `decide` is the real ADR-016 owned read), the real registry over that
 // bridge's `ledgerBoundary`, the real reporter controls, tie classification and entry codec. Only what the host owns is scripted: the native Session reads and
 // the path check, and the placement reader's rows and F2 lookup. Every ordered event of one answer is recorded in `events`. Nothing native, live or networked.
-import type { LookupRead, PlacementRow, SharedReader } from "../../src/placement-reader.js"
+import type { LookupRead, PlacementResult, PlacementRow, SharedReader } from "../../src/placement-reader.js"
 import { workReference } from "../../src/collaboration.js"
 import { createRootsSourceBridge } from "../../src/roots-source-bridge.js"
 import { createEntryHandles, type EntryHandles } from "../../src/session-catalog.js"
@@ -32,26 +32,39 @@ export function openActionsWorld(options: Options = {}) {
   const getFails = new Set<string>()
   const getAs = new Map<string, string>()
   const hooks: { get?: (id: string) => void; beforeDecide?: () => void; afterDecide?: () => void; issue?: () => void; current?: (handle: string) => void } = {}
-  const state = { keyOn: options.keyOn ?? true, placementDown: false, gets: [] as string[], snapshots: [] as string[][], issued: [] as Array<{ ids: string[]; reads: readonly AdmittedRead[] }>, outcomes: [] as Array<ReturnType<SessionRegistry["issueAnswer"]>>, decides: 0, planRosters: 0 }
+  const state = { keyOn: options.keyOn ?? true, placementDown: false, readerCalls: [] as Array<{ op: "read" | "readLookup"; ids: string[] }>, gets: [] as string[], snapshots: [] as string[][], issued: [] as Array<{ ids: string[]; reads: readonly AdmittedRead[] }>, outcomes: [] as Array<ReturnType<SessionRegistry["issueAnswer"]>>, decides: 0, planRosters: 0 }
 
   const record = (id: string): Record<string, unknown> => {
     const n = natives.get(id)!
     return { id, projectID: PROJECT, time: { created: n.created, updated: n.created + 5 }, location: { directory: DIRECTORY } }
   }
-  const reader: Pick<SharedReader, "readLookup" | "state"> = {
+  /** The placement snapshot of `ids`: the one answer BOTH reader operations below return as their placement (ARS-024 section 8: `readLookup`'s placement is byte-identical to `read`'s). */
+  const placement = (ids: readonly string[]): PlacementResult => {
+    if (state.placementDown) return { available: false, reason: "busy", latched: false, evidence: {} }
+    const rows: PlacementRow[] = ids.filter(id => natives.has(id) && !unplaced.has(id)).map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: natives.get(id)!.created + 5 }))
+    return { available: true, rows, evidence: {} }
+  }
+  /**
+   * The real reader's two operations. `read` is the placement-only snapshot the bridge takes when no key is lent (ARS-025 section 12.3): no lookup statement runs. `readLookup` is the
+   * same snapshot with the F2 ordinary lookup inside it, taken only on a lent key. `state.readerCalls` records which operation ran for which IDs, in order, so a case can show that an
+   * answer under tracking off made zero optional lookups.
+   */
+  const reader: Pick<SharedReader, "read" | "readLookup" | "state"> = {
     state: () => "ready",
+    read: ids => { state.readerCalls.push({ op: "read", ids: [...ids] }); return placement(ids) },
     readLookup: (request): LookupRead => {
       if (request.kind !== "ordinary") throw new Error("fixture: ordinary lookups only")
       const ids = request.sessions.map(session => session.id as string)
-      if (state.placementDown) return { placement: { available: false, reason: "busy", latched: false, evidence: {} }, lookup: { available: false, reason: "placement-unavailable" } }
-      const rows: PlacementRow[] = ids.filter(id => natives.has(id) && !unplaced.has(id)).map(id => ({ id, projectID: PROJECT, workspaceType: "null", directory: DIRECTORY, timeUpdated: natives.get(id)!.created + 5 }))
+      state.readerCalls.push({ op: "readLookup", ids })
+      const taken = placement(ids)
+      if (!taken.available) return { placement: taken, lookup: { available: false, reason: "placement-unavailable" } }
       const results = new Map<string, { state: "slug"; slug: string } | { state: "mismatch" }>()
       for (const id of ids) {
         const mode = lookupAs.get(id)
         if (mode === "absent" || !natives.has(id)) continue
         results.set(id, mode === "mismatch" ? { state: "mismatch" } : { state: "slug", slug: natives.get(id)!.slug })
       }
-      return { placement: { available: true, rows, evidence: {} }, lookup: { available: true, results } }
+      return { placement: taken, lookup: { available: true, results } }
     },
   }
   const bridge = createRootsSourceBridge({ reader: () => reader, projectID: PROJECT, key: () => (state.keyOn ? KEY : null), store: w.connection, contain: () => w.store.containUnclosedTransaction() })

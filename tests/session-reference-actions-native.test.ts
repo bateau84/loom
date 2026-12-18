@@ -194,6 +194,78 @@ test("PLAN with tracking off: sent with `tracking:false` and a null attribution;
   } finally { f.close() }
 })
 
+// The reader operation follows the lent key (ARS-025 sections 12.3 and 11.3; roots-source-bridge `snapshot`). The fixture's reader implements BOTH real operations and records each call, so a case
+// can say which one an answer took. A mismatch is armed on a lookup result: it would make a reporter T7 (stale) if, and only if, the F2 lookup actually ran.
+const OPS = (f: ActionsWorld) => f.state.readerCalls.map(call => `${call.op}:${call.ids.join(",")}`)
+const readsOf = (f: ActionsWorld) => only(f.state.issued).reads.map(read => ({ id: read.id, lookup: read.lookup, cur: read.cur === null ? null : "fingerprint" })).sort((a, b) => a.id.localeCompare(b.id))
+const issuedFor = (f: ActionsWorld, id: string) => { const outcome = only(f.state.outcomes); expect(outcome.kind).toBe("issued"); return outcome.kind === "issued" ? outcome.byId.get(id) : undefined }
+
+test("PLAN with tracking off and no lent key: both reporters are admitted and issued from the placement-only read; no optional lookup runs, no link and no entry is sent", async () => {
+  const { f, handle, actionHandle } = pair({ tracking: false, keyOn: false })
+  try {
+    f.lookupAs.set(R, "mismatch") // armed: had the lookup run, R would be stale (T7) instead of issued
+    const answer = await f.plan(handle, actionHandle)
+    served(f, answer)
+    // The viewer's own handle and the answer's one snapshot of its two reporters took the placement-only `read`; the lookup was never called in this world's lifetime.
+    expect(OPS(f)).toEqual([`read:${V}`, `read:${R},${U}`])
+    expect(f.state.snapshots).toEqual([[R, U]])
+    // Admitted with "unread is absent" (ARS-024 section 8 rule 8) and issued: one issuance over both, each reporter a fresh, issued generation.
+    expect(readsOf(f)).toEqual([{ id: R, lookup: "absent", cur: null }, { id: U, lookup: "absent", cur: null }])
+    expect(issuedFor(f, R)).toMatchObject({ kind: "issued", transition: "T1" })
+    expect(issuedFor(f, U)).toMatchObject({ kind: "issued", transition: "T1" })
+    // The real Plan answer: tracking false, null attribution, the report still visible, and no `entry` key anywhere in the bytes.
+    expect(Object.keys(answer.body!)).toEqual(KEYS.plan)
+    expect(answer.body).toMatchObject({ session: { handle }, tracking: false, action: { handle: actionHandle, attribution: null } })
+    expect(answer.body!.plan).toMatchObject({ state: "saved", progress: "shown" })
+    expect(links(answer.body)).toBe("--")
+    expect(answer.text).not.toContain('"entry"')
+    expect(answer.body!.plan.nodes.map((node: any) => node.progress.last_report.kind)).toEqual(["completion", "completion"])
+  } finally { f.close() }
+})
+
+test("PLAN with tracking off: placement alone decides admission; an unplaced reporter is not issued, and a lookup that was never read cannot change the one that is", async () => {
+  const { f, handle, actionHandle } = pair({ tracking: false, keyOn: false })
+  try {
+    f.unplaced.add(R)
+    f.lookupAs.set(U, "mismatch") // armed, as above
+    const answer = await f.plan(handle, actionHandle)
+    served(f, answer)
+    expect(OPS(f)).toEqual([`read:${V}`, `read:${R},${U}`])
+    expect(readsOf(f)).toEqual([{ id: U, lookup: "absent", cur: null }])
+    expect(issuedFor(f, U)).toMatchObject({ kind: "issued", transition: "T1" })
+    expect(issuedFor(f, R)).toBeUndefined()
+    expect(links(answer.body)).toBe("--")
+    expect(answer.body).toMatchObject({ tracking: false, action: { attribution: null } })
+  } finally { f.close() }
+})
+
+test("PLAN with tracking presented on but no key lent (ARS-025 section 12.3, third row): the reader operation follows the key, not the flag; attribution is unestablished and no cross-Session link is sent", async () => {
+  const { f, handle, actionHandle } = pair({ tracking: true, keyOn: false })
+  try {
+    const answer = await f.plan(handle, actionHandle)
+    served(f, answer)
+    expect(OPS(f)).toEqual([`read:${V}`, `read:${R},${U}`])
+    expect(readsOf(f)).toEqual([{ id: R, lookup: "absent", cur: null }, { id: U, lookup: "absent", cur: null }])
+    expect(answer.body).toMatchObject({ tracking: true, action: { attribution: "provisional" } }) // the presentation does not flip, and the attribution is not established
+    expect(links(answer.body)).toBe("--")
+  } finally { f.close() }
+})
+
+test("PLAN control, tracking on with a lent key: the same Plan takes `readLookup` for the same reporters, reads each fingerprint, and links both tasks", async () => {
+  const { f, handle, actionHandle } = pair()
+  try {
+    const answer = await f.plan(handle, actionHandle)
+    served(f, answer)
+    expect(OPS(f)).toEqual([`readLookup:${V}`, `readLookup:${R},${U}`]) // and no placement-only `read` in this world's lifetime
+    expect(readsOf(f)).toEqual([{ id: R, lookup: "slug", cur: "fingerprint" }, { id: U, lookup: "slug", cur: "fingerprint" }])
+    expect(issuedFor(f, R)).toMatchObject({ kind: "issued", transition: "T1" })
+    expect(answer.body).toMatchObject({ session: { handle }, tracking: true, action: { handle: actionHandle, attribution: "best-effort" } })
+    expect(links(answer.body)).toBe("LL")
+    // The same two reporters under the same Plan, differing only in the lent key, are the whole difference between the two answers.
+    expect(Object.keys(answer.body!)).toEqual(KEYS.plan)
+  } finally { f.close() }
+})
+
 const unadmitted: Array<[string, (f: ActionsWorld) => void, string]> = [
   ["the path check refuses it", f => f.hidden.add(R), "-L"],
   ["its native read fails", f => f.getFails.add(R), "-L"],
