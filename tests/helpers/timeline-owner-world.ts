@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { DispatchCandidate } from "../../src/dispatch-recipient-lookup.js"
+import type { DispatchPosition } from "../../src/dispatch-recipient.js"
 import { createNativeFamilyInventory, type NativeSessionQuery } from "../../src/native-family-inventory.js"
 import type { LookupRead, PlacementEvidence, PlacementResult, PlacementRow, RecipientsResult, SharedReader } from "../../src/placement-reader.js"
 import { createRootsSourceBridge } from "../../src/roots-source-bridge.js"
@@ -94,6 +95,10 @@ export class World {
   /** Thrown by the projection call itself, as a broken contract of its own would be. */
   projectionError: Error | undefined
   batchFails = new Set<number>()
+  /** The shared reader cannot take a recipient batch at all (a mandatory outcome of the reader, not an optional dispatch failure). */
+  recipientsDown = false
+  /** Every position the projection stored for a continuation, in order: what the chain's modes are, as the owner's table keeps them. */
+  readonly positions: DispatchPosition[] = []
   /** The reader released one result fewer than it was asked about. */
   shortBatch = false
   keyOn = true
@@ -121,7 +126,10 @@ export class World {
         return real.sessionTimelineCandidates(input)
       },
       sessionTimelineUnread: (input: Parameters<typeof real.sessionTimelineUnread>[0]) => { this.unread.push(input); return real.sessionTimelineUnread(input) },
-      sessionRetainedTimeline: (input: Parameters<typeof real.sessionRetainedTimeline>[0]) => { this.seen.push(input); this.calls.releases++; if (this.projectionError) throw this.projectionError; return real.sessionRetainedTimeline(input) },
+      sessionRetainedTimeline: (input: Parameters<typeof real.sessionRetainedTimeline>[0]) => {
+        this.seen.push(input); this.calls.releases++; if (this.projectionError) throw this.projectionError
+        return real.sessionRetainedTimeline({ ...input, remember: position => { this.positions.push(position); return input.remember(position) } })
+      },
     }
     const registry: SessionRegistry = { ...this.registry, issueAnswer: input => { this.calls.issued.push(input.reads.map(read => read.id)); return this.registry.issueAnswer(input) },
       current: handle => { this.hooks.current?.(handle); return this.registry.current(handle) } }
@@ -210,6 +218,7 @@ export class World {
     this.order.push("batch"); this.openAtAwait.push(this.raw.inTransaction === true)
     this.calls.batches.push(candidates.length)
     this.hooks.batch?.(index, candidates.length)
+    if (this.recipientsDown) return { available: false, reason: "disposed", latched: false, evidence: NO_EVIDENCE }
     if (this.batchFails.has(index)) return { available: true, batch: { released: false, failure: "dispatch-error" }, evidence: NO_EVIDENCE }
     const recipients = candidates.map(candidate => this.reports.get(candidate.callID) ?? null)
     return { available: true, batch: { released: true, recipients: this.shortBatch ? recipients.slice(1) : recipients }, evidence: NO_EVIDENCE }

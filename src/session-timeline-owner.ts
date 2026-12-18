@@ -350,9 +350,12 @@ export function createRetainedTimelineOwner(deps: Readonly<{
     }
     if (subject === undefined) return stopped({ status: "failed" })
 
-    // L0 was taken only for a chain that asks for recipients (tracked, family links, recipients mode), so `base` is the whole decision.
+    // L0 was taken only for a chain that asks for recipients (tracked, family links, recipients mode), so `base` is the whole decision. A lookup that was not
+    // asked for cannot be reported as one that ran and found nothing: `ok` with no result is a successful lookup and makes a first page a `recipients` chain
+    // (ARS-023 B8). An absent capability (K off, no tracking) is an optional dispatch failure, so the first page stores `outcomes-only` for the whole chain, and
+    // a later page of a chain that needs the lookup finds it unavailable and is interrupted. A chain that is already `outcomes-only` never reads this.
     let lookups: LookupRead
-    try { lookups = base !== undefined && familyRead.status === "ok" ? await readLookups(id, base) : { status: "ok", results: [] } } catch { signal.throwIfAborted(); lookups = { status: "failed" } }
+    try { lookups = base !== undefined && familyRead.status === "ok" ? await readLookups(id, base) : { status: "failed" } } catch { signal.throwIfAborted(); lookups = { status: "failed" } }
 
     // The release: ONE synchronous call, with the generation guard evaluated inside it, and the hand-over to the route in the same turn (section 12.9). An
     // answer abandoned by the abort stores nothing.

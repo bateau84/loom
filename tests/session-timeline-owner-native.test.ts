@@ -1399,3 +1399,97 @@ describe("ARS-025 section 12.9: the release guard and `send` are one synchronous
     expect(ended).toEqual([{ status: "unavailable" }])
   })
 })
+
+// ---- ARS-023 B8: the dispatch mode is decided on the first page, and a capability that is absent decides it ------------------------------------
+
+describe("ARS-023 B8: a chain whose recipient lookup cannot run is outcomes-only for its whole life, whatever the tracking", () => {
+  const OUTCOMES_ONLY = { family: "family-links", dispatch: "outcomes-only" } as const
+  const RECIPIENTS = { family: "family-links", dispatch: "recipients" } as const
+  /** `paged` plus enough claims for three pages, so a chain has a first page and two later ones. */
+  function long(w: World) {
+    const hx = paged(w)
+    for (let i = 0; i < 60; i++) w.claim(300 + i, `More ${i}`)
+    return hx
+  }
+  const chain = async (w: World, hx: string) => {
+    const pages: TimelinePage[] = []
+    let continuation: string | undefined
+    for (let guard = 0; guard < 10; guard++) {
+      const body = await w.page(hx, continuation)
+      pages.push(body)
+      if (body.continuation === null) return pages
+      continuation = body.continuation
+    }
+    throw new Error("the chain did not end")
+  }
+
+  test("K off (the fingerprint capability is absent): every page stores outcomes-only, signals a lookup that did not run, probes nothing and keeps every note", async () => {
+    const w = open(); w.keyOn = false
+    const hx = long(w)
+    const pages = await chain(w, hx)
+    expect(pages.length).toBeGreaterThanOrEqual(3)
+    expect(w.positions.length, "every page but the last stores a position").toBe(pages.length - 1)
+    for (const position of w.positions) expect(position.modes).toEqual(OUTCOMES_ONLY)
+    // Not "a lookup that ran and found nothing": the owner says it did not run.
+    for (const input of w.seen) expect(input.reads.lookups, "no successful empty lookup is ever signalled").toEqual({ status: "failed" })
+    expect(w.calls.batches).toEqual([])
+    expect(w.order).not.toContain("L0")
+    expect(pages[0]!.family).toBe("links")
+    expect(notes(pages[0]!).map(n => idOf(w, n.child.handle))).toEqual(["ses_a"])
+    expect(dispatchOf(pages[0]!)).toEqual({ outcome: "completed", reported_recipient: null })
+    // Not an error: nothing is reported and no page was interrupted.
+    expect(w.reported).toEqual([])
+    expect(pages.every(page => page.occurrences.length > 0)).toBe(true)
+  })
+
+  test("control, the capability present and K on: the same scene stores recipients on every page, asks the host and binds the recipient", async () => {
+    const w = open()
+    const hx = long(w)
+    const pages = await chain(w, hx)
+    expect(pages.length).toBeGreaterThanOrEqual(3)
+    for (const position of w.positions) expect(position.modes).toEqual(RECIPIENTS)
+    expect(w.calls.batches.length, "every page asks the host about the same candidates").toBeGreaterThanOrEqual(pages.length)
+    expect(dispatchOf(pages[0]!).reported_recipient).not.toBeNull()
+    expect(w.reported).toEqual([])
+  })
+
+  test("K on but the reader cannot take a recipient batch: the same outcomes-only chain, decided on the first page, and the later pages never ask the host again", async () => {
+    const w = open()
+    w.recipientsDown = true
+    const hx = long(w)
+    const pages = await chain(w, hx)
+    expect(pages.length).toBeGreaterThanOrEqual(3)
+    for (const position of w.positions) expect(position.modes).toEqual(OUTCOMES_ONLY)
+    expect(w.calls.batches, "one refused batch on the first page, and none after").toEqual([1])
+    expect(dispatchOf(pages[0]!)).toEqual({ outcome: "completed", reported_recipient: null })
+    expect(notes(pages[0]!).map(n => idOf(w, n.child.handle))).toEqual(["ses_a"])
+    expect(w.reported, "an absent capability is an outcome, not a reported failure").toEqual([])
+  })
+
+  test("the mode is the chain's, not the reader's present state: an outcomes-only chain stays outcomes-only when the reader recovers, with no probe and no interruption", async () => {
+    const w = open()
+    w.recipientsDown = true
+    const hx = long(w)
+    const first = await w.page(hx)
+    w.recipientsDown = false
+    const batches = w.calls.batches.length
+    const second = await w.ask(hx, first.continuation)
+    expect(second.status, "the chain continues; a recovered capability does not turn it into a recipients chain").toBe("page")
+    expect(w.calls.batches.length).toBe(batches)
+    for (const position of w.positions) expect(position.modes).toEqual(OUTCOMES_ONLY)
+    expect(w.reported).toEqual([])
+  })
+
+  test("a recipients chain whose lookup cannot run on a later page (here: tracking is not available) is Interrupted and retried in the same mode: never an empty lookup that quietly unbinds", async () => {
+    const w = open()
+    const hx = long(w)
+    const first = await w.page(hx)
+    expect(w.positions[0]!.modes).toEqual(RECIPIENTS)
+    w.keyOn = false
+    expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
+    expect(await w.ask(hx, first.continuation)).toEqual({ status: "interrupted" })
+    w.keyOn = true
+    expect((await w.ask(hx, first.continuation)).status).toBe("page")
+    expect(w.reported).toEqual([])
+  })
+})
