@@ -54,6 +54,8 @@ type Options = {
   decide?: (real: RootsSource["decide"]) => RootsSource["decide"]
   /** The decision the owner reports; defaults to the bridge's own key. */
   keyId?: Uint8Array
+  /** `ctx.app.version`, when the owner supplies it; absent, the dependency is not supplied at all. */
+  hostVersion?: { value: unknown }
   /** Replaces the owner's decision read (a dependency that throws). */
   fingerprints?: () => { status: "on"; keyId: Uint8Array } | { status: "off" }
 }
@@ -126,8 +128,11 @@ function world(options: Options) {
   const host = familyHost(options.rows, { onRead: async parent => { events.push(`list:${parent}`); await options.onRead?.(parent) }, ...(options.failRead ? { failRead: options.failRead } : {}) })
   const gets: string[] = []
   const getFails = new Set<string>()
+  /** What a rejected `get` rejects with, by Session (the default is an error that holds native text). */
+  const getRejections = new Map<string, unknown>()
   const get = async (id: string) => {
     gets.push(id); events.push(`get:${id}`)
+    if (getRejections.has(id)) throw getRejections.get(id)
     if (getFails.has(id)) throw new Error(CANARY)
     const row = options.rows.find(candidate => candidate.id === id)
     if (!row) throw new Error("not found")
@@ -155,7 +160,7 @@ function world(options: Options) {
     },
   })
   const stats = createSessionStatisticsOwner({
-    registry, inventory: host.inventory, get, isLocal: async session => session.local === true, source, journal: spied, db: seam,
+    registry, inventory: host.inventory, get, isLocal: async session => session.local === true, ...(options.hostVersion ? { hostVersion: () => options.hostVersion!.value } : {}), source, journal: spied, db: seam,
     ...(options.budget === undefined ? {} : { budget: options.budget }),
     fingerprints: options.fingerprints ?? (() => (tracking ? { status: "on", keyId: options.keyId ?? KEY_ID } : { status: "off" })),
     report: message => reports.push(message),
@@ -175,7 +180,7 @@ function world(options: Options) {
   const ledgerIds: string[] = []
 
   const w = {
-    db, owner, store, writer, journal, host, reports, spy, script, registry, issued, guard, events, gets, getFails, abort, bridge, stats, ledgerIds,
+    db, owner, store, writer, journal, host, reports, spy, script, registry, issued, guard, events, gets, getFails, getRejections, abort, bridge, stats, ledgerIds,
     /** The fingerprint a tracked Session has now: what the placement reader's slug and the native creation time give. */
     now: (id: string): Mark => evidenceOf(KEY, id, `slug-${id}`, created(options.rows.find(row => row.id === id)!)),
     old: (id: string): Mark => evidenceOf(KEY, id, `old-${id}`, created(options.rows.find(row => row.id === id)!)),
@@ -512,6 +517,28 @@ describe("failures, fallbacks and the active lifetime", () => {
       expect(await w.read(handle), name).toEqual(UNAVAILABLE)
       expect(w.spy.rows, name).toEqual([])
       expect(w.reports.join("\n"), name).not.toContain("SECRET")
+    }
+  })
+
+  test("X's rejected get follows the one shared rule (ARS-025 4.3): this instance's positive absence is a quiet refusal, any other rejection is reported once, and both are the unavailable answer", async () => {
+    const absence = (tag: string, sessionID: string = FAMILY.root) => ({ _tag: tag, sessionID })
+    const cases: ReadonlyArray<Readonly<{ name: string; version?: { value: unknown }; error: unknown; reports: readonly string[] }>> = [
+      { name: "2.5.1 positive absence", version: { value: "2.5.1" }, error: absence("Session.NotFoundError"), reports: [] },
+      { name: "2.6.1 positive absence", version: { value: "2.6.1" }, error: absence("SessionNotFoundError"), reports: [] },
+      { name: "the other build's tag", version: { value: "2.5.1" }, error: absence("SessionNotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "another Session's ID", version: { value: "2.5.1" }, error: absence("Session.NotFoundError", "ses_other"), reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "a host version with no reviewed profile", version: { value: "9.9.9" }, error: absence("Session.NotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "no host version supplied", error: absence("Session.NotFoundError"), reports: [STATISTICS_FAILED_MESSAGE] },
+      { name: "a generic rejection that holds native text", version: { value: "2.5.1" }, error: new Error(CANARY), reports: [STATISTICS_FAILED_MESSAGE] },
+    ]
+    for (const { name, version, error, reports } of cases) {
+      const w = world({ rows: familyRows(), ...(version ? { hostVersion: version } : {}) })
+      w.load(FAMILY.root, 2)
+      const handle = w.handleOf(FAMILY.root)
+      w.getRejections.set(FAMILY.root, error)
+      expect(await w.read(handle), name).toEqual(UNAVAILABLE)
+      expect(w.reports, name).toEqual([...reports])
+      expect(w.spy.rows, name).toEqual([])
     }
   })
 
