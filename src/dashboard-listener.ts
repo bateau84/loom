@@ -12,6 +12,9 @@ import type { DashboardRoutes } from "./dashboard-routes.js"
 
 const MAX_BODY = 1024
 export const CATALOG_HEADER = "x-loom-catalog"
+// Marks an optional field that is present but not text. A symbol, never a string: every string a client sends (the word "malformed" included) is a value
+// for the owners to judge, and only a field that is not text is the listener's 400.
+const NOT_TEXT = Symbol("not-text")
 const ROUTES = ["/catalog/sessions", "/catalog/session", "/catalog/session/timeline", "/catalog/session/entry", "/catalog/session/actions", "/catalog/session/plan", "/catalog/session/statistics"]
 
 export async function startDashboardListener(port: number, routes?: DashboardRoutes): Promise<{ address: Server["address"]; close(): Promise<void> } | undefined> {
@@ -69,13 +72,13 @@ export async function startDashboardListener(port: number, routes?: DashboardRou
       // One answer for every kind of unavailability: no routes, a disposed owner, a stale or forged handle or continuation, a Session that moved away.
       // Each owner hands its answer to `replyJSON` in the synchronous block that guarded it; nothing here may sit between them.
       if (!routes || !routes.live()) { reply(200, { status: "unavailable" }); return }
-      const optional = (name: string): string | undefined | "malformed" => {
+      const optional = (name: string): string | undefined | typeof NOT_TEXT => {
         const value = (body as Record<string, unknown>)[name]
-        return value === undefined ? undefined : typeof value === "string" ? value : "malformed"
+        return value === undefined ? undefined : typeof value === "string" ? value : NOT_TEXT
       }
       if (route === "/catalog/sessions") {
         const continuation = optional("continuation")
-        if (continuation === "malformed") { reply(400); return }
+        if (continuation === NOT_TEXT) { reply(400); return }
         await routes.rail(continuation, replyJSON)
         return
       }
@@ -83,7 +86,7 @@ export async function startDashboardListener(port: number, routes?: DashboardRou
       if (typeof handle !== "string") { reply(400); return }
       if (route === "/catalog/session/timeline") {
         const continuation = optional("continuation")
-        if (continuation === "malformed") { reply(400); return }
+        if (continuation === NOT_TEXT) { reply(400); return }
         await routes.timeline(handle, continuation, replyJSON)
         return
       }
@@ -99,7 +102,7 @@ export async function startDashboardListener(port: number, routes?: DashboardRou
       }
       if (route === "/catalog/session/actions") {
         const continuation = optional("continuation")
-        if (continuation === "malformed") { reply(400); return }
+        if (continuation === NOT_TEXT) { reply(400); return }
         replyJSON(routes.actions(handle, continuation))
         return
       }
