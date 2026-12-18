@@ -1,39 +1,57 @@
 import { releasedEntry, type EntryDetail, type JournalTarget, type LinkIssuer, type QuestionAdmission } from "./retained-journal.js"
 import type { EngineeringHistory } from "./engineering-history.js"
+import { classifyAttribution } from "./session-fingerprint.js"
 import type { EntryHandles } from "./session-catalog.js"
 import type { AdmittedRead, SessionRegistry } from "./session-registry.js"
 import type { RootsSource } from "./session-roots-catalog.js"
-import { decideControl, prepareSession, releaseControl, sameSessionLink, type ControlWithheld } from "./session-window.js"
+import { classifyFresh, decideControl, prepareSession, releaseControl, sameSessionLink, type ControlWithheld, type Fresh, type Item } from "./session-window.js"
 import type { SQL } from "./store.js"
 
 /**
- * The entry detail route's question link (ARS-024 section 9 and ARS-025 section 4.1, over ADR-014 section 4), as ONE owner method.
+ * The entry detail route's owner method (ARS-025 section 4.4 over ARS-024 sections 6, 7.1, 7.3 and 9, and ADR-014 sections 4 and 5), as ONE method.
  *
- * ISOLATED PRODUCTION MODULE. Nothing imports it: `createSessionJournal` (`src/session-journal.ts`) is unchanged and still issues the question
- * link from today's handle table, so no route, listener, handle table or plugin entry point uses this. Switching the route to it is the
- * integration step that ADR-014's holds keep closed (ARS-024 Confirmation).
+ * ISOLATED PRODUCTION MODULE. Nothing imports it: `createSessionJournal` (`src/session-journal.ts`) is unchanged and still answers the entry route
+ * from today's handle table, so no route, listener, handle table or plugin entry point uses this. Switching the route to it is the integration
+ * step that ADR-014's holds keep closed (ARS-024 Confirmation). The route's own part stays the route's: it unseals the entry handle against X
+ * (an entry that does not open for X is unavailable and never reaches here), takes the native admission reads with their `observe()` pairs, and
+ * calls only for an admitted X. X not admitted, or its read failed, is unavailable there: the entry route has no O3 fallback, so this method
+ * has none either.
  *
- * What the method decides. For the entry of an `answer` the journal projection names the answer's question as a target. That target is
- * released as a link only under the rule for its kind, and nothing else about the entry changes:
- *   - Same Session (rule 1): `session: null`, kept whenever the question is independently eligible in this answer's own read, unless the
- *     viewed Session's fresh classification of that record is `different` (a comparable unequal mark). An unestablished class keeps the link.
- *   - Another Session (rule 2): the question's Session t must be admitted by THIS answer's own native read, `issue` for t must give T1, T2 or
+ * What the method decides, in the order ARS-025 section 4.4 fixes (first match wins):
+ *   1. An unknown handle, T6 or T7 for X: `unavailable`.
+ *   2. X's request handle is not the generation this read issued (superseded, or T4 now): `changed`, with no entry, link, title or attribution.
+ *      It outranks everything below, so a superseded X's entry is never classified or released.
+ *   3. The requested entry's class (ARS-024 section 7.3, on the entry's own effective mark and position; a finish matched exactly to its
+ *      start takes the start's seq and the start's own mark, section 7.1): `matched` is released as `attribution: "best-effort"`, `unestablished`
+ *      as `"provisional"`, and `different` is NOT released (`unavailable`: entry handles open only for rows that are shown, ADR-014 section 5).
+ *      With tracking off (`deps.tracking`, ARS-025 section 1) nothing is classified for the entry and it is released with `attribution: null`.
+ *   4. The links of the released entry, each under the rule for its slot:
+ *   - `start`, `finish` and each citation naming X's own record r, and a same-Session question (rule 1): `session: null`, only when r is
+ *     eligible (the projection names only rows that are eligible in this answer's own read) and r's fresh class against X's `cur` is not
+ *     `different`. An unestablished class keeps the link. Otherwise the slot is null and a citation is left out. A finish matched exactly to
+ *     its start takes the start's class (section 7.1), so an equal fingerprint alone never joins two records and a finish is linked exactly when
+ *     its start would be.
+ *   - A start, finish or citation naming another Session is never linked (cross-Session citations stay unlinked, ADR-007).
+ *   - Another Session's question (rule 2): the question's Session t must be admitted by THIS answer's own native read, `issue` for t must give T1, T2 or
  *     T4, t's current fingerprint must be known, the question's own DIRECT author mark must be comparable and equal to it, t's direct history
  *     must be established, and section 7.3 must classify the record as matched. The link then names t's generation handle, if that generation
  *     is still t's last at the release. No earlier answer's control, no handle from today's table and no equal ID ever stands in for these.
- *   - Otherwise the link is withheld: the slot is null, and the copied choice label goes with it (the projection only allows it with its
+ *   - Otherwise the question link is withheld: the slot is null, and the copied choice label goes with it (the projection only allows it with its
  *     link). The answer's own text, reason and attachments are untouched. A withheld link leaves t's observation recorded (rule 3).
- * Start, finish and citation links of the entry are the Session's own records and stay as the route issues them today (`session: null`).
  *
- * What it owns beyond the link. `issue` is one call per answer (I3b), so this method is where the entry answer's issuance happens, for the
- * viewed Session X and, when the question belongs to another admitted Session, for t. X's outcome decides the whole answer as ARS-024 section 6
- * says for a fresh read: T6 and T7 are `unavailable`, and an answer whose request handle is not the generation this read issued (a
- * superseded handle, or T4) is `changed`. T6 or T7 for t withholds only the link.
+ * What it owns beyond the decision. `issue` is one call per answer (I3b), so this method is where the entry answer's issuance happens, for the
+ * viewed Session X and, when the question belongs to another admitted Session, for t. T6 or T7 for t withholds only the link.
+ *
+ * An unreadable part of X's evidence. A comparable unequal mark is `different` whatever the history (section 7.3), so an unreadable direct
+ * history is read as no marks for every rule 1 verdict and can only fail to establish equality, never hide a difference. For the entry's own
+ * attribution it additionally makes an equal mark `unestablished`, never `matched`: an unreadable history cannot establish anything. A mark
+ * that cannot be read is no mark (unestablished); the question's, the entry's and its start's marks follow the same rule.
  *
  * One snapshot. Everything runs inside the single synchronous Store snapshot of the supplied `source.decide`: hPost, every `marksSince`,
- * the entry read (and so the question's eligibility), the direct histories and the question's mark, the issuance and the decision. A mark
- * or row committed by another connection after that snapshot opened is in none of them. `decide` never joins a transaction it did not
- * begin, so the caller must not hold one; `history` and `marks` must be bound to the SAME Store connection as `source`.
+ * the entry read (and so every link's eligibility and pairing), the direct histories and every mark read (the entry's, its start's, each linked
+ * record's and the question's), the issuance and the decision. A mark or row committed by another connection after that snapshot opened is in
+ * none of them. `decide` never joins a transaction it did not begin, so the caller must not hold one; `history` and `marks` must be bound to
+ * the SAME Store connection as `source`.
  *
  * Not owned. The native admission reads and their `observe()` pairs (the route takes them, one per native read, before its own read);
  * placement and the F2 lookup (`AdmittedRead.cur` and `lookup` come from them); the title and handle of X; the entry handle codec's open.
@@ -115,9 +133,10 @@ export type QuestionLink =
   | Readonly<{ link: "withheld"; why: QuestionWithheld }>
 
 /**
- * `released`: the entry as the journal sends it under `session` (the route wraps it with X's identity). `changed`: X's reference is not the
- * generation this read issued (a superseded handle, or T4); the body carries no handle and no content. `unavailable`: T6, T7, an unavailable
- * or unreadable entry. `abandoned`: the owner lifetime ended (I3); nothing is released and nothing is stored.
+ * `released`: the entry as the journal sends it under `session` (the route wraps it with X's identity): `kind`, `recorded_at`, `agent`, `work`,
+ * `attribution`, then the per-kind keys. `changed`: X's reference is not the generation this read issued (a superseded handle, or T4); the body
+ * carries no handle and no content. `unavailable`: T6, T7, an unavailable or unreadable entry, or an entry whose own class is `different` (a row
+ * that is not shown has no entry handle that opens). `abandoned`: the owner lifetime ended (I3); nothing is released and nothing is stored.
  */
 export type EntryAnswer =
   | Readonly<{ status: "released"; entry: Record<string, unknown>; question: QuestionLink }>
@@ -139,16 +158,18 @@ export function createEntryQuestionLinks(deps: Readonly<{
   /** The supplied Store snapshot of `createRootsSourceBridge`: hPost and `marksSince`, read in it. */
   source: Pick<RootsSource, "decide">
   marks: EntryMarks
+  /** The owner's once-per-instance tracking decision (ARS-025 section 1). Off: every entry is released with `attribution: null` and is never classified. */
+  tracking: boolean
 }>): EntryQuestionLinks {
-  const { registry, history, entries, source, marks } = deps
+  const { registry, history, entries, source, marks, tracking } = deps
 
-  /** The projection's question target, or null. A body that names something else in that slot is a broken projection, never a target to decide on. */
-  const questionOf = (detail: EntryDetail): JournalTarget | null => {
-    const target: unknown = detail.body.question
+  /** The projection's target in one slot (`start`, `finish`, `question`), or null. A body that names something else there is a broken projection, never a target to decide on. */
+  const targetIn = (detail: EntryDetail, slot: "start" | "finish" | "question"): JournalTarget | null => {
+    const target: unknown = detail.body[slot]
     if (target === null || target === undefined) return null
-    if (typeof target !== "object") caller("the entry's question is not a target")
+    if (typeof target !== "object") caller(`the entry's ${slot} is not a target`)
     const { session_id, seq } = target as Partial<Record<keyof JournalTarget, unknown>>
-    if (typeof session_id !== "string" || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) caller("the entry's question is not a target")
+    if (typeof session_id !== "string" || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) caller(`the entry's ${slot} is not a target`)
     return target as JournalTarget
   }
 
@@ -177,15 +198,40 @@ export function createEntryQuestionLinks(deps: Readonly<{
         // Only the current lifetime of X is served, and only under the handle that names it (ARS-024 section 6): T4, T1 and any other handle are `changed`.
         if ((own.transition !== "T2" && own.transition !== "T3") || own.handle !== handle) return { status: "changed" }
 
-        // 2. The entry, in this same snapshot: so is the question's eligibility, its mark and the histories below.
+        // 2. The entry, in this same snapshot: so is every link's eligibility and pairing, and so are the marks and histories read below.
         const admission: QuestionAdmission | undefined = question && { session_id: question.session_id, boundary: question.boundary, admitted: sameSession || targetRead !== undefined }
         const detail = history.sessionEntry({ session_id: viewer.id, boundary, record_id: content.record_id, seq: content.seq, sha256: content.sha256, ...(admission ? { question: admission } : {}) })
         // An owner lifetime that ended during the read abandons the answer: nothing after it can resolve a handle (I3).
         if (!registry.live()) return { status: "abandoned" }
         if (detail.status !== "available") return { status: "unavailable" }
-        const target = questionOf(detail.entry)
+        const target = targetIn(detail.entry, "question"), startTarget = targetIn(detail.entry, "start"), finishTarget = targetIn(detail.entry, "finish")
 
-        // 3. The decision for the question link.
+        // 3. X's evidence, read once for every classification of this answer. An unreadable direct history is read as no marks for rule 1 (see the
+        // header); `fresh` below does not trust it for the entry's own attribution. A stored mark that cannot be read is no mark.
+        const viewerMarks = marks.direct(viewer.id)
+        const snapshot = prepareSession(registry.resolve(own.handle) ?? caller("the issued handle does not resolve"), viewer.cur, viewerMarks === "unavailable" ? [] : viewerMarks)
+        const raw = new Map<number, ReturnType<EntryMarks["author"]>>()
+        const read = (seq: number) => { let found = raw.get(seq); if (found === undefined) { found = marks.author(seq); raw.set(seq, found) } return found }
+        const markOf = (seq: number): unknown => { const found = read(seq); return found === "unavailable" ? null : found }
+        const itemOf = (at: Readonly<{ seq: number }>, matchedStart?: Item["matchedStart"]): Item =>
+          ({ eligible: true, position: { kind: "ledger", seq: at.seq }, mark: markOf(at.seq), ...(matchedStart ? { matchedStart } : {}) })
+        const fresh = (item: Item): Fresh => viewerMarks === "unavailable"
+          ? classifyAttribution(viewer.cur, item.matchedStart ? item.matchedStart.mark : item.mark, { kind: "unestablished" }, false)
+          : classifyFresh(snapshot, item)
+        // Rule 1: a same-Session record r is linked only when it is eligible (the projection names no other) and its fresh class is not different.
+        const keeps = (item: Item) => sameSessionLink(snapshot, item) === "link"
+
+        // 4. The requested entry's class and attribution (ARS-025 section 4.4). A finish matched exactly to its start (the projection's `start` is
+        // non-null only for the exact pairing predicate of ADR-007) takes the start's seq and the start's own stored mark (ARS-024 section 7.1).
+        const entryItem = itemOf(content, startTarget ? { seq: startTarget.seq, mark: markOf(startTarget.seq) } : undefined)
+        let attribution: "best-effort" | "provisional" | null = null
+        if (tracking) {
+          const entryClass = fresh(entryItem)
+          if (entryClass === "different") return { status: "unavailable" }
+          attribution = entryClass === "matched" ? "best-effort" : "provisional"
+        }
+
+        // 5. The decision for the question link.
         let outcome: QuestionLink = { link: "none" }
         let session: string | null | undefined // the link's `session`: null for the viewed Session, a handle, or undefined while withheld
         if (target !== null) {
@@ -195,10 +241,7 @@ export function createEntryQuestionLinks(deps: Readonly<{
             // question's own mark against the current fingerprint and holds whatever the history (ARS-024 section 7.3), so an unreadable direct
             // history cannot keep the link: it is read as no marks, which can only fail to establish equality, never hide a difference.
             // Without the question's own mark there is nothing to compare, and the link is kept.
-            const viewerMarks = marks.direct(viewer.id), questionMark = marks.author(target.seq)
-            const verdict = questionMark === "unavailable" ? "link"
-              : sameSessionLink(prepareSession(registry.resolve(own.handle) ?? caller("the issued handle does not resolve"), viewer.cur, viewerMarks === "unavailable" ? [] : viewerMarks), { eligible: true, position, mark: questionMark })
-            if (verdict === "link") { session = null; outcome = { link: "same-session" } } else outcome = { link: "withheld", why: "different" }
+            if (keeps(itemOf(target))) { session = null; outcome = { link: "same-session" } } else outcome = { link: "withheld", why: "different" }
           } else if (targetRead === undefined || target.session_id !== targetRead.id) {
             outcome = { link: "withheld", why: "target-not-admitted" }
           } else {
@@ -219,17 +262,30 @@ export function createEntryQuestionLinks(deps: Readonly<{
           }
         }
 
-        // 4. The entry as sent. The question's link is the decision above; every other link is the viewed Session's own record, as today.
+        // 6. The entry as sent. The question's link is the decision above. Every other link names the viewed Session's own record and is rule 1 on
+        // that record's own effective class: a start by its own mark; a finish by the start it is exactly paired to (this entry, so this entry's own
+        // mark); a cited finish by its paired start, which the projection names in that finish's own detail. Another Session's record is never linked here.
+        const pairedStartOf = (finish: JournalTarget): JournalTarget | null => {
+          const found = history.sessionEntry({ session_id: viewer.id, boundary, record_id: finish.record_id, seq: finish.seq, sha256: finish.sha256 })
+          return found.status === "available" ? targetIn(found.entry, "start") : null
+        }
+        const ownItem = (linked: JournalTarget): Item => {
+          if (linked === finishTarget) return itemOf(linked, { seq: content.seq, mark: markOf(content.seq) })
+          const start = linked !== startTarget && linked.kind === "tool-finished" ? pairedStartOf(linked) : null
+          return itemOf(linked, start ? { seq: start.seq, mark: markOf(start.seq) } : undefined)
+        }
         const link: LinkIssuer = linked => {
+          const isQuestion = linked === target
+          if (!isQuestion && (linked.session_id !== viewer.id || !keeps(ownItem(linked)))) return undefined
           const entry = entries.seal({ session: linked.session_id, seq: linked.seq, record_id: linked.record_id, sha256: linked.sha256 })
           if (entry === undefined) {
-            if (linked === target) outcome = { link: "withheld", why: "unsealable" }
+            if (isQuestion) outcome = { link: "withheld", why: "unsealable" }
             return undefined
           }
-          if (linked === target) return session === undefined ? undefined : { session, entry, kind: linked.kind, recorded_at: linked.recorded_at }
-          return linked.session_id === viewer.id ? { session: null, entry, kind: linked.kind, recorded_at: linked.recorded_at } : undefined
+          if (isQuestion) return session === undefined ? undefined : { session, entry, kind: linked.kind, recorded_at: linked.recorded_at }
+          return { session: null, entry, kind: linked.kind, recorded_at: linked.recorded_at }
         }
-        const released = releasedEntry(detail.entry, link)
+        const released = releasedEntry(detail.entry, link, attribution)
         if (!registry.live()) return { status: "abandoned" }
         return { status: "released", entry: released, question: outcome }
       })

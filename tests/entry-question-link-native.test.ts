@@ -63,7 +63,7 @@ class World {
     return { sessionEntry: retained.entry.bind(retained) }
   }
   links(over: Partial<Parameters<typeof createEntryQuestionLinks>[0]> = {}, registry: SessionRegistry = this.registry) {
-    return createEntryQuestionLinks({ registry, history: this.history(), entries: this.entries, source: this.bridge.source, marks: createEntryMarks(this.connection), ...over })
+    return createEntryQuestionLinks({ registry, history: this.history(), entries: this.entries, source: this.bridge.source, marks: createEntryMarks(this.connection), tracking: true, ...over })
   }
 
   // ---- the ledger, through the Store's own write paths ----
@@ -73,8 +73,24 @@ class World {
       context: "QUESTION-CONTEXT", context_attachments: ["notes/attached.md"], answer_type: "multi-choice",
       choices: [{ id: "lru", answer: "LRU-LABEL" }, { id: "ttl", answer: "TTL-LABEL" }] }, { expected_session: destination }, fp === null ? undefined : { author: ev(fp) })
   }
-  answer(answerer: string, questionId: string) {
-    return this.store.collaboration.answer(actor(answerer, "coder"), { question_id: questionId, choice_id: "ttl", reason: "TTL fits our clock" }).record
+  answer(answerer: string, questionId: string, fp: number | null = null) {
+    return this.store.collaboration.answer(actor(answerer, "coder"), { question_id: questionId, choice_id: "ttl", reason: "TTL fits our clock" }, undefined, fp === null ? undefined : { author: ev(fp) }).record
+  }
+  /** A claim of `session`, its author mark `fp` (none when null), citing `cited` observations. */
+  claim(session: string, fp: number | null, cited: string[] = []) {
+    return this.store.record(actor(session), undefined, { kind: "claim", statement: "cached", ...(cited.length ? { evidence_ids: cited } : {}) }, { provenance: "explicit", ...(fp === null ? {} : { author: ev(fp) }) })
+  }
+  /** A started tool call of `session`, its author mark `fp` (none when null). `n` names the host call. */
+  startCall(session: string, fp: number | null, n: number) {
+    return this.store.startObservation(actor(session), this.callData("started", n), fp === null ? undefined : { author: ev(fp) })
+  }
+  /** The finish of call `n`: exactly paired to its start, whose mark it copies only with `copy`. `input` other than the start's makes it an unmatched finish. */
+  finishCall(session: string, n: number, over: { copy?: boolean; input?: string } = {}) {
+    return this.store.finishObservation(actor(session), { ...this.callData("finished", n), ...(over.input ? { input_digest: over.input } : {}), result_digest: "r".repeat(64), status: "completed" },
+      true, true, over.copy ? { copy: true } : undefined)!
+  }
+  private callData(phase: "started" | "finished", n: number) {
+    return { phase, tool: "bash", message_id: "msg", call_id: `call-${n}`, correlation_key: `pair-${n}`, observer_epoch: "epoch", input_digest: "d".repeat(64), ...(phase === "started" ? { capture_gap: false } : {}) }
   }
   /** The entry of `record` as the journal's own list names it. */
   content(session: string, recordId: string) {
@@ -147,7 +163,8 @@ describe("cross-Session question link (ARS-024 section 9 rule 2)", () => {
     const handle = w.viewerHandle()
     const first = w.open(handle, answer, { target: w.admit(ASKER, A) })
     const entry = entryOf(first)
-    expect(Object.keys(entry)).toEqual(["kind", "recorded_at", "agent", "work", "text", "reason", "question", "attachments"])
+    expect(Object.keys(entry)).toEqual(["kind", "recorded_at", "agent", "work", "attribution", "text", "reason", "question", "attachments"])
+    expect(entry.attribution).toBe("provisional") // an unmarked answer: its Session attribution is not established
     expect(Object.keys(entry.question)).toEqual(LINK_KEYS)
     expect(entry).toMatchObject({ kind: "answer", text: "TTL-LABEL", reason: "TTL fits our clock", attachments: [] })
     expect(entry.question).toMatchObject({ kind: "question" })
@@ -480,5 +497,283 @@ describe("what stays as it was, and what is refused of a caller", () => {
     expect(importers("entry-question-link")).toEqual([])
     expect(importers("session-lifetime-marks")).not.toContain(join("src", "entry-question-link.ts"))
     expect(readFileSync(join(root, "src", "session-journal.ts"), "utf8")).not.toContain("entry-question-link")
+  })
+})
+
+// ---- ARS-025 section 4.4: the requested entry, its attribution and every same-Session link ----------------------------------------------------------------
+// Everything below runs the real Store, retained journal, registry, entry codec and the bridge's Store snapshot, exactly as above. Marks are written by the
+// Store's own paths (the author mark of a record, the copy a paired finish takes); each class is decided by `session-window` from them.
+
+const unavailableBody = { status: "unavailable" } as const
+const changedBody = { status: "changed" } as const
+const ENTRY_KEYS = ["kind", "recorded_at", "agent", "work", "attribution"]
+/** A projection wrapper that records every entry read, to show what an answer never read. */
+const counting = (w: World) => {
+  const real = w.store.engineeringHistory
+  const spy = { reads: 0, sessionEntry: (input: Parameters<typeof real.sessionEntry>[0]) => { spy.reads++; return real.sessionEntry(input) } }
+  return spy
+}
+const linkKinds = (links: unknown) => (links as Array<Record<string, any>>).map(link => link.kind)
+
+describe("the requested entry's class and attribution (ARS-025 section 4.4, ARS-024 section 7.3)", () => {
+  test("matched is best-effort, unestablished is provisional, and a different entry is not released at all", () => {
+    const w = new World()
+    const other = w.claim(VIEWER, B) // another lifetime's mark, recorded first: the history reads B then A, with no recurrence
+    const matched = w.claim(VIEWER, A)
+    const unmarked = w.claim(VIEWER, null)
+    const handle = w.viewerHandle(A)
+    const first = w.open(handle, matched)
+    expect(Object.keys(entryOf(first))).toEqual([...ENTRY_KEYS, "text", "references", "links"])
+    expect(entryOf(first)).toMatchObject({ kind: "claim", attribution: "best-effort", text: "cached" })
+    expect(entryOf(w.open(handle, unmarked))).toMatchObject({ kind: "claim", attribution: "provisional" })
+    // Not shown, so its entry handle opens nothing: the one unavailable answer, no content and no attribution.
+    expect(w.open(handle, other)).toStrictEqual(unavailableBody)
+    expect(w.registry.size().ids).toBe(1) // X only
+  })
+
+  test("an entry whose class is not established stays provisional: a recurrence in X's history, and an unknown current fingerprint", () => {
+    const w = new World()
+    const first = w.claim(VIEWER, A)
+    w.claim(VIEWER, B)
+    w.claim(VIEWER, A) // A, B, A: a recurrence, so equal never means matched (V16)
+    expect(entryOf(w.open(w.viewerHandle(A), first)).attribution).toBe("provisional")
+    const k = new World()
+    const marked = k.claim(VIEWER, A)
+    expect(entryOf(k.open(k.viewerHandle(null), marked, { viewer: k.admit(VIEWER, null) })).attribution).toBe("provisional") // K off or an optional miss
+  })
+
+  test("with tracking off nothing is classified for the entry: it is released with `attribution: null`, in the same key order", () => {
+    const w = new World()
+    const other = w.claim(VIEWER, B)
+    const matched = w.claim(VIEWER, A)
+    const unmarked = w.claim(VIEWER, null)
+    const handle = w.viewerHandle(A)
+    const off = w.links({ tracking: false })
+    for (const record of [other, matched, unmarked]) {
+      const answer = w.open(handle, record, {}, off)
+      expect(Object.keys(entryOf(answer)).slice(0, 5)).toEqual(ENTRY_KEYS)
+      expect(entryOf(answer).attribution).toBeNull()
+    }
+    // Rule 1 does not depend on tracking: a same-Session link is still refused for a comparable unequal class.
+    const cited = new World()
+    const contrary = cited.startCall(VIEWER, B, 1)
+    const own = cited.startCall(VIEWER, A, 2)
+    const claim = cited.claim(VIEWER, A, [contrary.id, own.id])
+    expect(linkKinds(entryOf(cited.open(cited.viewerHandle(A), claim, {}, cited.links({ tracking: false }))).links)).toEqual(["tool-started"])
+    // The pair is judged as one: a different start is released (nothing is classified), but its finish, which takes the start's class, is not linked, nor is
+    // the start from the finish's entry. The finish holds no mark of its own, so only the inherited class can refuse it.
+    const pair = new World()
+    const start = pair.startCall(VIEWER, B, 1)
+    const finish = pair.finishCall(VIEWER, 1)
+    const pairHandle = pair.viewerHandle(A)
+    expect(entryOf(pair.open(pairHandle, start, {}, pair.links({ tracking: false })))).toMatchObject({ kind: "tool-started", attribution: null, finish: null })
+    expect(entryOf(pair.open(pairHandle, finish, {}, pair.links({ tracking: false })))).toMatchObject({ kind: "tool-finished", attribution: null, start: null })
+  })
+
+  test("the entry's class is independent of its question: a matched answer with a different same-Session question is released, its question link and label withheld", () => {
+    const w = new World()
+    const answer = w.answer(VIEWER, w.ask(VIEWER, VIEWER, B).id, A) // asked under another lifetime's mark; answered under X's own
+    const result = w.open(w.viewerHandle(A), answer, { target: "none", questionSession: VIEWER })
+    expect(entryOf(result).attribution).toBe("best-effort")
+    expectWithheld(result, "different")
+  })
+
+  test("a different answer is not released with a question that would have linked, and the label never leaves", () => {
+    const w = new World()
+    const question = w.ask(ASKER, VIEWER, A)
+    const answer = w.answer(VIEWER, question.id, B) // X's own mark is another lifetime's: the answer is not a shown row
+    const result = w.open(w.viewerHandle(A), answer, { target: w.admit(ASKER, A) })
+    expect(result).toStrictEqual(unavailableBody)
+    expect(JSON.stringify(result)).not.toContain("LABEL")
+    const control = new World()
+    const matched = control.answer(VIEWER, control.ask(ASKER, VIEWER, A).id, A)
+    const released = control.open(control.viewerHandle(A), matched, { target: control.admit(ASKER, A) })
+    expect(entryOf(released)).toMatchObject({ attribution: "best-effort", text: "TTL-LABEL" })
+    expect(slot(released)).not.toBeNull()
+  })
+})
+
+describe("status precedence (ARS-025 section 4.4, ARS-024 section 6)", () => {
+  test("`changed` outranks the entry's class and reads no entry: a superseded or T4 handle never releases, classifies or hides anything differently", () => {
+    const w = new World()
+    const marked = w.claim(VIEWER, A) // different once X's lifetime is B, matched while it is A
+    const handle = w.viewerHandle(A)
+    const spy = counting(w)
+    const links = w.links({ history: spy })
+    // T4 now: X's current fingerprint is B. The entry would be `different` (unavailable), but the answer is `changed`: byte-identical to the Timeline's.
+    expect(w.open(handle, marked, { viewer: w.admit(VIEWER, B) }, links)).toStrictEqual(changedBody)
+    // The handle is now superseded: still `changed`, for any entry.
+    expect(w.open(handle, marked, { viewer: w.admit(VIEWER, B) }, links)).toStrictEqual(changedBody)
+    expect(spy.reads).toBe(0) // no entry content was read for either
+    // Only the generation's own handle is served, and then the entry's class decides: A is not B's lifetime.
+    const current = w.registry.resolve(handle)!.generations.at(-1)!.handle
+    expect(w.open(current, marked, { viewer: w.admit(VIEWER, B) }, links)).toStrictEqual(unavailableBody)
+    expect(spy.reads).toBe(1)
+  })
+
+  test("unavailable keeps its own causes: T6, T7, an unknown handle and an unreadable entry never become changed, released or O3", () => {
+    const w = new World()
+    const claim = w.claim(VIEWER, A)
+    const handle = w.viewerHandle(A)
+    const old = w.admit(VIEWER, B)
+    w.issue(w.admit(VIEWER, A))
+    expect(w.open(handle, claim, { viewer: old })).toStrictEqual(unavailableBody) // T6
+    expect(w.open(handle, claim, { viewer: { ...w.admit(VIEWER, null), lookup: "mismatch" } })).toStrictEqual(unavailableBody) // T7
+    expect(w.open("f".repeat(64), claim)).toStrictEqual(unavailableBody)
+    // An entry that is no journal fact of X (its handle opens nothing to read): the projection says so.
+    const gone = { handle, viewer: w.admit(VIEWER, A), boundary: w.boundary(), content: { ...w.content(VIEWER, claim.id), seq: 9999 } }
+    expect(w.links().answer(gone)).toStrictEqual(unavailableBody)
+  })
+
+  test("the owner method has no instance-only fallback: it reads no witness and can answer only for a Session the route admitted", () => {
+    const source = readFileSync(join(import.meta.dir, "..", "src", "entry-question-link.ts"), "utf8")
+    expect(source).not.toMatch(/session-witness|SessionWitness/)
+    expect(source).not.toMatch(/this-instance/)
+  })
+})
+
+describe("an exactly paired finish takes its start's class and position (ARS-024 section 7.1)", () => {
+  test("a finish with no mark of its own is matched exactly when its start is, and the pair links both ways", () => {
+    const w = new World()
+    const start = w.startCall(VIEWER, A, 1)
+    const finish = w.finishCall(VIEWER, 1) // no copy: it holds no mark of its own
+    expect(createEntryMarks(w.connection).author(w.seqOf(finish.id))).toBeNull()
+    const handle = w.viewerHandle(A)
+    const finished = entryOf(w.open(handle, finish))
+    expect(finished).toMatchObject({ kind: "tool-finished", matched: true, attribution: "best-effort" })
+    expect(w.entries.open(finished.start.entry, VIEWER)).toMatchObject({ record_id: start.id })
+    const started = entryOf(w.open(handle, start))
+    expect(started).toMatchObject({ kind: "tool-started", attribution: "best-effort" })
+    expect(w.entries.open(started.finish.entry, VIEWER)).toMatchObject({ record_id: finish.id })
+    expect(finished.start.session).toBeNull()
+    expect(started.finish.session).toBeNull()
+  })
+
+  test("a finish whose start is different is not released, whatever mark it holds itself; an unmarked start leaves the pair provisional", () => {
+    const w = new World()
+    const start = w.startCall(VIEWER, B, 1)
+    const own = w.finishCall(VIEWER, 1) // would be unestablished on its own (no mark), but it is its start's finish
+    const handle = w.viewerHandle(A)
+    expect(w.open(handle, own)).toStrictEqual(unavailableBody)
+    expect(w.open(handle, start)).toStrictEqual(unavailableBody)
+    const unmarked = new World()
+    unmarked.startCall(VIEWER, null, 1)
+    const finish = unmarked.finishCall(VIEWER, 1, { copy: true })
+    expect(entryOf(unmarked.open(unmarked.viewerHandle(A), finish)).attribution).toBe("provisional")
+  })
+
+  test("equal fingerprints alone never join two records: an unmatched finish keeps its own class, whatever its same-key start is", () => {
+    for (const startMark of [A, B]) {
+      const w = new World()
+      w.startCall(VIEWER, startMark, 1)
+      const stray = w.finishCall(VIEWER, 1, { input: "e".repeat(64) }) // the input differs: not paired, no start named, no mark copied
+      const handle = w.viewerHandle(A)
+      const result = entryOf(w.open(handle, stray))
+      expect(result).toMatchObject({ kind: "tool-finished", matched: false, start: null, attribution: "provisional" })
+    }
+  })
+
+  test("the finish takes the START's position: after a lifetime change, a finish recorded later is no more attributed than its start", () => {
+    const w = new World()
+    const start = w.startCall(VIEWER, A, 1)
+    w.viewerHandle(A) // generation 0
+    // The same fingerprint under another creation time is a new generation that marks cannot tell from the first: items at or below its openHw are unestablished.
+    const issued = w.issue(w.admit(VIEWER, A, 2000)).get(VIEWER)
+    if (issued?.kind !== "issued") throw new Error("fixture: viewer not issued")
+    expect(issued.transition).toBe("T4")
+    const finish = w.finishCall(VIEWER, 1, { copy: true }) // recorded after the new generation opened
+    const later = w.claim(VIEWER, A)
+    const viewer = () => w.admit(VIEWER, A, 2000)
+    expect(entryOf(w.open(issued.handle, later, { viewer: viewer() })).attribution).toBe("best-effort") // control: a record of this generation's own time
+    expect(entryOf(w.open(issued.handle, start, { viewer: viewer() })).attribution).toBe("provisional")
+    expect(entryOf(w.open(issued.handle, finish, { viewer: viewer() })).attribution).toBe("provisional") // its own seq is above openHw: only the start's position decides
+  })
+})
+
+describe("same-Session start, finish and citation links (ARS-024 section 9 rule 1)", () => {
+  test("a citation whose own class is different is left out; unmarked and matched ones stay, in stored order", () => {
+    const w = new World()
+    const contrary = w.startCall(VIEWER, B, 1)
+    const unmarked = w.startCall(VIEWER, null, 2)
+    const own = w.startCall(VIEWER, A, 3)
+    const claim = w.claim(VIEWER, A, [contrary.id, unmarked.id, own.id])
+    const result = w.open(w.viewerHandle(A), claim)
+    const entry = entryOf(result)
+    expect(entry.attribution).toBe("best-effort")
+    const links = entry.links as Array<Record<string, any>>
+    expect(links.map(link => Object.keys(link))).toEqual([LINK_KEYS, LINK_KEYS])
+    expect(links.map(link => link.session)).toEqual([null, null])
+    expect(links.map(link => (w.entries.open(link.entry, VIEWER) as { record_id: string }).record_id)).toEqual([unmarked.id, own.id])
+    expect(w.registry.size().ids).toBe(1)
+  })
+
+  test("a cited finish is judged by its paired start; an unmatched one by its own mark alone", () => {
+    const w = new World()
+    w.startCall(VIEWER, B, 3)
+    const stray = w.finishCall(VIEWER, 3, { input: "e".repeat(64) }) // unmatched: unmarked, although a same-key start is another lifetime's
+    w.startCall(VIEWER, B, 1)
+    const hidden = w.finishCall(VIEWER, 1) // paired to a different start: not shown
+    w.startCall(VIEWER, A, 2)
+    const shown = w.finishCall(VIEWER, 2) // paired to a matched start: shown, with no mark of its own
+    const claim = w.claim(VIEWER, A, [hidden.id, shown.id, stray.id])
+    const entry = entryOf(w.open(w.viewerHandle(A), claim))
+    expect(linkKinds(entry.links)).toEqual(["tool-finished", "tool-finished"])
+    expect((entry.links as Array<Record<string, any>>).map(link => (w.entries.open(link.entry, VIEWER) as { record_id: string }).record_id)).toEqual([shown.id, stray.id])
+  })
+
+  // Robustness only (the real projection names no other Session's record in these slots), as the foreign-Session test above.
+  test("a start or finish naming another Session is never linked", () => {
+    const w = new World()
+    const start = w.startCall(VIEWER, A, 1)
+    const finish = w.finishCall(VIEWER, 1)
+    const handle = w.viewerHandle(A)
+    const real = w.store.engineeringHistory
+    const foreign = (slot: "start" | "finish") => w.links({ history: { sessionEntry: (input: Parameters<typeof real.sessionEntry>[0]) => {
+      const result = real.sessionEntry(input)
+      if (result.status !== "available") return result
+      const body = { ...result.entry.body } as Record<string, any>
+      body[slot] = { ...body[slot], session_id: ASKER }
+      return { status: "available" as const, entry: { ...result.entry, body } }
+    } } })
+    expect(entryOf(w.open(handle, finish, {}, foreign("start"))).start).toBeNull()
+    expect(entryOf(w.open(handle, start, {}, foreign("finish"))).finish).toBeNull()
+    expect(w.registry.size().ids).toBe(1)
+  })
+})
+
+describe("an unreadable part of X's evidence never hides a difference and never invents a match (ARS-024 section 7.3)", () => {
+  const marksWith = (w: World, over: Partial<ReturnType<typeof createEntryMarks>>) => w.links({ marks: { ...createEntryMarks(w.connection), ...over } })
+  const unreadableHistory = { direct: () => "unavailable" as const }
+
+  test("with no readable direct history, an equal mark is provisional, never best-effort, and a different one is still not released", () => {
+    const equal = new World()
+    const same = equal.claim(VIEWER, A)
+    expect(entryOf(equal.open(equal.viewerHandle(A), same, {}, marksWith(equal, unreadableHistory))).attribution).toBe("provisional")
+    const readable = new World()
+    const control = readable.claim(VIEWER, A)
+    expect(entryOf(readable.open(readable.viewerHandle(A), control)).attribution).toBe("best-effort") // control: the same entry, readable history
+    const different = new World()
+    const other = different.claim(VIEWER, B) // recorded before X's handle: a contrary mark written after it would be a change of lifetime (T4)
+    expect(different.open(different.viewerHandle(A), other, {}, marksWith(different, unreadableHistory))).toStrictEqual(unavailableBody)
+    // A finish takes its start's different class too.
+    const pair = new World()
+    pair.startCall(VIEWER, B, 1)
+    const finish = pair.finishCall(VIEWER, 1)
+    expect(pair.open(pair.viewerHandle(A), finish, {}, marksWith(pair, unreadableHistory))).toStrictEqual(unavailableBody)
+    // A citation that is different is left out under the same condition.
+    const cited = new World()
+    const contrary = cited.startCall(VIEWER, B, 1)
+    const claim = cited.claim(VIEWER, A, [contrary.id])
+    expect(entryOf(cited.open(cited.viewerHandle(A), claim, {}, marksWith(cited, unreadableHistory))).links).toEqual([])
+  })
+
+  test("a mark that cannot be read is no mark: the entry is provisional, not refused and not matched", () => {
+    const w = new World()
+    const claim = w.claim(VIEWER, A)
+    const result = w.open(w.viewerHandle(A), claim, {}, marksWith(w, { author: () => "unavailable" as const }))
+    expect(entryOf(result).attribution).toBe("provisional")
+    const bare = new World({ marks: false }) // a Store without the private tables has no marks at all
+    const unmarked = bare.claim(VIEWER, null)
+    expect(entryOf(bare.open(bare.viewerHandle(A), unmarked)).attribution).toBe("provisional")
   })
 })
