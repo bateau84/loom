@@ -128,7 +128,7 @@ describe("the walk over the existing family (ADR-013 rule 7)", () => {
   })
 
   test("it feeds the tally: a subtotal over exactly the members supplied, and the unavailable result gives own figures only", async () => {
-    const load = (id: string): EligibleFact => ({ id, agent: "worker", attribution: "attributed", kind: "skill-loaded", skill: "review", action_id: null, node_id: null, action_title: null, registered_content_present: null })
+    const load = (id: string): EligibleFact => ({ id, agent: "worker", attribution: "provisional", kind: "skill-loaded", skill: "review", action_id: null, node_id: null, action_title: null, registered_content_present: null })
     const w = world(familyRows(), { facts: id => [load(`${id}-1`), load(`${id}-2`)] })
     const result = supplied(await w.walk(FAMILY.root))
     // The settlement is already the tally's input: the same two keys, nothing renamed, nothing added.
@@ -574,12 +574,16 @@ describe("one unavailable result, whatever the cause, and nothing private in any
 })
 
 describe("disconnected until merged", () => {
-  test("no production module or the package entry uses the walk or its settlement, and they reach no Store, host, database or tally of their own", async () => {
+  test("only the owner's family statistics module uses the walk or its settlement, nothing imports that module, and the walk reaches no Store, host, database or tally of its own", async () => {
     const root = new URL("..", import.meta.url).pathname
-    const own = ["src/family-traversal.ts", "src/family-settlement.ts"]
-    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => !own.includes(file))
+    const own = ["src/family-traversal.ts", "src/family-settlement.ts"], owner = "src/family-statistics.ts"
+    const files = [...new Bun.Glob("src/**/*.ts").scanSync(root), "server.ts"].filter(file => !own.includes(file) && file !== owner)
     expect(files.length).toBeGreaterThan(50)
-    for (const file of files) expect(await Bun.file(root + file).text(), file).not.toMatch(/family-traversal|family-settlement/)
+    for (const file of files) {
+      const text = await Bun.file(root + file).text()
+      expect(text, file).not.toMatch(/family-traversal|family-settlement/)
+      expect(text, file).not.toMatch(/family-statistics/) // the owner module is not wired to any route, listener, page or plugin
+    }
     const importsOf = async (file: string) => [...(await Bun.file(root + file).text()).matchAll(/^import .* from "(.+)"$/gm)].map(match => match[1]).sort()
     expect(await importsOf("src/family-traversal.ts")).toEqual(["./family-settlement.js", "./native-family-inventory.js", "./session-catalog.js"])
     expect(await importsOf("src/family-settlement.ts")).toEqual(["./consolidated-statistics.js"])

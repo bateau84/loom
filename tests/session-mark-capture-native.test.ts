@@ -1153,17 +1153,21 @@ test("by default the Store runs no mark statement, reads no mark and records exa
 test("the Store constructor still creates no private object and no production source supplies a capture argument", () => {
   const f = open({ schema: false })
   try { expect(rows(f, "SELECT name FROM sqlite_schema WHERE name LIKE 'session\\_%' ESCAPE '\\'")).toEqual([]) } finally { f.close() }
-  // Not activated: only the Store and its collaboration writer reach the capture module, and only the capture module and the read-only Timeline projection reach the mark module.
+  // Not activated: only the Store and its collaboration writer reach the capture module, and only the capture module and the two read-only readers (the Timeline projection and the family statistics owner) reach the mark module.
   const root = join(import.meta.dir, "..")
   const sources = readdirSync(join(root, "src"), { recursive: true, withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith(".ts")).map(e => join(e.parentPath, e.name))
   const importers = (needle: string) => sources.filter(file => new RegExp(`from "\\./${needle}\\.js"`).test(readFileSync(file, "utf8"))).map(file => file.slice(root.length + 1)).sort()
   expect(importers("session-mark-capture")).toEqual([join("src", "collaboration.ts"), join("src", "store.ts")])
-  // The one reader is the isolated retained Timeline projection (ARS-025), which only reads the private rows: it holds no writer, no key access and no
-  // schema installer, and nothing but `EngineeringHistory` (which no route calls) imports it. A second reader or any writer fails here.
-  expect(importers("session-lifetime-marks")).toEqual([join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts")])
-  expect(readFileSync(join(root, "src", "retained-timeline.ts"), "utf8").match(/import \{[^}]*\} from "\.\/session-lifetime-marks\.js"/)![0].replace(/\s+/g, " "))
-    .toBe('import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"')
+  // Two readers of the private rows exist, both isolated and read-only: the retained Timeline projection (ARS-025) and the family statistics owner
+  // (ADR-013 rule 7). Neither holds a writer, key access or a schema installer. Nothing but `EngineeringHistory` (which no route calls) imports the
+  // Timeline, and nothing at all imports the statistics owner (no route, listener or plugin). A third reader or any writer fails here.
+  expect(importers("session-lifetime-marks")).toEqual([join("src", "family-statistics.ts"), join("src", "retained-timeline.ts"), join("src", "session-mark-capture.ts")])
+  for (const reader of ["retained-timeline.ts", "family-statistics.ts"]) {
+    expect(readFileSync(join(root, "src", reader), "utf8").match(/import \{[^}]*\} from "\.\/session-lifetime-marks\.js"/)![0].replace(/\s+/g, " "), reader)
+      .toBe('import { SESSION_LIFETIME_MARK_TABLE, inspectSessionMarkSchema } from "./session-lifetime-marks.js"')
+  }
   expect(importers("retained-timeline")).toEqual([join("src", "engineering-history.ts")])
+  expect(importers("family-statistics")).toEqual([])
   // The callers outside the Store and its collaboration writer pass no capture argument: nothing there names a capture shape, helper or provenance.
   for (const file of ["plugin.ts", "context.ts", "work-context.ts", "answer-resume.ts", "question-routing.ts", "workspaces.ts"]) {
     expect(readFileSync(join(root, "src", file), "utf8"), file).not.toMatch(/provenance\s*:|copy\s*:\s*true|writeFocusMark|writePlanMark|SessionMarkCapture|session-mark-capture/)
