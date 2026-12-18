@@ -6,10 +6,15 @@ tags: [architecture, history, dashboard, sessions, dispatch, sqlite, opencode]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed, sixth revision, base `edb479a`.
-- Resolves the two blockers raised by critic session
-  `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `edb479a`: classification only at the
-  final release, and separately comparable consumed-prefix evidence.
+**Status:** Proposed, seventh revision, base `915d301`.
+- Resolves two counterexamples raised by critic session
+  `ses_d772a4144ffe4sbhpKSTjQ9VC1` on `915d301`: the merged-sequence digest
+  depended on unknown bindings (ARS-023 B8, table V1–V4), and base
+  uniqueness assumed admission (ARS-023 B1, J(b), examples Y1–Y7).
+- Reads ADR-014 as available (`d849614` plus its uncommitted amendment) and
+  hands back interface needs N1–N4 (ARS-023 B9).
+- Sixth revision (`915d301`): classification only at the final release,
+  separately comparable consumed-prefix evidence, and fixture `a74473d`.
 - Answers fixture evidence `a74473d` (DEF-1, AMB-1 to AMB-5) in ARS-023 B3
   and B4.
 - Fifth revision (`edb479a`): the frozen population versus later evidence,
@@ -77,15 +82,17 @@ at `5922dc8a`, and family membership is ADR-013
    a private **reported-child mark** on the `subagent` finish row. That is an
    OC-003 keyed fingerprint of the ID, slug and creation time of the child
    the hook reported. ADR-015 adds no second capture and stores nothing.
-   - At `02ffa95` it reads only finish-time metadata: success
-     `output.metadata.sessionID`, or error `error.metadata.sessionID`, each
+   - As available, it reads only finish-time metadata: success
+     `result.metadata.sessionID`, or error `error.metadata.sessionID`, each
      only if a string (C1 covered).
    - Progress is never captured (C2 rejected; not granted).
 2. **At answer time, an in-engine check.** A provisional candidate is a
-   start/finish pair that is unique among X's eligible facts in the frozen
-   population P(b), the rows with `seq ≤ b`, whose start and finish carry
-   author marks, and whose finish carries a reported-child mark. Selection
-   uses Loom evidence only; no class is computed then. Inside ADR-011's
+   start/finish pair of journal facts in the frozen population P(b), the
+   rows with `seq ≤ b`, that pass the row-local conditions: tool, phases,
+   status, ADR-007 pairing conditions 1–6, key shape, author marks on both,
+   and a reported-child mark on the finish. Selection reads Loom only,
+   assumes no admission of X, and computes no class or uniqueness, so it
+   never excludes a pair that could bind. Inside ADR-011's
    read-only snapshots of at most 50 keys, SQLite checks whether exactly
    one persisted part of X has the key. It counts every part first, valid
    or not. Then, only through guards that make a malformed, BLOB or
@@ -93,8 +100,13 @@ at `5922dc8a`, and family membership is ADR-013
    part has the same status and names an existing non-fork child c of X. It
    returns at most c's ID. That result binds only to the exact provisional
    occurrence and status it was looked up for.
-3. **Classification, once, at the final release.** The author marks are
-   classified against `coherentRow(X)` from X's admission, and
+3. **Classification and uniqueness, once, at the final release.** The
+   authorized eligible population J(b) is the journal facts up to `b`
+   without rows whose author class is **different**; protected, unreadable
+   and different rows are outside it. Pairing condition 7 and key
+   uniqueness count over J(b), so an eligible duplicate, including an
+   unpaired finish, rejects the key, and a hidden row never decides. The
+   author marks are classified against `coherentRow(X)` from X's admission, and
    `recipientLifetime(e, c, coherentRow(c))` (ADR-014) against c's row from
    the ADR-013 snapshot that independently admitted c into E(X). Each gives
    **matched**, **different** or **unestablished**, with the conflict state
@@ -356,6 +368,11 @@ Routed to owners. This branch does not edit them.
   ordering or interruption rule changes.
 - **ADR-014 (generation architect):** I6, a stale citation (section 7 cites
   ARS-023 "H8" for forks; it is H11).
+- **Interface needs N1–N4** (ARS-023 B9), handed back to General:
+  - N1, a per-row author-class call in the final Loom snapshot (ADR-014);
+  - N2, pairing condition 7 over J(b) (ADR-007, ADR-014);
+  - N3, a comparable handle identity per lifetime (ADR-014, ARS-022 A1);
+  - N4, the C_seq rule and target split (ADR-013 rules 5 and 6).
 - **Index and log:** at integration.
 
 ## Decision gaps
@@ -376,8 +393,11 @@ The decisive checks are:
 - P3: no invented start;
 - P2, P6 and P8: A0 changes no bytes or hash; A1's outcome is in the
   prefix hash; no native dispatch lookup is added;
-- D14 (B8 F1–F8 and the F5/F6 proof traces): modes, precedence, no loop,
-  and a known outcome change against an unknown binding;
+- D14 (B8 F1–F8, V1–V4 and the F5/F6 proof traces with a suppressed
+  note): modes, precedence, no loop, a known outcome change against an
+  unknown binding, and no false change from an unknown note;
+- D16a (B1 Y1–Y7): the eligible population, row-local base selection and
+  revocation;
 - D16 (B2 W1, W2, E1–E6): final-only classification, the frozen
   population against revoking evidence, and exact-occurrence binding;
 - D5 and D6: uniqueness before validity, and malformed, BLOB and JSON5

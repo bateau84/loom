@@ -36,8 +36,9 @@ as a dispatch start (A0), optionally with its host outcome (A1), and no
 recipient. Under Part B, a retained
 `subagent` start, completed or failed, can show **Reported recipient** when
 all of these hold:
-- its start/finish pair is unique in the answer's frozen population (the
-  retained facts up to the read boundary);
+- its start/finish pair is unique among the answer's eligible facts up to
+  the read boundary (journal facts without rows of a different Session
+  lifetime), decided at the answer's final release;
 - both its author marks are matched to the caller (ADR-014), classified
   once, at the answer's final release;
 - its finish carries ADR-014's reported-child mark;
