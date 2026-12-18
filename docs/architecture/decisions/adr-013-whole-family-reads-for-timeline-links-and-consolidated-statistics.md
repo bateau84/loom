@@ -1,37 +1,40 @@
 ---
 type: Architectural Decision
 title: ADR-013 — Read each parent's whole child list in one native call per request to establish family membership and creation times for the Timeline and for inclusive statistics
-description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted (9d6784a9; BR-010 and BR-012 at ed95113b), and over-limit reads are indistinguishable from any unavailable family read. Timeline pages bind the exact ordered occurrences and tie groups already shown, never splice, and separate interruption from known loss. Notes and call targets are identified by lifetime-bound destination, never by bare child ID. Attribution is ADR-014's best-effort fingerprint classification, with separate statistics partitions. Session handles are ADR-014's sealed lifetime-bound handles, with no table bound. The rail keeps ADR-004 update order with no completeness claim. No implementation, database access or publication."
+description: "W: a Session's immediate children come from one unpaged native list call per request ({ project, parentID, limit: C + 1 }), admitted (real path, ADR-011 placement, B1) before anything is placed, continued or counted. Family A is accepted, with C = 2,000 and R_max = 20,000 fixed by BR-010 and BR-012 at ed95113b; over-limit reads are indistinguishable from any unavailable family read. Family edges rest on native evidence only, decided once, and never on dispatch; a note yields only to a usable bound link. Timeline pages bind the ordered occurrences and tie groups already shown. Occurrences are identified by lifetime-bound destination. Attribution and owner-only 64-hex tokens follow ADR-014. The rail keeps ADR-004 update order. No implementation, database access or publication."
 tags: [architecture, history, dashboard, sessions, statistics, hierarchy, timeline]
 timestamp: 2026-12-18T00:00:00Z
 ---
 
-**Status:** Proposed, sixth revision. W is the chosen realization under the
+**Status:** Proposed, seventh revision. W is the chosen realization under the
 operator's decision `9d6784a9` (Action `e3d57090-6332-4e77-9edf-b81ef452a3a5`).
 - **Family A** (the limits) and **Dispatch A** are accepted and unchanged.
 - **Session attribution** is best-effort under operator adjustment `b5ac80ef`
-  and is realized by [ADR-014](adr-014-session-generations.md) (second design).
+  and is realized by [ADR-014](adr-014-session-generations.md) (second
+  design, amended).
 
 Nothing is implemented, reviewed after this revision, installed or published.
 
 **Authorities.**
-- BR-010, BR-012 and BR-013 and OC-003 at `ed95113b` (result `d9fe4780`),
-  which supersede `93e7d77c`. They are merged into this branch.
-- DS-004 at `1698843d` for "Open and return" and family rows. Elsewhere,
-  `8cb7dcb7` as before.
+- BR-010, BR-012, BR-013 and OC-003 at `ed95113b` (result `d9fe4780`).
+- DS-004 at `5922dc8a` for attribution labels, the rail and "Open and
+  return". Elsewhere, `8cb7dcb7` as before.
 - Designer decision `2e97ff52` on rail order.
 
-**What this revision does.**
-- **Identity.** Replaces generations with ADR-014's per-role fingerprint
-  classification.
-- **Occurrence identity.** Notes and call targets are identified by their
-  lifetime-bound destination, never by a bare child ID (concerns `0a43c444`,
-  `6eb794cf`).
-- **Tie boundary.** The check uses the time tie, not the full merged key
-  (`6eb794cf`).
-- **Handles.** Adopts ADR-014's sealed handles: no handle-table bound and no
-  saturation.
-- **Statistics.** Adds BR-012's attribution partitions.
+**What this revision does** (critic QA `18e692cf`, concerns `3d046491` and
+`043814e4`, and ARS-023 `cfe81ad` B9).
+- **Family independent of dispatch.** A family edge rests on native evidence
+  and admission only, decided once per answer. A reported recipient is never
+  family evidence. A note yields only to a **usable** bound link: a token
+  plus its ARS-022 title state (I1, I2, I5).
+- **Known-replacement parent.** Notes stay, qualified. Combined figures that
+  depend on a descendant join through that parent become own-only.
+- **Fixed limits.** C = 2,000 and R_max = 20,000 are requirements, not
+  proposals.
+- **Handles.** ADR-014's owner-only 64-hex tokens; the ARS-022 wire is
+  unchanged.
+- **Kept:** the corrections of revision 6 (lifetime-bound occurrence
+  identity and the tie-group check).
 
 Earlier findings still govern: ADR-009's prefix proof, Q1 `8d6bfc56`, QA
 `e96de78c`, `633a3ce4` and `6abec105`, concerns `ae160211`, `b46d4a08`,
@@ -74,17 +77,27 @@ of retained facts follows [ADR-014](adr-014-session-generations.md) section 5:
 - different facts are excluded;
 - unestablished facts are shown qualified and never counted as attributed.
 
-If X has a known replacement, a child note also needs a matched
-reported-child link (ADR-014 section 5, "Family notes"). Otherwise the note
-is withheld individually and silently.
+**Family edges never depend on dispatch.** An edge X→c is decided once per
+answer, from native evidence and admission only: c's row names X, it is not
+a fork, and it passes ADR-011 placement and B1. Notes, links and counts all
+use that one decision. A reported recipient adds nothing to it (BR-012).
+
+If X has a **known replacement** (ADR-014 section 4):
+- every member's note stays, on its own native evidence, with the
+  attribution qualification (DS-004 `5922dc8a`);
+- the descendant join through X is unsupported, so the combined figures that
+  depend on it become own-only with descendant coverage unknown (rule 7).
 
 **Uses.**
-1. **Family notes (BR-010, DS-004).** Every member of E(X) that no call in the
-   read links to gets one **Child Session created** note at its native
-   `time.created`, or under **Time unknown** when that time is not comparable.
-   Notes and X's facts are paged as one ordered sequence (rules 4–6).
-   Historical tool facts carry no child ID, so every eligible child in
-   retained history gets a note, whatever Dispatch A decides.
+1. **Family notes (BR-010, DS-004).** Every member of E(X) gets one **Child
+   Session created** note at its native `time.created`, or under **Time
+   unknown** when that time is not comparable, **unless** at least one start
+   in the whole recomputed read is bound to it with a **usable control**: a
+   Session token and its ARS-022 title state (ARS-023 B6 and B7). A binding
+   never creates, admits or withholds a member. Calls without a
+   reported-child mark, which includes every historical call, never bind, so
+   their children keep their notes. Notes and X's facts are paged as one
+   ordered sequence (rules 4–6).
 2. **Inclusive statistics (BR-012).** A walk over eligible descendants feeds
    one EngineeringHistory snapshot. The result is always **Subtotal · counted
    Sessions only** (U2).
@@ -126,14 +139,13 @@ is withheld individually and silently.
 - [OC-003](../../requirements/obligation-contracts/learning-retrospectives/oc-003-protected-source-and-derived-report-access.md):
   no new source, capture, retention or export.
 - Not satisfied here: call binding (dispatch architect, with ADR-014
-  section 7); the wire amendments (ARS-022 sealed handles, ARS); installed
-  proof.
+  section 7); the ARS-022 token derivation amendment; installed proof.
 
 ## Depends on
 
 - [ADR-004](adr-004-local-host-session-catalog-without-pairing.md): catalog,
-  step paging, continuation handles. Rule 8 replaces its Session handle
-  table with ADR-014's sealed handles.
+  step paging, continuation handles. Rule 8 replaces how its Session
+  handles are derived (ADR-014 section 6); the wire is unchanged.
 - [ADR-005](adr-005-live-witnessed-session-timeline.md) §B: the witness and
   its fallback (O3), unchanged.
 - [ADR-006](adr-006-session-action-associations-and-plans.md): Actions and
@@ -320,17 +332,25 @@ product qualification):
      established** partition, shown beside it. Different facts are excluded.
      The attribution qualification is kept separate from the U2 subtotal
      qualification. A reported recipient never counts as family evidence.
+   - **Known replacement** (ADR-014 section 4). If S, or any node the walk
+     reaches, has a known replacement, the descendant join through that node
+     is unsupported. S's combined figures, and those of every ancestor whose
+     walk passes through that node, show own figures only, marked
+     "descendant coverage unknown", exactly as for a Family A overflow. No
+     prefix subtotal is released and no reason is given.
    - **Links are independent.** Statistics never add, remove or disable a
      note.
 
 ### Handles and reachability
 
-8. **Sealed, lifetime-bound handles (ADR-014 section 6).**
-   - **Server.** There is no handle table and no bound H, so issuance never
-     fails, whatever the number of Sessions. This replaces revision 5's
-     table and its saturation rule. Handles bind the Session's lifetime tag
-     and expire at restart. O2 therefore lasts until restart, as BR-013
-     requires.
+8. **Owner-only, lifetime-bound handles (ADR-014 section 6).**
+   - **Server.** Tokens are `HMAC-SHA256` over (kind, ID, native lifetime
+     tag, change epoch), 64 lowercase hexadecimal characters, so the
+     ARS-022 wire is unchanged. The owner map has no eviction and holds at
+     most H = 50,000 distinct lifetimes, proposed and measured in S-W.
+     Reissuing never consumes capacity. Past H, a new lifetime gets no token
+     and its control is unusable, as ARS-022 already handles (ADR-014 X2).
+     Tokens expire at restart, so O2 lasts until restart.
    - **Page title states.** Title states for controls that are currently
      mounted are **pinned** and are never evicted while mounted. Only
      unmounted states are evicted. The page bound is at least C + 2: a
@@ -342,8 +362,8 @@ product qualification):
      that occurrence is no longer at that position with the same identity,
      DS-004's "This view changed" and nearest-control rule applies. A link is
      never replayed.
-   - **ARS-022.** The wire changes to the sealed handle, as ADR-014 section 6
-     states. The owner and the page ship together.
+   - **ARS-022.** The wire shape is unchanged. Only how tokens are derived
+     and resolved changes.
    - **Action handles** have their own bound (`src/session-actions.ts:37,79`)
      and are unaffected.
 
@@ -363,9 +383,18 @@ product qualification):
    limits), so it is not adopted. It would be reconsidered if the operator
    approves such a rail signal or OpenCode offers a creation-ordered list.
 
-**Proposed bounds** (S-W confirms or lowers them): C 2,000; R_max 20,000;
-N_max 500; B as ARS-020's row budget unless S-W shows that team counts need
-more.
+**Bounds.**
+- **Fixed by BR-010 and BR-012, not adjustable:** C = 2,000 and R_max =
+  20,000. S-W measures them and can never lower them.
+- **Proposed, S-W may adjust:** N_max 500, and B as ARS-020's row budget
+  unless S-W shows that team counts need more.
+
+**Scoped F cost evidence** (`bab2809e`, exact stock builds, native F only):
+- 2,000 children, worst cohort: p95 111.69 ms, maximum 211.11 ms;
+- a 2,001-row read still materializes about 738 KB.
+
+This covers F alone. It is not evidence for a full traversal or a merged
+page, and it approves no cap.
 
 ## Session identity
 
@@ -409,9 +438,8 @@ reached.
    child that no call links to.
 
 **Not needed:** native database columns beyond OC-003's `slug` and
-`time_created`, an index, a delay, or a rail signal. The one wire change is
-ARS-022's sealed handle. Fingerprint marks are ADR-014's authorized
-persistence.
+`time_created`, an index, a delay, a rail signal, or a wire shape change.
+Fingerprint marks are ADR-014's authorized persistence.
 
 ## Consequences
 
@@ -420,7 +448,8 @@ persistence.
   at the budget. A full note chain keeps every visible name. Going over a
   limit is indistinguishable from any other unavailable read. Detected
   replacements are kept apart, and uncertain attribution is qualified
-  (ADR-014). Handles never saturate.
+  (ADR-014). Handles keep the ARS-022 wire, with a capacity of H distinct
+  lifetimes per instance.
 - **Price.**
   - Each Timeline page recomputes the sequence and reads F.
   - A walk makes up to N_max + 1 native calls.
@@ -439,7 +468,7 @@ persistence.
 - W7 and W8 are ADR-014's.
 
 **S-W cost:** F at 50, 500 and 2,000; a merged page at 2,000 notes; a walk at
-N_max; sealed-handle issue and resolve cost; page memory with C + 2 pinned
+N_max; owner token map memory at H; page memory with C + 2 pinned
 states.
 
 **Conformance (implementer, independent reviewer):**
@@ -488,10 +517,11 @@ states.
 - **K9** A second arrival makes the scope unavailable.
 - **K10 Rail:** no chain is mixed; there is no automatic refresh; no chain
   claims completeness; root order is ADR-004's.
-- **K11 Attribution:** ADR-014 P-1 to P-15 applied to family notes,
-  occurrence identity, inclusive figures with both partitions, handles and
-  return. A known-replacement parent withholds unsupported child notes
-  individually.
+- **K11 Attribution:** ADR-014's held-slice cases applied to family notes,
+  occurrence identity, inclusive figures with both partitions, tokens and
+  return. For a known-replacement parent: notes kept and qualified, combined
+  figures own-only. A note is suppressed only by a bound start with a usable
+  control. A historical call never suppresses a note.
 
 **Reconsider if** OpenCode caps or splits F; S-W misses its targets; OpenCode
 exposes a creation-ordered or workspace-aware list; the operator approves a

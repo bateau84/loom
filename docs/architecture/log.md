@@ -8,6 +8,15 @@ timestamp: 2026-12-18T00:00:00Z
 
 ## 2026-12-18
 
+- Amended [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) and revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) to its seventh revision. Inputs: critic QA `18e692cf` (concerns `3d046491`, `043814e4`), ARS-023 `cfe81ad` B9 (C1 covered, C2 rejected, I1–I5 resolved), feasibility `45ed49c7` and `8c58142c`, DS-004 `5922dc8a`, and the scoped F cost evidence `bab2809e`. ADR-014 changes:
+  - Selection: focus marks are mutable and replaced atomically; implicit selection applies only on matched evidence, and ties come from three separate bases.
+  - Marks: direct marks only for Sessions admitted in the same snapshot; copied marks for references; conflict and epoch from direct marks only.
+  - Keys and handles: the singleton key is created in its own transaction; owner-only HMAC-SHA256 tokens from a native lifetime tag, with no AES-SIV and the ARS-022 wire unchanged.
+  - O2 and O3: O2 shows matched ties only; O3 uses the witness's own tag.
+  - Failures: capture authority is guarded, optional and mandatory failures are tabulated, and ADR-011 latches are kept.
+
+  ADR-013 now keeps family independent of dispatch, has a note yield only to a usable link, treats C and R_max as fixed, and adopts the tokens. Open: X1 (reader-only replacements) and X2 (handle capacity). Only F1 and F2 may proceed. Documentation only.
+
 - Replaced the held design of [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) with best-effort Session attribution under requirements `ed95113b` and operator adjustment `b5ac80ef`. It defines per-role keyed private fingerprints of `slug` and `time_created`, marks written at the event or copied from the origin, and no lost writes. Readers classify each attribution as matched, different or unestablished, with a conflict downgrade. There are no lifetime ends. The fingerprint read is separate from ADR-011 placement. Sealed lifetime-bound handles are adopted, and `recipientLifetime` is the dispatch interface replacing ARS-023's Q-B0. Revised [ADR-013](/docs/architecture/decisions/adr-013-whole-family-reads-for-timeline-links-and-consolidated-statistics.md) to its sixth revision: lifetime-bound occurrence identity, the tie-group continuation check, sealed handles, and attribution partitions in statistics. Merged `ed95113b` into the branch. Documentation only.
 
 - Held [ADR-014](/docs/architecture/decisions/adr-014-session-generations.md) after critic QA `b5a704d3` (fail) with concerns `cd679ffe` and `6eb794cf`, and W8 evidence `04b34a51` with concern `ffc9166e`. Its lifetime-end rules (E1–E3), origin-copied stamps and fail-closed capture are unsafe, and slice I-1 is held entirely. The document is kept as the record of the rejected approach. ADR-013's status now says that generation-dependent behavior waits on the identity decision. Documentation only.
