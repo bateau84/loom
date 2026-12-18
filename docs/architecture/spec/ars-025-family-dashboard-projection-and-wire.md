@@ -282,14 +282,18 @@ dispatch: null | { outcome: "completed" | "error" | null,
   | g ≥ 1 and not `sep(G)` | comparable and equal, finish `seq` ≤ `openHw` | unestablished | `null` |
   | g ≥ 1 and not `sep(G)` | comparable and equal, finish `seq` > `openHw` | unestablished | `null` |
   | any | comparable and unequal | different | `null` |
-  | any | none; c's `cur` unknown; or c admitted under a generation that is not its last | unestablished | `null` |
+  | any | none; c's `cur` unknown; c admitted under a generation that is not its last; or c's `cur` and generation not from this answer's own issuance of c (a cached reference with the same ID, generation or handle) | unestablished | `null` |
 
   An unbound call keeps its `dispatch.outcome`, its start and finish facts
   keep their own attribution, and c's family note is unaffected when c is
-  in F. The third row is the case of question `0ac746f9`: the isolated
-  projection at `19b344a` (`src/retained-timeline.ts:187`) classifies it
-  through `classifyFresh`, which applies the downgrade, and must give
-  unestablished instead.
+  in F. The third row is the case of question `0ac746f9`, ruled by the
+  critic (session `ses_d772a4144ffe4sbhpKSTjQ9VC1`): the equal-tag veto
+  holds regardless of the finish's `seq`, because a delayed observation of
+  an earlier generation can commit after `openHw`. The isolated projection
+  at `19b344a` (`src/retained-timeline.ts:187`) classifies it through
+  `classifyFresh`, which applies the downgrade, and must give unestablished
+  instead. The corresponding ARS-023 U3 and D27 consumer cases (R1, R7) are
+  corrected by the dispatch architect.
 
 The `parent` and `children` keys of today's body are **removed**. The
 header grid of family links goes. Family navigation is the notes and

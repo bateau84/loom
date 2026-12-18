@@ -494,27 +494,42 @@ ADR-014 section 4's table, which had no position. An item after `openHw`
 of the current generation is matched when nothing else downgrades it
 (V7, p = 35). ADR-014's table now points here.
 
-**Scope of the downgrade: author marks only** (question `0ac746f9`).
+**Scope of the downgrade: author marks only** (question `0ac746f9`;
+critic ruling in session `ses_d772a4144ffe4sbhpKSTjQ9VC1`).
 - The downgrade replaces only ADR-014 section 4's condition. That table
   classifies **author** marks: an item's own direct or copied author mark
   against the Session it is attributed to (ARS-023 B9 U1, and this
   specification's section 9 rule 2).
 - It does **not** replace ADR-014 section 7's condition on
   `recipientLifetime` (ARS-023 B9 U3), which classifies a
-  **reported-child** mark. That mark is written by X's finish from the
-  child ID the after-hook reported, not by the child's own activity. No
-  vector shows that its ledger position after `openHw` proves which
-  generation of the child the finish read. Author-mark evidence is
-  therefore not reported-child evidence.
+  **reported-child** mark. ADR-014 section 7's equal-tag veto is explicit
+  and prevails **regardless of the finish's `seq`**. The capture read is
+  asynchronous and the write follows it (ADR-014 rule 3.2, "Timing"), so a
+  delayed observation of an earlier generation can commit after `openHw`:
+  a finish `seq` after `openHw` does not prove that the finish read c's
+  current generation. This adds no permission and widens nothing:
+  matched still needs every other section 7 condition. Author-mark
+  evidence is not reported-child evidence.
 - In registry terms, section 7's "equal-tag live generations" means that
-  the child's current generation G has g ≥ 1 and `sep(G)` does not hold.
+  the child's current generation G has g ≥ 1 and `sep(G)` does not hold:
+  some earlier generation's tag is equal to G's or cannot be shown to
+  differ, so a delayed observation of it could have written a mark equal
+  to G's.
   Then `recipientLifetime` is **never matched, at any position**: a
   comparable equal mark is unestablished, before and after `openHw`, and
   a comparable unequal mark is different. When g = 0 or `sep(G)` holds,
   ADR-014 section 7's other conditions decide as written.
+- **Coherent issuance** (ARS-023 D27 R7). c's `cur` and generation come
+  from the issuance in **this answer** that admitted c into E(X) and gave
+  its `FamilyMember` handle. A cached reference, or another read with the
+  same ID, generation or handle, never stands in for it and never gives
+  matched.
 - `recipientLifetime` has one consumer: the owner instance's fresh
   retained Timeline read (ADR-014 section 7, "Consumer"). O2 windows and
   O3 never classify a reported-child mark and never yield a recipient.
+- The positional downgrade for **author** marks is unchanged: it stays
+  the rule of ADR-014 section 4's two "Comparable and equal" rows, as
+  above.
 
 An unestablished history (ADR-014 section 4) stops **equal** from meaning
 matched on fresh routes too: an item whose own mark is comparable and

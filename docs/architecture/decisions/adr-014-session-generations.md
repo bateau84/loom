@@ -895,8 +895,13 @@ that admitted c into E(X), is comparable to and equal with the
 `reported-child` mark, and c's ID has **no conflict**, **no equal-tag live
 generations**, and c's admitted lifetime is the **current** generation of
 any live record for it. Live evidence takes precedence over any stored
-match (`b1750ffb`). ARS-024 section 7.3's positional downgrade does **not**
-apply here. In ARS-024's registry, "equal-tag live generations" means
+match (`b1750ffb`). The equal-tag veto prevails **regardless of the
+finish's `seq`**: a delayed observation of an earlier generation can
+commit after `openHw`. ARS-024 section 7.3's positional downgrade, which
+replaces only section 4's author-mark condition, does **not** apply here.
+c's fingerprint and generation must come from this answer's own coherent
+issuance of c, never from a cached reference with the same ID, generation
+or handle. In ARS-024's registry, "equal-tag live generations" means
 that c's current generation has g ≥ 1 and is not separable (`sep(G)`);
 then the answer is never matched, at any position (ARS-024 section 7.3,
 "Scope of the downgrade"). The HMAC includes the ID, so a later after-hook rewrite that
