@@ -251,9 +251,7 @@ export function createSessionRegistry(deps: Readonly<{
     try {
       steps = new Map()
       for (const [id, group] of byId) {
-        const known = group.filter((read) => read.cur !== null)
-        const pool = known.length > 0 ? known : group
-        const rep = pool.reduce((newest, read) => (read.observation.startObs > newest.observation.startObs ? read : newest))
+        const rep = representativeRead(group)
         steps.set(id, decide(id, rep, group.some((read) => read.lookup === "mismatch"), marksSince))
       }
       if (!live()) return { kind: "aborted" }
@@ -348,7 +346,7 @@ export function createSessionRegistry(deps: Readonly<{
  * I3b: two reads of one ID conflict when their creation times differ, or both fingerprints are known and differ, whether in the bytes or
  * under different key IDs. Compared across every pair: one known and one null fingerprint are equal, so a null read cannot hide a conflict.
  */
-function conflicting(reads: readonly Read[]): boolean {
+function conflicting(reads: readonly Pick<Read, "created" | "cur">[]): boolean {
   let known: NonNullable<Evidence> | undefined
   for (const read of reads) {
     if (read.created !== reads[0]!.created) return true
@@ -357,6 +355,27 @@ function conflicting(reads: readonly Read[]): boolean {
     else if (!sameBytes(known.keyId, read.cur.keyId) || !sameBytes(known.fp, read.cur.fp)) return true
   }
   return false
+}
+
+/**
+ * I3b over the admitted reads of ANY IDs, the registry's own rule applied to each ID's reads: true when one ID's reads conflict. A caller that will issue only
+ * some of the IDs asks this over everything it admitted first, so a conflict is never hidden by the choice of which IDs to issue.
+ */
+export function admittedReadsConflict(reads: readonly Pick<AdmittedRead, "id" | "created" | "cur">[]): boolean {
+  const byId = new Map<string, Pick<AdmittedRead, "id" | "created" | "cur">[]>()
+  for (const read of reads) byId.set(read.id, [...(byId.get(read.id) ?? []), read])
+  for (const group of byId.values()) if (conflicting(group)) return true
+  return false
+}
+
+/**
+ * The read that stands for one ID's reads (section 5): the newest observation among the reads that have a fingerprint, else the newest of all. The
+ * registry stores and judges the ID by it, so evidence about that ID's lifetime is taken from it and from no other read.
+ */
+export function representativeRead<T extends Pick<AdmittedRead, "cur" | "observation">>(group: readonly T[]): T {
+  const known = group.filter((read) => read.cur !== null)
+  const pool = known.length > 0 ? known : group
+  return pool.reduce((newest, read) => (read.observation.startObs > newest.observation.startObs ? read : newest))
 }
 
 /**

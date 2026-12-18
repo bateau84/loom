@@ -4,7 +4,7 @@ import type { NativeFamilyInventory } from "./native-family-inventory.js"
 import { isEstablishedSessionLoss } from "./native-session-loss.js"
 import { SNAPSHOT_IDS } from "./placement-admission.js"
 import { releasedTitle, type PlacementCheck, type SessionIdentity } from "./session-catalog.js"
-import type { AdmittedRead, Evidence, Observation, SessionRegistry } from "./session-registry.js"
+import { admittedReadsConflict, representativeRead, type AdmittedRead, type Evidence, type Observation, type SessionRegistry } from "./session-registry.js"
 import type { RootsSnapshot, RootsSource } from "./session-roots-catalog.js"
 import type { SQL } from "./store.js"
 
@@ -222,13 +222,17 @@ export function createSessionStatisticsOwner(deps: Readonly<{
     }
 
     /**
-     * The one issuance (step 4). Returns whether the final snapshot may open. It covers X's admission and EVERY admitted reading of X, whatever the walk
-     * became (a walk that failed or withheld the descendants still read X again, and a reading that contradicts X's admission is a conflict, ARS-024 I3b: the
-     * answer is unavailable and nothing is issued), and, only for a walk that settled, every reading of each descendant it read. A descendant the walk did
-     * not read, or a walk that did not settle, issues no control for it.
+     * The one issuance (step 4). Returns whether the final snapshot may open.
+     *
+     * First EVERY admitted reading of EVERY Session is reconciled, whatever the walk became and whichever Sessions will be issued: two readings of one Session
+     * that disagree (X again under a descendant, a descendant under two parents) are an I3b conflict even when the walk failed or was withheld, and the answer
+     * is unavailable with nothing issued and no fact read. Only then is issuance limited: X's admission and every reading of X, and, for a walk that settled,
+     * every reading of each descendant it read. A descendant the walk did not read, or a walk that did not settle, issues no control for it.
      */
     const issue = (walked: boolean): boolean => {
-      const reads: AdmittedRead[] = [{ id, created: x.created, ...x.lookup, observation }]
+      const xRead: AdmittedRead = { id, created: x.created, ...x.lookup, observation }
+      if (admittedReadsConflict([xRead, ...state.reads])) { diagnose(); return false }
+      const reads: AdmittedRead[] = [xRead]
       const members = new Set<string>(walked ? state.reached.filter(member => member !== id) : [])
       for (const member of members) if (!state.reads.some(read => read.id === member)) throw new TypeError("a descendant the walk read has no admission")
       for (const read of state.reads) if (read.id === id || members.has(read.id)) reads.push(read)
@@ -241,13 +245,13 @@ export function createSessionStatisticsOwner(deps: Readonly<{
       if (issuedX === undefined || issuedX.kind !== "issued") return false
       // A superseded handle, or one this issuance superseded (T4): the view changed, and no figure of the new lifetime is shown under the old handle.
       if (issuedX.transition === "T4" || issuedX.handle !== handle) { state.changed = true; return false }
-      for (const read of reads) {
-        const issued = outcome.byId.get(read.id)
+      for (const sessionId of new Set(reads.map(read => read.id))) {
+        const issued = outcome.byId.get(sessionId)
         if (issued?.kind !== "issued") continue // a stale descendant has no lifetime: the statistics fall back to X's own figures
-        // The first reading of an ID gives its evidence: for X, its own admission. The registry has already judged the readings together.
-        if (state.lifetimes.has(read.id)) continue
-        const lifetime = lifetimeOf(issued.handle, read.id, read.cur, keyId)
-        if (lifetime !== undefined) state.lifetimes.set(read.id, lifetime)
+        // The evidence about a Session is the registry's representative of its readings, the one it judged the Session by, whichever order they arrived in.
+        const { cur } = representativeRead(reads.filter(read => read.id === sessionId))
+        const lifetime = lifetimeOf(issued.handle, sessionId, cur, keyId)
+        if (lifetime !== undefined) state.lifetimes.set(sessionId, lifetime)
       }
       return true
     }

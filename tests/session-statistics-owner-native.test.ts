@@ -575,6 +575,52 @@ describe("repeated admitted readings of one Session are judged together (ARS-024
     expect([tools.attributed.skill_loads, tools.provisional.skill_loads]).toEqual([2, 1])
   })
 
+  test("X's evidence is the registry's representative of its readings: known/null and null/known both attribute the same marked X, with or without a later failed read", async () => {
+    const marked = (w: World) => w.load(X, 2, { mark: w.now(X) }) // X's own marked facts: attributed only while its lifetime holds a fingerprint
+    const cells: ReadonlyArray<Readonly<{ name: string; rows: NativeRow[]; failRead?: ReadonlySet<string>; reports: readonly string[] }>> = [
+      { name: "withheld walk", rows: loop(1), reports: [] },
+      { name: "failed walk", rows: failing(1), failRead: new Set([C]), reports: ["Family traversal read failed (family)"] },
+    ]
+    for (const { name, rows, failRead, reports } of cells) {
+      for (const [order, missing] of [["known then null", 2], ["null then known", 1]] as const) {
+        const run = await attempt(rows, failRead ? { failRead } : {}, w => {
+          marked(w)
+          w.script.rule = (id, nth) => (id === X && nth === missing ? { slug: null } : undefined)
+        })
+        const { scope, tools } = split(run.answer)
+        expect(scope, `${name}, ${order}`).toBe("own")
+        expect([tools.attributed.skill_loads, tools.provisional.skill_loads], `${name}, ${order}`).toEqual([2, 1])
+        expect(run.w.reports, `${name}, ${order}`).toEqual([...reports])
+      }
+    }
+  })
+
+  // A descendant read twice (under X and under B): `A` is created 1 in the first reading and `second` in the other. A Session with two creation parents is never
+  // counted (the walk withholds it), so none of these walks settles: X's own figures are all that can answer, and only if every admitted reading agrees.
+  const reuse = (second: number, extra: NativeRow[] = []): NativeRow[] => [{ id: X }, { id: A, parentID: X, created: 1 }, { id: B, parentID: X, created: 20 }, { id: A, parentID: B, created: second }, ...extra]
+  const reuseCells = (second: number) => [
+    { name: "two parents", rows: reuse(second), options: {} as Partial<Options>, reports: [] as string[] },
+    { name: "two parents and X again", rows: reuse(second, [{ id: X, parentID: B, created: 1 }]), options: {} as Partial<Options>, reports: [] as string[] },
+    { name: "failed walk", rows: reuse(second, [{ id: C, parentID: X, created: 30 }]), options: { failRead: new Set([C]) } as Partial<Options>, reports: ["Family traversal read failed (family)"] },
+  ]
+
+  test("two readings of a DESCENDANT that disagree are a conflict whatever the walk became: unavailable, nothing issued, no fact read", async () => {
+    for (const { name, rows, options, reports } of reuseCells(2)) {
+      const run = await attempt(rows, options)
+      expect(run.answer, name).toEqual(UNAVAILABLE)
+      issuedNothing(run)
+      expect(run.w.reports, name).toEqual([...reports, STATISTICS_FAILED_MESSAGE])
+    }
+  })
+
+  test("two readings of a descendant that agree are no conflict: X's own figures answer, with no unrelated issuance, whether the walk was withheld or failed", async () => {
+    for (const { name, rows, options, reports } of reuseCells(1)) {
+      const run = await attempt(rows, options)
+      ownOnly(run)
+      expect(run.w.reports, name).toEqual([...reports])
+    }
+  })
+
   test("a failed traversal still owes the registry the readings it admitted: a conflict is unavailable, the same reading is X's own figures", async () => {
     const failRead = new Set([C])
     const conflict = await attempt(failing(2), { failRead })
