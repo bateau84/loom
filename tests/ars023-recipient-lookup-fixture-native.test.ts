@@ -8,6 +8,11 @@
 // capability, reader, wiring or native database access exists here, and nothing in this file stands in for a production, generation, placement or
 // lifecycle guarantee.
 //
+// UPDATE (component slice): the statements R1-R4 and B3's expected rows are no longer transcribed in this fixture. They are the PRODUCTION module's
+// (src/dispatch-recipient-lookup.ts, ARS-023 r7 6269c6e), imported by tests/helpers/ars023-recipient-lookup-fixture.ts, so every case below runs the text that
+// will ship. Item 1 below is therefore settled by the production module's own digest test (tests/dispatch-recipient-lookup-native.test.ts), and the test-side
+// acceptance double of item 4 is gone: its rule is the production code's, asserted there and, for the length/NUL half, in "NUL and length" below.
+//
 // WHAT CHANGED SINCE a74473d (the handoff's nine items):
 //   1 R1-R4 are B3/B4 of r6 byte for byte (checked against the spec text by a script outside the repository).
 //   2 DEF-1 is a pass: a malformed, BLOB or JSONB part leaves only its own call unbound; uniqueness counts every part first ("bad duplicate" cases).
@@ -26,12 +31,13 @@
 import { createHash } from "node:crypto"
 import { afterEach, describe, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
+import type { DispatchBatchResult } from "../src/dispatch-recipient-lookup.js"
 import {
   SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_INDEXED_TYPES, SEARCH_SOURCE_VIEW, SESSION_PART_SEARCH_TRIGGERS, SESSION_PART_STATEMENTS,
 } from "./helpers/ars023-host-ddl.js"
 import {
-  acceptLookup, accessLines, APPROVED_REPORTED_CASE, asWithoutRowid, BATCH_SIZE, buildLookupSql, containment, createFixture, edit, parseCase, reportedExpression, enterReaderMode, evaluateGate, FAMILY, guardVerdict, Jsonb, key,
-  LOOKUP_SQL, lookup, planOf, PROFILES, prng, R1_EXPECTED, R2_EXPECTED, R3_EXPECTED, readSchemaGuard, referenceLookup, REPORT_ENV, SCHEMA_GUARD_SQL, seedFamily, seedPart,
+  accessLines, APPROVED_REPORTED_CASE, asWithoutRowid, BATCH_SIZE, containment, createFixture, edit, parseCase, reportedExpression, enterReaderMode, evaluateGate, FAMILY, guardVerdict, Jsonb, key,
+  LOOKUP_SQL, lookup, planOf, PROFILES, prng, R1_EXPECTED, R2_EXPECTED, R3_EXPECTED, readBatch, readSchemaGuard, referenceLookup, REPORT_ENV, SCHEMA_GUARD_SQL, seedFamily, seedPart,
   seedSession, SESSION_V2_COLUMNS, snapshot, subagentData, totalChanges, verbatimPartStatements, type DdlOptions, type Key, type Layout, type LookupRow, type ProfileId,
 } from "./helpers/ars023-recipient-lookup-fixture.js"
 
@@ -81,7 +87,6 @@ describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
     expect(Math.min(...numbers)).toBe(1)
     expect(Math.max(...numbers)).toBe(151)
     expect(LOOKUP_SQL).not.toContain(";")
-    expect(buildLookupSql(BATCH_SIZE)).toBe(LOOKUP_SQL)
   })
 
   test("D18 (text only): R4 reads exactly B4's column list and four JSON paths, and every json_type/json_extract sits inside the innermost CASE", () => {
@@ -139,20 +144,6 @@ describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
     expect(sha256(SESSION_PART_STATEMENTS.join("\u0000"))).toBe(PART_SQL_SHA256)
     expect(sha256([SEARCH_INDEXED_TYPES, SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_SOURCE_VIEW, ...Object.entries(SESSION_PART_SEARCH_TRIGGERS).flat()].join("\u0000"))).toBe(SEARCH_SQL_SHA256)
     expect(Object.keys(SESSION_PART_SEARCH_TRIGGERS)).toEqual(["session_search_part_insert", "session_search_part_update", "session_search_part_delete"])
-  })
-
-  test("B4 acceptance double: its batch-level and per-call rules, on injected rows (no engine)", () => {
-    const ok = (over: Record<string, unknown> = {}) => ({ i: 0, part_rows: 1, recipient: "ses_a", ...over })
-    expect(acceptLookup([ok()], [0])).toEqual({ kind: "ok", rows: [{ i: 0, part_rows: 1, recipient: "ses_a" }], unbound: [] })
-    for (const [name, rows, indices] of [
-      ["a missing i", [{ part_rows: 1, recipient: null }], [0]], ["a non-integer part_rows", [ok({ part_rows: 1.5 })], [0]], ["a negative part_rows", [ok({ part_rows: -1, recipient: null })], [0]],
-      ["a numeric recipient", [ok({ recipient: 7 })], [0]], ["a recipient with part_rows 2", [ok({ part_rows: 2 })], [0]], ["a recipient with part_rows 0", [ok({ part_rows: 0 })], [0]],
-      ["a repeated i", [ok(), ok()], [0, 1]], ["rows out of order", [ok({ i: 1 }), ok({ i: 0 })], [0, 1]], ["a missing row", [ok()], [0, 1]], ["an extra row", [ok(), ok({ i: 1 })], [0]],
-    ] as [string, Record<string, unknown>[], number[]][]) expect([name, acceptLookup(rows, indices).kind]).toEqual([name, "dispatch-result"])
-    const units = (n: number) => "x".repeat(n)
-    expect(acceptLookup([ok({ recipient: units(200) }), ok({ i: 1, recipient: units(201) }), ok({ i: 2, recipient: "" }), ok({ i: 3, recipient: "a\u0000b" }), ok({ i: 4, recipient: "x" })], [0, 1, 2, 3, 4])).toEqual({
-      kind: "ok", rows: [{ i: 0, part_rows: 1, recipient: units(200) }, { i: 1, part_rows: 1, recipient: null }, { i: 2, part_rows: 1, recipient: null }, { i: 3, part_rows: 1, recipient: null }, { i: 4, part_rows: 1, recipient: "x" }], unbound: [1, 2, 3],
-    })
   })
 })
 
@@ -694,27 +685,26 @@ for (const variant of VARIANTS) {
         ["100 astral characters (200 UTF-16 units)", "😀".repeat(100), true], ["101 astral characters (202 UTF-16 units, 101 code points)", "😀".repeat(101), false],
         ["an embedded NUL", "ses_a\u0000b", false], ["a trailing NUL", "ses_a\u0000", false], ["a leading NUL", "\u0000ses_a", false], ["the empty string", "", false],
       ]
-      test("each ID is a real child of X named by an otherwise valid part: raw R4 returns it unchanged; the acceptance double keeps or unbinds only that call; the rest of the batch stays bound", () => {
+      test("each ID is a real child of X named by an otherwise valid part: raw R4 returns it unchanged; the PRODUCTION acceptance keeps or unbinds only that call; the rest of the batch stays bound", () => {
         const db = make(); seedFamily(db); seedControl(db)
         cases.forEach(([, id], n) => { seedSession(db, { id, parent: X }); seedPart(db, { message: "m_len", session: X, ordinal: n, call: `c${n}`, data: subagentData(`c${n}`, id) }) })
         const keys = [CONTROL, ...cases.map((_, n) => key("m_len", `c${n}`))]
         const rows = lookup(db, X, keys)
         expect(rows.map(r => r.recipient)).toEqual([C1, ...cases.map(([, id]) => id)]) // raw SQL: unchanged, never truncated, never nulled
         expect(rows.every(r => r.part_rows === 1)).toBe(true)
-        const accepted = acceptLookup(rows, keys.map((_, i) => i))
-        expect(accepted.kind).toBe("ok") // a bad ID is never a dispatch-result
-        if (accepted.kind !== "ok") return
-        expect(accepted.rows.map(r => r.recipient)).toEqual([C1, ...cases.map(([, id, ok]) => (ok ? id : null))])
-        expect(accepted.unbound).toEqual(cases.flatMap(([, , ok], n) => (ok ? [] : [n + 1])))
+        // A bad ID is never a dispatch-result: exactly that call is unbound.
+        expect(readBatch(db, X, keys)).toEqual({ ok: true, recipients: [C1, ...cases.map(([, id, ok]) => (ok ? id : null))] })
       })
 
       test("a structural violation is a dispatch-result for the whole batch: injected into otherwise real rows", () => {
         const db = make(); seedFamily(db); seedControl(db)
-        const rows = lookup(db, X, [CONTROL, key("m_ctl", "call_ctl")]) as Record<string, unknown>[]
-        expect(acceptLookup(rows, [0, 1]).kind).toBe("ok")
-        expect(acceptLookup([{ ...rows[0]!, i: undefined }, rows[1]!], [0, 1]).kind).toBe("dispatch-result")
-        expect(acceptLookup([{ ...rows[0]!, part_rows: 1.5 }, rows[1]!], [0, 1]).kind).toBe("dispatch-result")
-        expect(acceptLookup([rows[0]!], [0, 1]).kind).toBe("dispatch-result")
+        const keys = [CONTROL, key("m_ctl", "call_ctl")]
+        expect(readBatch(db, X, keys)).toEqual({ ok: true, recipients: [C1, C1] })
+        const tamper = (change: (rows: unknown[][]) => unknown[][]) => readBatch(db, X, keys, { rows: (sql, rows) => (sql === LOOKUP_SQL ? change(rows) : rows) })
+        const broken: DispatchBatchResult = { ok: false, failure: "dispatch-result", latch: false }
+        expect(tamper(rows => [[undefined, ...rows[0]!.slice(1)], rows[1]!])).toEqual(broken)
+        expect(tamper(rows => [[rows[0]![0], 1.5, rows[0]![2]], rows[1]!])).toEqual(broken)
+        expect(tamper(rows => [rows[0]!])).toEqual(broken)
       })
     })
 
@@ -972,10 +962,10 @@ describe("ARS-023 D: deferred integration cases (not covered by this fixture)", 
   test.todo("D1, D2, D8 (hook-before/after rewrite), D10, D19-D25: need ADR-014 author marks, reported-child marks, recipientLifetime, sealed handles and ADR-013 E(X)", () => {})
   test.todo("D7 channels: canary scan of the Loom store, logs, responses, URLs and the production prepare-site probe (only the raw-result half exists here)", () => {})
   test.todo("D9: ineligible child versus missing part byte-identical AT THE WIRE after handle mapping, and part_rows reaching no output (raw R4 rows differ by design, see AMB-3)", () => {})
-  test.todo("D11 production half: `dispatch-schema` reads no part row, trusted_schema=0 set by the production reader, Bun-tracked statements reach zero before close", () => {})
-  test.todo("D12/D13 production half: the real reader's dispatch-error / dispatch-result classification, non-latching and an injected close throw (only the acceptance double and raw SQL exist here)", () => {})
+  test.todo("D11 production half: trusted_schema=0 set by the production READER, Bun-tracked statements reach zero before close on the reader's connection (the component's own half is in dispatch-recipient-lookup-native.test.ts)", () => {})
+  test.todo("D12/D13 production half: the real READER's handling of the component's failure codes, its latch and an injected close throw (the component's classification is in dispatch-recipient-lookup-native.test.ts)", () => {})
   test.todo("D14-D16: chain modes, notes, final-only classification and revalidation (needs the owner, ADR-013 family read and the Loom snapshots)", () => {})
-  test.todo("D18 production static checks: one prepare site, allowlist lists R1-R4, byte equality of the production SQL with B3/B4, ARS-023 code writes nothing to the Store", () => {})
+  test.todo("D18 production static checks on the READER and the owner: one prepare site there, ARS-023 owner code writes nothing to the Store (the component's own checks are in dispatch-recipient-lookup-native.test.ts)", () => {})
   test.todo("Verbatim full host schema: session_v2 and session_message here are reconstructions of the touched columns (the real tables come from 75 migrations); the message and session search triggers are not reproduced", () => {})
   test.todo("Stock proof S1-S6 and S-D cost (p99 25 ms target, host request latency, Loom memory): nothing here is a performance or host-safety measurement", () => {})
 })

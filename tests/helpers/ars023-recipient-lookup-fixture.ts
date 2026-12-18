@@ -1,8 +1,13 @@
-// Reusable SYNTHETIC SQLite fixture for ARS-023 r6 (915d301) Part B: the schema guard R1-R3 and the fixed lookup statement R4.
+// Reusable SYNTHETIC SQLite fixture for ARS-023 Part B: it runs the PRODUCTION statements R1-R4 (src/dispatch-recipient-lookup.ts) against the pinned engine.
 //
-// WHAT THIS IS: test code only. It builds throwaway in-memory databases from scratch and runs the SQL text of ARS-023 B3/B4 against the pinned
-// engine. Nothing here is a production capability, a reader, a wiring point or a native-database access path; no OpenCode database, file or
-// process is opened, copied or edited, and no live data or credential is involved.
+// WHAT THIS IS: test code only. It builds throwaway in-memory databases from scratch and runs the production SQL text of ARS-023 B3/B4 (r7, 6269c6e)
+// against the pinned engine. Nothing here is a production capability, a reader, a wiring point or a native-database access path; no OpenCode database,
+// file or process is opened, copied or edited, and no live data or credential is involved.
+//
+// ONE SQL TEXT. At a74473d and 17d8efb this file kept its own transcription of R1-R4. The production module now owns the text, and this file imports
+// it, so the fixture exercises the implementation that will ship and cannot drift from it. The text is pinned against the approved spec by
+// tests/dispatch-recipient-lookup-native.test.ts. The test-side acceptance double of B4's result rule is gone for the same reason: the production
+// function `readReportedRecipients` is exercised through `snapshotOf` instead.
 //
 // DDL PROVENANCE. `session_part` and its index are the two statements of migration 20261029002625_session_part, byte for byte, embedded from the
 // published @opencode/core 2.5.1 and 2.6.1 builds (ars023-host-ddl.ts; identical in both). The three `session_part` search triggers and the
@@ -12,25 +17,25 @@
 //
 // WHAT THIS IS NOT (deliberately not modelled; each is an integration obligation of the real owner and reader):
 //   - ADR-014 author marks, reported-child marks, `recipientLifetime`, sealed handles, ADR-013 E(X) membership, revalidation (B2), batching and
-//     yields, latches (B5), the production prepare site, or any wire shape. The child test in R4 is only `parent_id = X AND fork_session_id IS NULL`.
+//     yields, latches (B5), the production reader and its prepare site, or any wire shape. The child test in R4 is only `parent_id = X AND fork_session_id IS NULL`.
 //   - The message and session search triggers (R1-R4 reach none of them).
 //   - Generation, placement or lifecycle guarantees of any kind.
-//
-// R1-R4 below are transcribed from the spec text (ARS-023 B3, B4). They are a COPY owned by the tests, not the production module's SQL; a static
-// equality test against the production module is deferred until that module exists (D18).
 import { Database } from "bun:sqlite"
+import {
+  DISPATCH_BATCH_SIZE, DISPATCH_SCHEMA_ROWS, DISPATCH_SQL, readReportedRecipients, type DispatchBatchResult, type DispatchCandidate, type DispatchSnapshot,
+} from "../../src/dispatch-recipient-lookup.js"
 import {
   SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_SOURCE_VIEW, SESSION_PART_SEARCH_TRIGGERS, SESSION_PART_STATEMENTS,
 } from "./ars023-host-ddl.js"
 
 export const SPEC = Object.freeze({
-  id: "ARS-023 r6",
-  commit: "915d30134427aec27b2ab6f6eca25991892b387a",
+  id: "ARS-023 r7",
+  commit: "6269c6ec06614e22cc6d74af49140abc90b58168",
   base: "168b104d2ae716069cbcf61f6b7ac8a883184aaa",
 })
 /** ADR-011 fixture rules: evidence only on Bun 1.4.4 with sqlite_version() 3.53.4 on Linux. */
 export const PIN = Object.freeze({ bun: "1.4.4", sqlite: "3.53.4" })
-export const BATCH_SIZE = 50
+export const BATCH_SIZE = DISPATCH_BATCH_SIZE
 export const REHEARSAL_ENV = "LOOM_ARS023_D_REHEARSAL"
 export const REPORT_ENV = "LOOM_ARS023_D_REPORT"
 
@@ -48,64 +53,19 @@ export function evaluateGate(env: Readonly<Record<string, string | undefined>> =
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// R1-R4 (spec text, r6)
+// R1-R4: the production statements and B3's expected rows (the same objects the production module compares against), re-exported under the fixture's names.
 
 export const SCHEMA_GUARD_SQL = Object.freeze({
-  /** R1 */ partColumns: "SELECT name, type, pk FROM pragma_table_info('session_part') ORDER BY cid",
-  /** R2 */ partIndex: "SELECT seqno, name FROM pragma_index_info('session_part_session_message_idx') ORDER BY seqno",
-  /** R3 */ sessionColumns: "SELECT name, type FROM pragma_table_info('session_v2') WHERE name IN ('parent_id', 'fork_session_id') ORDER BY name",
+  /** R1 */ partColumns: DISPATCH_SQL.partColumns,
+  /** R2 */ partIndex: DISPATCH_SQL.partIndex,
+  /** R3 */ sessionColumns: DISPATCH_SQL.sessionColumns,
 })
-
-export const R1_EXPECTED = Object.freeze([
-  { name: "message_id", type: "TEXT", pk: 1 }, { name: "session_id", type: "TEXT", pk: 0 }, { name: "ordinal", type: "INTEGER", pk: 2 },
-  { name: "type", type: "TEXT", pk: 0 }, { name: "call_id", type: "TEXT", pk: 0 }, { name: "time_created", type: "INTEGER", pk: 0 },
-  { name: "time_updated", type: "INTEGER", pk: 0 }, { name: "data", type: "TEXT", pk: 0 },
-])
-export const R2_EXPECTED = Object.freeze([{ seqno: 0, name: "session_id" }, { seqno: 1, name: "message_id" }, { seqno: 2, name: "ordinal" }])
+// The fixture reads rows by name (`.all()`); the production module compares positional rows (`.values()`). Same cells, two shapes.
+export const R1_EXPECTED = Object.freeze(DISPATCH_SCHEMA_ROWS.partColumns.map(([name, type, pk]) => ({ name, type, pk })))
+export const R2_EXPECTED = Object.freeze(DISPATCH_SCHEMA_ROWS.partIndex.map(([seqno, name]) => ({ seqno, name })))
 /** In ORDER BY name order. */
-export const R3_EXPECTED = Object.freeze([{ name: "fork_session_id", type: "TEXT" }, { name: "parent_id", type: "TEXT" }])
-
-/** R4 with `rows` fixed key rows (spec: 50, generated at build time). Parameters: ?1 = X, then (message_id, call_id, status) per row. */
-export function buildLookupSql(rows: number = BATCH_SIZE): string {
-  const values = Array.from({ length: rows }, (_, j) => `(${j}, ?${2 + 3 * j}, ?${3 + 3 * j}, ?${4 + 3 * j})`).join(", ")
-  return `WITH k(i, mid, cid, st) AS (VALUES
-  ${values}),
-g AS (
-  SELECT p.message_id AS mid, p.call_id AS cid, count(*) AS part_rows, min(p.ordinal) AS ord
-  FROM session_part AS p
-  WHERE p.session_id = ?1
-    AND p.message_id IN (SELECT mid FROM k WHERE mid IS NOT NULL)
-    AND p.call_id IN (SELECT cid FROM k WHERE cid IS NOT NULL)
-  GROUP BY p.message_id, p.call_id),
-u AS (
-  SELECT k.i AS i, coalesce(g.part_rows, 0) AS part_rows,
-    CASE WHEN g.part_rows = 1 THEN (
-      SELECT
-        CASE WHEN typeof(q.data) = 'text' THEN
-          CASE WHEN json_valid(q.data, 1) = 1 THEN
-            CASE WHEN json_type(q.data, '$.id') = 'text'
-                  AND json_extract(q.data, '$.id') = k.cid
-                  AND json_type(q.data, '$.name') = 'text'
-                  AND json_extract(q.data, '$.name') = 'subagent'
-                  AND json_type(q.data, '$.state.status') = 'text'
-                  AND json_extract(q.data, '$.state.status') = k.st
-                  AND json_type(q.data, '$.state.metadata.sessionID') = 'text'
-            THEN json_extract(q.data, '$.state.metadata.sessionID') END
-          END
-        END
-      FROM session_part AS q
-      WHERE q.message_id = g.mid AND q.ordinal = g.ord AND q.session_id = ?1
-        AND q.type = 'tool')
-    END AS reported
-  FROM k LEFT JOIN g ON g.mid = k.mid AND g.cid = k.cid
-  WHERE k.mid IS NOT NULL)
-SELECT u.i AS i, u.part_rows AS part_rows,
-  (SELECT s.id FROM session_v2 AS s
-   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL) AS recipient
-FROM u
-ORDER BY u.i`
-}
-export const LOOKUP_SQL = buildLookupSql()
+export const R3_EXPECTED = Object.freeze(DISPATCH_SCHEMA_ROWS.sessionColumns.map(([name, type]) => ({ name, type })))
+export const LOOKUP_SQL = DISPATCH_SQL.lookup
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // CONTAINMENT of the whole approved expression (ARS-023 B4: "every json_type and json_extract sits in the innermost CASE").
@@ -365,29 +325,49 @@ export function snapshot(db: Database): string {
 export const totalChanges = (db: Database) => (db.query("SELECT total_changes() AS n").get() as { n: number }).n
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// TEST DOUBLE of the Loom-side acceptance of R4's result (B4 "Result acceptance (after close)"). SQLite returns the child ID unchanged, so the
-// per-call length and NUL rule can only be asserted against a reader double (D12). This double restates the rule; the production owner must implement it.
+// The production function over a real fixture database. `snapshotOf` is the ONLY seam: it wraps `db.prepare` (statements are finalized by the code under
+// test, so `db.close(true)` in a test proves none was leaked) and lets a test observe what is prepared, tamper with an engine result, or throw from
+// `values` / `finalize`, which is the injected-fault half of D12. It is not a stand-in for the production reader.
 
-export type Accepted =
-  | Readonly<{ kind: "dispatch-result"; why: string }>
-  | Readonly<{ kind: "ok"; rows: readonly LookupRow[]; unbound: readonly number[] }>
-
-/** `expectedIndices`: the `i` of every key whose message is not NULL, in order. */
-export function acceptLookup(rows: readonly Record<string, unknown>[], expectedIndices: readonly number[]): Accepted {
-  if (rows.length !== expectedIndices.length) return { kind: "dispatch-result", why: "row count" }
-  const accepted: LookupRow[] = []
-  const unbound: number[] = []
-  for (const [n, row] of rows.entries()) {
-    const { i, part_rows: partRows, recipient } = row
-    if (i !== expectedIndices[n]) return { kind: "dispatch-result", why: "i missing, repeated or out of order" }
-    if (typeof partRows !== "number" || !Number.isInteger(partRows) || partRows < 0) return { kind: "dispatch-result", why: "part_rows" }
-    if (recipient !== null && typeof recipient !== "string") return { kind: "dispatch-result", why: "recipient type" }
-    if (recipient !== null && partRows !== 1) return { kind: "dispatch-result", why: "recipient with part_rows != 1" }
-    const usable = typeof recipient === "string" && recipient.length >= 1 && recipient.length <= 200 && !recipient.includes("\u0000") // UTF-16 code units, as the spec says
-    if (typeof recipient === "string" && !usable) unbound.push(i)
-    accepted.push({ i, part_rows: partRows, recipient: usable ? recipient : null })
+export type SnapshotHooks = Readonly<{
+  /** Called with every statement text, before it is prepared. */
+  prepared?: (sql: string) => void
+  /** Called with the parameters the code under test bound to a statement. */
+  bound?: (sql: string, params: readonly (string | null)[]) => void
+  /** May replace the rows of one statement (a structural violation, a reordered guard). */
+  rows?: (sql: string, rows: unknown[][]) => unknown[][]
+  /** Throws instead of running the statement (an engine or source fault). */
+  failValues?: (sql: string) => unknown
+  /** Throws from `finalize` of the statement (an ADR-011 latch condition). */
+  failFinalize?: (sql: string) => unknown
+}>
+export function snapshotOf(db: Database, hooks: SnapshotHooks = {}): DispatchSnapshot {
+  return {
+    prepare(sql) {
+      hooks.prepared?.(sql)
+      const statement = db.prepare(sql)
+      return {
+        values(...params) {
+          hooks.bound?.(sql, params)
+          const fault = hooks.failValues?.(sql)
+          if (fault !== undefined) throw fault
+          const rows = statement.values(...params) as unknown[][]
+          return hooks.rows ? hooks.rows(sql, rows) : rows
+        },
+        finalize() {
+          statement.finalize()
+          const fault = hooks.failFinalize?.(sql)
+          if (fault !== undefined) throw fault
+        },
+      }
+    },
   }
-  return { kind: "ok", rows: accepted, unbound }
+}
+export const candidatesOf = (keys: readonly Key[]): DispatchCandidate[] =>
+  keys.map(k => ({ messageID: k.message as string, callID: k.call as string, status: k.status as DispatchCandidate["status"] }))
+/** The production batch, end to end, on a fixture database. */
+export function readBatch(db: Database, x: string, keys: readonly Key[], hooks: SnapshotHooks = {}): DispatchBatchResult {
+  return readReportedRecipients(snapshotOf(db, hooks), x, candidatesOf(keys))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
