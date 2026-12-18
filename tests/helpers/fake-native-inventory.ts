@@ -4,6 +4,14 @@ import { fakePlacement } from "./placement.js"
 /** `created` is the native `time.created` (epoch ms, default 1); `null` is a row the host gives no creation time. */
 export type NativeRow = { id: string; title?: string; parentID?: string; fork?: boolean; archived?: boolean; local?: boolean; directory?: string; created?: number | null }
 
+/** One row as the host's `session.list` / `session.get` return it. `defaultTitle` applies when the row says nothing about its title. */
+export const nativeSession = (row: NativeRow, defaultTitle: string) => ({
+  id: row.id, title: "title" in row ? row.title : defaultTitle, parentID: row.parentID,
+  ...(row.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
+  time: { ...(row.created === null ? {} : { created: row.created ?? 1 }), ...(row.archived ? { archived: 2 } : {}) }, local: row.local !== false,
+  ...(row.directory ? { location: { directory: row.directory } } : {}),
+})
+
 /**
  * A native Session inventory with the pinned host's list semantics
  * (OpenCode 2.4.2–2.5.1, `core/src/session.ts` list): ordered pages, a `next`
@@ -30,12 +38,7 @@ export function nativeInventory(rows: NativeRow[]) {
   // A row that does not mention a title is titled "Session N" by its place among the local rows given here, so the Sessions of a test can be told
   // apart on screen. A row that must have NO title says `title: undefined`; one that is not in this list at first has its ID for a title.
   const defaults = new Map(rows.filter(row => row.local !== false).map((row, index) => [row.id, `Session ${index + 1}`]))
-  const toNative = (row: NativeRow) => ({
-    id: row.id, title: "title" in row ? row.title : defaults.get(row.id) ?? row.id, parentID: row.parentID,
-    ...(row.fork ? { fork: { sessionID: "ses_forked_from", boundary: "end" } } : {}),
-    time: { ...(row.created === null ? {} : { created: row.created ?? 1 }), ...(row.archived ? { archived: 2 } : {}) }, local: row.local !== false,
-    ...(row.directory ? { location: { directory: row.directory } } : {}),
-  })
+  const toNative = (row: NativeRow) => nativeSession(row, defaults.get(row.id) ?? row.id)
   const get = async (id: string) => {
     const row = state.rows.find(candidate => candidate.id === id)
     if (!row || state.getFails.has(id)) throw new Error("not found")
