@@ -108,6 +108,94 @@ ORDER BY u.i`
 export const LOOKUP_SQL = buildLookupSql()
 
 // ---------------------------------------------------------------------------------------------------------------------------------
+// CONTAINMENT of the whole approved expression (ARS-023 B4: "every json_type and json_extract sits in the innermost CASE").
+// Behaviour cannot show this: SQLite evaluates a conjunct moved into an outer CASE or AND just as safely on the pinned engine, so a hoist that is
+// harmless today can become a batch-wide `malformed JSON` error on another engine. The shape of the text is therefore checked, exactly, here.
+
+export type CasePart = string | CaseNode
+export type CaseNode = Readonly<{ when: readonly CasePart[]; then: readonly CasePart[]; otherwise: readonly CasePart[] | null }>
+
+/** Parses one `CASE WHEN .. THEN .. [ELSE ..] END` (nesting allowed, quoted strings opaque) into a tree whose leaf text has whitespace collapsed. Throws on anything else. */
+export function parseCase(text: string): CaseNode {
+  const tokens = [...text.matchAll(/'(?:[^']|'')*'|\b(?:CASE|WHEN|THEN|ELSE|END)\b|[\s\S]/g)].map(m => m[0])
+  let at = 0
+  const skipSpace = () => { while (at < tokens.length && /^\s$/.test(tokens[at]!)) at++ }
+  const parse = (): CaseNode => {
+    if (tokens[at++] !== "CASE") throw new Error("expected CASE")
+    skipSpace()
+    if (tokens[at++] !== "WHEN") throw new Error("expected WHEN after CASE (only searched CASE is approved)")
+    const slots: { when: CasePart[]; then: CasePart[]; otherwise: CasePart[] | null } = { when: [], then: [], otherwise: null }
+    let current: CasePart[] = slots.when
+    let buffer = ""
+    const flush = () => { const leaf = buffer.replace(/\s+/g, " ").trim(); if (leaf !== "") current.push(leaf); buffer = "" }
+    for (;;) {
+      const token = tokens[at]
+      if (token === undefined) throw new Error("unterminated CASE")
+      if (token === "CASE") { flush(); current.push(parse()); continue }
+      at++
+      if (token === "THEN") { flush(); current = slots.then; continue }
+      if (token === "ELSE") { flush(); slots.otherwise = []; current = slots.otherwise; continue }
+      if (token === "END") { flush(); return { when: slots.when, then: slots.then, otherwise: slots.otherwise } }
+      if (token === "WHEN") throw new Error("a second WHEN: only one-branch CASE is approved")
+      buffer += token
+    }
+  }
+  skipSpace()
+  const node = parse()
+  skipSpace()
+  if (at !== tokens.length) throw new Error("text after the CASE")
+  return node
+}
+
+/** The scalar expression that reads `q.data`: from the first `CASE WHEN typeof(q.data)` to the `FROM session_part AS q` that follows it. */
+export function reportedExpression(sql: string): { before: string; expression: string; after: string } {
+  const start = sql.indexOf("CASE WHEN typeof(q.data)")
+  const end = start < 0 ? -1 : sql.indexOf("FROM session_part AS q", start)
+  if (start < 0 || end < 0) throw new Error("the reported-recipient expression was not found")
+  return { before: sql.slice(0, start), expression: sql.slice(start, end), after: sql.slice(end) }
+}
+
+/** B4's approved expression as a tree: typeof guard -> strict json_valid guard -> seven typed conditions and the one extraction, with no ELSE anywhere. */
+export const APPROVED_REPORTED_CASE: CaseNode = {
+  when: ["typeof(q.data) = 'text'"],
+  then: [{
+    when: ["json_valid(q.data, 1) = 1"],
+    then: [{
+      when: [[
+        "json_type(q.data, '$.id') = 'text'", "json_extract(q.data, '$.id') = k.cid",
+        "json_type(q.data, '$.name') = 'text'", "json_extract(q.data, '$.name') = 'subagent'",
+        "json_type(q.data, '$.state.status') = 'text'", "json_extract(q.data, '$.state.status') = k.st",
+        "json_type(q.data, '$.state.metadata.sessionID') = 'text'",
+      ].join(" AND ")],
+      then: ["json_extract(q.data, '$.state.metadata.sessionID')"],
+      otherwise: null,
+    }],
+    otherwise: null,
+  }],
+  otherwise: null,
+}
+
+export type Containment = Readonly<{ ok: boolean; problems: readonly string[] }>
+/**
+ * Whether `sql` reads `q.data` only through the approved expression: exactly that tree, and no `q.data`, `json_*`, `typeof` or `jsonb` anywhere else in the statement
+ * (so no path read, extraction or validity test can sit in the outer CASEs, in `g`, in a join, or after the CASE).
+ */
+export function containment(sql: string): Containment {
+  const problems: string[] = []
+  try {
+    const { before, expression, after } = reportedExpression(sql)
+    const tree = parseCase(expression)
+    if (JSON.stringify(tree) !== JSON.stringify(APPROVED_REPORTED_CASE)) problems.push(`the CASE tree differs from the approved one: ${JSON.stringify(tree)}`)
+    for (const [where, text] of [["before the expression", before], ["after the expression", after]] as const) {
+      const stray = text.match(/q\.data|\bjson\w*\(|\btypeof\(/gi)
+      if (stray) problems.push(`${where}: ${[...new Set(stray)].join(", ")}`)
+    }
+    if ((expression.match(/q\.data/g) ?? []).length !== 10) problems.push("the expression does not read q.data exactly ten times (typeof, json_valid, seven conditions, one extraction)")
+  } catch (error) { problems.push(String(error)) }
+  return { ok: problems.length === 0, problems }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
 // Host schema for the fixture
 
 export type ProfileId = "2.5.1" | "2.6.1"

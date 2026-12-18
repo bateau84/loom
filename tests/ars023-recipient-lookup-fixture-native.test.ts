@@ -30,7 +30,7 @@ import {
   SEARCH_DOCUMENT_TABLE, SEARCH_FTS_TABLE, SEARCH_INDEXED_TYPES, SEARCH_SOURCE_VIEW, SESSION_PART_SEARCH_TRIGGERS, SESSION_PART_STATEMENTS,
 } from "./helpers/ars023-host-ddl.js"
 import {
-  acceptLookup, accessLines, asWithoutRowid, BATCH_SIZE, buildLookupSql, createFixture, edit, enterReaderMode, evaluateGate, FAMILY, guardVerdict, Jsonb, key,
+  acceptLookup, accessLines, APPROVED_REPORTED_CASE, asWithoutRowid, BATCH_SIZE, buildLookupSql, containment, createFixture, edit, parseCase, reportedExpression, enterReaderMode, evaluateGate, FAMILY, guardVerdict, Jsonb, key,
   LOOKUP_SQL, lookup, planOf, PROFILES, prng, R1_EXPECTED, R2_EXPECTED, R3_EXPECTED, readSchemaGuard, referenceLookup, REPORT_ENV, SCHEMA_GUARD_SQL, seedFamily, seedPart,
   seedSession, SESSION_V2_COLUMNS, snapshot, subagentData, totalChanges, verbatimPartStatements, type DdlOptions, type Key, type Layout, type LookupRow, type ProfileId,
 } from "./helpers/ars023-recipient-lookup-fixture.js"
@@ -109,6 +109,20 @@ describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
     expect(LOOKUP_SQL.slice(LOOKUP_SQL.lastIndexOf("SELECT u.i"))).toBe("SELECT u.i AS i, u.part_rows AS part_rows,\n  (SELECT s.id FROM session_v2 AS s\n   WHERE s.id = u.reported AND s.parent_id = ?1 AND s.fork_session_id IS NULL) AS recipient\nFROM u\nORDER BY u.i")
   })
 
+  test("D18 containment: the whole approved expression is exactly three nested CASEs, every q.data read is inside them, and nothing else in R4 reads data", () => {
+    expect(parseCase(reportedExpression(LOOKUP_SQL).expression)).toEqual(APPROVED_REPORTED_CASE)
+    expect(containment(LOOKUP_SQL)).toEqual({ ok: true, problems: [] })
+    expect((reportedExpression(LOOKUP_SQL).expression.match(/q\.data/g) ?? []).length).toBe(10)
+    // The checker's own limits, on text alone: shapes it must refuse (each also passes a first-path-only check).
+    for (const differs of [
+      "CASE WHEN typeof(q.data) = 'text' THEN CASE WHEN json_valid(q.data, 1) = 1 THEN json_extract(q.data, '$.id') END END", // one level short
+      "CASE WHEN typeof(q.data) = 'text' THEN CASE WHEN json_valid(q.data, 1) = 1 THEN CASE WHEN 1 = 1 THEN 1 END END ELSE 0 END", // an ELSE
+    ]) expect(JSON.stringify(parseCase(differs))).not.toBe(JSON.stringify(APPROVED_REPORTED_CASE))
+    for (const unparseable of ["CASE typeof(q.data) WHEN 'text' THEN 1 END", "CASE WHEN 1 THEN 2 WHEN 3 THEN 4 END", "CASE WHEN 1 THEN 2", "CASE WHEN 1 THEN 2 END tail"]) expect(() => parseCase(unparseable)).toThrow()
+    expect(containment(`${LOOKUP_SQL}\n-- json_extract(q.data, '$.x')`).ok).toBe(false) // a stray read after the expression
+    expect(containment(LOOKUP_SQL.replace("min(p.ordinal) AS ord", "min(p.ordinal) AS ord, json_valid(p.data, 1) AS v")).ok).toBe(false) // a data read in g
+  })
+
   test("R1-R3 are three ordered pragma reads that name no part row or JSON path", () => {
     for (const sql of Object.values(SCHEMA_GUARD_SQL)) { expect(sql).toMatch(/FROM pragma_(table|index)_info\(/); expect(sql).toMatch(/ORDER BY (cid|seqno|name)$/); expect(sql).not.toContain("json") }
   })
@@ -140,6 +154,85 @@ describe("ARS-023 D fixture: gate and transcription facts (always run)", () => {
       kind: "ok", rows: [{ i: 0, part_rows: 1, recipient: units(200) }, { i: 1, part_rows: 1, recipient: null }, { i: 2, part_rows: 1, recipient: null }, { i: 3, part_rows: 1, recipient: null }, { i: 4, part_rows: 1, recipient: "x" }], unbound: [1, 2, 3],
     })
   })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Containment, shown with engine evidence: behaviour-preserving hoists of json_type/json_extract out of the innermost CASE (B4 forbids every one of them).
+// Each hoist returns exactly the rows of the approved R4 on the pinned engine, so no behavioural test could ever see it; the shape check must.
+
+type Hoist = Readonly<{ name: string; edits: readonly (readonly [string, string])[] }>
+const HOISTS: readonly Hoist[] = [
+  { name: "the final recipient json_extract moved out of the innermost CASE", edits: [
+    ["CASE WHEN json_type(q.data, '$.id') = 'text'\n", "CASE WHEN CASE WHEN json_type(q.data, '$.id') = 'text'\n"],
+    ["\n            THEN json_extract(q.data, '$.state.metadata.sessionID') END", "\n            THEN 1 END = 1\n            THEN json_extract(q.data, '$.state.metadata.sessionID') END"],
+  ] },
+  { name: "json_type($.state.status) moved to the json_valid CASE", edits: [
+    ["\n                  AND json_type(q.data, '$.state.status') = 'text'", ""],
+    ["CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN json_valid(q.data, 1) = 1 AND json_type(q.data, '$.state.status') = 'text' THEN"],
+  ] },
+  { name: "json_extract($.id) = k.cid moved to the json_valid CASE", edits: [
+    ["\n                  AND json_extract(q.data, '$.id') = k.cid", ""],
+    ["CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN json_valid(q.data, 1) = 1 AND json_extract(q.data, '$.id') = k.cid THEN"],
+  ] },
+  { name: "json_type($.state.metadata.sessionID), the last condition, moved to the json_valid CASE", edits: [
+    ["\n                  AND json_type(q.data, '$.state.metadata.sessionID') = 'text'", ""],
+    ["CASE WHEN json_valid(q.data, 1) = 1 THEN", "CASE WHEN json_valid(q.data, 1) = 1 AND json_type(q.data, '$.state.metadata.sessionID') = 'text' THEN"],
+  ] },
+  { name: "an ELSE NULL added to the innermost CASE", edits: [
+    ["\n            THEN json_extract(q.data, '$.state.metadata.sessionID') END", "\n            THEN json_extract(q.data, '$.state.metadata.sessionID') ELSE NULL END"],
+  ] },
+]
+const hoisted = (hoist: Hoist): string => hoist.edits.reduce((sql, [from, to]) => {
+  const occurrences = sql.split(from).length - 1
+  if (occurrences !== 1) throw new Error(`hoist pattern found ${occurrences} times: ${JSON.stringify(from.slice(0, 70))}`)
+  return sql.replace(from, () => to)
+}, LOOKUP_SQL)
+
+suite(`ARS-023 D fixture: containment of the whole R4 expression${gate.mode === "evidence" ? "" : ` [${gate.mode === "rehearsal" ? "REHEARSAL, NOT EVIDENCE" : "NOT RUN: evidence gate failed"}]`}`, () => {
+  const corpus = (db: Database): Key[] => {
+    seedFamily(db); seedControl(db)
+    const part = (call: string, data: unknown, extra: { type?: string } = {}) => seedPart(db, { message: "m_h", session: X, ordinal: seq++, call, data, ...extra })
+    let seq = 0
+    part("c_ok", subagentData("c_ok", C1))
+    part("c_err", subagentData("c_err", C2, "error"))
+    part("c_task", { id: "c_task", name: "task", state: { status: "completed", metadata: { sessionID: C1 } } })
+    part("c_id", subagentData("other", C1))
+    part("c_run", subagentData("c_run", C1, "running"))
+    part("c_num", subagentData("c_num", 123))
+    part("c_nostate", { id: "c_nostate", name: "subagent" })
+    part("c_bad", "{oops")
+    part("c_j5", `{id:'c_j5',name:'subagent',state:{status:'completed',metadata:{sessionID:'${C1}'}}}`)
+    part("c_blob", new Uint8Array([1, 2, 3]))
+    part("c_bytes", new TextEncoder().encode(JSON.stringify(subagentData("c_bytes", C1))))
+    part("c_jsonb", new Jsonb(JSON.stringify(subagentData("c_jsonb", C1))))
+    part("c_sib", subagentData("c_sib", FAMILY.sibling))
+    part("c_txt", subagentData("c_txt", C1), { type: "text" })
+    part("c_dup", subagentData("c_dup", C1)); part("c_dup", "{oops")
+    seedSession(db, { id: "123", parent: X })
+    return [CONTROL, ...["c_ok", "c_err", "c_task", "c_id", "c_run", "c_num", "c_nostate", "c_bad", "c_j5", "c_blob", "c_bytes", "c_jsonb", "c_sib", "c_txt", "c_dup", "c_missing"].map(call => key("m_h", call, call === "c_err" ? "error" : "completed"))]
+  }
+
+  test("the approved R4 passes the containment check, and the corpus is not vacuous (several keys bind, many do not)", () => {
+    expect(containment(LOOKUP_SQL)).toEqual({ ok: true, problems: [] })
+    const db = track(createFixture()); const keys = corpus(db)
+    const rows = lookup(db, X, keys)
+    expect(rows.filter(r => r.recipient !== null).length).toBe(3) // control, c_ok, c_err
+    expect(rows.filter(r => r.recipient === null && r.part_rows === 1).length).toBe(12)
+    expect(rows.filter(r => r.part_rows === 2).length).toBe(1)
+    expect(rows.filter(r => r.part_rows === 0).length).toBe(1)
+  })
+
+  for (const hoist of HOISTS) {
+    test(`${hoist.name}: identical rows on the pinned engine, and the containment check rejects it`, () => {
+      const sql = hoisted(hoist)
+      expect(sql).not.toBe(LOOKUP_SQL)
+      const db = track(createFixture()); const keys = corpus(db)
+      expect(lookup(db, X, keys, sql)).toEqual(lookup(db, X, keys)) // no test of behaviour can tell them apart
+      const verdict = containment(sql)
+      expect(verdict.ok).toBe(false)
+      expect(verdict.problems.length).toBeGreaterThan(0)
+    })
+  }
 })
 
 // ---------------------------------------------------------------------------------------------------------------------------------
